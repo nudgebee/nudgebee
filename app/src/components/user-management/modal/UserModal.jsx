@@ -44,6 +44,31 @@ function integrationTypesForRole(role) {
   return types;
 }
 
+// Mirrors GroupModal's settleRoleWrites: resolves each role's write
+// independently (rather than Promise.all, which surfaces only the first
+// rejection and hides whether the rest succeeded) so a role deleted mid-edit
+// — the write then fails with "Custom role not found" — doesn't mask the
+// other roles' writes, which the backend already committed (each is its own
+// tenant/role-scoped transaction, not a shared one).
+async function settleRoleWrites(writes) {
+  const settled = await Promise.allSettled(writes.map((w) => w.promise));
+  const succeeded = [];
+  const failed = [];
+  settled.forEach((result, i) => {
+    if (result.status === 'fulfilled') succeeded.push(writes[i]);
+    else failed.push({ ...writes[i], reason: result.reason });
+  });
+  return { succeeded, failed };
+}
+
+// Names exactly which role(s) failed (the backend's own error, e.g. "Custom
+// role not found", doesn't say which) and notes when other roles still saved.
+function roleWriteErrorMessage(failed, succeededCount) {
+  const names = failed.map((f) => f.roleName ?? f.roleId).join(', ');
+  const suffix = succeededCount ? ' (other role changes were saved)' : '';
+  return `Failed to update role${failed.length > 1 ? 's' : ''} ${names}: ${failed[0].reason?.message ?? 'unknown error'}${suffix}`;
+}
+
 // Built-in account-scoped roles — mirrors GroupModal's ACCOUNT_ROLE_OPTIONS.
 // Backed by the same user_roles table (entity_type='account') the group path
 // already uses, via the userroles_upsert_account_user action. Labels come from
@@ -149,6 +174,13 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
   // Lets submitForm flush the Integration Profiles section's staged map/unmap edits
   // as part of Save changes (the child stages them until then).
   const integrationProfilesRef = useRef(null);
+  // Tracks whether anything already landed in the backend this session — the
+  // user row itself, or a role write that settled before a later one failed
+  // (see settleRoleWrites). A partial failure keeps the modal open rather than
+  // calling handleClose(true), so without this an admin who then cancels out
+  // tells the parent table nothing changed and it skips its refetch, even
+  // though the writes that did succeed are sitting unrendered until a reload.
+  const hasAppliedChangesRef = useRef(false);
 
   const isAddMode = mode === 'add';
   const isEditMode = mode === 'edit';
@@ -569,12 +601,22 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
       const desired = new Set(selectedCustomRoles);
       const initial = new Set(customRolesList.filter((r) => (r.user_ids ?? []).includes(userId)).map((r) => r.id));
       const changed = customRolesList.filter((r) => desired.has(r.id) !== initial.has(r.id));
-      const promises = changed.map((r) => {
+      const writes = changed.map((r) => {
         const current = r.user_ids ?? [];
         const nextIds = desired.has(r.id) ? Array.from(new Set([...current, userId])) : current.filter((id) => id !== userId);
-        return updateRoleUserAssignments(r.id, nextIds);
+        return { roleId: r.id, roleName: r.name, promise: updateRoleUserAssignments(r.id, nextIds) };
       });
-      if (promises.length > 0) await Promise.all(promises);
+      if (writes.length > 0) {
+        const { succeeded, failed } = await settleRoleWrites(writes);
+        // Set independently of the user-row/profile success this function is
+        // normally called after, so a succeeded write is never missed by a
+        // future caller that reaches this before that guarantee holds.
+        if (succeeded.length > 0) hasAppliedChangesRef.current = true;
+        if (failed.length) {
+          handleSnackBarData({ message: roleWriteErrorMessage(failed, succeeded.length), severity: 'error' });
+          return false;
+        }
+      }
       return true;
     } catch {
       handleSnackBarData({ message: 'Failed to update custom roles', severity: 'error' });
@@ -608,7 +650,17 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
       );
       const roleIds = [...new Set([...desiredByRole.keys(), ...initiallyScoped])];
       if (roleIds.length > 0) {
-        await Promise.all(roleIds.map((roleId) => updateRoleUserAccountAssignments(roleId, userId, desiredByRole.get(roleId) ?? [])));
+        const writes = roleIds.map((roleId) => ({
+          roleId,
+          roleName: customRolesList.find((r) => r.id === roleId)?.name,
+          promise: updateRoleUserAccountAssignments(roleId, userId, desiredByRole.get(roleId) ?? []),
+        }));
+        const { succeeded, failed } = await settleRoleWrites(writes);
+        if (succeeded.length > 0) hasAppliedChangesRef.current = true;
+        if (failed.length) {
+          handleSnackBarData({ message: roleWriteErrorMessage(failed, succeeded.length), severity: 'error' });
+          return false;
+        }
       }
       return true;
     } catch {
@@ -660,7 +712,17 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
       );
       const roleIds = [...new Set([...desiredByRole.keys(), ...initiallyScoped])];
       if (roleIds.length > 0) {
-        await Promise.all(roleIds.map((roleId) => updateRoleUserIntegrationAssignments(roleId, userId, desiredByRole.get(roleId) ?? [])));
+        const writes = roleIds.map((roleId) => ({
+          roleId,
+          roleName: customRolesList.find((r) => r.id === roleId)?.name,
+          promise: updateRoleUserIntegrationAssignments(roleId, userId, desiredByRole.get(roleId) ?? []),
+        }));
+        const { succeeded, failed } = await settleRoleWrites(writes);
+        if (succeeded.length > 0) hasAppliedChangesRef.current = true;
+        if (failed.length) {
+          handleSnackBarData({ message: roleWriteErrorMessage(failed, succeeded.length), severity: 'error' });
+          return false;
+        }
       }
       return true;
     } catch {
@@ -751,6 +813,7 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
 
         const res = await apiUserManagement.addUser(addData);
         if (res?.data?.users_create?.status === 'Ok') {
+          hasAppliedChangesRef.current = true;
           if (userGroups.length > 0) {
             const newUsername = emailValue;
             const groupPromises = userGroups.map((group) =>
@@ -798,6 +861,7 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
         const response = await apiUserManagement.updateUser(formData);
         const updateResult = response?.data?.users_update_profile;
         if (updateResult?.status === 'success') {
+          hasAppliedChangesRef.current = true;
           if (await handleGroupChanges()) {
             if (!(await applyCustomRoleAssignments(userData?.id))) {
               setLoading(false);
@@ -867,7 +931,8 @@ function UserModal({ open, handleClose, handleSnackBarData, mode, userData = nul
     setSelectedIntegrations([]);
     setSelectedIntegrationRole('');
     setShowSelectedIntegrations([]);
-    handleClose();
+    handleClose(hasAppliedChangesRef.current);
+    hasAppliedChangesRef.current = false;
   };
 
   const fieldLabel = (text, required) => (

@@ -44,6 +44,30 @@ function integrationTypesForRole(role) {
   return types;
 }
 
+// Resolves each role's write independently (rather than Promise.all, which
+// surfaces only the first rejection and hides whether the rest succeeded) so a
+// role deleted mid-edit — the write then fails with "Custom role not found" —
+// doesn't mask the other roles' writes, which the backend already committed
+// (each is its own tenant/role-scoped transaction, not a shared one).
+async function settleRoleWrites(writes) {
+  const settled = await Promise.allSettled(writes.map((w) => w.promise));
+  const succeeded = [];
+  const failed = [];
+  settled.forEach((result, i) => {
+    if (result.status === 'fulfilled') succeeded.push(writes[i]);
+    else failed.push({ ...writes[i], reason: result.reason });
+  });
+  return { succeeded, failed };
+}
+
+// Names exactly which role(s) failed (the backend's own error, e.g. "Custom
+// role not found", doesn't say which) and notes when other roles still saved.
+function throwRoleWriteError(failed, succeededCount) {
+  const names = failed.map((f) => f.roleName ?? f.roleId).join(', ');
+  const suffix = succeededCount ? ' (other role changes were saved)' : '';
+  throw new Error(`Failed to update role${failed.length > 1 ? 's' : ''} ${names}: ${failed[0].reason?.message ?? 'unknown error'}${suffix}`);
+}
+
 const RBAC_TABS = {
   tabOptions: [
     { value: 'tenant', text: 'Tenant' },
@@ -568,15 +592,29 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
         const roleWrites = changedRoles.map((r) => {
           const current = r.group_ids ?? [];
           const nextIds = desired.has(r.id) ? Array.from(new Set([...current, groupData.id])) : current.filter((id) => id !== groupData.id);
-          return updateRoleGroupAssignments(r.id, nextIds).then(() => ({ roleId: r.id, nextIds }));
+          return { roleId: r.id, roleName: r.name, nextIds, promise: updateRoleGroupAssignments(r.id, nextIds) };
         });
-        const [, roleResults] = await Promise.all([Promise.all(tenantWrites), Promise.all(roleWrites)]);
+        // Settled independently of the role writes below (not joined under one
+        // Promise.all) — a tenant-role write failure must not hide whether the
+        // role writes, awaited next, succeeded.
+        let tenantError = null;
+        const tenantPromise = Promise.all(tenantWrites).catch((err) => {
+          tenantError = err;
+        });
+        const { succeeded, failed } = await settleRoleWrites(roleWrites);
+        await tenantPromise;
         // Keep the local snapshot in step with what was just written, so a second
         // save in the same session diffs against reality rather than replaying.
-        if (roleResults.length) {
-          const written = new Map(roleResults.map((res) => [res.roleId, res.nextIds]));
+        if (succeeded.length) {
+          const written = new Map(succeeded.map((w) => [w.roleId, w.nextIds]));
           setCustomRolesList((prev) => prev.map((r) => (written.has(r.id) ? { ...r, group_ids: written.get(r.id) } : r)));
+          // A role write here already committed even though the section as a
+          // whole is about to throw below — flag it now so Close still tells
+          // the parent table to refetch instead of leaving it stale.
+          setAnySaved(true);
         }
+        if (tenantError) throw tenantError;
+        if (failed.length) throwRoleWriteError(failed, succeeded.length);
       },
       'Tenant permissions updated',
       () => ({ tenantRole: savedTenantRole, customRoleIds: savedCustomRoleIds })
@@ -630,22 +668,41 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
     return runSectionSave(
       'account',
       async () => {
-        await Promise.all([
-          apiUserManagement.upsertGroupAccountRoles({ group_id: groupData.id, account_roles: builtinRows }),
-          ...roleIds.map((roleId) => updateRoleGroupAccountAssignments(roleId, groupData.id, desiredRoleAccounts.get(roleId) ?? [])),
-        ]);
-        setCustomRolesList((prev) =>
-          prev.map((r) => {
-            if (!roleIds.includes(r.id)) return r;
-            const others = (r.group_account_assignments ?? []).filter((ga) => ga.principal_id !== groupData.id);
-            const mine = (desiredRoleAccounts.get(r.id) ?? []).map((accountId) => ({
-              principal_id: groupData.id,
-              entity_type: 'account',
-              entity_id: accountId,
-            }));
-            return { ...r, group_account_assignments: [...others, ...mine] };
-          })
-        );
+        const roleWrites = roleIds.map((roleId) => ({
+          roleId,
+          roleName: customRolesList.find((r) => r.id === roleId)?.name,
+          promise: updateRoleGroupAccountAssignments(roleId, groupData.id, desiredRoleAccounts.get(roleId) ?? []),
+        }));
+        // Settled independently of the role writes below (not joined under one
+        // Promise.all) — a built-in-role write failure must not hide whether
+        // the role writes, awaited next, succeeded.
+        let builtinError = null;
+        const builtinPromise = apiUserManagement.upsertGroupAccountRoles({ group_id: groupData.id, account_roles: builtinRows }).catch((err) => {
+          builtinError = err;
+        });
+        const { succeeded, failed } = await settleRoleWrites(roleWrites);
+        await builtinPromise;
+        if (succeeded.length) {
+          const succeededIds = new Set(succeeded.map((w) => w.roleId));
+          setCustomRolesList((prev) =>
+            prev.map((r) => {
+              if (!succeededIds.has(r.id)) return r;
+              const others = (r.group_account_assignments ?? []).filter((ga) => ga.principal_id !== groupData.id);
+              const mine = (desiredRoleAccounts.get(r.id) ?? []).map((accountId) => ({
+                principal_id: groupData.id,
+                entity_type: 'account',
+                entity_id: accountId,
+              }));
+              return { ...r, group_account_assignments: [...others, ...mine] };
+            })
+          );
+          // A role write here already committed even though the section as a
+          // whole is about to throw below — flag it now so Close still tells
+          // the parent table to refetch instead of leaving it stale.
+          setAnySaved(true);
+        }
+        if (builtinError) throw builtinError;
+        if (failed.length) throwRoleWriteError(failed, succeeded.length);
       },
       'Account permissions updated',
       () => ({ accountKeys: writtenAccountKeys })
@@ -684,21 +741,32 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
     return runSectionSave(
       'integration',
       async () => {
-        await Promise.all(
-          roleIds.map((roleId) => updateRoleGroupIntegrationAssignments(roleId, groupData.id, desiredRoleIntegrations.get(roleId) ?? []))
-        );
-        setCustomRolesList((prev) =>
-          prev.map((r) => {
-            if (!roleIds.includes(r.id)) return r;
-            const others = (r.group_integration_assignments ?? []).filter((gi) => gi.principal_id !== groupData.id);
-            const mine = (desiredRoleIntegrations.get(r.id) ?? []).map((integrationId) => ({
-              principal_id: groupData.id,
-              entity_type: 'integration',
-              entity_id: integrationId,
-            }));
-            return { ...r, group_integration_assignments: [...others, ...mine] };
-          })
-        );
+        const roleWrites = roleIds.map((roleId) => ({
+          roleId,
+          roleName: customRolesList.find((r) => r.id === roleId)?.name,
+          promise: updateRoleGroupIntegrationAssignments(roleId, groupData.id, desiredRoleIntegrations.get(roleId) ?? []),
+        }));
+        const { succeeded, failed } = await settleRoleWrites(roleWrites);
+        if (succeeded.length) {
+          const succeededIds = new Set(succeeded.map((w) => w.roleId));
+          setCustomRolesList((prev) =>
+            prev.map((r) => {
+              if (!succeededIds.has(r.id)) return r;
+              const others = (r.group_integration_assignments ?? []).filter((gi) => gi.principal_id !== groupData.id);
+              const mine = (desiredRoleIntegrations.get(r.id) ?? []).map((integrationId) => ({
+                principal_id: groupData.id,
+                entity_type: 'integration',
+                entity_id: integrationId,
+              }));
+              return { ...r, group_integration_assignments: [...others, ...mine] };
+            })
+          );
+          // A role write here already committed even though the section as a
+          // whole is about to throw below — flag it now so Close still tells
+          // the parent table to refetch instead of leaving it stale.
+          setAnySaved(true);
+        }
+        if (failed.length) throwRoleWriteError(failed, succeeded.length);
       },
       'Integration permissions updated',
       () => ({ integrationKeys: writtenIntegrationKeys })
