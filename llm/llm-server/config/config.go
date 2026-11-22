@@ -770,7 +770,8 @@ type appConfig struct {
 	MemoryToolsEnabled bool `mapstructure:"llm_memory_tools_enabled"`
 	// MemoryRefsInAnswer: one <memory_used> line ends the answer instead of a required _memory_refs arg on every tool.
 	MemoryRefsInAnswer bool `mapstructure:"llm_memory_refs_in_answer"`
-	// MemorySaverSources: conversation sources the saver runs for; unattended runs save team knowledge only.
+	// MemorySaverSources: conversation sources the saver runs for; people's chats by default, since alert
+	// investigations learn through the alert playbook writer. A listed unattended source saves team knowledge only.
 	MemorySaverSources string `mapstructure:"llm_memory_saver_sources"`
 	// LlmServerAlertPlaybookExcludedKeys: comma-separated alert keys (aggregation keys) left out of alert playbooks,
 	// such as detector names that cover many unrelated alerts.
@@ -1273,7 +1274,7 @@ func init() {
 	viper.SetDefault("llm_memory_compose_timeout_ms", 30000)
 	viper.SetDefault("llm_memory_tools_enabled", false)
 	viper.SetDefault("llm_memory_refs_in_answer", true)
-	viper.SetDefault("llm_memory_saver_sources", "UserInvestigation,UserInvestigationCli,Investigation,InstantNotification")
+	viper.SetDefault("llm_memory_saver_sources", "UserInvestigation,UserInvestigationCli")
 	viper.SetDefault("llm_server_alert_playbook_excluded_keys", "")
 	viper.SetDefault("llm_server_notebook_v2_enabled", true)
 	viper.SetDefault("llm_memory_rag_timeout_ms", 800)
