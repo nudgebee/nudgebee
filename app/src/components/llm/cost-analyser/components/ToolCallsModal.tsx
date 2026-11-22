@@ -19,6 +19,7 @@ import { ToggleGroup } from '@ui/ToggleGroup';
 import { EmptyState } from '@ui/EmptyState';
 import { listToolCalls, toolStatusesFor, TOOL_TYPE_LABEL, type ToolCallRow, type ToolStatusGroup } from '@api1/ai-cost';
 import type { CostFilters } from '../types';
+import { localDay } from '@utils/localTime';
 
 /** True per-status totals from the leaderboard aggregate — the row fetch below is capped at `limit` and can't be trusted for these counts. */
 export interface ToolCallCounts {
@@ -76,7 +77,7 @@ function relTime(iso: string): string {
   if (h < 24) return `${Math.floor(h)}h ago`;
   const d = h / 24;
   if (d < 30) return `${Math.floor(d)}d ago`;
-  return new Date(t).toISOString().slice(0, 10);
+  return localDay(t);
 }
 
 const HEADERS = [

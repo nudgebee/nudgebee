@@ -36,6 +36,7 @@ import { ANNOTATIONS } from '@lib/annotationKeys';
 import { toAssistantLabel } from '@hooks/useTenantBranding';
 import { formatClockCompact } from '@shared/format/Datetime';
 import { truncateText } from '@utils/common';
+import { localizeUtcTimes } from '@utils/localTime';
 import { useLiveStatusText } from '@components/llm/common/liveStatus';
 import { OptionalHardening, StepSource } from './RemediationPanel';
 import { readData } from '../resolutionStatus';
@@ -480,12 +481,13 @@ OptionRow.propTypes = {
 // ClampText is a labelled paragraph kept to two lines, with "more" when it is longer.
 function ClampText({ label, text, testId }) {
   const [open, setOpen] = useState(false);
-  const long = text.length > 140;
+  const shown = localizeUtcTimes(text);
+  const long = shown.length > 140;
   return (
     <Box sx={textSx} data-testid={testId}>
       <Box sx={long && !open ? { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : undefined}>
         <Box component='span' sx={{ fontWeight: 'var(--ds-font-weight-medium)' }}>{`${label} `}</Box>
-        {text}
+        {shown}
       </Box>
       {long ? (
         <Button tone='link' size='xs' onClick={() => setOpen((v) => !v)}>
@@ -501,7 +503,7 @@ ClampText.propTypes = { label: PropTypes.string.isRequired, text: PropTypes.stri
 // FirstSentence shows a text's first sentence, with "more" for the rest (a server reason can be a long answer excerpt).
 function FirstSentence({ text, testId }) {
   const [open, setOpen] = useState(false);
-  const full = text.replace(/\s+/g, ' ').trim();
+  const full = localizeUtcTimes(text.replace(/\s+/g, ' ').trim());
   const m = /^(.+?[.!?])(\s|$)/.exec(full);
   const first = m ? m[1] : full;
   const more = first.length < full.length;
@@ -2364,12 +2366,12 @@ const RemediationLoopPanel = ({
         {where.detail ? (
           <Box sx={{ ...hintSx, display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)' }} data-testid='remediation-loop-where-detail'>
             {where.spinner ? <CircularProgress size={12} thickness={5} data-testid='remediation-loop-spinner' /> : null}
-            <Box component='span'>{where.detail}</Box>
+            <Box component='span'>{typeof where.detail === 'string' ? localizeUtcTimes(where.detail) : where.detail}</Box>
           </Box>
         ) : null}
         {(where.lines || []).map((line, i) => (
           <Box key={i} sx={textSx} data-testid='remediation-loop-where-line'>
-            {line}
+            {typeof line === 'string' ? localizeUtcTimes(line) : line}
           </Box>
         ))}
         {where.body}

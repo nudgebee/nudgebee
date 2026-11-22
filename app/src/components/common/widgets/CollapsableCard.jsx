@@ -16,6 +16,7 @@ import { Link } from '@ui/Link';
 import { Card } from '@ui/Card';
 import { ds } from '@utils/colors';
 import { safeJSONParse } from '@utils/common';
+import { localizeUtcTimes } from '@utils/localTime';
 
 // Same destination the "Triggered for this event" menu uses, so a card and that
 // menu resolve to the identical run. accountId is omitted when the page has none
@@ -240,7 +241,8 @@ function CollapsableCard({
                       <>{hobj.component}</>
                     ) : (
                       <Text
-                        value={hobj.message || hobj}
+                        // Highlights are written by the server, with their times in UTC: shown in the reader's zone.
+                        value={typeof (hobj.message || hobj) === 'string' ? localizeUtcTimes(hobj.message || hobj) : hobj.message || hobj}
                         showAutoEllipsis
                         sx={{
                           gap: 'var(--ds-space-1)',

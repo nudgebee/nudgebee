@@ -54,6 +54,18 @@ export function axisTimeFormatter(timestamps: readonly (number | null | undefine
 }
 
 /**
+ * For a wide, scrolling chart with a point every few minutes: a tick on each whole hour of the data, read in the
+ * viewer's zone ("05:30"), the first tick of each local day carrying its date ("19 Nov 00:30"); null for the points
+ * between. Taken from the instants, not the labels: a raw UTC label sliced for its "HH:MM" showed UTC as local time.
+ */
+export function hourlyTickLabel(timestamps: readonly (number | null | undefined)[], index: number): string | null {
+  const ts = timestamps[index];
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts % HOUR !== 0) return null;
+  const d = new Date(ts);
+  return new Date(ts - HOUR).getDate() !== d.getDate() ? `${dayMonth(d)} ${clock(d, false)}` : clock(d, false);
+}
+
+/**
  * The label shapes this repo puts on a time axis. A label has to match one of these exactly to be read
  * as an instant — the point is to recognise OUR formatters, not to guess at arbitrary text.
  */

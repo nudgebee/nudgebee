@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { localDay } from '@utils/localTime';
 import { Box, Stack } from '@mui/material';
 import { ListingLayout } from '@ui/ListingLayout';
 import { Banner } from '@ui/Banner';
@@ -407,7 +408,7 @@ const ModelPricingTab = ({ stickyTable = false }) => {
             component: row.is_built_in ? (
               <Chip tone='neutral'>Built-in</Chip>
             ) : (
-              <Tooltip title={row.pricing_updated_at ? `Set by your team on ${row.pricing_updated_at.slice(0, 10)}` : 'Set by your team'}>
+              <Tooltip title={row.pricing_updated_at ? `Set by your team on ${localDay(row.pricing_updated_at)}` : 'Set by your team'}>
                 <span>
                   <Chip tone='success'>Custom rate</Chip>
                 </span>

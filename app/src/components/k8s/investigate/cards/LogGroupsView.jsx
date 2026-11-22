@@ -3,6 +3,8 @@ import { Box, Typography } from '@mui/material';
 import ConsoleLogOutput from '@shared/viewers/ConsoleLogOutput';
 import { Button } from '@ui/Button';
 import { ds } from '@utils/colors';
+import { localizeUtcTimes } from '@utils/localTime';
+import { parseDateValue } from '@shared/format/Datetime';
 
 // Up to this many lines the file itself is the clearest view, so it is shown as is.
 // Past it, a list of what the lines say is readable where the raw file is not — the
@@ -19,10 +21,10 @@ const countColor = (level) => {
   return ds.gray[600];
 };
 
-// Time of day in UTC for a timestamp the line carried itself, or null when it does not
-// parse. Epoch values arrive as numeric strings — seconds or milliseconds from log
-// lines, nanoseconds from some log providers.
-const timeOfDay = (value) => {
+// The moment a line carried itself, or null when it does not parse. Epoch values arrive as
+// numeric strings — seconds or milliseconds from log lines, nanoseconds from some log
+// providers; a text timestamp with no zone is UTC.
+const lineDate = (value) => {
   if (!value) {
     return null;
   }
@@ -39,16 +41,19 @@ const timeOfDay = (value) => {
     }
     date = new Date(millis);
   } else {
-    date = new Date(value);
+    date = parseDateValue(value);
   }
-  return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(11, 19);
+  return Number.isNaN(date.getTime()) ? null : date;
 };
 
+// Times of day in the reader's zone, then UTC, as the page shows its other times: "05:33:04 – 05:33:25 IST
+// (00:03:04 – 00:03:25 UTC)".
 const timeRange = (group) => {
-  const first = timeOfDay(group.first_seen);
-  const last = timeOfDay(group.last_seen) || first;
+  const firstDate = lineDate(group.first_seen);
+  const first = firstDate?.toISOString().slice(11, 19);
+  const last = lineDate(group.last_seen)?.toISOString().slice(11, 19) || first;
   if (first && last) {
-    return first === last ? `${first} UTC` : `${first} – ${last} UTC`;
+    return localizeUtcTimes(first === last ? `${first} UTC` : `${first} – ${last} UTC`, { anchor: { at: firstDate.getTime() } });
   }
   // An unfamiliar format still shows, as written, rather than disappearing.
   return first === last ? group.first_seen : `${group.first_seen} – ${group.last_seen}`;

@@ -6,7 +6,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { withErrorBoundary } from '@shared/ErrorBoundary';
 import MetricQueryInfo from '@shared/MetricQueryInfo';
 import { ds, resolveColor } from 'src/utils/colors';
-import { axisTimeFormatter, fullTimeLabel, parseAxisTimestamps } from './timeAxis';
+import { axisTimeFormatter, fullTimeLabel, hourlyTickLabel, parseAxisTimestamps } from './timeAxis';
 import { chipsLegendPlugin } from './legendChips';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Colors);
@@ -184,12 +184,15 @@ const Charts = ({
     },
   };
 
-  // For scrollable (fixed-width) charts, show one tick per hour instead of auto-skipped ticks.
+  // For scrollable (fixed-width) charts, show one tick per hour instead of auto-skipped ticks. Given the instants
+  // (`timestamps`), ticks and tooltip read them in the viewer's zone; a raw label only shows the digits it carries.
+  const fixedWidthInstants = fixedWidth && timestamps?.length && timestamps.length === labels?.length ? timestamps : null;
   if (fixedWidth) {
     localOptions.scales.x.ticks = {
       autoSkip: false,
       maxRotation: 0,
       callback: function (value, index) {
+        if (fixedWidthInstants) return hourlyTickLabel(fixedWidthInstants, index);
         const label = String(labels[index] || '');
         if (!/[T ]\d{2}:00:00/.test(label)) return null;
         const normalized = label.replace('T', ' ');
@@ -778,6 +781,13 @@ const Charts = ({
     };
     localOptions.plugins.tooltip.callbacks = {
       title: (items) => fullTimeLabel(axisTimestamps[items?.[0]?.dataIndex]),
+    };
+  }
+
+  if (fixedWidthInstants) {
+    localOptions.plugins.tooltip.callbacks = {
+      ...(localOptions.plugins.tooltip.callbacks || {}),
+      title: (items) => fullTimeLabel(fixedWidthInstants[items?.[0]?.dataIndex]),
     };
   }
 

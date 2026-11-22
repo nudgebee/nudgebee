@@ -9,7 +9,7 @@ import RCAIcon from '@assets/investigation/rca-icon.svg';
 import { ds } from '@utils/colors';
 import { Button } from '@ui/Button';
 import { toast as snackbar } from '@ui/Toast';
-import { formatClockCompact } from '@shared/format/Datetime';
+import { formatClockCompact, parseDateValue } from '@shared/format/Datetime';
 import DownloadButton from '@shared/buttons/DownloadButton';
 import { postmortemFileName, printPostmortem } from './postmortemPdf';
 
@@ -19,7 +19,8 @@ dayjs.extend(relativeTime);
 // null for a missing or unparseable value so callers can render nothing.
 const Timestamp = ({ label, value }) => {
   if (!value) return null;
-  const parsed = dayjs(value);
+  // A stored time with no zone is UTC; dayjs() alone read it as the viewer's time.
+  const parsed = dayjs(parseDateValue(value));
   if (!parsed.isValid()) return null;
   return (
     <Typography component='span' title={parsed.format('YYYY-MM-DD HH:mm:ss')} sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>

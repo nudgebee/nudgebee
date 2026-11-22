@@ -6,6 +6,7 @@ import { marked, Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { withErrorBoundary, reportHandledError } from '@shared/ErrorBoundary';
 import { ds } from 'src/utils/colors';
+import { blockKeepsUtc, localizeUtcTimes } from '@utils/localTime';
 import DownloadIcon from '@assets/download-f.svg';
 import { DropdownMenu } from '@ui/DropdownMenu';
 import { toast as snackbar } from '@ui/Toast';
@@ -93,8 +94,40 @@ const createMarkdownRenderer = (chartCodes) => {
     return `<pre><code class="language-${lang || ''}">${text}</code></pre>`;
   };
 
-  return renderer;
+  return withLocalTimes(renderer);
 };
+
+// Server-written text states its times in UTC ("Nov 18, 2026 06:10:39 UTC"), while the page around it shows the
+// reader's zone; each one is rewritten into that zone, followed by the UTC time (utils/localTime). A block
+// whose formatting could leave one time in UTC beside another rewritten one ("Nov 17, 2026 **23:50 UTC**", where the
+// date and the time render as separate runs) is marked to keep all of its times as written.
+const markKeepUtc = (tokens) =>
+  (tokens || []).forEach((token) => {
+    token.keepUtc = true;
+    markKeepUtc(token.tokens);
+  });
+
+const keepUtcInMixedBlocks = {
+  walkTokens(token) {
+    if (token.type === 'table') {
+      [...token.header, ...token.rows.flat()].forEach((cell) => blockKeepsUtc(cell.text) && markKeepUtc(cell.tokens));
+    } else if (['paragraph', 'heading', 'text'].includes(token.type) && token.tokens && blockKeepsUtc(token.raw)) {
+      markKeepUtc(token.tokens);
+    }
+  },
+};
+
+// Rewrites only leaf runs of text, so code spans and fenced blocks keep raw output as written and no run is
+// rewritten twice. One anchor per document: "the 06:10 UTC cycle" takes its date from the dated time before it.
+function withLocalTimes(renderer) {
+  const baseText = renderer.text.bind(renderer);
+  const anchor = { at: null };
+  renderer.text = (token) => {
+    const html = baseText(token);
+    return token.tokens || token.keepUtc ? html : localizeUtcTimes(html, { anchor });
+  };
+  return renderer;
+}
 
 // GFM strikethrough in marked also matches a SINGLE tilde pair, so an LLM writing
 // "~5.67 cores (peak ~40.97)" for approximate values gets everything between the two
@@ -123,7 +156,7 @@ const doubleTildeOnlyStrikethrough = {
 // A private parser instance: `marked.use()` on the module-level singleton would
 // change markdown parsing for any other importer too.
 const markedParser = new Marked();
-markedParser.use(doubleTildeOnlyStrikethrough);
+markedParser.use(doubleTildeOnlyStrikethrough, keepUtcInMixedBlocks);
 
 const MARKED_OPTIONS = {
   breaks: true,
@@ -141,7 +174,7 @@ export const markdownToPrintableHtml = (data) =>
         .split('\n')
         .map((line) => line.trim())
         .join('\n'),
-      MARKED_OPTIONS
+      { ...MARKED_OPTIONS, renderer: withLocalTimes(new marked.Renderer()) }
     ),
     { FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select'] }
   );
