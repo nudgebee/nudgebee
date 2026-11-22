@@ -204,6 +204,8 @@ var muteEventSources = map[string][]string{
 	"orion_webhook": {"orion_webhook"},
 	// ScienceLogic events carry the event policy name as aggregation_key.
 	"sciencelogic_webhook": {"sciencelogic_webhook"},
+	// Site24x7 events carry "Site24x7 <monitor type> <down|threshold>" as aggregation_key.
+	"site24x7_webhook": {"site24x7_webhook"},
 	// Splunk Observability Cloud events carry the detector name as aggregation_key,
 	// as the rule does.
 	"splunk_observability_webhook": {"splunk_observability_webhook"},

@@ -69,6 +69,7 @@ describe('buildWebhookUrl', () => {
     ['event_webhook', 'event'],
     ['orion_webhook', 'orion'],
     ['sciencelogic_webhook', 'sciencelogic'],
+    ['site24x7_webhook', 'site24x7'],
   ];
 
   it.each(cases)('derives the %s endpoint', (integrationName, endpoint) => {

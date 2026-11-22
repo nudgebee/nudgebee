@@ -602,6 +602,7 @@ const apiAccount = {
         'event_webhook',
         'orion_webhook',
         'sciencelogic_webhook',
+        'site24x7_webhook',
         'google_chat_space',
         'slack',
         'ms_teams',

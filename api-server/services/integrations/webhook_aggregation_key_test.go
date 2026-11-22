@@ -259,6 +259,19 @@ var webhookAggregationKeyCases = map[string][]aggregationKeyCase{
 				sl1Body(map[string]string{"event_id": "941756"}), sl1Body(map[string]string{"event_id": "941799"})),
 		},
 	},
+	IntegrationSite24x7Webhook: {
+		{
+			name: "monitor type and alert class",
+			want: aggregationKeyStable,
+			deliveries: func(t *testing.T) (core.EventIncomingWebhook, core.EventIncomingWebhook) {
+				// A DOWN post also resolves the threshold alert; the firing is item 0.
+				parse := func(outage string) core.EventIncomingWebhook {
+					return mustProcessS247(t, `{"STATUS":"DOWN","MONITOR_ID_IN_TEXT":"91234000000007007","MONITORNAME":"web-portal-01","MONITORTYPE":"SERVER","OUTAGE_TIME_UNIX_FORMAT":"`+outage+`","ATTRIBUTE_NAMES":"AVAILABILITY"}`)[0]
+				}
+				return parse("1795349932036"), parse("1795359932036")
+			},
+		},
+	},
 	IntegrationOrionWebhook: {
 		{
 			name: "alert name",

@@ -58,6 +58,9 @@ const getDisplayName = (name) => {
   if (name === 'llm_gateway') {
     return 'AI Gateway';
   }
+  if (name === 'site24x7_webhook') {
+    return 'Site24x7 Webhook';
+  }
   if (name === 'sciencelogic_webhook') {
     return 'ScienceLogic SL1 Webhook';
   }
@@ -174,6 +177,7 @@ const ListIntegrations = ({ integrationName }) => {
     'event_webhook',
     'orion_webhook',
     'sciencelogic_webhook',
+    'site24x7_webhook',
   ];
   const integrationWebhooks = [
     'pagerduty_webhook',
@@ -194,6 +198,7 @@ const ListIntegrations = ({ integrationName }) => {
     'event_webhook',
     'orion_webhook',
     'sciencelogic_webhook',
+    'site24x7_webhook',
   ];
   const agentManagedIntegrations = ['ES', 'loki', 'prometheus', 'otel_clickhouse', 'jaeger'];
   const hideConnectionInfo =

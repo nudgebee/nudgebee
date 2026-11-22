@@ -328,6 +328,9 @@ export const getCloudProviderLabel = (cloudProvider: string) => {
     case 'SCIENCELOGIC_WEBHOOK':
       label = 'ScienceLogic SL1 Webhook';
       break;
+    case 'SITE24X7_WEBHOOK':
+      label = 'Site24x7 Webhook';
+      break;
     case 'WORKFLOW_WEBHOOK':
       label = 'Automation Webhook';
       break;

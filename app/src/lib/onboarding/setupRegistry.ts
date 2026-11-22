@@ -133,6 +133,7 @@ export const ALERT_PROVIDERS: OnboardingProviderDef[] = [
   { route: 'SOLARWINDS_WEBHOOK', label: 'SolarWinds', types: ['solarwinds_webhook'] },
   { route: 'ORION_WEBHOOK', label: 'SolarWinds Platform (Orion)', types: ['orion_webhook'] },
   { route: 'SCIENCELOGIC_WEBHOOK', label: 'ScienceLogic SL1', types: ['sciencelogic_webhook'] },
+  { route: 'SITE24X7_WEBHOOK', label: 'Site24x7', types: ['site24x7_webhook'] },
   { route: 'ELASTICSEARCH_WEBHOOK', label: 'Elasticsearch', types: ['elasticsearch_webhook'] },
   { route: 'EVENT_WEBHOOK', label: 'Event webhook', types: ['event_webhook'] },
 ];

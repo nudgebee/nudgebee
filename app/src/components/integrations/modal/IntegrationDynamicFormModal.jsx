@@ -2212,6 +2212,12 @@ const IntegrationDynamicFormModal = ({
       templateMessage:
         "Use this Snippet as is on an Active Events automation policy, and a copy with STATUS = \"resolved\" on a Cleared Events policy. Set the policies' minimum severity to the same level as this integration's. Every value is a run-book variable, so the Snippet is the same for every event. A request with a missing field is rejected with the reason, which appears in the action's output.",
     },
+    site24x7_webhook: {
+      endpoint: 'site24x7',
+      // Site24x7 posts a fixed body (incident parameters); there is no template to paste.
+      message:
+        'In Site24x7, open Admin → Third-Party Integrations → Add → Webhooks and use this URL with method POST. Turn on "Post as JSON" and "Send Incident Parameters", and turn on Trouble and Critical alerts. Each monitor status change opens or closes an event; a body without incident parameters is rejected with the reason',
+    },
     cubeapm_webhook: {
       endpoint: 'cubeapm',
       message:

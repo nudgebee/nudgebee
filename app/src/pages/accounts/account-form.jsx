@@ -276,6 +276,8 @@ export default function AddAccountForm() {
             return <ListIntegrations integrationName={'orion_webhook'} />;
           case 'sciencelogic_webhook':
             return <ListIntegrations integrationName={'sciencelogic_webhook'} />;
+          case 'site24x7_webhook':
+            return <ListIntegrations integrationName={'site24x7_webhook'} />;
           case 'vm_agent':
             return <ListIntegrations integrationName={'vm_agent'} />;
           case 'mssql':

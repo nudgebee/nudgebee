@@ -128,6 +128,7 @@ var eventAnalysisSources = map[string]bool{
 	"event_webhook":                   true,
 	"orion_webhook":                   true,
 	"sciencelogic_webhook":            true,
+	"site24x7_webhook":                true,
 }
 
 // IsWebhookAnalysisSource reports whether source is one of eventAnalysisSources,

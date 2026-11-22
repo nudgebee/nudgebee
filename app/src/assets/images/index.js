@@ -671,6 +671,7 @@ export * as JaegerIcon from '@assets/jaeger_tracing.svg';
 export * as SplunkIcon from '@assets/splunk.svg';
 export * as SolarWindsIcon from '@assets/solarwinds.svg';
 export * as ScienceLogicIcon from '@assets/sciencelogic.svg';
+export * as Site24x7Icon from '@assets/site24x7.svg';
 export * as GitLabIcon from '@assets/gitlab.svg';
 export * as GrafanaTempoIcon from '@assets/grafana-tempo.svg';
 export * as BitBucketIcon from '@assets/bit_bucket.svg';
