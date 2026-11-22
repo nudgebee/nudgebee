@@ -50,7 +50,7 @@ import PanelLibraryModal from './PanelLibraryModal';
 import { blankPanel, panelSpan } from './panelDefaults';
 import { resolvePanelAccounts } from './panelAccounts';
 import { PANEL_PARAM, withPanelParam } from './panelLink';
-import { refreshedRange } from './dashboardRange';
+import { refreshedRange, savedRangeMs, type DashboardRange } from './dashboardRange';
 import type { VariableValues } from './templating';
 
 interface Props {
@@ -99,11 +99,14 @@ type ConflictChoice = 'reload' | 'overwrite' | 'cancel';
 
 const DashboardView: React.FC<Props> = ({ dashboard, accounts, context, onBack, onChange, canEdit, initialEditing = false }) => {
   const router = useRouter();
-  // Opens on the last hour: a dashboard is read live, and an hour keeps the
-  // per-panel provider queries cheap enough to fan out across accounts.
-  const [range, setRange] = useState(() => {
+  // Opens on the range the dashboard saved (time_from), else the last hour: a
+  // dashboard is read live, and an hour keeps the per-panel provider queries
+  // cheap enough to fan out across accounts.
+  const [range, setRange] = useState<DashboardRange>(() => {
     const now = Date.now();
-    return { startDate: now - HOUR_MS, endDate: now, shortcutClickTime: HOUR_MS };
+    const saved = savedRangeMs(dashboard.definition?.time_from);
+    const span = saved ?? HOUR_MS;
+    return { startDate: now - span, endDate: now, shortcutClickTime: span, saved: saved !== undefined };
   });
 
   const [refreshToken, setRefreshToken] = useState(0);
