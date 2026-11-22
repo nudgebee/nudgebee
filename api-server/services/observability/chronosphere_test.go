@@ -221,3 +221,17 @@ func TestChronosphereUtilisation_BackendFailureIsNotAQuietWorkload(t *testing.T)
 	assert.NotEmpty(t, got.Query)
 	assert.Empty(t, got.Payload)
 }
+
+// requestOptions adds the token to its own copy: a nil map works, and the caller's
+// map never carries the token afterwards.
+func TestChronosphereRequestOptions_CopiesHeaders(t *testing.T) {
+	cfg := ChronosphereConfig{Token: "tok"}
+	opts, err := cfg.requestOptions(nil)
+	require.NoError(t, err)
+	assert.Len(t, opts, 1)
+
+	headers := map[string]string{"Content-Type": "application/json"}
+	_, err = cfg.requestOptions(headers)
+	require.NoError(t, err)
+	assert.NotContains(t, headers, "Authorization")
+}

@@ -165,6 +165,20 @@ var foragerAuthTypes = map[string]ForagerAuthEntry{
 		},
 		Probe: &ForagerProbe{Path: "/services/server/info"},
 	},
+	// The user source: an agent-source row has no connection_mode, so it is never vm_agent.
+	"pinot": {
+		URLKey:           "pinot_url",
+		AuthTypeKey:      "auth_type",
+		UsernameKey:      "username",
+		PasswordKey:      "password",
+		TLSSkipVerifyKey: "pinot_tls_skip_verify",
+		AuthTypes: map[string]ForagerAuth{
+			"": {}, "none": {}, "basic": {Type: "basic"},
+			"bearer_token": {Type: "bearer", TokenKey: "bearer_token"},
+		},
+		// The table's schema: what the direct-mode validation reads.
+		Probe: &ForagerProbe{Path: "/schemas/{pinot_table}"},
+	},
 }
 
 // RegisterForagerAuthType adds a forager-auth type from its integration's

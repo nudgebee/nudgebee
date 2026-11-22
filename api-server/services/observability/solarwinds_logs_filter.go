@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"nudgebee/services/integrations"
 	"nudgebee/services/query"
 )
 
@@ -665,7 +666,7 @@ const swPodLookupBatch = 50
 // the KubernetesPod entities (attributes.namespaceName). It searches for exactly these pods
 // (`name:"a" OR name:"b"`) rather than listing the org's pods: that list runs to tens of
 // thousands of entities, so its first page missed nearly every pod.
-func querySWPodNamespacesFor(apiToken, baseURL string, pods []string) (map[string]string, error) {
+func querySWPodNamespacesFor(auth integrations.SolarWindsAuth, baseURL string, pods []string) (map[string]string, error) {
 	m := make(map[string]string, len(pods))
 	ambiguous := map[string]bool{}
 	for start := 0; start < len(pods); start += swPodLookupBatch {
@@ -679,7 +680,7 @@ func querySWPodNamespacesFor(apiToken, baseURL string, pods []string) (map[strin
 			"search":   strings.Join(terms, " OR "),
 			"pageSize": "1000",
 		}
-		body, statusCode, err := solarWindsDoGET(apiToken, baseURL, "/v1/entities", params)
+		body, statusCode, err := solarWindsDoGET(auth, baseURL, "/v1/entities", params)
 		if err != nil {
 			return nil, swRequestError("SolarWinds pod namespace lookup failed", err)
 		}
@@ -727,22 +728,22 @@ type swPodNamespaceEntry struct {
 
 // swPodNamespaceCacheKey scopes a pod name to the SolarWinds org (two orgs can both have a
 // pod named web-0), without keeping the token itself in memory as a key.
-func swPodNamespaceCacheKey(apiToken, baseURL, pod string) string {
+func swPodNamespaceCacheKey(auth integrations.SolarWindsAuth, baseURL, pod string) string {
 	h := fnv.New64a()
-	_, _ = h.Write([]byte(apiToken))
+	_, _ = h.Write([]byte(auth.OrgKey()))
 	return fmt.Sprintf("%x|%s|%s", h.Sum64(), baseURL, pod)
 }
 
 // swPodNamespacesCached is querySWPodNamespacesFor with a per-org cache. Pods SolarWinds does
 // not know (deleted, or a node hostname) are cached as unknown too, so they are not
 // searched for again on every page.
-func swPodNamespacesCached(apiToken, baseURL string, pods []string) (map[string]string, error) {
+func swPodNamespacesCached(auth integrations.SolarWindsAuth, baseURL string, pods []string) (map[string]string, error) {
 	now := time.Now()
 	out := make(map[string]string, len(pods))
 	var missing []string
 	swPodNamespaceCache.Lock()
 	for _, pod := range pods {
-		if e, ok := swPodNamespaceCache.entries[swPodNamespaceCacheKey(apiToken, baseURL, pod)]; ok && now.Before(e.expires) {
+		if e, ok := swPodNamespaceCache.entries[swPodNamespaceCacheKey(auth, baseURL, pod)]; ok && now.Before(e.expires) {
 			if e.namespace != "" {
 				out[pod] = e.namespace
 			}
@@ -754,7 +755,7 @@ func swPodNamespacesCached(apiToken, baseURL string, pods []string) (map[string]
 	if len(missing) == 0 {
 		return out, nil
 	}
-	found, err := querySWPodNamespacesFor(apiToken, baseURL, missing)
+	found, err := querySWPodNamespacesFor(auth, baseURL, missing)
 	if err != nil {
 		return nil, err
 	}
@@ -764,7 +765,7 @@ func swPodNamespacesCached(apiToken, baseURL string, pods []string) (map[string]
 		if found[pod] == "" {
 			ttl = swPodUnknownTTL
 		}
-		swPodNamespaceCache.entries[swPodNamespaceCacheKey(apiToken, baseURL, pod)] = swPodNamespaceEntry{namespace: found[pod], expires: now.Add(ttl)}
+		swPodNamespaceCache.entries[swPodNamespaceCacheKey(auth, baseURL, pod)] = swPodNamespaceEntry{namespace: found[pod], expires: now.Add(ttl)}
 		if found[pod] != "" {
 			out[pod] = found[pod]
 		}
@@ -793,7 +794,7 @@ func swWhereUsesField(w query.QueryWhereClause, field string) bool {
 
 // filterSWRows keeps the rows that can satisfy the filter's exact meaning, looking up pod
 // namespaces when the filter names one.
-func filterSWRows(apiToken, baseURL string, w query.QueryWhereClause, logs []OutputLog) ([]OutputLog, error) {
+func filterSWRows(auth integrations.SolarWindsAuth, baseURL string, w query.QueryWhereClause, logs []OutputLog) ([]OutputLog, error) {
 	var namespaces map[string]string
 	if swWhereUsesField(w, "k8s.namespace.name") {
 		seen := map[string]struct{}{}
@@ -806,7 +807,7 @@ func filterSWRows(apiToken, baseURL string, w query.QueryWhereClause, logs []Out
 			}
 		}
 		var err error
-		if namespaces, err = swPodNamespacesCached(apiToken, baseURL, pods); err != nil {
+		if namespaces, err = swPodNamespacesCached(auth, baseURL, pods); err != nil {
 			return nil, fmt.Errorf("SolarWinds namespace check failed: %w", err)
 		}
 	}
@@ -897,13 +898,13 @@ func swWorkloadLeaves(w query.QueryWhereClause, out map[[2]string]struct{}) {
 
 // swResolveRenderEnv looks up the pods of every workload the filter names. Lookups that fail
 // or find too many pods are left out, which only means the row check does that exclusion.
-func swResolveRenderEnv(apiToken, baseURL string, w query.QueryWhereClause) *swRenderEnv {
+func swResolveRenderEnv(auth integrations.SolarWindsAuth, baseURL string, w query.QueryWhereClause) *swRenderEnv {
 	leaves := map[[2]string]struct{}{}
 	swWorkloadLeaves(w, leaves)
 	env := &swRenderEnv{workloadPods: map[string][]string{}}
 	for leaf := range leaves {
 		field, workload := leaf[0], leaf[1]
-		pods, ok := swWorkloadPodsCached(apiToken, baseURL, field, workload)
+		pods, ok := swWorkloadPodsCached(auth, baseURL, field, workload)
 		if ok {
 			env.workloadPods[swWorkloadPodsKey(field, workload)] = pods
 		}
@@ -914,13 +915,13 @@ func swResolveRenderEnv(apiToken, baseURL string, w query.QueryWhereClause) *swR
 // swWorkloadPods lists the pods SolarWinds knows for a workload: an entity name search (a
 // substring match), narrowed to names shaped as that workload's pods. ok is false when the
 // list may be incomplete or too long to name in a search.
-func swWorkloadPods(apiToken, baseURL, field, workload string) (pods []string, ok bool) {
+func swWorkloadPods(auth integrations.SolarWindsAuth, baseURL, field, workload string) (pods []string, ok bool) {
 	if workload == "" {
 		return nil, false
 	}
 	params := map[string]string{"type": "KubernetesPod", "name": workload, "pageSize": "1000"}
 	for page := 0; page < swWorkloadPodPages; page++ {
-		body, statusCode, err := solarWindsDoGET(apiToken, baseURL, "/v1/entities", params)
+		body, statusCode, err := solarWindsDoGET(auth, baseURL, "/v1/entities", params)
 		if err != nil || statusCode != http.StatusOK {
 			return nil, false
 		}
@@ -960,8 +961,8 @@ type swWorkloadPodsEntry struct {
 	expires time.Time
 }
 
-func swWorkloadPodsCached(apiToken, baseURL, field, workload string) ([]string, bool) {
-	key := swPodNamespaceCacheKey(apiToken, baseURL, swWorkloadPodsKey(field, workload))
+func swWorkloadPodsCached(auth integrations.SolarWindsAuth, baseURL, field, workload string) ([]string, bool) {
+	key := swPodNamespaceCacheKey(auth, baseURL, swWorkloadPodsKey(field, workload))
 	now := time.Now()
 	swWorkloadPodsCache.Lock()
 	e, hit := swWorkloadPodsCache.entries[key]
@@ -969,7 +970,7 @@ func swWorkloadPodsCached(apiToken, baseURL, field, workload string) ([]string, 
 	if hit && now.Before(e.expires) {
 		return e.pods, e.ok
 	}
-	pods, ok := swWorkloadPods(apiToken, baseURL, field, workload)
+	pods, ok := swWorkloadPods(auth, baseURL, field, workload)
 	swWorkloadPodsCache.Lock()
 	swWorkloadPodsCache.entries[key] = swWorkloadPodsEntry{pods: pods, ok: ok, expires: now.Add(swWorkloadPodsTTL)}
 	for k, old := range swWorkloadPodsCache.entries {

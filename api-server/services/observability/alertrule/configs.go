@@ -532,6 +532,11 @@ func getChronosphereConfigs(sc *security.RequestContext, accountId string) (stri
 			return "", "", fmt.Errorf("failed to decrypt chronosphere config %s: %w", c.Name, err)
 		}
 		switch c.Name {
+		case "connection_mode":
+			if strings.TrimSpace(value) == "vm_agent" {
+				// Monitors are written from this process, not through the proxy agent.
+				return "", "", fmt.Errorf("chronosphere alert rules are not available through the proxy agent yet")
+			}
 		case "chronosphere_url":
 			chronoUrl = value
 		case "chronosphere_token":
@@ -638,6 +643,11 @@ func getCubeAPMConfigs(sc *security.RequestContext, accountId string) (cubeAPMCo
 			return cubeAPMConn{}, fmt.Errorf("failed to decrypt cubeapm config %s: %w", c.Name, err)
 		}
 		switch c.Name {
+		case "connection_mode":
+			if strings.TrimSpace(value) == "vm_agent" {
+				// The admin API is a second host the proxy agent does not reach.
+				return cubeAPMConn{}, fmt.Errorf("cubeapm alert rules are not available through the proxy agent yet")
+			}
 		case "cubeapm_url":
 			conn.QueryURL = normalizeCubeAPMBaseURL(value, cubeAPMQueryPort)
 		case "cubeapm_admin_url":
@@ -749,6 +759,11 @@ func getSolarWindsConfigs(sc *security.RequestContext, accountId string) (solarW
 			return solarWindsConn{}, fmt.Errorf("failed to decrypt solarwinds config %s: %w", c.Name, err)
 		}
 		switch c.Name {
+		case "connection_mode":
+			if strings.TrimSpace(value) == "vm_agent" {
+				// The GraphQL alert API is called from this process, not through the proxy agent.
+				return solarWindsConn{}, fmt.Errorf("solarwinds alert rules are not available through the proxy agent yet")
+			}
 		case "api_token":
 			conn.APIToken = strings.TrimSpace(value)
 		case "data_center":

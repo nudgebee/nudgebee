@@ -20,13 +20,51 @@ const (
 
 func init() {
 	core.RegisterIntegration(Loggly{})
+	// Loggly has no URL field: the base is https://{subdomain}.loggly.com.
+	core.RegisterForagerAuthType(IntegrationLoggly, core.ForagerAuthEntry{
+		BaseURL:     logglyForagerBaseURL,
+		BaseURLKeys: []string{LogglySubdomain},
+		AuthTypes:   map[string]core.ForagerAuth{"": {Type: "bearer", TokenKey: LogglyApiToken}},
+		Probe:       &core.ForagerProbe{Path: "/apiv2/fields"},
+	})
 }
 
 const IntegrationLoggly = "loggly"
 
+// logglyForagerBaseURL is the proxy agent's datasource base URL: the
+// Loggly.BaseURL every request is built against.
+func logglyForagerBaseURL(values map[string]string) (string, error) {
+	subdomain := values[LogglySubdomain]
+	if !logglySubdomainRegex.MatchString(subdomain) {
+		return "", fmt.Errorf("subdomain must be the Loggly subdomain prefix only (e.g. 'mycompany')")
+	}
+	return Loggly{}.BaseURL(LogglyConfig{Subdomain: subdomain}), nil
+}
+
 type LogglyConfig struct {
 	Subdomain string `json:"subdomain"`
 	ApiToken  string `json:"api_token"`
+
+	// ViaForager records connection_mode=vm_agent: Loggly is reached through
+	// the account's proxy agent, which applies the token. Transport is that
+	// path; without one the config refuses to connect.
+	ViaForager bool              `json:"-"`
+	Transport  http.RoundTripper `json:"-"`
+}
+
+// HTTPOptions are the client options every Loggly request uses.
+func (c LogglyConfig) HTTPOptions() ([]common.HttpOption, error) {
+	return foragerHTTPOptions(c.ViaForager, c.Transport, false)
+}
+
+// Headers are the headers every Loggly API request sends. Through the proxy
+// agent no token is added: the agent applies its own.
+func (c LogglyConfig) Headers() map[string]string {
+	h := map[string]string{"Content-Type": "application/json", "Accept": "application/json"}
+	if !c.ViaForager {
+		h["Authorization"] = fmt.Sprintf("Bearer %s", c.ApiToken)
+	}
+	return h
 }
 
 type Loggly struct {
@@ -91,6 +129,7 @@ func (m Loggly) ConfigSchema() core.IntegrationSchema {
 				Default:     false,
 				Priority:    60,
 			},
+			ConnectionModeKey: connectionModeProperty("Loggly"),
 		},
 	}
 }
@@ -104,6 +143,11 @@ func (m *Loggly) ValidateLogglyConfig(cfg LogglyConfig) error {
 	}
 	if cfg.ApiToken == "" {
 		return fmt.Errorf("api token must not be empty")
+	}
+	if cfg.ViaForager {
+		// Through the proxy agent the save path's agent-side test probes
+		// Loggly; this process must not dial it.
+		return nil
 	}
 
 	resp, err := common.HttpGet(
@@ -163,8 +207,14 @@ func GetLogglyConfigs(sc *security.RequestContext, accountId string) (LogglyConf
 
 	}
 	logglyConfig := LogglyConfig{
-		Subdomain: subdomain,
-		ApiToken:  apiToken,
+		Subdomain:  subdomain,
+		ApiToken:   apiToken,
+		ViaForager: IsViaForager(logglyIntegration.Configs),
+	}
+	if logglyConfig.ViaForager {
+		if logglyConfig.Transport, err = ForagerTransportFor("loggly", logglyIntegration.Id, logglyIntegration.Configs, accountId, Loggly{}.BaseURL(logglyConfig)); err != nil {
+			return LogglyConfig{}, err
+		}
 	}
 
 	return logglyConfig, nil
@@ -172,7 +222,7 @@ func GetLogglyConfigs(sc *security.RequestContext, accountId string) (LogglyConf
 
 func (m Loggly) ValidateConfig(sc *security.SecurityContext, config []core.IntegrationConfigValue, accountId string) []error {
 	var errors []error
-	cfg := LogglyConfig{}
+	cfg := LogglyConfig{ViaForager: IsViaForager(config)}
 	for _, c := range config {
 		switch c.Name {
 		case LogglySubdomain:

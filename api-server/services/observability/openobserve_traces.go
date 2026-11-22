@@ -440,16 +440,13 @@ func (s *OpenObserveTraceSource) QueryTraces(ctx *security.RequestContext, req T
 
 	// For traces, we query the _search endpoint with type=traces if possible, or just the default stream
 	endpoint := fmt.Sprintf("%s/api/%s/_search?type=traces", cfg.URL, cfg.OrgID)
-	authHeader := openObserveAuthHeader(cfg.Username, cfg.Password)
+	opts, err := openObserveOptions(cfg, "application/json", 30*time.Second,
+		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))))
+	if err != nil {
+		return nil, err
+	}
 
-	resp, err := common.HttpPost(endpoint,
-		common.HttpWithHeaders(map[string]string{
-			"Authorization": authHeader,
-			"Content-Type":  "application/json",
-		}),
-		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))),
-		common.HttpWithTimeout(30*time.Second),
-	)
+	resp, err := common.HttpPost(endpoint, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("OpenObserve API request failed: %w", err)
 	}
@@ -648,16 +645,13 @@ func (s *OpenObserveTraceSource) CountTraces(ctx *security.RequestContext, req T
 	}
 
 	endpoint := fmt.Sprintf("%s/api/%s/_search?type=traces", cfg.URL, cfg.OrgID)
-	authHeader := openObserveAuthHeader(cfg.Username, cfg.Password)
+	opts, err := openObserveOptions(cfg, "application/json", 15*time.Second,
+		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))))
+	if err != nil {
+		return common.OpenTelemetryTraceCount{}, err
+	}
 
-	resp, err := common.HttpPost(endpoint,
-		common.HttpWithHeaders(map[string]string{
-			"Authorization": authHeader,
-			"Content-Type":  "application/json",
-		}),
-		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))),
-		common.HttpWithTimeout(15*time.Second),
-	)
+	resp, err := common.HttpPost(endpoint, opts...)
 	if err != nil {
 		return common.OpenTelemetryTraceCount{}, fmt.Errorf("OpenObserve API request failed: %w", err)
 	}
@@ -772,16 +766,13 @@ func (s *OpenObserveTraceSource) GetLabelValues(ctx *security.RequestContext, re
 	}
 
 	endpoint := fmt.Sprintf("%s/api/%s/_search?type=traces", cfg.URL, cfg.OrgID)
-	authHeader := openObserveAuthHeader(cfg.Username, cfg.Password)
+	opts, err := openObserveOptions(cfg, "application/json", 15*time.Second,
+		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))))
+	if err != nil {
+		return common.OpenTelemetryTraceLabelValues{}, err
+	}
 
-	resp, err := common.HttpPost(endpoint,
-		common.HttpWithHeaders(map[string]string{
-			"Authorization": authHeader,
-			"Content-Type":  "application/json",
-		}),
-		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))),
-		common.HttpWithTimeout(15*time.Second),
-	)
+	resp, err := common.HttpPost(endpoint, opts...)
 	if err != nil {
 		return common.OpenTelemetryTraceLabelValues{}, fmt.Errorf("OpenObserve API request failed: %w", err)
 	}
@@ -892,14 +883,13 @@ func (s *OpenObserveTraceSource) QueryTracesHeatmap(ctx *security.RequestContext
 
 	endpoint := fmt.Sprintf("%s/api/%s/_search?type=traces", cfg.URL, cfg.OrgID)
 
-	resp, err := common.HttpPost(endpoint,
-		common.HttpWithHeaders(map[string]string{
-			"Authorization": openObserveAuthHeader(cfg.Username, cfg.Password),
-			"Content-Type":  "application/json",
-		}),
-		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))),
-		common.HttpWithTimeout(30*time.Second),
-	)
+	opts, err := openObserveOptions(cfg, "application/json", 30*time.Second,
+		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))))
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := common.HttpPost(endpoint, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("OpenObserve heatmap request failed: %w", err)
 	}

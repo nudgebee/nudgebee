@@ -47,6 +47,12 @@ var dualModeProxyMapping = map[string]struct {
 	"jaeger":            {ProxyType: "http-proxy", DbType: ""},
 	"es":                {ProxyType: "http-proxy", DbType: ""},
 	"splunk_enterprise": {ProxyType: "http-proxy", DbType: ""},
+	"openobserve":       {ProxyType: "http-proxy", DbType: ""},
+	"pinot":             {ProxyType: "http-proxy", DbType: ""},
+	"cubeapm":           {ProxyType: "http-proxy", DbType: ""},
+	"chronosphere":      {ProxyType: "http-proxy", DbType: ""},
+	"loggly":            {ProxyType: "http-proxy", DbType: ""},
+	"solarwinds":        {ProxyType: "http-proxy", DbType: ""},
 }
 
 // singleInstanceDualModeTypes are dual-mode types that keep the one-per-account
@@ -63,6 +69,12 @@ var singleInstanceDualModeTypes = map[string]bool{
 	"jaeger":            true,
 	"es":                true,
 	"splunk_enterprise": true,
+	"openobserve":       true,
+	"pinot":             true,
+	"cubeapm":           true,
+	"chronosphere":      true,
+	"loggly":            true,
+	"solarwinds":        true,
 }
 
 // prometheusProxyAuthTypes maps the integration's auth_type values to the

@@ -281,12 +281,11 @@ func escapeOpenObserveSQLLike(v string) string {
 func fetchOpenObserveMetricStreamSchemas(cfg integrations.OpenObserveConfig) (map[string]map[string]struct{}, error) {
 	endpoint := fmt.Sprintf("%s/api/%s/streams?type=metrics&fetchSchema=true", cfg.URL, neturl.PathEscape(cfg.OrgID))
 
-	resp, err := common.HttpGet(endpoint,
-		common.HttpWithHeaders(map[string]string{
-			"Authorization": openObserveAuthHeader(cfg.Username, cfg.Password),
-		}),
-		common.HttpWithTimeout(openObserveSeriesTimeout),
-	)
+	opts, err := openObserveOptions(cfg, "", openObserveSeriesTimeout)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := common.HttpGet(endpoint, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("OpenObserve stream listing failed: %w", err)
 	}

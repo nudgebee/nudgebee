@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"nudgebee/services/integrations"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -105,12 +107,12 @@ func TestFetchAllMeasurements_ReturnsBucketSize(t *testing.T) {
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
 	var sent map[string]string
-	solarWindsDoGET = func(_, _, _ string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, _, _ string, params map[string]string) ([]byte, int, error) {
 		sent = params
 		return []byte(`{"groupings":[{"attributes":[],"measurements":[{"time":"2026-10-07T10:00:00Z","value":1}]}],"bucketSizeInSeconds":300,"pageInfo":{"nextPage":""}}`), http.StatusOK, nil
 	}
 
-	groupings, bucket, capped, err := fetchAllMeasurements("tok", swTestBaseURL, "/v1/metrics/m/measurements",
+	groupings, bucket, capped, err := fetchAllMeasurements(integrations.SolarWindsAuth{Token: "tok"}, swTestBaseURL, "/v1/metrics/m/measurements",
 		swMeasurementQuery{aggregateBy: "SUM", preGroupBy: "k8s.node.name", preGroupByMethod: "AVG"})
 	require.NoError(t, err)
 	assert.Len(t, groupings, 1)
@@ -126,18 +128,18 @@ func TestFetchAllMeasurements_ReportsPageCap(t *testing.T) {
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
 	calls := 0
-	solarWindsDoGET = func(_, _, _ string, _ map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, _, _ string, _ map[string]string) ([]byte, int, error) {
 		calls++
 		return []byte(`{"groupings":[{"attributes":[],"measurements":[{"time":"2026-10-07T10:00:00Z","value":1}]}],"pageInfo":{"nextPage":"/v1/metrics/m/measurements?skipToken=more"}}`), http.StatusOK, nil
 	}
 
-	groupings, _, capped, err := fetchAllMeasurements("tok", swTestBaseURL, "/v1/metrics/m/measurements", swMeasurementQuery{aggregateBy: "AVG"})
+	groupings, _, capped, err := fetchAllMeasurements(integrations.SolarWindsAuth{Token: "tok"}, swTestBaseURL, "/v1/metrics/m/measurements", swMeasurementQuery{aggregateBy: "AVG"})
 	require.NoError(t, err)
 	assert.True(t, capped)
 	assert.Equal(t, swMaxPages, calls)
 	assert.Len(t, groupings, swMaxPages)
 
-	qr, err := swFetchQueryResult("tok", swTestBaseURL, "/v1/metrics/m/measurements", "k", "m", swMeasurementQuery{aggregateBy: "AVG"}, false)
+	qr, err := swFetchQueryResult(integrations.SolarWindsAuth{Token: "tok"}, swTestBaseURL, "/v1/metrics/m/measurements", "k", "m", swMeasurementQuery{aggregateBy: "AVG"}, false)
 	require.NoError(t, err)
 	assert.True(t, qr.pagesCapped)
 	assert.Equal(t, "SolarWinds returned more than 50 pages; only the first 50 were read, so some series are missing. Narrow the filters.", swPageCapNote)
@@ -292,7 +294,7 @@ func TestSWTimeWeightedSum_PlainSumOverMeasuredCount(t *testing.T) {
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
 	var sent []map[string]string
-	solarWindsDoGET = func(_, _, _ string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, _, _ string, params map[string]string) ([]byte, int, error) {
 		sent = append(sent, params)
 		if params["preGroupByMethod"] == "COUNT" {
 			return []byte(`{"groupings":[{"attributes":[],"measurements":[{"time":"2026-10-07T09:00:00Z","value":30},{"time":"2026-10-07T09:30:00Z","value":30}]}],"bucketSizeInSeconds":1800}`), http.StatusOK, nil
@@ -302,7 +304,7 @@ func TestSWTimeWeightedSum_PlainSumOverMeasuredCount(t *testing.T) {
 	q := swMeasurementQuery{aggregateBy: "SUM", preGroupBy: swEntityContainer, preGroupByMethod: "AVG", filter: "k8s.namespace.name: [shop]", to: "2026-10-07T11:00:00Z"}
 	require.True(t, swIsTimeWeightedSum(q))
 
-	qr, err := swTimeWeightedSum("tok", swTestBaseURL, "/v1/metrics/m/measurements", "cpu_request", "m", q, true)
+	qr, err := swTimeWeightedSum(integrations.SolarWindsAuth{Token: "tok"}, swTestBaseURL, "/v1/metrics/m/measurements", "cpu_request", "m", q, true)
 	require.NoError(t, err)
 
 	require.Len(t, sent, 2)
@@ -330,7 +332,7 @@ func TestSolarWindsFetchOneMetricQuery_TimeWeightedSumMatchingNothing(t *testing
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
 	calls := 0
-	solarWindsDoGET = func(_, _, _ string, _ map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, _, _ string, _ map[string]string) ([]byte, int, error) {
 		calls++
 		return []byte(`{"groupings":[{"attributes":[],"measurements":[]}],"bucketSizeInSeconds":60}`), http.StatusOK, nil
 	}
@@ -338,7 +340,7 @@ func TestSolarWindsFetchOneMetricQuery_TimeWeightedSumMatchingNothing(t *testing
 		Kind: "deployment", Namespace: "shop", Name: "web", PodNames: []string{}, PodNamesSupplied: true,
 	}, "k8s.namespace.name,k8s.deployment.name", "SUM", swEntityPod), "2026-10-07T10:00:00Z", "2026-10-07T11:00:00Z")
 
-	qr := (&SolarWindsMetricSource{}).fetchOneMetricQuery(mockRequestContext(), "tok", swTestBaseURL, "cpu_usage", "k8s.pod.cpu.usage.seconds.rate", q, false)
+	qr := (&SolarWindsMetricSource{}).fetchOneMetricQuery(mockRequestContext(), integrations.SolarWindsAuth{Token: "tok"}, swTestBaseURL, "cpu_usage", "k8s.pod.cpu.usage.seconds.rate", q, false)
 
 	assert.Nil(t, qr.Error)
 	assert.Empty(t, qr.Note)
@@ -349,7 +351,7 @@ func TestSolarWindsFetchOneMetricQuery_TimeWeightedSumMatchingNothing(t *testing
 func TestSWTimeWeightedSum_RefusesMismatchedBucketWidths(t *testing.T) {
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
-	solarWindsDoGET = func(_, _, _ string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, _, _ string, params map[string]string) ([]byte, int, error) {
 		if params["preGroupByMethod"] == "COUNT" {
 			return swTestMeasurements(300, `{"time":"2026-10-07T09:00:00Z","value":5}`), http.StatusOK, nil
 		}
@@ -357,7 +359,7 @@ func TestSWTimeWeightedSum_RefusesMismatchedBucketWidths(t *testing.T) {
 	}
 	q := swMeasurementQuery{aggregateBy: "SUM", preGroupBy: swEntityNode, preGroupByMethod: "AVG",
 		from: "2026-10-07T06:00:00Z", to: "2026-10-07T12:00:00Z"}
-	_, err := swTimeWeightedSum("tok", swTestBaseURL, "/p", "cpu_real", "m", q, false)
+	_, err := swTimeWeightedSum(integrations.SolarWindsAuth{Token: "tok"}, swTestBaseURL, "/p", "cpu_real", "m", q, false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "60s buckets")
 }
@@ -379,7 +381,7 @@ func TestSWTimeWeightedSum_WidensARawSampleWindow(t *testing.T) {
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
 	var starts []string
-	solarWindsDoGET = func(_, _, _ string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, _, _ string, params map[string]string) ([]byte, int, error) {
 		starts = append(starts, params["startTime"])
 		v := "6"
 		if params["preGroupByMethod"] == "COUNT" {
@@ -391,7 +393,7 @@ func TestSWTimeWeightedSum_WidensARawSampleWindow(t *testing.T) {
 	q := swMeasurementQuery{aggregateBy: "SUM", preGroupBy: swEntityNode, preGroupByMethod: "AVG",
 		from: "2026-10-07T10:50:00Z", to: "2026-10-07T11:00:00Z"}
 
-	qr, err := swTimeWeightedSum("tok", swTestBaseURL, "/p", "cpu_real", "m", q, false)
+	qr, err := swTimeWeightedSum(integrations.SolarWindsAuth{Token: "tok"}, swTestBaseURL, "/p", "cpu_real", "m", q, false)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"2026-10-07T10:44:00Z", "2026-10-07T10:44:00Z"}, starts, "SWO answers 15 minutes or less in 1-second buckets")
 	require.Len(t, qr.Payload, 1)
@@ -420,7 +422,7 @@ func TestSolarWindsCollapseOverTime_CountRawSampleWindow(t *testing.T) {
 func TestSWTimeWeightedSum_InstantShortWindowKeepsNewestCompleteBucket(t *testing.T) {
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
-	solarWindsDoGET = func(_, _, _ string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, _, _ string, params map[string]string) ([]byte, int, error) {
 		v := "6"
 		if params["preGroupByMethod"] == "COUNT" {
 			v = "1"
@@ -430,7 +432,7 @@ func TestSWTimeWeightedSum_InstantShortWindowKeepsNewestCompleteBucket(t *testin
 	q := swMeasurementQuery{aggregateBy: "SUM", preGroupBy: swEntityNode, preGroupByMethod: "AVG",
 		from: "2026-10-07T10:59:30Z", to: "2026-10-07T11:00:30Z"}
 
-	qr, err := swTimeWeightedSum("tok", swTestBaseURL, "/p", "cpu_real", "m", q, true)
+	qr, err := swTimeWeightedSum(integrations.SolarWindsAuth{Token: "tok"}, swTestBaseURL, "/p", "cpu_real", "m", q, true)
 	require.NoError(t, err)
 	require.Len(t, qr.Payload, 1)
 	assert.Equal(t, []int64{time.Date(2026, 10, 7, 10, 58, 0, 0, time.UTC).Unix()}, qr.Payload[0].Timestamps, "the newest complete bucket, though it began before the window")

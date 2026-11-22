@@ -695,3 +695,27 @@ func TestForagerHeaderRules(t *testing.T) {
 	_, ok = ForagerHeaderRules("prometheus", nil)
 	assert.False(t, ok)
 }
+
+// Pinot's auth choices map onto the forager's, and its probe reads the
+// configured table's schema.
+func TestBuildForagerConfig_Pinot(t *testing.T) {
+	pinot := foragerAuthTypes["pinot"]
+	config, creds, err := buildForagerConfig("pinot", pinot, map[string]string{
+		"pinot_url": "https://pinot.internal:9000/", "pinot_table": "app_logs", "auth_type": "none",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "https://pinot.internal:9000", config["base_url"])
+	assert.NotContains(t, config, "auth_type")
+	assert.Empty(t, creds)
+	assert.Equal(t, map[string]any{"path": "/schemas/app_logs"}, config["probe"])
+
+	config, creds, err = buildForagerConfig("pinot", pinot, map[string]string{
+		"pinot_url": "https://pinot.internal:9000", "pinot_table": "app_logs", "auth_type": "bearer_token", "bearer_token": "t",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "bearer", config["auth_type"])
+	assert.Equal(t, map[string]string{"bearer_token": "t"}, creds)
+
+	_, _, err = buildForagerConfig("pinot", pinot, map[string]string{"pinot_url": "https://pinot.internal:9000", "auth_type": "none"})
+	assert.ErrorContains(t, err, "pinot_table is required", "the probe needs the table")
+}

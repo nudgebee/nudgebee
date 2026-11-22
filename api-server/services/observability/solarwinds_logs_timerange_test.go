@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"nudgebee/services/integrations"
 	"nudgebee/services/query"
 	"nudgebee/services/security"
 
@@ -39,8 +40,8 @@ func TestSWFoldTimeRange(t *testing.T) {
 	t.Run("GetQuery folds the range instead of failing on it", func(t *testing.T) {
 		// No configs: GetQuery renders without entity lookups, so no network is needed.
 		orig := solarWindsGetConfigs
-		solarWindsGetConfigs = func(*security.RequestContext, string) (string, string, error) {
-			return "", "", errors.New("no configs")
+		solarWindsGetConfigs = func(*security.RequestContext, string) (integrations.SolarWindsAuth, string, error) {
+			return integrations.SolarWindsAuth{}, "", errors.New("no configs")
 		}
 		defer func() { solarWindsGetConfigs = orig }()
 		q, err := (&SolarWindsLogSource{}).GetQuery(mockRequestContext(), req(query.QueryWhereClause{And: []query.QueryWhereClause{

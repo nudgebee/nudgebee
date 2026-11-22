@@ -19,9 +19,29 @@ import (
 
 func init() {
 	core.RegisterIntegration(OpenObserve{})
+	// The base URL is the one the queries are built against: scheme://host.
+	core.RegisterForagerAuthType(IntegrationOpenObserve, core.ForagerAuthEntry{
+		BaseURL:     openObserveForagerBaseURL,
+		BaseURLKeys: []string{"openobserve_url"},
+		UsernameKey: "openobserve_username",
+		PasswordKey: "openobserve_password",
+		AuthTypes:   map[string]core.ForagerAuth{"": {Type: "basic"}},
+		// What TestConnection checks, so the same user passes.
+		Probe: &core.ForagerProbe{Path: "/api/{openobserve_org_id}/streams"},
+	})
 }
 
 const IntegrationOpenObserve = "openobserve"
+
+// openObserveForagerBaseURL is the proxy agent's datasource base URL: the one
+// GetOpenObserveConfigs builds every request against.
+func openObserveForagerBaseURL(values map[string]string) (string, error) {
+	base := normalizeOpenObserveURL(values["openobserve_url"])
+	if base == "" {
+		return "", fmt.Errorf("openobserve_url is required")
+	}
+	return base, nil
+}
 
 // OpenObserveDefaultLogStream is the stream OpenObserve ingests logs into unless the
 // collector is configured otherwise.
@@ -129,6 +149,7 @@ func (m OpenObserve) ConfigSchema() core.IntegrationSchema {
 				AutoGenerateFunc: "",
 				Priority:         13,
 			},
+			ConnectionModeKey: connectionModeProperty("OpenObserve"),
 		},
 	}
 }
@@ -204,6 +225,11 @@ func (m OpenObserve) TestConnection(sc *security.RequestContext, config []core.I
 		}
 	}
 
+	if IsViaForager(config) {
+		// The proxy agent runs this check (the save path's agent-side test);
+		// this process must not dial OpenObserve.
+		return ErrForagerTransportMissing
+	}
 	openobserveURL = normalizeOpenObserveURL(strings.TrimSpace(openobserveURL))
 	orgID = strings.TrimSpace(orgID)
 	username = strings.TrimSpace(username)
@@ -251,6 +277,10 @@ const openObserveStreamNoteLimit = 10
 // A signal the organization holds no stream of at all is not reported: that is an org not
 // sending it (or not yet), and a note on every test would be noise.
 func (m OpenObserve) ConnectionNotes(sc *security.RequestContext, config []core.IntegrationConfigValue, accountId string) []string {
+	if IsViaForager(config) {
+		// Listing the streams would dial OpenObserve from this process.
+		return nil
+	}
 	var openobserveURL, orgID, username, password string
 	logStream, traceStream := OpenObserveDefaultLogStream, OpenObserveDefaultTraceStream
 	for _, c := range config {
@@ -369,6 +399,30 @@ type OpenObserveConfig struct {
 	// TraceStream is the stream spans are queried from. Always populated
 	// it falls back to OpenObserveDefaultTraceStream when unconfigured.
 	TraceStream string
+
+	// ViaForager records connection_mode=vm_agent: OpenObserve is reached
+	// through the account's proxy agent, which applies the credentials.
+	// Transport is that path; without one the config refuses to connect.
+	ViaForager bool
+	Transport  http.RoundTripper
+}
+
+// HTTPOptions are the client options every OpenObserve request uses.
+func (c OpenObserveConfig) HTTPOptions() ([]common.HttpOption, error) {
+	return foragerHTTPOptions(c.ViaForager, c.Transport, false)
+}
+
+// Headers are the headers every OpenObserve request sends. Through the proxy
+// agent no credential is added: the agent applies its own.
+func (c OpenObserveConfig) Headers(contentType string) map[string]string {
+	h := map[string]string{}
+	if contentType != "" {
+		h["Content-Type"] = contentType
+	}
+	if !c.ViaForager {
+		h["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(c.Username+":"+c.Password))
+	}
+	return h
 }
 
 // GetOpenObserveConfigs retrieves and decrypts OpenObserve configuration for an account.
@@ -416,6 +470,7 @@ func GetOpenObserveConfigs(sc *security.RequestContext, accountId string) (OpenO
 	}
 
 	cfg.URL = normalizeOpenObserveURL(cfg.URL)
+	cfg.ViaForager = IsViaForager(openobserveIntegration.Configs)
 
 	// Stream names are interpolated into SQL as bare identifiers, which cannot be
 	// parameterized. Validating here rather than at each query site is deliberate: the
@@ -426,6 +481,11 @@ func GetOpenObserveConfigs(sc *security.RequestContext, accountId string) (OpenO
 	}
 	if !IsSafeOpenObserveStreamName(cfg.TraceStream) {
 		return cfg, fmt.Errorf("invalid openobserve_trace_stream %q: stream names may only contain letters, digits and underscores", cfg.TraceStream)
+	}
+	if cfg.ViaForager {
+		if cfg.Transport, err = ForagerTransportFor("openobserve", openobserveIntegration.Id, openobserveIntegration.Configs, accountId, cfg.URL); err != nil {
+			return cfg, err
+		}
 	}
 
 	return cfg, nil
