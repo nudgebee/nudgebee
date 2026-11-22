@@ -272,6 +272,11 @@ func CheckVMMetricsStatus(ctx *security.RequestContext, accountId string) (VMMet
 	if provider == "sciencelogic" {
 		return sl1VMStatus(ctx, accountId, status), nil
 	}
+	// Site24x7 matches VMs to server monitors and reads their last polls; it never
+	// gets the node-agent PromQL below.
+	if provider == "site24x7" {
+		return s247VMStatus(ctx, accountId, status), nil
+	}
 
 	agents, queryErr := fetchVMAgents(ctx, accountId, provider, source)
 	if queryErr != nil {

@@ -56,20 +56,24 @@ func vmMetricsSupported(provider string) bool {
 	// the device each VM matches; see sciencelogic_vm.go.
 	case "sciencelogic":
 		return true
+	// Site24x7 answers the same percent keys for the server monitor each VM
+	// matches; see site24x7_vm.go.
+	case "site24x7":
+		return true
 	}
 	return false
 }
 
 // vmHostCardSupported reports whether the generic host-metrics alert card runs for
-// a provider. SL1 alerts carry their device and get the sl1_device_metrics card, so
-// no second card is added for them.
+// a provider. SL1 alerts carry their device and get the sl1_device_metrics card, and
+// Site24x7 alerts get the site24x7_monitor_data card, so no second card is added.
 func vmHostCardSupported(provider string) bool {
-	return vmMetricsSupported(provider) && provider != "sciencelogic"
+	return vmMetricsSupported(provider) && provider != "sciencelogic" && provider != "site24x7"
 }
 
 // vmMetricsUnsupportedNote is the reason shown for a provider vmMetricsSupported refuses.
 func vmMetricsUnsupportedNote(provider string) string {
-	return fmt.Sprintf("VM metrics are not supported for the %s metrics provider; they need a Prometheus-compatible store holding node-agent or node_exporter series, a SolarWinds Platform (Orion) server or ScienceLogic SL1", provider)
+	return fmt.Sprintf("VM metrics are not supported for the %s metrics provider; they need a Prometheus-compatible store holding node-agent or node_exporter series, a SolarWinds Platform (Orion) server, ScienceLogic SL1 or Site24x7", provider)
 }
 
 // vmIdentifierSafe bounds what is interpolated into the resolution queries. The

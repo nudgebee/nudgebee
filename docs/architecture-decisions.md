@@ -897,6 +897,21 @@
     - an LLM tool fetching on demand (PR 3's metrics provider is that path).
   - **Counterarguments accepted:** a monitor flapping in both classes all day can exceed the documented ~200 calls per day (Site24x7's refusal becomes a notice); an event is not re-fetched after a transient failure; a broken connection is noticed only on events until PR 3 adds default-provider status probing.
   - **Reconsider if:** `common/cache` gains atomic increments and honoured TTLs, or Site24x7 publishes a per-account quota API.
+- **[2026-11] Site24x7 server metrics ship VM-first: the VM page and Nubi VM chat before Query Metrics, over a chunked cache with settle-gated freezing (#44935 / #44942, #44946, #44939; `/challenge` three rounds, REVISE ×3 then PROCEED; spec `docs/site24x7-integration-spec.md` PR 3)**:
+  - **Scope.** Chose the VM Metrics tab (`cpu_usage_percent`, `memory_usage_percent`, fleet %, identity keys), the VM status card and Nubi VM chat over the original order (Query Metrics, Builder and dashboards first). Why: those three screens accept only Kubernetes and cloud accounts, and the customer's machines are a self-hosted VM account, so the original PR would have shown them nothing but Nubi. This partly supersedes the 2026-10 `vm_host_snapshot` entry's "VM customers' tools (Orion, Site24x7) will never be metrics sources": Site24x7 answers VM percent keys, and the host-snapshot and `metrics` auto-actions are unchanged.
+  - **Source.** Metric names are Site24x7's own `table_data` attribute names (`CPUUSEDPERCENT`, …), read from `table_data`, never from unnamed chart columns. The VM page and Nubi resolve machines through one matcher (IP → hostname → display name, falling through on ambiguity).
+  - **Quota.**
+    - One `/current_status/type/SERVER` call (5-minute cache) answers the fleet and status for every VM.
+    - Series are cached in UTC chunks. A request is widened to chunk boundaries and fetched in calls of at most the measured span (24 h raw, 30 days hourly).
+    - A chunk is frozen only if fetched after its end plus a settle time (15 min raw, 1 h 15 min hourly); an empty chunk is never frozen.
+    - Expiry lives in the value; singleflight runs per series on a detached context.
+  - **Cards stay first.** An interactive quota refusal opens an interactive-only hold. Interactive timeouts never trip the card breaker.
+  - **Default flag.** It is written only to `vm` accounts, through a save-path registry. `writeAccountDefault` clears other integrations' flags, so a read-side guard could not protect a linked cluster.
+  - **Counterarguments accepted:**
+    - A VM list left open all day costs about 288 calls per pod, with or without Redis (per-pod caches multiply it).
+    - Whether `/current_status` counts against the per-monitor pool, and Site24x7's real quota answer, are unobserved.
+    - Query Metrics and Builder support follows in a separate PR.
+  - **Reconsider if:** Site24x7 publishes a quota API or per-call costs; a batch later than 15 minutes is ever seen; or a Kubernetes customer needs Query Metrics first.
 
 ## What We've Tried and Won't Try Again
 

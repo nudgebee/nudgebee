@@ -1,0 +1,35 @@
+{
+ "code": 0,
+ "message": "success",
+ "data": [
+  {
+   "monitor_id": "91234000000007007",
+   "display_name": "web-portal-01",
+   "type": "SERVER",
+   "hostname": "web-portal-01",
+   "ipaddress": "192.0.2.4",
+   "server_type": "LINUX",
+   "state": 0
+  },
+  {
+   "monitor_id": "91234000000013002",
+   "display_name": "db-claims-01",
+   "type": "SERVER",
+   "hostname": "db-claims-01",
+   "ipaddress": "192.0.2.5",
+   "server_type": "LINUX",
+   "state": 5
+  },
+  {
+   "monitor_id": 91234000000019003,
+   "display_name": "customer-portal",
+   "type": "URL",
+   "state": 0
+  },
+  {
+   "monitor_id": "not-a-number",
+   "display_name": "broken",
+   "type": "SERVER"
+  }
+ ]
+}

@@ -99,7 +99,7 @@ export const INTEGRATION_DESCRIPTIONS: Record<string, string> = {
   CHRONOSPHERE: 'Query Chronosphere metrics and traces during investigations.',
   ORION: 'Read server and network-device metrics from a self-hosted SolarWinds Platform (Orion) server.',
   SITE24X7:
-    "Read a Site24x7 monitor's CPU, memory, disk and recent alarms to add to the investigation of Site24x7 alerts. Uses a Zoho Self Client (client ID and secret) with read-only scopes.",
+    "Read Site24x7 server monitors' CPU, memory and disk on VM pages and in Nubi, and add a monitor's data and recent alarms to its alerts. Uses a Zoho Self Client (client ID and secret) with read-only scopes.",
   SCIENCELOGIC: 'Use ScienceLogic SL1 (Skylar One) as a metrics provider for clusters and devices.',
   SIGNOZ: 'Query SigNoz logs and metrics during investigations.',
   OPENOBSERVE: 'Query OpenObserve logs, metrics and traces during investigations.',

@@ -91,6 +91,13 @@ func (Site24x7) ConfigSchema() core.IntegrationSchema {
 				Priority:    80,
 				IsTestable:  true,
 			},
+			// Written for VM accounts only (core.defaultAccountTypes): Site24x7 has no
+			// Kubernetes data, and a linked cluster keeps its own provider.
+			core.DefaultMetricsProvider: {
+				Type:        core.ToolSchemaTypeBoolean,
+				Description: "Make Site24x7 the default metrics provider of the selected VM accounts (Kubernetes accounts keep their own)",
+				Default:     false,
+			},
 		},
 	}
 }
@@ -195,8 +202,36 @@ func GetSite24x7ConfigForAccount(sc *security.RequestContext, accountID string) 
 	default:
 		return site24x7client.Config{}, fmt.Errorf("%d Site24x7 connections are linked to this account; link one", len(matched))
 	}
+	return site24x7ConfigFromDTO(matched[0])
+}
+
+// GetSite24x7MetricsConfig returns the connection that serves accountID's metrics:
+// with several linked, the one marked default for metrics wins (as Orion's
+// GetOrionConfigFor). The evidence cards keep GetSite24x7ConfigForAccount.
+func GetSite24x7MetricsConfig(sc *security.RequestContext, accountID string) (site24x7client.Config, error) {
+	dtos, err := site24x7AccountIntegrations(sc, accountID, IntegrationSite24x7)
+	if err != nil {
+		return site24x7client.Config{}, fmt.Errorf("failed to list Site24x7 integrations: %w", err)
+	}
+	dto, found, err := site24x7Pick(sc, accountID, core.DefaultMetricsProvider, dtos)
+	if err != nil {
+		return site24x7client.Config{}, fmt.Errorf("failed to pick the Site24x7 integration: %w", err)
+	}
+	if !found {
+		return site24x7client.Config{}, ErrSite24x7NotLinked
+	}
+	return site24x7ConfigFromDTO(dto)
+}
+
+// site24x7AccountIntegrations and site24x7Pick are indirected for tests.
+var (
+	site24x7AccountIntegrations = core.ListIntegrationConfigs
+	site24x7Pick                = core.PickServerReachableIntegration
+)
+
+func site24x7ConfigFromDTO(dto core.IntegrationDto) (site24x7client.Config, error) {
 	values := map[string]string{}
-	for _, c := range matched[0].Configs {
+	for _, c := range dto.Configs {
 		value := c.Value
 		if c.IsEncrypted && value != "" {
 			decrypted, err := common.Decrypt(value)
@@ -208,7 +243,7 @@ func GetSite24x7ConfigForAccount(sc *security.RequestContext, accountID string) 
 		values[c.Name] = strings.TrimSpace(value)
 	}
 	return site24x7client.Config{
-		IntegrationID: matched[0].Id,
+		IntegrationID: dto.Id,
 		DataCenter:    values[Site24x7DataCenterKey],
 		ClientID:      values[Site24x7ClientIDKey],
 		ClientSecret:  values[Site24x7ClientSecretKey],

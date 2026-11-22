@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -101,7 +102,15 @@ func (c *Client) do(ctx context.Context, path string, query url.Values) (int, []
 	}
 	req.Header.Set("Authorization", "Zoho-oauthtoken "+token)
 	req.Header.Set("Accept", "application/json; version=2.0")
+	began := time.Now()
 	resp, err := c.http.Do(req)
+	// One line per call, so the API allowance Nudgebee spends can be counted from
+	// the log. The path names the report and monitor; the query and token are left out.
+	status := 0
+	if resp != nil {
+		status = resp.StatusCode
+	}
+	slog.Info("site24x7: api call", "integration_id", c.cfg.IntegrationID, "path", path, "status", status, "duration_ms", time.Since(began).Milliseconds())
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return 0, nil, fail(ErrUnreachable, "Site24x7 did not answer in time")

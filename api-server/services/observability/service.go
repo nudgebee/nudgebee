@@ -581,6 +581,9 @@ func getMetricsSource(provider, integrationSource string) (MetricSource, error) 
 		return &SignozMetricSource{}, nil
 	case provider == "sciencelogic" && integrationSource == "user":
 		return &SL1MetricSource{}, nil
+	// Site24x7: server monitors' named series (site24x7_metrics.go).
+	case provider == "site24x7" && integrationSource == "user":
+		return &Site24x7MetricSource{}, nil
 	default:
 		return nil, fmt.Errorf(
 			"unsupported metric provider/source combination: provider=%s, integrationSource=%s",
@@ -599,8 +602,11 @@ func getMetricsSource(provider, integrationSource string) (MetricSource, error) 
 // ScienceLogic SL1 is linked to every customer account of a service provider that
 // opts in, and answers only sl1{…} selectors: picked by elimination it would move
 // an account's pages onto a source that cannot run their queries.
+//
+// Site24x7 is linked to every account its webhook routes alerts to, and answers
+// server monitors only.
 var explicitDefaultOnly = map[string]map[string]bool{
-	"metrics": {"signoz": true, "sciencelogic": true},
+	"metrics": {"signoz": true, "sciencelogic": true, "site24x7": true},
 }
 
 // servesOnlyAsExplicitDefault reports whether provider must be the marked default
@@ -2710,6 +2716,14 @@ var allProviderCaps = map[string]providerStaticCaps{
 		SupportsTraceGrouping: false,
 		SupportsHeatmap:       false,
 	},
+	// Site24x7: server metrics only. Raw query is on: a CPUUSEDPERCENT{monitor=…}
+	// selector is what a person writes in the Code tab.
+	"site24x7": {
+		SupportsServiceMap:    false,
+		SupportsRawQuery:      true,
+		SupportsTraceGrouping: false,
+		SupportsHeatmap:       false,
+	},
 	"azure_app_insights": {
 		SupportsServiceMap: true,
 		// QueryTracesHeatmap and QueryGroupedTraces both return "not implemented"
@@ -4370,6 +4384,11 @@ func FetchMetricUtilisation(ctx *security.RequestContext, req GetUtilisationTren
 	// against it. Its VM keys are a later change.
 	case "sciencelogic":
 		return fetchSL1Utilisation(ctx, req, meta, instant), nil
+
+	// Site24x7 answers the VM percent keys from its server monitors
+	// (site24x7_vm.go); a Kubernetes subject gets a note.
+	case "site24x7":
+		return fetchS247Utilisation(ctx, req, meta, instant), nil
 
 	case "newrelic":
 		if meta.Kind == "node" {

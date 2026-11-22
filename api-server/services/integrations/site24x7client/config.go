@@ -66,3 +66,9 @@ func (c Config) hash() string {
 func (c Config) tokenKey() string {
 	return c.IntegrationID + ":" + c.hash()
 }
+
+// CacheKey names this connection and its credentials without revealing them, for
+// caches that must start afresh when the secret changes.
+func (c Config) CacheKey() string {
+	return c.tokenKey()
+}

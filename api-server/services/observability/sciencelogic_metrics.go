@@ -57,11 +57,18 @@ var ErrSL1NoContainerMetrics = errors.New("ScienceLogic SL1 has no per-pod or pe
 
 // RightsizingUnsupported returns ErrSL1NoContainerMetrics for SL1, nil otherwise.
 func RightsizingUnsupported(provider string) error {
-	if provider == "sciencelogic" {
+	switch provider {
+	case "sciencelogic":
 		return ErrSL1NoContainerMetrics
+	case "site24x7":
+		return ErrS247NoContainerMetrics
 	}
 	return nil
 }
+
+// ErrS247NoContainerMetrics refuses rightsizing on Site24x7: it monitors servers,
+// not pods or containers.
+var ErrS247NoContainerMetrics = errors.New("Site24x7 monitors servers, not Kubernetes containers, so it cannot drive rightsizing")
 
 var errSL1NotSelector = errors.New(`ScienceLogic SL1 answers one selector on one device, e.g. CPU Overall Usage %{device="web-01"} or sl1{device="web-01", presentation="CPU Overall Usage %"}; PromQL is not supported`)
 

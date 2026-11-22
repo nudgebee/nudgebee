@@ -996,6 +996,10 @@ func CreateIntegrationConfig(
 				}
 			}
 
+			if err = restrictDefaultAccounts(tx, integration.Name(), column, perAccountValues); err != nil {
+				return IntegrationDto{}, err
+			}
+
 			// Sorted, not map order: these row locks are held until COMMIT, so
 			// concurrent saves over overlapping accounts must take them in the
 			// same order or Postgres deadlocks one of them.

@@ -391,6 +391,166 @@ Email-ingested events get no card. The email path is the one this epic replaces,
 - The `refresh_token` grant.
 - Auto-provisioning the webhook.
 
+## PR 3: Site24x7 server metrics on the VM page, and in Nubi
+
+Issues: #44942 (VM Utilization & Health) in full, #44946 (Nubi) for metrics, and #44939 for the metric source. #44939's Query Metrics, Builder and dashboard parts follow in a small PR, because those screens only accept Kubernetes and cloud accounts (`[KubernetesDetails].jsx` sends a self-hosted account to `/vm`, and `panelAccounts.ts` admits only `cloud` and `kubernetes`). The customer's machines are a self-hosted VM account, so the order is VM first (decided 2026-11-22, after `/challenge` round 1 returned REVISE).
+
+Analogs: ScienceLogic SL1 on main for the VM percent keys and Nubi (`sciencelogic_vm.go`, `agent_sciencelogic_metrics.go`), Orion for VM identity matching (`orion_vm_resolve.go`), and Orion's `orion_metrics.go` for a small metric source.
+
+### What Site24x7 answers (verified on the trial, 2026-11-22)
+
+`GET /reports/performance/{monitor_id}?period=50&start_date&end_date&unit_of_time=U&report_attribute=A` returns, beside the unnamed chart columns used in PR 2, a `table_data` object that names each series itself:
+
+```json
+"table_data": {"0": {"CPUUSEDPERCENT": {"title": "CPU Usage", "unit": "%", "average": 14.16,
+                                       "chart_data": [["2026-11-17T18:33:51+0530", 3.0], ...]}}}
+```
+
+| `report_attribute` | `table_data` attribute | title | unit | checked against |
+|---|---|---|---|---|
+| `CPU` | `CPUUSEDPERCENT` | CPU Usage | % | OverallCPUChart col 1, every row equal |
+| `MEMORY` | `MEMUSEDPERCENT` | Memory Utilization | % | OverallMemoryChart col 1, every row equal |
+| `DISK` | `DISKUSEDPERCENT` | Overall Disk Usage | % | OverallDiskUtilization col 2 (13.59 → 14.0, rounded) |
+| `SYSTEMLOAD` | `SYSTEMLOAD5` | 5 min Avg | Load | SystemLoadTimeChart col 2 |
+| `PROCESS` | `BLOCKEDPROCESS` | Blocked Process | Count | ProcessChart col 2 |
+
+- Other attribute families tried (`NETWORK`, `SWAP`, `INODE`, `PROCESSES`, `CPU_CORE`, `DISKIO`, `AVAILABILITY`, `THROUGHPUT`) answer HTTP 500 "Invalid data provided". Per-core and per-partition series have no `table_data` name and are left out.
+- `unit_of_time`: `1` raw polls (Site24x7 keeps them 30 days), `2` hourly, `3` daily. Hourly rows exist only for hours with data.
+- **URL monitors have no `table_data`.** Their one chart (`LocationResponseTimeChart`) has unnamed columns, so `RESPONSETIME`, which #44939 lists, is **not** in PR 3. It stays out until a named source is found.
+- `/monitors` gives each monitor `monitor_id`, `display_name`, `type` (`SERVER`, `URL`, …), `hostname`, `ipaddress`, `server_type` and `state` (5 = suspended).
+
+### What the customer sees
+
+1. **VM page → Metrics tab and Utilization card:** CPU % and memory % over the chosen window for each VM matched to a Site24x7 server monitor. The disk, core and byte keys say why they are empty: Site24x7 reports disk as a percentage only, and gives no core count or bytes under a name.
+2. **VM fleet view:** the latest CPU % and memory % for each matched VM.
+3. **VM status card:** Connected when a matched monitor has a sample in the last 15 minutes. The other states keep their meaning.
+4. **Nubi, VM chat:** "what was PRD-WEB-PORTAL01's CPU over the last day" is answered from Site24x7.
+
+The disk key cannot be a percentage: no utilisation key takes one, and `DISKUSEDPERCENT` is used only by Nubi.
+
+### VM keys (`site24x7_vm.go`)
+
+| Key | Source |
+|---|---|
+| `cpu_usage_percent` | `CPUUSEDPERCENT` (`report_attribute=CPU`) |
+| `memory_usage_percent` | `MEMUSEDPERCENT` (`report_attribute=MEMORY`) |
+| `vm_fleet_cpu_pct`, `vm_fleet_mem_pct` | `/current_status/type/SERVER` `attributes[cpu]`, `attributes[mem]`, per matched VM |
+| `vm_fleet_identity` (`instance`, `instance_id`, `local_ipv4`), `vm_fleet_hostname` (`instance`, `hostname`) | the matched VM's inventory row, so the UI's `joinFleetMetrics` can join (as `sl1VMFleetResults`) |
+| every other VM key | a note naming why (as `sl1VMRefusals`) |
+
+- **Identity (`s247MatchMonitor`).** The VM's IP (`vm_ip`, or the inventory row's `ip`) is matched to the monitor's `ipaddress`, then its hostname (`vm_hostname` or `name`) to `hostname`, then `display_name` (case-insensitive, short name). It runs against the cached `/monitors` list, `SERVER` monitors only. An identifier matching several monitors falls through to the next identifier; only when every identifier is ambiguous or unmatched does it give no match, with a note naming the ids. This is Orion's rule: another machine's numbers are worse than none. The same function serves the VM keys, the status check and the metric source's `ip` / `host` matchers (below), so the VM page and Nubi cannot disagree.
+- **Wiring.**
+  - `FetchMetricUtilisation` gets a `site24x7` case that answers the `vm` and `vm_fleet` kinds. Kubernetes kinds get the note "Site24x7 monitors servers, not Kubernetes workloads".
+  - `vmMetricsSupported` gains `site24x7`. `vmHostCardSupported` excludes it, because its alerts already carry the PR 2 cards.
+  - `vmMetricsUnsupportedNote` lists Site24x7 among the providers that work.
+  - `CheckVMMetricsStatus` routes `site24x7` to `s247VMStatus`, as `sl1VMStatus`. It never sends the node-agent PromQL.
+  - `utilisationEmptyReason.js` is checked for a provider-named branch; it needs none if the notes carry the reason.
+- **Fleet and status read: one call.** Verified 2026-11-22 on a resumed monitor: `/current_status/type/SERVER` returns, for each up server monitor, `attributes: [{attribute_key: "cpu", attribute_value: 6.5, unit: "%"}, {"mem": 19.01}, {"disk": 13.51}]` and `last_polled_time`. A suspended monitor has neither. One cached call (5 minutes) answers the fleet keys and the status card for every VM, however many there are. The VM list polls every 60 seconds (`VmInventory.tsx`); the 5-minute cache answers four of every five polls.
+- **Status meaning.** Connected when at least one matched monitor's `last_polled_time` is within 15 minutes **and** it carries a CPU or memory value, as SL1's "a sample in the last 15 minutes". The value matters: Site24x7 keeps polling a down server and moving `last_polled_time` on, with every attribute `"-"`. In the E2E, an agent stopped 19 minutes earlier still had a poll time a minute old, and the first build read Connected.
+
+### Metric source (`site24x7_metrics.go`), for Nubi and later Query Metrics
+
+- **Names** are the five `table_data` attributes; values are read from `table_data`, never a chart column. The catalog is a fixed table offered only for `SERVER` monitors.
+- **Query form:** `CPUUSEDPERCENT{monitor="PRD-WEB-PORTAL01"}`, or with `monitor_id`, `ip` or `host` in place of `monitor`. `ip` and `host` resolve through `s247MatchMonitor`, so Nubi can name a VM by the IP it sees in VM chat.
+  - It is parsed with the existing `promQLParser.ParseMetricSelector`: the names are valid identifiers, and `sum(` / `rate(` fail in the parser.
+  - Only `=` is accepted, and a selector needs at least one of `monitor`, `monitor_id`, `ip` or `host`. All of them must resolve to the same single monitor.
+  - At most 4 selectors per request. Each selector's failure goes in its own result's `Error`.
+- **Refusals are errors, never an empty success:**
+  - a `monitor` name matching several monitors (the error names their ids, so the next query uses `monitor_id`);
+  - a non-`SERVER` monitor;
+  - an unknown name;
+  - `!=`, `=~` or `!~`.
+- **Labels offered:** `monitor`, `monitor_id`, `ip` and `host`; each alone identifies a monitor. Series carry all four plus `server_type`.
+- **Label values** come from the cached `/monitors` list and honour `label_matchers` and Nubi's `filter`. `tool_prometheus.go` pushes the filter to the provider for `site24x7`, as it does for `sciencelogic`, so a monitor past the value cap is still found.
+- **Operators:** `_eq`. `WrapAggregate` refuses, as Orion's does.
+- **Window:** ≤ 24 h raw; ≤ 30 days hourly; longer is cut to 30 days with a note. Instant reads the last 15 minutes raw and returns the newest sample. Points are returned as Site24x7 sent them, with no resampling, which is what makes "matches the report" true.
+- **Which connection:** `core.PickServerReachableIntegration(sc, accountId, core.DefaultMetricsProvider, rows)`, as `GetOrionConfigFor`. With several Site24x7 connections linked, the one marked default for metrics wins. `GetSite24x7ConfigForAccount`, which refuses two linked connections, stays the evidence cards' resolver.
+- **The default checkbox applies to VM accounts only, enforced where it is written.** For a user integration, the checkbox writes one value to every linked account (`integration_config.go`), and `writeAccountDefault` clears every other integration's flag on each account it sets. PR 2 asks admins to link the connection to every account the webhook routes to, which may include a Kubernetes cluster. Ticking the box would therefore wipe that cluster's own chosen provider, and unticking would not restore it.
+  - So the save path consults a small registry in `integrations/core`, `defaultAccountTypes[integrationType][column]`, holding `site24x7` → `default_metrics_provider` → `{vm}`.
+  - For a restricted pair, one query reads the linked accounts' `account_type`. The flag is written only for allowed accounts; other accounts, and other integrations' flags on them, are untouched.
+  - The resolver has no special case.
+
+### Quota: a chunked, coalescing cache
+
+The API budget is about 200 calls a day per monitor (support KB; a newer FAQ says no limit; never observed on the trial). One performance call returns one attribute of one monitor.
+
+**Measured on the trial (2026-11-22):**
+- One raw call for a 24-hour window returned every poll. On a dense day it gave 227 rows, the same rows and values as seven one-hour calls over the same span.
+- The newest raw sample was 2.5 minutes old. Two raw rows can share one timestamp.
+- Hourly buckets are stamped at the account's local hour (IST: :30 UTC). The current hour's bucket changes until the hour ends.
+
+**Chunk rules**
+1. Series are stored in chunks keyed by integration, credential hash, monitor, attribute, unit and chunk start. Raw data uses 1-hour UTC chunks; hourly data uses 1-day UTC chunks. A bucket belongs to the chunk holding its timestamp.
+2. A request is widened to chunk boundaries before anything is fetched. The chunks it lacks or holds stale are fetched as one contiguous span, **split into calls of at most the measured span**: 24 hours raw, 30 days hourly. Each answer is split by timestamp and stored. A cold 24-hour read is at most 2 calls; a refresh re-reads only the open tail.
+2a. **Rows are kept as Site24x7 sent them.** An exact duplicate (same timestamp and value) is collapsed. Two rows with one timestamp and different values are both kept, in API order. The acceptance 1 diff applies the same rule.
+3. Each stored chunk records `fetched_at` and its expiry, inside the value (the default `in_memory` cache ignores per-key TTLs).
+4. **A chunk is frozen (kept 24 hours) only if it was fetched after its end plus the settle time:** 15 minutes for raw (6× the measured lag, and over the agent's 5-minute check frequency), and 1 hour 15 minutes for hourly (the last bucket covers the hour after its stamp). Any other chunk keeps for 2 minutes.
+5. **An empty answer is never frozen.** A chunk with no points keeps for 2 minutes whatever its age, because a stopped agent, a suspended monitor and a failed read all look alike.
+6. **singleflight per monitor, attribute and unit**, not per span. A second caller waits, then re-checks the cache, so the VM tab and Nubi asking at once make one call. The shared fetch runs on a detached context (`context.WithoutCancel`, 30-second timeout), as PR 2's token mint and SL1's fleet read do, so a caller navigating away does not cancel it for the others.
+7. There is no manual invalidation. A credential change starts a new key, and the longest wrong answer possible is a frozen chunk that was fetched after the settle time yet still incomplete. That needs a batch later than 15 minutes, which was not seen.
+
+**Other caches:** `/monitors` for 10 minutes; `/current_status/type/SERVER` for 5 minutes.
+
+**Every call is logged** (`site24x7: api call`, with integration, path, status and duration; never the query or token), so the allowance spent can be counted from the api-server log.
+
+**Per pod.** With no Redis (`CACHE_PROVIDER` unset on on-prem installs without `redis.enabled`), every cache and singleflight is per pod, so N API pods can make up to N times the calls. This is a stated limit. Worker pods read no metrics.
+
+| Use | Calls |
+|---|---|
+| VM list open all day (polls every 60 s; fleet gauges + status) | 288 a day per pod, for any number of VMs |
+| A VM's Metrics tab, 24 h, cold | 2–4 (CPU, memory; a window widened past 24 h is split) |
+| The same, refreshed later | 2 (the open tail) |
+| A Nubi run (≤ 10 tool calls) | ≤ 10, fewer where chunks are cached |
+
+The first row is the floor while anyone keeps the VM list open: one server monitor's whole allowance (200) is below it, and two monitors' (400) above it. Whether `/current_status` counts against the per-monitor pool is unknown. The PR records the observed spend (acceptance 8), and the 5-minute fleet cache is the one constant to raise if it does.
+
+### Breakers: interactive reads never silence alert cards
+
+- PR 2's breaker store stays where it is (`eventrule_action_site24x7.go`), with its keys and durations unchanged. New callers (metric source, VM keys, VM status, Nubi) read through it, under the rules SL1 on main uses (`lookupOnly` / `authBreaksOnly`):
+  - Every caller respects an open breaker.
+  - **Refused credentials** trip the integration-wide breaker, whoever sees them first: they are facts about the client.
+  - **A quota refusal seen by an interactive read** (metric source, VM keys, status, Nubi) opens an interactive-only hold for 5 minutes, which interactive reads respect and cards do not. **A quota refusal seen by a card** opens the integration-wide breaker, as in PR 2. So no interactive read can pause cards through a breaker. If the shared pool really is exhausted, cards meet Site24x7's own refusal and show the PR 2 quota notice. No local rule can prevent that; the fleet cache and the chunk rules keep interactive spend small.
+  - An interactive timeout or unreachable error never trips the card's per-account unreachable breaker; the error shows only in the request that met it.
+- **Breaker state is per process.** API pods and `SERVER_ROLE=worker` pods do not share it, which the spec now says plainly.
+- **Unobserved quota answer:** `site24x7client` maps only HTTP 429 to `ErrQuota`. A different "over quota" shape would surface as "not readable" and pause nothing. It stays unverified until a real answer is seen, and the PR says so.
+
+### Registration
+
+- **api-server:**
+  - `getMetricsSource` case `site24x7`.
+  - `explicitDefaultOnly["metrics"]`: the integration is already linked to accounts for webhook routing, so it must never be picked by elimination.
+  - `allProviderCaps` (`SupportsRawQuery`).
+  - `RightsizingUnsupported`, so no pod query reaches it.
+  - `core.DefaultMetricsProvider` in the integration schema: the standard checkbox, and the switch that turns all of the above on for an account.
+- **llm-server:**
+  - `agent_site24x7_metrics.go`, a clone of the SL1 agent with the five names, the one-monitor selector and the refusals.
+  - A `newMetricsAgent` case, and refusal of AI query generation.
+  - `vmMetricsFromSL1` generalised to a provider set, with a Site24x7 prompt block.
+  - `nbctlServedProviders` and `nbctlQueryLanguages`.
+  - The capability catalog (pass-through, read-only), `tool_account_scopes.go`, and the provider-listing tests.
+- **Not in PR 3** (the Kubernetes-screen follow-up): `LogQueryBuilderAutocomplete.jsx` and `LogGenerateQuery.js` lists, `metrics_query_site24x7` query history and its `module_check` migration. The registry audit will list these as the open metrics-scope gaps until then.
+
+### Acceptance (PR 3)
+
+All of it is on the VM test-bed account, with Site24x7 set as its default metrics provider, the trial VM running and its monitor resumed.
+
+1. **Point for point:** the VM page's CPU % for the matched VM over 24 h has the same timestamps and values as Site24x7's Performance report for that window. A script diffs the `get_vm_metrics` answer against a direct API read.
+2. **Keys:** CPU % and memory % render; every other VM key carries its note; the fleet view shows both VMs' latest values.
+3. **Status:** the card says Connected. With the agent stopped for over 15 minutes it says Not reporting, not Connected.
+3a. **Default scope:** start with a Kubernetes account that has its own user-marked metrics default and is also linked to the Site24x7 connection. After the box is ticked and saved, that integration is still the cluster's default in `integrations_cloud_accounts`, its Query Metrics still uses it, and the VM account's flag is set. Covered by a test on the save path (`restrictDefaultAccounts`, mocked database). It is not checked on dev, where it would mean linking the connection to a shared cluster account.
+4. **Identity:** a VM with no matching monitor gets "no Site24x7 server monitor matches …", and two monitors with one IP give the ambiguity note (unit test).
+5. **Nubi:** in VM chat, "what was this VM's CPU over the last day and when did it peak", asked on a VM whose Nudgebee name differs from its Site24x7 display name, answers with the report's peak time and value. The tool calls go to Site24x7 by `ip` (llm-server run locally).
+6. **Source contract (RPC):** a wrong monitor, a URL monitor, a duplicate display name and `!=` each give a per-result error; a 7-day window is hourly.
+7. **Cards are safe:** an interactive timeout and an interactive 429 each leave the next alert's cards unaffected (unit tests on the breaker rules).
+7a. **Chunks:** unit tests for widening to boundaries, the settle rule, never freezing an empty chunk, duplicate timestamps, and two concurrent callers making one call.
+8. **Quota:** the calls spent by steps 1–5 are counted from the request log and recorded. Re-reading step 1 within 2 minutes makes no call; after 2 minutes, one call per attribute.
+
+### Not in PR 3
+
+- Query Metrics, Builder, dashboards and query history for Site24x7: the Kubernetes-screen follow-up.
+- URL monitors' response time (no named series), per-core and per-partition series, disk bytes.
+- AppLogs and Nubi logs: PR 4, #44940.
+
 ## Acceptance (PR 1)
 
 1. **Unit tests**, using real trial payloads as fixtures (scrubbed of tags and IPs):
