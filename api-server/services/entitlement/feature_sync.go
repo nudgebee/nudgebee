@@ -42,7 +42,7 @@ func (s *Service) SyncTenantFeatures(ctx context.Context, tenantID, planID strin
 		_, err := dbm.Db.ExecContext(ctx, `
 			INSERT INTO feature_flag (tenant_id, feature_id, status)
 			VALUES ($1, $2, 'enabled')
-			ON CONFLICT (tenant_id, feature_id) DO UPDATE SET status = 'enabled'
+			ON CONFLICT (tenant_id, feature_id) WHERE account_id IS NULL DO UPDATE SET status = 'enabled'
 		`, tenantID, feature)
 		if err != nil {
 			slog.Error("Failed to enable feature for tenant", "tenantID", tenantID, "feature", feature, "error", err)
