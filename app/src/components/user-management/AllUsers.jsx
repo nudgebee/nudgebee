@@ -32,6 +32,7 @@ import { safeJSONParse } from 'src/utils/common';
 import { builtInRoleLabel } from '@lib/systemRoleGrants';
 import { PROVIDER_GRANT_MODULE_PREFIX } from '@lib/integrationProviderGrants';
 import { ds } from 'src/utils/colors';
+import RefreshButton from '@shared/buttons/RefreshButton';
 
 const MAX_VISIBLE_CUSTOM_ROLES = 2;
 
@@ -798,14 +799,15 @@ const AllUsers = () => {
       <ListingLayout id='box-all-users'>
         <ListingLayout.Toolbar
           actions={
-            canManage('users', 'Write') ? (
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                <TourLauncher tourId='create-user' label='How to add a user' />
+            <>
+              {canManage('users', 'Write') ? <TourLauncher tourId='create-user' label='How to add a user' /> : undefined}
+              <RefreshButton id='all-users-refresh' size='md' onRefresh={fetchUsers} loading={loading} />
+              {canManage('users', 'Write') ? (
                 <DsButton id='new-user' tone='primary' size='md' onClick={() => setAddUserModalVisible(true)}>
                   Add New User
                 </DsButton>
-              </Box>
-            ) : undefined
+              ) : undefined}
+            </>
           }
         >
           <FilterDropdown

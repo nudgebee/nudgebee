@@ -42,6 +42,8 @@ import {
 } from './common';
 import { toast as snackbar } from '@ui/Toast';
 import { Card } from '@ui/Card';
+import RefreshButton from '@shared/buttons/RefreshButton';
+import useRefresh from '@hooks/useRefresh';
 
 const headers = [
   'User',
@@ -168,6 +170,7 @@ export const AuditsTable = () => {
   const [accountFilter, setAccountFilter] = useState([]);
   const [selectedAccount, setSelectedAccount] = useState(linked.accountId);
   const [loading, setLoading] = useState(false);
+  const { refreshKey, refresh, beginRequest } = useRefresh();
   const [dateRange, setDateRange] = useState({
     startDate: linked.startDate ?? getSpecificTime(1440),
     endDate: linked.endDate ?? new Date().getTime(),
@@ -580,10 +583,14 @@ export const AuditsTable = () => {
       setData([]);
       setTotalRows(0);
       if (usersLoaded) {
+        // Every filter here is user-driven, so a slow response must not land on
+        // top of a newer one.
+        const req = beginRequest('audits');
         setLoading(true);
         apiAudits
           .listAudits(limit, offset, query)
           .then((res) => {
+            if (req.superseded) return;
             setLoading(false);
             let data = res.data?.audits?.map((item) => {
               // Machine/service-initiated audits (e.g. agent-run K8s tasks) carry no
@@ -685,6 +692,7 @@ export const AuditsTable = () => {
             setTotalRows(res.data?.count);
           })
           .catch((_error) => {
+            if (req.superseded) return;
             setLoading(false);
             snackbar.error('Failed to fetch audits');
           });
@@ -703,6 +711,7 @@ export const AuditsTable = () => {
       dateRange.startDate,
       dateRange.endDate,
       usersLoaded,
+      refreshKey,
     ],
     []
   );
@@ -741,6 +750,7 @@ export const AuditsTable = () => {
               sx={{ height: '32px' }}
             />
             <DownloadButton onClick={() => ({ tableId: auditsTableId })} />
+            <RefreshButton id='audit-log-refresh' onRefresh={refresh} loading={loading} />
           </>
         }
       >

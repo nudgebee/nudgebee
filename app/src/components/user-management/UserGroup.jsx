@@ -26,6 +26,7 @@ import { PROVIDER_GRANT_MODULE_PREFIX } from '@lib/integrationProviderGrants';
 import PropTypes from 'prop-types';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from 'src/utils/colors';
+import RefreshButton from '@shared/buttons/RefreshButton';
 
 const MAX_VISIBLE_CUSTOM_ROLES = 2;
 
@@ -556,11 +557,14 @@ function UserGroup({ groupNames = [], onUserUpdate }) {
         {!isDrilldown && (
           <ListingLayout.Toolbar
             actions={
-              canManage('usergroups', 'Write') ? (
-                <DsButton id='new-user-group' tone='primary' size='md' onClick={handleAddGroupModal}>
-                  Add User Group
-                </DsButton>
-              ) : undefined
+              <>
+                <RefreshButton id='user-groups-refresh' size='md' onRefresh={fetchUserGroups} loading={loading} />
+                {canManage('usergroups', 'Write') ? (
+                  <DsButton id='new-user-group' tone='primary' size='md' onClick={handleAddGroupModal}>
+                    Add User Group
+                  </DsButton>
+                ) : undefined}
+              </>
             }
           >
             <CustomSearch
