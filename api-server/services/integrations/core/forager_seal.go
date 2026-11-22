@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/lib/pq"
 	"golang.org/x/crypto/nacl/box"
@@ -89,7 +90,9 @@ type ForagerAuth struct {
 	// TokenKey holds the bearer or custom_header token.
 	TokenKey string
 	// Header and Prefix name the custom_header and what precedes the token
-	// in its value ("Authorization", "ApiKey ").
+	// in its value ("Authorization", "ApiKey "). Prefix may name config
+	// values as {key} ("Bearer {customer_id} "); a value with a control
+	// character (CR, LF, …) is refused, so it cannot add a header.
 	Header, Prefix string
 	// Headers are custom_headers: header name → config key of its value.
 	Headers map[string]string
@@ -100,6 +103,10 @@ type ForagerAuth struct {
 	// Authorization passes through to the forager instead of being stripped.
 	// Type must be "" — the forager adds no credential of its own.
 	ClientAuth bool
+	// Probe, when set, replaces the entry's Probe for this auth type: a
+	// provider whose auth types reach different APIs, or where one of them
+	// has nothing for the forager to prove (a login step the server runs).
+	Probe *ForagerProbe
 }
 
 // ForagerProbe is a provider's credential check: a fixed API path, plus
@@ -265,13 +272,23 @@ func ForagerConfigKeys(integrationType string) ([]string, bool) {
 			add(k)
 		}
 	}
-	if e.Probe != nil {
-		for _, k := range e.Probe.HeaderKeys {
+	addProbe := func(p *ForagerProbe) {
+		if p == nil {
+			return
+		}
+		for _, k := range p.HeaderKeys {
 			add(k)
 		}
-		for _, m := range probePlaceholder.FindAllStringSubmatch(e.Probe.Path, -1) {
+		for _, m := range probePlaceholder.FindAllStringSubmatch(p.Path, -1) {
 			add(m[1])
 		}
+	}
+	addProbe(e.Probe)
+	for _, a := range e.AuthTypes {
+		for _, m := range probePlaceholder.FindAllStringSubmatch(a.Prefix, -1) {
+			add(m[1])
+		}
+		addProbe(a.Probe)
 	}
 	keys := make([]string, 0, len(seen))
 	for k := range seen {
@@ -371,8 +388,12 @@ func buildForagerConfig(integrationType string, entry ForagerAuthEntry, values m
 		if token == "" {
 			return nil, nil, fmt.Errorf("%s is required for %s auth", auth.TokenKey, authIn)
 		}
+		prefix, err := expandHeaderPrefix(auth.Prefix, values)
+		if err != nil {
+			return nil, nil, err
+		}
 		config["auth_type"] = "custom_header"
-		creds["custom_header_name"], creds["custom_header_value"] = auth.Header, auth.Prefix+token
+		creds["custom_header_name"], creds["custom_header_value"] = auth.Header, prefix+token
 	case auth.Type == "custom_headers":
 		headers := map[string]string{}
 		for name, key := range auth.Headers {
@@ -392,14 +413,18 @@ func buildForagerConfig(integrationType string, entry ForagerAuthEntry, values m
 	if entry.TLSSkipVerifyKey != "" && strings.EqualFold(strings.TrimSpace(values[entry.TLSSkipVerifyKey]), "true") {
 		config["tls_skip_verify"] = true
 	}
-	if entry.Probe != nil {
-		path, err := expandProbePath(entry.Probe.Path, values)
+	probeSpec := entry.Probe
+	if auth.Probe != nil {
+		probeSpec = auth.Probe
+	}
+	if probeSpec != nil {
+		path, err := expandProbePath(probeSpec.Path, values)
 		if err != nil {
 			return nil, nil, err
 		}
 		probe := map[string]any{"path": path}
 		headers := map[string]any{}
-		for name, key := range entry.Probe.HeaderKeys {
+		for name, key := range probeSpec.HeaderKeys {
 			if v := strings.TrimSpace(values[key]); v != "" {
 				headers[name] = v
 			}
@@ -412,14 +437,26 @@ func buildForagerConfig(integrationType string, entry ForagerAuthEntry, values m
 	return config, creds, nil
 }
 
-var probePlaceholder = regexp.MustCompile(`\{([a-z0-9_]+)\}`)
+// probePlaceholder is {key}, or {key:first} for the first entry of a
+// comma-separated value (Observe's log_dataset_id may list several).
+var probePlaceholder = regexp.MustCompile(`\{([a-z0-9_]+)(:first)?\}`)
+
+// placeholderValue resolves one placeholder match against config values.
+func placeholderValue(m string, values map[string]string) (key, value string) {
+	sub := probePlaceholder.FindStringSubmatch(m)
+	key, value = sub[1], strings.TrimSpace(values[sub[1]])
+	if sub[2] != "" {
+		first, _, _ := strings.Cut(value, ",")
+		value = strings.TrimSpace(first)
+	}
+	return key, value
+}
 
 // expandProbePath fills a probe path's {key} placeholders from config values.
 func expandProbePath(path string, values map[string]string) (string, error) {
 	var missing string
 	out := probePlaceholder.ReplaceAllStringFunc(path, func(m string) string {
-		key := m[1 : len(m)-1]
-		v := strings.TrimSpace(values[key])
+		key, v := placeholderValue(m, values)
 		if v == "" && missing == "" {
 			missing = key
 		}
@@ -427,6 +464,28 @@ func expandProbePath(path string, values map[string]string) (string, error) {
 	})
 	if missing != "" {
 		return "", fmt.Errorf("%s is required", missing)
+	}
+	return out, nil
+}
+
+// expandHeaderPrefix fills a custom_header prefix's {key} placeholders from
+// config values. Unlike a probe path nothing is escaped, so a value holding a
+// control character is refused: a CR or LF would let it inject a header.
+func expandHeaderPrefix(prefix string, values map[string]string) (string, error) {
+	var bad error
+	out := probePlaceholder.ReplaceAllStringFunc(prefix, func(m string) string {
+		key, v := placeholderValue(m, values)
+		switch {
+		case bad != nil:
+		case v == "":
+			bad = fmt.Errorf("%s is required", key)
+		case strings.ContainsFunc(v, unicode.IsControl):
+			bad = fmt.Errorf("%s must not contain control characters", key)
+		}
+		return v
+	})
+	if bad != nil {
+		return "", bad
 	}
 	return out, nil
 }

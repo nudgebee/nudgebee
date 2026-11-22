@@ -58,6 +58,10 @@ var dualModeProxyMapping = map[string]struct {
 	"dynatrace":         {ProxyType: "http-proxy", DbType: ""},
 	// Splunk Observability Cloud: the api.<realm> host only.
 	"splunk_observability_platform": {ProxyType: "http-proxy", DbType: ""},
+	// The login-flow hybrid: the datasource holds no credentials; the server
+	// logs in and sends the short-lived token per request.
+	"observe":            {ProxyType: "http-proxy", DbType: ""},
+	"azure_app_insights": {ProxyType: "http-proxy", DbType: ""},
 }
 
 // singleInstanceDualModeTypes are dual-mode types that keep the one-per-account
@@ -84,6 +88,8 @@ var singleInstanceDualModeTypes = map[string]bool{
 	"newrelic":                      true,
 	"dynatrace":                     true,
 	"splunk_observability_platform": true,
+	"observe":                       true,
+	"azure_app_insights":            true,
 }
 
 // prometheusProxyAuthTypes maps the integration's auth_type values to the

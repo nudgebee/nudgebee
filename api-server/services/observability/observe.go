@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"nudgebee/services/common"
+	"net/http"
 	"nudgebee/services/integrations"
 	"nudgebee/services/query"
 	"nudgebee/services/security"
@@ -303,13 +303,6 @@ func (s *ObserveSource) QueryLogs(ctx *security.RequestContext, fetchLogRequest 
 	ctx.GetLogger().Info("observe: executing observe log query", "query", observeQuery)
 
 	observ := integrations.Observe{}
-	if err != nil {
-		return nil, fmt.Errorf("failed to get observe configs: %w", err)
-	}
-	token, err := observ.GetToken(obsrvCnf)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get token: %w", err)
-	}
 	rowCount := "1000"
 	if fetchLogRequest.Limit > 0 {
 		rowCount = strconv.Itoa(fetchLogRequest.Limit)
@@ -374,12 +367,12 @@ func (s *ObserveSource) QueryLogs(ctx *security.RequestContext, fetchLogRequest 
 		"startTime": time.UnixMilli(fetchLogRequest.StartTime).UTC().Format(time.RFC3339),
 		"endTime":   time.UnixMilli(fetchLogRequest.EndTime).UTC().Format(time.RFC3339)}
 	headers := map[string]string{
-		"Content-Type":  "application/json",
-		"Accept":        "application/x-ndjson",
-		"Authorization": fmt.Sprintf("Bearer %s %s", obsrvCnf.CustomerID, token),
+		"Content-Type": "application/json",
+		"Accept":       "application/x-ndjson",
 	}
-	jsonBody := common.HttpWithJsonBody(logApiRequest)
-	res, err := common.HttpPost(executeQueryURL, common.HttpWithHeaders(headers), common.HttpWithQueryParams(params), jsonBody)
+	// Do adds the credentials (or leaves them to the proxy agent) and sends
+	// the request through the agent in connection_mode=vm_agent.
+	res, err := observ.Do(obsrvCnf, http.MethodPost, executeQueryURL, headers, params, logApiRequest)
 	if err != nil {
 		ctx.GetLogger().Error("observe: failed to execute observe log query", "error", err)
 		return nil, fmt.Errorf("failed to execute observe log query: %w", err)
@@ -457,10 +450,6 @@ func (s *ObserveSource) QueryLabels(ctx *security.RequestContext, fetchLogReques
 		return nil, fmt.Errorf("failed to get observe configs: %w", err)
 	}
 	observe := integrations.Observe{}
-	token, err := observe.GetToken(observeConf)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get token: %w", err)
-	}
 
 	url := fmt.Sprintf("%s/v1/meta?queryName=DatasetSearch", observe.BaseURL(observeConf))
 
@@ -477,12 +466,10 @@ func (s *ObserveSource) QueryLabels(ctx *security.RequestContext, fetchLogReques
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
 	headers := map[string]string{
-		"Content-Type":  "application/json",
-		"Authorization": fmt.Sprintf("Bearer %s %s", observeConf.CustomerID, token),
+		"Content-Type": "application/json",
 	}
 
-	jsonBody := common.HttpWithJsonBody(payload)
-	res, err := common.HttpPost(url, common.HttpWithHeaders(headers), jsonBody)
+	res, err := observe.Do(observeConf, http.MethodPost, url, headers, nil, payload)
 	if err != nil {
 		ctx.GetLogger().Error("error making request", "error", err)
 		return nil, fmt.Errorf("error making request: %w", err)

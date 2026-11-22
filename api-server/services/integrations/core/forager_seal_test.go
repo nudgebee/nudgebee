@@ -719,3 +719,70 @@ func TestBuildForagerConfig_Pinot(t *testing.T) {
 	_, _, err = buildForagerConfig("pinot", pinot, map[string]string{"pinot_url": "https://pinot.internal:9000", "auth_type": "none"})
 	assert.ErrorContains(t, err, "pinot_table is required", "the probe needs the table")
 }
+
+// A custom_header prefix may name config values; they are filled in as-is,
+// and a value that could add a header is refused.
+func TestBuildForagerConfig_PrefixPlaceholders(t *testing.T) {
+	entry := ForagerAuthEntry{URLKey: "u", AuthTypes: map[string]ForagerAuth{"": {Type: "custom_header",
+		Header: "Authorization", Prefix: "Bearer {customer_id} ", TokenKey: "tok"}}}
+	config, creds, err := buildForagerConfig("x", entry, map[string]string{"u": "https://h", "customer_id": " 1234 ", "tok": "t"})
+	require.NoError(t, err)
+	assert.Equal(t, "custom_header", config["auth_type"])
+	assert.Equal(t, map[string]string{"custom_header_name": "Authorization", "custom_header_value": "Bearer 1234 t"}, creds)
+
+	for _, bad := range []string{"12\r\nX-Evil: 1", "12\nX", "12\x00", "12\t3"} {
+		_, _, err = buildForagerConfig("x", entry, map[string]string{"u": "https://h", "customer_id": bad, "tok": "t"})
+		assert.ErrorContains(t, err, "customer_id must not contain control characters", "%q", bad)
+	}
+	_, _, err = buildForagerConfig("x", entry, map[string]string{"u": "https://h", "tok": "t"})
+	assert.ErrorContains(t, err, "customer_id is required")
+
+	got, err := expandHeaderPrefix("ApiKey ", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "ApiKey ", got, "a prefix without placeholders is unchanged")
+}
+
+// An auth type's own probe replaces the entry's; one without keeps it.
+func TestBuildForagerConfig_PerAuthProbe(t *testing.T) {
+	entry := ForagerAuthEntry{URLKey: "u", AuthTypeKey: "auth", Probe: &ForagerProbe{Path: "/entry"},
+		AuthTypes: map[string]ForagerAuth{
+			"token": {Type: "bearer", TokenKey: "tok", Probe: &ForagerProbe{Path: "/v1/dataset/{ds}"}},
+			"other": {Type: "bearer", TokenKey: "tok"},
+		}}
+	config, _, err := buildForagerConfig("x", entry, map[string]string{"u": "https://h", "auth": "token", "tok": "t", "ds": "42"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"path": "/v1/dataset/42"}, config["probe"])
+	_, _, err = buildForagerConfig("x", entry, map[string]string{"u": "https://h", "auth": "token", "tok": "t"})
+	assert.ErrorContains(t, err, "ds is required")
+	config, _, err = buildForagerConfig("x", entry, map[string]string{"u": "https://h", "auth": "other", "tok": "t"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"path": "/entry"}, config["probe"])
+
+	noProbe := ForagerAuthEntry{URLKey: "u", AuthTypes: map[string]ForagerAuth{"": {}}}
+	config, creds, err := buildForagerConfig("x", noProbe, map[string]string{"u": "https://h"})
+	require.NoError(t, err, "the login-flow hybrid: no credentials, no probe")
+	assert.NotContains(t, config, "probe")
+	assert.NotContains(t, config, "auth_type")
+	assert.Empty(t, creds)
+}
+
+// Keys named in a prefix or an auth type's probe are config keys too.
+func TestForagerConfigKeys_PrefixAndAuthProbe(t *testing.T) {
+	const name = "test_prefix_probe_keys"
+	foragerAuthTypes[name] = ForagerAuthEntry{URLKey: "u", AuthTypeKey: "auth", AuthTypes: map[string]ForagerAuth{
+		"token": {Type: "custom_header", Header: "Authorization", Prefix: "Bearer {customer_id} ", TokenKey: "tok",
+			Probe: &ForagerProbe{Path: "/v1/dataset/{ds}", HeaderKeys: map[string]string{"X-Tenant": "tenant"}}},
+	}}
+	t.Cleanup(func() { delete(foragerAuthTypes, name) })
+	keys, ok := ForagerConfigKeys(name)
+	require.True(t, ok)
+	assert.Equal(t, []string{"auth", "customer_id", "ds", "tenant", "tok", "u"}, keys)
+}
+
+func TestExpandProbePath_First(t *testing.T) {
+	got, err := expandProbePath("/v1/dataset/{ids:first}", map[string]string{"ids": " 41000001 , 41000002"})
+	require.NoError(t, err)
+	assert.Equal(t, "/v1/dataset/41000001", got)
+	_, err = expandProbePath("/v1/dataset/{ids:first}", map[string]string{"ids": " , 2"})
+	assert.ErrorContains(t, err, "ids is required")
+}
