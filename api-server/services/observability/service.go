@@ -381,6 +381,9 @@ func getLogSource(provider, integrationSource string) (LogSource, error) {
 	// Self-hosted SolarWinds Platform (Orion): Log Analyzer lines over SWIS.
 	case provider == "orion" && integrationSource == "user":
 		return &OrionLogSource{}, nil
+	// Site24x7 AppLogs, one search per log type (site24x7_logs.go).
+	case provider == "site24x7" && integrationSource == "user":
+		return &Site24x7LogSource{}, nil
 		// hive:agent is intentionally NOT wired here yet — the relay-mode
 		// `HiveSource` is implemented but the matching `hive_query` /
 		// `hive_schema` actions don't exist in nudgebee-agent yet. Returning
@@ -607,6 +610,9 @@ func getMetricsSource(provider, integrationSource string) (MetricSource, error) 
 // server monitors only.
 var explicitDefaultOnly = map[string]map[string]bool{
 	"metrics": {"signoz": true, "sciencelogic": true, "site24x7": true},
+	// Site24x7 AppLogs serve an account only where marked its default log provider:
+	// the connection is linked to every account its webhook routes to.
+	"logs": {"site24x7": true},
 }
 
 // servesOnlyAsExplicitDefault reports whether provider must be the marked default

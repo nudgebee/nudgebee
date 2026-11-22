@@ -914,6 +914,16 @@
     - Whether `/current_status` counts against the per-monitor pool, and Site24x7's real quota answer, are unobserved.
     - Query Metrics and Builder support follows in a separate PR.
   - **Reconsider if:** Site24x7 publishes a quota API or per-call costs; a batch later than 15 minutes is ever seen; or a Kubernetes customer needs Query Metrics first.
+- **[2026-11] Site24x7 AppLogs ship as an opt-in VM Logs tab source, with no alert card and no Nubi path yet (#44935 / #44940, `/challenge` two rounds, REVISE then PROCEED; spec `docs/site24x7-integration-spec.md` PR 4)**:
+  - **Scope.** Chose the VM Logs tab and Agent Details status only, opt-in through `explicitDefaultOnly["logs"]` and a VM-only `default_log_provider`. The rejected scope also had the generic "Host logs" alert card and Nubi VM logs.
+    - Why: AppLogs answers one log type per call, so the card cost up to 8 calls per alert at about 1,000 alerts a day, and AppLogs' share of the API allowance is unknown.
+    - No VM account has a logs tool in Nubi today, Orion's included, which is a provider-agnostic gap for its own PR.
+    - `vmHostLogsCardSupported` keeps the card off for Site24x7.
+  - **No silent wrong answers.** AppLogs answers `not (…)`, a second log type and a field the type lacks with HTTP 200 and no rows. So the source never sends them: negation is pushed down to `!=`, `notin` and `NOTCONTAINS`; types are read one per call and merged by `_zl_timestamp`; and each type's clause is folded (a positive condition on a missing field is false, a negative one true) before it is rendered.
+  - **Operators.** `_icontains` is whole-word `CONTAINS`, and `_contains` is a case-sensitive `LIKE` over the first 100 characters. A case-insensitive substring does not exist, so `_ilike` is refused. The shared operator catalog cannot say this per provider, so the sample query and setup guide do.
+  - **Time zone.** Search paths take wall-clock time in the account's zone, which only a search answer names. It is learned from a window 40 to 14 hours ago in UTC wall-clock time, which is in the past for every zone. Reads refuse rather than guess when it cannot be learned.
+  - **Scopes.** AppLogs need `Site24x7.Operations.Read`, which PR 2's token does not carry; the E2E found every `/applog/*` call answering 401. Logs therefore mint their own token with that scope, keyed apart. A refusal pauses logs only, so a Self Client that cannot be granted it never silences the alert cards.
+  - **Reconsider if:** Site24x7 exposes the account zone or a multi-type search, or AppLogs is shown not to draw on the per-monitor allowance (then the alert card can be turned on).
 
 ## What We've Tried and Won't Try Again
 

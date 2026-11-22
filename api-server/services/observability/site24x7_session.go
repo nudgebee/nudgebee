@@ -12,6 +12,7 @@ import (
 
 	"nudgebee/services/common"
 	"nudgebee/services/integrations"
+	"nudgebee/services/integrations/core"
 	"nudgebee/services/integrations/site24x7client"
 	"nudgebee/services/security"
 )
@@ -56,16 +57,18 @@ type s247API interface {
 	Monitors(ctx context.Context) ([]site24x7client.Monitor, error)
 	ServerStatuses(ctx context.Context) ([]site24x7client.ServerStatus, error)
 	AttributeSeries(ctx context.Context, monitorID string, a site24x7client.Attribute, start, end time.Time, unit int) ([]site24x7client.Point, error)
+	LogTypes(ctx context.Context) ([]site24x7client.LogType, error)
+	SearchLogs(ctx context.Context, query, start, end string, from, to int, asc bool) (site24x7client.LogSearch, error)
 }
 
 // Seams so tests need no Site24x7 and no database.
 var (
-	s247MetricsConfig        = integrations.GetSite24x7MetricsConfig
-	s247NewAPI               = func(cfg site24x7client.Config) (s247API, error) { return site24x7client.New(cfg) }
-	s247Cache         s247KV = sharedS247Metrics{}
-	s247Interactive          = &s247Holds{until: map[string]time.Time{}}
-	s247Flight        singleflight.Group
-	s247Configs       = &s247ConfigCache{entries: map[string]s247ConfigEntry{}}
+	s247ConfigFor          = integrations.GetSite24x7ConfigFor
+	s247NewAPI             = func(cfg site24x7client.Config) (s247API, error) { return site24x7client.New(cfg) }
+	s247Cache       s247KV = sharedS247Metrics{}
+	s247Interactive        = &s247Holds{until: map[string]time.Time{}}
+	s247Flight      singleflight.Group
+	s247Configs     = &s247ConfigCache{entries: map[string]s247ConfigEntry{}}
 )
 
 // s247KV is the cache the series, monitors and statuses live in. Every value
@@ -118,7 +121,17 @@ type s247Session struct {
 	accountID string
 	cfg       site24x7client.Config
 	api       s247API
+	// logs is set for an AppLogs session: its token carries LogsScopes, and a
+	// credential refusal pauses logs only (s247LogsHold), never the alert cards.
+	logs bool
 }
+
+// s247LogsHold keys the logs-only hold of an integration.
+func s247LogsHold(integrationID string) string { return integrationID + "|logs" }
+
+// errS247LogsScope explains a refused AppLogs read: the usual cause is the
+// Self Client lacking Operations.Read, which the other surfaces do not need.
+var errS247LogsScope = errors.New("Site24x7 refused the AppLogs read: the Zoho Self Client needs the Site24x7.Operations.Read scope for logs, besides Admin.Read and Reports.Read")
 
 // errS247Paused is returned while a breaker or hold is open.
 var errS247Paused = errors.New("Site24x7 calls for this connection are paused for a few minutes after a refused credential or the API limit")
@@ -126,12 +139,32 @@ var errS247Paused = errors.New("Site24x7 calls for this connection are paused fo
 // openS247Session resolves the account's metrics connection and refuses while a
 // breaker is open.
 func openS247Session(ctx *security.RequestContext, accountID string) (*s247Session, error) {
+	return openS247SessionFor(ctx, accountID, core.DefaultMetricsProvider)
+}
+
+// openS247LogsSession resolves the account's logs connection, which may be a
+// different Site24x7 connection from its metrics one.
+func openS247LogsSession(ctx *security.RequestContext, accountID string) (*s247Session, error) {
+	return openS247SessionFor(ctx, accountID, core.DefaultLogProvider)
+}
+
+// openS247SessionFor resolves the connection marked default for one signal
+// (core.DefaultMetricsProvider or core.DefaultLogProvider) and refuses while a
+// breaker is open.
+func openS247SessionFor(ctx *security.RequestContext, accountID, defaultFor string) (*s247Session, error) {
 	if accountID == "" {
 		return nil, errors.New("site24x7: account id is required")
 	}
-	cfg, err := s247Configs.get(ctx, accountID)
+	cfg, err := s247Configs.get(ctx, accountID, defaultFor)
 	if err != nil {
 		return nil, err
+	}
+	logs := defaultFor == core.DefaultLogProvider
+	if logs {
+		cfg.Scopes = site24x7client.LogsScopes
+		if s247Interactive.open(s247LogsHold(cfg.IntegrationID)) {
+			return nil, errS247LogsScope
+		}
 	}
 	if s247Shared.open(cfg.IntegrationID, cfg.IntegrationID+"|"+accountID) || s247Interactive.open(cfg.IntegrationID) {
 		return nil, errS247Paused
@@ -140,15 +173,15 @@ func openS247Session(ctx *security.RequestContext, accountID string) (*s247Sessi
 	if err != nil {
 		return nil, err
 	}
-	return &s247Session{accountID: accountID, cfg: cfg, api: api}, nil
+	return &s247Session{accountID: accountID, cfg: cfg, api: api, logs: logs}, nil
 }
 
-func (c *s247ConfigCache) get(ctx *security.RequestContext, accountID string) (site24x7client.Config, error) {
+func (c *s247ConfigCache) get(ctx *security.RequestContext, accountID, defaultFor string) (site24x7client.Config, error) {
 	tenant := ""
 	if sc := ctx.GetSecurityContext(); sc != nil {
 		tenant = sc.GetTenantId()
 	}
-	key := tenant + "|" + accountID
+	key := tenant + "|" + accountID + "|" + defaultFor
 	now := s247Now()
 	c.mu.Lock()
 	if e, ok := c.entries[key]; ok && now.Sub(e.at) < s247SessionConfigTTL {
@@ -156,7 +189,7 @@ func (c *s247ConfigCache) get(ctx *security.RequestContext, accountID string) (s
 		return e.cfg, e.err
 	}
 	c.mu.Unlock()
-	cfg, err := s247MetricsConfig(ctx, accountID)
+	cfg, err := s247ConfigFor(ctx, accountID, defaultFor)
 	c.mu.Lock()
 	c.entries[key] = s247ConfigEntry{cfg: cfg, err: err, at: now}
 	c.mu.Unlock()
@@ -166,6 +199,9 @@ func (c *s247ConfigCache) get(ctx *security.RequestContext, accountID string) (s
 // note applies the interactive breaker rules to a failed call.
 func (s *s247Session) note(err error) {
 	switch {
+	case errors.Is(err, site24x7client.ErrCredentials) && s.logs:
+		// Most likely the logs scope, which the cards do not use: pause logs only.
+		s247Interactive.hold(s247LogsHold(s.cfg.IntegrationID))
 	case errors.Is(err, site24x7client.ErrCredentials):
 		s247Shared.trip(err, s.cfg.IntegrationID, s.accountID)
 	case errors.Is(err, site24x7client.ErrQuota):

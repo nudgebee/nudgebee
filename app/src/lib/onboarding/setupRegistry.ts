@@ -82,6 +82,7 @@ export const LOGS_PROVIDERS: OnboardingProviderDef[] = [
   { route: 'SPLUNK_ENTERPRISE', label: 'Splunk Enterprise', types: ['splunk_enterprise'] },
   { route: 'CUBEAPM', label: 'CubeAPM', types: ['cubeapm'] },
   { route: 'ORION', label: 'SolarWinds Platform (Orion)', types: ['orion'] },
+  { route: 'SITE24X7', label: 'Site24x7', types: ['site24x7'] },
 ];
 
 export const TRACES_PROVIDERS: OnboardingProviderDef[] = [

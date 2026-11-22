@@ -551,6 +551,129 @@ All of it is on the VM test-bed account, with Site24x7 set as its default metric
 - URL monitors' response time (no named series), per-core and per-partition series, disk bytes.
 - AppLogs and Nubi logs: PR 4, #44940.
 
+## PR 4: Site24x7 AppLogs on the VM Logs tab
+
+Issue: #44940. Stacked on PR 3 (#44967). `/challenge`: round 1 REVISE, round 2 PROCEED with the amendments below folded in. The user chose this cut on 2026-11-23: **the VM Logs tab and its status only**, opt-in. The alert "Host logs" card stays off for Site24x7, and Nubi logs on VM accounts become their own PR for every provider, since no VM account has a logs tool today, Orion's included. Analog: Orion's Log Analyzer source (`orion_logs.go`).
+
+### What Site24x7 answers (verified on the trial, 2026-11-23)
+
+`GET /applog/search/{start}/{end}/{from}-{to}/{asc|desc}?query=<q>`, read scope only.
+
+- **Time.** `start` and `end` are `DD-MM-YYYY HH:mm:ss` in the **Site24x7 account's time zone**. The answer names that zone (`"timezone": "Asia/Kolkata"`); no other read API exposes it. Epoch and ISO forms are refused or come back empty. Each row carries `_zl_timestamp`, epoch milliseconds, which is exact.
+- **Paging.** `from-to` is 1-based; 1–1000 was served whole, and both `asc` and `desc` work. `numFound` gives the total.
+- **Rows.** Custom log types carry the fields of their pattern in lower case (`host`, `process`, `message`), plus `_zl_*` metadata. The built-in **Infrastructure Events** log type (on every account, and the only one a fresh account has) carries `monitorid`, `ipaddress`, `sourcename`, `severity`, `eventtype`, `layer` and `message`, with no `host`.
+- **A query must start with one log type**, by its display name: `logtype="NB Syslog" and …`. A query without one is refused (HTTP 500).
+- **Log types are listed** by `GET /applog/logtypes` (custom ones only; Infrastructure Events is always there), each with its `log_pattern` (`$DateTime:date$ $Host$ $Process$: $Message$`), whose `$Name$` tokens are its fields in lower case.
+- **The zone is named by any answer for a past window, even an empty one**, but not for a window in the account's future.
+- `groupby` returns no values through this API, so distinct values cannot be read from it.
+- **AppLogs need the `Site24x7.Operations.Read` scope.** With only `Admin.Read` and `Reports.Read` (PR 2's scopes) every `/applog/*` call answers 401. Found in the E2E: the spike's own helper had always asked for more scopes.
+- **The log profile's time zone decides each row's timestamp.** A profile set to IST on a server that logs in UTC files every line 5.5 hours early. This is customer configuration; the setup guide says to match it.
+
+**Operators, probed on 18 marker lines among 2,012 rows:**
+
+| Query | Result | Use |
+|---|---|---|
+| `f="v"`, `f!="v"` | exact, **case-sensitive** | `_eq`, `_neq` |
+| `f in("a","b")`, `f notin("a")` | as documented | `_in`, `_nin` |
+| `f CONTAINS "v"` | **whole tokens**, case-insensitive (`alph` finds nothing; `p.yment` works) | `_icontains` |
+| `f NOTCONTAINS "v"` | the complement of CONTAINS | `_nicontains` |
+| `f STARTSWITH "v"` | works | `_starts_with` if the vocabulary has it; else not offered |
+| `f LIKE "a*b"` | `*` wildcard, **case-sensitive**, first 100 characters only | `_like` (with `%` rewritten to `*`) |
+| `and`, `or`, `( )` | work | `_and`, `_or` |
+| `not ( … )`, `DOES NOT CONTAIN`, `NOT CONTAINS` | **200 with no rows: a silent wrong answer** | never sent |
+| two log types (`or`, `in`) | **empty, or refused** | never sent: one call per log type |
+| a field the log type lacks (`=`, `CONTAINS`) | **200 with no rows** | never sent: the type is skipped |
+| `message CONTAINS "ERROR"` / `LIKE "*error*"` / `LIKE "*ERROR*"` | 10 / 8 / 0 rows | no case-insensitive substring exists |
+
+### Opt-in only
+
+- `explicitDefaultOnly["logs"]` gains `site24x7`. A linked Site24x7 connection serves logs only where it is marked `default_log_provider`; it never becomes a candidate by elimination, so an account with one log store keeps it. Test: linked but unmarked, the account's provider is unchanged.
+- `core.DefaultLogProvider` joins the schema, and `defaultAccountTypes` gains `site24x7` → `default_log_provider` → `{vm}`.
+- **Logs use a token of their own.** A logs session asks for `LogsScopes` (PR 2's scopes plus `Operations.Read`) on a token keyed apart from the metrics and card token. So a Self Client that cannot be granted `Operations.Read` loses logs only.
+  - A credential refusal on a logs read opens a logs-only hold, with the message "the Zoho Self Client needs the Site24x7.Operations.Read scope". It never trips the integration-wide breaker the cards respect.
+  - With the log-provider box ticked, Test Connection also reads `/applog/logtypes` with those scopes and says so if it fails.
+- **The session takes its scope.** `openS247Session(ctx, account, scope)` picks the connection marked default for that signal (`PickServerReachableIntegration` with `DefaultMetricsProvider` or `DefaultLogProvider`); the config cache key includes the scope. All PR 4 reads are interactive, so PR 3's rules apply unchanged. That includes a `logs` action someone configures on an event rule by hand, which reaches the source from a worker; it is explicit configuration, so it is accepted as interactive.
+- **The Host logs card is off for Site24x7.** `canAutoExecuteLogsForVM` asks `vmHostLogsCardSupported(provider)`, false for `site24x7`, beside PR 3's `vmHostCardSupported`. A Site24x7 alert keeps PR 2's monitor-data and alarms cards. Turning the card on is a later decision, once AppLogs' share of the API allowance is known.
+
+### Log source (`site24x7_logs.go`)
+
+- **The query is Site24x7's own language.** The canonical where clause renders to it, per log type. Code mode takes one query as typed, after a check, token-aware and outside quoted values, that it names exactly one `logtype` and has no bare `not` (`notin`, `NOTCONTAINS` and a quoted "cannot" pass).
+- **The source speaks canonical names.** `GetLabelMapping` holds aliases only (`content`, `body`, `_body`, `log` → `message`; `node`, `hostname` → `host`; `level` → `severity`), because `FetchLogs` applies one flat map before the source sees a clause and reverses it onto rows. The source then resolves each canonical name to a field of each log type.
+- **Fields per log type.** Custom types: the `$Name$` tokens of their `log_pattern`, lower-cased. Infrastructure Events: a fixed list (`message`, `severity`, `sourcename`, `ipaddress`, `monitorid`, `eventtype`, `layer`). Its rows are returned with `host` set from `sourcename`; probed: `sourcename="PRD-WEB-PORTAL01"` matched 5 events of that server. A canonical name maps to the first field the type has:
+
+| Canonical | Field, by preference |
+|---|---|
+| `message`, `content`, `body`, `_body`, `log` | `message` |
+| `node`, `host`, `hostname` | `host`, then `sourcename` (Infrastructure Events) |
+| `app` | `process` |
+| `level`, `severity` | `severity` |
+| `ip` | `ipaddress` |
+| `log_type` | (selects the types) |
+
+- **A field a type lacks is never sent**, since Site24x7 answers that with an empty success. Per type, the clause is simplified first:
+  - a positive condition on a missing field (`_eq`, `_in`, `_icontains`, `_contains`, `_like`) is false;
+  - a negative one (`_neq`, `_not_in`, `_nicontains`) is true;
+  - then `_and` and `_or` fold.
+
+  A type whose clause folds to false is not read. If every type folds to false, the request fails naming the fields. So `{_or: [{host: X}, {severity: "Critical"}]}` reads syslog by `host` and Infrastructure Events by both. Refused: namespace, pod, container, service, cluster, trace_id.
+- **Operators, with what each really does.** The shared operator catalog cannot carry per-provider text, so the Code-mode sample query and the setup guide state these semantics:
+
+| Canonical | Site24x7 | Note |
+|---|---|---|
+| `_eq`, `_neq` | `=`, `!=` | case-sensitive |
+| `_in`, `_not_in` | `in(…)`, `notin(…)` | |
+| `_icontains`, `_nicontains` | `CONTAINS`, `NOTCONTAINS` | **whole words**, any case |
+| `_nlike` with a bare value (no `%`, `*`) | `NOTCONTAINS` | what the Builder sends for a "not icontains" chip; `_nlike` with a wildcard is refused |
+| `_contains` | `LIKE "*v*"` | case-sensitive substring, first 100 characters (the Builder's CONTAINS chip) |
+| `_like` | `LIKE` (`%` → `*`) | case-sensitive, first 100 characters |
+| `_and`, `_or` | `and`, `or`, `( )` | |
+| `_not` over `_eq`, `_in`, `_icontains` | `!=`, `notin`, `NOTCONTAINS` | pushed down; any other `_not` is refused |
+| `_ilike`, `_regex`, … | — | refused with a message naming the closest operator (`_icontains` for "contains, any case") |
+
+- **Values** holding `"` or a backslash are refused (escaping is undocumented, and the probe did not behave as escaping).
+- **Log types read:** those named by `log_type` (`_eq`, `_in`); otherwise every type of the connection (custom ones plus Infrastructure Events) whose clause does not fold to false. **More than 4 is refused**, with a message listing the types and asking for a `log_type`, rather than silently reading a subset: `FetchLogsResult` has no field for "some types were left out", and the Logs tab shows none.
+- **Merged paging.** Each type is read for `offset + limit` rows (≤ 1000), the rows are merged by `_zl_timestamp` in the requested order, and `offset … offset+limit` is returned. `Total` is the sum of the types' `numFound`; `Truncated` is set when a type had more than it returned. `Query` holds one line per type.
+- **Window and zone.** The zone is learned once a day per connection from a search over a past window: 40 to 14 hours ago in UTC wall-clock time, which is in the past for every zone. An empty answer still names the zone. If no zone comes back, reads fail with "could not learn the Site24x7 account's time zone", never with a guessed window. Rows are kept only if `_zl_timestamp` is in the window, and a window is at most 7 days. The zone is cached with its expiry in the value.
+- **Labels:** the canonical names a connection's types can answer, plus `log_type`. Computed from the cached type list.
+- **Label values:** `log_type` from the type list; `severity` from a fixed list; `host` and `app` from the latest 1000 rows of the last 24 hours of each type that has the field, one call per type (at most 4, most active first), cached 10 minutes, so the values are ones that exist in the logs. The request's own time range is ignored. The Builder accepts typed values, so a quiet host can still be entered. No values for `message`.
+- **Results:** `OutputLog{Timestamp, Message, Labels, Severity}`, with `labels.log_type` set.
+- **Caches:** the type list for 10 minutes, the zone for a day, label values for 10 minutes; results are not cached.
+
+### Status (Agent Details → Logs)
+
+`vm_logs_status` gains an optional `LogPresenceSource` interface. It is used when the source implements it, instead of a provider branch. Site24x7's version reads the 4 most active custom types (by `log_usage` in the type list) over the status lookback (10 minutes), with a one-row search each, cached for 2 minutes. It reports connected when any type has rows. Infrastructure Events do not count: they exist whether or not AppLogs ships. The card's copy ("holds logs from the last 10 minutes") holds as written.
+
+### Registration
+
+- `getLogSource` (`site24x7`, user), `allProviderCaps` (raw query on), `provider_ref_test.go`.
+- App: `LogQueryBuilderAutocomplete` value-lookup list, `LogGenerateQuery`, a `QueryModeSwitcher` sample query (`logtype="…" and message CONTAINS "error"`), and `LOGS_PROVIDERS` in `setupRegistry`. The UI does change; there is no Site24x7-specific screen.
+- No query-history module here: `log_query_site24x7` is added with `metrics_query_site24x7` in the Query Metrics follow-up's migration.
+
+### Acceptance (PR 4)
+
+On the VM test-bed account with Site24x7 as its default log provider, two trial log types shipping syslog and auth.log, and the profiles' zone matching the server:
+
+1. **Same rows as Site24x7:** a Logs-tab query for the markers over 30 minutes returns the rows (time, host, message) a direct search returns. A 2-hour read with no `log_type` merges both types and Infrastructure Events in time order. Page 2 does not repeat page 1.
+2. **Operators:** each advertised operator matches the direct search's count. The playbook's partition invariants hold for `_eq`/`_neq`, `_in`/`_not_in` and `_icontains`/`_nicontains`, the last also through the Builder's `_nlike` chip. `_not` over each pushed-down operator equals its negation. An `_or` over a field only one type has reads both types.
+3. **Refusals:** each of these fails with a message, never an empty success:
+   - a field no type has;
+   - two log types in Code mode;
+   - `not ( … )`;
+   - `_ilike`, and `_nlike` with a wildcard;
+   - a value with a quote;
+   - a window over 7 days;
+   - more than 4 types with no `log_type`.
+4. **Opt-in:** an account linked to Site24x7 but not marked keeps its logs provider (unit test); a VM host alert on a Site24x7-logs account gets no Host logs card (unit test).
+5. **Status:** Agent Details → Logs says connected while the agent ships, and not once it stops for 10 minutes.
+6. **Quota:** the calls spent by steps 1–3 and 5 are counted from the call log.
+
+### Not in PR 4
+
+- Nubi logs on VM accounts, for every provider: its own PR.
+- The Host logs card for Site24x7 alerts.
+- Query history for Site24x7 logs (the Query Metrics follow-up adds its module).
+- Log groups and counts; configuring log types from Nudgebee.
+
 ## Acceptance (PR 1)
 
 1. **Unit tests**, using real trial payloads as fixtures (scrubbed of tags and IPs):

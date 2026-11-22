@@ -241,7 +241,7 @@ func (t *Tokens) mint(ctx context.Context, cfg Config) (tokenValue, error) {
 		"client_id":     {cfg.ClientID},
 		"client_secret": {cfg.ClientSecret},
 		"grant_type":    {"client_credentials"},
-		"scope":         {Scopes},
+		"scope":         {cfg.scopes()},
 	}
 	ctx, cancel := context.WithTimeout(ctx, mintTimeout)
 	defer cancel()

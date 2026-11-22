@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,6 +29,13 @@ type fakeS247API struct {
 	calls      atomic.Int32
 	spans      [][2]time.Time
 	statusHits atomic.Int32
+
+	logTypes    []site24x7client.LogType
+	logRows     map[string][]site24x7client.LogRow // by log type display name
+	zone        string
+	searchErr   error
+	searches    []fakeSearch
+	logTypeHits atomic.Int32
 }
 
 func (f *fakeS247API) Monitors(context.Context) ([]site24x7client.Monitor, error) {
@@ -66,6 +74,51 @@ func (f *fakeS247API) AttributeSeries(ctx context.Context, _ string, _ site24x7c
 	return out, nil
 }
 
+func (f *fakeS247API) LogTypes(context.Context) ([]site24x7client.LogType, error) {
+	f.calls.Add(1)
+	f.logTypeHits.Add(1)
+	return f.logTypes, nil
+}
+
+// SearchLogs answers from f.logRows by the log type the query names, newest first
+// unless asc, honouring the 1-based range; it records each query.
+func (f *fakeS247API) SearchLogs(_ context.Context, q, start, end string, from, to int, asc bool) (site24x7client.LogSearch, error) {
+	f.calls.Add(1)
+	f.mu.Lock()
+	f.searches = append(f.searches, fakeSearch{query: q, start: start, end: end, from: from, to: to, asc: asc})
+	f.mu.Unlock()
+	if f.searchErr != nil {
+		return site24x7client.LogSearch{}, f.searchErr
+	}
+	lt := s247QueryLogType(q)
+	rows := append([]site24x7client.LogRow(nil), f.logRows[lt]...)
+	sort.Slice(rows, func(i, j int) bool {
+		if asc {
+			return rows[i].At.Before(rows[j].At)
+		}
+		return rows[i].At.After(rows[j].At)
+	})
+	total := int64(len(rows))
+	if from-1 < len(rows) {
+		rows = rows[from-1 : min(len(rows), to)]
+	} else {
+		rows = nil
+	}
+	return site24x7client.LogSearch{Rows: rows, Total: total, TimeZone: f.zone}, nil
+}
+
+type fakeSearch struct {
+	query, start, end string
+	from, to          int
+	asc               bool
+}
+
+func (f *fakeS247API) searchLog() []fakeSearch {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]fakeSearch(nil), f.searches...)
+}
+
 func (f *fakeS247API) seriesSpans() [][2]time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -97,8 +150,8 @@ func useS247Metrics(t *testing.T) *s247MetricsHarness {
 		},
 	}}
 	origCfg, origAPI, origCache, origHolds, origConfigs, origNow, origShared, origInv :=
-		s247MetricsConfig, s247NewAPI, s247Cache, s247Interactive, s247Configs, s247Now, s247Shared, s247Inventory
-	s247MetricsConfig = func(*security.RequestContext, string) (site24x7client.Config, error) {
+		s247ConfigFor, s247NewAPI, s247Cache, s247Interactive, s247Configs, s247Now, s247Shared, s247Inventory
+	s247ConfigFor = func(*security.RequestContext, string, string) (site24x7client.Config, error) {
 		return site24x7client.Config{IntegrationID: "int-1", DataCenter: "in", ClientID: "1000.X", ClientSecret: "s"}, h.cfgErr
 	}
 	s247NewAPI = func(site24x7client.Config) (s247API, error) { return h.api, nil }
@@ -109,7 +162,7 @@ func useS247Metrics(t *testing.T) *s247MetricsHarness {
 	s247Shared = newS247Store(&memS247Cache{m: map[string][]byte{}})
 	s247Inventory = func(*security.RequestContext, string) ([]vmInventoryEntry, error) { return h.inventory, nil }
 	t.Cleanup(func() {
-		s247MetricsConfig, s247NewAPI, s247Cache, s247Interactive, s247Configs, s247Now, s247Shared, s247Inventory =
+		s247ConfigFor, s247NewAPI, s247Cache, s247Interactive, s247Configs, s247Now, s247Shared, s247Inventory =
 			origCfg, origAPI, origCache, origHolds, origConfigs, origNow, origShared, origInv
 	})
 	return h

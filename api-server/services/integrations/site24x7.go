@@ -86,7 +86,7 @@ func (Site24x7) ConfigSchema() core.IntegrationSchema {
 			Site24x7ClientSecretKey: {
 				Type:        core.ToolSchemaTypeString,
 				DisplayName: "Client secret",
-				Description: "The Self Client's Client Secret. Nudgebee asks only for the read scopes Site24x7.Admin.Read and Site24x7.Reports.Read.",
+				Description: "The Self Client's Client Secret. Nudgebee asks only for read scopes: Site24x7.Admin.Read and Site24x7.Reports.Read, plus Site24x7.Operations.Read when Site24x7 is the default log provider (AppLogs).",
 				IsEncrypted: true,
 				Priority:    80,
 				IsTestable:  true,
@@ -96,6 +96,12 @@ func (Site24x7) ConfigSchema() core.IntegrationSchema {
 			core.DefaultMetricsProvider: {
 				Type:        core.ToolSchemaTypeBoolean,
 				Description: "Make Site24x7 the default metrics provider of the selected VM accounts (Kubernetes accounts keep their own)",
+				Default:     false,
+			},
+			// Also VM accounts only (core.defaultAccountTypes).
+			core.DefaultLogProvider: {
+				Type:        core.ToolSchemaTypeBoolean,
+				Description: "Make Site24x7 AppLogs the default log provider of the selected VM accounts. Each log profile's time zone must match the server's, or its lines are filed hours off",
 				Default:     false,
 			},
 		},
@@ -138,6 +144,7 @@ var site24x7ClientFor = func(cfg site24x7client.Config) (site24x7Probe, error) {
 type site24x7Probe interface {
 	ListMonitors(ctx context.Context) (int, error)
 	CurrentStatus(ctx context.Context) error
+	LogTypes(ctx context.Context) ([]site24x7client.LogType, error)
 }
 
 // TestConnection mints a token, then reads one Admin.Read and one Reports.Read
@@ -164,6 +171,22 @@ func (s Site24x7) TestConnection(_ *security.RequestContext, config []core.Integ
 			return fmt.Errorf("monitors are readable but reports are not (%v): the client needs the Site24x7.Reports.Read scope, and free Site24x7 plans have no API access", err)
 		}
 		return fmt.Errorf("reading reports failed: %w", err)
+	}
+	// AppLogs need Operations.Read on a token of their own; checked only when the
+	// connection is to serve logs, so a client without it still saves for metrics.
+	if strings.EqualFold(v[core.DefaultLogProvider], "true") {
+		logsCfg := cfg
+		logsCfg.Scopes = site24x7client.LogsScopes
+		logsClient, err := site24x7ClientFor(logsCfg)
+		if err != nil {
+			return err
+		}
+		if _, err := logsClient.LogTypes(ctx); err != nil {
+			if errors.Is(err, site24x7client.ErrCredentials) || errors.Is(err, site24x7client.ErrNotReadable) {
+				return fmt.Errorf("monitors and reports are readable but AppLogs are not (%v): to use Site24x7 as the log provider, the Self Client needs the Site24x7.Operations.Read scope, and the plan needs AppLogs", err)
+			}
+			return fmt.Errorf("reading AppLogs failed: %w", err)
+		}
 	}
 	return nil
 }
@@ -209,11 +232,18 @@ func GetSite24x7ConfigForAccount(sc *security.RequestContext, accountID string) 
 // with several linked, the one marked default for metrics wins (as Orion's
 // GetOrionConfigFor). The evidence cards keep GetSite24x7ConfigForAccount.
 func GetSite24x7MetricsConfig(sc *security.RequestContext, accountID string) (site24x7client.Config, error) {
+	return GetSite24x7ConfigFor(sc, accountID, core.DefaultMetricsProvider)
+}
+
+// GetSite24x7ConfigFor returns the connection that serves one signal for
+// accountID: defaultFor is core.DefaultMetricsProvider or core.DefaultLogProvider,
+// and with several linked, the one marked default for that signal wins.
+func GetSite24x7ConfigFor(sc *security.RequestContext, accountID, defaultFor string) (site24x7client.Config, error) {
 	dtos, err := site24x7AccountIntegrations(sc, accountID, IntegrationSite24x7)
 	if err != nil {
 		return site24x7client.Config{}, fmt.Errorf("failed to list Site24x7 integrations: %w", err)
 	}
-	dto, found, err := site24x7Pick(sc, accountID, core.DefaultMetricsProvider, dtos)
+	dto, found, err := site24x7Pick(sc, accountID, defaultFor, dtos)
 	if err != nil {
 		return site24x7client.Config{}, fmt.Errorf("failed to pick the Site24x7 integration: %w", err)
 	}

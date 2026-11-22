@@ -113,7 +113,7 @@ func writeAccountDefault(tx defaultWriter, tenantId, integrationId, accountId, c
 // chosen provider, and unticking would not restore it.
 var defaultAccountTypes = map[string]map[string][]string{
 	// Site24x7 answers server monitors only (docs/site24x7-integration-spec.md, PR 3).
-	"site24x7": {"default_metrics_provider": {"vm"}},
+	"site24x7": {"default_metrics_provider": {"vm"}, "default_log_provider": {"vm"}},
 }
 
 // accountTypeReader is the part of a transaction restrictDefaultAccounts needs.

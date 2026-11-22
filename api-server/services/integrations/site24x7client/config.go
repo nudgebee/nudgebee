@@ -47,18 +47,39 @@ func DataCenterCodes() []string {
 // Scopes are read-only: /monitors needs Admin.Read, the reports need Reports.Read.
 const Scopes = "Site24x7.Admin.Read,Site24x7.Reports.Read"
 
+// LogsScopes add Operations.Read, which AppLogs (/applog/*) needs: with Scopes
+// alone it answers 401 (verified 2026-11-23). Logs ask for it on a token of their
+// own, so a client that cannot be granted it loses logs only, never the monitor
+// data and alert cards.
+const LogsScopes = Scopes + ",Site24x7.Operations.Read"
+
 // Config is one site24x7 integration's connection.
 type Config struct {
 	IntegrationID string
 	DataCenter    string
 	ClientID      string
 	ClientSecret  string
+	// Scopes asked for; empty means Scopes. A config with other scopes has its own
+	// token, hold and cache keys.
+	Scopes string
+}
+
+func (c Config) scopes() string {
+	if c.Scopes == "" {
+		return Scopes
+	}
+	return c.Scopes
 }
 
 // hash names the credentials without revealing them. It keys the token and the
-// hold, so changing the secret starts both afresh.
+// hold, so changing the secret starts both afresh. The default scopes leave the
+// hash as it always was, so existing tokens and caches keep their keys.
 func (c Config) hash() string {
-	h := sha256.Sum256([]byte(c.DataCenter + "\x00" + c.ClientID + "\x00" + c.ClientSecret))
+	key := c.DataCenter + "\x00" + c.ClientID + "\x00" + c.ClientSecret
+	if c.Scopes != "" && c.Scopes != Scopes {
+		key += "\x00" + c.Scopes
+	}
+	h := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(h[:16])
 }
 

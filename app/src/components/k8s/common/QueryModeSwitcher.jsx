@@ -213,6 +213,12 @@ const QueryModeSwitcher = ({
         return isMetric
           ? 'Type your query here...'
           : 'Example: SELECT TOP 100 e.DateTime, e.Level, e.Message FROM Orion.OLM.LogEntry e WHERE e.DateTime >= @start AND e.DateTime <= @end ORDER BY e.DateTime DESC';
+      case 'site24x7':
+        // Site24x7 AppLogs: one log type per query (one per line for several).
+        // CONTAINS matches whole words in any case; = and LIKE are case-sensitive.
+        return isMetric
+          ? 'Example: CPUUSEDPERCENT{monitor="web-01"}'
+          : 'Example: logtype="Syslogs" and message CONTAINS "error" (CONTAINS matches whole words, any case; one log type per line)';
       default:
         return 'Type your query here...';
     }

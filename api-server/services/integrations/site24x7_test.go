@@ -46,10 +46,35 @@ func TestSite24x7Connection_SchemaMarksTheSecretEncrypted(t *testing.T) {
 	assert.Equal(t, core.IntegrationCategoryObservabilityPlatform, Site24x7{}.Category())
 }
 
-type fakeS247Probe struct{ monitorsErr, statusErr error }
+type fakeS247Probe struct{ monitorsErr, statusErr, logsErr error }
 
 func (f fakeS247Probe) ListMonitors(context.Context) (int, error) { return 3, f.monitorsErr }
 func (f fakeS247Probe) CurrentStatus(context.Context) error       { return f.statusErr }
+func (f fakeS247Probe) LogTypes(context.Context) ([]site24x7client.LogType, error) {
+	return nil, f.logsErr
+}
+
+// With the log-provider box ticked, Test Connection also reads AppLogs, on a token
+// asking for Operations.Read; without it, a client lacking that scope still saves.
+func TestSite24x7Connection_TestConnectionChecksAppLogsOnlyForLogs(t *testing.T) {
+	orig := site24x7ClientFor
+	t.Cleanup(func() { site24x7ClientFor = orig })
+	var scopes []string
+	refused := &site24x7client.Error{Kind: site24x7client.ErrCredentials, Detail: "Site24x7 refused the access token (HTTP 401)"}
+	site24x7ClientFor = func(cfg site24x7client.Config) (site24x7Probe, error) {
+		scopes = append(scopes, cfg.Scopes)
+		return fakeS247Probe{logsErr: refused}, nil
+	}
+	values := s247ConnValues("in", "1000.A", "s")
+	assert.NoError(t, Site24x7{}.TestConnection(nil, values, ""), "metrics only: AppLogs not checked")
+	assert.Equal(t, []string{""}, scopes)
+
+	scopes = nil
+	err := Site24x7{}.TestConnection(nil, append(values, core.IntegrationConfigValue{Name: core.DefaultLogProvider, Value: "true"}), "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Site24x7.Operations.Read")
+	assert.Equal(t, []string{"", site24x7client.LogsScopes}, scopes)
+}
 
 func TestSite24x7Connection_TestConnectionAdvice(t *testing.T) {
 	orig := site24x7ClientFor

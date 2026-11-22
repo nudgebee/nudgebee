@@ -76,7 +76,18 @@ func canAutoExecuteLogsForVM(ctx playbooks.PlaybookActionContext) bool {
 	if err != nil || source == nil {
 		return false
 	}
+	if !vmHostLogsCardSupported(source.ProviderRef().Provider) {
+		return false
+	}
 	return vmLogsFilterSurvives(requestCtx, ctx.GetAccountId(), source, "host")
+}
+
+// vmHostLogsCardSupported reports whether the Host logs card runs for a log
+// provider. Site24x7 AppLogs search one log type per call, so the card could cost
+// several calls per alert against an allowance AppLogs' share of is unknown; its
+// alerts keep the site24x7_monitor_data and site24x7_alarms cards instead.
+func vmHostLogsCardSupported(provider string) bool {
+	return provider != "site24x7"
 }
 
 // vmLogsWindow runs from vmLogsLead before the alert to its end (now while it
