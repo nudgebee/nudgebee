@@ -293,7 +293,9 @@ func TestRenderPlaybookBlockBounds(t *testing.T) {
 		doc.Findings = append(doc.Findings, playbookFinding{Id: fmt.Sprintf("f%d", i), Scope: "alert", Workload: playbookAlertWorkload, Kind: "standing",
 			Cause: strings.Repeat("ü", 440), Verify: strings.Repeat("·", 400), Chain: []string{strings.Repeat("ß", 220), strings.Repeat("ß", 220)}, LastConfirmedAt: &at})
 	}
+	doc.Findings = append(doc.Findings, playbookFinding{Id: "f99", Scope: "workload", Workload: "ns/a", Kind: "standing", Cause: strings.Repeat("ö", 440)})
 	block := renderPlaybookBlock(doc, "ns/a")
+	assert.NotEmpty(t, block)
 	assert.LessOrEqual(t, len(block), playbookBlockMaxBytes)
 	assert.True(t, utf8.ValidString(block), "the cut does not split a character")
 
@@ -400,6 +402,69 @@ func TestRenderPlaybookBlock(t *testing.T) {
 	assert.LessOrEqual(t, len(block), playbookBlockMaxBytes)
 	assert.Empty(t, renderPlaybookBlock(&playbookDoc{}, "ns/a"))
 	assert.Empty(t, renderPlaybookBlock(nil, "ns/a"))
+}
+
+// A workload's first firing gets no block: the alert-wide parts alone saved nothing in the trial.
+func TestRenderPlaybookBlockNeedsAFindingOfTheWorkload(t *testing.T) {
+	doc := &playbookDoc{
+		Definition: "what the alert measures",
+		DataGuide:  []playbookItem{{Id: "g1", Text: "metrics: `nbctl metrics query`"}},
+		Checks:     []playbookItem{{Id: "c1", Text: "read the Error label"}},
+		Findings: []playbookFinding{
+			{Id: "f1", Scope: "workload", Workload: "ns/b", Kind: "trigger", Cause: "another workload's cause"},
+			{Id: "f2", Scope: "alert", Workload: playbookAlertWorkload, Kind: "standing", Cause: "rule alerts on errors"},
+			{Id: "f3", Scope: "workload", Workload: "ns/c", Kind: "standing", Cause: "ruled out", Person: &playbookPerson{State: playbookPersonWrong}},
+		},
+	}
+	assert.Empty(t, renderPlaybookBlock(doc, "ns/a"), "nothing for this workload")
+	assert.Empty(t, renderPlaybookBlock(doc, "ns/c"), "only a finding a person ruled out")
+
+	block := renderPlaybookBlock(doc, "ns/b")
+	assert.Contains(t, block, "another workload's cause")
+	assert.Contains(t, block, "rule alerts on errors", "alert-wide findings still go with a block that has one")
+	assert.Contains(t, block, "what the alert measures")
+
+	assert.Contains(t, renderPlaybookBlock(doc, playbookAlertWorkload), "rule alerts on errors", "an alert with no workload matches its own findings")
+}
+
+func TestExpireOneOffFindings(t *testing.T) {
+	now := t0.Add(30 * 24 * time.Hour)
+	old, recent := now.Add(-playbookOneOffExpiry-time.Hour), now.Add(-playbookOneOffExpiry+time.Hour)
+	doc := &playbookDoc{Findings: []playbookFinding{
+		{Id: "f1", Workload: "ns/a", FirstSeenAt: old, ConfirmedControl: 1},                                           // one-off, old: expires
+		{Id: "f2", Workload: "ns/a", FirstSeenAt: recent, ConfirmedInject: 1},                                         // one-off, recent: kept
+		{Id: "f3", Workload: "ns/b", FirstSeenAt: old, ConfirmedControl: 1, ConfirmedInject: 1, Reconfirmed: 1},       // found again: kept
+		{Id: "f4", Workload: "ns/c", FirstSeenAt: old, ConfirmedControl: 1, User: playbookUserConfirmed},              // a person's chat stance: kept
+		{Id: "f5", Workload: "ns/d", FirstSeenAt: old, Person: &playbookPerson{State: playbookPersonWrong}},           // reviewed: kept
+		{Id: "f6", Workload: "ns/e", FirstSeenAt: old, User: playbookUserRejected, UserSource: events.FoldSourceVote}, // a vote does not keep it
+		{Id: "f7", Workload: "ns/f"}, // no first-seen date: kept
+	}}
+	expired := expireOneOffFindings(doc, now)
+	ids := []string{}
+	for _, f := range doc.Findings {
+		ids = append(ids, f.Id)
+	}
+	assert.Equal(t, []string{"f2", "f3", "f4", "f5", "f7"}, ids)
+	assert.Len(t, expired, 2)
+	assert.Contains(t, expired[0], "never found again")
+}
+
+// Over a cap, findings no other event confirmed go before ones that were found again, however recently seen.
+func TestEvictFindingsDropsOneOffsFirst(t *testing.T) {
+	doc := &playbookDoc{}
+	for i := 0; i < playbookMaxPerWorkload+1; i++ {
+		f := playbookFinding{Id: fmt.Sprintf("f%d", i+1), Workload: "ns/a", Scope: "workload", LastSeenAt: t0.Add(time.Duration(i) * time.Hour)}
+		if i == 0 {
+			f.ConfirmedInject, f.ConfirmedControl, f.Reconfirmed = 1, 1, 1 // the oldest, but found again
+		} else {
+			f.ConfirmedControl = 1
+		}
+		doc.Findings = append(doc.Findings, f)
+	}
+	evicted := evictFindings(doc)
+	assert.Len(t, evicted, 1)
+	assert.Equal(t, "f1", doc.Findings[0].Id, "the re-found finding stays")
+	assert.Contains(t, evicted[0], "f2", "the oldest one-off goes")
 }
 
 // A NUL character in the writer's reply, escaped or raw, is dropped: the queue's JSON column cannot store it.

@@ -195,7 +195,8 @@ func TestItemReview(t *testing.T) {
 	doc := &playbookDoc{Key: "k", DataGuide: []playbookItem{
 		{Id: "g1", Text: "metrics live in vmsingle", ChangedAt: t0},
 		{Id: "g2", Text: "the code tool fails with 400 without git credentials", ChangedAt: t0.Add(time.Minute)},
-	}, Checks: []playbookItem{{Id: "c1", Text: "compare probe and container ports", ChangedAt: t0}}}
+	}, Checks: []playbookItem{{Id: "c1", Text: "compare probe and container ports", ChangedAt: t0}},
+		Findings: []playbookFinding{{Id: "f1", Scope: playbookScopeWorkload, Workload: "ns/a", Kind: playbookKindStanding, Cause: "probe port is wrong"}}} // a block needs a finding of the workload
 	require.NoError(t, applyPlaybookReview(doc, playbookPartDataGuide, "g2", playbookFindingEdit{Op: playbookOpMarkWrong, Reason: "a tool bug"}, "Ana", t0))
 	require.NoError(t, applyPlaybookReview(doc, playbookPartChecks, "c1", playbookFindingEdit{Op: playbookOpEdit, Cause: "compare liveness and container ports first"}, "Ana", t0))
 	block := renderPlaybookBlock(doc, "ns/a")

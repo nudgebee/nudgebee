@@ -880,8 +880,34 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 		change.Result = "applied"
 		res.Changes = append(res.Changes, change)
 	}
-	res.Evicted = evictFindings(doc)
+	res.Evicted = append(expireOneOffFindings(doc, now), evictFindings(doc)...)
 	return res
+}
+
+// playbookOneOffExpiry is how long a finding only its own event confirmed is kept: most workloads fire once (64% of
+// them in the 2026-11 trial) and their causes never come back.
+const playbookOneOffExpiry = 14 * 24 * time.Hour
+
+// oneOffFinding is a finding no other event has confirmed, that no person stood behind.
+func oneOffFinding(f playbookFinding) bool {
+	unprotected := (f.User == "" || f.UserSource == events.FoldSourceVote) && f.Person == nil
+	return unprotected && f.Reconfirmed == 0 && f.confirmed() <= 1
+}
+
+// expireOneOffFindings drops one-off findings first seen more than playbookOneOffExpiry ago.
+func expireOneOffFindings(doc *playbookDoc, now time.Time) []string {
+	var expired []string
+	kept := doc.Findings[:0]
+	for _, f := range doc.Findings {
+		if oneOffFinding(f) && !f.FirstSeenAt.IsZero() && now.Sub(f.FirstSeenAt) > playbookOneOffExpiry {
+			expired = append(expired, f.Id+": "+f.Workload+": never found again: "+truncateRunesTo(f.Cause, 120))
+			continue
+		}
+		kept = append(kept, f)
+	}
+	clear(doc.Findings[len(kept):]) // the dropped tail keeps no references
+	doc.Findings = kept
+	return expired
 }
 
 const playbookQuoteRefused = "user-quote-refused"
@@ -960,9 +986,16 @@ func evictFindings(doc *playbookDoc) []string {
 			unprotected++
 		}
 	}
+	// One-off findings go first, then the least recently seen.
 	oldestFirst := func(idxs []int) []int {
 		out := append([]int(nil), idxs...)
-		sort.SliceStable(out, func(a, b int) bool { return doc.Findings[out[a]].LastSeenAt.Before(doc.Findings[out[b]].LastSeenAt) })
+		sort.SliceStable(out, func(a, b int) bool {
+			fa, fb := doc.Findings[out[a]], doc.Findings[out[b]]
+			if oa, ob := oneOffFinding(fa), oneOffFinding(fb); oa != ob {
+				return oa
+			}
+			return fa.LastSeenAt.Before(fb.LastSeenAt)
+		})
 		return out
 	}
 	for _, idxs := range byWorkload {
@@ -1054,14 +1087,23 @@ func renderPlaybookBlock(doc *playbookDoc, workload string) string {
 	if doc == nil {
 		return ""
 	}
+	// Only an earlier cause of this workload made runs cheaper (2026-11 trial): a block without one — the alert's
+	// definition, data guide, checks and alert-wide findings alone — saved nothing, so it is not given.
+	ownWorkload := false
+	for _, f := range doc.Findings {
+		if f.Workload == workload && (f.Person == nil || f.Person.State != playbookPersonWrong) {
+			ownWorkload = true
+			break
+		}
+	}
+	if !ownWorkload {
+		return ""
+	}
 	var findings []playbookFinding
 	for _, f := range doc.Findings {
 		if f.Scope == playbookScopeAlert || f.Workload == workload {
 			findings = append(findings, f)
 		}
-	}
-	if doc.Definition == "" && len(doc.DataGuide) == 0 && len(doc.Checks) == 0 && len(findings) == 0 {
-		return ""
 	}
 	// Most recently confirmed first; a person's stance does not move a finding ahead of evidence-backed ones.
 	sort.SliceStable(findings, func(a, b int) bool {
