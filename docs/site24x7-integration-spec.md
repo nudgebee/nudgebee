@@ -8,8 +8,8 @@ Every behaviour below was observed on a live Site24x7 account (India DC trial, 2
 
 | PR | Piece | Sub-issues | Status |
 |---|---|---|---|
-| 1 | **Alerts in**: `site24x7_webhook`, posted by Site24x7's own Webhook integration | #44937 (webhook type), #44943, #44947 (tile and setup steps) | This spec, in detail |
-| 2 | **Monitor data on Site24x7 alerts**: a `site24x7` connection (region + Zoho OAuth) and an evidence card | #44937 (`site24x7` type), #44938, #44944 | This spec, in outline; challenged again before coding |
+| 1 | **Alerts in**: `site24x7_webhook`, posted by Site24x7's own Webhook integration | #44937 (webhook type), #44943, #44947 (tile and setup steps) | Merged (#44952) |
+| 2 | **Monitor data on Site24x7 alerts**: a `site24x7` connection (region + Zoho OAuth) and an evidence card | #44937 (`site24x7` type), #44938, #44944 | This spec, in detail |
 | 3 | Site24x7 as a metrics provider + Nubi metrics | #44939, #44946 | Planned; challenged again after PR 2 is in use |
 | 4 | AppLogs and Infrastructure Events in Query Logs + Nubi logs | #44940, #44946 | Planned |
 | 5 | VM utilisation keys | #44942 | Planned |
@@ -136,39 +136,260 @@ The work is a catalog tile under Alerts with the Site24x7 icon, plus the setup s
 
 The email automation and this webhook produce events with different sources, and those never fold together. So when a customer turns the webhook on, Site24x7's sender must be removed from their email poller's filter (or the email automation paused for Site24x7) in the same change. Otherwise every incident opens two events and two investigations. This is an operational step in the setup guide, not code.
 
-## PR 2: monitor data on Site24x7 alerts (outline)
+## PR 2: monitor data on Site24x7 alerts
 
-**Connection.** A `site24x7` integration under Observability holds these fields:
+An investigation on a Site24x7 alert shows what the monitor measured around the alert, and its recent outages. Today it sees only the alert's own text. This is the core of #44132.
 
-- **Region:** one of 10 data centres. Each maps to an API host and a Zoho accounts host; JP, UK and AE use `app.`, and CA uses `zohocloud.ca`.
-- **Client ID and client secret:** from a Zoho Self Client.
-- **Refresh token:** optional.
+### Connection (`site24x7` integration)
 
-**One grant ships first, chosen at PR 2's challenge:**
+The `site24x7` integration is registered with category `observability_platform` (migration). Its schema:
 
-- `client_credentials` is proven on the trial and needs only id + secret, but Site24x7 doesn't document it.
-- `refresh_token` is documented, but needs a one-time grant code.
+| Field | Type | Notes |
+|---|---|---|
+| name, `account_id` | | as every integration |
+| `data_center` | enum, required | `us`, `eu`, `in`, `au`, `cn`, `jp`, `ca`, `uk`, `ae`, `sa`. Each maps to an API host and a Zoho accounts host (table below) |
+| `client_id` | string, required, testable | the Self Client's client ID (`1000.…`) |
+| `client_secret` | string, required, encrypted, testable | the Self Client's client secret |
 
-The other grant can follow if a customer needs it. The Zoho Self Client must be used by Nudgebee alone, because the token cap is per client.
+It has no default-provider toggles; those come with PR 3.
 
-Scopes are read-only: `Site24x7.Admin.Read, Reports.Read, Operations.Read`.
+| `data_center` | API base | Zoho accounts host |
+|---|---|---|
+| us | `https://www.site24x7.com/api` | `https://accounts.zoho.com` |
+| eu | `https://www.site24x7.eu/api` | `https://accounts.zoho.eu` |
+| in | `https://www.site24x7.in/api` | `https://accounts.zoho.in` |
+| au | `https://www.site24x7.net.au/api` | `https://accounts.zoho.com.au` |
+| cn | `https://www.site24x7.cn/api` | `https://accounts.zoho.com.cn` |
+| jp | `https://app.site24x7.jp/api` | `https://accounts.zoho.jp` |
+| ca | `https://www.site24x7.ca/api` | `https://accounts.zohocloud.ca` |
+| uk | `https://app.site24x7.uk/api` | `https://accounts.zoho.uk` |
+| ae | `https://app.site24x7.ae/api` | `https://accounts.zoho.ae` |
+| sa | `https://www.site24x7.sa/api` | `https://accounts.zoho.sa` |
 
-Zoho caps a client at 10 access tokens per 10 minutes, and a token lives an hour. So one token per integration is cached through the existing Redis-backed `common.Cache*` and refreshed about 5 minutes before it expires, behind a single-flight lock. Pods never mint their own tokens.
+These hosts are fixed in code. Nudgebee never calls a host the user typed, so there is no egress check to make.
 
-Test Connection probes `GET /monitors` and returns pass/fail with Site24x7's own error text.
+**Grant: `client_credentials` only** (decided 2026-11-22).
 
-**Evidence card.** For a firing `site24x7_webhook` event, an auto-action reads that monitor's data in 2 API calls:
+- **Token request:** `POST <accounts>/oauth/v2/token` with `client_id`, `client_secret`, `grant_type=client_credentials` and `scope=Site24x7.Admin.Read,Site24x7.Reports.Read`. It was proven on the trial with no `soid`.
+- **Not documented by Site24x7.** Its docs describe grant code → refresh token. A `refresh_token` grant can be added later if a customer's Zoho org refuses this one.
+- **Scopes:** `Admin.Read` for `/monitors` and `Reports.Read` for the reports. Nothing writes.
+- **Header:** `Authorization: Zoho-oauthtoken <token>`, with `Accept: application/json; version=2.0`.
 
-- the raw performance report from 30 minutes before the outage start to now (1-minute rows; CPU, memory, disk, load; per-core and per-partition series by label);
-- the last 24 hours of `/reports/outage/{id}`.
+**Token cache.** Zoho allows 10 access tokens per 10 minutes per client, and a token lives an hour.
 
-**Bounding the calls:**
+`common/cache.go` cannot be trusted for expiry. The default provider is `in_memory` (bigcache), whose store ignores per-key TTLs: one LifeWindow applies to the whole cache, set by whichever namespace registers first. On Redis, a read error looks the same as a miss. So nothing below relies on a cache TTL or on the cache being up.
 
-- The card is cached in Redis per monitor + outage, so a repeat, a second pod, or an escalation within the same outage reuses it.
-- A per-monitor daily call budget is kept in Redis, default 40, which is 20% of Site24x7's documented ~200 calls per monitor per day. Over the budget, the event gets a short notice card instead of new calls. That leaves headroom for PR 3–5 and for alert storms.
-- The quota itself has not been measured yet, and is measured on the trial before PR 2 merges.
+- **Three tiers, each carrying its own expiry inside the value** (`{token, expires_at}`), checked on read:
+  1. **A per-pod copy in process memory**, used first. A Redis blip never fails a pod that already has a token.
+  2. **A shared copy in `common/cache`** (namespace `site24x7_token`, key = integration id + a hash of the data centre, client id and secret). A token minted by one pod is reused by the others when Redis is the provider.
+  3. **Minting**, used only when both are missing or within 5 minutes of expiry.
+- **Single-flight across pods with a Postgres transaction advisory lock** (`pg_try_advisory_xact_lock(hashtext(key))`, as in `integrationhealth/refresh.go`). A transaction-scoped lock survives the transaction-mode pooler planned in the decision log, and a session lock would not.
+  - The holder re-reads tier 2, mints if it still has nothing, and writes tiers 1 and 2. The lock frees itself when the transaction ends or the pod dies.
+  - A pod that does not get the lock re-reads tier 2 every 250 ms for up to 3 s.
+  - If it still has nothing, it takes the lock in blocking form inside a transaction with `SET LOCAL lock_timeout = '5s'` (not a database default), then repeats the check-then-mint. So mints stay serialized even when Redis is down: at worst one per pod per hour.
+  - That exceeds Zoho's 10 per 10 minutes only if more than 10 pods start cold together while Redis is down. This is accepted.
+- **Within a pod**, a `singleflight.Group` collapses concurrent misses.
+- **A 401 from Site24x7** with a cached token drops tiers 1 and 2, mints once more under the lock, and retries the call once.
+- **The token is never logged or returned.**
+- **The Self Client must be used by Nudgebee alone**, because the cap is per client. The setup guide says so.
+
+**Hold on refused credentials.** When Zoho answers `invalid_client` (or any 4xx naming the client), every call for that config hash stops for 10 minutes, with the reason recorded. The hold lives in process memory, as ScienceLogic's does. Changing the secret changes the hash and clears it. Nothing retries a refused secret in a loop.
+
+**ValidateConfig** checks shape only and returns every error at once:
+
+- `data_center` is one of the enum;
+- `client_id` is not empty and starts with `1000.`;
+- `client_secret` is not empty.
+
+Values are trimmed first.
+
+**TestConnection** probes the API in order and stops at the first failure:
+
+1. **Mint a token.** Zoho's error is turned into advice:
+   - `invalid_client`: wrong client ID or secret, or a client from another data centre's console.
+   - unreachable or 5xx: the Zoho accounts host for the chosen region is not answering.
+2. **`GET /monitors`** (Admin.Read).
+3. **`GET /current_status`** (Reports.Read). A 401 or 403 here names the missing scope or a free plan, which has no API access.
+
+A raw HTML body is never echoed, and each step has a 10 s timeout.
+
+Zoho's answers were verified live (`TestLiveSite24x7`, skipped unless credentials are set):
+
+- a wrong secret gives `invalid_client_secret`;
+- a client from another data centre's console gives `invalid_client`;
+- both are held for 10 minutes, with advice naming the data centre.
+
+Tokens are minted with the parameters in the form body, so the secret never sits in a URL.
+
+**Still unverified:** Site24x7's answer for a free plan or an exceeded quota. The trial is neither.
+
+**Resolving the config: per account, not per tenant.** `GetSite24x7ConfigForAccount(sc, accountId)` returns the `site24x7` integration linked to the event's account:
+
+- **none linked, and none in the tenant** → `ErrNoSite24x7Integration`, which means no card and no notice;
+- **none linked, but the tenant has one** → a notice: "A Site24x7 connection exists but is not linked to this account; link it to read monitor data." Webhook routing on tags can drift from the link list, so drift shows up on the event rather than looking like "not configured";
+- **one linked** → that integration, with its secret decrypted;
+- **two or more linked** → a notice naming them.
+
+ScienceLogic's tenant-wide "one per tenant" resolver is rejected here. A tenant with monitors in two regions, or with two Site24x7 accounts, needs two connections (the region is per connection). Linking each one to the accounts its webhook routes alerts to is what ties a monitor id to the credentials that can read it. The setup guide says: link the connection to the same accounts as the webhook. An admin who links a connection to an account grants that account its Site24x7 data, so a monitor id posted to that account's webhook is read with that connection.
+
+### Evidence cards (`site24x7_monitor_data` and `site24x7_alarms` auto-actions)
+
+Two playbook auto-actions, registered like `sl1_device_metrics`. A playbook action returns one card, so each card is its own action. Each action makes one call; the shared rules below apply to each.
+
+**When it runs (`CanAutoExecute`), all of:**
+
+- the source is `site24x7_webhook` and the status is firing;
+- `s247_monitor_id` is all digits;
+- the action has not already run on this event;
+- at least 8 s remain before the event deadline;
+- a `site24x7` integration is linked to the event's account;
+- no hold or breaker is open.
+
+**What they read: one call per action, 10 s per call, 20 s per action, responses capped at 8 MB:**
+
+1. `GET /reports/performance/{monitor_id}?period=50&unit_of_time=1&start_date=…&end_date=…`. The window runs from 30 minutes before the outage start (`s247_outage_id`) to now, capped at 6 hours, with UTC offsets (`+0000`). It returns the overall charts, at 1-minute resolution.
+2. `GET /reports/alarm/{monitor_id}?period=1`, which covers the last 24 hours (`site24x7_alarms`). The alarms report lists downs and troubles; the outage report lists downs only. Verified live: 11 alarms in 24 h on the trial.
+
+Per-core and per-partition series are not fetched. The spike shows them only in responses to a separate `report_attribute=CPU|DISK` request, and the overall CPU, memory and disk charts answer the question.
+
+A timeout, connection error or 5xx is retried once after 1 s, within the action budget.
+
+**Card 1: "Site24x7 monitor data"** (format `json`, the same `OutputMetricQuery` shape as the SL1 card, so the UI charts it).
+
+- **Overall charts.** Each `chart_data` entry keyed by location `0` becomes one series per value column:
+  - the series name is the chart's own name (`OverallCPUChart`, `OverallMemoryChart`, `OverallDiskUtilization`, …), with no mapping layer;
+  - the unit comes from the matching `table_data` entry;
+  - **Only the three verified charts are read**: `OverallCPUChart` (%), `OverallMemoryChart` (%) and `OverallDiskUtilization` (%).
+  - **Disk keeps column 2, the used %.** Column 1 is the free %. On the trial, at 18:59 IST the row was `[86.41, 13.59]`, while the per-poll log's "Disk Used (%)" read 13.42 and the `/` partition was 18% used. The spike first read column 1 as used; that was wrong.
+  - Charts whose columns are unnamed and unverified are skipped rather than guessed, for example a URL monitor's six-column response-time breakdown. Such a monitor gets the "no samples" notice in PR 2.
+- **Rows** arrive newest first and are sorted ascending.
+- **Labels:** `__name__`, `monitor`, `s247_monitor_id`, `unit`.
+- **metadata** `query`: `{provider: "site24x7", s247_monitor_id, start, end}`.
+- **The card title shows the data's end time.** An agent uploads in batches, so a fetch made seconds after the alert can end before the breaching sample. The breaching value itself is in the event description, from the webhook's poll value.
+
+**Card 2: "Site24x7 recent alarms"** (markdown, `site24x7_alarms`). A table of the last 24 hours' alarms for the monitor, newest first and at most 10 rows: start, end (or "ongoing"), kind (down, trouble, critical, suspended, maintenance) and reason.
+
+- Reasons are cleaned and bounded as the webhook description is.
+- With no outages, the line says so.
+
+**Insights** (up to 4 lines, fed to the investigation prompt):
+
+- one line per overall chart: `Site24x7 <chart> on <monitor>: latest X, avg Y, max Z<unit> (<range UTC>)`;
+- one line for outages: `<N> outages in the last 24 h; the latest: <reason> (<start>–<end>)`.
+
+**Reuse: never stale data presented as current.**
+
+**The outage start (the anchor)** used for the window and for the checks below is `s247_outage_id`, if it is a plausible epoch: from the year 2000 to now + 24 h, the same bound as PR 1's firing key. Otherwise it is the event's start, and failing that, now.
+
+Successful reads are stored, with the fetch time and the data's end inside the value. The data's end is the last sample's time for the monitor data, and the newest listed alarm's start for the alarms. It is never the fetch time, so a read made before the outage's own sample or alarm arrived does not cover that outage. They are stored in the per-pod tier and in `common/cache` (namespace `site24x7_card`, key = integration + account + monitor + alert class). The class is `down` or `threshold`. For a later event of the same monitor, class and account:
+
+1. **The stored card covers this outage**, meaning its data ends at or after the anchor, and it was fetched under 30 minutes ago: it is reused as it is.
+2. **Otherwise, if the last fresh fetch for this class is 20 minutes old or more:** a fresh fetch.
+3. **Otherwise (it does not cover this outage, and the last fetch is under 20 minutes old):** no fetch. The event gets a pointer card instead of stale data: "Monitor data was last read at HH:MM UTC, before this outage began at HH:MM; it is not read again within 20 minutes, to stay inside Site24x7's API quota." The insight line says the same.
+
+- **No "latest".** Insight lines never say "latest". They say what the data covers: `Site24x7 <chart> on <monitor>, up to HH:MM UTC: last X, avg Y, max Z<unit>`. Outages are given as `<N> outages in the 24 h before HH:MM UTC; the most recent: <reason> (<start>–<end>)`.
+- **Throttle per class.** The 20-minute limit is kept separately for `threshold` and `down`. A DOWN that follows its TROUBLE has a new outage, and fetches its own data even when the TROUBLE card is minutes old. The escalation is the event that most needs the data.
+- **The ceiling.** 72 fresh fetches (144 calls) per monitor, class and account per day.
+  - A monitor flapping in one class all day can reach 144 calls. One flapping in both classes can reach 288, which is over the documented ~200.
+  - This is accepted. Such a monitor is broken in a way the alerts already show. When Site24x7 refuses a call over its quota, the event gets a "not reachable / quota" notice, and nothing retries.
+- **Why no counter.** `common/cache.go` has no atomic increment, and the default in-memory provider would drop a 25 h counter within its LifeWindow.
+- **The account is in the key**, so a card is never served to another account (as SL1 does).
+
+**Breaker.**
+
+- **Integration-wide, 5 minutes:** only `invalid_client` from Zoho, or a 401 that survives a fresh token. Both mean the credentials are broken.
+- **For that integration and account, 5 minutes:** a network error or timeout after the retry.
+- **This monitor only, 20 minutes:** a 403 or 404 for a monitor (for example a monitor id from a Site24x7 account this connection cannot read) gives a notice and opens no breaker. The answer will not change, so later events of that monitor in the account get the same notice without a call until 20 minutes have passed.
+- **Quota:** Zoho's "too many tokens" answer or a Site24x7 429 pauses the whole integration, because both limits are per client. The token source also holds a client over Zoho's cap for 2 minutes.
+- Breakers live in process memory, as SL1's do.
+
+**Notice cards** (markdown, one line, also one insight):
+
+- credentials refused, with the TestConnection advice;
+- Site24x7 not reachable;
+- monitor not readable with this connection;
+- no data in the window, for example a monitor that was suspended;
+- more than one `site24x7` integration linked to the account;
+- a connection exists in the tenant but is not linked to this account;
+- data read before this outage began (the pointer card above).
+
+Notices are not stored in the reuse cache, so the next event tries again.
+
+**Known limitations.**
+
+- A failed fetch is not retried later for the same event. Auto-actions run once per event, and a repeat post does not re-run them.
+- A broken connection is noticed through these notices only. The provider-status cron probes default providers, and this integration has none until PR 3.
 
 Email-ingested events get no card. The email path is the one this epic replaces, and matching it would need lookups by monitor name, which is not unique.
+
+### Registries and UI
+
+- **Allow lists:** `site24x7` joins `observabilityIntegrationTypes` (`api/actions_integration_authz.go`), its mirror `app/src/lib/integrationProviderGrants.ts`, and `validIntegrationManageTypes` (`ee/customrole/service.go`). This closes the provider audit's two remaining Site24x7 gaps.
+- **Observability tile:** "Site24x7", using the same logo as the webhook.
+- **Form:** generated from the schema. The region field shows a short label per data centre.
+- **Setup text:**
+  - open the Zoho API console for your region;
+  - create a Self Client used only by Nudgebee;
+  - copy its client ID and secret.
+
+  No grant code is needed.
+- **No provider-specific UI.**
+
+### Acceptance (PR 2)
+
+1. **Unit tests.**
+   - Fixtures: real trial responses in `testdata/site24x7/`, scrubbed: the overall charts and an outage report.
+   - Data-centre host table.
+   - `ValidateConfig` matrix.
+   - `TestConnection` advice per failure, against a fake Zoho and a fake Site24x7: `invalid_client`, unreachable, a 403 on reports, an HTML 5xx.
+   - Token cache:
+     - one mint for N concurrent callers on one pod;
+     - a second pod waits on the lock;
+     - a 401 re-mints exactly once;
+     - the hold after `invalid_client`;
+     - the advisory lock held by a dead transaction is free.
+   - Card building:
+     - series per overall chart, sorted ascending;
+     - disk's second column dropped with its label;
+     - insight lines;
+     - outage table.
+   - Token tiers:
+     - Redis down: the per-pod copy is used; mints stay serialized by the advisory lock;
+     - an expired value is ignored even when the cache still returns it.
+   - Reuse:
+     - a covering card is reused;
+     - a non-covering card older than 20 minutes is re-fetched;
+     - a non-covering card under 20 minutes old gives the pointer card, never the stale insights;
+     - notices are not reused;
+     - a covering card older than 30 minutes is not reused;
+     - the TROUBLE and DOWN throttles are independent;
+   - Anchor: a missing, zero, pre-2000 or far-future `s247_outage_id` falls back to the event start, then to now.
+   - Breaker scopes: a 404 for a monitor opens none.
+   - Resolution:
+     - none in the tenant: silent;
+     - none linked but one in the tenant: notice;
+     - one linked;
+     - two linked.
+   - `CanAutoExecute` gates.
+2. **Live, trial (auth matrix, per the playbook).** The result table goes in the PR:
+   - valid client;
+   - wrong secret;
+   - client ID from another data centre (pick `us` with the India client);
+   - empty fields;
+   - edit with secrets untouched;
+   - a viewer opening the integration: no secret in the page or the RPC.
+3. **Live E2E on the trial and VM**, as for PR 1:
+   - A CPU alert produces the event, and on it both cards: the CPU series rises inside the window, and the outage list shows the alert's outage.
+   - An agent stop minutes later (TROUBLE → DOWN) gives the DOWN event its own fresh cards. The investigation quotes the card when it runs where llm-server is available (dev after deploy).
+4. **Quota.** The number of API calls a full E2E run spends, read from Site24x7's own usage if it exposes one, otherwise counted from Nudgebee's request log, is recorded in the PR.
+5. **Registry audit:** Site24x7 has no gaps.
+
+### Not in PR 2
+
+- Site24x7 as a metrics provider (Query Metrics, Nubi): PR 3, #44939 / #44946.
+- AppLogs: PR 4.
+- The `refresh_token` grant.
+- Auto-provisioning the webhook.
 
 ## Acceptance (PR 1)
 

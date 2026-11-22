@@ -216,6 +216,8 @@ export default function AddAccountForm() {
             return <ListIntegrations integrationName={'orion'} />;
           case 'sciencelogic':
             return <ListIntegrations integrationName={'sciencelogic'} />;
+          case 'site24x7':
+            return <ListIntegrations integrationName={'site24x7'} />;
           case 'otel':
             return <ListIntegrations integrationName={'otel_clickhouse'} />;
           case 'signoz':

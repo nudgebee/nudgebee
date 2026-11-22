@@ -570,6 +570,7 @@ const apiAccount = {
         'chronosphere',
         'orion',
         'sciencelogic',
+        'site24x7',
         'ssh',
         'observe',
         'jaeger',

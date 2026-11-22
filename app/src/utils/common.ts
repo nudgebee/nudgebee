@@ -289,6 +289,9 @@ export const getCloudProviderLabel = (cloudProvider: string) => {
     case 'SCIENCELOGIC':
       label = 'ScienceLogic SL1';
       break;
+    case 'SITE24X7':
+      label = 'Site24x7';
+      break;
     case 'OTEL':
       label = 'OpenTelemetry';
       break;

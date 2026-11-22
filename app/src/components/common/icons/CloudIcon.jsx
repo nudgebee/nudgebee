@@ -191,7 +191,7 @@ export const getCloudProviderIcon = (cloud_provider) => {
     Icon = SolarWindsIcon;
   } else if (cloud_provider.toUpperCase() === 'SCIENCELOGIC_WEBHOOK' || cloud_provider.toUpperCase() === 'SCIENCELOGIC') {
     Icon = ScienceLogicIcon;
-  } else if (cloud_provider.toUpperCase() === 'SITE24X7_WEBHOOK') {
+  } else if (cloud_provider.toUpperCase() === 'SITE24X7_WEBHOOK' || cloud_provider.toUpperCase() === 'SITE24X7') {
     Icon = Site24x7Icon;
   } else if (cloud_provider.toUpperCase() === 'BITBUCKET') {
     Icon = BitBucketIcon;

@@ -67,6 +67,9 @@ const getDisplayName = (name) => {
   if (name === 'sciencelogic') {
     return 'ScienceLogic SL1';
   }
+  if (name === 'site24x7') {
+    return 'Site24x7';
+  }
   return snakeToTitleCase(name);
 };
 
@@ -107,6 +110,7 @@ const integrationConnectionKey = {
   chronosphere: 'chronosphere_url',
   orion: 'orion_url',
   sciencelogic: 'sl1_url',
+  site24x7: 'data_center',
   signoz: 'signoz_url',
   loki: 'loki_url',
   prometheus: 'prometheus_url',

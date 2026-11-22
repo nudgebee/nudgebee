@@ -52,6 +52,7 @@ export const OBSERVABILITY_INTEGRATION_PROVIDERS: ReadonlyArray<{ section: strin
   { section: 'CHRONOSPHERE', type: 'chronosphere' },
   { section: 'ORION', type: 'orion' },
   { section: 'SCIENCELOGIC', type: 'sciencelogic' },
+  { section: 'SITE24X7', type: 'site24x7' },
   { section: 'OTEL', type: 'otel_clickhouse' },
   { section: 'JAEGER', type: 'jaeger' },
   { section: 'NEWRELIC', type: 'newrelic' },

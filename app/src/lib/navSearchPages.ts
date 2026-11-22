@@ -371,6 +371,7 @@ export const integrationProviders: string[] = [
   'CHRONOSPHERE',
   'ORION',
   'SCIENCELOGIC',
+  'SITE24X7',
   'OTEL',
   'JAEGER',
   'GRAFANA_TEMPO',

@@ -887,6 +887,16 @@
   - No faithful replay: a diversion log plus human labels instead.
 
   Reconsider if: dev shows head-path magnets (group liveness), or the labels show a recall drop of more than 0.05.
+- **[2026-11] Site24x7 monitor data on alerts: an account-scoped `client_credentials` connection, a token cache that never trusts cache TTLs, and an outage-covering reuse instead of a daily counter (#44935 / #44944, `/challenge` three rounds, REVISE ×2 then PROCEED; spec `docs/site24x7-integration-spec.md` PR 2)**:
+  - **Connection.** Chose a Zoho Self Client `client_credentials` connection (region + client id + secret; hosts fixed in code). It is resolved for the event's account, never tenant-wide: a tenant can have two regions or two Site24x7 accounts. A connection that exists but is unlinked to the account gives a notice.
+  - **Token.** It is cached in three tiers: per-pod memory, `common/cache`, and mint. The expiry is embedded in the value, because the default bigcache provider ignores per-key TTLs and a Redis error reads as a miss. Mints are serialized across pods by a Postgres transaction advisory lock (as in `integrationhealth/refresh.go`), so Zoho's cap of 10 tokens per 10 minutes holds even with Redis down (unless more than 10 pods start cold together).
+  - **Card reuse.** A card is reused only while it covers the event's outage start and is under 30 minutes old. Fresh fetches are throttled to one per 20 minutes per monitor, alert class and account; within that window the event gets a pointer card ("data read before this outage"), never stale data as current. A DOWN after a TROUBLE fetches its own data. There is no daily counter.
+  - **Rejected:**
+    - ScienceLogic's tenant-wide "one per tenant" resolver (it breaks multi-region tenants and cross-account monitor ids);
+    - a counter or lock built on `common/cache` TTLs (it fails silently on in-memory installs);
+    - an LLM tool fetching on demand (PR 3's metrics provider is that path).
+  - **Counterarguments accepted:** a monitor flapping in both classes all day can exceed the documented ~200 calls per day (Site24x7's refusal becomes a notice); an event is not re-fetched after a transient failure; a broken connection is noticed only on events until PR 3 adds default-provider status probing.
+  - **Reconsider if:** `common/cache` gains atomic increments and honoured TTLs, or Site24x7 publishes a per-account quota API.
 
 ## What We've Tried and Won't Try Again
 

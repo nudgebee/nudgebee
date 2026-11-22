@@ -59,6 +59,7 @@ export const METRICS_PROVIDERS: OnboardingProviderDef[] = [
   { route: 'CHRONOSPHERE', label: 'Chronosphere', types: ['chronosphere'], cloudCapable: true },
   { route: 'ORION', label: 'SolarWinds Platform (Orion)', types: ['orion'] },
   { route: 'SCIENCELOGIC', label: 'ScienceLogic SL1', types: ['sciencelogic'] },
+  { route: 'SITE24X7', label: 'Site24x7', types: ['site24x7'] },
   { route: 'ES', label: 'Elasticsearch', types: ['es'], cloudCapable: true },
   { route: 'SOLARWINDS', label: 'SolarWinds', types: ['solarwinds'], cloudCapable: true },
   { route: 'CUBEAPM', label: 'CubeAPM', types: ['cubeapm'] },
