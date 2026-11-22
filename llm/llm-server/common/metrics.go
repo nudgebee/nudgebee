@@ -62,6 +62,13 @@ var (
 	metricsWorkerPoolSize       metric.Int64ObservableGauge
 	metricsWorkerPoolBusy       metric.Int64ObservableGauge
 	metricsWorkerPoolQueueWait  metric.Float64Histogram
+
+	// Fair work queue (#37948)
+	metricsWorkQueueWait        metric.Float64Histogram
+	metricsWorkQueueExpired     metric.Int64Counter
+	metricsWorkQueueRequeued    metric.Int64Counter
+	metricsWorkQueueItems       metric.Int64ObservableGauge
+	workQueueStatsProvider      atomic.Pointer[func() []WorkQueueStat]
 	metricsPlannerActionsActive metric.Int64ObservableGauge
 
 	// Snapshot callbacks supplied by tools/core for the observable
@@ -498,6 +505,7 @@ func InitMetrics() {
 		if err != nil {
 			slog.Error("metrics: failed to create nb_llm_worker_pool_queue_wait metric", "error", err)
 		}
+		initWorkQueueMetrics()
 		metricsPlannerActionsActive, err = meter.Int64ObservableGauge(
 			"nb_llm_planner_actions_in_flight",
 			metric.WithDescription("Number of parallel planner actions running in this process"),
@@ -893,3 +901,101 @@ func metricsReplicaBroadcast(changeType, direction string) {
 // PlannerActionsInFlight counts parallel planner actions running now; agents/core updates it and
 // nb_llm_planner_actions_in_flight reports it.
 var PlannerActionsInFlight atomic.Int64
+
+// workQueueWaitBuckets cover a wait from under a second to past the 30-minute
+// investigation deadline.
+var workQueueWaitBuckets = metric.WithExplicitBucketBoundaries(
+	0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 900, 1200, 1800, 3600,
+)
+
+// WorkQueueStat is one lane/source/status count of llm_work_queue rows.
+type WorkQueueStat struct {
+	Lane   string
+	Source string
+	Status string
+	Count  int64
+}
+
+// SetWorkQueueStatsProvider registers the function the nb_llm_work_items gauge
+// reads. Every pod that runs a lane reports the table's counts, so aggregate the
+// gauge with max, not sum.
+func SetWorkQueueStatsProvider(f func() []WorkQueueStat) {
+	workQueueStatsProvider.Store(&f)
+}
+
+func initWorkQueueMetrics() {
+	var err error
+	metricsWorkQueueWait, err = meter.Float64Histogram(
+		"nb_llm_work_wait",
+		metric.WithDescription("Time a work queue row waited before a slot started it"),
+		metric.WithUnit("s"),
+		workQueueWaitBuckets,
+	)
+	if err != nil {
+		slog.Error("metrics: failed to create nb_llm_work_wait metric", "error", err)
+	}
+	metricsWorkQueueExpired, err = meter.Int64Counter(
+		"nb_llm_work_expired",
+		metric.WithDescription("Work queue rows ended because they waited past their deadline"),
+	)
+	if err != nil {
+		slog.Error("metrics: failed to create nb_llm_work_expired metric", "error", err)
+	}
+	metricsWorkQueueRequeued, err = meter.Int64Counter(
+		"nb_llm_work_requeued",
+		metric.WithDescription("Work queue rows put back to waiting, by reason"),
+	)
+	if err != nil {
+		slog.Error("metrics: failed to create nb_llm_work_requeued metric", "error", err)
+	}
+	metricsWorkQueueItems, err = meter.Int64ObservableGauge(
+		"nb_llm_work_items",
+		metric.WithDescription("Work queue rows by lane, source and status; every pod that runs a lane reports the same counts, so query with max by (lane, source, status)"),
+	)
+	if err != nil {
+		slog.Error("metrics: failed to create nb_llm_work_items metric", "error", err)
+		return
+	}
+	if _, err = meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		f := workQueueStatsProvider.Load()
+		if f == nil {
+			return nil
+		}
+		for _, s := range (*f)() {
+			o.ObserveInt64(metricsWorkQueueItems, s.Count, metric.WithAttributes(
+				attribute.String("lane", s.Lane), attribute.String("source", s.Source), attribute.String("status", s.Status)))
+		}
+		return nil
+	}, metricsWorkQueueItems); err != nil {
+		slog.Error("metrics: failed to register work queue callback", "error", err)
+	}
+}
+
+// MetricsWorkQueueWait records how long a row waited before it was claimed.
+func MetricsWorkQueueWait(lane, source string, waitSeconds float64) {
+	InitMetrics()
+	if metricsWorkQueueWait == nil {
+		return
+	}
+	metricsWorkQueueWait.Record(context.Background(), waitSeconds, metric.WithAttributes(
+		attribute.String("lane", lane), attribute.String("source", source)))
+}
+
+// MetricsWorkQueueExpired counts a row ended at its deadline.
+func MetricsWorkQueueExpired(source string) {
+	InitMetrics()
+	if metricsWorkQueueExpired == nil {
+		return
+	}
+	metricsWorkQueueExpired.Add(context.Background(), 1, metric.WithAttributes(attribute.String("source", source)))
+}
+
+// MetricsWorkQueueRequeued counts a row put back to waiting.
+func MetricsWorkQueueRequeued(source, reason string) {
+	InitMetrics()
+	if metricsWorkQueueRequeued == nil {
+		return
+	}
+	metricsWorkQueueRequeued.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("source", source), attribute.String("reason", reason)))
+}

@@ -394,6 +394,15 @@ type appConfig struct {
 	EventAnalysisQueueSize         int `mapstructure:"llm_server_event_analysis_queue_size"`
 	EventAnalysisRecoveryBatchSize int `mapstructure:"llm_server_event_analysis_recovery_batch_size"`
 	EventMqConcurrency             int `mapstructure:"llm_server_event_mq_concurrency"` // queued (automatic) analyses one pod runs at once; clicks use EventAnalysisWorkerCount
+	// Fair work queue (#37948). WorkQueueSources lists the source types that go through the
+	// llm_work_queue table (comma-separated, e.g. "investigation"); empty keeps today's paths.
+	WorkQueueSources                      string `mapstructure:"llm_server_work_queue_sources"`
+	WorkQueueBackgroundReserveSlots       int    `mapstructure:"llm_server_work_queue_background_reserve_slots"`
+	WorkQueueInvestigationDeadlineMinutes int    `mapstructure:"llm_server_work_queue_investigation_deadline_minutes"`
+	WorkQueuePollSeconds                  int    `mapstructure:"llm_server_work_queue_poll_seconds"`
+	// WorkQueueTenantOverrides is JSON keyed by tenant id, e.g.
+	// {"<tenant>": {"investigation_deadline_minutes": 5, "background_max_running": 1}}.
+	WorkQueueTenantOverrides string `mapstructure:"llm_server_work_queue_tenant_overrides"`
 	// EventAnalysisFreshnessHours: max age at which a COMPLETED analysis is reused for another event with its fingerprint;
 	// older -> fresh run on current telemetry. Default 24h (was 0 in #35786, where the check never ran); 0 = reuse forever.
 	// Cost: one run per fingerprint per window, ~a few hundred extra runs/day measured.
@@ -1028,6 +1037,14 @@ func init() {
 	viper.SetDefault("llm_server_event_analysis_worker_count", 5)
 	viper.SetDefault("llm_server_event_analysis_queue_size", 100)
 	viper.SetDefault("llm_server_event_mq_concurrency", 2)
+	viper.SetDefault("llm_server_work_queue_sources", "")
+	// 0: a tenant bursting alone may use every slot; the next free slot still goes to the
+	// tenant with the fewest running. 1 keeps a slot free for a newly arriving tenant, at
+	// a cost of 25–50% of a lone burst's throughput (#37948).
+	viper.SetDefault("llm_server_work_queue_background_reserve_slots", 0)
+	viper.SetDefault("llm_server_work_queue_investigation_deadline_minutes", 30)
+	viper.SetDefault("llm_server_work_queue_poll_seconds", 5)
+	viper.SetDefault("llm_server_work_queue_tenant_overrides", "")
 	viper.SetDefault("llm_server_event_analysis_recovery_batch_size", 5)
 	// 0 = disabled; see EventAnalysisFreshnessHours.
 	viper.SetDefault("llm_server_event_analysis_freshness_hours", 24)

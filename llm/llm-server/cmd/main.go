@@ -33,6 +33,7 @@ import (
 	"nudgebee/llm/security/egressfilter"
 	toolscore "nudgebee/llm/tools/core"
 	"nudgebee/llm/watch/bootstrap"
+	"nudgebee/llm/workqueue"
 	"nudgebee/llm/workspace"
 
 	"github.com/Cyprinus12138/otelgin"
@@ -358,6 +359,12 @@ func main() {
 		slog.Warn("main: failed to register skill source sync job", "error", err)
 	}
 
+	// Fair work queue (#37948): lane slots and maintenance on every pod that runs a lane.
+	// An invalid setting leaves the queue off and every source on its old path.
+	if err := workqueue.Start(); err != nil {
+		slog.Warn("main: work queue not started", "error", err)
+	}
+
 	// Weekly event-analysis digest. Convergent + leader-elected: the job fills
 	// whichever (account, week) slots have no row, so a missed tick self-heals.
 	if err := api.RegisterEventAnalysisDigestJob(); err != nil {
@@ -441,6 +448,7 @@ func main() {
 	go func() {
 		<-c
 		slog.Info("main: got SIGTERM, shutting down")
+		workqueue.Stop() // no new claims; running rows are handed on if the pod dies first
 		agents.CancelActiveCodeAnalyses()
 		syncCancel() // Stop the KB sync goroutine
 		slog.Info("main: connections closed, shutting down server")
