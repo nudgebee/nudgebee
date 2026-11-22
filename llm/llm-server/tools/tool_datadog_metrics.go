@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -157,6 +158,9 @@ func (m DatadogMetricsExecuteTool) ConfigSchema(ctx *security.RequestContext) co
 func (m DatadogMetricsExecuteTool) executeDatadogMetrics(ctx core.NbToolContext, query string, configs map[string]any) (map[string]any, error) {
 	apiKey, appKey, site, err := getDataDogConfigs(ctx)
 
+	if errors.Is(err, errDatadogViaProxyAgent) {
+		return nil, err // the keys are configured; this tool just cannot reach them
+	}
 	if err != nil {
 		return nil, fmt.Errorf("datadog: API keys not configured — please configure Datadog integration: %w", err)
 	}

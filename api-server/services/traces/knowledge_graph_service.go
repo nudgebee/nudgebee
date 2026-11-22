@@ -4341,15 +4341,17 @@ func (s *KnowledgeGraphService) RefreshKnowledgeGraph(ctx context.Context, reque
 	}
 	if traceProvider == "datadog" {
 		serviceStartTime := time.Now()
-		apiKey, appKey, site, err := integrations.GetDatadogConfigs(ctxt, request.CloudAccountID)
+		dd, err := integrations.GetDatadogConfigs(ctxt, request.CloudAccountID)
 		if err != nil {
 			response.ErrorMessage = fmt.Sprintf("Failed to get Datadog configs: %v", err)
 			return response, err
 		}
 		apiConfig := DatadogAPIConfig{
-			APIKey:         apiKey,
-			ApplicationKey: appKey,
-			Site:           site,
+			APIKey:         dd.APIKey,
+			ApplicationKey: dd.AppKey,
+			Site:           dd.Site,
+			ViaForager:     dd.ViaForager,
+			Transport:      dd.Transport,
 		}
 		serviceMap, err := BuildServiceMapFromDatadogAPIs(&apiConfig, request.CloudAccountID, request.TenantID)
 		if err != nil {

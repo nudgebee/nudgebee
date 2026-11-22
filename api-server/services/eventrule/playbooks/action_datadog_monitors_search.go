@@ -274,6 +274,7 @@ func getDatadogConfigsForAccount(accountId string) (apiKey, appKey, site string,
 	const apiKeyConfigName = "api_key"
 	const appKeyConfigName = "app_key"
 	const siteConfigName = "site"
+	viaForager := false
 
 	dbms, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
@@ -341,7 +342,15 @@ func getDatadogConfigsForAccount(accountId string) (apiKey, appKey, site string,
 			}
 		case siteConfigName:
 			site = value
+		case "connection_mode":
+			viaForager = strings.TrimSpace(value) == "vm_agent"
 		}
+	}
+
+	if viaForager {
+		// This reader cannot reach the proxy agent's transport (integrations
+		// imports this package); refuse rather than dial Datadog directly.
+		return "", "", "", fmt.Errorf("datadog monitor search is not available through the proxy agent yet")
 	}
 
 	if apiKey == "" || appKey == "" || site == "" {

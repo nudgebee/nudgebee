@@ -30,7 +30,7 @@ func expectProxyIntegrationRows(mock sqlmock.Sqlmock, id, typ, name string, conf
 // logs datasources whenever the forager restarted.
 func TestQueryProxyDatasources_ListsHTTPProxyTypes(t *testing.T) {
 	store, mock := newMockStore(t)
-	mock.ExpectQuery(`lower\(i\.type\) IN \('postgresql'.*'rabbitmq', 'prometheus', 'loki', 'signoz', 'grafana_tempo', 'jaeger', 'es', 'splunk_enterprise', 'openobserve', 'pinot', 'cubeapm', 'chronosphere', 'loggly', 'solarwinds'\)`).
+	mock.ExpectQuery(`lower\(i\.type\) IN \('postgresql'.*'rabbitmq', 'prometheus', 'loki', 'signoz', 'grafana_tempo', 'jaeger', 'es', 'splunk_enterprise', 'openobserve', 'pinot', 'cubeapm', 'chronosphere', 'loggly', 'solarwinds', 'datadog'\)`).
 		WithArgs("acct-1").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "type", "name"}))
 

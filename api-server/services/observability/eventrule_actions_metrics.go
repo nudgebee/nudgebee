@@ -1007,7 +1007,7 @@ func (a *datadogMetricsAction) Execute(ctx playbooks.PlaybookActionContext, rawP
 	sc := security.NewRequestContextForTenantAdmin(ctx.GetTenantId(), ctx.GetLogger(), nil, nil)
 
 	// Get Datadog credentials
-	apiKey, appKey, site, err := integrations.GetDatadogConfigs(sc, ctx.GetAccountId())
+	dd, err := integrations.GetDatadogConfigs(sc, ctx.GetAccountId())
 	if err != nil {
 		return nil, fmt.Errorf("failed to get datadog configs: %w", err)
 	}
@@ -1049,7 +1049,7 @@ func (a *datadogMetricsAction) Execute(ctx playbooks.PlaybookActionContext, rawP
 	}
 
 	// Fetch metrics from Datadog
-	eventMetrics, evidence, err := getDatadogMetricsForAction(sc, apiKey, appKey, site, params)
+	eventMetrics, evidence, err := getDatadogMetricsForAction(sc, dd, params)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get datadog metrics: %w", err)
 	}
@@ -1073,12 +1073,12 @@ func (a *datadogMetricsAction) Execute(ctx playbooks.PlaybookActionContext, rawP
 }
 
 // Helper function to fetch Datadog metrics
-func getDatadogMetricsForAction(sc *security.RequestContext, apiKey, appKey, site string, params datadogMetricsActionParams) (map[string]any, event.EventEvidence, error) {
+func getDatadogMetricsForAction(sc *security.RequestContext, dd integrations.DatadogConfig, params datadogMetricsActionParams) (map[string]any, event.EventEvidence, error) {
 	// Properly encode the metric query parameter for URL
 	encodedQuery := url.QueryEscape(params.MetricQuery)
 	requestUrl := fmt.Sprintf(
-		"https://%s/api/v1/query?query=%s&from=%d&to=%d",
-		site, encodedQuery, params.FromTs, params.ToTs,
+		"%s/api/v1/query?query=%s&from=%d&to=%d",
+		dd.BaseURL(), encodedQuery, params.FromTs, params.ToTs,
 	)
 
 	sc.GetLogger().Info("Making Datadog metrics API request",
@@ -1086,14 +1086,13 @@ func getDatadogMetricsForAction(sc *security.RequestContext, apiKey, appKey, sit
 		"original_query", params.MetricQuery,
 		"encoded_query", encodedQuery)
 
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+	opts, err := dd.RequestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, event.EventEvidence{}, err
 	}
 
 	// Add timeout and retry logic to handle network issues
-	body, err := common.HttpGet(requestUrl, common.HttpWithHeaders(headers), common.HttpWithTimeout(30*time.Second))
+	body, err := common.HttpGet(requestUrl, append(opts, common.HttpWithTimeout(30*time.Second))...)
 	if err != nil {
 		return nil, event.EventEvidence{}, fmt.Errorf("failed to make request to datadog metrics api: %w", err)
 	}

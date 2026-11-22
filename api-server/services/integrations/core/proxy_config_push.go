@@ -53,6 +53,7 @@ var dualModeProxyMapping = map[string]struct {
 	"chronosphere":      {ProxyType: "http-proxy", DbType: ""},
 	"loggly":            {ProxyType: "http-proxy", DbType: ""},
 	"solarwinds":        {ProxyType: "http-proxy", DbType: ""},
+	"datadog":           {ProxyType: "http-proxy", DbType: ""},
 }
 
 // singleInstanceDualModeTypes are dual-mode types that keep the one-per-account
@@ -75,6 +76,7 @@ var singleInstanceDualModeTypes = map[string]bool{
 	"chronosphere":      true,
 	"loggly":            true,
 	"solarwinds":        true,
+	"datadog":           true,
 }
 
 // prometheusProxyAuthTypes maps the integration's auth_type values to the

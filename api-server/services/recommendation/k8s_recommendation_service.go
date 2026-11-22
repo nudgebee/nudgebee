@@ -1321,7 +1321,7 @@ func GenerateRecommendation(ctx *security.RequestContext, request GenerateRecomm
 		if refuseErr := observability.RightsizingUnsupported(metricsProvider); refuseErr != nil {
 			accountCtx.GetLogger().Info("volume rightsizing skipped", "account_id", accountId, "reason", refuseErr.Error())
 		} else if metricsProvider == "datadog" {
-			if _, _, _, ddErr := integrations.GetDatadogConfigs(accountCtx, accountId); ddErr != nil {
+			if _, ddErr := integrations.GetDatadogConfigs(accountCtx, accountId); ddErr != nil {
 				accountCtx.GetLogger().Error("error getting datadog configs for volume rightsizing", "error", ddErr, "account_id", accountId)
 			} else if _, err := ml.TriggerVolumeRightsizing(accountCtx, request); err != nil {
 				accountCtx.GetLogger().Error("error triggering volume rightsizing", "error", err, "account_id", accountId, "metrics_provider", metricsProvider)

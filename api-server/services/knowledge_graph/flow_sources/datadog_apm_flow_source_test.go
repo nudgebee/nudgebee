@@ -802,7 +802,7 @@ func TestDatadogAPMFlowSource_GetDatadogConfig_CloudAccountFallback(t *testing.T
 
 	// Case 1: All empty -> returns "cloud account ID not found in request or existing nodes"
 	reqEmpty := &core.FlowSourceBuildRequest{}
-	_, _, _, err := source.getDatadogConfig(context.Background(), reqEmpty)
+	_, err := source.getDatadogConfig(context.Background(), reqEmpty)
 	if err == nil || !strings.Contains(err.Error(), "cloud account ID not found in request or existing nodes") {
 		t.Fatalf("expected cloud account ID not found error, got: %v", err)
 	}

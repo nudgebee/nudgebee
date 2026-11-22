@@ -141,6 +141,7 @@ func getDatadogConfigs(sc *security.RequestContext, accountId string) (string, s
 	}
 
 	var apiKey, appKey, site string
+	viaForager := false
 	for _, c := range configs {
 		value, err := decryptConfigValue(c)
 		if err != nil {
@@ -153,7 +154,13 @@ func getDatadogConfigs(sc *security.RequestContext, accountId string) (string, s
 			appKey = value
 		case "site":
 			site = value
+		case "connection_mode":
+			viaForager = strings.TrimSpace(value) == "vm_agent"
 		}
+	}
+	if viaForager {
+		// Monitor reads and writes would dial Datadog from this process.
+		return "", "", "", fmt.Errorf("datadog alert rules are not available through the proxy agent yet")
 	}
 
 	if site == "" {

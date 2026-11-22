@@ -85,7 +85,7 @@ var (
 func checkRightsizingProvider(ctx *security.RequestContext, accountId, provider string) error {
 	switch provider {
 	case "datadog":
-		_, _, _, err := integrations.GetDatadogConfigs(ctx, accountId)
+		_, err := integrations.GetDatadogConfigs(ctx, accountId)
 		return err
 	case "ES":
 		return observability.CheckElasticsearchRightsizing(ctx, accountId)

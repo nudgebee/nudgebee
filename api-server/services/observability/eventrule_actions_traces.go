@@ -1909,7 +1909,7 @@ func (a *datadogTracesAction) Execute(ctx playbooks.PlaybookActionContext, rawPa
 	sc := security.NewRequestContextForTenantAdmin(ctx.GetTenantId(), ctx.GetLogger(), nil, nil)
 
 	// Get Datadog credentials
-	apiKey, appKey, site, err := integrations.GetDatadogConfigs(sc, ctx.GetAccountId())
+	dd, err := integrations.GetDatadogConfigs(sc, ctx.GetAccountId())
 	if err != nil {
 		return nil, fmt.Errorf("failed to get datadog configs: %w", err)
 	}
@@ -1971,7 +1971,7 @@ func (a *datadogTracesAction) Execute(ctx playbooks.PlaybookActionContext, rawPa
 	}
 
 	// Fetch traces from Datadog
-	eventTraces, evidence, err := getDatadogTracesForAction(sc, apiKey, appKey, site, queryParams)
+	eventTraces, evidence, err := getDatadogTracesForAction(sc, dd, queryParams)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get datadog traces: %w", err)
 	}
@@ -1995,20 +1995,19 @@ func (a *datadogTracesAction) Execute(ctx playbooks.PlaybookActionContext, rawPa
 }
 
 // Helper function to fetch Datadog traces
-func getDatadogTracesForAction(sc *security.RequestContext, apiKey, appKey, site string, tracesQueryParams integrations.DatadogQueryParams) (map[string]any, event.EventEvidence, error) {
+func getDatadogTracesForAction(sc *security.RequestContext, dd integrations.DatadogConfig, tracesQueryParams integrations.DatadogQueryParams) (map[string]any, event.EventEvidence, error) {
 	encodedQuery := url.QueryEscape(tracesQueryParams.TraceQuery)
 	url := fmt.Sprintf(
-		"https://%s/api/v2/spans/events?filter[query]=%s&filter[from]=%d&filter[to]=%d&page[limit]=%d",
-		site, encodedQuery, tracesQueryParams.TraceFromTs, tracesQueryParams.TraceToTs, 1000,
+		"%s/api/v2/spans/events?filter[query]=%s&filter[from]=%d&filter[to]=%d&page[limit]=%d",
+		dd.BaseURL(), encodedQuery, tracesQueryParams.TraceFromTs, tracesQueryParams.TraceToTs, 1000,
 	)
 
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+	opts, err := dd.RequestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, event.EventEvidence{}, err
 	}
 
-	body, err := common.HttpGet(url, common.HttpWithHeaders(headers))
+	body, err := common.HttpGet(url, opts...)
 	if err != nil {
 		return nil, event.EventEvidence{}, fmt.Errorf("failed to make request to datadog traces api: %w", err)
 	}
