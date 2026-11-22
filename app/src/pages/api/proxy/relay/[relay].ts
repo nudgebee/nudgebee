@@ -111,7 +111,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         return;
       }
       const accountId = resolved.accountId ?? '';
-      if (!(await hasAccountAccess(userDetails.userId, userDetails.tenantId, accountId, traceParent))) {
+      // Write access, for every `ws` action (start, exec, read, close): the pod shell
+      // runs any command in the pod, `read` returns a session's output and `close`
+      // ends it. The UI shows the terminal only to users with write access
+      // (hasWriteAccess); read access let a read-only user open it anyway (#43742).
+      if (!(await hasAccountAccess(userDetails.userId, userDetails.tenantId, accountId, traceParent, 'update'))) {
         span.setStatus({ code: SpanStatusCode.ERROR, message: 'Access denied' });
         res.status(403).json({ error: 'forbidden', description: 'Access denied' });
         return;
