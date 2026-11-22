@@ -118,6 +118,12 @@ resources:
   limits:
     memory: 3Gi
 
+# -- Size limit of the emptyDir mounted at /tmp. ZIP cost reports are spooled
+# there one file per account sync (#44888): a large account's monthly file is
+# hundreds of MB, so this covers several large accounts syncing at once.
+# Exceeding it evicts the pod — raise it before raising sync parallelism.
+tmpSizeLimit: 4Gi
+
 autoscaling:
   enabled: false
   minReplicas: 1

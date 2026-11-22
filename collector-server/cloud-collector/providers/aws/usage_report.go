@@ -2,7 +2,6 @@ package aws
 
 import (
 	"archive/zip"
-	"bytes"
 	"compress/gzip"
 	"encoding/csv"
 	"errors"
@@ -12,9 +11,11 @@ import (
 	"maps"
 	"nudgebee/collector/cloud/common"
 	"nudgebee/collector/cloud/providers"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"context"
@@ -666,13 +667,35 @@ func parseBillingPeriodStart(commonPrefix, pathPrefix string) (time.Time, bool) 
 // openCurZipCsv reads a ZIP-compressed CUR file and opens the first .csv in
 // it. Every failure is an error: skipping the file would store the month
 // without its rows and replace the complete month already stored (#43333).
+//
+// zip needs random access, so the body is spooled to a temp file rather than
+// read into memory: a large account's monthly file is hundreds of MB, and
+// several accounts syncing at once ran the shared collector out of memory
+// (#44888). The file is removed when the returned reader is closed and on
+// every error path. It stays linked while in use so the kubelet's emptyDir
+// sizeLimit, which measures the directory, counts it. No size cap: real
+// reports are legitimately large.
 func openCurZipCsv(ctx providers.CloudProviderContext, body io.Reader) (io.ReadCloser, error) {
-	zipBodyBytes, err := io.ReadAll(body)
+	spool, err := os.CreateTemp("", "cur-*.zip")
 	if err != nil {
-		return nil, fmt.Errorf("read ZIP body: %w", err)
+		return nil, fmt.Errorf("create ZIP spool file: %w", err)
 	}
-	zipReader, err := zip.NewReader(bytes.NewReader(zipBodyBytes), int64(len(zipBodyBytes)))
+	closeSpool := sync.OnceFunc(func() {
+		if err := spool.Close(); err != nil {
+			ctx.GetLogger().Error("unable to close ZIP spool file", "error", err)
+		}
+		if err := os.Remove(spool.Name()); err != nil {
+			ctx.GetLogger().Error("unable to remove ZIP spool file", "error", err, "file", spool.Name())
+		}
+	})
+	size, err := io.Copy(spool, body)
 	if err != nil {
+		closeSpool()
+		return nil, fmt.Errorf("spool ZIP body: %w", err)
+	}
+	zipReader, err := zip.NewReader(spool, size)
+	if err != nil {
+		closeSpool()
 		return nil, fmt.Errorf("open ZIP archive: %w", err)
 	}
 	for _, zf := range zipReader.File {
@@ -682,11 +705,26 @@ func openCurZipCsv(ctx providers.CloudProviderContext, body io.Reader) (io.ReadC
 		ctx.GetLogger().Info("Found CSV file in ZIP archive", "zipFileName", zf.Name)
 		rc, err := zf.Open()
 		if err != nil {
+			closeSpool()
 			return nil, fmt.Errorf("open %q in ZIP archive: %w", zf.Name, err)
 		}
-		return rc, nil
+		return &spooledZipEntry{ReadCloser: rc, closeSpool: closeSpool}, nil
 	}
+	closeSpool()
 	return nil, errors.New("no .csv file in ZIP archive")
+}
+
+// spooledZipEntry is a ZIP entry reader that also releases the spool file the
+// archive is read from.
+type spooledZipEntry struct {
+	io.ReadCloser
+	closeSpool func()
+}
+
+func (e *spooledZipEntry) Close() error {
+	err := e.ReadCloser.Close()
+	e.closeSpool()
+	return err
 }
 
 func getAwsUsageReport(ctx providers.CloudProviderContext, account providers.Account, month time.Month, year int) (providers.GetUsageReportResponse, error) {
