@@ -122,7 +122,7 @@ import { useWorkflowHistory } from './hooks/useWorkflowHistory';
 import { useWorkflowClipboard } from './hooks/useWorkflowClipboard';
 import { useWorkflowShortcuts } from './hooks/useWorkflowShortcuts';
 import SafeIcon from '@shared/icons/SafeIcon';
-import { hasPermission, hasWriteAccess } from '@lib/auth';
+import { hasPermission, hasWriteAccess, hasGrantOnAccount } from '@lib/auth';
 import { Modal } from '@ui/Modal';
 import Text from '@shared/format/Text';
 import { parseDateValue } from '@shared/format/Datetime';
@@ -384,8 +384,9 @@ const WorkflowBuilderNoteBook: React.FC<WorkflowBuilderNotebookProps> = ({ mode 
   // Read-only users cannot mutate workflows — gate all mutation surfaces below.
   // A dynamic-RBAC `workflows:Write` grant also authorizes editing: such users
   // hold no built-in account role, so hasWriteAccess alone falsely locks them out
-  // even though the gateway and runbook-server both admit their mutations.
-  const canEdit = hasWriteAccess(accountId) || hasPermission('workflows', 'Write');
+  // even though the gateway and runbook-server both admit their mutations. Also
+  // covers a grant bound to this one account, not just a tenant-wide one.
+  const canEdit = hasWriteAccess(accountId) || hasPermission('workflows', 'Write') || hasGrantOnAccount('workflows', 'Write', accountId);
 
   // Workflow-specific state
   const [workflowData, setWorkflowData] = useState<WorkflowData | null>(null);

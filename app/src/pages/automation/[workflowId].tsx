@@ -2,7 +2,7 @@ import dynamic from 'next/dynamic';
 import { useRouter } from 'next/router';
 import { useEffect, useState } from 'react';
 import { Box, CircularProgress, Typography } from '@mui/material';
-import { hasReadAccess, hasWriteAccess, hasPermission, missingPermissionMessage } from '@lib/auth';
+import { getUserSession, hasReadAccess, hasWriteAccess, hasPermission, hasGrantOnAccount, missingPermissionMessage } from '@lib/auth';
 import AccountPickerModal from '@components/common/AccountPickerModal';
 import PermissionDeniedContent from '@components/common/navigation/PermissionDeniedContent';
 import { EmptyState } from '@ui/EmptyState';
@@ -42,13 +42,24 @@ const WorkflowPage = () => {
   // Same union WorkflowBuilderNotebook uses for its own `canEdit`: a pure custom-role
   // holder (workflows:Write) has no built-in account role, so hasWriteAccess alone
   // bounced them off /automation/new even though the create is authorized end to end.
-  const canEdit = hasWriteAccess(accountIdStr) || hasPermission('workflows', 'Write');
+  // Also covers a grant bound to this one account (not just a tenant-wide one).
+  const canEdit = hasWriteAccess(accountIdStr) || hasPermission('workflows', 'Write') || hasGrantOnAccount('workflows', 'Write', accountIdStr);
   // Matches /automation's own gate (canReadWorkflows, automation/index.jsx) -- without
   // this, a user the sidebar and the list page both hide Automations from could still
-  // open any existing workflow's full builder by its direct link. hasReadAccess covers
-  // every built-in role (including the readonly admins and namespace-scoped ones).
+  // open any existing workflow's full builder by its direct link. Also matches it in
+  // accepting a grant bound to this one account, not just a tenant-wide one.
+  // hasReadAccess covers every built-in role (including the readonly admins and
+  // namespace-scoped ones).
+  const session = getUserSession();
+  const isAdmin = session?.roles?.includes('tenant_admin') || session?.roles?.includes('account_admin');
   const canReadWorkflows =
-    hasReadAccess(accountIdStr) || hasPermission('workflows', 'Read') || hasPermission('workflows', 'Execute') || hasPermission('workflows', 'Write');
+    isAdmin ||
+    hasReadAccess(accountIdStr) ||
+    hasPermission('workflows', 'Read') ||
+    hasPermission('workflows', 'Execute') ||
+    hasPermission('workflows', 'Write') ||
+    hasGrantOnAccount('workflows', 'Read', accountIdStr) ||
+    hasGrantOnAccount('workflows', 'Execute', accountIdStr);
 
   // Read-only users cannot create new workflows — bounce them back to the list.
   useEffect(() => {
