@@ -17,6 +17,7 @@ import { Button as DsButton } from '@ui/Button';
 import SearchInput from '@ui/SearchInput';
 import FilterDropdown from '@ui/FilterDropdown';
 import { useRouter } from 'next/router';
+import { TOURS, useTour } from '@components/common/tour';
 import apiHome from '@api1/home';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import ThreeDotsMenu from '@ui/ThreeDotsMenu';
@@ -1684,14 +1685,23 @@ const WorkflowListing: React.FC = () => {
   // Account the create/AI flows write into, chosen in the create modal.
   const [createAccountId, setCreateAccountId] = useState<string>('');
 
+  // An Automations guide walks the create dialog's option cards, which stay
+  // inert until an account is picked. With several writable accounts nothing
+  // is preselected below, so the guide would stop on its card step.
+  const { activeTourId } = useTour();
+  const automationGuideRunning = !!activeTourId && TOURS[activeTourId]?.module === 'Automations';
+
   // Default the picker so the common cases cost no extra click: a tenant with
   // one writable account, or a filter already narrowed to a single account.
+  // While an Automations guide runs, fall back to the first filtered (else
+  // writable) account so the guide can walk the dialog.
   useEffect(() => {
     if (createAccountId && writableAccountOptions.some((o) => o.value === createAccountId)) return;
     const filtered = selectedAccounts.filter((id) => writableAccountOptions.some((o) => o.value === id));
     const only = filtered.length === 1 ? filtered[0] : writableAccountOptions.length === 1 ? writableAccountOptions[0].value : '';
-    setCreateAccountId(only);
-  }, [writableAccountOptions, selectedAccounts, createAccountId]);
+    const forGuide = automationGuideRunning ? filtered[0] ?? writableAccountOptions[0]?.value ?? '' : '';
+    setCreateAccountId(only || forGuide);
+  }, [writableAccountOptions, selectedAccounts, createAccountId, automationGuideRunning]);
 
   const tableHeaders = [
     { name: 'Name', width: '26%' },

@@ -21,9 +21,18 @@ import { TOURS, brandText, type TourStepDef } from './tours';
 
 type DriverInstance = ReturnType<typeof driver>;
 
+export interface TourStartOptions {
+  /**
+   * The caller showed the tour's `welcome` card before starting, so the
+   * progress count includes it as step 1. Only FirstLoginTour does; the Guides
+   * catalog, TourLauncher and product-updates drawer start straight on step 1.
+   */
+  welcomeShown?: boolean;
+}
+
 interface TourContextValue {
   /** Start a tour by id (see `TOURS`). No-op if the id is unknown. */
-  start: (tourId: string) => void;
+  start: (tourId: string, options?: TourStartOptions) => void;
   /** Stop the active tour, if any. */
   stop: () => void;
   isActive: boolean;
@@ -130,7 +139,7 @@ export function TourProvider({ children }: { children: React.ReactNode }): React
   const isTransitioningRef = React.useRef(false);
   const [activeTourId, setActiveTourId] = React.useState<string | null>(null);
 
-  const start = React.useCallback((tourId: string) => {
+  const start = React.useCallback((tourId: string, options?: TourStartOptions) => {
     const tour = TOURS[tourId];
     if (!tour || tour.steps.length === 0) {
       return;
@@ -140,9 +149,9 @@ export function TourProvider({ children }: { children: React.ReactNode }): React
     driverRef.current?.destroy();
     isTransitioningRef.current = false;
 
-    // A welcome card (shown by the launcher) counts as step 1, so offset the
-    // popover progress to stay in sync with it.
-    const progressOffset = tour.welcome ? 1 : 0;
+    // A welcome card counts as step 1 — but only when the caller actually showed
+    // it, or a catalog launch would open on "2 of N".
+    const progressOffset = options?.welcomeShown && tour.welcome ? 1 : 0;
 
     const d = driver({
       allowClose: true,

@@ -32,6 +32,13 @@ import { ds, resolveColor, withAlpha } from '@utils/colors';
 interface CloudCostSummaryProps {
   clusterSummary?: any;
   currencySymbol?: string;
+  /**
+   * Prefix for the forecast / month-to-date stat ids (`<prefix>-monthly-forecast`,
+   * `<prefix>-current-month`). Only the account Summary tab sets it — they are
+   * anchors for the "Explore Cloud" guide, and the EC2/RDS/S3/ECS tabs reuse this
+   * component, so a fixed id could appear twice.
+   */
+  idPrefix?: string;
 }
 
 const MONTHLY_FORECAST_TOOLTIP =
@@ -69,7 +76,7 @@ const SubCaption = ({ label, currency, value }: { label: string; currency: strin
     </Typography>
   );
 
-export function CloudCostSummary({ clusterSummary = {}, currencySymbol: accountSymbol = '$' }: CloudCostSummaryProps) {
+export function CloudCostSummary({ clusterSummary = {}, currencySymbol: accountSymbol = '$', idPrefix }: CloudCostSummaryProps) {
   const smallScreen = useMediaQuery('(max-width:1440px)');
 
   const spendWindow: SpendWindow | null = clusterSummary?.spend_window ?? null;
@@ -140,6 +147,7 @@ export function CloudCostSummary({ clusterSummary = {}, currencySymbol: accountS
       <DSCard size='md' elevation='flat' header={<SectionTitle>Cost Summary</SectionTitle>}>
         <Stack direction='column' gap={ds.space[4]}>
           <Stat
+            id={idPrefix ? `${idPrefix}-monthly-forecast` : undefined}
             size='md'
             label='Monthly forecast'
             sx={STAT_LABEL_BOLD_SX}
@@ -147,7 +155,14 @@ export function CloudCostSummary({ clusterSummary = {}, currencySymbol: accountS
             value={renderForecastValue()}
             sub={unavailable ? undefined : <SubCaption label='Last month' currency={currencySymbol} value={lastMonth > 0 ? lastMonth : null} />}
           />
-          <Stat size='md' label='Current Month (MTD)' sx={STAT_LABEL_BOLD_SX} value={renderMonthValue()} sub={monthSub} />
+          <Stat
+            id={idPrefix ? `${idPrefix}-current-month` : undefined}
+            size='md'
+            label='Current Month (MTD)'
+            sx={STAT_LABEL_BOLD_SX}
+            value={renderMonthValue()}
+            sub={monthSub}
+          />
           {showBreakdown && spendWindow && (
             <Stat
               size='md'

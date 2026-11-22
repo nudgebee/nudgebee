@@ -13,6 +13,20 @@ function queryString(route: string): string {
   return route.split('#')[0].split('?')[1] || '';
 }
 
+/** The hash fragment of a route (after `#`), or '' if none. */
+function hashFragment(route: string): string {
+  return route.split('#')[1] || '';
+}
+
+/**
+ * True when the current tab is the target's tab or a sub-tab under it:
+ * `#access-users` is satisfied by `#access-users` and `#access-users/groups`,
+ * not by `#overview`. A target with no hash accepts any tab.
+ */
+function onTargetTab(currentHash: string, targetHash: string): boolean {
+  return !targetHash || currentHash === targetHash || currentHash.startsWith(`${targetHash}/`);
+}
+
 /**
  * Returns a `launch(tourId)` function that starts a tour, navigating to the
  * tour's `route` first when we're not already there. This is what lets a guide
@@ -46,8 +60,9 @@ export function useLaunchGuide(): (tourId: string) => void {
       const wanted = new URLSearchParams(queryString(target));
       const current = new URLSearchParams(queryString(router.asPath));
       const hasAllParams = Array.from(wanted).every(([key, value]) => current.get(key) === value);
+      const onTab = onTargetTab(hashFragment(router.asPath), hashFragment(target));
 
-      if (onTargetPath && hasAllParams) {
+      if (onTargetPath && hasAllParams && onTab) {
         start(tourId);
       } else {
         void router.push(target).then(() => start(tourId));
