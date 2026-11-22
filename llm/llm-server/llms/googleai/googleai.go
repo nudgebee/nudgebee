@@ -232,11 +232,11 @@ func isThinkingModel(modelName string) bool {
 		return false
 	}
 	m := strings.ToLower(modelName)
-	return strings.HasPrefix(m, "gemini-2.5") || strings.HasPrefix(m, "gemini-3")
+	return strings.HasPrefix(m, "gemini-2.5") || strings.HasPrefix(m, "gemini-3") || strings.HasPrefix(m, "gemini-4")
 }
 
 // supportsThinkingLevelOption returns true only for models that accept the
-// string-based ThinkingLevel API (gemini-3.x). Gemini 2.5 thinking models
+// string-based ThinkingLevel API (gemini-3.x and gemini-4). Gemini 2.5 thinking models
 // (e.g. gemini-2.5-flash, gemini-2.5-pro) reason via the older numeric
 // ThinkingBudget field — passing them ThinkingLevel returns HTTP 400
 // "Thinking level is not supported for this model" and aborts the call.
@@ -247,19 +247,21 @@ func supportsThinkingLevelOption(modelName string) bool {
 		return false
 	}
 	m := strings.ToLower(modelName)
-	return strings.HasPrefix(m, "gemini-3")
+	return strings.HasPrefix(m, "gemini-3") || strings.HasPrefix(m, "gemini-4")
 }
 
 // isThinkingLevelUnsupportedError matches the specific Gemini API rejection
-// for ThinkingLevel on a model that doesn't accept it. The full server message
-// is "Thinking level is not supported for this model." surfaced inside a
-// 400 INVALID_ARGUMENT — either as the raw error or wrapped through the
+// for ThinkingLevel on a model that doesn't accept it, or doesn't accept the
+// requested value: "Thinking level is not supported for this model." or
+// "Thinking level MINIMAL is not supported for this model." (Gemini 3.1 Pro,
+// Gemini 4), surfaced inside a 400 INVALID_ARGUMENT — either as the raw error or wrapped through the
 // streaming path ("error in stream mode: Error 400, Message: ...").
 func isThinkingLevelUnsupportedError(err error) bool {
 	if err == nil {
 		return false
 	}
-	return strings.Contains(strings.ToLower(err.Error()), "thinking level is not supported")
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "thinking level") && strings.Contains(msg, "is not supported")
 }
 
 // Thought signatures are Gemini's opaque record of the reasoning that produced a

@@ -915,7 +915,7 @@ func isCodeAnalysisThinkingModel(model string) bool {
 		return false
 	}
 	m := strings.ToLower(model)
-	return strings.HasPrefix(m, "gemini-2.5") || strings.HasPrefix(m, "gemini-3")
+	return strings.HasPrefix(m, "gemini-2.5") || strings.HasPrefix(m, "gemini-3") || strings.HasPrefix(m, "gemini-4")
 }
 
 // extractAgentResponseWithTokenUsage extracts agent_response and token_usage from a

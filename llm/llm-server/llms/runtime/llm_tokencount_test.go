@@ -21,6 +21,8 @@ func TestGetLlmMaxTokenLength(t *testing.T) {
 		{"gemini-3-pro", 2_000_000},
 		{"gemini-3-flash", 1_000_000},
 		{"gemini-3-anything", 1_000_000},
+		{"gemini-4-carbon", 1_048_576},
+		{"gemini-4-neon", 1_048_576},
 		{"gemini-1.5-pro", 2_000_000},
 		{"gemini-1.5-flash", 1_000_000},
 		{"gpt-4-0613", 8192},
@@ -71,6 +73,10 @@ func TestGetLlmMinCacheTokens(t *testing.T) {
 		{"2.5 pro", "gemini-2.5-pro", 4_096},
 		{"2.0 flash", "gemini-2.0-flash", 1_024},
 		{"1.5 pro", "gemini-1.5-pro", 32_768},
+
+		// Gemini 4 supports implicit caching only; explicit cachedContents returns 400.
+		{"gemini 4 argon", "gemini-4-argon", 0},
+		{"gemini 4 neon", "gemini-4-neon", 0},
 
 		// Vendor-prefixed names normalise before matching.
 		{"vendor-prefixed dotted flash", "google.gemini-3.5-flash", 1_024},
