@@ -24,3 +24,8 @@ class InternalServerError(HTTPException):
 class ServiceUnavailableError(HTTPException):
     code = 503
     name = "ServiceUnavailableError"
+
+
+class PayloadTooLargeError(HTTPException):
+    code = 413
+    name = "PayloadTooLargeError"
