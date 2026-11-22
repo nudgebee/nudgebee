@@ -4,6 +4,8 @@
  * they call or are called by.
  */
 
+import { formatLatencyInServiceMap, formatServiceMapRequests } from 'src/utils/common';
+
 /** Node kinds that are something running on a VM: a systemd unit, a container, or another process. */
 export const SERVICE_KINDS = ['SystemdService', 'DockerContainer', 'Process'];
 
@@ -75,4 +77,27 @@ export const scopeToHost = (applications: any[], host: string): any[] => {
         Downstreams: (app.Downstreams || []).filter((link: any) => keep.has(keyOf(link.Id)) && (own || inHost.has(keyOf(link.Id)))),
       };
     });
+};
+
+/**
+ * The VM map reports link latency in milliseconds, while the K8s node and edge
+ * components (and formatLatencyInServiceMap) read seconds. Convert once, here.
+ */
+export const withLatencyInSeconds = (app: any): any => {
+  if (!app) return app;
+  const toSeconds = (link: any) => ({ ...link, Latency: (link?.Latency || 0) / 1000 });
+  return { ...app, Upstreams: (app.Upstreams || []).map(toSeconds), Downstreams: (app.Downstreams || []).map(toSeconds) };
+};
+
+/** The text drawn on an edge: protocol, requests, errors and latency, or a plain "no traffic data". */
+export const edgeLabel = (link?: { Protocol?: string; RequestCount?: number; FailureCount?: number; Latency?: number } | null): string => {
+  if (!link) return 'no traffic data';
+  if (!link.RequestCount) return link.Protocol ? `${link.Protocol} · no traffic data` : 'no traffic data';
+  const parts = [
+    link.Protocol,
+    formatServiceMapRequests(link.RequestCount, false),
+    `${Math.round(link.FailureCount || 0).toLocaleString()} err`,
+    formatLatencyInServiceMap(link.Latency || 0),
+  ];
+  return parts.filter(Boolean).join(' · ');
 };
