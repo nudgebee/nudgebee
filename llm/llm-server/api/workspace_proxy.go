@@ -271,6 +271,9 @@ func authorizeWorkspaceRequest(c *gin.Context, requestedAccountId string, tracer
 	if claims.Grants.GrantScoped {
 		ctx = security.WithGrantScopedRun(ctx)
 	}
+	if claims.ReadOnly {
+		ctx = security.WithReadOnlyRun(ctx)
+	}
 	if claims.TargetAccountId != "" && !security.ToolPathTargetReadable(ctx, claims.TargetAccountId) {
 		return nil, fmt.Errorf("token does not permit its target")
 	}
@@ -509,14 +512,9 @@ func handleWorkspaceExecute(c *gin.Context, tracer trace.Tracer, meter metric.Me
 			c.JSON(http.StatusOK, gin.H{"result": plan.VirtualResult})
 			return
 		}
-		if allowed, bound := c.Get("workspace_allowed_target"); bound && plan.TargetAccountID != allowed {
+		if status, refusal := admitWorkspaceInvocation(c, ctx, req.AccountId, toolName, plan.Request.Command, plan.TargetAccountID); refusal != "" {
 			writeWorkspaceHandlerAudit(ctx, plan.Request, toolName, plan.TargetAccountID, false)
-			c.JSON(http.StatusForbidden, gin.H{"error": "workspace token does not permit the selected target"})
-			return
-		}
-		if err := recordWorkspaceTarget(c, tools.ConversationTargetAccount, plan.TargetAccountID); err != nil {
-			writeWorkspaceHandlerAudit(ctx, plan.Request, toolName, plan.TargetAccountID, false)
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": errWorkspaceTargetNotRecorded})
+			c.JSON(status, gin.H{"error": refusal})
 			return
 		}
 		result, executeErr := handler.Execute(ctx, toolCtx, plan)
@@ -544,19 +542,17 @@ func handleWorkspaceExecute(c *gin.Context, tracer trace.Tracer, meter metric.Me
 		c.JSON(http.StatusForbidden, gin.H{"error": targetErr.Error()})
 		return
 	}
-	if allowed, bound := c.Get("workspace_allowed_target"); bound && targetAccountId != allowed {
+	if status, refusal := admitWorkspaceInvocation(c, ctx, req.AccountId, toolName, req.Command, targetAccountId); refusal != "" {
 		writeWorkspaceExecuteAudit(ctx, req, toolName, targetAccountId, false)
-		c.JSON(http.StatusForbidden, gin.H{"error": "workspace token does not permit the selected target"})
+		c.JSON(status, gin.H{"error": refusal})
 		return
 	}
-	recordErr := recordWorkspaceTarget(c, tools.ConversationTargetAccount, targetAccountId)
-	if recordErr == nil && workspaceIntegrationJobs[relayJob] {
-		recordErr = recordWorkspaceTarget(c, tools.ConversationTargetIntegration, toolCtx.ToolConfig.Id)
-	}
-	if recordErr != nil {
-		writeWorkspaceExecuteAudit(ctx, req, toolName, targetAccountId, false)
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errWorkspaceTargetNotRecorded})
-		return
+	if workspaceIntegrationJobs[relayJob] {
+		if recordErr := recordWorkspaceTarget(c, tools.ConversationTargetIntegration, toolCtx.ToolConfig.Id); recordErr != nil {
+			writeWorkspaceExecuteAudit(ctx, req, toolName, targetAccountId, false)
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": errWorkspaceTargetNotRecorded})
+			return
+		}
 	}
 	result, err := tools.ExecuteContainerJob(toolCtx, relayJob, req.Command, targetAccountId, req.Arguments, true)
 	writeWorkspaceExecuteAudit(ctx, req, toolName, targetAccountId, err == nil)
@@ -566,6 +562,82 @@ func handleWorkspaceExecute(c *gin.Context, tracer trace.Tracer, meter metric.Me
 // errWorkspaceTargetNotRecorded is returned instead of running a command whose
 // target could not be recorded on its conversation.
 const errWorkspaceTargetNotRecorded = "Nudgebee could not record which account or integration this command uses, so it was not run; try again"
+
+// admitWorkspaceInvocation runs the checks every proxied command passes once
+// its target is resolved and before it is sent: a read-only run sends only
+// reads, whatever its grants (workspaceReadOnlyRefusal); a token bound to a
+// target reaches only that target; and the target is recorded on the
+// conversation. It returns the refusal's HTTP status and message, or "".
+func admitWorkspaceInvocation(c *gin.Context, ctx *security.RequestContext, accountID, toolName, command, targetAccountID string) (int, string) {
+	if refusal := workspaceReadOnlyRefusal(ctx, accountID, toolName, command); refusal != "" {
+		return http.StatusForbidden, refusal
+	}
+	if allowed, bound := c.Get("workspace_allowed_target"); bound && targetAccountID != allowed {
+		return http.StatusForbidden, "workspace token does not permit the selected target"
+	}
+	if err := recordWorkspaceTarget(c, tools.ConversationTargetAccount, targetAccountID); err != nil {
+		return http.StatusServiceUnavailable, errWorkspaceTargetNotRecorded
+	}
+	return 0, ""
+}
+
+// Values of LLM_SERVER_WORKSPACE_READ_ONLY_TOKEN: off skips the check, shadow
+// logs and counts what enforce would refuse, enforce refuses it.
+const (
+	workspaceReadOnlyOff     = "off"
+	workspaceReadOnlyShadow  = "shadow"
+	workspaceReadOnlyEnforce = "enforce"
+)
+
+// workspaceTenantReadOnly is replaced in tests, which have no feature flags.
+var workspaceTenantReadOnly = agentcore.TenantReadOnly
+
+// kubectlProxyRefusedVerbs are kubectl verbs a read-only run may not send
+// although the planner's classifier calls them reads: they open a channel into
+// the cluster (port-forward, proxy, attach) or copy files (cp).
+var kubectlProxyRefusedVerbs = map[string]bool{"port-forward": true, "proxy": true, "attach": true, "cp": true}
+
+// workspaceReadOnlyRefusal returns why a read-only run (its token's read_only
+// claim, or a tenant with AI set to read-only) may not send this invocation,
+// or "". The command is one concrete invocation, already split by the pod's
+// shell, so a script's pipes and chains never reach it. A kubectl or helm
+// command must be a read by the static classifiers, failing closed on an
+// unknown verb; ssh and argocd have no read classifier and are refused. Cloud
+// CLIs and database tools are not checked here yet (#42987).
+func workspaceReadOnlyRefusal(ctx *security.RequestContext, accountID, toolName, command string) string {
+	mode := config.Config.LlmServerWorkspaceReadOnlyToken
+	if mode == workspaceReadOnlyOff {
+		return ""
+	}
+	verb := ""
+	switch toolName {
+	case "kubectl":
+		verb = tools.KubectlVerb(command)
+		if !kubectlProxyRefusedVerbs[verb] && tools.InferKubectlVerbType(command) == core.ToolRequestTypeRead {
+			return ""
+		}
+	case "helm":
+		if tools.InferHelmRequestType(command) == core.ToolRequestTypeRead {
+			return ""
+		}
+	case "ssh", "argocd":
+	default:
+		return ""
+	}
+	if !security.IsReadOnlyRun(ctx) && !workspaceTenantReadOnly(ctx, accountID) {
+		return ""
+	}
+	decision := "refused"
+	if mode != workspaceReadOnlyEnforce {
+		decision = "would_refuse"
+	}
+	recordWorkspaceReadOnly(ctx.GetContext(), toolName, decision)
+	ctx.GetLogger().Warn("workspace: a read-only run or tenant sent a command that is not a known read", "tool", toolName, "verb", verb, "decision", decision)
+	if decision != "refused" {
+		return ""
+	}
+	return fmt.Sprintf("This run is read-only, so Nudgebee sends only %s commands it knows are reads, and this one was not sent. Use a read such as get, describe, logs or list; a change needs a person to approve it in a chat.", toolName)
+}
 
 // recordWorkspaceTarget records that the conversation running this command
 // used a target, before the command is sent; the command must not run when it

@@ -69,6 +69,7 @@ func executionToken(ctx *security.RequestContext, workspaceAccount, targetAccoun
 		TargetAccountId: targetAccount,
 		ConversationId:  conversationId,
 		Grants:          &grants,
+		ReadOnly:        security.IsReadOnlyRun(ctx),
 		Scm:             scm,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Audience:  jwt.ClaimStrings{AudienceWorkspaceExecute},

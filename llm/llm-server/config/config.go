@@ -336,6 +336,9 @@ type appConfig struct {
 	// LlmServerWorkspaceNbctlEnabled: nbctl in the workspace fetches metrics & logs via llm-server (#40463): proxy route,
 	// per-command env & prompt hints. Off (experimental).
 	LlmServerWorkspaceNbctlEnabled bool `mapstructure:"llm_server_workspace_nbctl_enabled"`
+	// LlmServerWorkspaceReadOnlyToken: how the workspace proxy treats a read-only run's command that is not a known
+	// kubectl/helm read, or is ssh/argocd (#42987): off, shadow (log and count only) or enforce (refuse). Default shadow.
+	LlmServerWorkspaceReadOnlyToken string `mapstructure:"llm_server_workspace_read_only_token"`
 	// LlmServerWorkspaceScmEnabled keeps GitHub/GitLab tokens out of the workspace (#41852): gh/glab get a per-command
 	// token for the proxy's TLS port, which adds the real one. Also starts that listener. Default on.
 	LlmServerWorkspaceScmEnabled bool `mapstructure:"llm_server_workspace_scm_enabled"`
@@ -940,6 +943,7 @@ func init() {
 	viper.SetDefault("llm_server_max_tool_error_output_len", 16384)
 	viper.SetDefault("llm_server_save_truncated_tool_output", true)
 	viper.SetDefault("llm_server_workspace_nbctl_enabled", false)
+	viper.SetDefault("llm_server_workspace_read_only_token", "shadow")
 	viper.SetDefault("llm_server_workspace_scm_enabled", true)
 	viper.SetDefault("llm_server_workspace_proxy_tls_port", 8443)
 	viper.SetDefault("llm_server_workspace_proxy_tls_host", "")

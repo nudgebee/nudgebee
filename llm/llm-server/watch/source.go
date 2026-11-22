@@ -307,8 +307,10 @@ func (toolSource) Observe(ctx *security.RequestContext, w Watch) (Observation, e
 	if w.ConversationID != uuid.Nil {
 		convID = w.ConversationID.String()
 	}
+	// A poll is read-only (requireReadOnly), and the mark carries that to the
+	// workspace proxy, which then sends only reads from the poll's command.
 	toolCtx := toolcore.NewNbToolContext(
-		ctx, tool,
+		security.WithReadOnlyRun(ctx), tool,
 		w.AccountID.String(),
 		userIDString(w.UserID),
 		convID,        // ConversationID

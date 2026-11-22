@@ -183,6 +183,27 @@ func IsGrantScopedRun(ctx *RequestContext) bool {
 	return scoped
 }
 
+type readOnlyRunKey struct{}
+
+// WithReadOnlyRun marks ctx as a run no person is watching, so every write it
+// tries is refused (agents/core.WithReadOnlyRun). The mark lives here so the
+// workspace execution token can carry it to the proxy.
+func WithReadOnlyRun(ctx *RequestContext) *RequestContext {
+	if ctx == nil || IsReadOnlyRun(ctx) {
+		return ctx
+	}
+	return ctx.WithContext(context.WithValue(ctx.GetContext(), readOnlyRunKey{}, true))
+}
+
+// IsReadOnlyRun reports whether ctx is a read-only run (WithReadOnlyRun).
+func IsReadOnlyRun(ctx *RequestContext) bool {
+	if ctx == nil || ctx.GetContext() == nil {
+		return false
+	}
+	readOnly, _ := ctx.GetContext().Value(readOnlyRunKey{}).(bool)
+	return readOnly
+}
+
 // IsGrantCheckedRun reports whether this run's use of tools on accountId is
 // decided by custom grants rather than built-in roles: always in a grant-scoped
 // run (a Bee), and for a person who holds no built-in read on the account (their

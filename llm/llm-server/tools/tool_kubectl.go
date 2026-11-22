@@ -53,6 +53,17 @@ func kubectlVerbAndArgs(parts []string) (verb string, rest []string, ok bool) {
 	return strings.ToLower(parts[0]), parts, true
 }
 
+// KubectlVerb returns the verb of one kubectl command ("get", "port-forward"),
+// or "" when it can't be found without guessing.
+func KubectlVerb(command string) string {
+	parts, err := shlex.Split(strings.TrimSpace(command))
+	if err != nil || len(parts) < 2 || !strings.EqualFold(parts[0], "kubectl") {
+		return ""
+	}
+	verb, _, _ := kubectlVerbAndArgs(parts[1:])
+	return verb
+}
+
 // replicaSubshells opens $(...) and backticks as segments of their own, so a
 // kubectl call inside one is read like any other. The opening "$(" or backtick
 // stays as a word of its own, so a value built from one still shows it is not

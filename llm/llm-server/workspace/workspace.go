@@ -74,6 +74,9 @@ type WorkspaceTokenClaims struct {
 	// Grants is set only on execution tokens (audience AudienceWorkspaceExecute):
 	// the authority of the user whose command is running.
 	Grants *security.WorkspaceGrants `json:"grants,omitempty"`
+	// ReadOnly is set on execution tokens of read-only runs
+	// (security.IsReadOnlyRun): the proxy then sends only reads.
+	ReadOnly bool `json:"read_only,omitempty"`
 	// Scm binds the token to one GitHub/GitLab integration for llm-server's
 	// SCM proxy; set only for gh/glab commands.
 	Scm *ScmClaims `json:"scm,omitempty"`
