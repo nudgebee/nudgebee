@@ -812,6 +812,8 @@ type appConfig struct {
 	// MemoryMaintenanceRagSweepSchedule: memory-v2 RAG tombstone sweep (patterns_rag_ttl_sweeper.go), hourly.
 	MemoryMaintenanceRagSweepSchedule string `mapstructure:"llm_memory_maintenance_rag_sweep_schedule"`
 	MemoryMaintenanceRagSweepBatch    int    `mapstructure:"llm_memory_maintenance_rag_sweep_batch"`
+	// MemoryMaintenanceRagOrphanSchedule: daily removal of search copies whose memory row is gone (rag_orphan_sweeper.go).
+	MemoryMaintenanceRagOrphanSchedule string `mapstructure:"llm_memory_maintenance_rag_orphan_schedule"`
 	// MemoryMaintenancePreferencesDecayDays: retire a guessed preference unused this long; each use resets it.
 	MemoryMaintenancePreferencesDecayDays int `mapstructure:"llm_memory_maintenance_preferences_decay_days"`
 	MemoryMaintenancePatternsRetireDays   int `mapstructure:"llm_memory_maintenance_patterns_retire_days"`
@@ -1312,6 +1314,7 @@ func init() {
 	// Hourly, small batches so rag-server is never flooded.
 	viper.SetDefault("llm_memory_maintenance_rag_sweep_schedule", "0 * * * *")
 	viper.SetDefault("llm_memory_maintenance_rag_sweep_batch", 100)
+	viper.SetDefault("llm_memory_maintenance_rag_orphan_schedule", "30 3 * * *")
 	viper.SetDefault("llm_memory_maintenance_preferences_decay_days", 30)
 	// active -> fading (14d) -> stale (30d) -> retired (60d); must strictly increase.
 	viper.SetDefault("llm_memory_maintenance_patterns_fading_days", 14)

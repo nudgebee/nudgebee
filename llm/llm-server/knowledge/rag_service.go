@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -833,6 +836,58 @@ func DeleteDocumentFromRAG(ctx context.Context, accountID, module, id string) er
 			fmt.Errorf(ragUnexpectedResponseStatus+" body=%s", resp.StatusCode, string(body)))
 	}
 	return nil
+}
+
+// MemoryIndexPoint is one point of a memory collection and the memory row it copies.
+type MemoryIndexPoint struct {
+	PointID string `json:"point_id"`
+	ID      string `json:"id"`
+}
+
+// ListMemoryIndexPoints returns one page of a memory collection's points and
+// the offset of the next page, "" when there is none.
+func ListMemoryIndexPoints(ctx context.Context, accountID, module, offset string, limit int) ([]MemoryIndexPoint, string, error) {
+	if accountID == "" || module == "" {
+		return nil, "", errors.New("rag: accountID and module are required")
+	}
+	q := url.Values{}
+	q.Set("limit", strconv.Itoa(limit))
+	if offset != "" {
+		q.Set("offset", offset)
+	}
+	endpoint := getRAGServerURL() + "memory/" + url.PathEscape(accountID) + "/" + url.PathEscape(module) + "/ids?" + q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("rag: ListMemoryIndexPoints: build request: %w", err)
+	}
+	addRAGAuth(req)
+	resp, err := ragClient.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("rag: ListMemoryIndexPoints: send request: %w", err)
+	}
+	defer func() {
+		if cerr := resp.Body.Close(); cerr != nil {
+			slog.Warn("rag: ListMemoryIndexPoints: close body", "error", cerr.Error())
+		}
+	}()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, ragErrorBodyMaxBytes))
+		return nil, "", fmt.Errorf("rag: ListMemoryIndexPoints: "+ragUnexpectedResponseStatus+" body=%s", resp.StatusCode, string(body))
+	}
+	var out struct {
+		Data struct {
+			Items      []MemoryIndexPoint `json:"items"`
+			NextOffset *string            `json:"next_offset"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, "", fmt.Errorf("rag: ListMemoryIndexPoints: decode: %w", err)
+	}
+	next := ""
+	if out.Data.NextOffset != nil {
+		next = *out.Data.NextOffset
+	}
+	return out.Data.Items, next, nil
 }
 
 func DeleteMemoryFromRAG(accountId, id string) error {
