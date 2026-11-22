@@ -8,6 +8,7 @@ import (
 	"nudgebee/services/common"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/relay"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -273,6 +274,12 @@ func pushAndConfirm(integrationID string, accountIDs []string) error {
 		if err != nil {
 			return fmt.Errorf("integrations: read proxy datasources of account %s: %w", acc, err)
 		}
+		if !slices.ContainsFunc(datasources, func(d relay.ProxyDatasourceConfig) bool { return d.ID == integrationID }) {
+			// Left out of the push (the builders log why): the proxy agent
+			// would never hear of it, so the save must not read as applied.
+			problems = append(problems, fmt.Sprintf("account %s: it was not sent to the proxy agent (its credentials are not sealed or stored for this account yet)", acc))
+			continue
+		}
 		failed, queued, err := pushProxyConfigSyncFn(acc, datasources)
 		switch {
 		case err != nil:
@@ -418,6 +425,12 @@ func foragerAuthDatasource(integrationID, integrationType, integrationName, acco
 	sealed, ok := v.Accounts[accountID]
 	if !ok || sealed.Blob == "" {
 		if v.Creds == "" {
+			if _, auth := v.Config["auth_type"]; !auth {
+				// A datasource the forager adds no auth to (Tempo with
+				// auth "none", Jaeger without a token) has no credentials
+				// to seal or store; it is pushed as it is.
+				return ds, true
+			}
 			slog.Warn("integrations: nothing sealed or stored for this account yet; not pushed",
 				"integration_id", integrationID, "account_id", accountID)
 			return relay.ProxyDatasourceConfig{}, false

@@ -65,6 +65,18 @@ type foragerAuthEntry struct {
 	// http-proxy auth_type ("" = the forager adds no auth). An auth type not
 	// listed cannot be applied by the forager and is refused.
 	AuthTypes map[string]string
+	// Probe is the authenticated request the forager runs to prove the
+	// credentials, in the pre-save test and its health report (nil: none).
+	Probe *foragerProbe
+}
+
+// foragerProbe is a provider's credential check: a fixed API path, plus
+// non-secret headers whose values come from config keys (a tenant header).
+type foragerProbe struct {
+	Path string
+	// HeaderKeys maps a header name to the config key holding its value;
+	// headers whose value is empty are left out.
+	HeaderKeys map[string]string
 }
 
 // foragerAuthTypes lists the forager-auth integration types. Adding a type
@@ -79,6 +91,9 @@ var foragerAuthTypes = map[string]foragerAuthEntry{
 		TokenKey:         "tempo_token",
 		TLSSkipVerifyKey: "tempo_insecure_skip_verify",
 		AuthTypes:        map[string]string{"": "", "none": "", "basic": "basic", "bearer": "bearer"},
+		// The query API itself, not /api/echo: a gateway commonly lets echo
+		// through unauthenticated, and a multi-tenant Tempo needs the tenant.
+		Probe: &foragerProbe{Path: "/api/v2/search/tags", HeaderKeys: map[string]string{"X-Scope-OrgID": "tempo_tenant_id"}},
 	},
 }
 
@@ -177,6 +192,19 @@ func buildForagerConfig(integrationType string, entry foragerAuthEntry, values m
 	}
 	if entry.TLSSkipVerifyKey != "" && strings.EqualFold(strings.TrimSpace(values[entry.TLSSkipVerifyKey]), "true") {
 		config["tls_skip_verify"] = true
+	}
+	if entry.Probe != nil {
+		probe := map[string]any{"path": entry.Probe.Path}
+		headers := map[string]any{}
+		for name, key := range entry.Probe.HeaderKeys {
+			if v := strings.TrimSpace(values[key]); v != "" {
+				headers[name] = v
+			}
+		}
+		if len(headers) > 0 {
+			probe["headers"] = headers
+		}
+		config["probe"] = probe
 	}
 	return config, creds, nil
 }

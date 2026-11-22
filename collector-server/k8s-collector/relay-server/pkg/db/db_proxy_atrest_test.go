@@ -47,6 +47,21 @@ func TestForagerAuthDatasource_AtRestCredentials(t *testing.T) {
 	assert.Empty(t, ds.Credentials)
 }
 
+// The relay's builder matches api-server's: a datasource the forager adds no
+// auth to has no stored credentials and is pushed as it is; one that needs
+// credentials it lacks is left out.
+func TestForagerAuthDatasource_NoAuthIsPushed(t *testing.T) {
+	raw := `{"config":{"base_url":"http://tempo.monitoring:3200","datasource_type":"grafana_tempo"}}`
+	ds, ok := foragerAuthDatasource("int-1", "grafana_tempo", "tempo", "acc-1", raw, keyDecrypter(atRestTestKey))
+	require.True(t, ok)
+	assert.Equal(t, "http://tempo.monitoring:3200", ds.Config["base_url"])
+	assert.Empty(t, ds.Credentials)
+
+	_, ok = foragerAuthDatasource("int-1", "grafana_tempo", "tempo", "acc-1",
+		`{"config":{"base_url":"https://t","auth_type":"bearer"}}`, keyDecrypter(atRestTestKey))
+	assert.False(t, ok)
+}
+
 func keyDecrypter(key string) func(string) (string, error) {
 	return func(v string) (string, error) { return utils.Decrypt([]string{key}, v) }
 }

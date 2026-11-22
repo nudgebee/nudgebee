@@ -78,7 +78,7 @@ func TestQueryProxyDatasources_NoSealedValueIsNotPushed(t *testing.T) {
 		{"forager-auth type without a sealed value", "grafana_tempo", [][3]any{
 			{"connection_mode", "vm_agent", false}, {"tempo_url", "https://tempo.internal", false}, {"tempo_token", "tk", false}}},
 		{"sealed for another account only", "grafana_tempo", [][3]any{
-			{"forager_datasource", `{"config":{"base_url":"https://t"},"accounts":{"acct-9":{"blob":"eA==","key_id":"k"}}}`, false}}},
+			{"forager_datasource", `{"config":{"base_url":"https://t","auth_type":"bearer"},"accounts":{"acct-9":{"blob":"eA==","key_id":"k"}}}`, false}}},
 		{"unreadable sealed value", "grafana_tempo", [][3]any{{"forager_datasource", "not json", false}}},
 		{"type the builder does not know", "some_future_type", [][3]any{
 			{"connection_mode", "vm_agent", false}, {"password", "secret", false}}},

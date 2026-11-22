@@ -53,6 +53,15 @@ func foragerAuthDatasource(integrationID, integrationType, integrationName, acco
 	sealed, ok := v.Accounts[accountID]
 	if !ok || sealed.Blob == "" {
 		if v.Creds == "" {
+			if _, auth := v.Config["auth_type"]; !auth {
+				// The forager adds no auth to this datasource (Tempo with
+				// auth "none"), so there are no credentials to seal or
+				// store; push it as it is. api-server's builder does the same.
+				return ProxyDatasource{
+					ID: integrationID, Type: integrationType, ProxyType: "http-proxy", Name: integrationName,
+					Config: v.Config, CredentialSource: "cloud_push",
+				}, true
+			}
 			slog.Warn("nothing sealed or stored for this account yet; not pushed",
 				"integration_id", integrationID, "account_id", accountID)
 			return ProxyDatasource{}, false

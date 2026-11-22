@@ -30,6 +30,12 @@ const (
 	GrafanaTempoConfigToken    = "tempo_token"
 	GrafanaTempoConfigTenantID = "tempo_tenant_id"
 	GrafanaTempoConfigInsecure = "tempo_insecure_skip_verify"
+	// GrafanaTempoConfigConnectionMode is "direct" (Nudgebee dials tempo_url) or
+	// "vm_agent" (the account's proxy agent dials it and applies the
+	// credentials, which are sealed to it at save — #44486).
+	GrafanaTempoConfigConnectionMode = "connection_mode"
+	GrafanaTempoConnectionDirect     = "direct"
+	GrafanaTempoConnectionVMAgent    = "vm_agent"
 )
 
 // Tempo has no authentication of its own; "none" is the common case, with basic or
@@ -64,6 +70,13 @@ func (GrafanaTempo) ConfigSchema() core.IntegrationSchema {
 			core.AccountId: {
 				Type: core.ToolSchemaTypeArray, Description: "Associated account(s) for this integration.",
 				Default: "", AutoGenerateFunc: "listAccounts", Priority: 95,
+			},
+			GrafanaTempoConfigConnectionMode: {
+				Type: core.ToolSchemaTypeString,
+				Description: "How Nudgebee reaches Tempo: directly, or through the proxy agent running in your network " +
+					"(for a Tempo Nudgebee cannot reach). Through the proxy agent, the credentials are encrypted so only that agent can read them.",
+				Enum:    []any{GrafanaTempoConnectionDirect, GrafanaTempoConnectionVMAgent},
+				Default: GrafanaTempoConnectionDirect, Priority: 92, IsTestable: true,
 			},
 			GrafanaTempoConfigURL: {
 				Type: core.ToolSchemaTypeString,
@@ -169,12 +182,40 @@ type GrafanaTempoConfig struct {
 	Token              string
 	TenantID           string
 	InsecureSkipVerify bool
+
+	// ViaForager records connection_mode=vm_agent: Tempo is reached through
+	// the account's proxy agent, which applies the credentials. Transport is
+	// that path; a ViaForager config without one refuses to connect rather
+	// than dial Tempo from this process.
+	ViaForager bool
+	Transport  http.RoundTripper
+}
+
+// HTTPOptions are the client options every Tempo request uses: the forager
+// transport when Tempo is reached through the proxy agent, otherwise TLS
+// verification as configured.
+func (c GrafanaTempoConfig) HTTPOptions() ([]common.HttpOption, error) {
+	if c.ViaForager {
+		if c.Transport == nil {
+			return nil, ErrForagerTransportMissing
+		}
+		return []common.HttpOption{common.HttpWithClient(&http.Client{Transport: c.Transport})}, nil
+	}
+	if c.InsecureSkipVerify {
+		return []common.HttpOption{common.HttpWithInsecureSkipVerify()}, nil
+	}
+	return nil, nil
 }
 
 // Headers returns the auth and tenant headers every Tempo request needs.
+// Through the proxy agent no credential is added: the agent applies its own.
 func (c GrafanaTempoConfig) Headers() map[string]string {
 	h := map[string]string{"Accept": "application/json"}
-	switch c.AuthType {
+	authType := c.AuthType
+	if c.ViaForager {
+		authType = GrafanaTempoAuthNone
+	}
+	switch authType {
 	case GrafanaTempoAuthBasic:
 		h["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(c.Username+":"+c.Password))
 	case GrafanaTempoAuthBearer:
@@ -204,6 +245,7 @@ func grafanaTempoConfigFromValues(config []core.IntegrationConfigValue) (Grafana
 		Username:           strings.TrimSpace(values[GrafanaTempoConfigUsername].Value),
 		TenantID:           strings.TrimSpace(values[GrafanaTempoConfigTenantID].Value),
 		InsecureSkipVerify: strings.EqualFold(strings.TrimSpace(values[GrafanaTempoConfigInsecure].Value), "true"),
+		ViaForager:         strings.TrimSpace(values[GrafanaTempoConfigConnectionMode].Value) == GrafanaTempoConnectionVMAgent,
 	}
 	var err error
 	if cfg.Password, err = grafanaTempoSecret(values[GrafanaTempoConfigPassword]); err != nil {
@@ -216,14 +258,15 @@ func grafanaTempoConfigFromValues(config []core.IntegrationConfigValue) (Grafana
 }
 
 func grafanaTempoGet(cfg GrafanaTempoConfig, path string, params map[string]string) (int, string, error) {
-	opts := []common.HttpOption{
+	clientOpts, err := cfg.HTTPOptions()
+	if err != nil {
+		return 0, "", err
+	}
+	opts := append([]common.HttpOption{
 		common.HttpWithHeaders(cfg.Headers()),
 		common.HttpWithQueryParams(params),
 		common.HttpWithTimeout(15 * time.Second),
-	}
-	if cfg.InsecureSkipVerify {
-		opts = append(opts, common.HttpWithInsecureSkipVerify())
-	}
+	}, clientOpts...)
 	resp, err := common.HttpGet(cfg.URL+path, opts...)
 	if err != nil {
 		return 0, "", err
@@ -295,5 +338,24 @@ func GetGrafanaTempoConfig(sc *security.RequestContext, accountId string) (Grafa
 	if len(configs) == 0 {
 		return GrafanaTempoConfig{}, fmt.Errorf("grafana tempo integration not found for account: %s", accountId)
 	}
-	return grafanaTempoConfigFromValues(configs[0].Configs)
+	cfg, err := grafanaTempoConfigFromValues(configs[0].Configs)
+	if err != nil {
+		return GrafanaTempoConfig{}, err
+	}
+	if !cfg.ViaForager {
+		return cfg, nil
+	}
+	// Through the proxy agent: the datasource key is the integration id unless
+	// the agent registered the datasource itself.
+	values := grafanaTempoReadConfig(configs[0].Configs)
+	key := strings.TrimSpace(values["datasource_key"].Value)
+	if key == "" {
+		key = configs[0].Id
+	}
+	transport, err := newForagerRoundTripper(cfg.URL, accountId, key, strings.TrimSpace(values["agent_type"].Value))
+	if err != nil {
+		return GrafanaTempoConfig{}, err
+	}
+	cfg.Transport = transport
+	return cfg, nil
 }

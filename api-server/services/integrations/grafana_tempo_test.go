@@ -160,3 +160,58 @@ func TestGrafanaTempo_ForagerAuthFieldsMatchSchema(t *testing.T) {
 		assert.True(t, inSchema, "%s key %q is not in Tempo's schema", role, key)
 	}
 }
+
+func TestGrafanaTempo_SchemaOffersProxyAgent(t *testing.T) {
+	prop, ok := GrafanaTempo{}.ConfigSchema().Properties[GrafanaTempoConfigConnectionMode]
+	require.True(t, ok)
+	assert.Equal(t, GrafanaTempoConnectionDirect, prop.Default)
+	assert.Contains(t, prop.Enum, GrafanaTempoConnectionVMAgent)
+}
+
+// Through the proxy agent no credential is added (the agent applies its own),
+// the tenant header still is, and a config without its transport refuses to
+// connect instead of dialling Tempo directly.
+func TestGrafanaTempo_ViaForager(t *testing.T) {
+	cfg, err := grafanaTempoConfigFromValues([]core.IntegrationConfigValue{
+		{Name: GrafanaTempoConfigConnectionMode, Value: GrafanaTempoConnectionVMAgent},
+		{Name: GrafanaTempoConfigURL, Value: "https://tempo.corp.internal:3200/"},
+		{Name: GrafanaTempoConfigAuthType, Value: GrafanaTempoAuthBearer},
+		{Name: GrafanaTempoConfigToken, Value: "tk"},
+		{Name: GrafanaTempoConfigTenantID, Value: "team-a"},
+		{Name: GrafanaTempoConfigInsecure, Value: "true"},
+	})
+	require.NoError(t, err)
+	require.True(t, cfg.ViaForager)
+
+	h := cfg.Headers()
+	assert.NotContains(t, h, "Authorization")
+	assert.Equal(t, "team-a", h["X-Scope-OrgID"])
+
+	_, err = cfg.HTTPOptions()
+	assert.ErrorIs(t, err, ErrForagerTransportMissing)
+	_, _, err = grafanaTempoGet(cfg, "/api/echo", nil)
+	assert.ErrorIs(t, err, ErrForagerTransportMissing)
+
+	// With the transport attached the request goes through it, relative to base_url.
+	rt, f := newTestForagerRT(t, cfg.URL)
+	cfg.Transport = rt
+	status, _, err := grafanaTempoGet(cfg, "/api/echo", nil)
+	require.NoError(t, err)
+	assert.Equal(t, 200, status)
+	assert.Equal(t, "/api/echo", f.got.URL.RequestURI())
+	assert.Empty(t, f.got.Header.Get("Authorization"))
+}
+
+func TestGrafanaTempo_DirectModeUnchanged(t *testing.T) {
+	cfg, err := grafanaTempoConfigFromValues([]core.IntegrationConfigValue{
+		{Name: GrafanaTempoConfigURL, Value: "http://tempo:3200"},
+		{Name: GrafanaTempoConfigAuthType, Value: GrafanaTempoAuthBearer},
+		{Name: GrafanaTempoConfigToken, Value: "tk"},
+	})
+	require.NoError(t, err)
+	assert.False(t, cfg.ViaForager)
+	assert.Equal(t, "Bearer tk", cfg.Headers()["Authorization"])
+	opts, err := cfg.HTTPOptions()
+	require.NoError(t, err)
+	assert.Empty(t, opts)
+}

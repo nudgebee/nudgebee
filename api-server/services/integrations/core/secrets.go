@@ -406,7 +406,15 @@ func connectionFieldChanged(schema IntegrationSchema, sent, stored []Integration
 		if anyTestable && !prop.IsTestable {
 			continue
 		}
-		if strings.TrimSpace(v.Value) != saved[name] {
+		want, ok := saved[name]
+		if !ok && prop.Default != nil {
+			// A field added to the schema after this row was saved has no
+			// stored value, and the edit form fills in its default. That is
+			// the row's behaviour all along (connection_mode=direct on a row
+			// saved before the field existed), not a change of connection.
+			want = strings.TrimSpace(fmt.Sprint(prop.Default))
+		}
+		if strings.TrimSpace(v.Value) != want {
 			return true
 		}
 	}

@@ -84,7 +84,8 @@ func TestBuildForagerConfig_AllowListOnly(t *testing.T) {
 	assert.Equal(t, map[string]any{
 		"base_url": "https://Tempo.Internal:3200", "auth_type": "bearer",
 		"datasource_type": "grafana_tempo", "tls_skip_verify": true,
-	}, config, "only allow-listed keys; the tenant id and every other value stay on the server")
+		"probe": map[string]any{"path": "/api/v2/search/tags", "headers": map[string]any{"X-Scope-OrgID": "team-a"}},
+	}, config, "only allow-listed keys; the tenant reaches the forager only as the probe's header")
 	assert.Equal(t, map[string]string{"bearer_token": "tk_123"}, creds)
 
 	config, creds, err = buildForagerConfig("grafana_tempo", entry, map[string]string{
@@ -98,6 +99,7 @@ func TestBuildForagerConfig_AllowListOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, config, "auth_type")
 	assert.Empty(t, creds)
+	assert.Equal(t, map[string]any{"path": "/api/v2/search/tags"}, config["probe"], "no tenant, no probe header")
 }
 
 func TestBuildForagerConfig_Refusals(t *testing.T) {
@@ -207,7 +209,6 @@ func TestSealForagerDatasource_PerAccount(t *testing.T) {
 	raw, err := sealForagerDatasource("grafana_tempo", "int-1", tempoValues(), []string{"acc-1", "acc-2"})
 	require.NoError(t, err)
 	assert.NotContains(t, raw, "tk_123", "the token never appears outside a seal")
-	assert.NotContains(t, raw, "team-a")
 
 	v, err := parseForagerDatasource(raw)
 	require.NoError(t, err)
@@ -249,7 +250,7 @@ func TestBuildTestDatasourceConfig(t *testing.T) {
 }
 
 func TestForagerAuthDatasource(t *testing.T) {
-	raw := `{"config":{"base_url":"https://t","datasource_type":"grafana_tempo"},"accounts":{"acc-1":{"blob":"YmxvYg==","key_id":"k1"}}}`
+	raw := `{"config":{"base_url":"https://t","datasource_type":"grafana_tempo","auth_type":"bearer"},"accounts":{"acc-1":{"blob":"YmxvYg==","key_id":"k1"}}}`
 
 	ds, ok := foragerAuthDatasource("int-1", "grafana_tempo", "tempo", "acc-1", raw)
 	require.True(t, ok)
@@ -267,6 +268,28 @@ func TestForagerAuthDatasource(t *testing.T) {
 		_, ok := foragerAuthDatasource("int-1", "grafana_tempo", "tempo", args[0], args[1])
 		assert.False(t, ok, name)
 	}
+}
+
+// A datasource the forager adds no auth to (Tempo with auth "none", Jaeger
+// without a token) has no credentials, so with sealing off nothing is stored
+// beside its config. It must still be pushed — it was silently left out, and
+// the save reported success.
+func TestForagerAuthDatasource_NoAuthIsPushed(t *testing.T) {
+	raw, err := buildAtRestDatasource("grafana_tempo", []IntegrationConfigValue{
+		{Name: "tempo_url", Value: "http://tempo.monitoring:3200"}, {Name: "tempo_auth_type", Value: "none"},
+	})
+	require.NoError(t, err)
+	assert.NotContains(t, raw, `"creds"`, "nothing to store")
+
+	ds, ok := foragerAuthDatasource("int-1", "grafana_tempo", "tempo", "acc-1", raw)
+	require.True(t, ok, "a no-auth datasource is pushed")
+	assert.Equal(t, "http://tempo.monitoring:3200", ds.Config["base_url"])
+	assert.Empty(t, ds.Credentials)
+	assert.Empty(t, ds.CredentialsEnc)
+
+	withAuth := `{"config":{"base_url":"https://t","auth_type":"bearer"}}`
+	_, ok = foragerAuthDatasource("int-1", "grafana_tempo", "tempo", "acc-1", withAuth)
+	assert.False(t, ok, "one that needs credentials it does not have is still left out")
 }
 
 func TestDropServerOwnedConfig(t *testing.T) {
@@ -448,11 +471,23 @@ func TestPushAndConfirm(t *testing.T) {
 		}
 		return nil, false, nil
 	}
+	queryProxyDatasourcesFn = func(string) ([]relay.ProxyDatasourceConfig, error) {
+		return []relay.ProxyDatasourceConfig{{ID: "int-1"}}, nil
+	}
 	err := pushAndConfirm("int-1", []string{"acc-ok", "acc-bad"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "configure_failed")
 	assert.Contains(t, err.Error(), "acc-bad")
 	assert.NoError(t, pushAndConfirm("int-1", []string{"acc-other", "acc-offline"}))
+
+	// Left out of the push entirely: the agent never hears of it, so the save
+	// must not read as applied.
+	queryProxyDatasourcesFn = func(string) ([]relay.ProxyDatasourceConfig, error) {
+		return []relay.ProxyDatasourceConfig{{ID: "int-2"}}, nil
+	}
+	err = pushAndConfirm("int-1", []string{"acc-ok"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not sent to the proxy agent")
 }
 
 // The forager checks the host inside the seal against its own binding; both

@@ -467,3 +467,24 @@ func TestStoredSecretUnderUnknownKeyIsRefused(t *testing.T) {
 		}, out)
 	})
 }
+
+// A row saved before a testable field joined the schema has no value for it,
+// and the edit form sends the field's default. Keeping the masked secret on
+// such an edit is not a connection change; choosing another value still is.
+func TestConnectionFieldChanged_NewFieldAtItsDefault(t *testing.T) {
+	schema := IntegrationSchema{Properties: map[string]IntegrationSchemaProperty{
+		"url":             {Type: ToolSchemaTypeString, IsTestable: true},
+		"token":           {Type: ToolSchemaTypeString, IsEncrypted: true, IsTestable: true},
+		"connection_mode": {Type: ToolSchemaTypeString, IsTestable: true, Default: "direct"},
+	}}
+	stored := []IntegrationConfigValue{{Name: "url", Value: "https://h"}, {Name: "token", Value: "enc"}}
+
+	sent := []IntegrationConfigValue{{Name: "url", Value: "https://h"}, {Name: "connection_mode", Value: "direct"}}
+	assert.False(t, connectionFieldChanged(schema, sent, stored), "the default is what the row always did")
+
+	sent[1].Value = "vm_agent"
+	assert.True(t, connectionFieldChanged(schema, sent, stored), "switching to the proxy agent is a change")
+
+	sent = []IntegrationConfigValue{{Name: "url", Value: "https://other"}, {Name: "connection_mode", Value: "direct"}}
+	assert.True(t, connectionFieldChanged(schema, sent, stored), "a new URL is still a change")
+}
