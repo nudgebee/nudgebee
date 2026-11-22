@@ -26,9 +26,13 @@ import (
 )
 
 // githubWebhookDedupNamespace stores X-GitHub-Delivery UUIDs of webhooks
-// we've already processed. Backed by the shared cache (Redis in prod), so
-// dedup works across api-server replicas and survives pod restarts.
-// 24h TTL covers GitHub's full retry window (up to 8 retries / 24h).
+// we've already started work for. Backed by the shared cache (Redis in prod),
+// so dedup works across api-server replicas and survives pod restarts.
+// GitHub never retries a failed delivery on its own. A repeat comes from a
+// manual redelivery (UI or API), which keeps the original X-GitHub-Delivery
+// and is allowed for 3 days. The 24h TTL catches the usual redelivery soon
+// after; an older one is left to the pr_followup claim in
+// account/adapter/pr_lifecycle.go.
 const (
 	githubWebhookDedupNamespace = "github_webhook_delivery"
 	githubWebhookDedupTTL       = 24 * time.Hour
@@ -43,27 +47,33 @@ func init() {
 		common.CacheNamespaceWithExpiration(githubWebhookDedupTTL))
 }
 
-// githubWebhookDeliverySeen returns true if the delivery ID has already been
-// processed within githubWebhookDedupTTL. Cache failures fall back to
-// "process it" — the addressing-state guard in ProcessOpenPRFollowup
-// remains the correctness backstop, so the worst case is one duplicate LLM
-// run, not lost work.
-func githubWebhookDeliverySeen(deliveryID string) bool {
+// Swapped in tests, which have no database behind the PR lookup or dispatch.
+var (
+	hasOpenPRResolutionForURL = account.HasOpenPRResolutionForURL
+	processOpenPRFollowup     = account.ProcessOpenPRFollowup
+)
+
+// claimGithubWebhookDelivery reports whether this request is the first to
+// claim the delivery ID within githubWebhookDedupTTL, and so should do the
+// work. The check and the mark are one atomic step, so of two copies arriving
+// together only one gets true. Cache failures fall back to "process it" —
+// the addressing-state guard in ProcessOpenPRFollowup remains the correctness
+// backstop, so the worst case is one duplicate LLM run, not lost work.
+func claimGithubWebhookDelivery(deliveryID string) bool {
 	if deliveryID == "" {
 		// No delivery header — better to process than to drop. GitHub always
 		// sends X-GitHub-Delivery, so this only fires for manual / forged
 		// requests, which HMAC verification will have already vetted.
-		return false
-	}
-	if _, ok := common.CacheGet(githubWebhookDedupNamespace, deliveryID); ok {
 		return true
 	}
-	if err := common.CacheSet(githubWebhookDedupNamespace, deliveryID, []byte("1"),
-		common.CacheSetWithExpiration(githubWebhookDedupTTL)); err != nil {
-		slog.Warn("github webhook: dedup cache set failed",
+	first, err := common.CacheSetIfAbsent(githubWebhookDedupNamespace, deliveryID, []byte("1"),
+		common.CacheSetWithExpiration(githubWebhookDedupTTL))
+	if err != nil {
+		slog.Warn("github webhook: dedup cache claim failed",
 			"delivery_id", deliveryID, "error", err)
+		return true
 	}
-	return false
+	return first
 }
 
 // genericWebhookHandler creates a generic webhook handler for different webhook types
@@ -232,7 +242,7 @@ func azureEventGridWebhookHandler(tracer *trace.Tracer, meter *metric.Meter, log
 // githubWebhookHandler accepts GitHub App webhook deliveries and dispatches
 // followup work for any PR our code agent has open. HMAC-verified via
 // X-Hub-Signature-256 using config.Config.GithubWebhookSecret. Idempotent on
-// X-GitHub-Delivery so retries are safe. Only reacts to events that indicate
+// X-GitHub-Delivery so redeliveries are safe. Only reacts to events that indicate
 // new work to address (CI failure, review submitted, review comment) or
 // terminal state (PR closed). Unknown / uninteresting events return 200 fast
 // without DB I/O.
@@ -266,13 +276,6 @@ func githubWebhookHandler(tracer *trace.Tracer, meter *metric.Meter, logger *slo
 			return
 		}
 
-		deliveryID := c.GetHeader("X-GitHub-Delivery")
-		if githubWebhookDeliverySeen(deliveryID) {
-			logger.Info("github webhook: duplicate delivery, skipping", "delivery_id", deliveryID)
-			c.JSON(200, map[string]string{"status": "duplicate"})
-			return
-		}
-
 		eventType := github.WebHookType(c.Request)
 		event, err := github.ParseWebHook(eventType, payload)
 		if err != nil {
@@ -297,7 +300,7 @@ func githubWebhookHandler(tracer *trace.Tracer, meter *metric.Meter, logger *slo
 			return
 		}
 
-		owned, err := account.HasOpenPRResolutionForURL(prURL)
+		owned, err := hasOpenPRResolutionForURL(prURL)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "webhook_github", "lookup_failed")
 			logger.Error("github webhook: failed to look up resolution", "pr_url", prURL, "error", err)
@@ -308,6 +311,17 @@ func githubWebhookHandler(tracer *trace.Tracer, meter *metric.Meter, logger *slo
 			common.MetricsPRFollowupWebhook(c.Request.Context(), "no_match")
 			logger.Info("github webhook: no open resolution row for PR", "pr_url", prURL, "event_type", eventType)
 			c.JSON(200, map[string]string{"status": "no_match"})
+			return
+		}
+
+		// Claim the delivery only now, just before the work starts. Every
+		// earlier return either did nothing or failed, and a failed delivery
+		// must stay unclaimed so a manual redelivery can still run it. The work
+		// itself runs after the 200, so it can't be claimed any later.
+		deliveryID := c.GetHeader("X-GitHub-Delivery")
+		if !claimGithubWebhookDelivery(deliveryID) {
+			logger.Info("github webhook: duplicate delivery, skipping", "delivery_id", deliveryID)
+			c.JSON(200, map[string]string{"status": "duplicate"})
 			return
 		}
 
@@ -373,7 +387,7 @@ func githubWebhookHandler(tracer *trace.Tracer, meter *metric.Meter, logger *slo
 			defer cancel()
 			boundedSc := security.NewRequestContext(bgCtx, sc.GetSecurityContext(),
 				sc.GetLogger(), sc.GetTracer(), sc.GetMeter())
-			if err := account.ProcessOpenPRFollowup(boundedSc, prURL); err != nil {
+			if err := processOpenPRFollowup(boundedSc, prURL); err != nil {
 				logger.Error("github webhook: ProcessOpenPRFollowup failed",
 					"pr_url", prURL, "error", err)
 			}

@@ -174,6 +174,43 @@ func CacheSet(namespace string, key string, value []byte, options ...CacheSetOpt
 	if err != nil {
 		return err
 	}
+	return cache.Set(context.Background(), namespace+":"+key, string(value), cacheStoreOptions(namespace, options...)...)
+}
+
+// cacheSetIfAbsentLocalMu makes CacheSetIfAbsent's check-then-set atomic on
+// the in-memory provider, whose store has no set-if-absent of its own. That
+// provider is per-process, so a process lock is all the guarantee it needs.
+var cacheSetIfAbsentLocalMu sync.Mutex
+
+// CacheSetIfAbsent stores value under key only when the key is not there yet,
+// in one atomic step, and reports whether this call stored it. Of several
+// callers racing on the same key, exactly one gets true. Under the redis
+// provider it is SET NX, so that holds across replicas. TTL and tags are the
+// same as CacheSet's.
+func CacheSetIfAbsent(namespace string, key string, value []byte, options ...CacheSetOption) (bool, error) {
+	cache, err := cacheGetManager(namespace)
+	if err != nil {
+		return false, err
+	}
+	storeOptions := cacheStoreOptions(namespace, options...)
+	set, err := cache.SetIfNotExists(context.Background(), namespace+":"+key, string(value), storeOptions...)
+	if !errors.Is(err, store.ErrNotSupported) {
+		return set, err
+	}
+	cacheSetIfAbsentLocalMu.Lock()
+	defer cacheSetIfAbsentLocalMu.Unlock()
+	if _, found := CacheGet(namespace, key); found {
+		return false, nil
+	}
+	if err := cache.Set(context.Background(), namespace+":"+key, string(value), storeOptions...); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// cacheStoreOptions turns CacheSetOptions into the store options a write
+// takes: the expiration, and the tags plus the namespace tag CacheClear uses.
+func cacheStoreOptions(namespace string, options ...CacheSetOption) []store.Option {
 	storeOptions := []store.Option{}
 	cacheOption := cacheSetOptions{}
 	for _, option := range options {
@@ -195,8 +232,7 @@ func CacheSet(namespace string, key string, value []byte, options ...CacheSetOpt
 		cacheOption.Tags = []string{}
 	}
 	cacheOption.Tags = append(cacheOption.Tags, "namespace:"+namespace)
-	storeOptions = append(storeOptions, store.WithTags(cacheOption.Tags))
-	return cache.Set(context.Background(), namespace+":"+key, string(value), storeOptions...)
+	return append(storeOptions, store.WithTags(cacheOption.Tags))
 }
 
 func CacheDelete(namespace string, key string) error {
