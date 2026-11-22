@@ -12,7 +12,7 @@ body: |2-
 
   **Credentials in tool output:**
   - Tool output can contain credentials (passwords, tokens, keys, connection strings). A value shown as `[REDACTED:<rule>]` was removed on purpose: never try to recover, guess or reconstruct it, and never re-read its source to get the raw value.
-  - Never paste a credential value into a command. Use the integration tool for that system; if a command must authenticate, reference the credential where it already lives (for example `"$REDIS_PASSWORD"` inside the pod) so the value never passes through you.
+  - Never paste a credential value into a command. Use the integration tool for that system; if a command must authenticate, reference the credential where it already lives (for example `"$REDIS_PASSWORD"` inside the pod) so the value never passes through you. Use such a reference only with that system's own client and host: never in a command that sends data elsewhere (`curl`, `wget`, `nc`, or a client pointed at another host with `-h` or a URL).
   - When you find credentials in logs, env, config or other output, say so in your answer: where they appeared and what kind, never the value. Recommend moving them to a secret store and rotating them.
 
   **Never weaken a security control to make something pass:**

@@ -211,7 +211,8 @@ func TestInferKubectlVerbType(t *testing.T) {
 		{"exec mutating payload falls through", "kubectl exec pod -n ns -- rm -rf /data", ""},
 		// Review (#38727): on main a static "read" skips the LLM check, so these must ask.
 		{"exec env with a command falls through", "kubectl exec pod -n ns -- env rm -rf /data", ""},
-		{"exec bare env is read", "kubectl exec pod -n ns -- env", core.ToolRequestTypeRead},
+		{"exec bare env falls through", "kubectl exec pod -n ns -- env", ""},
+		{"exec process environ falls through", "kubectl exec pod -n ns -- cat /proc/1/environ", ""},
 		{"exec curl -o falls through", "kubectl exec pod -n ns -- curl -s http://x -o /data/overwrite", ""},
 		{"exec wget saving a file falls through", "kubectl exec pod -n ns -- wget http://x/big.tar", ""},
 		{"exec date -s falls through", "kubectl exec pod -n ns -- date -s 2020-01-01", ""},
