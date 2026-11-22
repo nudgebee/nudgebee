@@ -300,13 +300,10 @@ var providedRuntimes = map[string]bool{"python": true, "shell": true, "node": tr
 // knownPythonPackages maps a module a skill's script commonly imports to its
 // pip package and whether the workspace image's python3 has it. Explicit, like
 // knownSkillCLIs: the standard library and the skill's own modules are not
-// listed, so they are never flagged; add a row when the image changes.
-// Checked against the built image, not a local copy (an old one gave wrong
-// rows): docker run --platform linux/amd64 --entrypoint python3
-// <dev registry>/code-analysis-agent:<tag>-amd64 -c 'import importlib.util as u;
-// print(u.find_spec("yaml"))'. pyyaml and packaging come with Alpine's
-// yamllint, and requests, urllib3 and certifi with py3-requests
-// (llm/code-analysis/Dockerfile); nothing else on this list is there.
+// listed, so they are never flagged. The image installs exactly the packages
+// pinned in llm/code-analysis/ubi/python-requirements.txt (its build fails
+// otherwise), and TestKnownPythonPackagesMatchImage fails unless Provided is
+// true for those packages and false for every other row.
 var knownPythonPackages = map[string]struct {
 	Package  string
 	Provided bool
@@ -317,12 +314,14 @@ var knownPythonPackages = map[string]struct {
 	"boto3": {"boto3", false}, "botocore": {"botocore", false}, "kubernetes": {"kubernetes", false},
 	"httpx": {"httpx", false}, "pydantic": {"pydantic", false}, "click": {"click", false},
 	"rich": {"rich", false}, "anthropic": {"anthropic", false}, "openai": {"openai", false},
-	"bs4": {"beautifulsoup4", false}, "lxml": {"lxml", false}, "pytz": {"pytz", false},
+	"bs4": {"beautifulsoup4", false}, "lxml": {"lxml", true}, "pytz": {"pytz", false},
 	"markdown": {"markdown", false}, "tabulate": {"tabulate", false}, "psycopg2": {"psycopg2", false},
 	"pymysql": {"pymysql", false}, "redis": {"redis", false}, "jsonschema": {"jsonschema", false},
 	"toml": {"toml", false}, "tqdm": {"tqdm", false}, "dotenv": {"python-dotenv", false},
 	"prometheus_client": {"prometheus-client", false}, "dateutil": {"python-dateutil", false},
 	"urllib3": {"urllib3", true}, "certifi": {"certifi", true}, "cryptography": {"cryptography", false},
+	"idna": {"idna", true}, "charset_normalizer": {"charset-normalizer", true},
+	"defusedxml": {"defusedxml", true}, "PIL": {"pillow", true},
 }
 
 // pythonImportRe matches "import a, b" and "from a.b import c" lines.

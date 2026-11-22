@@ -174,6 +174,9 @@ func TestShellCommandRunsCode(t *testing.T) {
 		"cat a 1<> b", "x=1", "ls &", "time ls", "[[ -f a ]] && ls", "f() { ls; }; f", "cat 'unterminated",
 		// sed only reads when it prints a line range with -n.
 		"sed -n '1,5p;e id' a.py", "sed -n '1w out' a.py", "sed -n 1,5p -i a.py", "sed -n 1p a.txt > skills/foo/scripts/run.py", "sed -n 1p a.txt >x.py", "sed -i 's/a/b/' a.py", "sed '1,5p' a.py",
+		// Package installs: nothing is installed at run time without approval (#42414).
+		"pip install requests", "pip3 install -r scripts/requirements.txt", "python3 -m pip install jinja2",
+		"uv pip install boto3", "npm install left-pad", "pnpm add x", "yarn add x", "npx some-tool",
 	} {
 		assert.True(t, ShellCommandRunsCode(c), c)
 	}

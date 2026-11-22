@@ -1,0 +1,12 @@
+# Python packages the workspace's system python3 provides to skill scripts (#42414).
+# Each one is a reviewed choice: public skills import it, it needs no outside
+# credentials, and its licence is not AGPL. Nothing is installed at run time.
+# After editing, regenerate python-requirements.txt (command at its top) and
+# update knownPythonPackages in llm/llm-server/knowledge/skill_package.go;
+# TestKnownPythonPackagesMatchImage fails until both agree.
+pyyaml
+packaging
+requests
+defusedxml
+lxml
+pillow

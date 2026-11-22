@@ -1,6 +1,8 @@
 package knowledge
 
 import (
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -158,6 +160,26 @@ func TestDetectSkillRequirements_PythonImports(t *testing.T) {
 		{Kind: "python", Name: "requests", Provided: true},
 		{Kind: "python", Name: "jinja2"},
 	}, reqs)
+}
+
+// knownPythonPackages must say exactly what the workspace image installs: the
+// packages pinned in the image's requirements file, which its build checks.
+func TestKnownPythonPackagesMatchImage(t *testing.T) {
+	data, err := os.ReadFile("../../code-analysis/ubi/python-requirements.txt")
+	require.NoError(t, err)
+	pinned := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^([A-Za-z0-9_.-]+)==`).FindAllStringSubmatch(string(data), -1) {
+		pinned[strings.ToLower(m[1])] = true
+	}
+	require.NotEmpty(t, pinned)
+	listed := map[string]bool{}
+	for mod, pkg := range knownPythonPackages {
+		listed[strings.ToLower(pkg.Package)] = true
+		assert.Equal(t, pinned[strings.ToLower(pkg.Package)], pkg.Provided, "knownPythonPackages[%q] (%s): Provided must match python-requirements.txt", mod, pkg.Package)
+	}
+	for pkg := range pinned {
+		assert.True(t, listed[pkg], "%s is pinned in python-requirements.txt but has no knownPythonPackages row", pkg)
+	}
 }
 
 // A name longer than a knowledge base name can hold skips that skill; the

@@ -137,13 +137,17 @@ RUN test -x /rootfs/usr/bin/pip3.12 \
 # Python tools are installed in a venv to avoid polluting system site-packages
 # (yamllint, pyflakes and requests are not in the UBI repos either). The venv is built at
 # its final path so the script shebangs resolve, then copied into the rootfs.
+# The system python3 gets the reviewed packages skill scripts import (#42414): exact
+# versions with hashes, prebuilt wheels only, so nothing compiles or runs a setup hook.
+COPY ubi/python-requirements.txt /tmp/python-requirements.txt
 RUN dnf install -y python3.12 python3.12-pip nodejs npm \
  && python3.12 -m venv /opt/python-tools \
  && /opt/python-tools/bin/pip install --no-cache-dir --upgrade pip \
  && /opt/python-tools/bin/pip install --no-cache-dir poetry black flake8 mypy yamllint pyflakes requests \
  && mkdir -p /rootfs/opt && cp -a /opt/python-tools /rootfs/opt/python-tools \
  && ln -s python3.12 /rootfs/usr/bin/python3 \
- && python3.12 -m pip install --no-cache-dir --root /rootfs --prefix /usr requests \
+ && python3.12 -m pip install --no-cache-dir --root /rootfs --prefix /usr \
+      --ignore-installed --require-hashes --only-binary :all: -r /tmp/python-requirements.txt \
  && npm install -g --prefix /rootfs/usr/local yarn pnpm
 
 # Some Python packages (filelock, platformdirs) ship a CycloneDX SBOM that lists no
@@ -328,6 +332,16 @@ COPY ubi/required-commands.txt /tmp/required-commands.txt
 RUN missing=""; for c in $(grep -v '^#' /tmp/required-commands.txt); do command -v "$c" >/dev/null 2>&1 || missing="$missing $c"; done; \
     rm -f /tmp/required-commands.txt; \
     if [ -n "$missing" ]; then echo "MISSING COMMANDS:$missing"; exit 1; fi
+
+# Python gate: every package pinned in python-requirements.txt must be installed for the
+# system python3 at its pinned version, and its top-level modules must import. The
+# second command loads the compiled parts (lxml, pillow, pyyaml's C loader), which a
+# top-level import does not. llm-server's knownPythonPackages is checked against the
+# same file by TestKnownPythonPackagesMatchImage.
+COPY ubi/python-requirements.txt ubi/check-python-packages.py /tmp/
+RUN python3 -I -B /tmp/check-python-packages.py /tmp/python-requirements.txt \
+ && python3 -I -B -c 'import lxml.etree, PIL.Image, yaml; PIL.Image.new("RGB", (1, 1)); yaml.CSafeLoader' \
+ && rm -f /tmp/python-requirements.txt /tmp/check-python-packages.py
 
 WORKDIR /app
 USER 1001
