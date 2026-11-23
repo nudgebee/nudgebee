@@ -1552,13 +1552,32 @@ const LockedPanelRow = ({ panel, first }: { panel: OnboardingPanelStatus; first:
  * The card stack.                                                     *
  * ------------------------------------------------------------------ */
 
+const SETUP_SAVE_ATTEMPTS = 3;
+const SETUP_SAVE_RETRY_MS = 500;
+
+/** Saves setup_completed='true', retrying so a passing blip doesn't fail the
+ *  exit. True once saved. The save reports a backend error in its response
+ *  rather than throwing, so a missing result counts as a failure too. */
+const saveSetupCompleted = async (): Promise<boolean> => {
+  for (let attempt = 1; attempt <= SETUP_SAVE_ATTEMPTS; attempt += 1) {
+    try {
+      const res = await upsertTenantAttributes([{ name: 'setup_completed', value: 'true' }]);
+      if (res?.data?.data?.tenant_attribute_upsert) return true;
+    } catch {
+      // Retried below like a rejected save.
+    }
+    if (attempt < SETUP_SAVE_ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, SETUP_SAVE_RETRY_MS * attempt));
+  }
+  return false;
+};
+
 const SetupCenter = () => {
   const router = useRouter();
 
   // Whether the setup_completed write below (handleGoToDashboard) is in
   // flight — just enough to stop a double-click firing two writes; the
   // button's own visible state is the toast on failure and the navigation
-  // that follows either way. Declared here, before any early return below
+  // that follows a save. Declared here, before any early return below
   // (`if (loading)`, `if (!readiness)`), so this hook always runs in the
   // same order every render — Rules of Hooks.
   const [markingSetupComplete, setMarkingSetupComplete] = React.useState(false);
@@ -1574,25 +1593,23 @@ const SetupCenter = () => {
   // until this is true" signal — see its doc comment) before leaving
   // /setup, so the gate never comes back once this is pressed, regardless
   // of how many — or how few — accounts got connected along the way.
-  // Best-effort on purpose: navigates either way rather than stranding
-  // someone on /setup over a transient write failure. The worst case of a
-  // failed write is landing back on /setup next reload and pressing this
-  // again, not being stuck — the same "wrongly locking costs more than
-  // wrongly unlocking" trade-off SetupGateContext's own doc comment argues
-  // for everywhere else in this feature. The save reports a backend error in
-  // its response rather than throwing, so that counts as a failure too.
-  // `markSetupCompleted` opens the gate for this session before navigating:
-  // without it the gate still held its earlier "not completed" read, and its
-  // redirect sent the user straight back to /setup — the button looked dead.
+  // Leaves only once the save is confirmed (#44698). It used to navigate
+  // either way and open the gate for this tab alone, on the theory that a
+  // failed write at worst meant pressing this again on the next visit. That
+  // broke once the account dropped in between: the next visit locked the
+  // tenant here with this button disabled (it needs a connected account) and
+  // no way out. Now a save that still fails after retrying keeps the user
+  // here, button enabled, to press again.
+  // `markSetupCompleted` opens the gate before navigating: without it the
+  // gate still held its earlier "not completed" read, and its redirect sent
+  // the user straight back to /setup — the button looked dead.
   const handleGoToDashboard = React.useCallback(async () => {
     setMarkingSetupComplete(true);
-    try {
-      const res = await upsertTenantAttributes([{ name: 'setup_completed', value: 'true' }]);
-      if (!res?.data?.data?.tenant_attribute_upsert) throw new Error('setup_completed not saved');
-    } catch {
-      snackbar.error("Couldn't save that setup is complete - you may see this page again next time.");
-    } finally {
-      setMarkingSetupComplete(false);
+    const saved = await saveSetupCompleted();
+    setMarkingSetupComplete(false);
+    if (!saved) {
+      snackbar.error("Couldn't save that setup is complete. Please try again.");
+      return;
     }
     markSetupCompleted();
     router.push('/ask-nudgebee');
