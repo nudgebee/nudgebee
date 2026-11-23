@@ -96,6 +96,7 @@ const (
 type firingHistory struct {
 	pattern firingPattern
 	count   int
+	sent    int // firings read, before merging: an alert re-sent while it keeps firing keeps its start (#44095)
 	last    time.Time
 	gaps    []time.Duration // latest up to 4
 	every   time.Duration   // regular: the median gap
@@ -127,7 +128,7 @@ func (c dailyClock) after(t time.Time) time.Time {
 // readFirings classifies firings (oldest first) as of now.
 func readFirings(times []time.Time, now time.Time) firingHistory {
 	occ := mergeFirings(times)
-	h := firingHistory{count: len(occ), last: occ[len(occ)-1], pattern: firingFirst}
+	h := firingHistory{count: len(occ), sent: len(times), last: occ[len(occ)-1], pattern: firingFirst}
 	if len(occ) == 1 {
 		return h
 	}
@@ -456,6 +457,10 @@ func headroomWords(m *memoryHeadroom) string {
 func firingWords(h firingHistory) string {
 	switch h.pattern {
 	case firingFirst:
+		if h.sent > 1 {
+			// Its re-sends are counted elsewhere on the page ("10th of 10"); "first" beside them read as a contradiction.
+			return fmt.Sprintf("This is the only firing on this workload in 30 days: it started %s and has been sent %d times.", firingWhen(h.last), h.sent)
+		}
 		return "This is the first firing on this workload in 30 days."
 	case firingFew:
 		return fmt.Sprintf("It fired %d times on this workload in 30 days (gaps %s), too few to show a pattern.", h.count, firingGaps(h.gaps))

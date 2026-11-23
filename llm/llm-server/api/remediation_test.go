@@ -2916,6 +2916,7 @@ func TestRunNoteWording(t *testing.T) {
 // and only with the loop on.
 func TestPlanAfterInvestigationAsksThePlanner(t *testing.T) {
 	var asked []planRequestInput
+	swap(t, &primaryEventId, func(*security.RequestContext, string, string) string { return "" })
 	swap(t, &requestPlanAfterInvestigation, func(_ *security.RequestContext, _, eventId string, in planRequestInput) (events.PlanningRequest, string, error) {
 		asked = append(asked, in)
 		return events.PlanningRequest{EventId: eventId}, "", nil
@@ -2925,6 +2926,25 @@ func TestPlanAfterInvestigationAsksThePlanner(t *testing.T) {
 	require.Len(t, asked, 1, "one request per completed investigation; none without an event")
 	assert.Equal(t, planTurnAuto, asked[0].Kind)
 	assert.Empty(t, asked[0].By, "nobody asked: NudgeBee did")
+}
+
+// #44095: a duplicate's completed investigation asks for its main event's plan, which the duplicate shows; asked
+// for the duplicate, the request was refused and the main event kept its "no completed investigation".
+func TestPlanAfterInvestigationOfDuplicateAsksForMainEvent(t *testing.T) {
+	var asked []string
+	swap(t, &primaryEventId, func(_ *security.RequestContext, _, eventId string) string {
+		if eventId == "dup" {
+			return "main"
+		}
+		return ""
+	})
+	swap(t, &requestPlanAfterInvestigation, func(_ *security.RequestContext, _, eventId string, _ planRequestInput) (events.PlanningRequest, string, error) {
+		asked = append(asked, eventId)
+		return events.PlanningRequest{EventId: eventId}, "", nil
+	})
+	planAfterInvestigation(security.NewRequestContextForSuperAdmin(), "acct", "dup")
+	planAfterInvestigation(security.NewRequestContextForSuperAdmin(), "acct", "own")
+	assert.Equal(t, []string{"main", "own"}, asked)
 }
 
 // One plan build per alert at a time: a second caller waits and is told it waited; a caller that gives up is told so.

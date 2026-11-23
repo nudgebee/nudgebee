@@ -906,6 +906,11 @@ function alertRows(loop, toldAt = [], firstFiredAt = '') {
     const first = ep.firings[0];
     const n = ep.firings.length;
     const last = ep.firings[n - 1];
+    // A repeat of an alert that is still firing (Alertmanager re-sends it) keeps the alert's start, so when every
+    // firing shares one start a range of starts reads "00:54–00:54", as if all fired in one minute (#44095): say
+    // how many times it was sent instead.
+    const oneStart = (timeOf(last.starts_at) || 0) - (timeOf(first.starts_at) || 0) < 60000;
+    const count = oneStart ? `sent ${n} times` : `${n} alerts ${clockOnly(first.starts_at)}–${clockOnly(last.starts_at)}`;
     if (i === 0 && cut) {
       out.push({
         type: 'alert',
@@ -913,7 +918,7 @@ function alertRows(loop, toldAt = [], firstFiredAt = '') {
         kind: 'still',
         at: first.starts_at,
         eventId: trimmed(last.event_id),
-        text: n > 1 ? `Firing · ${n} alerts ${clockOnly(first.starts_at)}–${clockOnly(last.starts_at)}` : 'Firing',
+        text: n > 1 ? `Firing · ${count}` : 'Firing',
       });
     } else if (i === 0) {
       out.push({
@@ -922,7 +927,7 @@ function alertRows(loop, toldAt = [], firstFiredAt = '') {
         kind: 'fired',
         at: first.starts_at,
         eventId: trimmed(first.event_id),
-        text: n > 1 ? `Alert fired · still firing, ${n} alerts ${clockOnly(first.starts_at)}–${clockOnly(last.starts_at)}` : 'Alert fired',
+        text: n > 1 ? `Alert fired · still firing, ${count}` : 'Alert fired',
         first: true,
       });
     } else {
@@ -944,7 +949,7 @@ function alertRows(loop, toldAt = [], firstFiredAt = '') {
           kind: 'still',
           at: ep.firings[1].starts_at,
           eventId: trimmed(last.event_id),
-          text: `Still firing since ${clockOnly(first.starts_at)} · ${n} alerts`,
+          text: `Still firing since ${clockOnly(first.starts_at)} · ${oneStart ? `sent ${n} times` : `${n} alerts`}`,
         });
       }
     }

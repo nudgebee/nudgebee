@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -42,6 +43,12 @@ const maxCodeFixDiff = 4000
 // remediationEvidence builds a plan's evidence from this event's stored analysis (any age) plus the
 // caller's client-only blocks; caller free text once planned a cart patch on a benchmark-server alert.
 func remediationEvidence(ctx *security.RequestContext, accountId, eventId, clientContext string) (evidence string, hasCodeFix bool, err error) {
+	return eventEvidence(ctx, accountId, eventId, clientContext, true)
+}
+
+// eventEvidence is remediationEvidence; fallback is false on the one hop to another firing, so two firings
+// that each name the other cannot recurse.
+func eventEvidence(ctx *security.RequestContext, accountId, eventId, clientContext string, fallback bool) (evidence string, hasCodeFix bool, err error) {
 	dbManager, err := common.GetDatabaseManager(common.Metastore)
 	if err != nil {
 		return "", false, fmt.Errorf("database unavailable: %w", err)
@@ -69,6 +76,19 @@ func remediationEvidence(ctx *security.RequestContext, accountId, eventId, clien
 	rec, loadErr := loadRemediationAnalysis(completed)
 	if readErr != nil {
 		return "", false, readErr
+	}
+	if loadErr != nil && fallback {
+		// Not investigated itself: plan from the incident's newest investigated firing, as the planning turn
+		// does (planningQuery), or the turn's propose_fix is refused for evidence it was just given.
+		readCtx, cancel := context.WithTimeout(context.Background(), decisionDBTimeout)
+		firing, _, found, err := investigatedFiring(readCtx, dbManager.Db, accountId, eventId)
+		cancel()
+		if err != nil {
+			return "", false, err
+		}
+		if found && firing != eventId {
+			return eventEvidence(ctx, accountId, firing, clientContext, false)
+		}
 	}
 	if loadErr != nil {
 		// No completed investigation: nothing to plan from. A threshold or alert-rule block alone isn't one.

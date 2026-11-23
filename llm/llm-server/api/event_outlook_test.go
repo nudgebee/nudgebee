@@ -218,6 +218,13 @@ func TestOutlookLine(t *testing.T) {
 			not:  []string{"Likely", "Yes"},
 		},
 		{
+			// #44095: Alertmanager re-sent a still-firing alert; every re-send is an event with the alert's start.
+			name: "one firing re-sent is not called the first of its re-sends",
+			h:    readFirings(firingsAt(10, 10, 10), now),
+			want: []string{"Not known.", "This is the only firing on this workload in 30 days: it started Oct 20 10:00 UTC and has been sent 3 times."},
+			not:  []string{"first firing"},
+		},
+		{
 			name: "clock on weekdays gives the time and the rate",
 			h:    readFirings(sortedFirings(dailyAt(17, 41, 2, 6, 12, 13, 14, 16, 19, 20, 22, 23, 26, 27, 28, 29), dailyAt(4, 10, 3, 4)), octoberAt(29, 18, 0)),
 			want: []string{"Likely.", "It fires around 17:41 UTC on weekdays (on 14 of the last 20 weekdays, 16 firings in 30 days in all); next around Oct 30 17:41 UTC."},

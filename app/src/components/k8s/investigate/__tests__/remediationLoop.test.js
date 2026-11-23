@@ -19,6 +19,7 @@ import {
   confirmedByName,
   answerText,
   timelineOf,
+  clockOnly,
   prRequestText,
   PR_REPLY_ASK,
   optionMode,
@@ -561,5 +562,25 @@ describe('steps in order (after)', () => {
     const res = { plan_version: 'pv', actions: aws };
     const row = { id: 'r1', type: 'CommandExecution', status: 'Failed', created_at: '2026-10-27T23:26:00Z', data: { option: 1, plan_version: 'pv' } };
     expect(attemptsOf(res, [row])[0].title).toBe('Step 1 of 6 · Step instance-state');
+  });
+});
+
+describe('an alert re-sent while it keeps firing (#44095)', () => {
+  // Alertmanager re-sends a still-firing alert every few hours; each arrives as a new event with the alert's start.
+  const firings = Array.from({ length: 10 }, (_, i) => ({
+    event_id: `f${i}`,
+    starts_at: '2026-11-08T00:54:00Z',
+    ends_at: null,
+    status: 'FIRING',
+    nb_status: i ? 'DUPLICATE' : 'OPEN',
+  }));
+  it('says how many times it was sent, not a range of one minute', () => {
+    const fired = timelineOf({ res: {}, rows: [], loop: { firings } }).find((t) => t.type === 'alert' && t.kind === 'fired');
+    expect(fired.text).toBe('Alert fired · still firing, sent 10 times');
+  });
+  it('keeps the range when the firings started at different times', () => {
+    const spread = firings.map((f, i) => ({ ...f, starts_at: new Date(Date.parse(f.starts_at) + i * 600000).toISOString() }));
+    const fired = timelineOf({ res: {}, rows: [], loop: { firings: spread } }).find((t) => t.type === 'alert' && t.kind === 'fired');
+    expect(fired.text).toBe(`Alert fired · still firing, 10 alerts ${clockOnly(spread[0].starts_at)}–${clockOnly(spread[9].starts_at)}`);
   });
 });
