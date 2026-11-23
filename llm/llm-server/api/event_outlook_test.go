@@ -218,9 +218,10 @@ func TestOutlookLine(t *testing.T) {
 			not:  []string{"Likely", "Yes"},
 		},
 		{
-			// #44095: Alertmanager re-sent a still-firing alert; every re-send is an event with the alert's start.
+			// #44095: Alertmanager re-sent a still-firing alert; every re-send is an event with the alert's start. Read
+			// through readFiringHistory, the investigation's path, which collapses the re-sends before counting.
 			name: "one firing re-sent is not called the first of its re-sends",
-			h:    readFirings(firingsAt(10, 10, 10), now),
+			h:    readFiringHistory([]events.Firing{{StartsAt: outlookAt(10)}, {StartsAt: outlookAt(10)}, {StartsAt: outlookAt(10)}}, now),
 			want: []string{"Not known.", "This is the only firing on this workload in 30 days: it started Oct 20 10:00 UTC and has been sent 3 times."},
 			not:  []string{"first firing"},
 		},

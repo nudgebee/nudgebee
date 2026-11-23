@@ -234,7 +234,11 @@ func readFiringHistory(firings []events.Firing, now time.Time) firingHistory {
 	for i, f := range fs {
 		starts[i] = f.StartsAt
 	}
-	return readFirings(starts, now)
+	h := readFirings(starts, now)
+	// Re-sends of a firing share its start and were collapsed above; sent counts them as read, so a re-sent alert
+	// reads "sent N times", not "the first firing" (#44095).
+	h.sent = len(firings)
+	return h
 }
 
 // collapseFirings makes firings (oldest first) that share a start, an alert
