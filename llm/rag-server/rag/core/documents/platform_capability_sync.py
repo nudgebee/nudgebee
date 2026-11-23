@@ -1,10 +1,9 @@
 """Populates entry_type='platform_capability' rows in llm_kb_capability_entries.
 
-llm-server's own startup sync has no account_id, so its workflow-server call
-always 401s and the catalog stays empty. rag-server always has a real
-account_id at classification time, so it fetches the catalog via POST
-/v1/capabilities/catalog instead. Best-effort: failures are logged, never
-raised — never blocks startup.
+This is the only writer of these rows. Building the catalog needs a real
+account_id for the workflow-server call, which rag-server has, so it fetches
+the catalog via POST /v1/capabilities/catalog. Best-effort: failures are
+logged, never raised — never blocks startup.
 """
 
 import logging
@@ -65,9 +64,9 @@ def _upsert(entries: List[Dict[str, Any]]) -> None:
                 """),
             params,
         )
-        # Mirrors capability_catalog.go: removes stale tools/tasks so they
-        # stop grounding new capability names. Scoped to platform_capability
-        # only — never touches kb_collection or kb_document_mark rows.
+        # Removes stale tools/tasks so they stop grounding new capability
+        # names. Scoped to platform_capability only — never touches
+        # kb_collection or kb_document_mark rows.
         known_names = [e.get("name") for e in entries if e.get("name")]
         connection.execute(
             text(

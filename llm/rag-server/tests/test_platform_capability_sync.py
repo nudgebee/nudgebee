@@ -67,8 +67,7 @@ def test_empty_catalog_is_not_treated_as_wipe_everything(monkeypatch):
 
     sync.sync_platform_capability_catalog()
 
-    # Only the account lookup ran — no DELETE, no INSERT — same guard
-    # capability_catalog.go's SyncCapabilityCatalog has for a degenerate run.
+    # Only the account lookup ran — no DELETE, no INSERT.
     assert not any("DELETE" in sql or "INSERT" in sql for sql, _ in conn.executed)
 
 

@@ -9,8 +9,6 @@ import (
 	"runtime/debug"
 	"strings"
 
-	"github.com/lib/pq"
-
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
@@ -1007,10 +1005,10 @@ func listWorkflowTaskCapabilities(ctx *security.RequestContext, accountId string
 		// types; a 200 with zero tasks is far more likely a pod still
 		// starting up mid-rollout than a genuine "no workflow tasks exist"
 		// state. Treated as a fetch failure, same as a non-200 above,
-		// because SyncCapabilityCatalog's knownNames-membership deletion
-		// would otherwise read this as "every workflow_task capability was
-		// removed" and delete all of them — len(catalog) > 0 alone doesn't
-		// catch this, since the agent-tool half keeps the catalog non-empty.
+		// because rag-server's catalog sync deletes every row it is not
+		// handed and would otherwise delete all workflow_task capabilities —
+		// its empty-catalog guard doesn't catch this, since the agent-tool
+		// half keeps the catalog non-empty.
 		return nil, fmt.Errorf("runbook-server returned no tasks; refusing to treat as an empty catalog")
 	}
 
@@ -1066,115 +1064,4 @@ func doRunbookTasksRequest(ctx *security.RequestContext, accountId, tenantId, us
 		return nil, fmt.Errorf("runbook server returned error (status %d): %s", resp.StatusCode, string(respBytes))
 	}
 	return respBytes, nil
-}
-
-// SyncCapabilityCatalog writes the live, classified capability catalog into
-// llm_kb_capability_entries (migration V977) as entry_type = 'platform_capability'
-// rows — the shared, polymorphic table rag-server reads directly over its own
-// metastore connection (the same table also holds rag-server's own
-// entry_type = 'kb_collection' rows — see the migration comment for why these
-// live together), mirroring how rag-server already reads
-// `integrations`/`integration_config_values` directly rather than calling
-// back into llm-server (no reverse-direction HTTP dependency exists
-// anywhere in this codebase; this follows that same pattern instead of
-// introducing one).
-//
-// Meant to run once at startup, not on a timer: the underlying catalog only
-// changes when a tool/task ships, i.e. on deploy, not per-request.
-//
-// Uses an empty accountId — Name()/Description()/InputSchema() are static
-// per tool implementation and shouldn't depend on account context, but this
-// assumption hasn't been verified against every one of the ~130 registered
-// tool constructors; worth a spot-check if a factory ever panics here.
-func SyncCapabilityCatalog(ctx *security.RequestContext) error {
-	catalog, err := GetCapabilityCatalog(ctx, "")
-	if err != nil {
-		return fmt.Errorf("capability_catalog: failed to build catalog: %w", err)
-	}
-
-	dbms, err := common.GetDatabaseManager(common.Metastore)
-	if err != nil {
-		return fmt.Errorf("capability_catalog: failed to get database manager: %w", err)
-	}
-
-	for _, entry := range catalog {
-		if err := upsertCapabilityEntry(ctx, dbms, entry); err != nil {
-			return fmt.Errorf("capability_catalog: failed to upsert %q: %w", entry.Name, err)
-		}
-	}
-
-	// A tool/task removed from the live registries must stop being a valid
-	// grounding target — otherwise a deleted capability's row lingers forever
-	// and the hallucination guard keeps accepting a name that no longer
-	// exists. Skipped when catalog is empty as an extra guard against ever
-	// truncating the table on a degenerate run — GetCapabilityCatalog already
-	// fails fast rather than returning empty.
-	//
-	// Deletion is by name-set membership, not by a syncStarted timestamp
-	// comparison — that earlier approach broke two ways: (1) comparing a
-	// client-side time.Now() against updated_at columns Postgres stamped
-	// with its own NOW() is a cross-clock comparison, and on a host whose
-	// local timezone isn't UTC (confirmed live: IST, UTC+5:30) the client
-	// timestamp came out far enough ahead that every row this sync had just
-	// upserted immediately read as "older than syncStarted" — reproduced
-	// live against a real DB, 219/219 rows upserted then 219/219 deleted one
-	// statement later; (2) even with a correct clock, "not touched this
-	// sync" also matches a tool that's still registered but failed to
-	// construct (listAgentToolCapabilities skips it) — its previously-good
-	// row would be deleted for a transient failure, not a real removal.
-	// knownNames sidesteps both: every currently-registered tool name
-	// counts as known regardless of whether it constructed successfully
-	// this run, so a construction failure only leaves that tool's
-	// description stale until the next successful sync, never deletes it.
-	if len(catalog) > 0 {
-		knownNames := make([]string, 0, len(nbSystemTools)+len(catalog))
-		for name := range nbSystemTools {
-			knownNames = append(knownNames, name)
-		}
-		for _, entry := range catalog {
-			if entry.Surface == CapabilitySurfaceWorkflowTask {
-				knownNames = append(knownNames, entry.Name)
-			}
-		}
-		if err := deleteObsoleteCapabilityEntries(ctx, dbms, knownNames); err != nil {
-			return fmt.Errorf("capability_catalog: failed to remove obsolete entries: %w", err)
-		}
-	}
-
-	ctx.GetLogger().Info("capability_catalog: synced", "count", len(catalog))
-	return nil
-}
-
-// deleteObsoleteCapabilityEntries removes every platform_capability row
-// whose name isn't in knownNames — the full currently-registered set (see
-// SyncCapabilityCatalog for why that's nbSystemTools' keys plus the fetched
-// workflow tasks, not just the entries that made it into this run's
-// catalog). Scoped to entry_type = 'platform_capability' — this table also
-// holds rag-server's entry_type = 'kb_collection' rows, which must never be
-// touched by this sync. Split out from SyncCapabilityCatalog so the SQL
-// shape is testable on its own — same rationale as upsertCapabilityEntry
-// below.
-func deleteObsoleteCapabilityEntries(ctx *security.RequestContext, dbms *common.DatabaseManager, knownNames []string) error {
-	_, err := dbms.Db.ExecContext(ctx.GetContext(),
-		`DELETE FROM llm_kb_capability_entries WHERE entry_type = 'platform_capability' AND NOT (name = ANY($1))`,
-		pq.Array(knownNames))
-	return err
-}
-
-// upsertCapabilityEntry writes one entry_type = 'platform_capability' row of
-// llm_kb_capability_entries. The ON CONFLICT target is the partial unique index
-// on (name) WHERE entry_type = 'platform_capability' — the table's other
-// entry type (kb_collection) has its own, disjoint partial unique index on
-// (collection_name), so this can never collide with a kb_collection row.
-// Split out from SyncCapabilityCatalog so the SQL shape is testable against
-// a single row instead of the full, dynamically-sized live registry.
-func upsertCapabilityEntry(ctx *security.RequestContext, dbms *common.DatabaseManager, entry CapabilityEntry) error {
-	_, err := dbms.Db.ExecContext(ctx.GetContext(), `
-		INSERT INTO llm_kb_capability_entries (entry_type, name, surface, scope, description, updated_at)
-		VALUES ('platform_capability', $1, $2, $3, $4, NOW())
-		ON CONFLICT (name) WHERE entry_type = 'platform_capability' DO UPDATE
-		SET surface = EXCLUDED.surface, scope = EXCLUDED.scope,
-		    description = EXCLUDED.description, updated_at = NOW()`,
-		entry.Name, entry.Surface, entry.Scope, entry.Description)
-	return err
 }
