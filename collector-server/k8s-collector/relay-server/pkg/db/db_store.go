@@ -752,6 +752,12 @@ func (p *pgStore) UpdateAgentVersion(ctx context.Context, accountID, agentType, 
 // UpdateDatasourceHealth merges per-datasource health status into the agent's connection_status JSONB.
 // The datasources map is keyed by datasource ID with status objects as values.
 // Example: {"ds-uuid-1": {"type": "postgresql", "status": "healthy", "last_check": "..."}}
+//
+// It must not write last_connected_at. That column identifies the session (see
+// UpdateRelayConnectionStatus): a health report that moved it forward made the
+// session look newer than its own connect stamp, so its disconnect write matched
+// no row and a stopped proxy agent stayed CONNECTED until the api-server cron
+// (#44930). Liveness comes from relayLastSeenAt (TouchRelaySession).
 func (p *pgStore) UpdateDatasourceHealth(ctx context.Context, accountID, agentType string, datasources map[string]any) error {
 	dsJSON, err := json.Marshal(datasources)
 	if err != nil {
@@ -760,8 +766,7 @@ func (p *pgStore) UpdateDatasourceHealth(ctx context.Context, accountID, agentTy
 
 	query := `
 		UPDATE agent
-		SET connection_status = COALESCE(connection_status, '{}'::jsonb) || jsonb_build_object('datasources', $2::jsonb),
-		    last_connected_at = NOW()
+		SET connection_status = COALESCE(connection_status, '{}'::jsonb) || jsonb_build_object('datasources', $2::jsonb)
 		WHERE cloud_account_id = $1 AND "type" = $3
 	`
 

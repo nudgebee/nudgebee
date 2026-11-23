@@ -20,6 +20,7 @@ import { joinFleetMetrics, vmPrivateIp } from '@components/vm/vmMetricsData';
 import apiHome from '@api1/home';
 import k8sApi from '@api1/kubernetes';
 import ticketsApi from '@api1/tickets';
+import { latestHeartbeat } from '@utils/agentHeartbeat';
 
 /** rule_name every VM vulnerability finding is written under. */
 export const VM_VULNERABILITY_RULE = 'vm_package_vulnerability';
@@ -979,7 +980,8 @@ const apiVm = {
       status: row.status,
       created_at: row.created_at,
       connected,
-      last_seen_at: health?.last_connected_at,
+      // last_connected_at is only the session start; the relay's heartbeat is later.
+      last_seen_at: latestHeartbeat(health?.last_connected_at, health?.connection_status),
       version: health?.version,
     }));
   },

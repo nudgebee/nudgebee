@@ -27,6 +27,14 @@ import (
 
 const errMsgAgentNotConnected = "agent not connected"
 
+// ErrAgentNotConnected is returned when the relay answers that the account's agent
+// is not connected. Its message stays "agent not connected", since callers also
+// match on the string.
+//
+// It is a different value from account.ErrAgentNotConnected, which the account
+// package returns from its own status lookup before any relay call.
+var ErrAgentNotConnected = errors.New(errMsgAgentNotConnected)
+
 // ErrResponseTooLarge is returned when a relay response exceeds
 // config.RelayMaxResponseBytes. Callers get it instead of the data; it is not retried.
 var ErrResponseTooLarge = errors.New("relay: response too large")
@@ -572,7 +580,7 @@ func ExecuteContext(ctx context.Context, relayRequest RelayExecuteRequest) (map[
 		if !AgentConnected(accountID) {
 			slog.Debug("relay: skipping request, k8s agent not connected",
 				"account_id", accountID, "action", relayRequest.Body.ActionName)
-			return data, errors.New(errMsgAgentNotConnected)
+			return data, ErrAgentNotConnected
 		}
 	}
 
@@ -673,7 +681,7 @@ func ExecuteContext(ctx context.Context, relayRequest RelayExecuteRequest) (map[
 				for _, e := range errorResponse.Errors {
 					if (e.Code == 400 || e.Code == 503) && e.Message == errMsgAgentNotConnected {
 						slog.Warn("relay: Agent not found/connected", "account_id", accountID)
-						return data, errors.New(errMsgAgentNotConnected)
+						return data, ErrAgentNotConnected
 					} else {
 						slog.Error("relay: Bad Request", "account_id", accountID, "error_code", e.Code, "error_message", e.Message)
 						return data, errors.New("relay: request failed")
@@ -737,7 +745,7 @@ func ExecuteRelayProxyApi(accountID string, params map[string]any, apiPath strin
 	if !AgentConnected(accountID) {
 		slog.Debug("relay: skipping proxy api request, k8s agent not connected",
 			"account_id", accountID, "api_path", apiPath)
-		return data, errors.New(errMsgAgentNotConnected)
+		return data, ErrAgentNotConnected
 	}
 
 	maxRetries := 3
@@ -811,7 +819,7 @@ func ExecuteRelayProxyApi(accountID string, params map[string]any, apiPath strin
 				for _, e := range errorResponse.Errors {
 					if (e.Code == 400 || e.Code == 503) && e.Message == errMsgAgentNotConnected {
 						slog.Warn("relay: Agent not found/connected", "account_id", accountID)
-						return data, errors.New(errMsgAgentNotConnected)
+						return data, ErrAgentNotConnected
 					} else {
 						slog.Error("relay: Bad Request", "account_id", accountID, "error_code", e.Code, "error_message", e.Message)
 						return data, errors.New("relay: request failed")

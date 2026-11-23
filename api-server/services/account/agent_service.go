@@ -29,8 +29,8 @@ const agentConnectThresholdMinutes = 30
 // stale:
 //
 //   - last_connected_at — when the agent's current session STARTED (written by
-//     relay-server on connect/disconnect and when it records datasource health;
-//     the k8s runner's 60s telemetry post never writes it). It is not a liveness
+//     relay-server on connect/disconnect only; neither the k8s runner's 60s
+//     telemetry post nor the proxy agent's datasource health writes it). It is not a liveness
 //     signal on its own: a session that stays up for hours never moves it,
 //     which is how this cron used to retire perfectly healthy long-lived
 //     connections and fail every request routed through them

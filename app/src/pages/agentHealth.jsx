@@ -5,7 +5,8 @@ import { Button as DsButton } from '@ui/Button';
 import { ds } from 'src/utils/colors';
 import k8sApi from '@api1/kubernetes';
 import Text from '@shared/format/Text';
-import Datetime, { parseDateValue } from '@shared/format/Datetime';
+import Datetime from '@shared/format/Datetime';
+import { latestHeartbeat } from '@utils/agentHeartbeat';
 import { useRouter } from 'next/router';
 import { Box, Typography, Stack, IconButton } from '@mui/material';
 import { AgentIconBlue } from '@assets';
@@ -109,24 +110,7 @@ export const buildDisconnectedServices = (connectionStatus, providerStatus) => {
   return disconnected;
 };
 
-/**
- * When the agent was last heard from. `last_connected_at` is when the relay session
- * STARTED, so a healthy long-lived connection leaves it hours old while still CONNECTED.
- * The real liveness signals are the relay's periodic `relayLastSeenAt` and the agent's
- * telemetry stamp `healthCheckedAt`; the latest of the three is the heartbeat.
- */
-export const latestHeartbeat = (lastConnectedAt, connectionStatus) => {
-  let best = '';
-  let bestMs = -Infinity;
-  for (const candidate of [lastConnectedAt, connectionStatus?.relayLastSeenAt, connectionStatus?.healthCheckedAt]) {
-    const ms = candidate ? parseDateValue(candidate).getTime() : NaN;
-    if (!Number.isNaN(ms) && ms > bestMs) {
-      best = candidate;
-      bestMs = ms;
-    }
-  }
-  return best;
-};
+export { latestHeartbeat };
 
 /** What each component state reports in the Components table's Status column. */
 const COMPONENT_STATE_LABEL = {
