@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Typography } from '@mui/material';
-import Tooltip from '@ui/Tooltip';
+import Tooltip, { OverflowTooltip } from '@ui/Tooltip';
 import KeyboardDoubleArrowLeftIcon from '@mui/icons-material/KeyboardDoubleArrowLeft';
 import KeyboardDoubleArrowRightIcon from '@mui/icons-material/KeyboardDoubleArrowRight';
 import { useRouter } from 'next/router';
@@ -93,7 +93,11 @@ export function assignableOwnerRung(levels) {
 
 const Row = ({ label, children, testId, info }) => (
   <Box sx={rowSx} data-testid={testId}>
-    <Text value={label} secondaryText />
+    {/* The label column is a fixed track, and a one-word type like
+        "Persistentvolumeclaim" is wider than it. `anywhere` (not `break-word`)
+        is what lowers the min-content size, so the word breaks instead of
+        painting over the value. Labels that already fit are untouched. */}
+    <Text value={label} secondaryText sx={{ overflowWrap: 'anywhere' }} />
     <Box sx={{ minWidth: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: ds.space[1] }}>
       {children}
       {info && (
@@ -310,19 +314,23 @@ function InvestigateSidebar({
   const detailsPathPrefix = isCloud ? '/cloud-account/details' : '/kubernetes/details';
   const when = eventWhen(row);
 
+  // Label hardcodes `flexShrink: 0`, so without this override the pill keeps its
+  // full width inside the Link and pushes the open-in-new icon past the panel.
   const fitCustomLabelStyles = useMemo(
     () => ({
       width: 'auto',
       maxWidth: '100%',
       minWidth: 0,
+      flexShrink: 1,
       justifySelf: 'start',
-      whiteSpace: 'normal',
-      overflowWrap: 'anywhere',
       padding: 'var(--ds-space-1) var(--ds-space-2)',
       boxSizing: 'border-box',
     }),
     []
   );
+
+  const ruleName = (row?.aggregation_key?.includes('_') ? snakeToTitleCase(row?.aggregation_key) : row?.aggregation_key) || '-';
+  const automationName = row?.labels?.automation_name || row?.aggregation_key || '-';
 
   const investigateDescription = useMemo(() => {
     let logText = row?.description;
@@ -778,9 +786,13 @@ function InvestigateSidebar({
 
         <Section title='Related' testId='sidebar-related'>
           <Row label='Rule'>
+            {/* A rule name is one long word with no break opportunity, so it is shown on one
+                line and shortened to whatever the column allows. `text` still carries the raw
+                name — Label reads it for the tone — while `children` is what gets rendered:
+                OverflowTooltip hands back the full name on hover, and only when it truncated. */}
             {row?.source === 'automation' && row?.labels?.automation_id ? (
               <Link
-                style={{ textDecoration: 'none', display: 'inline-flex', margin: '0' }}
+                style={{ textDecoration: 'none', display: 'inline-flex', margin: '0', maxWidth: '100%', minWidth: 0 }}
                 href={`/automation/${row.labels.automation_id}?executionId=${row.labels.automation_execution_id || ''}&accountId=${
                   row?.cloud_account_id || ''
                 }#executions`}
@@ -791,42 +803,29 @@ function InvestigateSidebar({
                     searched for. The aggregation_key fallback is an identifier and keeps Label's
                     default capitalisation, like the rule names below. */}
                 <Label
-                  text={row.labels.automation_name || row?.aggregation_key || '-'}
+                  text={automationName}
                   textTransform={row.labels.automation_name ? 'none' : undefined}
                   margin='0'
                   height='auto'
-                  wordBreak='break-word'
                   customLabelStyle={fitCustomLabelStyles}
-                  displayTooltip={isCloud}
-                  tooltipCharLimit={isCloud ? 25 : undefined}
-                />
+                >
+                  <OverflowTooltip text={automationName} />
+                </Label>
               </Link>
             ) : row.aggregation_key && alertRules?.includes(row.aggregation_key) ? (
               <Link
-                style={{ textDecoration: 'none', display: 'inline-flex', margin: '0' }}
+                style={{ textDecoration: 'none', display: 'inline-flex', margin: '0', maxWidth: '100%', minWidth: 0 }}
                 href={`${detailsPathPrefix}/${row?.cloud_account_id}?name=${row?.aggregation_key}#monitoring/alert-manager`}
                 openInNew={true}
               >
-                <Label
-                  text={(row?.aggregation_key?.includes('_') ? snakeToTitleCase(row?.aggregation_key) : row?.aggregation_key) || '-'}
-                  margin='0'
-                  height='auto'
-                  wordBreak='break-word'
-                  customLabelStyle={fitCustomLabelStyles}
-                  displayTooltip={isCloud}
-                  tooltipCharLimit={isCloud ? 25 : undefined}
-                />
+                <Label text={ruleName} margin='0' height='auto' customLabelStyle={fitCustomLabelStyles}>
+                  <OverflowTooltip text={ruleName} />
+                </Label>
               </Link>
             ) : (
-              <Label
-                text={(row?.aggregation_key?.includes('_') ? snakeToTitleCase(row?.aggregation_key) : row?.aggregation_key) || '-'}
-                margin='0'
-                height='auto'
-                wordBreak='break-word'
-                customLabelStyle={fitCustomLabelStyles}
-                displayTooltip={isCloud}
-                tooltipCharLimit={isCloud ? 25 : undefined}
-              />
+              <Label text={ruleName} margin='0' height='auto' customLabelStyle={fitCustomLabelStyles}>
+                <OverflowTooltip text={ruleName} />
+              </Label>
             )}
           </Row>
           {hasPlaybook && (
