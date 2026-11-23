@@ -80,7 +80,7 @@ func eventEvidence(ctx *security.RequestContext, accountId, eventId, clientConte
 	if loadErr != nil && fallback {
 		// Not investigated itself: plan from the incident's newest investigated firing, as the planning turn
 		// does (planningQuery), or the turn's propose_fix is refused for evidence it was just given.
-		readCtx, cancel := context.WithTimeout(context.Background(), decisionDBTimeout)
+		readCtx, cancel := context.WithTimeout(ctx.GetContext(), decisionDBTimeout)
 		firing, _, found, err := investigatedFiring(readCtx, dbManager.Db, accountId, eventId)
 		cancel()
 		if err != nil {
