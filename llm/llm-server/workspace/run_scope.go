@@ -66,6 +66,15 @@ func isPlainRunID(runID string) bool {
 	return true
 }
 
+// ScopedPath resolves p inside the active run's workspace directory when
+// WithRunScope is set on ctx, or returns p unchanged for unscoped turns and
+// absolute paths. Callers that post directly to /api/v1/files/save (instead of
+// SaveFile) must scope their path with ScopedPath so ReadFileStream and
+// shell_execute find the saved file inside the run directory.
+func ScopedPath(ctx context.Context, p string) string {
+	return scopedPath(ctx, p)
+}
+
 // scopedPath places a saved or read file inside this run's directory. An
 // absolute path and an unscoped turn are left alone; a path that already names
 // the run's directory is not nested again.

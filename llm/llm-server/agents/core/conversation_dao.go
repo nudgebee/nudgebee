@@ -191,6 +191,7 @@ type IConversationDao interface {
 	CleanupConversationMessage(id, accountId string) error
 	UpdateConversationMessageContext(messageId string, context map[string]any) error
 	UpdateConversationMessage(id, response string, status ConversationStatus) error
+	UpdateConversationMessageQuery(id, message string) error
 	UpdateConversationMessageMetadata(id string, metadata map[string]any) error
 	CountMessageRestart(id string) (int, error)
 	// MessageOrigin is the origin recorded on a message row (MessageOriginUserChat), "" when none was.
@@ -1814,6 +1815,19 @@ func (chat *ConversationDao) UpdateConversationMessage(id, response string, stat
 	_, err := chat.dbManager.Db.Exec(query, id, response, string(status), config.Config.ServerName, isTerminal)
 	if err != nil {
 		return fmt.Errorf("history: failed to update message: %w", err)
+	}
+	return nil
+}
+
+// UpdateConversationMessageQuery updates the stored human prompt text on a
+// message row (e.g. after pre-run workspace saves append file pointers or
+// fallback notes), so approval resumes and recovered runs see the same prompt
+// the agent ran with.
+func (chat *ConversationDao) UpdateConversationMessageQuery(id, message string) error {
+	query := `UPDATE llm_conversation_messages SET message = $2, updated_at = now() WHERE id = $1`
+	_, err := chat.dbManager.Db.Exec(query, id, message)
+	if err != nil {
+		return fmt.Errorf("history: failed to update message query: %w", err)
 	}
 	return nil
 }

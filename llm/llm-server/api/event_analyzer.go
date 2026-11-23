@@ -21,7 +21,6 @@ import (
 	"nudgebee/llm/services_server"
 	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
-	"nudgebee/llm/workspace"
 	"path"
 	"regexp"
 	"slices"
@@ -2067,37 +2066,14 @@ func buildInvestigationEvidenceContext(ev events.InvestigateData) string {
 	return strings.TrimSpace(b.String())
 }
 
-// saveEvidenceLogsToWorkspace persists the event's collected log evidence to
-// the analysis conversation's workspace when it is too large to inline, and
-// returns the prompt note pointing the agent at the file. Best-effort: returns
-// "" for small/absent logs or on save failure (the inline digest built by
-// buildInvestigationEvidenceContext still covers the evidence). Mirrors
-// saveLogsToWorkspace in the log-fetch agent; local because the evidence body
-// is already plain line-per-message text.
-//
-// sessionId is the analysis session ("event-<fingerprint>"), not the
-// conversation UUID. The workspace scopes both saved files and shell execution
-// to a per-conversation directory keyed by the conversation UUID, so the file
-// must be saved under the UUID the agent's shell_execute will run in — saving
-// under the session string lands it in a directory the agent never sees. The
-// conversation row exists by this point: Step 1 (summary) created it.
-func saveEvidenceLogsToWorkspace(ctx *security.RequestContext, accountId, sessionId, eventId string, event events.Event, window investigationWindow, hasWindow bool) string {
+// evidenceLogsForWorkspace prepares the event's collected log evidence file
+// and prompt note when the raw log text exceeds the inline threshold.
+func evidenceLogsForWorkspace(event events.Event, eventId string, window investigationWindow, hasWindow bool) (string, string, string, bool) {
 	logText := strings.TrimSpace(event.Evidences.LogData)
 	if len(logText) <= maxInlineRawLogBytes {
-		return ""
-	}
-	conv, convErr := core.GetConversationDao().GetConversationBySession(accountId, sessionId)
-	if convErr != nil || conv.ID == uuid.Nil {
-		ctx.GetLogger().Warn("analyzer: cannot resolve conversation for evidence log save", "error", convErr, "session_id", sessionId)
-		return ""
+		return "", "", "", false
 	}
 	filename := fmt.Sprintf("evidence_logs_%s.txt", eventId)
-	wm := workspace.NewWorkspaceManager()
-	if err := wm.SaveFile(ctx, accountId, conv.ID.String(), filename, logText); err != nil {
-		ctx.GetLogger().Warn("analyzer: failed to save evidence logs to workspace", "error", err, "file", filename, "event_id", eventId)
-		return ""
-	}
-	ctx.GetLogger().Info("analyzer: evidence logs saved to workspace", "file", filename, "bytes", len(logText), "event_id", eventId)
 	windowNote := ""
 	if hasWindow {
 		windowNote = fmt.Sprintf(" for the incident window (%s → %s)", window.startString(), window.endString())
@@ -2106,7 +2082,7 @@ func saveEvidenceLogsToWorkspace(ctx *security.RequestContext, accountId, sessio
 	if coverage := strings.TrimSpace(event.Evidences.LogCoverageNote); coverage != "" {
 		note += " What this file covers: " + core.TruncateHead(coverage, maxLogCoverageNoteBytes)
 	}
-	return note
+	return filename, logText, note, true
 }
 
 // structuredEvidenceForWorkspace returns the event's structured evidence (metric
@@ -2319,37 +2295,6 @@ func collectEvidenceInsights(ev events.InvestigateData) []string {
 		}
 	}
 	return out
-}
-
-// saveOverflowToWorkspace persists content too large to inline into the analysis
-// conversation's workspace and returns the filename to point the agent at (""=
-// disabled or on failure). The event-RCA orchestrator has shell_execute in this
-// same workspace, so capped content is offloaded and grep-retrievable rather
-// than discarded. Mirrors saveEvidenceLogsToWorkspace. sessionId is the analysis
-// session ("event-<fingerprint>"); the conversation (and its workspace) exists
-// by prompt-build time (Step 1 created it). An empty sessionId disables offload.
-func saveOverflowToWorkspace(ctx *security.RequestContext, accountId, sessionId, filename, content string) string {
-	if sessionId == "" {
-		return ""
-	}
-	// This is a best-effort offload; degrade gracefully instead of panicking if
-	// the DAO is unavailable (GetConversationDao returns nil when the metastore
-	// DB manager can't be resolved).
-	dao := core.GetConversationDao()
-	if dao == nil {
-		ctx.GetLogger().Warn("analyzer: conversation DAO unavailable for workspace overflow", "session_id", sessionId)
-		return ""
-	}
-	conv, err := dao.GetConversationBySession(accountId, sessionId)
-	if err != nil || conv.ID == uuid.Nil {
-		ctx.GetLogger().Warn("analyzer: cannot resolve conversation for workspace overflow", "error", err, "session_id", sessionId)
-		return ""
-	}
-	if err := workspace.NewWorkspaceManager().SaveFile(ctx, accountId, conv.ID.String(), filename, content); err != nil {
-		ctx.GetLogger().Warn("analyzer: failed to save overflow to workspace", "error", err, "file", filename)
-		return ""
-	}
-	return filename
 }
 
 // sanitizeEventLabelsForPrompt returns a copy of the event's labels safe to
@@ -3614,25 +3559,41 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 			ctx.GetLogger().Info("analyzer: recovered investigation from conversation history", "session_id", parentConversationId)
 			followedProcedures = followedProceduresFromConversation(ctx, parentConversationId, request.AccountId, rootcauseAgentName, request.EventId, request.run)
 		} else {
-			// When the collected log evidence is too large to inline, persist
-			// it to the analysis conversation's workspace so the agent can
-			// grep the full incident-window logs instead of re-fetching live
-			// logs at analysis time (live fetches see the analyzer's own
-			// runtime, which is how event 15d3e867 blamed post-window errors
-			// the pipeline itself produced). Done only on this branch — the
-			// one that actually runs the agent — so re-polls and recovered
-			// investigations never touch the workspace.
-			if fileNote := saveEvidenceLogsToWorkspace(ctx, request.AccountId, parentConversationId, request.EventId, eventData, window, hasWindow); fileNote != "" {
-				eventAnalsysisPrompt = eventAnalsysisPrompt + "\n\n" + fileNote
+			// Queue pre-run workspace files (oversized prompt inputs, collected logs,
+			// structured evidence, and metric history) so handleConversationRequest
+			// persists them inside this firing's runs/<message_id>/ directory after
+			// WithRunScope is attached, appends file references only when their saves
+			// succeed, and only touches the workspace when the turn actually starts.
+			preRunFiles := make([]core.PreRunWorkspaceFile, 0, len(pendingWorkspaceWrites)+3)
+			overflowNames := make([]string, 0, len(pendingWorkspaceWrites))
+			for fn := range pendingWorkspaceWrites {
+				overflowNames = append(overflowNames, fn)
+			}
+			sort.Strings(overflowNames)
+			for _, fn := range overflowNames {
+				preRunFiles = append(preRunFiles, core.PreRunWorkspaceFile{
+					Path:    fn,
+					Content: pendingWorkspaceWrites[fn],
+				})
+			}
+			if fn, content, fileNote, ok := evidenceLogsForWorkspace(eventData, request.EventId, window, hasWindow); ok {
+				preRunFiles = append(preRunFiles, core.PreRunWorkspaceFile{
+					Path:    fn,
+					Content: content,
+					OnSaved: fileNote,
+				})
 			}
 			if content, ok := structuredEvidenceForWorkspace(eventData.Evidences); ok {
-				if file := saveOverflowToWorkspace(ctx, request.AccountId, parentConversationId, tools.EventEvidenceFileName(request.EventId), content); file != "" {
-					eventAnalsysisPrompt = eventAnalsysisPrompt + "\n\n" + structuredEvidenceNote(file, eventData.Evidences)
-				}
+				fn := tools.EventEvidenceFileName(request.EventId)
+				preRunFiles = append(preRunFiles, core.PreRunWorkspaceFile{
+					Path:    fn,
+					Content: content,
+					OnSaved: structuredEvidenceNote(fn, eventData.Evidences),
+				})
 			}
-			note, critical := saveAlertMetricHistory(ctx, eventAnalysisRepo, request.AccountId, parentConversationId, eventData, parsedLabels, window, hasWindow)
-			if note != "" {
-				eventAnalsysisPrompt = eventAnalsysisPrompt + "\n\n" + note
+			historyFile, critical := alertMetricHistoryForWorkspace(ctx, eventAnalysisRepo, request.AccountId, eventData, parsedLabels, window, hasWindow)
+			if historyFile != nil {
+				preRunFiles = append(preRunFiles, *historyFile)
 			}
 			criticalLine = critical
 			// What earlier investigations and chat follow-ups of this alert learned
@@ -3641,12 +3602,6 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 			playbook = resolveAlertPlaybook(ctx, dbManager, request.AccountId, request.EventId, eventAggregationKey, playbookWorkloadKey(eventData, workloadNamespace, workloadName))
 			if block := playbook.promptBlock(); block != "" {
 				eventAnalsysisPrompt = eventAnalsysisPrompt + "\n\n" + block
-			}
-			// Persist any oversized prompt inputs the guardrail condensed to a
-			// workspace-file pointer. Best-effort: on failure the pointer simply
-			// resolves to a missing file (an empty grep), never a hard error.
-			for fn, content := range pendingWorkspaceWrites {
-				saveOverflowToWorkspace(ctx, request.AccountId, parentConversationId, fn, content)
 			}
 			// #37005: record what the debug agent was told about code before it
 			// runs — whether a repo/values file resolved and whether the prompt
@@ -3661,7 +3616,7 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 				"prompt_offers_code_analyzer", strings.Contains(eventAnalsysisPrompt, "`code_analyzer` is available"),
 				"alert_playbook_arm", playbook.armName(),
 				"prompt_bytes", len(eventAnalsysisPrompt))
-			rootcauseAnalysis, err := core.HandleConversationSessionRequest(core.WithReadOnlyRun(ctx), rootcauseAgent, request.UserId, request.AccountId, parentConversationId, eventAnalsysisPrompt, core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithTitle(investigationConversationTitle(request.EventId)), core.ConversationSessionRequestWithConfig(request.stageConfig(toolcore.NBQueryConfig{Labels: parsedLabels, EventId: request.EventId, KnowledgeHints: eventKnowledgeHints(eventData), Namespace: workloadNamespace, Workload: workloadName, GitRepo: namedRepo}, "Nubi investigated the alert")), core.ConversationSessionRequestWitAdditionalSystemPrompt(accountPrompt), core.ConversationSessionRequestWithEnableCritique(true), core.ConversationSessionRequestWithoutConversationHistory())
+			rootcauseAnalysis, err := core.HandleConversationSessionRequest(core.WithReadOnlyRun(ctx), rootcauseAgent, request.UserId, request.AccountId, parentConversationId, eventAnalsysisPrompt, core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithTitle(investigationConversationTitle(request.EventId)), core.ConversationSessionRequestWithConfig(request.stageConfig(toolcore.NBQueryConfig{Labels: parsedLabels, EventId: request.EventId, KnowledgeHints: eventKnowledgeHints(eventData), Namespace: workloadNamespace, Workload: workloadName, GitRepo: namedRepo}, "Nubi investigated the alert")), core.ConversationSessionRequestWitAdditionalSystemPrompt(accountPrompt), core.ConversationSessionRequestWithEnableCritique(true), core.ConversationSessionRequestWithoutConversationHistory(), core.ConversationSessionRequestWithWorkspaceFiles(preRunFiles...))
 
 			if err != nil {
 				if conversationHeld(err, loopOn || flagErr != nil) {

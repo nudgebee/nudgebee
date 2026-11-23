@@ -411,8 +411,9 @@ type additionalConversationSessionRequestConfig struct {
 	platform              string
 	// callerSource is the source the caller sent, before any fallback to the
 	// conversation's stored source.
-	callerSource   ConversationSource
-	userChatOrigin bool
+	callerSource         ConversationSource
+	userChatOrigin       bool
+	preRunWorkspaceFiles []PreRunWorkspaceFile
 }
 
 type ConversationSessionRequestConfig interface {
@@ -834,6 +835,26 @@ func ConversationSessionRequestWithoutConversationHistory() ConversationSessionR
 	return sessionRequestWithoutConversationHistory{}
 }
 
+type sessionRequestWithWorkspaceFiles struct {
+	files []PreRunWorkspaceFile
+}
+
+func (h sessionRequestWithWorkspaceFiles) apply(c *additionalConversationSessionRequestConfig) {
+	if len(h.files) == 0 {
+		return
+	}
+	c.preRunWorkspaceFiles = append(c.preRunWorkspaceFiles, h.files...)
+}
+
+// ConversationSessionRequestWithWorkspaceFiles persists the provided files into
+// the turn's workspace once its run scope (runs/<message_id>) is attached.
+func ConversationSessionRequestWithWorkspaceFiles(files ...PreRunWorkspaceFile) ConversationSessionRequestConfig {
+	copied := append([]PreRunWorkspaceFile(nil), files...)
+	return sessionRequestWithWorkspaceFiles{
+		files: copied,
+	}
+}
+
 // resolveSessionRequestConfigs applies the options, then folds the fields that
 // live inside NBQueryConfig into it. The fold runs after every option so
 // WithConfig, which replaces config wholesale, cannot drop them whatever the
@@ -946,6 +967,7 @@ func HandleConversationSessionRequest(ctx *security.RequestContext, agent NBAgen
 		CallerSource:          defaultConfig.callerSource,
 		UserChatOrigin:        defaultConfig.userChatOrigin,
 		Platform:              defaultConfig.platform,
+		PreRunWorkspaceFiles:  defaultConfig.preRunWorkspaceFiles,
 	}
 
 	response, err := handleConversationRequest(ctx, agentRequest, agent, sessionId, defaultConfig.source)
@@ -1788,6 +1810,19 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 	if isOwnRunWorkspaceSource(request.ConversationSource) {
 		ctx.SetContext(workspace.WithRunScope(ctx.GetContext(), request.MessageId))
 	}
+	if workspaceNotes := savePreRunWorkspaceFiles(ctx, request.AccountId, request.ConversationId, request.PreRunWorkspaceFiles); workspaceNotes != "" {
+		if request.Query != "" {
+			request.Query += "\n\n" + workspaceNotes
+		} else {
+			request.Query = workspaceNotes
+		}
+		ctx.SetContext(egressfilter.WithReportBaseline(ctx.GetContext(), reportBaseline, request.Query))
+		if request.MessageId != "" {
+			if err := GetConversationDao().UpdateConversationMessageQuery(request.MessageId, request.Query); err != nil {
+				ctx.GetLogger().Warn("conversation: failed to persist pre-run workspace notes on message", "error", err, "message_id", request.MessageId)
+			}
+		}
+	}
 
 	request.QueryConfig.SelectedAccounts = conversationAccounts(ctx, request.ConversationSource, conversation.ID.String())
 
@@ -2559,4 +2594,94 @@ func inheritableMessageConfig(prev toolcore.NBQueryConfig) toolcore.NBQueryConfi
 	prev.ToolConfirmations = nil
 	prev.ToolConfirmationRefs = nil
 	return prev
+}
+
+const preRunWorkspaceSaveTimeout = 60 * time.Second
+
+func isPreRunWorkspaceUnavailableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "failed to create workspace") ||
+		strings.Contains(msg, "failed to wait for workspace readiness") ||
+		strings.Contains(msg, "failed to get pod info") ||
+		strings.Contains(msg, "workspace pod is not ready") ||
+		strings.Contains(msg, "local workspace call failed") ||
+		strings.Contains(msg, "proxy call failed") ||
+		strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "dial tcp") ||
+		strings.Contains(msg, "failed to load workspace kubeconfig") ||
+		strings.Contains(msg, "failed to create kubernetes config") ||
+		strings.Contains(msg, "failed to create kubernetes client")
+}
+
+var savePreRunWorkspaceFileFn = func(ctx *security.RequestContext, accountId, conversationId, filename, content string) error {
+	savePath := workspace.ScopedPath(ctx.GetContext(), filename)
+	_, err := workspace.NewWorkspaceManager().CallAPIOrLazyCreate(ctx, accountId, "POST", "/api/v1/files/save", nil, map[string]string{
+		"path":            savePath,
+		"conversation_id": conversationId,
+		"content":         content,
+	})
+	return err
+}
+
+func savePreRunWorkspaceFiles(ctx *security.RequestContext, accountId, conversationId string, files []PreRunWorkspaceFile) string {
+	if len(files) == 0 {
+		return ""
+	}
+	var notes, missingInlineFiles []string
+	recordFailed := func(f PreRunWorkspaceFile) {
+		if f.Path == "" {
+			return
+		}
+		if f.OnFailed != "" {
+			notes = append(notes, f.OnFailed)
+		} else if f.OnSaved == "" {
+			missingInlineFiles = append(missingInlineFiles, f.Path)
+		}
+	}
+	formatNotes := func() string {
+		if len(missingInlineFiles) > 0 {
+			notes = append(notes, fmt.Sprintf(
+				"Note: workspace file(s) %s could not be saved for this turn; rely on the inline evidence and do not try to read them.",
+				strings.Join(missingInlineFiles, ", "),
+			))
+		}
+		return strings.Join(notes, "\n\n")
+	}
+	if accountId == "" || conversationId == "" {
+		for _, f := range files {
+			recordFailed(f)
+		}
+		return formatNotes()
+	}
+	saveCtx, cancel := context.WithTimeout(ctx.GetContext(), preRunWorkspaceSaveTimeout)
+	defer cancel()
+	saveReqCtx := ctx.WithContext(saveCtx)
+	for i, f := range files {
+		if f.Path == "" {
+			continue
+		}
+		if err := savePreRunWorkspaceFileFn(saveReqCtx, accountId, conversationId, f.Path, f.Content); err != nil {
+			ctx.GetLogger().Warn("conversation: failed to save pre-run workspace file", "error", err, "file", f.Path)
+			recordFailed(f)
+			if saveCtx.Err() != nil || isPreRunWorkspaceUnavailableError(err) {
+				ctx.GetLogger().Warn("conversation: aborting remaining pre-run workspace saves; workspace unavailable", "error", err, "remaining", len(files)-i-1)
+				for j := i + 1; j < len(files); j++ {
+					recordFailed(files[j])
+				}
+				break
+			}
+			continue
+		}
+		ctx.GetLogger().Info("conversation: saved pre-run workspace file", "file", f.Path, "bytes", len(files[i].Content))
+		if f.OnSaved != "" {
+			notes = append(notes, f.OnSaved)
+		}
+	}
+	return formatNotes()
 }

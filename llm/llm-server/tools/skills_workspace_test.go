@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,8 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
@@ -732,4 +735,104 @@ func TestKnowledgeReadBytesIsConfigurable(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, text, "a longer procedure step", "a tiny setting still returns content")
 	require.LessOrEqual(t, len(text), minKnowledgeReadBytes)
+}
+
+func TestKnowledgeWorkspaceToolRoundTripWithRunScope(t *testing.T) {
+	old := config.Config
+	t.Cleanup(func() { config.Config = old })
+	config.Config.LlmServerKnowledgeWorkspaceEnabled = true
+	body := strings.Repeat("reference text\n", 1000) + "FINAL-CANARY\n"
+	version := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	downloads := 0
+	rag := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		w.Header().Set("X-Content-SHA256", version)
+		if req["validate_only"] == true {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		downloads++
+		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+		_, _ = io.WriteString(w, body)
+	}))
+	defer rag.Close()
+	config.Config.RAGServerUrl = rag.URL + "/"
+
+	wsFiles := map[string]string{}
+	ws := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			require.Equal(t, "/api/v1/files/save", r.URL.Path)
+			var req map[string]string
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			wsFiles[req["path"]] = req["content"]
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
+		require.Equal(t, "/api/v1/files/content", r.URL.Path)
+		p := r.URL.Query().Get("path")
+		content, ok := wsFiles[p]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"File not found"}`)
+			return
+		}
+		_, _ = io.WriteString(w, content)
+	}))
+	defer ws.Close()
+	config.Config.LlmServerWorkspaceLocalUrl = ws.URL
+
+	c := knowledge.KnowledgeCandidate{ID: "knowledge:scoped", Title: "Article", ReferenceID: "https://source/article", Collection: "docs", DocumentID: "point", Version: version, Bytes: int64(len(body))}
+	require.NoError(t, knowledge.StoreKnowledgeCandidate("account", "conv-scoped", c))
+
+	// Run 1: materialized and read inside runs/msg-run-1/ without 404.
+	reqCtx1 := security.NewRequestContextForSuperAdmin()
+	reqCtx1.SetContext(workspace.WithRunScope(reqCtx1.GetContext(), "msg-run-1"))
+	ctx1 := core.NbToolContext{Ctx: reqCtx1, AccountId: "account", ConversationId: "conv-scoped", MessageId: "msg-run-1"}
+	resp1, err := (LoadSkillsTool{}).Call(ctx1, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": c.ID, "keyword": "FINAL-CANARY"}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp1.Status, resp1.Data)
+	require.Contains(t, fmt.Sprint(resp1.Data), "FINAL-CANARY")
+	cached, ok := knowledge.LoadKnowledgeCandidate(reqCtx1.GetContext(), "account", "conv-scoped", c.ID)
+	require.True(t, ok)
+	require.Regexp(t, `^knowledge/[a-f0-9]{64}\.txt$`, cached.Path)
+	require.Contains(t, wsFiles, "runs/msg-run-1/"+cached.Path)
+
+	// Run 2: reusing the cached handle in a different run scope sees 404 in
+	// runs/msg-run-2/ and transparently re-materializes into the new run scope.
+	reqCtx2 := security.NewRequestContextForSuperAdmin()
+	reqCtx2.SetContext(workspace.WithRunScope(reqCtx2.GetContext(), "msg-run-2"))
+	ctx2 := core.NbToolContext{Ctx: reqCtx2, AccountId: "account", ConversationId: "conv-scoped", MessageId: "msg-run-2"}
+	resp2, err := (LoadSkillsTool{}).Call(ctx2, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": c.ID, "keyword": "FINAL-CANARY"}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp2.Status, resp2.Data)
+	require.Contains(t, fmt.Sprint(resp2.Data), "FINAL-CANARY")
+	require.Contains(t, wsFiles, "runs/msg-run-2/"+cached.Path)
+	require.Equal(t, 2, downloads)
+}
+
+func TestIsWorkspaceFileMissingError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "status 404", err: errors.New(`status 404: {"error":"File not found"}`), want: true},
+		{name: "local status 404", err: errors.New(`local workspace stream returned status 404: {"error":"File not found"}`), want: true},
+		{name: "pod missing", err: errors.New(`failed to get pod info: pods "workspace-acct" not found`), want: true},
+		{name: "k8s proxy missing", err: errors.New(`proxy stream failed: the server could not find the requested resource`), want: true},
+		{name: "pod not ready", err: errors.New(`workspace pod is not ready: pod IP is not assigned yet`), want: false},
+		{name: "k8s NotFound", err: k8serrors.NewNotFound(schema.GroupResource{Resource: "pods"}, "workspace-acct"), want: true},
+		{name: "500 internal error", err: errors.New(`status 500: internal server error`), want: false},
+		{name: "500 with 404 digits", err: errors.New(`status 500: request id 404123 failed`), want: false},
+		{name: "connection reset", err: errors.New(`connection reset by peer`), want: false},
+		{name: "knowledge base not found", err: errors.New(`knowledge base not found`), want: false},
+		{name: "conversation not found", err: errors.New(`conversation not found`), want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, isWorkspaceFileMissingError(tc.err))
+		})
+	}
 }

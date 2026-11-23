@@ -36,7 +36,10 @@ func (w *skillFolderWorkspace) CallAPIOrLazyCreate(_ *security.RequestContext, _
 	return []byte(`{}`), nil
 }
 
-func (w *skillFolderWorkspace) ReadFile(_ *security.RequestContext, _, conversationId, path string) ([]byte, error) {
+func (w *skillFolderWorkspace) ReadFile(ctx *security.RequestContext, _, conversationId, path string) ([]byte, error) {
+	if ctx != nil {
+		path = workspace.ScopedPath(ctx.GetContext(), path)
+	}
 	if c, ok := w.files[path]; ok && conversationId == "conv-1" {
 		return []byte(c), nil
 	}
@@ -223,4 +226,60 @@ func TestShellConfirmationQuestionForSkillScripts(t *testing.T) {
 	} {
 		assert.Empty(t, ShellTool{}.ConfirmationQuestion(other), other)
 	}
+}
+
+func TestLoadSkillsCopiesASkillFolderInsideRunScope(t *testing.T) {
+	oldEnabled := config.Config.LlmServerKnowledgeWorkspaceEnabled
+	oldGet, oldWS, oldRecorded := getSkillFolderFn, newSkillWorkspace, skillScriptsRecordedFn
+	t.Cleanup(func() {
+		config.Config.LlmServerKnowledgeWorkspaceEnabled = oldEnabled
+		getSkillFolderFn, newSkillWorkspace, skillScriptsRecordedFn = oldGet, oldWS, oldRecorded
+	})
+	config.Config.LlmServerKnowledgeWorkspaceEnabled = true
+	folder := &knowledge.SkillFolder{
+		SkillID: "kb-1", SkillName: "PromQL Helper", SkillMD: "Use scripts/check.py.", ContentSHA: "v1",
+		Files: map[string]string{"scripts/check.py": "print(42)"},
+	}
+	getSkillFolderFn = func(_ *security.RequestContext, account, skill string) (*knowledge.SkillFolder, error) {
+		if account == "acct-1" && skill == "PromQL Helper" {
+			return folder, nil
+		}
+		return nil, nil
+	}
+	ws := &skillFolderWorkspace{files: map[string]string{}}
+	newSkillWorkspace = func() workspace.WorkspaceManager { return ws }
+	skillScriptsRecordedFn = func(_, _ string) bool { return true }
+
+	reqCtx := security.NewRequestContextForSuperAdmin()
+	reqCtx.SetContext(workspace.WithRunScope(reqCtx.GetContext(), "msg-run-1"))
+	ctx := core.NbToolContext{Ctx: reqCtx, AccountId: "acct-1", ConversationId: "conv-1", MessageId: "msg-run-1"}
+
+	resp, err := LoadSkillsTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": "PromQL Helper/"}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+	assert.Equal(t, map[string]string{
+		"runs/msg-run-1/skills/promql-helper/SKILL.md":         "Use scripts/check.py.",
+		"runs/msg-run-1/skills/promql-helper/scripts/check.py": "print(42)",
+		"runs/msg-run-1/skills/promql-helper/.skill-version":   "v1",
+	}, ws.files)
+
+	// Re-checking .skill-version must match the scoped path on the next call.
+	ws.saves = nil
+	resp, err = LoadSkillsTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": "PromQL Helper/"}})
+	require.NoError(t, err)
+	assert.Contains(t, resp.Data, "Already up to date:")
+	assert.Empty(t, ws.saves)
+
+	// A separate run scope must not see msg-run-1's marker and must copy into
+	// its own runs/msg-run-2/ directory.
+	reqCtx2 := security.NewRequestContextForSuperAdmin()
+	reqCtx2.SetContext(workspace.WithRunScope(reqCtx2.GetContext(), "msg-run-2"))
+	ctx2 := core.NbToolContext{Ctx: reqCtx2, AccountId: "acct-1", ConversationId: "conv-1", MessageId: "msg-run-2"}
+	resp2, err := LoadSkillsTool{}.Call(ctx2, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": "PromQL Helper/"}})
+	require.NoError(t, err)
+	assert.Contains(t, resp2.Data, "Copied skill PromQL Helper")
+	assert.Equal(t, "Use scripts/check.py.", ws.files["runs/msg-run-2/skills/promql-helper/SKILL.md"])
+	assert.Equal(t, "print(42)", ws.files["runs/msg-run-2/skills/promql-helper/scripts/check.py"])
+	assert.Equal(t, "v1", ws.files["runs/msg-run-2/skills/promql-helper/.skill-version"])
+	assert.Len(t, ws.saves, 3)
 }

@@ -20,6 +20,8 @@ import (
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
 	"nudgebee/llm/workspace"
+
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // The existing JSON save API buffers each body. Bound concurrent materialization.
@@ -139,6 +141,23 @@ func (m LoadSkillsTool) callWorkspaceKnowledge(ctx core.NbToolContext, input cor
 	if c.Path != "" {
 		var err error
 		reader, err = wm.ReadFileStream(ctx.Ctx, ctx.AccountId, ctx.ConversationId, c.Path)
+		// A cached handle's Path may belong to a different run directory (or a
+		// workspace pod that restarted since materialization). Re-materialize
+		// into the current run scope before failing with a 404.
+		if err != nil && isWorkspaceFileMissingError(err) && canRematerializeKnowledge(c) {
+			c.Path = ""
+			if matErr := materializeKnowledge(ctx, wm, &c); matErr != nil {
+				return knowledgeFailure(matErr)
+			}
+			if storeErr := knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, c); storeErr != nil {
+				return knowledgeFailure(storeErr)
+			}
+			if c.Path != "" {
+				reader, err = wm.ReadFileStream(ctx.Ctx, ctx.AccountId, ctx.ConversationId, c.Path)
+			} else {
+				reader, err = io.NopCloser(strings.NewReader(c.Content)), nil
+			}
+		}
 		if err != nil {
 			return knowledgeFailure(fmt.Errorf("workspace file unavailable; search and select again: %w", err))
 		}
@@ -284,13 +303,34 @@ func materializeKnowledge(ctx core.NbToolContext, wm workspace.WorkspaceManager,
 	if int64(len(data)) != c.Bytes {
 		return fmt.Errorf("knowledge content size changed")
 	}
-	_, err = wm.CallAPIOrLazyCreate(ctx.Ctx, ctx.AccountId, "POST", "/api/v1/files/save", nil, map[string]string{"path": path, "conversation_id": ctx.ConversationId, "content": string(data)})
+	savePath := workspace.ScopedPath(ctx.Ctx.GetContext(), path)
+	_, err = wm.CallAPIOrLazyCreate(ctx.Ctx, ctx.AccountId, "POST", "/api/v1/files/save", nil, map[string]string{"path": savePath, "conversation_id": ctx.ConversationId, "content": string(data)})
 	if err != nil {
 		return fmt.Errorf("save knowledge workspace file: %w", err)
 	}
 	c.Path = path
 	c.Content = ""
 	return nil
+}
+
+func isWorkspaceFileMissingError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if k8serrors.IsNotFound(err) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "status 404") ||
+		strings.Contains(msg, "404:") ||
+		strings.Contains(msg, "404 not found") ||
+		strings.Contains(msg, "file not found") ||
+		strings.Contains(msg, "the server could not find the requested resource") ||
+		(strings.Contains(msg, "failed to get pod info") && strings.Contains(msg, "not found"))
+}
+
+func canRematerializeKnowledge(c knowledge.KnowledgeCandidate) bool {
+	return c.KBID != "" || (c.Collection != "" && c.DocumentID != "")
 }
 
 // Scan to EOF to verify integrity before releasing excerpts. Memory and output

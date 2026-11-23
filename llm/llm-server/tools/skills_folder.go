@@ -129,7 +129,7 @@ func writeSkillFolder(ctx core.NbToolContext, wm workspace.WorkspaceManager, dir
 			return ctx.Ctx.GetContext().Err()
 		}
 		_, err := wm.CallAPIOrLazyCreate(ctx.Ctx, ctx.AccountId, "POST", "/api/v1/files/save", nil, map[string]string{
-			"path": p, "conversation_id": ctx.ConversationId, "content": content,
+			"path": workspace.ScopedPath(ctx.Ctx.GetContext(), p), "conversation_id": ctx.ConversationId, "content": content,
 		})
 		return err
 	}

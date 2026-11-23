@@ -219,6 +219,19 @@ type NBAgentRequest struct {
 	// unknown — resolvePlatform() then falls back to guessing from SessionId's
 	// shape, same as before this field existed.
 	Platform string `json:"platform,omitempty"`
+	// PreRunWorkspaceFiles holds files to persist into the turn's workspace
+	// after WithRunScope is attached.
+	PreRunWorkspaceFiles []PreRunWorkspaceFile `json:"-"`
+}
+
+// PreRunWorkspaceFile is a file persisted into the turn's workspace after
+// WithRunScope is attached, with optional prompt notes appended to
+// request.Query depending on whether the save succeeded.
+type PreRunWorkspaceFile struct {
+	Path     string
+	Content  string
+	OnSaved  string
+	OnFailed string
 }
 
 // DO not use for API calls
