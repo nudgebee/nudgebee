@@ -144,13 +144,19 @@ func TestClaimCritiquePromptRegistered(t *testing.T) {
 	require.Contains(t, prompt, "Clearly labeled hypotheses")
 }
 
-type claimTestDAO struct{ IConversationDao }
+type claimTestDAO struct {
+	IConversationDao
+	critiques []*ConversationCritique
+}
 
 func (d *claimTestDAO) SaveClaimCritiqueAudit(_ context.Context, _ *ClaimCritiqueAuditRecord) error {
 	return nil
 }
 
-func (d *claimTestDAO) SaveCritique(_ *ConversationCritique) error { return nil }
+func (d *claimTestDAO) SaveCritique(c *ConversationCritique) error {
+	d.critiques = append(d.critiques, c)
+	return nil
+}
 
 func TestClaimFeedbackBothPlannersValidateAudit(t *testing.T) {
 	critiqueCallsInOrder(t)
@@ -159,11 +165,13 @@ func TestClaimFeedbackBothPlannersValidateAudit(t *testing.T) {
 	t.Cleanup(func() { config.Config.ClaimCritiqueFeedbackEnabled = previous })
 	config.Config.ClaimCritiqueFeedbackEnabled = true
 	previousDAO := GetConversationDao()
-	SetConversationDao(&claimTestDAO{IConversationDao: previousDAO})
+	dao := &claimTestDAO{IConversationDao: previousDAO}
+	SetConversationDao(dao)
 	t.Cleanup(func() { SetConversationDao(previousDAO) })
 	for _, planner := range []string{"react3", "react4"} {
 		for _, output := range []string{validClaimAudit, `{"claims":[`} {
 			t.Run(planner+output, func(t *testing.T) {
+				dao.critiques = nil
 				fake := &fakeLLMModel{turns: []fakeTurn{
 					{content: "<decision>accept</decision><feedback>legacy feedback</feedback>"},
 					{content: output},
@@ -188,6 +196,14 @@ func TestClaimFeedbackBothPlannersValidateAudit(t *testing.T) {
 					require.Equal(t, "legacy feedback", feedback)
 				}
 				require.Equal(t, 2, fake.callCount())
+				// The Critiques page counts react_answer rows only (#44822): each
+				// planner must store the answer critiquer's own verdict.
+				require.Len(t, dao.critiques, 1)
+				require.Equal(t, "react_answer", dao.critiques[0].CritiqueType)
+				require.Equal(t, "accept", dao.critiques[0].Decision)
+				require.Equal(t, "answer", dao.critiques[0].CritiquedContent)
+				require.NotNil(t, dao.critiques[0].Feedback)
+				require.Contains(t, *dao.critiques[0].Feedback, "legacy feedback")
 			})
 		}
 	}

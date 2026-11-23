@@ -52,8 +52,7 @@ const react4MemoryRefsArgument = "_memory_refs"
 //
 // Reconstructed tool_result content is window-gated compressed (renderStepsToMessages,
 // reusing the react_3 scratchpad primitives), and final answers pass through the
-// same critique/refine gate as react_3 (Plan's refine loop). DB persistence of
-// critiques is not yet wired for react_4.
+// same critique/refine gate as react_3 (Plan's refine loop).
 type NBReActPlanner4 struct {
 	ctx     *security.RequestContext
 	request NBAgentRequest
@@ -2269,10 +2268,9 @@ var startAnswerCritique = func(critique func()) { go critique() }
 
 // runCritique asks the critiquer whether the final answer is acceptable,
 // returning (decision, feedback); an empty decision means accept. It mirrors
-// NBReActPlanner3.runCritique but omits ReAct3's react_answer analytics row
-// (saveCritique); the claim_shadow row written by runClaimCritique is the
-// record. The "Critique Feedback" card is written by Plan when it acts on a
-// refine.
+// NBReActPlanner3.runCritique, including the react_answer row the Critiques
+// page counts (#44822). The "Critique Feedback" card is written by Plan when it
+// acts on a refine.
 func (o *NBReActPlanner4) runCritique(input, scratchpad, finalAnswer string, intermediateSteps []NBAgentPlannerToolActionStep, conv *critiqueConversation) (resultDecision, resultFeedback string) {
 	// The claim audit never reads the critiquer's verdict, only combines with it,
 	// so the critiquer runs while the audit does instead of before it.
@@ -2290,11 +2288,49 @@ func (o *NBReActPlanner4) runCritique(input, scratchpad, finalAnswer string, int
 			}
 		}()
 		decision, feedback = o.answerCritique(input, scratchpad, finalAnswer, intermediateSteps, conv)
+		o.saveAnswerCritique(input, finalAnswer, feedback, decision)
 	})
 	return runClaimCritique(o.ctx, o.request, "react4", o.nbAgent.GetName(), func() (string, string) {
 		<-done
 		return decision, feedback
 	}, input, finalAnswer, o.Notebook, intermediateSteps, o.critiqueAttempts()+1 >= o.maxRefinementAttempts, conv)
+}
+
+// saveAnswerCritique stores the answer critiquer's verdict as a react_answer
+// row. A critique that gave no verdict is not stored, and a failed write never
+// changes the verdict.
+func (o *NBReActPlanner4) saveAnswerCritique(input, finalAnswer, feedback, decision string) {
+	if decision == "" {
+		return
+	}
+	logger := o.ctx.GetLogger()
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error("react4: saving critique panicked", "panic", r)
+		}
+	}()
+	dao := GetConversationDao()
+	if dao == nil {
+		logger.Error("react4: failed to save critique", "error", "conversation DAO unavailable")
+		return
+	}
+	var feedbackPtr *string
+	if feedback != "" {
+		feedbackPtr = &feedback
+	}
+	if err := dao.SaveCritique(&ConversationCritique{
+		ConversationID:   o.request.ConversationId,
+		MessageID:        o.request.MessageId,
+		AccountID:        o.request.AccountId,
+		AgentName:        o.nbAgent.GetName(),
+		CritiqueType:     "react_answer",
+		Input:            input,
+		CritiquedContent: finalAnswer,
+		Feedback:         feedbackPtr,
+		Decision:         decision,
+	}); err != nil {
+		logger.Error("react4: failed to save critique", "error", err)
+	}
 }
 
 // answerCritique runs the answer critiquer. Empty decision means the critique
