@@ -191,7 +191,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 		}
 
 		c.JSON(200, map[string]any{
-			"data": core.ConvertKnowledgeGraphToSlim(kg),
+			"data": newKGAccountScope(ctx).filterSlimGraph(core.ConvertKnowledgeGraphToSlim(kg), filterRequest.NodeIDs),
 		})
 		return
 
@@ -625,6 +625,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 			c.JSON(400, common.ErrorActionBadRequest("Failed to search nodes: "+err.Error()))
 			return
 		}
+		newKGAccountScope(ctx).filterSearchNodes(result)
 
 		ctx.GetLogger().Info("successfully searched nodes",
 			"tenant_id", tenantID,
@@ -667,6 +668,7 @@ func handleKnowledgeGraphAction(actionPayload *ActionRequest, c *gin.Context, tr
 			c.JSON(400, common.ErrorActionBadRequest("Failed to traverse graph: "+err.Error()))
 			return
 		}
+		result.Graph = newKGAccountScope(ctx).filterSlimGraph(result.Graph, result.SeedNodeIDs)
 
 		ctx.GetLogger().Info("successfully traversed graph",
 			"tenant_id", tenantID,
