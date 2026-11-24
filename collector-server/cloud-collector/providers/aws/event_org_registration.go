@@ -20,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"nudgebee/collector/cloud/common"
 	"nudgebee/collector/cloud/config"
@@ -41,6 +42,8 @@ type CfnCustomResourceEvent struct {
 	LogicalResourceId  string                    `json:"LogicalResourceId"`
 	PhysicalResourceId string                    `json:"PhysicalResourceId,omitempty"`
 	ResourceProperties CfnRegistrationProperties `json:"ResourceProperties"`
+	// OldResourceProperties is set on Update events only.
+	OldResourceProperties CfnRegistrationProperties `json:"OldResourceProperties"`
 }
 
 // CfnRegistrationProperties contains the properties passed from the CF template's
@@ -767,19 +770,7 @@ func handleSingleAccountCreate(
 		}
 	}
 
-	// Build CUR data JSON — same as org but with cur_source: "auto_callback"
-	curData := map[string]interface{}{
-		"cost_report_s3_bucket":   props.CurBucketName,
-		"cost_report_name":        props.CurReportName,
-		"cost_report_s3_prefix":   props.CurS3Prefix + "/" + props.CurReportName,
-		"cost_report_s3_region":   props.CurS3Region,
-		"cost_report_compression": props.CurCompression,
-		"cost_report_time_unit":   props.CurTimeUnit,
-		"cost_report_versioning":  props.CurReportVersioning,
-		"cost_report_format":      props.CurFormat,
-		"cur_source":              "auto_callback",
-	}
-	curDataJSON, err := json.Marshal(curData)
+	curDataJSON, err := json.Marshal(singleAccountCurData(props))
 	if err != nil {
 		return fmt.Errorf("failed to marshal CUR data: %w", err)
 	}
@@ -896,6 +887,49 @@ func handleSingleAccountCreate(
 	return nil
 }
 
+// singleAccountCurData returns the cost-report keys a single-account
+// CloudFormation callback merges into cloud_accounts.data.
+//
+// A stack created with NudgebeeCostReport=disabled sends an empty
+// CurBucketName, and then nothing is written. A new account is left with no
+// cost report, so the collector treats it as cost-not-configured instead of
+// reading from a bucket that does not exist. An existing account keeps
+// whatever cost report it already has — including one attached later through
+// Edit Billing Config — rather than having it overwritten with blanks on every
+// stack update.
+// singleAccountCurKeys are the cloud_accounts.data keys singleAccountCurData writes.
+var singleAccountCurKeys = []string{
+	"cost_report_s3_bucket", "cost_report_name", "cost_report_s3_prefix", "cost_report_s3_region",
+	"cost_report_compression", "cost_report_time_unit", "cost_report_versioning", "cost_report_format",
+	"cur_source",
+}
+
+// droppedStackCurBucket reports the bucket of a cost report the stack stopped
+// creating in this update (cost report switched from enabled to disabled).
+func droppedStackCurBucket(old, current CfnRegistrationProperties) (string, bool) {
+	if old.CurBucketName != "" && current.CurBucketName == "" {
+		return old.CurBucketName, true
+	}
+	return "", false
+}
+
+func singleAccountCurData(props CfnRegistrationProperties) map[string]interface{} {
+	if props.CurBucketName == "" {
+		return map[string]interface{}{}
+	}
+	return map[string]interface{}{
+		"cost_report_s3_bucket":   props.CurBucketName,
+		"cost_report_name":        props.CurReportName,
+		"cost_report_s3_prefix":   props.CurS3Prefix + "/" + props.CurReportName,
+		"cost_report_s3_region":   props.CurS3Region,
+		"cost_report_compression": props.CurCompression,
+		"cost_report_time_unit":   props.CurTimeUnit,
+		"cost_report_versioning":  props.CurReportVersioning,
+		"cost_report_format":      props.CurFormat,
+		"cur_source":              "auto_callback",
+	}
+}
+
 // cleanupOnboardToken deletes the one-time onboard token, access mode and environment attrs from tenant_attrs after successful registration.
 func cleanupOnboardToken(dbms *common.DatabaseManager, tenantId string, externalId string, logger *slog.Logger) {
 	tokenAttr := fmt.Sprintf("aws_onboard_token_%s", externalId)
@@ -950,18 +984,7 @@ func handleSingleAccountUpdate(
 		return fmt.Errorf("account not found for update: %w", err)
 	}
 
-	curData := map[string]interface{}{
-		"cost_report_s3_bucket":   props.CurBucketName,
-		"cost_report_name":        props.CurReportName,
-		"cost_report_s3_prefix":   props.CurS3Prefix + "/" + props.CurReportName,
-		"cost_report_s3_region":   props.CurS3Region,
-		"cost_report_compression": props.CurCompression,
-		"cost_report_time_unit":   props.CurTimeUnit,
-		"cost_report_versioning":  props.CurReportVersioning,
-		"cost_report_format":      props.CurFormat,
-		"cur_source":              "auto_callback",
-	}
-	curDataJSON, err := json.Marshal(curData)
+	curDataJSON, err := json.Marshal(singleAccountCurData(props))
 	if err != nil {
 		return fmt.Errorf("failed to marshal CUR data: %w", err)
 	}
@@ -978,6 +1001,21 @@ func handleSingleAccountUpdate(
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update account: %w", err)
+	}
+
+	// The stack was switched to NudgebeeCostReport=disabled: its report is gone,
+	// so drop the cost keys that pointed at it. Keys pointing at any other
+	// bucket (attached through Edit Billing Config) are left alone.
+	if oldBucket, ok := droppedStackCurBucket(cfEvent.OldResourceProperties, props); ok {
+		_, err = dbms.Exec(
+			`UPDATE cloud_accounts SET data = data - $3::text[], updated_at = NOW()
+			WHERE id = $1 AND data->>'cost_report_s3_bucket' = $2`,
+			existingAccountId, oldBucket, pq.Array(singleAccountCurKeys),
+		)
+		if err != nil {
+			return fmt.Errorf("failed to clear cost report config: %w", err)
+		}
+		logger.Info("aws: cleared cost report config after the stack stopped creating one", "accountId", existingAccountId, "bucket", oldBucket)
 	}
 
 	logger.Info("aws: updated single-account via CF Update", "accountId", existingAccountId, "accountNumber", accountNumber)

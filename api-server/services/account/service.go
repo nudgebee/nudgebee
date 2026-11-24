@@ -1458,6 +1458,12 @@ func AwsOnBoardUrl(context *security.RequestContext, query AccountCreateRequest)
 			fragmentParams.Set("param_NudgebeeSsmAccess", "enabled")
 		}
 
+		// Without a Cost & Usage Report the stack creates no report or bucket, so an
+		// account that may not create one still connects, without cost data.
+		if query.SkipCostReport {
+			fragmentParams.Set("param_NudgebeeCostReport", "disabled")
+		}
+
 		cloudFormationURL := fmt.Sprintf("%s?%s#/stacks/quickcreate?%s",
 			baseURL,
 			params.Encode(),
@@ -1522,7 +1528,7 @@ func AwsOnboardStatus(ctx *security.RequestContext, req AwsOnboardStatusRequest)
 	}, nil
 }
 
-const latestTemplateVersion = "4"
+const latestTemplateVersion = "5"
 
 func CloudUpdateCloudformationPermissions(context *security.RequestContext, req CloudUpdateCloudformationPermissionsRequest) (CloudUpdateCloudformationPermissionsResponse, error) {
 	err := common.ValidateStruct(req)

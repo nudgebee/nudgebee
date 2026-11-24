@@ -4394,6 +4394,7 @@ input AWSCloudFormationInput {
   account_env: String
   account_access: String
   ssm_access: Boolean
+  skip_cost_report: Boolean
 }
 
 input CloudMetricGroupingsWhereRequest {

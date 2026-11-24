@@ -86,6 +86,7 @@ const AddAwsAccountModal = ({ open, onClose, onAccountCreated }) => {
   const pollStartRef = useRef(null);
   const [accessMode, setAccessMode] = useState('readwrite');
   const [ssmAccess, setSsmAccess] = useState(false);
+  const [costReport, setCostReport] = useState(true);
   const [showManualInput, setShowManualInput] = useState(false);
   const [roleArn, setRoleArn] = useState('');
   const [externalIdInput, setExternalIdInput] = useState('');
@@ -117,6 +118,7 @@ const AddAwsAccountModal = ({ open, onClose, onAccountCreated }) => {
     setIsFetchingCloudFormationUrl(false);
     setAccessMode('readwrite');
     setSsmAccess(false);
+    setCostReport(true);
     setShowManualInput(false);
     setRoleArn('');
     setExternalIdInput('');
@@ -214,6 +216,7 @@ const AddAwsAccountModal = ({ open, onClose, onAccountCreated }) => {
         account_env: accountEnvValue,
         account_access: accessMode === 'readonly' ? 'readonly' : undefined,
         ssm_access: ssmAccess || undefined,
+        skip_cost_report: costReport ? undefined : true,
       })
       .then((res) => {
         const cloudFormation = res?.data?.data?.aws_cloud_formation || {};
@@ -431,7 +434,7 @@ const AddAwsAccountModal = ({ open, onClose, onAccountCreated }) => {
             <Grid item sx={{ mb: ds.space[2] }}>
               <Banner
                 tone='warning'
-                message="Still waiting after 5 minutes. The stack may have failed, rolled back, or never run — check its status in the AWS CloudFormation console, or connect manually below using the Role ARN from the stack's outputs. You can also close this window; a stack that does complete will still connect automatically."
+                message="Still waiting after 5 minutes. The stack may have failed, rolled back, or never run — check its status in the AWS CloudFormation console, or connect manually below using the Role ARN from the stack's outputs. If it failed on CostandUsageReport with AccessDenied, this account can't create a cost report: start again with Cost data turned off. You can also close this window; a stack that does complete will still connect automatically."
               />
             </Grid>
           )}
@@ -753,6 +756,25 @@ const AddAwsAccountModal = ({ open, onClose, onAccountCreated }) => {
                   onChange={(_e, next) => setSsmAccess(next)}
                   disabled={!!externalId}
                   aria-label='Enable SSM Parameter Store access'
+                />
+              </Box>
+            )}
+
+            {activeTab === TAB_CLOUDFORMATION && (
+              <Box sx={OPTION_ROW_SX}>
+                <Box>
+                  <Typography variant='subtitle2'>Cost data</Typography>
+                  <Typography sx={OPTION_DESC_SX}>
+                    Creates a Cost &amp; Usage Report in this account. Turn off if the account isn&apos;t allowed to create one (for example, billing
+                    managed by a partner); it then connects without cost data.
+                  </Typography>
+                </Box>
+                <Switch
+                  id='aws-cost-report'
+                  checked={costReport}
+                  onChange={(_e, next) => setCostReport(next)}
+                  disabled={!!externalId}
+                  aria-label='Create a Cost and Usage Report'
                 />
               </Box>
             )}
