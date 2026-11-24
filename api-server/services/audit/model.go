@@ -188,6 +188,10 @@ const (
 	// pkg/audit (separate Go module — cannot import this package).
 	EventTypeK8sRelayAgentConnected    EventType = "K8SRELAY_AGENT_CONNECTED"
 	EventTypeK8sRelayAgentDisconnected EventType = "K8SRELAY_AGENT_DISCONNECTED"
+	// Emitted by relay-server once per proxy-agent session, after the session's
+	// datasource metadata is persisted, when the agent reports a discovery
+	// datasource. The server sweeps the account's discovery datasources on it.
+	EventTypeK8sRelayProxyDatasourcesReported EventType = "K8SRELAY_PROXY_DATASOURCES_REPORTED"
 
 	EventTypeTicketConfigCreate EventType = "TICKET_CONFIGURATION_CREATE"
 	EventTypeTicketConfigUpdate EventType = "TICKET_CONFIGURATION_UPDATE"

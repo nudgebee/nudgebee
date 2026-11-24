@@ -26,6 +26,12 @@ const (
 	// constants of the same name.
 	TypeK8sRelayAgentConnected    = "K8SRELAY_AGENT_CONNECTED"
 	TypeK8sRelayAgentDisconnected = "K8SRELAY_AGENT_DISCONNECTED"
+	// TypeK8sRelayProxyDatasourcesReported is emitted once per proxy-agent
+	// session, after that session's datasource metadata is persisted, when the
+	// agent reports a discovery datasource. The server sweeps on it, so a new,
+	// reconnected or restarted agent's VMs show up without waiting for the
+	// daily scan.
+	TypeK8sRelayProxyDatasourcesReported = "K8SRELAY_PROXY_DATASOURCES_REPORTED"
 
 	// ActorK8sCollectorService mirrors audit.EventActorK8sCollectorService.
 	ActorK8sCollectorService = "K8S_COLLECTOR_SERVICE"

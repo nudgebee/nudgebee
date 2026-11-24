@@ -94,27 +94,15 @@ func TestRecordSweptSSHHosts_SkipsDecommissioned(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestCIDRAddressCount(t *testing.T) {
-	assert.Equal(t, 256, cidrAddressCount([]string{"10.0.1.0/24"}, 1024))
-	assert.Equal(t, 1024, cidrAddressCount([]string{"10.0.0.0/22"}, 1024))
-	assert.Equal(t, 257, cidrAddressCount([]string{"10.0.1.0/24", "10.0.2.9"}, 1024))
-	assert.Equal(t, 1025, cidrAddressCount([]string{"10.0.0.0/21"}, 1024))
-	assert.Equal(t, 1025, cidrAddressCount([]string{"10.0.0.0/8"}, 1024))
-	assert.Equal(t, 1025, cidrAddressCount([]string{"0.0.0.0/0"}, 1024))
-	assert.Equal(t, 1025, cidrAddressCount([]string{"not-a-cidr"}, 1024))
-}
-
-func TestListFirstSweepDatasources_CapsScope(t *testing.T) {
-	mock := withMockDB(t)
-	rows := sqlmock.NewRows([]string{"integration_id", "tenant_id", "account_id", "target_account_id", "labels"}).
-		AddRow("int-1", "tenant-1", "account-1", "account-1", `{"actions":["discovery_sweep","discovery_inventory"],"allowed_cidrs":["10.0.1.0/24"]}`).
-		AddRow("int-2", "tenant-1", "account-2", nil, `{"actions":["discovery_sweep"],"allowed_cidrs":["10.0.0.0/16"]}`). // too wide to retry
-		AddRow("int-3", "tenant-2", "account-3", nil, `{"actions":["discovery_ldap"],"allowed_cidrs":["10.0.3.0/24"]}`)   // cannot sweep
-	mock.ExpectQuery("i.created_at > now\\(\\) - interval '24 hours'").WillReturnRows(rows)
-
-	got, err := ListFirstSweepDatasources(mockDBManager)
-	require.NoError(t, err)
-	require.Len(t, got, 1)
-	assert.Equal(t, "int-1", got[0].IntegrationID)
-	assert.Equal(t, "account-1", got[0].TargetAccountID)
+func TestRecentlySwept(t *testing.T) {
+	for _, recent := range []bool{true, false} {
+		mock := withMockDB(t)
+		mock.ExpectQuery("SELECT EXISTS \\(\\s+SELECT 1 FROM cloud_resourses").
+			WithArgs("account-1", recentSweepWindow).
+			WillReturnRows(sqlmock.NewRows([]string{"?column?"}).AddRow(recent))
+		got, err := RecentlySwept(mockDBManager, "account-1")
+		require.NoError(t, err)
+		assert.Equal(t, recent, got)
+		require.NoError(t, mock.ExpectationsWereMet())
+	}
 }

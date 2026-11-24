@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -432,7 +433,21 @@ func RegisterHandler(
 				}
 				if msg.Action == "datasource_metadata" {
 					dispatch.metadata(egCtx, func() {
-						handleDatasourceMetadata(egCtx, store, cacheInvalidator, accountID, agentType, raw, logger)
+						if handleDatasourceMetadata(egCtx, store, cacheInvalidator, accountID, agentType, raw, logger) && connTenant != "" {
+							go auditClient.Emit(logger, audit.Event{
+								TenantId:      connTenant,
+								AccountId:     accountID,
+								EventTime:     time.Now().UTC(),
+								EventCategory: audit.CategoryK8sRelay,
+								EventType:     audit.TypeK8sRelayProxyDatasourcesReported,
+								EventState:    map[string]any{"account_id": accountID, "agent_type": agentType},
+								EventActor:    audit.ActorK8sCollectorService,
+								EventTarget:   accountID,
+								EventAction:   audit.ActionUpdate,
+								EventStatus:   audit.StatusSuccess,
+								EventAttr:     map[string]any{"agent_type": agentType},
+							})
+						}
 					})
 					continue
 				}
@@ -857,7 +872,12 @@ var metadataRetryDelays = []time.Duration{500 * time.Millisecond, 1 * time.Secon
 // When any integration's labels actually changed, llm-server's caches for the
 // account are invalidated: labels carry what Nubi reads to resolve a target
 // (e.g. an ssh datasource's allowed_hosts).
-func handleDatasourceMetadata(ctx context.Context, store db.AgentStore, invalidator mq.LLMCacheInvalidator, accountID, agentType string, raw []byte, logger *slog.Logger) {
+//
+// It reports whether a discovery datasource's metadata was persisted. The agent
+// sends metadata once per session, so this is the point a new, reconnected or
+// restarted agent's discovery scope is known to the server, and the caller asks
+// the server to sweep it.
+func handleDatasourceMetadata(ctx context.Context, store db.AgentStore, invalidator mq.LLMCacheInvalidator, accountID, agentType string, raw []byte, logger *slog.Logger) (discoveryReported bool) {
 	var msg struct {
 		Action   string                    `json:"action"`
 		Metadata map[string]map[string]any `json:"metadata"`
@@ -911,4 +931,23 @@ func handleDatasourceMetadata(ctx context.Context, store db.AgentStore, invalida
 	}
 
 	logger.Info("datasource metadata updated", "account_id", accountID, "datasource_count", len(msg.Metadata)-len(notFound))
+
+	for dsID, meta := range msg.Metadata {
+		if !slices.Contains(notFound, dsID) && advertisesDiscoverySweep(meta) {
+			return true
+		}
+	}
+	return false
+}
+
+// advertisesDiscoverySweep reports whether a datasource's metadata lists the
+// discovery_sweep action, i.e. it is a discovery datasource that can sweep.
+func advertisesDiscoverySweep(meta map[string]any) bool {
+	actions, _ := meta["actions"].([]any)
+	for _, a := range actions {
+		if s, ok := a.(string); ok && s == "discovery_sweep" {
+			return true
+		}
+	}
+	return false
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/netip"
 	"slices"
 
 	"nudgebee/services/common"
@@ -23,11 +22,6 @@ const (
 // defaultSSHPort is the port a forager ssh-access sibling dials when its
 // labels carry none.
 const defaultSSHPort = 22
-
-// firstSweepMaxAddresses caps the scope the first-sweep job will sweep
-// repeatedly: a /22. A wider scope takes longer than the sweep timeout at the
-// default probe rate, so it would fail and be republished every run.
-const firstSweepMaxAddresses = 1024
 
 // sshAccessPort reports whether the discovery datasource has an enabled
 // ssh-access sibling (forager registers it as "<datasource_key>:ssh" when the
@@ -110,97 +104,26 @@ func recordSweptSSHHosts(logger *slog.Logger, dbms *database.DatabaseManager, ds
 	return recorded
 }
 
-// cidrAddressCount returns how many addresses the CIDRs cover, saturating at
-// max+1 so a huge scope cannot overflow. A bare address counts as one; an
-// unparseable entry counts as over the limit.
-func cidrAddressCount(cidrs []string, max int) int {
-	total := 0
-	for _, c := range cidrs {
-		if addr, err := netip.ParseAddr(c); err == nil && addr.Is4() {
-			total++
-		} else if p, err := netip.ParsePrefix(c); err == nil && p.Addr().Is4() {
-			hostBits := 32 - p.Bits()
-			if hostBits >= 31 {
-				return max + 1
-			}
-			total += 1 << hostBits
-		} else {
-			return max + 1
-		}
-		if total > max {
-			return max + 1
-		}
-	}
-	return total
-}
+// recentSweepWindow is how long after a sweep an agent reconnect does not
+// trigger another one.
+const recentSweepWindow = "5 minutes"
 
-// ListFirstSweepDatasources returns the discovery datasources that should be
-// swept now rather than at the next daily scan: enabled, registered within the
-// last 24 hours, scanning the agent's own account (no other discovery target),
-// with an enabled ssh-access sibling, a scope no wider than a /22, and no
-// vm-<ip> row yet under that account. Rows of any state count, so a host the
-// operator decommissioned does not make the datasource look unswept.
-//
-// This closes the gap between connecting a forager and the next daily scan:
-// without it a new agent shows an empty VM inventory for up to a day. Once the
-// first sweep files a row the datasource drops out of this list; a network
-// with no reachable SSH hosts is retried each run for at most the first day.
-func ListFirstSweepDatasources(dbms *database.DatabaseManager) ([]DiscoveryDatasource, error) {
-	var rows []struct {
-		IntegrationID   string         `db:"integration_id"`
-		TenantID        string         `db:"tenant_id"`
-		AccountID       string         `db:"account_id"`
-		TargetAccountID sql.NullString `db:"target_account_id"`
-		Labels          string         `db:"labels"`
-	}
-	err := dbms.Db.Select(&rows, `
-		SELECT i.id::text AS integration_id, i.tenant_id::varchar AS tenant_id,
-		       own.cloud_account_id::varchar AS account_id,
-		       target.cloud_account_id::varchar AS target_account_id,
-		       COALESCE(i.labels::text, '') AS labels
-		FROM integrations i
-		JOIN integrations_cloud_accounts own ON own.integration_id = i.id AND own.link_role = 'own'
-		JOIN cloud_accounts ca ON ca.id = own.cloud_account_id AND ca.status = 'active'
-		JOIN integration_config_values dk ON dk.integration_id = i.id AND dk.name = 'datasource_key'
-		LEFT JOIN (
-			SELECT DISTINCT ON (integration_id) integration_id, cloud_account_id
-			FROM integrations_cloud_accounts
-			WHERE link_role = 'discovery_target'
-			ORDER BY integration_id, id DESC
-		) target ON target.integration_id = i.id
-		WHERE i.type = 'discovery' AND i.status = 'enabled'
-		  AND i.created_at > now() - interval '24 hours'
-		  AND COALESCE(target.cloud_account_id, own.cloud_account_id) = own.cloud_account_id
-		  AND EXISTS (
-			SELECT 1 FROM integrations s
-			JOIN integrations_cloud_accounts sa ON sa.integration_id = s.id AND sa.cloud_account_id = own.cloud_account_id
-			JOIN integration_config_values sk ON sk.integration_id = s.id AND sk.name = 'datasource_key' AND sk.value = dk.value || ':ssh'
-			WHERE s.type = 'ssh' AND s.status = 'enabled')
-		  AND NOT EXISTS (
-			SELECT 1 FROM cloud_resourses r
-			WHERE r.tenant = i.tenant_id
-			  AND r.account = own.cloud_account_id
-			  AND r.resourse_id LIKE 'vm-%')`)
+// RecentlySwept reports whether the account was swept or scanned within the
+// last few minutes: a vm-<ip> row seen by a sweep, or a scan attempt started.
+// The agent-connect trigger skips such an account, so reconnect loops and
+// duplicate agents on one key cannot re-inventory the network every time.
+func RecentlySwept(dbms *database.DatabaseManager, accountID string) (bool, error) {
+	var recent bool
+	err := dbms.Db.Get(&recent, `
+		SELECT EXISTS (
+			SELECT 1 FROM cloud_resourses
+			WHERE account = $1 AND resourse_id LIKE 'vm-%' AND last_seen > now() - $2::interval
+		) OR EXISTS (
+			SELECT 1 FROM vm_scan_status
+			WHERE cloud_account_id = $1 AND scanned_at > now() - $2::interval
+		)`, accountID, recentSweepWindow)
 	if err != nil {
-		return nil, fmt.Errorf("vmpackage: list first-sweep datasources: %w", err)
+		return false, fmt.Errorf("vmpackage: recent sweep check: %w", err)
 	}
-
-	datasources := make([]DiscoveryDatasource, 0, len(rows))
-	for _, r := range rows {
-		labels, ok := eligibleDiscoveryLabels(r.Labels)
-		if !ok {
-			continue
-		}
-		if cidrAddressCount(labels.AllowedCIDRs, firstSweepMaxAddresses) > firstSweepMaxAddresses {
-			continue
-		}
-		datasources = append(datasources, DiscoveryDatasource{
-			IntegrationID:   r.IntegrationID,
-			TenantID:        r.TenantID,
-			AccountID:       r.AccountID,
-			TargetAccountID: r.TargetAccountID.String,
-			Labels:          labels,
-		})
-	}
-	return datasources, nil
+	return recent, nil
 }
