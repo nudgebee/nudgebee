@@ -759,6 +759,37 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 			}
 			ctx.GetLogger().Info("cron: vm vulnerability scan queued", "queued", queued, "failed", failed)
 			c.JSON(200, gin.H{"status": "ok", "queued": queued, "failed": failed})
+		case "VM Discovery First Sweep":
+			// Sweeps discovery datasources registered in the last day that
+			// have no VM rows yet, so a newly connected agent lists its hosts
+			// within minutes instead of at the next daily scan. The list is
+			// self-limiting: a datasource drops out once its first sweep files
+			// a row (see vmpackage.ListFirstSweepDatasources).
+			dbManager, err := database.GetDatabaseManager(database.Metastore)
+			if err != nil {
+				ctx.GetLogger().Error("cron: failed to get database manager", "error", err)
+				c.JSON(500, gin.H{"status": "error", "message": "Failed to initialize database"})
+				return
+			}
+			datasources, err := vmpackage.ListFirstSweepDatasources(dbManager)
+			if err != nil {
+				ctx.GetLogger().Error("cron: failed to list first-sweep discovery datasources", "error", err)
+				c.JSON(500, gin.H{"status": "error", "message": "Failed to list discovery datasources"})
+				return
+			}
+			queued, failed := 0, 0
+			for _, ds := range datasources {
+				if err := vmqueue.PublishVMScan(ctx.GetContext(), ds.IntegrationID, ds.TenantID, ds.AccountID, "first_sweep"); err != nil {
+					ctx.GetLogger().Error("cron: failed to publish first vm sweep", "integration_id", ds.IntegrationID, "error", err)
+					failed++
+					continue
+				}
+				queued++
+			}
+			if queued > 0 || failed > 0 {
+				ctx.GetLogger().Info("cron: vm first sweep queued", "queued", queued, "failed", failed)
+			}
+			c.JSON(200, gin.H{"status": "ok", "queued": queued, "failed": failed})
 		case "VM Scan Status Sweep":
 			// Deliberately its own, independently-scheduled (every 5
 			// minutes, see cron_triggers.yaml) job rather than riding on

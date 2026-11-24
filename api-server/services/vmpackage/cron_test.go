@@ -199,7 +199,7 @@ func TestFindOrCreateVMResource_Existing(t *testing.T) {
 		WithArgs("vm-172.31.0.11", "account-1", "tenant-1").
 		WillReturnRows(rows)
 
-	id, err := findOrCreateVMResource(mockDBManager, "tenant-1", "account-1", "172.31.0.11")
+	id, err := findOrCreateVMResource(mockDBManager, "tenant-1", "account-1", "172.31.0.11", vmSourceInventory)
 	require.NoError(t, err)
 	assert.Equal(t, "resource-1", id)
 }
@@ -216,7 +216,7 @@ func TestFindOrCreateVMResource_CreatesWhenMissing(t *testing.T) {
 		WithArgs("vm-172.31.0.12", "account-1", "tenant-1").
 		WillReturnRows(rows)
 
-	id, err := findOrCreateVMResource(mockDBManager, "tenant-1", "account-1", "172.31.0.12")
+	id, err := findOrCreateVMResource(mockDBManager, "tenant-1", "account-1", "172.31.0.12", vmSourceInventory)
 	require.NoError(t, err)
 	assert.Equal(t, "resource-new", id)
 }
