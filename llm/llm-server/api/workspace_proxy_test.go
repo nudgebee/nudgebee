@@ -29,6 +29,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Cross-account access is on, as for a tenant with no flag row.
+func init() {
+	common.StubCrossAccountReader(func(string) (bool, error) { return true, nil })
+}
+
 func TestAuthorizeWorkspaceRequest(t *testing.T) {
 	// Setup config
 	config.Config.LlmServerJwtSecret = "test-secret"

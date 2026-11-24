@@ -333,3 +333,11 @@ func TestSpendForecast(t *testing.T) {
 		assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
 	})
 }
+
+func TestSpendForecastAllAccountsReadsOnlyOwnAccountWhenCrossAccountIsOff(t *testing.T) {
+	stubCrossAccount(t, false)
+	resp, input := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"scope": "all_accounts"}, `[]`)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+	assert.Equal(t, map[string]any{"account_id": map[string]any{"_eq": "acc-1"}}, input["where"])
+	assert.Contains(t, resp.Data, "Cross-account access is turned off")
+}

@@ -2,13 +2,31 @@ package tools
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"nudgebee/llm/common"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
 )
+
+// TestMain runs the package with cross-account access on, as a tenant with no
+// flag row has it; tests of the turned-off path stub it themselves.
+func TestMain(m *testing.M) {
+	restore := common.StubCrossAccountReader(func(string) (bool, error) { return true, nil })
+	code := m.Run()
+	restore()
+	os.Exit(code)
+}
+
+// stubCrossAccount sets the tenant's cross-account access for one test.
+func stubCrossAccount(t *testing.T, allowed bool) {
+	t.Helper()
+	restore := common.StubCrossAccountReader(func(string) (bool, error) { return allowed, nil })
+	t.Cleanup(restore)
+}
 
 func TestDelegatedTargetIdentityCannotMoveAfterApproval(t *testing.T) {
 	ctx := core.NbToolContext{QueryConfig: core.NBQueryConfig{DelegatedTarget: &core.ExecutionTarget{Provider: "aws", Name: "aws-prod", AccountID: "original-id"}}}
@@ -329,4 +347,34 @@ func TestStampExecutedTarget_AgentInput(t *testing.T) {
 	require.NotContains(t, got.AdditionalDetails, core.MetadataExecutedTarget, "the conversation's own cluster")
 	got = StampExecutedTarget(core.NBToolResponse{Status: core.NBToolResponseStatusSuccess}, nil, agent, ctx, `{"command":"cpu trend"}`)
 	require.NotContains(t, got.AdditionalDetails, core.MetadataExecutedTarget, "no target")
+}
+
+func TestResolveCallTargetRefusesAnotherAccountWhenCrossAccountIsOff(t *testing.T) {
+	const account = "own-id"
+	clusters := []core.ToolConfig{
+		{Name: "k8s-own", Values: []core.ToolConfigValue{{Name: "id", Value: account}}},
+		{Name: "k8s-other", Values: []core.ToolConfigValue{{Name: "id", Value: "other-id"}}},
+	}
+	cacheShellTargets(t, account, ToolExecuteKubectlCommand, clusters[:1])
+	cacheTenantClusters(t, "tenant", clusters)
+	ctx := core.NbToolContext{
+		Ctx:         security.NewRequestContextForTenantAccountAdmin("tenant", "user", []string{account, "other-id"}),
+		AccountId:   account,
+		QueryConfig: core.NBQueryConfig{DelegatedTarget: &core.ExecutionTarget{Provider: "kubernetes", Name: "k8s-other"}},
+	}
+
+	resolved, err := ResolveCallTarget(ctx, core.NBToolCallRequest{})
+	require.NoError(t, err)
+	require.Equal(t, "other-id", resolved.TargetAccountId)
+
+	stubCrossAccount(t, false)
+	_, err = ResolveCallTarget(ctx, core.NBToolCallRequest{})
+	require.Error(t, err, "a handed target on another account is refused")
+
+	// A target already bound to an account id, with no caller context, is refused too.
+	bound := ctx
+	bound.Ctx = nil
+	bound.QueryConfig.DelegatedTarget = &core.ExecutionTarget{Provider: "kubernetes", Name: "k8s-other", AccountID: "other-id"}
+	_, err = ResolveCallTarget(bound, core.NBToolCallRequest{})
+	require.Error(t, err)
 }

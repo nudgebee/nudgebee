@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"nudgebee/llm/common"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
 	"nudgebee/llm/workspace"
@@ -396,6 +397,88 @@ func RequestedShellTargetFromCall(req core.NBToolCallRequest) (string, string, e
 // database.
 var TenantAccountLister = core.ListTenantAccountToolConfigs
 
+// tenantAccountTargets is TenantAccountLister narrowed to the origin account
+// when the tenant has cross-account access turned off. The flag is read only
+// when the listing holds another account.
+func tenantAccountTargets(ctx *security.RequestContext, origin string, tool core.NBTool) ([]core.ToolConfig, error) {
+	visible, _, err := splitTenantAccountTargets(ctx, origin, tool)
+	return visible, err
+}
+
+// splitTenantAccountTargets is tenantAccountTargets that also returns the other
+// accounts' targets it left out because cross-account access is turned off.
+func splitTenantAccountTargets(ctx *security.RequestContext, origin string, tool core.NBTool) (visible, withheld []core.ToolConfig, err error) {
+	all, err := TenantAccountLister(ctx, tool)
+	if err != nil {
+		return nil, nil, err
+	}
+	own := make([]core.ToolConfig, 0, 1)
+	for _, c := range all {
+		if TargetAccountID(c) == origin {
+			own = append(own, c)
+		}
+	}
+	for _, c := range all {
+		allowed, err := mayCross(ctx, origin, TargetAccountID(c))
+		if err != nil {
+			ctx.GetLogger().Warn("tools: cross-account setting unreadable; listing this account only", "error", err, "account_id", origin)
+			return own, nil, nil
+		}
+		if allowed {
+			visible = append(visible, c)
+		} else {
+			withheld = append(withheld, c)
+		}
+	}
+	return visible, withheld, nil
+}
+
+// withheldTargetError is the cross-account refusal when requested names, by
+// name, shell-safe name or account number, a target the caller could read
+// that was withheld because cross-account access is turned off; nil otherwise.
+func withheldTargetError(ctx *security.RequestContext, withheld []core.ToolConfig, toolName, noun, requested string) error {
+	for _, c := range withheld {
+		if !security.ToolPathAccountAccess(ctx, TargetAccountID(c), TargetModule(toolName), security.SecurityAccessTypeRead) {
+			continue
+		}
+		number := targetAccountNumber(c)
+		if strings.EqualFold(c.Name, requested) || strings.EqualFold(shellSafeKubernetesContext(c.Name), requested) || number != "" && strings.EqualFold(number, requested) {
+			return fmt.Errorf("%s %q is on another account: %w", noun, requested, common.ErrCrossAccountDisabled)
+		}
+	}
+	return nil
+}
+
+// callerTenant is the caller's tenant, "" when the context has none (the
+// cross-account checks then resolve it from the account).
+func callerTenant(ctx *security.RequestContext) string {
+	if ctx != nil && ctx.GetSecurityContext() != nil {
+		return ctx.GetSecurityContext().GetTenantId()
+	}
+	return ""
+}
+
+// crossAccountAllowed reads the caller's tenant flag; with no tenant in the
+// context, the tenant is resolved from accountID. A failed read is logged here
+// so callers that fall back to this account need not.
+func crossAccountAllowed(ctx *security.RequestContext, accountID string) (bool, error) {
+	allowed, err := common.CrossAccountAllowedFor(callerTenant(ctx), accountID)
+	if err != nil && ctx != nil {
+		ctx.GetLogger().Warn("tools: cross-account setting unreadable; staying on this account", "error", err, "account_id", accountID)
+	}
+	return allowed, err
+}
+
+// mayCross is common.MayCross for the caller's tenant.
+func mayCross(ctx *security.RequestContext, from, to string) (bool, error) {
+	return common.MayCross(callerTenant(ctx), from, to)
+}
+
+// CheckCrossAccount refuses candidate when work on origin may not use it.
+func CheckCrossAccount(ctx *security.RequestContext, origin, candidate string) error {
+	return common.CheckCrossAccount(callerTenant(ctx), origin, candidate)
+}
+
 // ShellTargetHint returns what a tool's target is called and how a shell
 // command names it, for messages that ask the model to pick one.
 func ShellTargetHint(toolName string) (noun, howTo string) {
@@ -433,7 +516,7 @@ func AccountTargetByName(ctx *security.RequestContext, accountID, toolName, requ
 	noun := targetNoun(toolName)
 	// Not ShellTargetConfigs: that list is narrowed to the conversation's own
 	// account when the conversation was opened on one.
-	all, err := TenantAccountLister(ctx, tool)
+	all, withheld, err := splitTenantAccountTargets(ctx, accountID, tool)
 	if err != nil {
 		return core.ToolConfig{}, fmt.Errorf("%s lookup: %w", noun, err)
 	}
@@ -455,6 +538,9 @@ func AccountTargetByName(ctx *security.RequestContext, accountID, toolName, requ
 	case 1:
 		return byNumber[0], nil
 	case 0:
+		if err := withheldTargetError(ctx, withheld, toolName, noun, requested); err != nil {
+			return core.ToolConfig{}, err
+		}
 		sortNames(names)
 		return core.ToolConfig{}, fmt.Errorf("%s %q is not connected or you do not have access to it; available %ss: %s", noun, requested, noun, strings.Join(names, ", "))
 	default:
@@ -469,7 +555,7 @@ func AccountTargetByName(ctx *security.RequestContext, accountID, toolName, requ
 
 // KubernetesTargetByName is AccountTargetByName for kubectl clusters.
 func KubernetesTargetByName(ctx *security.RequestContext, accountID, name string) (core.ToolConfig, error) {
-	targets, err := ListKubernetesTargets(ctx, accountID)
+	targets, withheld, err := listAccountTargets(ctx, accountID, ToolExecuteKubectlCommand)
 	if err != nil {
 		return core.ToolConfig{}, err
 	}
@@ -501,6 +587,9 @@ func KubernetesTargetByName(ctx *security.RequestContext, accountID, name string
 		}
 		sortNames(matches)
 		return core.ToolConfig{}, fmt.Errorf("cluster number %q matches several connections (%s); pass the connection name instead", name, strings.Join(matches, ", "))
+	}
+	if err := withheldTargetError(ctx, withheld, ToolExecuteKubectlCommand, "cluster", name); err != nil {
+		return core.ToolConfig{}, err
 	}
 	names := make([]string, 0, len(aliases))
 	for _, target := range aliases {
@@ -586,15 +675,22 @@ func ListKubernetesTargets(ctx *security.RequestContext, accountID string) ([]co
 // tool that the current caller may read. Workspace CLI virtual configuration
 // commands use it without exposing credentials.
 func ListAccountTargets(ctx *security.RequestContext, accountID, toolName string) ([]core.ToolConfig, error) {
+	readable, _, err := listAccountTargets(ctx, accountID, toolName)
+	return readable, err
+}
+
+// listAccountTargets is ListAccountTargets that also returns the other
+// accounts' targets withheld because cross-account access is turned off.
+func listAccountTargets(ctx *security.RequestContext, accountID, toolName string) (readable, withheld []core.ToolConfig, err error) {
 	tool, ok := core.GetNBTool(accountID, toolName)
 	if !ok {
-		return nil, fmt.Errorf("tool %s unavailable", toolName)
+		return nil, nil, fmt.Errorf("tool %s unavailable", toolName)
 	}
-	all, err := TenantAccountLister(ctx, tool)
+	all, withheld, err := splitTenantAccountTargets(ctx, accountID, tool)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	readable := make([]core.ToolConfig, 0, len(all))
+	readable = make([]core.ToolConfig, 0, len(all))
 	for _, candidate := range all {
 		if security.ToolPathAccountAccess(ctx, TargetAccountID(candidate), TargetModule(toolName), security.SecurityAccessTypeRead) {
 			readable = append(readable, candidate)
@@ -603,7 +699,7 @@ func ListAccountTargets(ctx *security.RequestContext, accountID, toolName string
 	sort.Slice(readable, func(i, j int) bool {
 		return strings.ToLower(readable[i].Name) < strings.ToLower(readable[j].Name)
 	})
-	return readable, nil
+	return readable, withheld, nil
 }
 
 // ResolveRequestedTarget picks the target for one call: the conversation's

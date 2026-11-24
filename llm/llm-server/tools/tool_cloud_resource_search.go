@@ -145,6 +145,15 @@ func (r CloudResourceSearchTool) Call(nbRequestContext core.NbToolContext, input
 	// 1. Get Tenant ID from the current Account
 	var tenantId string
 	_ = dbms.Db.Get(&tenantId, "SELECT tenant FROM cloud_accounts WHERE id = $1", nbRequestContext.AccountId)
+	// With cross-account access off, search only this account.
+	scopeNote := ""
+	if tenantId != "" {
+		if allowed, err := crossAccountAllowed(nbRequestContext.Ctx, nbRequestContext.AccountId); err != nil {
+			tenantId, scopeNote = "", " Only this account was searched: whether other accounts may be searched could not be checked."
+		} else if !allowed {
+			tenantId, scopeNote = "", " Only this account was searched: cross-account access is turned off for this tenant."
+		}
+	}
 
 	// 2. Query resources across all accounts in the tenant OR fallback to current account
 	// Require at least one search criterion to avoid returning all cloud resources
@@ -223,7 +232,7 @@ func (r CloudResourceSearchTool) Call(nbRequestContext core.NbToolContext, input
 
 	response := CloudResourceSearchResponse{
 		Resources: resources,
-		Message:   fmt.Sprintf("Found %d cloud resources matching your query.", len(resources)) + cloudCutoffNote(resources),
+		Message:   fmt.Sprintf("Found %d cloud resources matching your query.", len(resources)) + cloudCutoffNote(resources) + scopeNote,
 	}
 
 	// On a miss, bound any live fallback to the regions this account actually uses.

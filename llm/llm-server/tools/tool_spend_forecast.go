@@ -94,6 +94,9 @@ func (t SpendForecastTool) Call(nbCtx core.NbToolContext, input core.NBToolCallR
 		if pinned {
 			scope = spendForecastScopeAccount
 			note = "This run has no person behind it (an alert investigation or a background task), so it reads only its own account. "
+		} else if allowed, err := crossAccountAllowed(nbCtx.Ctx, nbCtx.AccountId); err != nil || !allowed {
+			scope = spendForecastScopeAccount
+			note = "Cross-account access is turned off for this tenant, so this reads only this conversation's account. "
 		}
 	}
 	accountID := ""

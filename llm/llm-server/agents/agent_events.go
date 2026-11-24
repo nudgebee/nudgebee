@@ -1230,6 +1230,9 @@ func summaryAccountID(nbRequestContext toolcore.NbToolContext, eventData []event
 	if account == "" || account == own || nbRequestContext.Ctx == nil {
 		return own
 	}
+	if tools.CheckCrossAccount(nbRequestContext.Ctx, own, account) != nil {
+		return own
+	}
 	if sc := nbRequestContext.Ctx.GetSecurityContext(); sc == nil || !sc.HasAccountAccess(account, security.SecurityAccessTypeRead) {
 		return own
 	}

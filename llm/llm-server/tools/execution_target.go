@@ -104,6 +104,9 @@ func ResolveCallTarget(ctx core.NbToolContext, input core.NBToolCallRequest) (co
 	if err != nil {
 		return ctx, err
 	}
+	if err := CheckCrossAccount(ctx.Ctx, ctx.AccountId, accountID); err != nil {
+		return ctx, err
+	}
 	ctx.TargetAccountId = accountID
 	if target != nil && accountID != ctx.AccountId {
 		ctx.ExecutedTarget = &core.ExecutionTarget{Provider: target.Provider, Name: target.Name, AccountID: accountID}

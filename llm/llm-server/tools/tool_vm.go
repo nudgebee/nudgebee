@@ -91,15 +91,36 @@ func VMAccountTargetByName(ctx *security.RequestContext, accountID, requested st
 		WHERE tenant = $1 AND status = 'active' AND account_type = 'vm' ORDER BY account_name`, tenantID); err != nil {
 		return core.ToolConfig{}, fmt.Errorf("vm account lookup: %w", err)
 	}
-	names := make([]string, 0, len(accounts))
+	var own []string
+	others := accounts[:0:0]
 	for _, a := range accounts {
 		if !security.ToolPathAccountAccess(ctx, a.ID, "cloud", security.SecurityAccessTypeRead) {
 			continue
 		}
 		if strings.EqualFold(a.Name, requested) {
+			if err := CheckCrossAccount(ctx, accountID, a.ID); err != nil {
+				return core.ToolConfig{}, fmt.Errorf("VM account %q: %w", requested, err)
+			}
 			return core.ToolConfig{Name: a.Name, Values: []core.ToolConfigValue{{Name: "id", Value: a.ID}}}, nil
 		}
-		names = append(names, a.Name)
+		if a.ID == accountID {
+			own = append(own, a.Name)
+		} else {
+			others = append(others, a)
+		}
+	}
+	names := own
+	for _, a := range others {
+		allowed, err := mayCross(ctx, accountID, a.ID)
+		if err != nil {
+			return core.ToolConfig{}, fmt.Errorf("vm account lookup: %w", err)
+		}
+		if allowed {
+			names = append(names, a.Name)
+		}
+	}
+	if len(names) > len(own) {
+		sortNames(names)
 	}
 	if len(names) == 0 {
 		return core.ToolConfig{}, fmt.Errorf("VM account %q is not connected or you do not have access to it; no VM accounts are available to you", requested)

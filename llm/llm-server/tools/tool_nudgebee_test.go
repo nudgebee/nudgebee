@@ -1143,3 +1143,62 @@ func TestFormatNudgebeeDocsResultsNotesCutOffs(t *testing.T) {
 		assert.NotContains(t, data, "Note:")
 	})
 }
+
+func TestNudgebeeToolsStayOnOwnAccountWhenCrossAccountIsOff(t *testing.T) {
+	stubCrossAccount(t, false)
+	var got map[string]map[string]any
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		if got == nil {
+			got = map[string]map[string]any{}
+		}
+		if where, ok := input["where"].(map[string]any); ok {
+			got[action] = where
+		}
+		return http.StatusOK, `{"rows":[]}`
+	})
+	defer cleanup()
+	ctx := newTriageToolContext("acc-1")
+
+	_, err := NudgebeeAccountsListTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{}})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"_eq": "acc-1"}, got["accounts_list"]["id"])
+
+	resp, err := NudgebeeAccountGetTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"id": "acc-2"}})
+	require.NoError(t, err)
+	assert.Equal(t, core.NBToolResponseStatusError, resp.Status, "another account is refused")
+
+	_, err = NudgebeeNotificationDeliveriesListTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{}})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"_eq": "acc-1"}, got["notifications_list_deliveries"]["account_id"])
+
+	_, err = NudgebeeNotificationRulesListTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{}})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"_contains": `["acc-1"]`}, got["notifications_list_rules"]["account_ids"], "a JSON literal, as the query layer expects")
+
+	prev := integrationsLinkedOnlyElsewhere
+	integrationsLinkedOnlyElsewhere = func(string) ([]string, error) { return []string{"int-elsewhere"}, nil }
+	t.Cleanup(func() { integrationsLinkedOnlyElsewhere = prev })
+	_, err = NudgebeeIntegrationsListTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{}})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"_not_in": []any{"int-elsewhere"}}, got["integrations_list"]["id"], "only integrations linked only to other accounts are hidden")
+	_, err = NudgebeeIntegrationsCountTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{}})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"_not_in": []any{"int-elsewhere"}}, got["integrations_aggregate"]["id"])
+	resp, err = NudgebeeIntegrationGetStatusTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"id": "INT-ELSEWHERE"}})
+	require.NoError(t, err)
+	assert.Equal(t, core.NBToolResponseStatusError, resp.Status, "an integration linked only to other accounts is refused")
+	resp, err = NudgebeeIntegrationDiagnoseTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"id": "int-elsewhere"}})
+	require.NoError(t, err)
+	assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
+	delete(got, "integrations_list")
+	resp, err = NudgebeeIntegrationGetStatusTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"id": "int-tenant"}})
+	require.NoError(t, err)
+	assert.NotEqual(t, core.NBToolResponseStatusError, resp.Status, "an integration linked here or to no account is shown")
+	assert.Equal(t, map[string]any{"_eq": "int-tenant"}, got["integrations_list"]["id"])
+
+	integrationsLinkedOnlyElsewhere = func(string) ([]string, error) { return nil, nil }
+	delete(got, "integrations_list")
+	_, err = NudgebeeIntegrationsListTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{}})
+	require.NoError(t, err)
+	assert.NotContains(t, got["integrations_list"], "id", "nothing linked elsewhere: nothing hidden")
+}

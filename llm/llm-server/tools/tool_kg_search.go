@@ -133,6 +133,9 @@ func (t KGSearchNodesTool) Call(nbCtx core.NbToolContext, input core.NBToolCallR
 	if data := nbCtx.DataAccountID(); data != nbCtx.AccountId && len(parsed.AccountIDs) == 0 {
 		parsed.AccountIDs = []string{data}
 	}
+	if allowed, err := crossAccountAllowed(nbCtx.Ctx, nbCtx.AccountId); err != nil || !allowed {
+		parsed.AccountIDs = []string{nbCtx.AccountId}
+	}
 
 	// Fetch the tenant's cloud_account map exactly once. We need it for two
 	// things and previously hit the DB twice: (a) resolving friendly account

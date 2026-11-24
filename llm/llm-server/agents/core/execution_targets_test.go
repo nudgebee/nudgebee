@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"nudgebee/llm/common"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
@@ -16,6 +17,8 @@ import (
 // one, so the package's tests use an empty block unless a test sets its own.
 func init() {
 	renderExecutionTargetsBlock = func(*security.RequestContext, NBAgentRequest, []toolcore.NBTool) string { return "" }
+	// Cross-account access is on, as for a tenant with no flag row.
+	common.StubCrossAccountReader(func(string) (bool, error) { return true, nil })
 }
 
 func TestExecutionTargetsBlockReachesHumanMessage(t *testing.T) {

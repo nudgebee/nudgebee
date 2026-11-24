@@ -7,11 +7,13 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"nudgebee/llm/common"
 	"nudgebee/llm/knowledge"
 
 	"nudgebee/llm/security"
@@ -772,6 +774,76 @@ func nudgebeeToolResponse(nbCtx core.NbToolContext, toolName string, action stri
 	return triageResponse(data), nil
 }
 
+// ownAccountOnly narrows an accounts query to the conversation's account when
+// the tenant has cross-account access turned off.
+func ownAccountOnly(nbCtx core.NbToolContext, where map[string]any) error {
+	return ownAccountColumn(nbCtx, where, "id")
+}
+
+// ownAccountColumn pins where[column] to the conversation's account when the
+// tenant has cross-account access turned off, refusing a query that names
+// another account.
+func ownAccountColumn(nbCtx core.NbToolContext, where map[string]any, column string) error {
+	if allowed, err := crossAccountAllowed(nbCtx.Ctx, nbCtx.AccountId); err == nil && allowed {
+		return nil
+	}
+	if existing, named := where[column].(map[string]any); named {
+		if id, _ := existing["_eq"].(string); !strings.EqualFold(id, nbCtx.AccountId) {
+			return common.ErrCrossAccountDisabled
+		}
+	}
+	where[column] = map[string]any{"_eq": nbCtx.AccountId}
+	return nil
+}
+
+// integrationsLinkedOnlyElsewhere lists the tenant's integrations linked to
+// other accounts and not to accountID. A variable so tests need no database.
+var integrationsLinkedOnlyElsewhere = func(accountID string) ([]string, error) {
+	dbms, err := common.GetDatabaseManager(common.Metastore)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	err = dbms.Db.Select(&ids, `SELECT DISTINCT ia.integration_id::text
+		FROM integrations_cloud_accounts ia
+		JOIN integrations i ON i.id = ia.integration_id
+		WHERE i.tenant_id IN (SELECT tenant FROM cloud_accounts WHERE id = $1::uuid)
+		  AND ia.cloud_account_id <> $1::uuid
+		  AND NOT EXISTS (SELECT 1 FROM integrations_cloud_accounts own WHERE own.integration_id = ia.integration_id AND own.cloud_account_id = $1::uuid)`, accountID)
+	return ids, err
+}
+
+// ownIntegrationsOnly narrows an integrations query when the tenant has
+// cross-account access turned off: integrations linked only to other accounts
+// are hidden, while those linked to the conversation's account or to no
+// account stay visible. A query that names a hidden integration by id is
+// refused.
+func ownIntegrationsOnly(nbCtx core.NbToolContext, where map[string]any) error {
+	if allowed, err := crossAccountAllowed(nbCtx.Ctx, nbCtx.AccountId); err == nil && allowed {
+		return nil
+	}
+	hidden, err := integrationsLinkedOnlyElsewhere(nbCtx.AccountId)
+	if err != nil {
+		return fmt.Errorf("nudgebee: list integrations linked only to other accounts: %w", err)
+	}
+	if named, ok := where["id"].(map[string]any); ok {
+		if id, isEq := named["_eq"].(string); isEq {
+			if slices.ContainsFunc(hidden, func(other string) bool { return strings.EqualFold(other, id) }) {
+				return fmt.Errorf("integration %q is linked only to other accounts: %w", id, common.ErrCrossAccountDisabled)
+			}
+			return nil
+		}
+		if len(hidden) > 0 {
+			named["_not_in"] = hidden
+		}
+		return nil
+	}
+	if len(hidden) > 0 {
+		where["id"] = map[string]any{"_not_in": hidden}
+	}
+	return nil
+}
+
 type NudgebeeAccountsListTool struct{}
 
 func (NudgebeeAccountsListTool) Name() string             { return ToolNudgebeeAccountsList }
@@ -800,6 +872,9 @@ func (t NudgebeeAccountsListTool) Call(nbCtx core.NbToolContext, input core.NBTo
 	}
 	if value := nudgebeeStringArg(input, "name"); value != "" {
 		where["account_name"] = map[string]any{"_ilike": "%" + value + "%"}
+	}
+	if err := ownAccountOnly(nbCtx, where); err != nil {
+		return triageErrorResponse(err), nil
 	}
 	return nudgebeeToolResponse(nbCtx, t.Name(), "accounts_list", map[string]any{
 		"columns": nudgebeeAccountColumns,
@@ -836,6 +911,9 @@ func (t NudgebeeAccountsCountTool) Call(nbCtx core.NbToolContext, input core.NBT
 	if value := nudgebeeStringArg(input, "cloud_provider"); value != "" {
 		where["cloud_provider"] = map[string]any{"_eq": value}
 	}
+	if err := ownAccountOnly(nbCtx, where); err != nil {
+		return triageErrorResponse(err), nil
+	}
 	columns := []string{"count"}
 	query := map[string]any{"columns": columns, "where": where}
 	if groupBy := nudgebeeStringArg(input, "group_by"); groupBy == "status" || groupBy == "cloud_provider" {
@@ -869,6 +947,9 @@ func (t NudgebeeAccountGetTool) Call(nbCtx core.NbToolContext, input core.NBTool
 		where["account_name"] = map[string]any{"_eq": name}
 	} else {
 		return triageErrorResponse(errors.New("nudgebee_account_get requires id or name")), nil
+	}
+	if err := ownAccountOnly(nbCtx, where); err != nil {
+		return triageErrorResponse(err), nil
 	}
 	return nudgebeeToolResponse(nbCtx, t.Name(), "accounts_list", map[string]any{
 		"columns": nudgebeeAccountColumns, "where": where, "limit": 1,
@@ -909,6 +990,9 @@ func (t NudgebeeIntegrationsListTool) Call(nbCtx core.NbToolContext, input core.
 	}
 	if value := nudgebeeStringArg(input, "name"); value != "" {
 		where["name"] = map[string]any{"_ilike": "%" + value + "%"}
+	}
+	if err := ownIntegrationsOnly(nbCtx, where); err != nil {
+		return triageErrorResponse(err), nil
 	}
 
 	defaultLimit := 20
@@ -989,6 +1073,9 @@ func (t NudgebeeIntegrationsCountTool) Call(nbCtx core.NbToolContext, input core
 	for k, v := range typeFilters {
 		where[k] = v
 	}
+	if err := ownIntegrationsOnly(nbCtx, where); err != nil {
+		return triageErrorResponse(err), nil
+	}
 	query := map[string]any{"columns": []string{"count"}, "where": where}
 	if groupBy := nudgebeeStringArg(input, "group_by"); groupBy == "status" || groupBy == "type" {
 		query["columns"] = []string{groupBy, "count"}
@@ -1025,6 +1112,9 @@ func (t NudgebeeIntegrationGetStatusTool) Call(nbCtx core.NbToolContext, input c
 	} else {
 		return triageErrorResponse(errors.New("nudgebee_integration_get_status requires id or name")), nil
 	}
+	if err := ownIntegrationsOnly(nbCtx, where); err != nil {
+		return triageErrorResponse(err), nil
+	}
 	return nudgebeeToolResponse(nbCtx, t.Name(), "integrations_list", map[string]any{
 		"columns": []string{"id", "name", "type", "status", "updated_at"},
 		"where":   where,
@@ -1060,6 +1150,9 @@ func (NudgebeeIntegrationDiagnoseTool) Call(nbCtx core.NbToolContext, input core
 	integrationID := nudgebeeStringArg(input, "id")
 	if integrationID == "" {
 		return triageErrorResponse(errors.New("nudgebee_integration_diagnose requires an exact integration id")), nil
+	}
+	if err := ownIntegrationsOnly(nbCtx, map[string]any{"id": map[string]any{"_eq": integrationID}}); err != nil {
+		return triageErrorResponse(err), nil
 	}
 	data, err := doApiServerActionRequest(nbCtx, "/rpc/integration", "integrations_diagnose_connection", "", map[string]any{
 		"request": map[string]any{"integration_id": integrationID},
@@ -1136,6 +1229,9 @@ func (t NudgebeeNotificationDeliveriesListTool) Call(nbCtx core.NbToolContext, i
 			hours = 24
 		}
 		where["created_at"] = map[string]any{"_gte": time.Now().UTC().Add(-time.Duration(hours) * time.Hour).Format(time.RFC3339)}
+	}
+	if err := ownAccountColumn(nbCtx, where, "account_id"); err != nil {
+		return triageErrorResponse(err), nil
 	}
 	limit := nudgebeeLimit(input, 20)
 
@@ -1265,6 +1361,10 @@ func (t NudgebeeNotificationRulesListTool) Call(nbCtx core.NbToolContext, input 
 	where := map[string]any{}
 	if name := nudgebeeStringArg(input, "name"); name != "" {
 		where["name"] = map[string]any{"_ilike": "%" + name + "%"}
+	}
+	if allowed, err := crossAccountAllowed(nbCtx.Ctx, nbCtx.AccountId); err != nil || !allowed {
+		// The query layer binds _contains as a JSON literal (account_ids @> '["id"]'::jsonb).
+		where["account_ids"] = map[string]any{"_contains": fmt.Sprintf("[%q]", nbCtx.AccountId)}
 	}
 	limit := nudgebeeLimit(input, 100)
 	data, err := doNudgebeeQueryRequest(nbCtx, "notifications_list_rules", map[string]any{

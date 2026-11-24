@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"errors"
 	"nudgebee/llm/common"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
@@ -324,4 +325,87 @@ func TestKubectlContextFlagIgnoresQuotedAndRemoteText(t *testing.T) {
 			require.Equal(t, tc.wantStripped, StripKubectlContextFlag(tc.command))
 		})
 	}
+}
+
+func TestCrossAccountOffKeepsTargetsOnTheOwnAccount(t *testing.T) {
+	const account = "own-id"
+	clusters := []core.ToolConfig{
+		{Name: "k8s-own", Values: []core.ToolConfigValue{{Name: "id", Value: account}}},
+		{Name: "k8s-other", Values: []core.ToolConfigValue{{Name: "id", Value: "other-id"}}},
+	}
+	cacheShellTargets(t, account, ToolExecuteKubectlCommand, clusters[:1])
+	cacheTenantClusters(t, "tenant", clusters)
+	ctx := security.NewRequestContextForTenantAccountAdmin("tenant", "user", []string{account, "other-id"})
+
+	stubCrossAccount(t, false)
+	_, err := KubernetesTargetByName(ctx, account, "k8s-other")
+	require.ErrorIs(t, err, common.ErrCrossAccountDisabled, "a cluster on another account is refused for the switch, not reported as missing")
+	require.NotContains(t, err.Error(), "k8s-own", "the refusal lists no targets")
+	_, err = ResolveRequestedTarget(ctx, account, ToolExecuteHelmCommand, clusters[0], "k8s-other")
+	require.ErrorIs(t, err, common.ErrCrossAccountDisabled, "helm takes the same refusal")
+	_, err = KubernetesTargetByName(ctx, account, "k8s-missing")
+	require.ErrorContains(t, err, "not connected or you do not have access")
+	require.NotContains(t, err.Error(), "k8s-other", "a missing cluster's error never names another account's cluster")
+	listed, err := ListKubernetesTargets(ctx, account)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, "k8s-own", listed[0].Name)
+	require.NotContains(t, RenderExecutionTargets(ctx, account, nil, []string{ToolExecuteKubectlCommand}), "k8s-other",
+		"the prompt does not offer another account's cluster")
+
+	capture := &targetWorkspaceCapture{}
+	tool := KubectlExecuteTool{workspaceManager: capture}
+	nbCtx := core.NewNbToolContext(ctx, tool, account, "user", "conversation", "message", "agent", "", nil, "",
+		core.NBQueryConfig{ToolConfigs: map[string]string{ToolExecuteKubectlCommand: "k8s-own"}}, "call")
+	_, err = tool.Call(nbCtx, core.NBToolCallRequest{Command: "kubectl --context k8s-other get pods"})
+	require.Error(t, err)
+	require.Empty(t, capture.command, "nothing ran on the other cluster")
+
+	stubCrossAccount(t, true)
+	got, err := KubernetesTargetByName(ctx, account, "k8s-other")
+	require.NoError(t, err, "with the flag on another account's cluster still resolves")
+	require.Equal(t, "other-id", TargetAccountID(got))
+}
+
+func TestCrossAccountOffRefusesAnotherAccountsCloudAccountByName(t *testing.T) {
+	const account = "aws-own-id"
+	accounts := []core.ToolConfig{
+		{Name: "aws-own", Values: []core.ToolConfigValue{{Name: "id", Value: account}, {Name: "account_number", Value: "111111111111"}}},
+		{Name: "aws-prod", Values: []core.ToolConfigValue{{Name: "id", Value: "aws-prod-id"}, {Name: "account_number", Value: "222222222222"}}},
+		{Name: "aws-secret", Values: []core.ToolConfigValue{{Name: "id", Value: "aws-secret-id"}}},
+	}
+	StubTenantAccounts(t, "tenant", map[string][]core.ToolConfig{ToolExecuteAwsCliCommand: accounts})
+	ctx := security.NewRequestContextForTenantAccountAdmin("tenant", "user", []string{account, "aws-prod-id"})
+
+	got, err := AccountTargetByName(ctx, account, ToolExecuteAwsCliCommand, "aws-prod")
+	require.NoError(t, err, "with the flag on another account still resolves")
+	require.Equal(t, "aws-prod-id", TargetAccountID(got))
+
+	stubCrossAccount(t, false)
+	for _, requested := range []string{"aws-prod", "222222222222"} {
+		_, err = AccountTargetByName(ctx, account, ToolExecuteAwsCliCommand, requested)
+		require.ErrorIs(t, err, common.ErrCrossAccountDisabled, requested)
+	}
+	_, err = AccountTargetByName(ctx, account, ToolExecuteAwsCliCommand, "aws-secret")
+	require.ErrorContains(t, err, "not connected or you do not have access", "an account the caller cannot read is not confirmed")
+	require.NotContains(t, err.Error(), "aws-prod", "the list of available accounts stays on this account")
+	got, err = AccountTargetByName(ctx, account, ToolExecuteAwsCliCommand, "aws-own")
+	require.NoError(t, err)
+	require.Equal(t, account, TargetAccountID(got))
+}
+
+func TestOwnAccountTargetsNeedNoFlagRead(t *testing.T) {
+	const account = "only-own-id"
+	own := []core.ToolConfig{{Name: "k8s-own", Values: []core.ToolConfigValue{{Name: "id", Value: account}}}}
+	cacheShellTargets(t, account, ToolExecuteKubectlCommand, own)
+	cacheTenantClusters(t, "tenant", own)
+	reads := 0
+	restore := common.StubCrossAccountReader(func(string) (bool, error) { reads++; return false, errors.New("flag store down") })
+	t.Cleanup(restore)
+	ctx := security.NewRequestContextForTenantAccountAdmin("tenant", "user", []string{account})
+
+	listed, err := ListKubernetesTargets(ctx, account)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Zero(t, reads, "a tenant with only this account's cluster never reads the flag")
 }
