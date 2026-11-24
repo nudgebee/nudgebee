@@ -11,6 +11,7 @@ import (
 	"nudgebee/services/internal/database"
 	"nudgebee/services/internal/database/models"
 	"nudgebee/services/security"
+	"nudgebee/services/tenant"
 	"slices"
 	"sort"
 	"strings"
@@ -1086,7 +1087,8 @@ func (s *Service) BuildGraphs(ctx *security.RequestContext, req *BuildRequest) (
 	// node slice, so without this a partial build would silently drop every edge
 	// that crosses out of the rebuilt accounts.
 	// ========================================================================
-	if req.Partial {
+	// Which other accounts' nodes are loaded is only known after the load, so this asks the tenant-wide switch.
+	if req.Partial && tenant.CrossAccountAllowedOrLog(ctx, req.TenantID) {
 		contextNodes, ids, err := s.loadContextNodes(req.TenantID, req.AccountIDs)
 		if err != nil {
 			// Fatal for a partial build: continuing would compute an edge set that
@@ -1356,6 +1358,16 @@ func (s *Service) BuildGraphs(ctx *security.RequestContext, req *BuildRequest) (
 	// contextIDs is empty and ownNodes is the whole slice; for a partial build the
 	// other accounts' context rows are withheld from SaveNodes (but still handed to
 	// SaveEdges as the endpoint universe — see saveGraphToDB).
+	crossPairs := map[[2]string]bool{}
+	unifiedGraph.Edges = dropCrossAccountEdges(unifiedGraph.Edges, unifiedGraph.Nodes, func(from, to string) bool {
+		pair := [2]string{from, to}
+		allowed, ok := crossPairs[pair]
+		if !ok {
+			allowed = tenant.MayCrossOrLog(ctx, req.TenantID, from, to)
+			crossPairs[pair] = allowed
+		}
+		return allowed
+	})
 	ownNodes := splitOwnNodes(unifiedGraph.Nodes, contextIDs)
 	unifiedGraph.Edges = dropContextOnlyEdges(unifiedGraph.Edges, contextIDs)
 

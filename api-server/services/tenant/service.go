@@ -75,6 +75,7 @@ func init() {
 // write touched.
 func clearFeatureFlagCache() {
 	_ = featureFlagCache.Clear(context.Background())
+	clearCrossAccountLastKnown()
 }
 
 func ListTenants(context *security.RequestContext) ([]models.Tenant, error) {

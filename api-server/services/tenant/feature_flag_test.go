@@ -181,3 +181,115 @@ func TestFeatureFlagChange_DropsCachedValue(t *testing.T) {
 	assert.True(t, IsFeatureEnabledByDefaultForAccount(nil, ffTenant, ffAccount, feature))
 	require.NoError(t, ffMockDB.ExpectationsWereMet())
 }
+
+func stubCrossAccountLookup(t *testing.T, fn func(string) (string, error)) {
+	t.Helper()
+	orig := crossAccountStatusLookup
+	crossAccountStatusLookup = fn
+	t.Cleanup(func() { crossAccountStatusLookup = orig })
+}
+
+func TestCrossAccountAllowed(t *testing.T) {
+	cases := []struct {
+		name    string
+		tenant  string
+		status  string
+		err     error
+		allowed bool
+	}{
+		{"no row is on", "00000000-0000-0000-0000-0000000000c1", "", sql.ErrNoRows, true},
+		{"enabled row is on", "00000000-0000-0000-0000-0000000000c2", "enabled", nil, true},
+		{"disabled row is off", "00000000-0000-0000-0000-0000000000c3", "disabled", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stubCrossAccountLookup(t, func(string) (string, error) { return tc.status, tc.err })
+			allowed, err := CrossAccountAllowed(tc.tenant)
+			require.NoError(t, err)
+			assert.Equal(t, tc.allowed, allowed)
+		})
+	}
+}
+
+func TestCrossAccountAllowed_LookupErrorRefusesWithoutKnownValue(t *testing.T) {
+	stubCrossAccountLookup(t, func(string) (string, error) { return "", errors.New("connection refused") })
+	allowed, err := CrossAccountAllowed("00000000-0000-0000-0000-0000000000c4")
+	assert.Error(t, err)
+	assert.False(t, allowed)
+	assert.False(t, CrossAccountAllowedOrLog(nil, "00000000-0000-0000-0000-0000000000c4"))
+}
+
+func TestCrossAccountAllowed_LookupErrorUsesLastKnownValue(t *testing.T) {
+	const tenantID = "00000000-0000-0000-0000-0000000000c5"
+	stubCrossAccountLookup(t, func(string) (string, error) { return "disabled", nil })
+	allowed, err := CrossAccountAllowed(tenantID)
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	_ = featureFlagCache.Clear(context.Background())
+	stubCrossAccountLookup(t, func(string) (string, error) { return "", errors.New("connection refused") })
+	allowed, err = CrossAccountAllowed(tenantID)
+	require.NoError(t, err, "a short outage falls back to the last value read")
+	assert.False(t, allowed)
+}
+
+func TestCrossAccountAllowed_FlagChangeForgetsLastKnownValue(t *testing.T) {
+	const tenantID = "00000000-0000-0000-0000-0000000000c6"
+	stubCrossAccountLookup(t, func(string) (string, error) { return "enabled", nil })
+	_, _ = CrossAccountAllowed(tenantID)
+
+	clearFeatureFlagCache()
+	stubCrossAccountLookup(t, func(string) (string, error) { return "", errors.New("connection refused") })
+	allowed, err := CrossAccountAllowed(tenantID)
+	assert.Error(t, err, "after a flag change the old value must not be reused")
+	assert.False(t, allowed)
+}
+
+func TestCrossAccountAccessIsPrivileged(t *testing.T) {
+	assert.True(t, isPrivilegedFeatureFlag(FEATURE_CROSS_ACCOUNT_ACCESS))
+}
+
+func TestCrossAccountAllowed_EmptyTenantRefuses(t *testing.T) {
+	allowed, err := CrossAccountAllowed("")
+	assert.Error(t, err)
+	assert.False(t, allowed)
+}
+
+func TestMayCross_SameAccountDoesNotReadFlag(t *testing.T) {
+	stubCrossAccountLookup(t, func(string) (string, error) {
+		t.Fatal("flag read for a same-account check")
+		return "", nil
+	})
+	allowed, err := MayCross("00000000-0000-0000-0000-0000000000c7", "acct-a", "acct-a")
+	require.NoError(t, err)
+	assert.True(t, allowed)
+}
+
+func TestMayCross_DifferentAccountsFollowFlag(t *testing.T) {
+	cases := []struct {
+		name    string
+		tenant  string
+		status  string
+		allowed bool
+	}{
+		{"on", "00000000-0000-0000-0000-0000000000c8", "enabled", true},
+		{"off", "00000000-0000-0000-0000-0000000000c9", "disabled", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stubCrossAccountLookup(t, func(string) (string, error) { return tc.status, nil })
+			allowed, err := MayCross(tc.tenant, "acct-a", "acct-b")
+			require.NoError(t, err)
+			assert.Equal(t, tc.allowed, allowed)
+			assert.Equal(t, tc.allowed, MayCrossOrLog(nil, tc.tenant, "acct-a", "acct-b"))
+		})
+	}
+}
+
+func TestMayCross_LookupErrorRefuses(t *testing.T) {
+	stubCrossAccountLookup(t, func(string) (string, error) { return "", errors.New("connection refused") })
+	allowed, err := MayCross("00000000-0000-0000-0000-0000000000ca", "acct-a", "acct-b")
+	assert.Error(t, err)
+	assert.False(t, allowed)
+	assert.False(t, MayCrossOrLog(nil, "00000000-0000-0000-0000-0000000000ca", "acct-a", "acct-b"))
+}
