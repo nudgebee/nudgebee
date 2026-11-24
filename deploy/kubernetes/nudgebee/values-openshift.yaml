@@ -165,10 +165,12 @@ temporal:
     # (3.14) does not delete a subchart's default key on null.
     securityContext: false
 
-# The bundled agent's forwarder: do not pin uid 1000. The agent chart already
-# omits it when the cluster has the SecurityContextConstraints API, so on a real
-# OpenShift cluster this is redundant; only an offline `helm template` (no
-# cluster) shows uid 1000 here, and older Helm (3.14) ignores the null as well.
+# The bundled agent: openshift.enabled makes the agent chart leave the forwarder's
+# uid unset on any render. Detecting the SecurityContextConstraints API does the
+# same on a live cluster, but an offline `helm template` has no API, and Helm 3.14
+# ignores a null override of the subchart's default `kubewatch.runAsUser: 1000`.
+# It also has the agent create its SecurityContextConstraints and the RBAC that
+# lets its service accounts use them (cluster-scoped; needs cluster-admin).
 nudgebee-agent:
-  kubewatch:
-    runAsUser: ~
+  openshift:
+    enabled: true
