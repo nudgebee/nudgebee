@@ -1,6 +1,7 @@
 package vmpackage
 
 import (
+	"database/sql"
 	"fmt"
 	"io"
 	"log/slog"
@@ -168,7 +169,7 @@ func TestFindExistingResourceByMAC_FallsThroughToAzure(t *testing.T) {
 		WithArgs("account-1", "tenant-1", "aa:bb:cc:dd:ee:ff").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("azure-vm-1"))
 
-	id, ok, err := findExistingResourceByMAC(mockDBManager, "account-1", "tenant-1", "aa:bb:cc:dd:ee:ff")
+	id, ok, err := findExistingResourceByMAC(mockDBManager, "", "account-1", "tenant-1", "aa:bb:cc:dd:ee:ff")
 	require.NoError(t, err)
 	assert.True(t, ok)
 	assert.Equal(t, "azure-vm-1", id)
@@ -179,7 +180,7 @@ func TestFindExistingResourceByMAC_NoMatch(t *testing.T) {
 	mock.ExpectQuery("cr.cloud_provider ILIKE 'aws'").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectQuery("vm.cloud_provider ILIKE 'azure'").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
-	_, ok, err := findExistingResourceByMAC(mockDBManager, "account-1", "tenant-1", "aa:bb:cc:dd:ee:ff")
+	_, ok, err := findExistingResourceByMAC(mockDBManager, "", "account-1", "tenant-1", "aa:bb:cc:dd:ee:ff")
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
@@ -191,7 +192,7 @@ func TestFindExistingResourceByIP_ProviderFallbackChain(t *testing.T) {
 	mock.ExpectQuery("vm.cloud_provider ILIKE 'azure'").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("azure-vm-2"))
 
-	id, ok, err := findExistingResourceByIP(mockDBManager, "account-1", "tenant-1", "172.31.0.12")
+	id, ok, err := findExistingResourceByIP(mockDBManager, "", "account-1", "tenant-1", "172.31.0.12")
 	require.NoError(t, err)
 	assert.True(t, ok)
 	assert.Equal(t, "azure-vm-2", id)
@@ -240,8 +241,15 @@ func TestResolveTargets_UnassociatedDatasourceIsNoop(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
+func expectProvider(mock sqlmock.Sqlmock, provider string) {
+	mock.ExpectQuery("SELECT COALESCE\\(cloud_provider, ''\\) FROM cloud_accounts").
+		WithArgs("target-account", "tenant-1").
+		WillReturnRows(sqlmock.NewRows([]string{"cloud_provider"}).AddRow(provider))
+}
+
 func TestResolveTargets_ResolvesFromSweepHostCloudIdentity(t *testing.T) {
 	mock := withMockDB(t)
+	expectProvider(mock, "AWS")
 	mock.ExpectQuery("SELECT id::text FROM cloud_resourses").
 		WithArgs("target-account", "tenant-1", "AWS", "i-0aab26d051729d673").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("resource-existing"))
@@ -260,8 +268,9 @@ func TestResolveTargets_ResolvesFromSweepHostCloudIdentity(t *testing.T) {
 
 func TestResolveTargets_EmptyCloudIdentityFallsThroughToIP(t *testing.T) {
 	mock := withMockDB(t)
-	// Tier 0 skipped (no CloudIdentity), Tier 1 skipped (no MAC), Tier 2 (IP)
-	// tried across all three providers with no match.
+	// Provider unknown: Tier 0 skipped (no CloudIdentity), Tier 1 skipped (no
+	// MAC), Tier 2 (IP) tried across all three providers with no match.
+	mock.ExpectQuery("FROM cloud_accounts").WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery("cr.cloud_provider ILIKE 'aws'").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectQuery("cr.cloud_provider ILIKE 'gcp'").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectQuery("vm.cloud_provider ILIKE 'azure'").WillReturnRows(sqlmock.NewRows([]string{"id"}))
@@ -273,6 +282,7 @@ func TestResolveTargets_EmptyCloudIdentityFallsThroughToIP(t *testing.T) {
 
 func TestResolveTargets_OneHostErrorDoesNotBlockOthers(t *testing.T) {
 	mock := withMockDB(t)
+	expectProvider(mock, "AWS")
 	// Host 1 (172.31.0.11): Tier 2 AWS lookup errors out.
 	mock.ExpectQuery("cr.cloud_provider ILIKE 'aws'").WillReturnError(fmt.Errorf("connection reset"))
 	// Host 2 (172.31.0.12): resolves normally via Tier 0 identity.
@@ -323,4 +333,59 @@ func TestResolveResourceIP_NoneRecoverable(t *testing.T) {
 
 	_, err := resolveResourceIP(mockDBManager, "resource-1", "account-1", "tenant-1")
 	assert.Error(t, err)
+}
+
+// A self-hosted (or Kubernetes) target holds no cloud VMs, so the MAC and IP
+// tiers run no lookups at all: these were the minutes-long tenant scans.
+func TestResolveTargets_SelfHostedTargetSkipsMACAndIPLookups(t *testing.T) {
+	mock := withMockDB(t)
+	expectProvider(mock, "SelfHosted")
+	// No further queries expected.
+
+	resolved := resolveTargets(discardLogger, mockDBManager, "target-account", "own-account", "tenant-1",
+		[]SweepHost{{IP: "192.168.1.20", MAC: "aa:bb:cc:dd:ee:ff"}, {IP: "192.168.1.21"}})
+	assert.Empty(t, resolved)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// An AWS target runs only the AWS lookups, never the Azure or GCP ones.
+func TestResolveTargets_AWSTargetRunsOnlyAWSLookups(t *testing.T) {
+	mock := withMockDB(t)
+	expectProvider(mock, "AWS")
+	mock.ExpectQuery("cr.cloud_provider ILIKE 'aws'").
+		WithArgs("target-account", "tenant-1", "aa:bb:cc:dd:ee:ff").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery("cr.cloud_provider ILIKE 'aws'").
+		WithArgs("target-account", "tenant-1", "10.0.1.5").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("ec2-1"))
+	mock.ExpectQuery("SELECT id::text FROM cloud_resourses WHERE resourse_id").
+		WithArgs("vm-10.0.1.5", "own-account", "tenant-1").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	resolved := resolveTargets(discardLogger, mockDBManager, "target-account", "own-account", "tenant-1",
+		[]SweepHost{{IP: "10.0.1.5", MAC: "aa:bb:cc:dd:ee:ff"}})
+	require.Contains(t, resolved, "10.0.1.5")
+	assert.Equal(t, "ec2-1", resolved["10.0.1.5"].CloudResourceID)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestProviderLookups(t *testing.T) {
+	assert.Equal(t, []string{gcpIPQuery}, ipLookups("gcp"))
+	assert.Empty(t, macLookups("gcp"))
+	assert.Equal(t, []string{azureMACQuery}, macLookups("azure"))
+	assert.Len(t, ipLookups(""), 3, "unknown provider keeps today's full chain")
+	assert.Empty(t, ipLookups("k8s"))
+	assert.Empty(t, macLookups("selfhosted"))
+}
+
+// A database failure reading the provider skips matching instead of running
+// every lookup for every host against a failing database.
+func TestResolveTargets_ProviderReadErrorSkipsMatching(t *testing.T) {
+	mock := withMockDB(t)
+	mock.ExpectQuery("FROM cloud_accounts").WillReturnError(fmt.Errorf("connection reset"))
+
+	resolved := resolveTargets(discardLogger, mockDBManager, "target-account", "own-account", "tenant-1",
+		[]SweepHost{{IP: "10.0.1.5", MAC: "aa:bb:cc:dd:ee:ff"}})
+	assert.Empty(t, resolved)
+	assert.NoError(t, mock.ExpectationsWereMet())
 }
