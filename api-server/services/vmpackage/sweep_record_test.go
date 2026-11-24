@@ -13,7 +13,7 @@ import (
 var testDS = DiscoveryDatasource{IntegrationID: "int-1", TenantID: "tenant-1", AccountID: "account-1"}
 
 func expectSibling(mock sqlmock.Sqlmock, labels string) {
-	mock.ExpectQuery("SELECT i.labels::text\\s+FROM integrations i").
+	mock.ExpectQuery("SELECT COALESCE\\(i.labels::text, ''\\)\\s+FROM integrations i").
 		WithArgs("account-1", "local:lan:ssh").
 		WillReturnRows(sqlmock.NewRows([]string{"labels"}).AddRow(labels))
 }
@@ -57,7 +57,7 @@ func TestRecordSweptSSHHosts_FilesOnlyUnmatchedSSHHosts(t *testing.T) {
 // are filed — existing sweep-only datasources keep today's behaviour.
 func TestRecordSweptSSHHosts_NoSiblingFilesNothing(t *testing.T) {
 	mock := withMockDB(t)
-	mock.ExpectQuery("SELECT i.labels::text\\s+FROM integrations i").
+	mock.ExpectQuery("SELECT COALESCE\\(i.labels::text, ''\\)\\s+FROM integrations i").
 		WithArgs("account-1", "local:lan:ssh").
 		WillReturnError(sql.ErrNoRows)
 

@@ -40,7 +40,7 @@ const firstSweepMaxAddresses = 1024
 func sshAccessPort(dbms *database.DatabaseManager, ownAccountID, datasourceKey string) (int, bool, error) {
 	var labels string
 	err := dbms.Db.Get(&labels, `
-		SELECT i.labels::text
+		SELECT COALESCE(i.labels::text, '')
 		FROM integrations i
 		JOIN integrations_cloud_accounts ica ON ica.integration_id = i.id AND ica.cloud_account_id = $1
 		JOIN integration_config_values k ON k.integration_id = i.id AND k.name = 'datasource_key' AND k.value = $2
@@ -157,7 +157,7 @@ func ListFirstSweepDatasources(dbms *database.DatabaseManager) ([]DiscoveryDatas
 		SELECT i.id::text AS integration_id, i.tenant_id::varchar AS tenant_id,
 		       own.cloud_account_id::varchar AS account_id,
 		       target.cloud_account_id::varchar AS target_account_id,
-		       i.labels::text AS labels
+		       COALESCE(i.labels::text, '') AS labels
 		FROM integrations i
 		JOIN integrations_cloud_accounts own ON own.integration_id = i.id AND own.link_role = 'own'
 		JOIN cloud_accounts ca ON ca.id = own.cloud_account_id AND ca.status = 'active'
@@ -178,8 +178,8 @@ func ListFirstSweepDatasources(dbms *database.DatabaseManager) ([]DiscoveryDatas
 			WHERE s.type = 'ssh' AND s.status = 'enabled')
 		  AND NOT EXISTS (
 			SELECT 1 FROM cloud_resourses r
-			WHERE r.tenant::text = i.tenant_id::text
-			  AND r.account::text = own.cloud_account_id::text
+			WHERE r.tenant = i.tenant_id
+			  AND r.account = own.cloud_account_id
 			  AND r.resourse_id LIKE 'vm-%')`)
 	if err != nil {
 		return nil, fmt.Errorf("vmpackage: list first-sweep datasources: %w", err)
