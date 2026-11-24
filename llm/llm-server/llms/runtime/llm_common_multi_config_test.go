@@ -135,6 +135,31 @@ func TestFetchLLMIntegrationConfigByAccount_UnlinkedTenantDefaultIsUsed(t *testi
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// With cross-account access off, the tenant default still works from every
+// account, even one it is not linked to; a non-default config linked only to
+// other accounts stays out of the picker.
+func TestFetchLLMIntegrationConfigByAccount_CrossAccountOffKeepsTenantDefault(t *testing.T) {
+	t.Cleanup(common.StubCrossAccountReader(func(string) (bool, error) { return false, nil }))
+	t.Cleanup(common.StubAccountTenant(func(string) (string, error) { return "tenant-1", nil }))
+
+	dbManager, mock := mockLLMConfigDB(t)
+	expectSelect(mock, [4]any{"int-a", false, false, false}, [4]any{"int-t", false, false, true})
+	expectConfig(mock, "int-t",
+		[2]string{"llm_provider", "googleai"},
+		[2]string{"llm_provider_api_key", "key-google"})
+
+	cfg, err := fetchLLMIntegrationConfigByAccount(nil, dbManager, "acct-unlinked")
+
+	require.NoError(t, err)
+	require.Equal(t, "googleai", cfg["llm_provider"], "the tenant default is used on an account it is not linked to")
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	require.True(t, llmPickableForAccount(llmCandidate{TenantDefault: true, HasAccounts: true}), "tenant default linked elsewhere")
+	require.False(t, llmPickableForAccount(llmCandidate{HasAccounts: true}), "non-default linked only elsewhere")
+	require.True(t, llmPickableForAccount(llmCandidate{}), "non-default linked to no account")
+	require.True(t, llmPickableForAccount(llmCandidate{Linked: true, HasAccounts: true}), "non-default linked here")
+}
+
 // The account's own default beats the tenant default, so changing the tenant
 // default never re-routes an account that picked a provider.
 func TestFetchLLMIntegrationConfigByAccount_AccountDefaultBeatsTenantDefault(t *testing.T) {

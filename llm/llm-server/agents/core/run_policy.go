@@ -146,6 +146,9 @@ type ToolCall struct {
 	// BoundIntegrationType is the stored type of the integration the call
 	// resolved (toolcore.BoundIntegrationType); set for StartToolCall only.
 	BoundIntegrationType string
+	// BoundIntegrationID is the integration the call resolved; set with
+	// BoundIntegrationType.
+	BoundIntegrationID string
 }
 
 // ToolVerdictKind is how a tool call goes ahead.
