@@ -386,21 +386,20 @@ func ValidateGCPCredentials(ctx context.Context, creds GCPCredentials) Validatio
 		}
 	}
 
-	// If billing data fields are provided, BigQuery billing access is also
-	// critical: the daily spends sync is the sole arbiter of an account's
-	// CONNECTED/NOT_CONNECTED status, so an account that can't query its billing
-	// export onboards "successfully" and then sits permanently disconnected.
-	// Hard-block on a definitive access/config failure (permission denied, table
-	// or dataset not found); transient errors stay non-blocking so a BigQuery
-	// outage can't wall off all onboarding.
+	// If billing data fields are provided, check BigQuery billing access too.
+	// Billing is optional, so a service account that can't read the export is a
+	// non-blocking warning, as Azure cost access is: the account connects
+	// without cost data and the spends sync reports the reason without marking
+	// the account disconnected. Only malformed identifiers block, since they
+	// would be written into the query and can never work.
 	if strings.TrimSpace(creds.BillingDatasetID) != "" && strings.TrimSpace(creds.BillingTableID) != "" {
 		status := PermissionStatus{Permission: PermissionGCPBigQueryBilling}
-		hasAccess, deterministic := checkGCPBigQueryBillingAccess(ctx, creds, &status)
+		hasAccess, invalidInput := checkGCPBigQueryBillingAccess(ctx, creds, &status)
 		status.HasAccess = hasAccess
 		result.PermissionDetails = append(result.PermissionDetails, status)
 		if !hasAccess {
 			result.MissingPermissions = append(result.MissingPermissions, PermissionGCPBigQueryBilling)
-			if deterministic {
+			if invalidInput {
 				result.Success = false
 				result.ErrorMessage = fmt.Sprintf("BigQuery billing access check failed: %s", status.ErrorDetail)
 				return result
@@ -500,11 +499,9 @@ func validateBigQueryIdentifier(value, fieldName string) error {
 // (zero bytes scanned, no cost) against the table, exercising the exact
 // permissions the real sync requires.
 //
-// It returns (hasAccess, deterministic). deterministic is true when the failure
-// is a definitive access/config problem (permission denied, table/dataset not
-// found, bad request) rather than a transient error, so callers can decide
-// whether to hard-block onboarding.
-func checkGCPBigQueryBillingAccess(ctx context.Context, creds GCPCredentials, status *PermissionStatus) (hasAccess bool, deterministic bool) {
+// It returns (hasAccess, invalidInput). invalidInput is true when a billing
+// identifier is malformed, the one failure that blocks onboarding.
+func checkGCPBigQueryBillingAccess(ctx context.Context, creds GCPCredentials, status *PermissionStatus) (hasAccess bool, invalidInput bool) {
 	queryCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
@@ -548,7 +545,7 @@ func checkGCPBigQueryBillingAccess(ctx context.Context, creds GCPCredentials, st
 				"and that the service account has BigQuery access. Error: %v",
 			creds.BillingDatasetID, projectID, err,
 		)
-		return false, isDeterministicGCPError(err)
+		return false, false
 	}
 
 	// Dry-run a query against the table. This validates bigquery.jobs.create and
@@ -579,25 +576,10 @@ func checkGCPBigQueryBillingAccess(ctx context.Context, creds GCPCredentials, st
 				"and verify the table name matches your billing export. Error: %v",
 			projectID, creds.BillingDatasetID, creds.BillingTableID, projectID, err,
 		)
-		return false, isDeterministicGCPError(err)
+		return false, false
 	}
 
 	return true, false
-}
-
-// isDeterministicGCPError reports whether a Google API error is a definitive,
-// non-transient failure (permission denied, not found, bad request) as opposed
-// to a transient one (rate limit, server error, timeout). Onboarding hard-blocks
-// only on deterministic failures.
-func isDeterministicGCPError(err error) bool {
-	var gErr *googleapi.Error
-	if errors.As(err, &gErr) {
-		switch gErr.Code {
-		case 400, 401, 403, 404:
-			return true
-		}
-	}
-	return false
 }
 
 // GCPProject represents a discovered GCP project

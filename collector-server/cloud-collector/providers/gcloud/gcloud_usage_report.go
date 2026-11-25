@@ -606,8 +606,9 @@ func getGcloudUsageReport(ctx providers.CloudProviderContext, account providers.
 		return nil
 	})
 	if err != nil {
-		logger.Error("failed to query BigQuery billing data", "error", err, "accountNumber", account.AccountNumber)
-		return providers.GetUsageReportResponse{}, err
+		logger.Warn("failed to query BigQuery billing data", "error", err, "accountNumber", account.AccountNumber)
+		probe := func() error { return probeGcpProjectAccess(ctx, account) }
+		return providers.GetUsageReportResponse{}, classifyGcpBillingError(err, config, account.AccountNumber, probe)
 	}
 
 	aggregatedItems := make([]providers.UsageReportItem, 0, len(aggregatedItemsMap))
