@@ -506,19 +506,19 @@ const apiUser = {
     unwrapGraphQL(response, 'Failed to update group members');
     return { data: response };
   },
+  // Throws on a GraphQL error so the caller's catch can toast the backend's own
+  // message (e.g. "belongs to another organisation"); returning it instead read as
+  // a non-success response and surfaced only a generic "Failed to edit user".
   updateUser: async function (data) {
-    try {
-      let response = await queryGraphQL(UPDATE_USER, 'UpdateUser', {
-        username: data.username,
-        display_name: data.display_name,
-        status: data.status,
-        role: data.role,
-      });
-      cache.delWithSuffix('user.listUsers');
-      return response.data;
-    } catch (err) {
-      return err;
-    }
+    const response = await queryGraphQL(UPDATE_USER, 'UpdateUser', {
+      username: data.username,
+      display_name: data.display_name,
+      status: data.status,
+      role: data.role,
+    });
+    unwrapGraphQL(response, 'Failed to edit user');
+    cache.delWithSuffix('user.listUsers');
+    return response.data;
   },
   // Pass createUserGroup's `{ data: <created group> }` straight through. It used
   // to be re-wrapped as `{ data: { data: ... } }`, which forced the single caller
