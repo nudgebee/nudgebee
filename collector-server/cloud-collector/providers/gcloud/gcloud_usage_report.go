@@ -121,29 +121,7 @@ func queryBigQueryAndStream(ctx providers.CloudProviderContext, client bigQueryC
 	}
 
 	// Try nested schema first
-	nestedSQL := fmt.Sprintf(`
-    SELECT
-        service.description AS service_name,
-        sku.description AS sku_description,
-        usage_start_time,
-        usage_end_time,
-        project.id AS project_id,
-        location.location AS region,
-        resource.name AS resource_name,
-        cost,
-        (SELECT SUM(c.amount) FROM UNNEST(credits) c) AS credit_amount,
-        currency,
-        cost_type,
-        labels,
-        system_labels,
-        usage.amount AS usage_amount,
-        usage.unit AS usage_unit
-    FROM `+"`%s.%s.%s`"+`
-    WHERE DATE(usage_start_time) >= @start_date
-        AND DATE(usage_start_time) < @end_date
-        AND (cost != 0 OR ARRAY_LENGTH(credits) > 0)%s
-    ORDER BY usage_start_time
-    `, config.ProjectID, config.DatasetID, config.TableID, nestedProjectFilter)
+	nestedSQL := nestedBillingSQL(config, nestedProjectFilter)
 
 	flatSQL := fmt.Sprintf(`
     SELECT
@@ -244,6 +222,7 @@ func queryBigQueryAndStream(ctx providers.CloudProviderContext, client bigQueryC
 		sql  string
 	}{
 		{"nested", nestedSQL},
+		{"nestedStandard", standardExportSQL(nestedSQL)},
 		{"flat", flatSQL},
 		{"mixed", mixedSQL},
 		{"flatSimple", flatSimpleSQL},
@@ -340,6 +319,44 @@ func queryBigQueryAndStream(ctx providers.CloudProviderContext, client bigQueryC
 	}
 
 	return stats, nil
+}
+
+// nestedBillingSQL is the query for Google's own export schema (nested
+// service/sku/project/location records), as written by the Detailed usage cost
+// export.
+func nestedBillingSQL(config models.BillingConfig, nestedProjectFilter string) string {
+	return fmt.Sprintf(`
+    SELECT
+        service.description AS service_name,
+        sku.description AS sku_description,
+        usage_start_time,
+        usage_end_time,
+        project.id AS project_id,
+        location.location AS region,
+        resource.name AS resource_name,
+        cost,
+        (SELECT SUM(c.amount) FROM UNNEST(credits) c) AS credit_amount,
+        currency,
+        cost_type,
+        labels,
+        system_labels,
+        usage.amount AS usage_amount,
+        usage.unit AS usage_unit
+    FROM `+"`%s.%s.%s`"+`
+    WHERE DATE(usage_start_time) >= @start_date
+        AND DATE(usage_start_time) < @end_date
+        AND (cost != 0 OR ARRAY_LENGTH(credits) > 0)%s
+    ORDER BY usage_start_time
+    `, config.ProjectID, config.DatasetID, config.TableID, nestedProjectFilter)
+}
+
+// standardExportSQL adapts the nested query to Google's Standard usage cost
+// export (gcp_billing_export_v1_*). It has the same columns as the Detailed
+// export (gcp_billing_export_resource_v1_*) except `resource`, so the nested
+// query fails on it with "Unrecognized name: resource". Costs then aggregate by
+// service, SKU and project, with no per-resource breakdown.
+func standardExportSQL(nestedSQL string) string {
+	return strings.Replace(nestedSQL, "resource.name AS resource_name", "CAST(NULL AS STRING) AS resource_name", 1)
 }
 
 // streamBigQueryBilling executes a BigQuery query for billing data and invokes

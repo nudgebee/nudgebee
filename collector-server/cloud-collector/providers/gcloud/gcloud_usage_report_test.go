@@ -1029,3 +1029,23 @@ func TestBillingConfigMissingIsNotConfiguredNotFailure(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+// TestStandardExportSQL guards the Standard usage cost export variant: it must
+// read the same nested columns as the Detailed export but never touch
+// `resource`, which the Standard export does not have.
+func TestStandardExportSQL(t *testing.T) {
+	cfg := models.BillingConfig{ProjectID: "billing-proj", DatasetID: "billing_ds", TableID: "gcp_billing_export_v1_X"}
+	nested := nestedBillingSQL(cfg, "\n        AND project.id = @account_project_id")
+	if !strings.Contains(nested, "resource.name AS resource_name") {
+		t.Fatal("nested query no longer selects resource.name; update standardExportSQL to match")
+	}
+	std := standardExportSQL(nested)
+	if strings.Contains(std, "resource.") {
+		t.Fatalf("standard export query must not reference the resource column:\n%s", std)
+	}
+	for _, want := range []string{"CAST(NULL AS STRING) AS resource_name", "project.id AS project_id", "service.description AS service_name", "`billing-proj.billing_ds.gcp_billing_export_v1_X`", "AND project.id = @account_project_id"} {
+		if !strings.Contains(std, want) {
+			t.Errorf("standard export query missing %q", want)
+		}
+	}
+}
