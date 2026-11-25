@@ -3748,6 +3748,10 @@ func setVMSubjectFields(webhookEvent *Event, vm integrationcore.VMSubject) {
 	}
 }
 
+// executePlaybook is the playbook runner runPlaybookEnrichment calls. Overridden
+// in tests.
+var executePlaybook = eventrule.ExecutePlaybook
+
 // runPlaybookEnrichment executes the event's playbook and applies every
 // post-playbook mutation to webhookEvent in place: it appends evidence cards,
 // merges aggregated-alert labels and links the cloud resource.
@@ -3776,6 +3780,11 @@ func runPlaybookEnrichment(sc *security.RequestContext, webhookEvent *Event, eve
 	// Skip playbook execution for configuration change events
 	if webhookEvent.FindingType == "configuration_change" {
 		sc.GetLogger().Info("event: skipping playbook execution for configuration change event", "event_id", eventId, "aggregation_key", webhookEvent.AggregationKey)
+	} else if hasRecordOnlyLabel(webhookEvent.Source, webhookEvent.Labels) {
+		// Nothing acts on a record-only event (see PostProcessEvent), so nothing
+		// is fetched for it either: the playbook reads the customer's logs and
+		// metrics, and no one will read the result.
+		sc.GetLogger().Info("event: skipping playbook execution for record-only event", "event_id", eventId, "aggregation_key", webhookEvent.AggregationKey, recordOnlyLabel, "true")
 	} else {
 		eventruleStart, eventruleEnd, eventruleDetected := getPlaybookStartEndTime(*webhookEvent)
 
@@ -3791,7 +3800,7 @@ func runPlaybookEnrichment(sc *security.RequestContext, webhookEvent *Event, eve
 		existingEvidenceActions := extractEvidenceActionNames(webhookEvent.Evidences)
 
 		var err error
-		evidenceResponse, err = eventrule.ExecutePlaybook(sc, webhookEvent.AccountId, playbooks.PlaybookEvent{
+		evidenceResponse, err = executePlaybook(sc, webhookEvent.AccountId, playbooks.PlaybookEvent{
 			EventId:     eventId,
 			Deadline:    deadline,
 			Name:        playbookName,
@@ -4967,10 +4976,18 @@ var recordOnlySources = map[string]bool{
 // shapes the post-process map carries them in, for an event from one of
 // recordOnlySources.
 func isRecordOnly(event map[string]any) bool {
-	if source, _ := event["source"].(string); !recordOnlySources[source] {
+	source, _ := event["source"].(string)
+	return hasRecordOnlyLabel(source, event["labels"])
+}
+
+// hasRecordOnlyLabel reads recordOnlyLabel from labels, in any of the shapes
+// the post-process map carries them in, for an event from one of
+// recordOnlySources.
+func hasRecordOnlyLabel(source string, labels any) bool {
+	if !recordOnlySources[source] {
 		return false
 	}
-	switch labels := event["labels"].(type) {
+	switch labels := labels.(type) {
 	case map[string]any:
 		v, _ := labels[recordOnlyLabel].(string)
 		return v == "true"
@@ -5018,7 +5035,8 @@ func PostProcessEvent(ctx *security.RequestContext, newEvent map[string]any) {
 	runStep(ctx, "triage", triageStep, newEvent)
 
 	// A record-only event is history, not an alert: the cloud collector sends an
-	// alarm firing that started and cleared between two of its polls this way.
+	// alarm firing that started and cleared between two of its polls this way,
+	// and an alarm AWS created for a target-tracking scaling policy.
 	// Triage above has counted it (repeats, grouping, alert tuning); nothing
 	// after this point acts on it — no investigation, no notification, no
 	// workflow — since event.created below is the one place those fan out from.
