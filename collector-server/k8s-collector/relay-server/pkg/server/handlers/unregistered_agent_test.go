@@ -48,7 +48,7 @@ func TestProxyHandlers_AgentNotConnectedDoesNotPublish(t *testing.T) {
 			return NewGrafanaHandler(s, rpc, nil, cfg, nil, &tr, &meter, routingLogger())
 		},
 		"/prometheus": func(s *wsEnabledStore, rpc *recordingRPCClient) gin.HandlerFunc {
-			return NewPrometheusHandler(s, rpc, nil, cfg, &tr, &meter, routingLogger())
+			return NewPrometheusHandler(s, rpc, nil, cfg, nil, &tr, &meter, routingLogger())
 		},
 	}
 

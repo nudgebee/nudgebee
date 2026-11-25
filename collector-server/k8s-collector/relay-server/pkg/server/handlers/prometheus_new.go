@@ -18,6 +18,7 @@ import (
 	"nudgebee/relay-server/pkg/db"
 	"nudgebee/relay-server/pkg/models"
 	"nudgebee/relay-server/pkg/mq"
+	"nudgebee/relay-server/pkg/signing"
 	"nudgebee/relay-server/pkg/utils"
 )
 
@@ -26,6 +27,7 @@ func NewPrometheusHandler(
 	rpcClient mq.RPCClient,
 	topo *mq.Topology,
 	cfg *config.Config,
+	signer *signing.Signer,
 	tracer *trace.Tracer,
 	meter *metric.Meter,
 	rootLogger *slog.Logger,
@@ -100,6 +102,9 @@ func NewPrometheusHandler(
 			logger.Error("failed to marshal HTTP request", "err", err)
 			c.JSON(http.StatusInternalServerError, utils.BuildError(500, "failed to serialize request"))
 			return
+		}
+		if agentType == "k8s" && cfg.Signing.SignK8sEnabled {
+			payload = signK8sMessage(payload, signing.KindHTTP, signer, logger)
 		}
 		routingKey := mq.RelayQueueName(acct, agentType)
 

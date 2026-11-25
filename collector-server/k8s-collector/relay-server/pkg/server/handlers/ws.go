@@ -18,6 +18,7 @@ import (
 	"nudgebee/relay-server/pkg/models"
 	rabbitmq "nudgebee/relay-server/pkg/mq"
 	"nudgebee/relay-server/pkg/server/middleware"
+	"nudgebee/relay-server/pkg/signing"
 	"nudgebee/relay-server/pkg/utils"
 )
 
@@ -25,6 +26,7 @@ func WSHandler(
 	store db.AgentStore,
 	rpcClient rabbitmq.RPCClient,
 	cfg *config.Config,
+	signer *signing.Signer,
 	roottracer *trace.Tracer,
 	rootmeter *metric.Meter,
 	rootLogger *slog.Logger,
@@ -85,6 +87,9 @@ func WSHandler(
 		}
 
 		payload, _ := json.Marshal(req)
+		if agentType == "k8s" && cfg.Signing.SignK8sEnabled {
+			payload = signK8sMessage(payload, signing.KindTerminal, signer, logger)
+		}
 		routingKey := rabbitmq.RelayQueueName(acct, agentType)
 
 		// 6) RPC call with timeout

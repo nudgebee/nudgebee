@@ -126,7 +126,7 @@ func SetupRouter(cfg *config.Config, tracer *trace.Tracer, meter *metric.Meter, 
 	// 5) Interactive shell over WS, protected by client secret
 	r.POST("/ws",
 		middleware.ClientAuthMiddleware(cfg.Security.SecretKey),
-		handlers.WSHandler(store, rpcClient, cfg, tracer, meter, logger),
+		handlers.WSHandler(store, rpcClient, cfg, signer, tracer, meter, logger),
 	)
 
 	// 6) Action request endpoint, protected by client secret
@@ -144,7 +144,7 @@ func SetupRouter(cfg *config.Config, tracer *trace.Tracer, meter *metric.Meter, 
 	// 8) Prometheus Proxy (new API)
 	r.Any("/prometheus-v2/*path",
 		middleware.ClientAuthMiddleware(cfg.Security.SecretKey),
-		handlers.NewPrometheusHandler(store, rpcClient, topo, cfg, tracer, meter, logger),
+		handlers.NewPrometheusHandler(store, rpcClient, topo, cfg, signer, tracer, meter, logger),
 	)
 
 	// 9) Prometheus Proxy (legacy)

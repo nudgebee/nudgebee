@@ -146,9 +146,13 @@ func NewAPIProxyHandler(
 			return
 		}
 
-		// Sign payload for proxy agents
-		if agentType == "proxy" {
+		// Sign payload for proxy agents; native k8s agents get the v2 message
+		// signature, which they require for writes.
+		switch {
+		case agentType == "proxy":
 			payload = signPayload(payload, signer, logger)
+		case agentType == "k8s" && cfg.Signing.SignK8sEnabled:
+			payload = signK8sMessage(payload, signing.KindHTTP, signer, logger)
 		}
 
 		routingKey := mq.RelayQueueName(acct, agentType)

@@ -84,11 +84,12 @@ type Config struct {
 		// Env: SIGNING_KEY_ID
 		KeyID string `mapstructure:"key_id"`
 		// SignK8sEnabled controls Ed25519 signing of requests forwarded to
-		// native (non-proxy) k8s agents — how agents authorize UI-triggered
-		// mutations. Signing is additive and safe (old/unkeyed agents ignore the
-		// relay_* fields; the agent falls back to lightActions on an
-		// absent/unverifiable signature), so this defaults TRUE and acts as a
-		// kill-switch. Env: SIGNING_SIGN_K8S_ENABLED
+		// native (non-proxy) k8s agents: action requests, pod-shell messages
+		// and Grafana / API-proxy / Prometheus messages. Agents with the
+		// relay's public key need the signature for writes. Signing is additive
+		// (old/unkeyed agents ignore the relay_* fields; reads pass without a
+		// signature), so this defaults TRUE and acts as a kill-switch — turning
+		// it off refuses writes on keyed agents. Env: SIGNING_SIGN_K8S_ENABLED
 		SignK8sEnabled bool `mapstructure:"sign_k8s_enabled"`
 	} `mapstructure:"signing"`
 

@@ -25,7 +25,7 @@ func setupWSRouter(store *fakeStore, rpc fakeRPCClient) *gin.Engine {
 	cfg.RabbitMQ.ExchangeName = "exch"
 	tr := tracenoop.NewTracerProvider().Tracer("test")
 	meter := noop.NewMeterProvider().Meter("test")
-	r.POST("/ws", WSHandler(store, rpc, cfg, &tr, &meter, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	r.POST("/ws", WSHandler(store, rpc, cfg, nil, &tr, &meter, slog.New(slog.NewTextHandler(io.Discard, nil))))
 	return r
 }
 
