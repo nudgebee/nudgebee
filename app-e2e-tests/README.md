@@ -111,6 +111,17 @@ When you need a new UI interaction, prefer adding/extending a Page Object over i
 
 Every new test also needs a category tag (`@smoke`/`@sanity`/`@functional`/`@regression`/`@negative`) and an environment tag (`@dev`/`@test`/`@oss`) — see [`TAGGING.md`](TAGGING.md).
 
+## Discord spec keys
+
+`tests/admin/Integrations/Discord.spec.ts` deletes the tenant's Discord bot and installs it again, so it needs its own keys:
+
+| Key | Notes |
+|-----|-------|
+| `DISCORD_BOT_TOKEN` | Bot token of the Discord app. Without it the delete and install steps skip. |
+| `DISCORD_CHANNEL_NAME` | Optional. Channel the bot is mapped to. Defaults to `<E2E_ENVIRONMENT>-default` (`test-default`, `oss-default`), so a run never posts into another environment's channel. The test fails if that channel does not exist. |
+
+In CI, add them to the `E2E_TEST_ENV` secret.
+
 ## CI
 
 Three GitHub Actions workflows run this suite:
