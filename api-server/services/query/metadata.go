@@ -804,6 +804,13 @@ var investigationStatusDependentColumns = map[string]bool{
 	"is_investigated": true,
 }
 
+// event_groupings_v2's investigation_queued reads the same lookup: a group whose
+// analysis is already running is not shown as waiting.
+var groupingInvestigationStatusColumns = map[string]bool{
+	"is_investigated":      true,
+	"investigation_queued": true,
+}
+
 // Columns that add the incident lookup (eim): the incident an event belongs to, read at
 // query time from incident_members, so the Triage Inbox can fold an incident's alerts
 // into one row. Nothing is stored on events: membership, merges and late attaches stay
@@ -1868,10 +1875,13 @@ var table_metadata = map[string]TableDefinition{
 			// picks the newest row per stage — V850 keeps history rows.
 			// completion_ts is that newest stage's timestamp; is_investigated
 			// compares it to created_at.
-			if requestReferencesColumns(request, investigationStatusDependentColumns) {
+			// is_running: a stage of the newest run is still going, such as one
+			// started from the investigate page while the alert waited in the queue.
+			if requestReferencesColumns(request, groupingInvestigationStatusColumns) {
 				from += ` LEFT JOIN LATERAL (
 					SELECT count(*) FILTER (WHERE latest.status = 'COMPLETED') = 4 AS is_complete,
-					       max(latest.ts) FILTER (WHERE latest.status = 'COMPLETED') AS completion_ts
+					       max(latest.ts) FILTER (WHERE latest.status = 'COMPLETED') AS completion_ts,
+					       count(*) FILTER (WHERE latest.status = 'IN_PROGRESS') > 0 AS is_running
 					FROM (
 						SELECT DISTINCT ON (analysis_type)
 						       status, coalesce(updated_at, recorded_at) AS ts
@@ -2302,6 +2312,20 @@ var table_metadata = map[string]TableDefinition{
 			"is_investigated": {
 				Type:         ColumnDefinitionTypeBoolean,
 				Def:          "bool_and(coalesce(eia.is_complete, false)) AND max(eia.completion_ts) >= max(events.created_at) - INTERVAL '24 hours'",
+				IsAggregated: true,
+			},
+			// An event of the group waits in llm-server's work queue for its first
+			// automatic investigation (#37948), and the group's analysis is not
+			// already running (eia, see the join in DefGenerator). Rows that already
+			// ran and wait for a retry don't count. The subquery is uncorrelated, so
+			// Postgres reads the queue once per query; the table holds only work not
+			// yet finished, and is empty where the queue is off.
+			"investigation_queued": {
+				Type: ColumnDefinitionTypeBoolean,
+				Def: `coalesce(bool_or((events.cloud_account_id, events.id::text) IN (
+					SELECT account_id, ref_id FROM llm_work_queue
+					WHERE ref_type = 'event' AND source = 'investigation' AND status = 'waiting' AND claimed_at IS NULL)), false)
+					AND NOT coalesce(bool_or(eia.is_running), false)`,
 				IsAggregated: true,
 			},
 			// Incident fold (see incidentFoldColumns). fold_key is the row unit: one

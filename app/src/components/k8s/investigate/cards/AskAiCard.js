@@ -31,7 +31,12 @@ import { buildDrawerTasks } from '@hooks/useLLMInvestigationControl';
 import EvidenceDrawer from '@components/llm/common/EvidenceDrawer';
 import { useOptionalNubiGlobalChat } from '@context/NubiGlobalChatContext';
 import { OPEN_ALERT_PLAYBOOK, useAlertPlaybookSummary } from '@components/k8s/investigate/AlertPlaybookDrawer';
-import { alertSessionOf, investigationIsAsking, investigationWaitingReason } from '@components/k8s/investigate/investigationSession';
+import {
+  alertSessionOf,
+  automaticInvestigationSkipped,
+  investigationIsAsking,
+  investigationWaitingReason,
+} from '@components/k8s/investigate/investigationSession';
 import { citationChipSx, findCitedTask, findLegacyCitedTask, parseCitationHref } from '@components/llm/utils/citationLinks';
 
 // The analysis message's steps, listed with a note, when no single step can be opened.
@@ -964,6 +969,8 @@ class AskAiCard {
       // A re-investigation that waits for the alert's conversation (an approval, an answer, a step running) says why.
       const waitingReason = investigationWaitingReason(selectedAnalysisVersion === 'live' ? localAiData : null);
       const fallbackNote = isShowingFallback ? ' Showing the most recent completed version.' : '';
+      // The alert's automatic investigation never ran (#37948): too late, or it kept failing.
+      const skippedNote = automaticInvestigationSkipped(event?.labels, localAiData);
 
       const fallbackStatus = (taskStatus, content) => {
         const normalizedStatus = taskStatus?.toUpperCase();
@@ -1265,6 +1272,11 @@ class AskAiCard {
             const effectiveActiveSectionId = activeSectionId && sections.some((s) => s.id === activeSectionId) ? activeSectionId : sections[0]?.id;
             return (
               <>
+                {skippedNote && (
+                  <Box data-testid='investigation-skipped-note'>
+                    <Banner tone='info' surface='section' title={skippedNote.title} message={skippedNote.message} />
+                  </Box>
+                )}
                 {liveFailed && (
                   <Banner
                     tone='critical'

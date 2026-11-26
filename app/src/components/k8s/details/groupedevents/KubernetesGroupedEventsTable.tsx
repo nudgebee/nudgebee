@@ -66,6 +66,8 @@ import LabelFilter from '@components/events/LabelFilter';
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 'S'}`;
 
 const INCIDENT_ROW_ACTION_TOOLTIP = 'Acts on one alert — open the row to triage each alert in this incident';
+// An alert of the row is in line for its automatic investigation (#37948).
+const INVESTIGATION_QUEUED_TOOLTIP = 'Waiting to investigate: it starts automatically when a slot is free. Open it to investigate now.';
 
 const INBOX_VIEW_OPTIONS = [
   { value: 'grouped', label: 'Grouped', tooltip: 'One row per incident, and alerts filed under another alert shown inside it.' },
@@ -376,8 +378,9 @@ const transformTableData = (
                 trailingAccent={<FiArrowRight />}
                 href={`/investigate?id=${item.latest_event_id}&accountId=${item.account_id}`}
                 data-testid={item.is_investigated ? 'view-analysis-btn' : 'investigate-btn'}
+                tooltip={!item.is_investigated && item.investigation_queued ? INVESTIGATION_QUEUED_TOOLTIP : undefined}
               >
-                {item.is_investigated ? 'View Analysis' : 'Investigate'}
+                {item.is_investigated ? 'View Analysis' : item.investigation_queued ? 'Waiting' : 'Investigate'}
               </DsButton>
               {item.fold_incident_id ? (
                 // Same footprint as an alert row so the analysis button lines up across rows;
@@ -1114,6 +1117,7 @@ const KubernetesGroupedEventsTable: React.FC<KubernetesGroupedEventsTableProps> 
         'is_incident_child',
         'incident_group_leader_id',
         'is_investigated',
+        'investigation_queued',
       ];
       // Grouped by the workload, not by the pod (#37273). A fingerprint resolves to the
       // owning workload, so grouping on subject_name split one deployment's replicas into

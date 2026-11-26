@@ -3017,6 +3017,9 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 		return "", fmt.Errorf("event: account_id is not a valid UUID: %s", event.AccountId)
 	}
 
+	// Only the investigation-completed consumer sets this label, never a sender.
+	delete(event.Labels, eventtypes.InvestigationSkippedLabel)
+
 	event.Source = normalizeEventSource(event.Source)
 	event.SubjectType = strings.ToLower(event.SubjectType)
 	event.SubjectName = truncateStringToMaxBytes(event.SubjectName, maxSubjectNameBytes)
@@ -3536,6 +3539,9 @@ func InvestigateEvent(sc *security.RequestContext, webhookEvent Event, id string
 			webhookEvent.SubjectName, webhookEvent.SubjectNamespace, webhookEvent.SubjectType = "", "", ""
 			webhookEvent.SubjectOwner, webhookEvent.SubjectOwnerKind, webhookEvent.CloudResourceId = "", "", ""
 		}
+		// A repeat's labels are merged into the row, so strip this one as the
+		// insert does: only the investigation-completed consumer sets it.
+		delete(webhookEvent.Labels, eventtypes.InvestigationSkippedLabel)
 		labels, err1 := common.MarshalJson(webhookEvent.Labels)
 		if err1 != nil {
 			slog.Error("event: failed to marshal labels", "error", err1)
