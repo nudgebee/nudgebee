@@ -84,6 +84,14 @@ USER_EMAIL=qa-bot@example.com
 USER_PASSWORD=...
 ```
 
+Integration specs under `tests/admin/Integrations/` read their own keys. One is easy to miss:
+
+| Key | Used by | Notes |
+|-----|---------|-------|
+| `CONFLUENCE_ACCOUNT` | `Confluence.spec.ts` | Optional. Account the integration is attached to; falls back to `CLUSTER`. Set it when `CLUSTER` already has a Confluence integration under another name (one per account). |
+
+In CI, the test workflow also reads a second secret, `E2E_TEST_ENV_OVERRIDES`, appended after `E2E_TEST_ENV`; a key in both takes the value from the overrides. Put rotated credentials there so the main secret never has to be re-pasted. Add the keys you use to either secret — it rebuilds `.env`, so a key that exists only locally is undefined there.
+
 ## Writing a new test
 
 Tests use the Page-Object Model — UI selectors live in `pages/`, not in the spec. Example:

@@ -290,9 +290,8 @@ export class IntegrationLocators extends CommonLocators {
       name: "Subscription ID",
     });
     this.azDoneBtn = page.getByRole("button", { name: "Done" });
-    this.azSuccessToast = page.getByText("Onboarded successfully", {
-      exact: false,
-    });
+    // The wizard no longer toasts "Onboarded successfully": a created account ends on a "Waiting for the first data sync" step whose only exit is Done.
+    this.azSuccessToast = this.azDoneBtn;
     this.azDuplicateErrorToast = page.getByText("already exists", {
       exact: false,
     });
