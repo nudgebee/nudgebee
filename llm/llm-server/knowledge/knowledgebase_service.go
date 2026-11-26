@@ -1943,8 +1943,8 @@ func deleteRAGCollection(collectionName string) error {
 
 // ListAgentKBs returns all knowledge bases mapped to a specific agent. The
 // caller needs read on the account: a built-in role, or a Read or Write grant
-// on module there (ai_agents for the agent's list, ai_kbs for a retrieval
-// probe). An empty module admits built-in readers only, as on the run path.
+// on module there (ai_agents for the agent's list, ai_kbs for an agent run or
+// a retrieval probe, since both read the KB content).
 func ListAgentKBs(sc *security.RequestContext, accountId, agentId, module string) ([]Knowledgebase, error) {
 	if accountId == "" {
 		return nil, errors.New("account ID is required")
@@ -1955,8 +1955,7 @@ func ListAgentKBs(sc *security.RequestContext, accountId, agentId, module string
 	}
 
 	// Validate user has read access to account
-	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) &&
-		(module == "" || !sc.GetSecurityContext().CanReadAccountData(accountId, module)) {
+	if !sc.GetSecurityContext().CanReadAccountData(accountId, module) {
 		slog.Error("kb: user does not have read access to account", "account_id", accountId)
 		return nil, errors.New("you don't have permission to access this resource")
 	}

@@ -125,7 +125,7 @@ func ListAlwaysLoadSkills(sc *security.RequestContext, accountId string, agentNa
 	if accountId == "" || len(agentNames) == 0 {
 		return nil, nil
 	}
-	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) {
+	if !sc.GetSecurityContext().CanReadAccountData(accountId, kbModule) {
 		return nil, errors.New("you don't have permission to access this resource")
 	}
 	all, err := accountAlwaysLoadSkills(sc, accountId)

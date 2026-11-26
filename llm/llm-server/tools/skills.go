@@ -1110,10 +1110,10 @@ func (m LoadSkillsTool) callSkillFile(ctx core.NbToolContext, input core.NBToolC
 // knowledgeWithheld is the response a knowledge tool gives a person whose access
 // to the account comes from custom roles without ai_kbs:Read: the tool stays
 // callable (planning relies on it) but returns none of the tenant's knowledge.
-// ok is false when the caller may read knowledge (a built-in role, a bee's run,
-// or the grant).
+// ok is false when the caller may read knowledge (a built-in role, or the
+// grant; a bee holds the grant on its accounts).
 func knowledgeWithheld(ctx core.NbToolContext) (core.NBToolResponse, bool) {
-	if ctx.Ctx == nil || security.IsGrantScopedRun(ctx.Ctx) || !security.IsGrantCheckedRun(ctx.Ctx, ctx.AccountId) ||
+	if ctx.Ctx == nil || !security.IsGrantCheckedRun(ctx.Ctx, ctx.AccountId) ||
 		security.ToolPathAccountAccess(ctx.Ctx, ctx.AccountId, "ai_kbs", security.SecurityAccessTypeRead) {
 		return core.NBToolResponse{}, false
 	}

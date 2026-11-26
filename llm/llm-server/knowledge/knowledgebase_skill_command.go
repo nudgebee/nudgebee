@@ -42,7 +42,7 @@ func GetSkillsForCommand(sc *security.RequestContext, accountId string, names []
 	if accountId == "" || len(keys) == 0 {
 		return nil, nil
 	}
-	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) {
+	if !sc.GetSecurityContext().CanReadAccountData(accountId, kbModule) {
 		return nil, errors.New("you don't have permission to access this resource")
 	}
 	dbms, err := common.GetDatabaseManager(common.Metastore)
@@ -100,7 +100,7 @@ func GetSkillFile(sc *security.RequestContext, accountId, skillName, filePath st
 	if accountId == "" || key == "" || !safeSkillPath(filePath) {
 		return nil, nil
 	}
-	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) {
+	if !sc.GetSecurityContext().CanReadAccountData(accountId, kbModule) {
 		return nil, errors.New("you don't have permission to access this resource")
 	}
 	dbms, err := common.GetDatabaseManager(common.Metastore)
@@ -157,7 +157,7 @@ func GetSkillFolder(sc *security.RequestContext, accountId, skillName string) (*
 	if accountId == "" || key == "" {
 		return nil, nil
 	}
-	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) {
+	if !sc.GetSecurityContext().CanReadAccountData(accountId, kbModule) {
 		return nil, errors.New("you don't have permission to access this resource")
 	}
 	dbms, err := common.GetDatabaseManager(common.Metastore)
