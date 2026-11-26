@@ -109,6 +109,10 @@ var ScannerCatalog = map[string]Scanner{
 					"--disable-node-collector",
 					"--skip-java-db-update",
 					"--skip-check-update",
+					// No request to check.trivy.dev from the customer's cluster,
+					// and no version notice printed after the JSON report.
+					"--skip-version-check",
+					"--disable-telemetry",
 					"--timeout=3600s",
 				},
 				ServiceAccount:     "{{SCANNER_SA}}",

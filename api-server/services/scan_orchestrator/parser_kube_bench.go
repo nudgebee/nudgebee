@@ -70,7 +70,7 @@ func ParseKubeBench(stdout string, account ScanAccount) ([]Recommendation, error
 			len(stdout), sampleByteCap, truncateUTF8Safe(stdout, sampleByteCap))
 	}
 	var report kubeBenchReport
-	if err := json.Unmarshal([]byte(jsonStart), &report); err != nil {
+	if err := decodeReport(jsonStart, &report); err != nil {
 		return nil, fmt.Errorf("kube_bench: parse json: %w", err)
 	}
 	out := make([]Recommendation, 0)
@@ -138,4 +138,12 @@ func stripPreamble(s string) string {
 		return s
 	}
 	return ""
+}
+
+// decodeReport decodes the first JSON value in s into v. A scanner's pod log can
+// carry text after the report, such as trivy's "📣 Notices" banner, which
+// json.Unmarshal rejects as invalid. A Decoder stops at the end of the first
+// value and ignores the rest.
+func decodeReport(s string, v any) error {
+	return json.NewDecoder(strings.NewReader(s)).Decode(v)
 }

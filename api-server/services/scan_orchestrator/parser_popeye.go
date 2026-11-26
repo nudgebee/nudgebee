@@ -101,7 +101,7 @@ func popeyeRuleNameForLinter(linter string) string {
 // rows, so an unrecognised schema must fail the scan instead.
 func ParsePopeye(stdout string, account ScanAccount) ([]Recommendation, error) {
 	var report popeyeReport
-	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+	if err := decodeReport(stdout, &report); err != nil {
 		return nil, fmt.Errorf("popeye: parse json: %w", err)
 	}
 	sections := report.Popeye.Sections
@@ -169,7 +169,7 @@ func ParsePopeye(stdout string, account ScanAccount) ([]Recommendation, error) {
 // per-resource Recommendation rows.
 func PopeyeScore(stdout string) (float64, error) {
 	var report popeyeReport
-	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+	if err := decodeReport(stdout, &report); err != nil {
 		return 0, fmt.Errorf("popeye: parse json: %w", err)
 	}
 	return report.Popeye.Score, nil

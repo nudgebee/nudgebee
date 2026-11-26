@@ -78,7 +78,7 @@ func parseImageScanImpl(stdout string, account ScanAccount) ([]Recommendation, e
 			len(stdout), sampleByteCap, truncateUTF8Safe(stdout, sampleByteCap))
 	}
 	var report imageScanReport
-	if err := json.Unmarshal([]byte(jsonStart), &report); err != nil {
+	if err := decodeReport(jsonStart, &report); err != nil {
 		return nil, fmt.Errorf("image_scan: parse json: %w", err)
 	}
 	out := make([]Recommendation, 0)

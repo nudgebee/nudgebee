@@ -2,6 +2,7 @@ package scan_orchestrator
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -173,6 +174,67 @@ func TestTrivySeverity(t *testing.T) {
 	for in, want := range cases {
 		if got := trivySeverity(in); got != want {
 			t.Errorf("trivySeverity(%q) = %q; want %q", in, got, want)
+		}
+	}
+}
+
+// trivyNoticeBanner is what trivy prints after the report when its version
+// check finds a newer release. In the pod log it follows the JSON.
+const trivyNoticeBanner = `
+
+📣 Notices:
+  - Version 0.77.0 of Trivy is now available, current version is 0.76.1
+
+To suppress version checks, run Trivy scans with the --skip-version-check flag
+`
+
+// Text after the report must not fail the parse: trivy's notice banner turned
+// every CIS scan on an affected cluster into "parse json: invalid character '📣'".
+func TestParsers_IgnoreTextAfterReport(t *testing.T) {
+	account := ScanAccount{AccountID: "a", TenantID: "t"}
+	cases := []struct {
+		name  string
+		parse func(string, ScanAccount) ([]Recommendation, error)
+		input string
+		want  int
+	}{
+		{"trivy_cis", ParseTrivyCIS, trivyCISFixture, 3},
+		{"trivy_cis with preamble", ParseTrivyCIS, "2026-05-09T05:13:12Z\tERROR\tUnable to list resources\n" + trivyCISFixture, 3},
+		{"image_scan", ParseImageScan, imageScanFixture, 3},
+		{"kube_bench", ParseKubeBench, kubeBenchFixture, -1},
+		{"popeye", ParsePopeye, popeyeFixture, -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clean, err := tc.parse(tc.input, account)
+			if err != nil {
+				t.Fatalf("parse without trailing text: %v", err)
+			}
+			recs, err := tc.parse(tc.input+trivyNoticeBanner, account)
+			if err != nil {
+				t.Fatalf("parse with trailing notice: %v", err)
+			}
+			want := tc.want
+			if want < 0 {
+				want = len(clean)
+			}
+			if len(recs) != want || len(recs) == 0 {
+				t.Errorf("recs = %d; want %d (non-zero)", len(recs), want)
+			}
+		})
+	}
+	if _, err := PopeyeScore(popeyeFixture + trivyNoticeBanner); err != nil {
+		t.Errorf("PopeyeScore with trailing text: %v", err)
+	}
+}
+
+// The CIS job must not call check.trivy.dev from the customer's cluster, the
+// same as the image scan job.
+func TestTrivyCISSpec_NoVersionCheckOrTelemetry(t *testing.T) {
+	spec := ScannerCatalog["trivy_cis_scan"].BuildSpec(ScanAccount{}, nil)
+	for _, f := range []string{"--skip-version-check", "--disable-telemetry"} {
+		if !slices.Contains(spec.Args, f) {
+			t.Errorf("Args = %v; want %s", spec.Args, f)
 		}
 	}
 }
