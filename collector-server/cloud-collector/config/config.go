@@ -29,6 +29,12 @@ type appConfig struct {
 	CloudCollectorCliMaxOutputBytes              int    `mapstructure:"cloud_collector_cli_max_output_bytes"`
 	CloudCollectorCliTimeoutSeconds              int    `mapstructure:"cloud_collector_cli_timeout_seconds"`
 
+	// CloudCollectorBillingRollup folds short-lived billed resources (EBS snapshots,
+	// ECS and GuardDuty tasks) into one resource per group in the cost sync (#45144).
+	// On by default; set CLOUD_COLLECTOR_BILLING_ROLLUP=false and re-run a month
+	// to get its per-id rows back.
+	CloudCollectorBillingRollup bool `mapstructure:"cloud_collector_billing_rollup"`
+
 	Env     string `mapstructure:"env"`
 	BaseUrl string `mapstructure:"base_url"`
 
@@ -291,6 +297,7 @@ func init() {
 	viper.SetDefault("cloud_collector_server_cost_processing_workers_max", 1)
 	// Max number of trailing months of historical CUR data to backfill at new-account onboarding (0 disables).
 	viper.SetDefault("cloud_collector_server_cost_backfill_months", 6)
+	viper.SetDefault("cloud_collector_billing_rollup", true)
 	viper.SetDefault("cloud_collector_server_metrics_workers_max", 1)
 	viper.SetDefault("cloud_collector_server_events_workers_max", 1)
 	viper.SetDefault("cloud_collector_cli_max_concurrent", 8)

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"nudgebee/collector/cloud/common"
+	"nudgebee/collector/cloud/config"
 	"nudgebee/collector/cloud/providers"
 	"nudgebee/collector/cloud/security"
 
@@ -125,10 +126,16 @@ func (s *usageReportSink) count() int {
 
 // replacePreviousRuns deletes the month's rows written by earlier runs, once
 // this run's rows are all stored. Rows from before the run marker existed
-// have a NULL report_inserted_date, hence IS DISTINCT FROM.
+// have a NULL report_inserted_date.
+//
+// Only older runs: two runs of one month overlap when a run has lost its Redis
+// lock, and deleting a newer run's rows while it is still streaming would leave
+// it deriving from part of the bill. A run whose rows a newer run removed
+// stages nothing, and both derive steps then write nothing.
 func (s *usageReportSink) replacePreviousRuns() error {
 	res, err := s.dbms.Exec(`DELETE FROM cloud_account_usage_report
-		WHERE account_id = $1 AND report_date >= $2 AND report_date < $3 AND report_inserted_date IS DISTINCT FROM $4`,
+		WHERE account_id = $1 AND report_date >= $2 AND report_date < $3
+			AND (report_inserted_date IS NULL OR report_inserted_date < $4)`,
 		s.accountId, s.reportDate, s.reportDate.AddDate(0, 1, 0), s.runMarker)
 	if err != nil {
 		s.ctx.GetLogger().Error("usagereport: unable to delete previous usage report", "error", err)
@@ -157,6 +164,98 @@ func (s *usageReportSink) discard() {
 // date, $3 run marker.
 const runRows = `account_id = $1 AND report_date = $2 AND report_inserted_date = $3`
 
+// Short-lived billed resources are rolled up (#45144). Accounts with frequent
+// EBS snapshots or ECS tasks bill thousands of new ids a day; each used to get
+// its own cloud_resourses row and a spends row per day, which nothing reads
+// one by one. With the flag on, such a usage line takes the id of one roll-up
+// resource per (account, region, tag set) for snapshots, and per (account,
+// region, cluster, tag set) for ECS and GuardDuty tasks. The raw table keeps
+// the per-id lines; only what the derive reads is mapped.
+//
+// The roll-up id replaces the last segment of the external id Go already built
+// (common.BuildExternalResourceId: arn:aws:<svc>:<region>:<acct>:<type>:<id>),
+// so the id format keeps one implementation. A line whose id does not have the
+// expected shape keeps its own id.
+const (
+	rollupUsageLine = `cost_category NOT IN ('Credit', 'Refund') AND resource_id <> ''`
+	rollupTagHash   = `left(md5(COALESCE(u.resource_tags, '{}'::jsonb)::text), 16)`
+	rollupSnapshot  = `product_code = 'AmazonEC2' AND resource_type = 'snapshot' AND external_resource_id ~ ':snapshot:[^:]+$'`
+	rollupTask      = `product_code IN ('AmazonECS', 'AmazonGuardDuty') AND resource_type = 'task' AND external_resource_id ~ ':task:[^:/]+/[^:/]+$'`
+
+	// rolledUpResources matches the cloud_resourses rows of the rolled-up
+	// types the cost sync owns: the per-id rows of earlier runs and the
+	// roll-up rows.
+	rolledUpResources = `meta->>'nb_source' = 'billing' AND ((service_name = 'AmazonEC2' AND type = 'snapshot')
+		OR (service_name IN ('AmazonECS', 'AmazonGuardDuty') AND type = 'task'))`
+)
+
+// runLines selects the run's lines ($1 account, $2 report date, $3 run marker)
+// as the derive reads them: with rollup, external_resource_id, resource_id,
+// resource_name and resource_arn of a rolled-up line are its roll-up
+// resource's, and rollup is true. Without it the lines are as stored.
+func runLines(rollup bool) string {
+	if !rollup {
+		return `SELECT *, false AS rollup FROM cloud_account_usage_report WHERE ` + runRows
+	}
+	return `SELECT r.id, r.tenant_id, r.account_id, r.report_date, r.report_inserted_date, r.product_code,
+			r.product_service_code, r.resource_region_code, r.cost_category, r.cost_sub_category,
+			r.resource_operation, r.cost, r.cost_currency, r.resource_tags, r.start_date, r.end_date,
+			r.line_no, r.resource_type,
+			CASE WHEN r.kind IS NULL THEN r.external_resource_id ELSE r.rollup_id END AS external_resource_id,
+			CASE WHEN r.kind IS NULL THEN r.resource_id ELSE regexp_replace(r.rollup_id, '^.*:(snapshot|task):', '') END AS resource_id,
+			CASE r.kind
+				WHEN 'snapshot' THEN 'EBS snapshots'
+				WHEN 'task' THEN split_part(r.resource_id, '/', 1) ||
+					CASE WHEN r.product_code = 'AmazonGuardDuty' THEN ' GuardDuty runtime monitoring' ELSE ' tasks' END
+				ELSE r.resource_name END AS resource_name,
+			CASE WHEN r.kind IS NULL THEN r.resource_arn END AS resource_arn,
+			r.kind IS NOT NULL AS rollup
+		FROM (
+			SELECT u.*, k.kind, CASE k.kind
+					WHEN 'snapshot' THEN regexp_replace(u.external_resource_id, ':snapshot:[^:]+$', ':snapshot:snapshots/' || ` + rollupTagHash + `)
+					WHEN 'task' THEN regexp_replace(u.external_resource_id, ':task:([^:/]+)/[^:/]+$', ':task:\1/tasks/' || ` + rollupTagHash + `)
+				END AS rollup_id
+			FROM cloud_account_usage_report u
+			CROSS JOIN LATERAL (SELECT CASE
+					WHEN NOT (` + rollupUsageLine + `) THEN NULL
+					WHEN ` + rollupSnapshot + ` THEN 'snapshot'
+					WHEN ` + rollupTask + ` THEN 'task'
+				END AS kind) k
+			WHERE u.` + runRows + `
+		) r`
+}
+
+// scanCount runs a single-count query inside tx.
+func scanCount(tx common.DatabaseManagerTx, dest *int64, query string, args ...any) error {
+	row, err := tx.QueryRow(query, args...)
+	if err != nil {
+		return err
+	}
+	return row.Scan(dest)
+}
+
+// lockAccountDerive serialises the derive transactions of one account and
+// reports whether this run may still write. Runs of the same account overlap
+// only after one lost its Redis lock. Under the lock each stage reads after
+// the other run's writes committed, and a run whose month already holds lines
+// of a newer run is superseded: if it was still streaming when the newer run
+// replaced it, its stored lines are only part of the bill.
+func lockAccountDerive(tx common.DatabaseManagerTx, accountId string, s *usageReportSink) (bool, error) {
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext('cost-derive:' || $1))`, accountId); err != nil {
+		return false, fmt.Errorf("lock account derive: %w", err)
+	}
+	row, err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM cloud_account_usage_report
+		WHERE account_id = $1 AND report_date = $2 AND report_inserted_date > $3)`, accountId, s.reportDate, s.runMarker)
+	if err != nil {
+		return false, fmt.Errorf("check newer run: %w", err)
+	}
+	var superseded bool
+	if err := row.Scan(&superseded); err != nil {
+		return false, fmt.Errorf("check newer run: %w", err)
+	}
+	return !superseded, nil
+}
+
 // deriveBillingResources upserts one cloud_resourses row per resource billed in
 // the run and retires billing-sourced rows the run no longer bills. First line
 // of a resource wins for its name, tags and arn.
@@ -167,20 +266,28 @@ func deriveBillingResources(ctx *security.RequestContext, dbms *common.DatabaseM
 	t := time.Now().UTC().Format(time.RFC3339)
 	var staged int64
 	var stagedIn, wroteIn time.Duration
+	rollup := config.Config.CloudCollectorBillingRollup
+	var rolledUp int64
+	var superseded bool
 	_, err := dbms.DoInTransaction(func(tx common.DatabaseManagerTx) (any, error) {
 		t0 := time.Now()
+		if current, err := lockAccountDerive(tx, accountId, s); err != nil || !current {
+			superseded = err == nil
+			return nil, err
+		}
 		if _, err := tx.Exec(`CREATE TEMP TABLE nb_billing_resource_stage (
 				external_resource_id text, resource_id text, resource_name text, resource_type text,
-				resource_region_code text, resource_arn text, product_code text, resource_tags jsonb
+				resource_region_code text, resource_arn text, product_code text, resource_tags jsonb,
+				rollup boolean
 			) ON COMMIT DROP`); err != nil {
 			return nil, fmt.Errorf("create resource stage: %w", err)
 		}
 		res, err := tx.Exec(`INSERT INTO nb_billing_resource_stage
 			SELECT DISTINCT ON (external_resource_id)
 				external_resource_id, resource_id, resource_name, resource_type,
-				resource_region_code, resource_arn, product_code, resource_tags
-			FROM cloud_account_usage_report
-			WHERE `+runRows+` AND external_resource_id IS NOT NULL
+				resource_region_code, resource_arn, product_code, resource_tags, rollup
+			FROM (`+runLines(rollup)+`) l
+			WHERE external_resource_id IS NOT NULL
 			ORDER BY external_resource_id, line_no`, accountId, s.reportDate, s.runMarker)
 		if err != nil {
 			return nil, fmt.Errorf("stage resources: %w", err)
@@ -190,6 +297,11 @@ func deriveBillingResources(ctx *security.RequestContext, dbms *common.DatabaseM
 		}
 		if staged == 0 {
 			return nil, nil
+		}
+		if rollup {
+			if err := scanCount(tx, &rolledUp, `SELECT count(*) FROM nb_billing_resource_stage WHERE rollup`); err != nil {
+				return nil, fmt.Errorf("count rolled-up resources: %w", err)
+			}
 		}
 		// Temp tables are never auto-analyzed; without stats the planner can
 		// pick a nested loop over hundreds of thousands of staged rows.
@@ -241,7 +353,9 @@ func deriveBillingResources(ctx *security.RequestContext, dbms *common.DatabaseM
 		}
 		if _, err := tx.Exec(`INSERT INTO cloud_resourses (id, created_at, created_by, updated_at, updated_by, resourse_id, name, type, status, resourse_created_on, account, cloud_provider, region, arn, tenant, tags, meta, service_name, first_seen, last_seen, is_active, external_resource_id)
 			SELECT gen_random_uuid(), $2::timestamp, NULL::uuid, $2::timestamp, NULL::uuid, s.resource_id, COALESCE(NULLIF(s.resource_name, ''), s.resource_id), s.resource_type, $3::text, $2::timestamp,
-				$1::uuid, $4::text, s.resource_region_code, s.resource_arn, $5::uuid, s.resource_tags, '{"nb_source":"billing"}'::jsonb, s.product_code, $2::timestamp, $2::timestamp, true, s.external_resource_id
+				$1::uuid, $4::text, s.resource_region_code, s.resource_arn, $5::uuid, s.resource_tags,
+				CASE WHEN s.rollup THEN '{"nb_source":"billing","nb_rollup":true}'::jsonb ELSE '{"nb_source":"billing"}'::jsonb END,
+				s.product_code, $2::timestamp, $2::timestamp, true, s.external_resource_id
 			FROM nb_billing_resource_stage s
 			ORDER BY s.external_resource_id`+billingResourceConflictClause(account),
 			accountId, t, providers.ResourceStatusActive, account.CloudProvider, s.tenantId); err != nil {
@@ -254,7 +368,11 @@ func deriveBillingResources(ctx *security.RequestContext, dbms *common.DatabaseM
 		return 0, err
 	}
 	// wrote is how long cloud_resourses rows stayed locked.
-	ctx.GetLogger().Info("usagereport: derived billing resources", "count", staged, "staged", stagedIn.String(), "wrote", wroteIn.String())
+	if superseded {
+		ctx.GetLogger().Warn("usagereport: newer run of the month exists, skipped deriving resources", "account_id", accountId)
+		return 0, nil
+	}
+	ctx.GetLogger().Info("usagereport: derived billing resources", "count", staged, "rolled_up", rolledUp, "staged", stagedIn.String(), "wrote", wroteIn.String())
 	return int(staged), nil
 }
 
@@ -324,14 +442,25 @@ func billingResourceConflictClause(account providers.Account) string {
 //     its first line, tags extended with the nb_* keys.
 //   - rows with a resource are upserted; rows without one replace the
 //     account's NULL-resource rows for the run's days.
+//   - rolled-up types (see runLines) are replaced, not upserted: their
+//     resource-keyed rows for the run's days are deleted first, so per-id rows
+//     of earlier runs and roll-up rows whose tag set changed do not stay next
+//     to the new ones. With the flag off only roll-up rows are deleted, so
+//     turning it off and re-running a month gives back the per-id rows.
 //
 // The aggregate is staged before the writes, so spends row locks are held only
 // for the writes.
 func deriveSpends(ctx *security.RequestContext, dbms *common.DatabaseManager, accountId string, s *usageReportSink) (int, error) {
-	var staged int64
+	rollup := config.Config.CloudCollectorBillingRollup
+	var staged, replaced int64
+	var superseded bool
 	var stagedIn, wroteIn time.Duration
 	_, err := dbms.DoInTransaction(func(tx common.DatabaseManagerTx) (any, error) {
 		t0 := time.Now()
+		if current, err := lockAccountDerive(tx, accountId, s); err != nil || !current {
+			superseded = err == nil
+			return nil, err
+		}
 		if _, err := tx.Exec(`CREATE TEMP TABLE nb_spend_stage (
 				d date, amount double precision, unit text, cloud_resource_id uuid, exclude_aggregate boolean, tags jsonb
 			) ON COMMIT DROP`); err != nil {
@@ -358,9 +487,8 @@ func deriveSpends(ctx *security.RequestContext, dbms *common.DatabaseManager, ac
 						WHEN u.external_resource_id IS NOT NULL THEN ':' || u.external_resource_id
 						ELSE ':' || u.product_code || ':' || u.resource_region_code
 					END AS spend_key
-				FROM cloud_account_usage_report u
+				FROM (`+runLines(rollup)+`) u
 				LEFT JOIN cloud_resourses c ON c.account = $1 AND c.external_resource_id = u.external_resource_id
-				WHERE u.`+runRows+`
 			) k
 			ORDER BY k.spend_key, k.d, k.line_no`, accountId, s.reportDate, s.runMarker)
 		if err != nil {
@@ -376,6 +504,19 @@ func deriveSpends(ctx *security.RequestContext, dbms *common.DatabaseManager, ac
 		t0 = time.Now()
 		defer func() { wroteIn = time.Since(t0) }()
 
+		replacedResources := `meta->>'nb_rollup' = 'true'`
+		if rollup {
+			replacedResources = rolledUpResources
+		}
+		res, err = tx.Exec(`DELETE FROM spends WHERE cloud_account = $1
+			AND date IN (SELECT DISTINCT d FROM nb_spend_stage)
+			AND cloud_resource_id IN (SELECT id FROM cloud_resourses WHERE account = $1 AND `+replacedResources+`)`, accountId)
+		if err != nil {
+			return nil, fmt.Errorf("delete rolled-up spends: %w", err)
+		}
+		if replaced, err = res.RowsAffected(); err != nil {
+			return nil, fmt.Errorf("delete rolled-up spends: %w", err)
+		}
 		// A credit line can carry a resource, so a resource can have a credit
 		// row and a usage row on one day; they share the unique key, and one
 		// statement cannot update a row twice. Keep the usage row (and, between
@@ -406,8 +547,12 @@ func deriveSpends(ctx *security.RequestContext, dbms *common.DatabaseManager, ac
 		ctx.GetLogger().Error("usagereport: unable to update spends", "error", err)
 		return 0, err
 	}
+	if superseded {
+		ctx.GetLogger().Warn("usagereport: newer run of the month exists, skipped deriving spends", "account_id", accountId)
+		return 0, nil
+	}
 	// wrote is how long spends rows stayed locked.
-	ctx.GetLogger().Info("usagereport: derived spends", "count", staged, "staged", stagedIn.String(), "wrote", wroteIn.String())
+	ctx.GetLogger().Info("usagereport: derived spends", "count", staged, "replaced_rolled_up", replaced, "staged", stagedIn.String(), "wrote", wroteIn.String())
 	return int(staged), nil
 }
 

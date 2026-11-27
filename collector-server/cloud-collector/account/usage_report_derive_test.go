@@ -534,8 +534,10 @@ func canonicalTags(t *testing.T, raw string) string {
 
 // The SQL derivation must produce what the Go implementation it replaced
 // produced, on current-month runs (resources derived first) and previous-month
-// runs (no resources, lines of unknown resources keep a NULL resource).
+// runs (no resources, lines of unknown resources keep a NULL resource). The
+// Go implementation kept one row per billed id, so the roll-up is off here.
 func TestDerive_MatchesGoReference(t *testing.T) {
+	withRollup(t, false)
 	for _, tc := range []struct {
 		provider      string
 		withResources bool

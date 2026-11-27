@@ -121,3 +121,30 @@ func TestAWSResourceMetaSource(t *testing.T) {
 		})
 	}
 }
+
+// A cost-sync roll-up row stands for many billed ids of one region, cluster and
+// tag set (#45144). It is a cost bucket, not a resource, so it never becomes a
+// graph node, whatever its service and type.
+func TestShouldIncludeResource_DropsCostRollupRows(t *testing.T) {
+	s := &AWSSource{}
+	rollup := map[string]interface{}{"nb_source": "billing", "nb_rollup": true}
+
+	cases := []struct {
+		name    string
+		row     *sources.CloudResourceRow
+		include bool
+	}{
+		{"ECS task roll-up is dropped", billingTestRow("AmazonECS", "task", "", rollup), false},
+		{"GuardDuty task roll-up is dropped", billingTestRow("AmazonGuardDuty", "task", "", rollup), false},
+		{"snapshot roll-up is dropped", billingTestRow("AmazonEC2", "snapshot", "", rollup), false},
+		{"billing ECS task without the marker is kept", billingTestRow("AmazonECS", "task", "", map[string]interface{}{"nb_source": "billing"}), true},
+		{"marker false is kept", billingTestRow("AmazonECS", "task", "", map[string]interface{}{"nb_source": "billing", "nb_rollup": false}), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := s.shouldIncludeResource(tc.row); got != tc.include {
+				t.Fatalf("shouldIncludeResource = %v, want %v", got, tc.include)
+			}
+		})
+	}
+}

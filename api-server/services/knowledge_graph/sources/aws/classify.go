@@ -1,11 +1,32 @@
 package aws
 
 import (
+	"bytes"
 	"encoding/json"
 	"nudgebee/services/knowledge_graph/core"
 	"nudgebee/services/knowledge_graph/sources"
 	"strings"
 )
+
+// nbRollupKey marks a cost-sync roll-up row: one cloud_resourses row standing for
+// many short-lived billed ids (EBS snapshots, ECS or GuardDuty tasks) of one
+// region, cluster and tag set (cloud-collector usage_report_derive.go runLines).
+var nbRollupKey = []byte(`"nb_rollup"`)
+
+// awsResourceIsRollup reports whether r is a cost-sync roll-up row. The byte
+// scan keeps the per-row cost off the common case, where meta has no marker.
+func awsResourceIsRollup(r *sources.CloudResourceRow) bool {
+	if r == nil || !bytes.Contains(r.Meta, nbRollupKey) {
+		return false
+	}
+	var m struct {
+		NbRollup bool `json:"nb_rollup"`
+	}
+	if err := json.Unmarshal(r.Meta, &m); err != nil {
+		return false
+	}
+	return m.NbRollup
+}
 
 // awsResourceMetaSource returns the meta.nb_source marker ("billing", "api", …)
 // for a cloud_resourses row, or "" when absent or unparseable. Mirrors

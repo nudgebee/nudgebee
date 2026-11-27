@@ -30,6 +30,12 @@ import (
 // inactive keeps whatever status it has.
 const notYetArchived = `(is_active IS NOT FALSE)`
 
+// notRolledUp keeps the billing archive off the cost sync's roll-up rows
+// (usage_report_derive.go runLines): no API lists an "EBS snapshots" or
+// "<cluster> tasks" resource, so without it every resource sync would mark
+// them Deleted and the next cost sync would set them active again.
+const notRolledUp = `(meta->>'nb_rollup' IS DISTINCT FROM 'true')`
+
 // gcpRegionShape matches a real GCP regional value (geo-direction-number, e.g.
 // us-central1, asia-south1). It deliberately rejects "global" and multi-region
 // codes ("us", "eu", "asia") that also appear in cloud_resourses.region for
@@ -648,10 +654,10 @@ func StoreResources(ctx *security.RequestContext, accountId string, serviceName 
 			for i := range archiveScopeRegions {
 				bPlaceholders[i] = fmt.Sprintf("$%d", i+3)
 			}
-			billingArchiveQuery = fmt.Sprintf(`update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and `+notYetArchived+` and meta->>'nb_source' = 'billing' and region in (%s)`, strings.Join(bPlaceholders, ", "))
+			billingArchiveQuery = fmt.Sprintf(`update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and `+notYetArchived+` and meta->>'nb_source' = 'billing' and `+notRolledUp+` and region in (%s)`, strings.Join(bPlaceholders, ", "))
 			billingArgs = append([]any{accountId, strings.ToLower(serviceName)}, lo.ToAnySlice(archiveScopeRegions)...)
 		} else {
-			billingArchiveQuery = `update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and ` + notYetArchived + ` and meta->>'nb_source' = 'billing'`
+			billingArchiveQuery = `update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and ` + notYetArchived + ` and meta->>'nb_source' = 'billing' and ` + notRolledUp
 			billingArgs = []any{accountId, strings.ToLower(serviceName)}
 		}
 		if billingResult, billingErr := dbms.Exec(billingArchiveQuery, billingArgs...); billingErr != nil {
@@ -974,7 +980,7 @@ func storeResourcesInsert(ctx *security.RequestContext, dbms *common.DatabaseMan
 					idPlaceholders[i] = fmt.Sprintf("$%d", len(allRegions)+3+i)
 				}
 				billingReconcileQuery = fmt.Sprintf(
-					`update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and status != 'Deleted' and meta->>'nb_source' = 'billing' and region in (%s) and resourse_id not in (%s)`,
+					`update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and status != 'Deleted' and meta->>'nb_source' = 'billing' and `+notRolledUp+` and region in (%s) and resourse_id not in (%s)`,
 					strings.Join(regionPlaceholders, ", "),
 					strings.Join(idPlaceholders, ", "),
 				)
@@ -991,7 +997,7 @@ func storeResourcesInsert(ctx *security.RequestContext, dbms *common.DatabaseMan
 					idPlaceholders[i] = fmt.Sprintf("$%d", i+3)
 				}
 				billingReconcileQuery = fmt.Sprintf(
-					`update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and status != 'Deleted' and meta->>'nb_source' = 'billing' and resourse_id not in (%s)`,
+					`update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and status != 'Deleted' and meta->>'nb_source' = 'billing' and `+notRolledUp+` and resourse_id not in (%s)`,
 					strings.Join(idPlaceholders, ", "),
 				)
 				billingReconcileArgs = []any{accountId, strings.ToLower(serviceName)}
