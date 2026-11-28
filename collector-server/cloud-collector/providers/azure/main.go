@@ -954,6 +954,10 @@ func (a *azureProvider) ListResources(ctx providers.CloudProviderContext, accoun
 				ctx.GetLogger().Info("azure:ListResources fetching global resources", "service", svc.Name())
 
 				resources, err := svc.GetResources(ctx, account, "")
+				if isAzureProviderNotRegistered(err) {
+					skipUnregisteredProvider(ctx, svc.Name(), "", err)
+					return
+				}
 				if err != nil {
 					log := ctx.GetLogger().Error
 					if errors.Is(err, errors.ErrUnsupported) {
@@ -991,6 +995,10 @@ func (a *azureProvider) ListResources(ctx providers.CloudProviderContext, accoun
 						"service", svc.Name(), "region", reg)
 
 					resources, err := svc.GetResources(ctx, account, reg)
+					if isAzureProviderNotRegistered(err) {
+						skipUnregisteredProvider(ctx, svc.Name(), reg, err)
+						return
+					}
 					if err != nil {
 						ctx.GetLogger().Error("azure:ListResources failed to get regional resources",
 							"error", err, "service", svc.Name(), "region", reg)
@@ -1048,6 +1056,18 @@ func (a *azureProvider) ListResources(ctx providers.CloudProviderContext, accoun
 	return providers.ListResourcesResponse{
 		Items: allResources,
 	}, allErrors
+}
+
+// skipUnregisteredProvider drops a service whose resource provider the
+// subscription has not registered: there is nothing to list, so it is not a sync
+// error (which would page "Feature Sync Errors"). The crawl is marked incomplete
+// so the service's existing rows are not archived on this result — on a
+// multi-subscription account one unregistered subscription ends the service's
+// listing before the others are read.
+func skipUnregisteredProvider(ctx providers.CloudProviderContext, service, region string, err error) {
+	ctx.GetLogger().Info("azure:ListResources skipping service, resource provider not registered for the subscription",
+		"service", service, "region", region, "error", err)
+	providers.MarkCrawlIncomplete(ctx.GetContext(), fmt.Sprintf("%s: resource provider not registered", service))
 }
 
 func (a *azureProvider) GetUsageReport(ctx providers.CloudProviderContext, account providers.Account, month time.Month, year int) (providers.GetUsageReportResponse, error) {

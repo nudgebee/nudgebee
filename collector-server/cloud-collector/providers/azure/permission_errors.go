@@ -79,3 +79,23 @@ func extractAzureOperation(path string) string {
 	}
 	return remainder
 }
+
+// isAzureProviderNotRegistered reports whether err is Azure saying the
+// subscription has not registered the resource provider the call belongs to
+// (e.g. Microsoft.Security when Defender for Cloud was never turned on). That is
+// a subscription with nothing to list for the service, not a failed sync — and
+// not a permission problem: registering a provider is the customer's choice.
+// Providers spell the code differently ("MissingSubscriptionRegistration",
+// "SubscriptionNotRegistered", Microsoft.Security's "Subscription Not
+// Registered"), so it is matched without case or spaces.
+func isAzureProviderNotRegistered(err error) bool {
+	var respErr *azcore.ResponseError
+	if !errors.As(err, &respErr) || respErr == nil {
+		return false
+	}
+	switch strings.ToLower(strings.ReplaceAll(respErr.ErrorCode, " ", "")) {
+	case "missingsubscriptionregistration", "subscriptionnotregistered":
+		return true
+	}
+	return false
+}
