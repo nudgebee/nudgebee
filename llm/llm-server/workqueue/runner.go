@@ -42,7 +42,7 @@ func wakeChan(lane string) chan struct{} {
 	return ch
 }
 
-// wake tells one idle slot of this pod's lane to try a claim now.
+// wake tells this pod's lane loop to try a claim now.
 func wake(lane string) {
 	select {
 	case wakeChan(lane) <- struct{}{}:
@@ -71,10 +71,7 @@ func startLane(st *store, lane string, s settings) {
 		poll, slots = drainPoll, 1
 	}
 	runningSlots.Store(lane, slots)
-	worker := config.Config.ServerName
-	for i := range slots {
-		go runSlot(st, lane, worker, poll, i)
-	}
+	go runLane(st, lane, config.Config.ServerName, poll, slots)
 	slog.Info("workqueue: lane started", "lane", lane, "slots", slots, "poll", poll)
 }
 
@@ -136,20 +133,37 @@ func itemLogger(item Item) *slog.Logger {
 		"tenant_id", item.TenantID, "account_id", item.AccountID, "attempts", item.Attempts)
 }
 
-// runSlot is one slot: it claims a row, runs it to the end, and claims again. With
-// nothing to claim it waits for a wake or the poll.
-func runSlot(st *store, lane, worker string, poll time.Duration, slot int) {
+// runLane is the one claimer of a lane on this pod. While a slot is free it claims
+// a row and runs it on that slot; with nothing to claim it waits for a wake, a
+// finished run, or the poll. One claimer per pod, not one per slot, so an idle pod
+// costs one claim per poll whatever its slot count.
+func runLane(st *store, lane, worker string, poll time.Duration, slots int) {
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 	ch := wakeChan(lane)
+	free := make(chan struct{}, slots)
+	for range slots {
+		free <- struct{}{}
+	}
 	for {
 		if stopping.Load() {
 			return
 		}
-		claimed := claimAndRun(st, lane, worker)
-		if claimed {
+		<-free
+		if stopping.Load() {
+			return
+		}
+		item, owner := claimNextFn(st, lane, worker)
+		if item != nil {
+			go func() {
+				runFn(st, *item, owner)
+				free <- struct{}{}
+				// One finished run may unblock a row the claim skipped.
+				wake(lane)
+			}()
 			continue
 		}
+		free <- struct{}{}
 		select {
 		case <-ch:
 		case <-ticker.C:
@@ -157,8 +171,26 @@ func runSlot(st *store, lane, worker string, poll time.Duration, slot int) {
 	}
 }
 
+// Seams so the lane loop is testable without a database.
+var (
+	claimNextFn = claimNext
+	runFn       = run
+)
+
 // claimAndRun runs at most one row and reports whether it claimed one.
 func claimAndRun(st *store, lane, worker string) bool {
+	item, owner := claimNext(st, lane, worker)
+	if item == nil {
+		return false
+	}
+	run(st, *item, owner)
+	wake(lane)
+	return true
+}
+
+// claimNext claims the lane's next row, or returns nil when there is none or the
+// claim failed.
+func claimNext(st *store, lane, worker string) (*Item, string) {
 	s := getSettings()
 	// Each claim gets its own owner token, so a slot that lost its row (missed
 	// heartbeats, maintenance handed it on) can never finish or retry the row another
@@ -170,15 +202,9 @@ func claimAndRun(st *store, lane, worker string) bool {
 	if err != nil {
 		slog.Warn("workqueue: claim failed", "lane", lane, "error", err)
 		common.MetricsWorkQueueRequeued("any", "claim_error")
-		return false
+		return nil, ""
 	}
-	if item == nil {
-		return false
-	}
-	run(st, *item, owner)
-	// One finished slot may unblock a row another slot skipped.
-	wake(lane)
-	return true
+	return item, owner
 }
 
 func run(st *store, item Item, worker string) {

@@ -3,6 +3,7 @@ package workqueue
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -91,17 +92,74 @@ func TestExpireAndGiveUpPanicsKeepTheRow(t *testing.T) {
 	assert.NoError(t, callGiveUp(context.Background(), SourceType{}, item), "no GiveUp: nothing to tell")
 }
 
-func TestStopEndsTheSlotLoop(t *testing.T) {
+func TestStopEndsTheLaneLoop(t *testing.T) {
 	stopping.Store(true)
 	t.Cleanup(func() { stopping.Store(false) })
 	done := make(chan struct{})
 	go func() {
-		runSlot(nil, "stop_lane", "pod", time.Hour, 0)
+		runLane(nil, "stop_lane", "pod", time.Hour, 4)
 		close(done)
 	}()
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("a slot kept claiming after Stop")
+		t.Fatal("the lane kept claiming after Stop")
 	}
+}
+
+// One claimer per lane: it runs at most `slots` rows at once, claims again as each
+// ends, and when idle claims once per poll, not once per slot.
+func TestLaneLoopFillsSlotsAndPollsOnce(t *testing.T) {
+	origClaim, origRun := claimNextFn, runFn
+	t.Cleanup(func() { claimNextFn, runFn = origClaim, origRun; stopping.Store(false) })
+
+	var mu sync.Mutex
+	claims, queued, running, maxRunning := 0, 7, 0, 0
+	release := make(chan struct{})
+	claimNextFn = func(_ *store, _, worker string) (*Item, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		claims++
+		if queued == 0 {
+			return nil, ""
+		}
+		queued--
+		running++
+		maxRunning = max(maxRunning, running)
+		return &Item{ID: "row"}, worker
+	}
+	runFn = func(_ *store, _ Item, _ string) {
+		<-release
+		mu.Lock()
+		running--
+		mu.Unlock()
+	}
+
+	loopDone := make(chan struct{})
+	go func() { runLane(nil, "loop_lane", "pod", 50*time.Millisecond, 3); close(loopDone) }()
+	t.Cleanup(func() {
+		stopping.Store(true)
+		wake("loop_lane")
+		<-loopDone
+	})
+	snapshot := func() (int, int, int) { mu.Lock(); defer mu.Unlock(); return claims, running, maxRunning }
+
+	require.Eventually(t, func() bool { _, r, _ := snapshot(); return r == 3 }, time.Second, 5*time.Millisecond)
+	c, _, _ := snapshot()
+	time.Sleep(200 * time.Millisecond)
+	c2, _, _ := snapshot()
+	assert.Equal(t, c, c2, "no claims while every slot is busy")
+
+	for range 7 {
+		release <- struct{}{}
+	}
+	require.Eventually(t, func() bool { _, r, _ := snapshot(); return r == 0 }, time.Second, 5*time.Millisecond)
+	_, _, m := snapshot()
+	assert.Equal(t, 3, m, "never more rows running than slots")
+
+	// Idle: one claim per poll (about 10 in 500 ms), not one per slot (30).
+	before, _, _ := snapshot()
+	time.Sleep(500 * time.Millisecond)
+	after, _, _ := snapshot()
+	assert.LessOrEqual(t, after-before, 16)
 }
