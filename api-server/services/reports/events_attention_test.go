@@ -2,6 +2,7 @@ package reports
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
@@ -136,6 +137,20 @@ func TestPlanAttention_ProductionClear(t *testing.T) {
 	assert.Equal(t, "Open non-prod issues", p.CTALabel)
 	assert.Equal(t, []string{"kd"}, plan.detail, "non-prod issues are listed when production is clear")
 	assert.Equal(t, "Production clear · 4 on non-prod", headline(p))
+}
+
+func TestPlanAttention_EmptyListsAreNotNull(t *testing.T) {
+	for name, rows := range map[string][]attentionCountRow{
+		"a section with only quiet accounts": {bucket("dc", bucketLow, 3), need("kd", "P1", "KubePodNotReady", 4)},
+		"no account has rows":                nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := json.Marshal(planAttention(rows, devAccounts(true), attnNow, attnBase).payload)
+			require.NoError(t, err)
+			assert.NotContains(t, string(out), `"groups":null`)
+			assert.NotContains(t, string(out), `"accounts":null`)
+		})
+	}
 }
 
 func TestPlanAttention_SendRule(t *testing.T) {

@@ -155,8 +155,7 @@ func planAttention(rows []attentionCountRow, accounts []attentionAccountInfo, no
 		}
 	}
 
-	var p AttentionPayload
-	p.Split = split
+	p := AttentionPayload{Split: split, Groups: []AttentionGroup{}}
 	noise := map[noiseKey][2]int{}
 
 	for _, r := range rows {
@@ -247,7 +246,7 @@ func planAttention(rows []attentionCountRow, accounts []attentionAccountInfo, no
 		if len(members) == 0 {
 			return nil
 		}
-		g := &AttentionGroup{Label: label}
+		g := &AttentionGroup{Label: label, Accounts: []AttentionAccount{}}
 		var needIDs []string
 		for _, acc := range members {
 			if acc.need == 0 {
