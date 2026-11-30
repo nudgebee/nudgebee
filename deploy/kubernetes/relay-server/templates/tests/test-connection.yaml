@@ -15,5 +15,5 @@ spec:
     - name: wget
       image: {{ .Values.global.testImage }}
       command: {{ toJson (.Values.global.testCommand | default (list "wget")) }}
-      args: ['{{ include "relay-server.fullname" . }}:{{ .Values.service.port }}']
+      args: ['{{ include "relay-server.fullname" . }}:{{ .Values.service.port }}/status']
   restartPolicy: Never
