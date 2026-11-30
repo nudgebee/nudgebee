@@ -904,16 +904,33 @@ func hasCloudResourceId(e map[string]any) bool {
 // collector.
 const resourceLookupIdsKey = "_resource_lookup_ids"
 
+// resourceLinkLabel records what linkCloudResourceIds decided for an event, so
+// a later linker (api-server's playbook fallback) does not undo a deliberate
+// refusal, and a missing link can be told apart from a lookup that never ran.
+const resourceLinkLabel = "nb_resource_link"
+
+// Outcomes stored in resourceLinkLabel.
+const (
+	resourceLinkLinked = "linked" // cloud_resource_id is set
+	resourceLinkTie    = "tie"    // several rows fit equally well; left unlinked on purpose
+	resourceLinkNoRow  = "no_row" // no inventory row fits
+	resourceLinkNone   = "none"   // the event names no resource (its subject is the alarm name)
+	resourceLinkError  = "error"  // the inventory lookup failed
+)
+
 // linkCloudResourceIds sets cloud_resource_id on each event to the
 // cloud_resourses row that is the event's resource, or leaves it empty.
 //
 // One resource id is often stored on several rows: an EC2 instance id is the id
 // of its EC2 row, its Systems Manager and Compute Optimizer rows, and of
-// cost-report rows per usage type; a Lambda function can have a row per region.
+// cost-report rows per usage type; a Lambda function can have a row per region;
+// an ECS service has an AmazonECS row and an AWSFargate row with the same ARN.
 // Matching the id alone and keeping whichever row came last attached alarms to
 // those other rows. The row is now chosen by chooseEventResource. The link is
 // decided here, once, before the event is sent for investigation: what is
 // correlated and analysed is computed from it and is not recomputed later.
+//
+// Every event leaves with resourceLinkLabel set to the outcome.
 func linkCloudResourceIds(ctx *security.RequestContext, dbms *common.DatabaseManager, events []map[string]any, accountID string) {
 	keys := make([]eventResourceKey, len(events))
 	for i, e := range events {
@@ -923,36 +940,64 @@ func linkCloudResourceIds(ctx *security.RequestContext, dbms *common.DatabaseMan
 
 	externalIds := map[string]bool{}
 	ids := map[string]bool{}
+	var earliest time.Time
 	for i, e := range events {
-		if hasCloudResourceId(e) {
+		switch {
+		case hasCloudResourceId(e):
+			setResourceLinkOutcome(e, resourceLinkLinked)
+			continue
+		case len(keys[i].ids) == 0 && keys[i].namesNoResource:
+			setResourceLinkOutcome(e, resourceLinkNone)
+			continue
+		case len(keys[i].ids) == 0:
+			setResourceLinkOutcome(e, resourceLinkNoRow)
 			continue
 		}
 		for _, id := range keys[i].ids {
 			ids[id] = true
 		}
-		if len(keys[i].ids) > 0 && keys[i].externalId != "" {
-			externalIds[keys[i].externalId] = true
+		for _, ext := range keys[i].externalIds() {
+			externalIds[ext] = true
+		}
+		if !keys[i].startsAt.IsZero() && (earliest.IsZero() || keys[i].startsAt.Before(earliest)) {
+			earliest = keys[i].startsAt
 		}
 	}
 	if len(ids) == 0 {
 		return
 	}
 
+	// Inactive rows are read only when they were last seen at or after the
+	// earliest event in the batch, and never billing rows: an EventBridge
+	// termination event arrives after the realtime resource sync has already
+	// marked its instance inactive (see candidateTier). Per-event bounds are
+	// applied in candidateTier.
+	var inactiveSince any
+	if !earliest.IsZero() {
+		inactiveSince = earliest
+	}
 	var candidates []resourceCandidate
 	err := dbms.QueryAndScan(&candidates,
 		`SELECT id, resourse_id, COALESCE(name, '') AS name,
 		        COALESCE(external_resource_id, '') AS external_resource_id,
+		        COALESCE(arn, '') AS arn,
 		        COALESCE(service_name, '') AS service_name, COALESCE(type, '') AS type,
-		        COALESCE(region, '') AS region, COALESCE(meta->>'nb_source', '') AS nb_source
+		        COALESCE(region, '') AS region, COALESCE(meta->>'nb_source', '') AS nb_source,
+		        COALESCE(is_active, false) AS is_active, last_seen
 		 FROM cloud_resourses
-		 WHERE account = $1 AND is_active = true
-		   AND (external_resource_id = ANY($2) OR resourse_id = ANY($3) OR name = ANY($3))`,
-		accountID, pq.Array(lo.Keys(externalIds)), pq.Array(lo.Keys(ids)))
+		 WHERE account = $1
+		   AND (is_active = true
+		        OR ($4::timestamptz IS NOT NULL AND last_seen >= $4::timestamptz
+		            AND COALESCE(meta->>'nb_source', '') <> 'billing'))
+		   AND (external_resource_id = ANY($2) OR resourse_id = ANY($3) OR name = ANY($3) OR arn = ANY($3))`,
+		accountID, pq.Array(lo.Keys(externalIds)), pq.Array(lo.Keys(ids)), inactiveSince)
 	if err != nil {
 		ctx.GetLogger().Warn("linkCloudResourceIds: failed to query cloud_resourses", "error", err)
-		return
-	}
-	if len(candidates) == 0 {
+		for i, e := range events {
+			if !hasCloudResourceId(e) && len(keys[i].ids) > 0 {
+				setResourceLinkOutcome(e, resourceLinkError)
+			}
+		}
 		return
 	}
 
@@ -962,19 +1007,46 @@ func linkCloudResourceIds(ctx *security.RequestContext, dbms *common.DatabaseMan
 			continue
 		}
 		id, ok, isTie := chooseEventResource(keys[i], candidates)
-		if isTie {
+		switch {
+		case ok:
+			e["cloud_resource_id"] = &id
+			setResourceLinkOutcome(e, resourceLinkLinked)
+			linked++
+		case isTie:
+			setResourceLinkOutcome(e, resourceLinkTie)
 			tied++
 			ctx.GetLogger().Info("linkCloudResourceIds: several rows fit the event equally well, leaving it unlinked",
 				"subject", keys[i].ids[0], "serviceName", keys[i].serviceName, "subjectType", keys[i].resourceType)
-		}
-		if ok {
-			e["cloud_resource_id"] = &id
-			linked++
+		case keys[i].namesNoResource:
+			setResourceLinkOutcome(e, resourceLinkNone)
+		default:
+			setResourceLinkOutcome(e, resourceLinkNoRow)
 		}
 	}
 
 	if linked > 0 || tied > 0 {
 		ctx.GetLogger().Info("linkCloudResourceIds: linked events to cloud resources", "linked", linked, "tied", tied, "total", len(events))
+	}
+}
+
+// setResourceLinkOutcome stores the outcome in the event's labels, creating
+// the map when the event has none.
+func setResourceLinkOutcome(e map[string]any, outcome string) {
+	switch labels := e["labels"].(type) {
+	case map[string]string:
+		if labels == nil {
+			labels = map[string]string{}
+			e["labels"] = labels
+		}
+		labels[resourceLinkLabel] = outcome
+	case map[string]any:
+		if labels == nil {
+			labels = map[string]any{}
+			e["labels"] = labels
+		}
+		labels[resourceLinkLabel] = outcome
+	default:
+		e["labels"] = map[string]string{resourceLinkLabel: outcome}
 	}
 }
 
@@ -985,17 +1057,66 @@ type eventResourceKey struct {
 	serviceName  string   // subject_namespace
 	resourceType string   // subject_type
 	region       string   // subject_node
+	startsAt     time.Time
+	// extIds caches externalIds(); set by eventResourceKeyFromMap.
+	extIds []string
+	// namesNoResource is set when the subject is the alarm's own name: the
+	// alarm has no resource dimension. The subject is then not used as an id,
+	// since an alarm named like an unrelated resource ("stage") would link to it.
+	namesNoResource bool
+}
+
+// resourceTypeAliases maps an event's resource type to the type the inventory
+// stores the same resource under. EventBridge EC2 rules type an instance
+// "ec2-instance"; the inventory types it "compute-instance".
+var resourceTypeAliases = map[string]string{
+	"ec2-instance": "compute-instance",
+}
+
+// externalIds is the event's service_key, plus the same key with its type
+// aliased when the inventory spells the type differently.
+func (k eventResourceKey) externalIds() []string {
+	if k.extIds != nil {
+		return k.extIds
+	}
+	if k.externalId == "" {
+		return nil
+	}
+	out := []string{k.externalId}
+	if alias, ok := resourceTypeAliases[k.resourceType]; ok {
+		if aliased := strings.Replace(k.externalId, ":"+k.resourceType+":", ":"+alias+":", 1); aliased != k.externalId {
+			out = append(out, aliased)
+		}
+	}
+	return out
+}
+
+// typeMatches reports whether a row's type is the event's resource type,
+// through resourceTypeAliases.
+func (k eventResourceKey) typeMatches(rowType string) bool {
+	if k.resourceType == "" || rowType == "" {
+		return false
+	}
+	if rowType == k.resourceType {
+		return true
+	}
+	alias, ok := resourceTypeAliases[k.resourceType]
+	return ok && rowType == alias
 }
 
 func eventResourceKeyFromMap(e map[string]any) eventResourceKey {
 	str := func(k string) string { v, _ := e[k].(string); return v }
 	key := eventResourceKey{
-		externalId:   str("service_key"),
-		serviceName:  str("subject_namespace"),
-		resourceType: str("subject_type"),
-		region:       str("subject_node"),
+		externalId:      str("service_key"),
+		serviceName:     str("subject_namespace"),
+		resourceType:    str("subject_type"),
+		region:          str("subject_node"),
+		namesNoResource: eventLabel(e, "aws_event_instance_type") == "AlarmName",
 	}
-	if name := str("subject_name"); name != "" {
+	if t, err := time.Parse(time.RFC3339, str("starts_at")); err == nil {
+		key.startsAt = t
+	}
+	if name := str("subject_name"); name != "" && !key.namesNoResource {
 		key.ids = append(key.ids, name)
 	}
 	if extra, ok := e[resourceLookupIdsKey].([]string); ok {
@@ -1005,27 +1126,46 @@ func eventResourceKeyFromMap(e map[string]any) eventResourceKey {
 			}
 		}
 	}
+	key.extIds = key.externalIds()
 	return key
+}
+
+func eventLabel(e map[string]any, name string) string {
+	switch labels := e["labels"].(type) {
+	case map[string]string:
+		return labels[name]
+	case map[string]any:
+		v, _ := labels[name].(string)
+		return v
+	}
+	return ""
 }
 
 // resourceCandidate is a cloud_resourses row that may be an event's resource.
 type resourceCandidate struct {
-	ID          string `db:"id"`
-	ResourceId  string `db:"resourse_id"`
-	Name        string `db:"name"`
-	ExternalId  string `db:"external_resource_id"`
-	ServiceName string `db:"service_name"`
-	Type        string `db:"type"`
-	Region      string `db:"region"`
-	Source      string `db:"nb_source"`
+	ID          string     `db:"id"`
+	ResourceId  string     `db:"resourse_id"`
+	Name        string     `db:"name"`
+	ExternalId  string     `db:"external_resource_id"`
+	Arn         string     `db:"arn"`
+	ServiceName string     `db:"service_name"`
+	Type        string     `db:"type"`
+	Region      string     `db:"region"`
+	Source      string     `db:"nb_source"`
+	IsActive    bool       `db:"is_active"`
+	LastSeen    *time.Time `db:"last_seen"`
 }
 
 // Match tiers, best first. A row of another service is used only when no row of
 // the event's own service matches: alarms on custom metrics, and events whose
 // service name the inventory spells differently, have nothing better, and
 // linking them by id is what they got before.
+//
+// An ECS service row matched by anything but its full ARN is ranked like any
+// other row but never linked (see ambiguousMatch).
 const (
 	tierExactKey = iota
+	tierArn
 	tierServiceId
 	tierServiceName
 	tierOtherId
@@ -1034,36 +1174,89 @@ const (
 )
 
 func candidateTier(key eventResourceKey, c resourceCandidate) int {
-	if key.externalId != "" && c.ExternalId == key.externalId {
-		return tierExactKey
-	}
 	sameService := key.serviceName != "" && c.ServiceName == key.serviceName
+	exactKey := c.ExternalId != "" && lo.Contains(key.externalIds(), c.ExternalId)
+	arnMatch := c.Arn != "" && sameService && c.Source != "billing" && lo.Contains(key.ids, c.Arn) && !isSharedEcsServiceArn(c.Arn)
+
+	tier := tierNone
 	switch {
+	case arnMatch:
+		tier = tierArn
+	case exactKey:
+		tier = tierExactKey
 	case sameService && lo.Contains(key.ids, c.ResourceId):
-		return tierServiceId
+		tier = tierServiceId
 	case sameService && c.Name != "" && lo.Contains(key.ids, c.Name):
-		return tierServiceName
+		tier = tierServiceName
 	case lo.Contains(key.ids, c.ResourceId):
-		return tierOtherId
+		tier = tierOtherId
 	case c.Name != "" && lo.Contains(key.ids, c.Name):
-		return tierOtherName
+		tier = tierOtherName
 	}
-	return tierNone
+	if tier == tierNone {
+		return tierNone
+	}
+	if !c.IsActive && !inactiveRowEligible(key, c, tier) {
+		return tierNone
+	}
+	return tier
 }
 
-// candidateScore breaks ties inside a tier: the event's region first (a
-// function has a row per region it was ever seen in), then its resource type
+// inactiveRowEligible decides whether a row that is no longer active can be the
+// event's resource. An EventBridge termination event is processed after the
+// realtime resource sync for the same event has marked the instance inactive,
+// so its own row is inactive by the time it is linked. Such a row is the
+// resource only if it is the same resource in every respect the row records
+// and it was still present when the event fired. Billing rows never qualify:
+// they are the bill's view of the resource, not the resource.
+func inactiveRowEligible(key eventResourceKey, c resourceCandidate, tier int) bool {
+	if tier != tierExactKey && tier != tierArn && tier != tierServiceId {
+		return false
+	}
+	if c.Source == "billing" || c.ServiceName != key.serviceName || c.Region != key.region || !key.typeMatches(c.Type) {
+		return false
+	}
+	return c.LastSeen != nil && !key.startsAt.IsZero() && !c.LastSeen.Before(key.startsAt)
+}
+
+// ambiguousMatch reports a match that cannot say which resource it is: an ECS
+// service row matched by anything but its full ARN. The inventory keys ECS
+// services by name alone, so same-named services in two clusters share a row,
+// and its name or key cannot tell them apart. When such a row is the best
+// match, the event is a tie rather than linked to it — and not linked to a
+// worse match either, which would be a cluster named like the service.
+func ambiguousMatch(c resourceCandidate, tier int) bool {
+	return c.ServiceName == "AmazonECS" && c.Type == "service" && tier != tierArn
+}
+
+// isSharedEcsServiceArn reports an old-format ECS service ARN
+// (arn:<partition>:ecs:<region>:<account>:service/<name>), which has no cluster in it
+// and so is the same string for same-named services in different clusters.
+func isSharedEcsServiceArn(arn string) bool {
+	parts := strings.SplitN(arn, ":", 6)
+	if len(parts) != 6 || parts[0] != "arn" || parts[2] != "ecs" || !strings.HasPrefix(parts[5], "service/") {
+		return false
+	}
+	return !strings.Contains(strings.TrimPrefix(parts[5], "service/"), "/")
+}
+
+// candidateScore breaks ties inside a tier, in this order: the event's region
+// (a function has a row per region it was ever seen in), then its resource type
 // (an instance's EC2 row over its cost rows per usage type), then a row read
-// from the provider's API over one derived from the bill.
+// from the provider's API over one derived from the bill, then a live row over
+// one that is no longer active.
 func candidateScore(key eventResourceKey, c resourceCandidate) int {
 	score := 0
 	if key.region != "" && c.Region == key.region {
+		score += 8
+	}
+	if key.typeMatches(c.Type) {
 		score += 4
 	}
-	if key.resourceType != "" && c.Type == key.resourceType {
+	if c.Source != "billing" {
 		score += 2
 	}
-	if c.Source != "billing" {
+	if c.IsActive {
 		score++
 	}
 	return score
@@ -1071,14 +1264,19 @@ func candidateScore(key eventResourceKey, c resourceCandidate) int {
 
 // chooseEventResource returns the id of the row that is the event's resource.
 // When the best rows of the best tier are different rows with the same score,
-// it returns none and reports the tie: no link is better than a wrong one.
+// or the best match is ambiguous, it returns none and reports the tie: no link
+// is better than a wrong one.
 func chooseEventResource(key eventResourceKey, candidates []resourceCandidate) (id string, ok bool, tie bool) {
 	bestTier, bestScore := tierNone, -1
 	var best []string
+	ambiguous := map[string]bool{}
 	for _, c := range candidates {
 		tier := candidateTier(key, c)
 		if tier == tierNone {
 			continue
+		}
+		if ambiguousMatch(c, tier) {
+			ambiguous[c.ID] = true
 		}
 		score := candidateScore(key, c)
 		switch {
@@ -1086,6 +1284,11 @@ func chooseEventResource(key eventResourceKey, candidates []resourceCandidate) (
 			bestTier, bestScore, best = tier, score, []string{c.ID}
 		case tier == bestTier && score == bestScore && !lo.Contains(best, c.ID):
 			best = append(best, c.ID)
+		}
+	}
+	for _, id := range best {
+		if ambiguous[id] {
+			return "", false, true
 		}
 	}
 	switch len(best) {

@@ -115,6 +115,7 @@ func selectResourcesFromDB(whereClauses []string, args []any) ([]Resource, error
 	}
 
 	type row struct {
+		Id          string         `db:"id"`
 		ResourseId  sql.NullString `db:"resourse_id"`
 		Name        sql.NullString `db:"name"`
 		Type        sql.NullString `db:"type"`
@@ -127,10 +128,10 @@ func selectResourcesFromDB(whereClauses []string, args []any) ([]Resource, error
 		CreatedAt   sql.NullTime   `db:"created_at"`
 	}
 
-	query := fmt.Sprintf(`SELECT resourse_id, name, type, arn, service_name, status, region, tags, meta, created_at
+	query := fmt.Sprintf(`SELECT id, resourse_id, name, type, arn, service_name, status, region, tags, meta, created_at
 		FROM cloud_resourses
 		WHERE %s
-		ORDER BY is_active DESC, last_seen DESC
+		ORDER BY COALESCE(is_active, false) DESC, last_seen DESC
 		LIMIT 100`, strings.Join(whereClauses, " AND "))
 
 	var rows []row
@@ -148,6 +149,7 @@ func selectResourcesFromDB(whereClauses []string, args []any) ([]Resource, error
 			ServiceName: r.ServiceName.String,
 			Status:      ResourceStatus(r.Status.String),
 			Region:      r.Region.String,
+			RowId:       r.Id,
 		}
 		if r.CreatedAt.Valid {
 			res.CreatedAt = r.CreatedAt.Time
@@ -182,6 +184,11 @@ func buildCloudResourceResponse(items []Resource, rawParams map[string]any) play
 	labels["resource_service_name"] = first.ServiceName
 	labels["resource_type"] = first.Type
 	labels["resource_id"] = first.Id
+	// The inventory row this card describes, so the event is linked to this
+	// row rather than to whichever row shares its id or ARN.
+	if first.RowId != "" {
+		labels["resource_row_id"] = first.RowId
+	}
 	for k, v := range first.Meta {
 		if v == nil {
 			continue

@@ -46,7 +46,19 @@ func TestEnrichCloudWatchAlarm_LookupIds(t *testing.T) {
 			AlarmDimension{Name: "ServiceName", Value: "checkout"}), false, nil, nil)
 		assert.Equal(t, "prod/checkout", got.ResourceId)
 		assert.Equal(t, "service", got.ResourceType)
-		assert.Equal(t, []string{"checkout"}, got.ResourceLookupIds)
+		// The ARN carries the cluster and is what links the service; the bare
+		// name is kept so a name-only match is seen, and treated as a tie.
+		assert.Equal(t, []string{"arn:aws:ecs:us-east-1:111122223333:service/prod/checkout", "checkout"}, got.ResourceLookupIds)
+	})
+
+	t.Run("ECS service ARN keeps the alarm's partition", func(t *testing.T) {
+		info := alarm("AWS/ECS",
+			AlarmDimension{Name: "ClusterName", Value: "prod"},
+			AlarmDimension{Name: "ServiceName", Value: "checkout"})
+		info.Region = "cn-north-1"
+		info.AlarmArn = "arn:aws-cn:cloudwatch:cn-north-1:111122223333:alarm:an-alarm"
+		got := EnrichCloudWatchAlarm(ctx, info, false, nil, nil)
+		assert.Equal(t, "arn:aws-cn:ecs:cn-north-1:111122223333:service/prod/checkout", got.ResourceLookupIds[0])
 	})
 
 	t.Run("ECS cluster alarm is still about the cluster", func(t *testing.T) {

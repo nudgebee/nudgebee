@@ -37,6 +37,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 	"github.com/samber/lo"
 	"gopkg.in/yaml.v2"
@@ -4723,11 +4724,32 @@ func linkRelatedWorkloads(sc *security.RequestContext, dbms *database.DatabaseMa
 	}
 }
 
-// linkCloudResourceId resolves the cloud_resource_id for an event by extracting
-// resource_id/resource_arn from cloud_resource evidence and looking up the UUID
-// in the cloud_resourses table.
+// resourceLinkLabel is set by the cloud collector to the outcome of its own
+// resource lookup for the event. "tie" means several inventory rows fit equally
+// well and it left the event unlinked on purpose; "none" means the event names
+// no resource (an alarm with no resource dimension, named by the alarm itself).
+// The fallback below must not override either.
+const resourceLinkLabel = "nb_resource_link"
+
+// linkCloudResourceId links an event the collector did not link to the
+// inventory row its cloud_resource evidence describes. It is a fallback: the
+// collector's lookup runs first and decides, and its refusals stand.
 func linkCloudResourceId(webhookEvent *Event, evidenceResponse []eventrule.PlaybookActionExecutionResponse) {
+	linkCloudResourceIdWith(func() (*sqlx.DB, error) {
+		dbms, err := database.GetDatabaseManager(database.Metastore)
+		if err != nil {
+			return nil, err
+		}
+		return dbms.Db, nil
+	}, webhookEvent, evidenceResponse)
+}
+
+func linkCloudResourceIdWith(getDB func() (*sqlx.DB, error), webhookEvent *Event, evidenceResponse []eventrule.PlaybookActionExecutionResponse) {
 	if webhookEvent.CloudResourceId != "" || webhookEvent.AccountId == "" {
+		return
+	}
+	switch webhookEvent.Labels[resourceLinkLabel] {
+	case "tie", "none":
 		return
 	}
 	for _, e := range evidenceResponse {
@@ -4742,25 +4764,42 @@ func linkCloudResourceId(webhookEvent *Event, evidenceResponse []eventrule.Playb
 			continue
 		}
 		labels := labelExtractor.ExtractLabels()
+		rowId, _ := labels["resource_row_id"].(string)
 		resourceId, _ := labels["resource_id"].(string)
 		resourceArn, _ := labels["resource_arn"].(string)
-		if resourceId == "" && resourceArn == "" {
+		serviceName, _ := labels["resource_service_name"].(string)
+		if rowId == "" && resourceId == "" && resourceArn == "" {
 			continue
 		}
-		dbms, err := database.GetDatabaseManager(database.Metastore)
+		db, err := getDB()
 		if err != nil {
 			return
 		}
 		var cloudResourceUUID string
-		err = dbms.Db.QueryRowx(
-			// Both the bulk sync and the realtime EventBridge path store the real ARN in
-			// arn, so a resource that historically got a row from each matches twice here.
-			// Order so a live row always wins over an archived one before LIMIT 1 picks,
-			// otherwise the event can be attached to a tombstone at random.
-			"SELECT id FROM cloud_resourses WHERE account = $1 AND (resourse_id = $2 OR arn = $3) "+
-				"ORDER BY is_active DESC, last_seen DESC LIMIT 1",
-			webhookEvent.AccountId, resourceId, resourceArn,
-		).Scan(&cloudResourceUUID)
+		if rowId != "" {
+			// The card was read from the inventory: link that very row, if it is
+			// one of this event's account.
+			err = db.QueryRowx(
+				"SELECT id FROM cloud_resourses WHERE id = $1 AND account = $2",
+				rowId, webhookEvent.AccountId,
+			).Scan(&cloudResourceUUID)
+		} else {
+			// The card came from the provider's API, which has no row id. Look the
+			// row up by id or ARN within the card's own service: the same id is
+			// also the id of Systems Manager, Compute Optimizer and cost-report
+			// rows of the resource. Both the bulk sync and the realtime EventBridge
+			// path store the real ARN in arn, so a resource that historically got
+			// a row from each matches twice here; order so a live row always wins
+			// over an archived one before LIMIT 1 picks. An empty id or ARN on the
+			// card matches nothing: many rows have an empty arn.
+			err = db.QueryRowx(
+				"SELECT id FROM cloud_resourses WHERE account = $1 "+
+					"AND (($2 <> '' AND resourse_id = $2) OR ($3 <> '' AND arn = $3)) "+
+					"AND ($4 = '' OR lower(service_name) = lower($4)) "+
+					"ORDER BY COALESCE(is_active, false) DESC, last_seen DESC LIMIT 1",
+				webhookEvent.AccountId, resourceId, resourceArn, serviceName,
+			).Scan(&cloudResourceUUID)
+		}
 		if err == nil && cloudResourceUUID != "" {
 			webhookEvent.CloudResourceId = cloudResourceUUID
 		}

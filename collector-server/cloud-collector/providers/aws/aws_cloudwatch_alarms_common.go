@@ -857,7 +857,13 @@ func EnrichCloudWatchAlarm(ctx context.Context, info CloudWatchAlarmInfo, resolv
 				// The alarm is about the service, not its cluster. The inventory
 				// stores the service under its bare name, typed "service"; typed
 				// "cluster", a cluster named like the service would be chosen.
+				// The bare name is shared by same-named services in other
+				// clusters, so the linker treats a name-only match as a tie; the
+				// service's ARN, which carries the cluster, is what links it.
 				namespace.ResourceType = "service"
+				if arn := ecsServiceArn(info.AlarmArn, info.Region, info.AccountNumber, cluster, service); arn != "" {
+					lookupIds = append(lookupIds, arn)
+				}
 				lookupIds = append(lookupIds, service)
 			}
 			// else: just use the cluster name (already set by resolveResourceFromDimensions)
@@ -1482,4 +1488,18 @@ func loadBalancerArnFromDimension(dimension, alarmArn, region, account string) s
 		partition = parts[1]
 	}
 	return fmt.Sprintf("arn:%s:elasticloadbalancing:%s:%s:loadbalancer/%s", partition, region, account, dimension)
+}
+
+// ecsServiceArn builds a service's ARN in the format that includes its cluster
+// (arn:<partition>:ecs:<region>:<account>:service/<cluster>/<service>), taking
+// the partition from the alarm's own ARN.
+func ecsServiceArn(alarmArn, region, accountNumber, cluster, service string) string {
+	if region == "" || accountNumber == "" || cluster == "" || service == "" {
+		return ""
+	}
+	partition := "aws"
+	if parts := strings.SplitN(alarmArn, ":", 3); len(parts) == 3 && parts[0] == "arn" && parts[1] != "" {
+		partition = parts[1]
+	}
+	return fmt.Sprintf("arn:%s:ecs:%s:%s:service/%s/%s", partition, region, accountNumber, cluster, service)
 }
