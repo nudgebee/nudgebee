@@ -115,6 +115,10 @@ const BriefingFilters = ({ showRange = true }: Props) => {
         groupIcon={(groupKey: string) => <CloudProviderIcon cloud_provider={groupKey} width='14px' height='14px' />}
         selectionWithinGroup
         size='sm'
+        // Long account names often share a prefix: show them whole in a wider panel, and cut the
+        // middle rather than the end of any that still don't fit.
+        popoverWidth={ds.space.mul(0, 220)}
+        middleEllipsis
         options={accountOptions}
         value={selectedAccounts}
         isOptionsLoading={accountsLoading}

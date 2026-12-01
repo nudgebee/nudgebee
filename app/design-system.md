@@ -1225,6 +1225,7 @@ Toolbar/filter value picker (pill trigger, clear-X). **Variants:** `multiple`, `
 | `freeSolo`             | `boolean`                  | `false`                     | —   |
 | `popoverAlign`         | `'left' \| 'right'`        | `'left'`                    | —   |
 | `popoverWidth`         | `number \| string`         | trigger width (220px floor) | —   |
+| `middleEllipsis`       | `boolean`                  | `false`                     | —   |
 | `limitTag`             | `number`                   | `1`                         | —   |
 | `size`                 | `string`                   | `'sm'`                      | —   |
 | `required`             | `boolean`                  | `false`                     | —   |
@@ -1233,7 +1234,7 @@ Toolbar/filter value picker (pill trigger, clear-X). **Variants:** `multiple`, `
 | `searchValue`          | `string` (controlled)      | — (kept when panel closes)  | —   |
 | `onSearchChange`       | `(text) => void`           | — (fires while typing)      | —   |
 
-API preserved verbatim from the legacy component (see `__tests__/components/common/FilterDropdownButton.test.jsx`). An option's `icon` renders as a 16px leading `SafeIcon`.
+API preserved verbatim from the legacy component (see `__tests__/components/common/FilterDropdownButton.test.jsx`). An option's `icon` renders as a 16px leading `SafeIcon`. `middleEllipsis` cuts long option labels in the middle instead of the end, keeping their last characters, for names that share a long prefix (account pickers); the row's accessible name stays the whole label.
 **Don't:** use for form inputs (use `Select`); render single-select when the user must always pick exactly one (use `Select`).
 
 #### `FilterGroup` — `import { FilterGroup } from '@ui/FilterGroup'`

@@ -8,6 +8,7 @@ import Link from 'next/link';
 import { ds } from 'src/utils/colors';
 import { MenuArrowDownIcon } from '@assets';
 import Text from '@shared/format/Text';
+import MiddleEllipsisText from '@shared/format/MiddleEllipsisText';
 import CloudProviderIcon from './icons/CloudIcon';
 import SafeIcon from './icons/SafeIcon';
 import { toKebabCase } from 'src/utils/common';
@@ -59,6 +60,7 @@ const GROUP_LABEL_OVERRIDES = {
  *   helperText?: string,
  *   showSmallTopPadding?: boolean,
  *   showAutoEllipsis?: boolean,
+ *   showMiddleEllipsis?: boolean,
  *   openDirection?: 'up' | 'down' | 'auto',
  *   noOptionsText?: string,
  * }} props
@@ -97,6 +99,7 @@ const CustomDropdown = ({
   helperText = '',
   showSmallTopPadding = true,
   showAutoEllipsis = false,
+  showMiddleEllipsis = false,
   openDirection = 'auto',
   noOptionsText = 'No options available',
 }) => {
@@ -362,10 +365,15 @@ const CustomDropdown = ({
       );
     }
 
+    const middleEllipsis = showMiddleEllipsis && !React.isValidElement(option?.label);
+
     return (
       <ListItem
         key={key}
         {...propsWithoutKey}
+        // The label renders as two spans, which would put a space inside the option's
+        // accessible name; name it with the whole label instead.
+        {...(middleEllipsis && { 'aria-label': String(option?.label ?? option) })}
         sx={{
           padding: headerStyle && '0 !important',
           fontSize: groupByCloudProvider && 'var(--ds-text-body-lg)',
@@ -418,6 +426,10 @@ const CustomDropdown = ({
         )}
         {React.isValidElement(option?.label) ? (
           <span style={{ display: 'flex', width: '100%' }}>{option.label}</span>
+        ) : middleEllipsis ? (
+          <span style={{ display: 'flex', width: '100%', minWidth: 0 }}>
+            <MiddleEllipsisText sx={{ fontSize: groupByCloudProvider && 'var(--ds-text-small)' }} value={option?.label ?? option} placement='left' />
+          </span>
         ) : (
           <span style={{ display: 'flex', width: '100%' }}>
             <Text
@@ -579,6 +591,7 @@ CustomDropdown.propTypes = {
   error: PropTypes.bool,
   helperText: PropTypes.string,
   noOptionsText: PropTypes.string,
+  showMiddleEllipsis: PropTypes.bool,
 };
 
 export default React.memo(CustomDropdown);
