@@ -360,3 +360,79 @@ func TestTemperatureSanitizer_BypassesNonJSONOrUnspecifiedBody(t *testing.T) {
 	}
 	assert.Equal(t, 3, transportCalls)
 }
+
+func TestTemperatureSanitizer_RetriesAndRemembersProviderRejection(t *testing.T) {
+	const rejection = `{"error":{"message":"Unsupported value: 'temperature' does not support 0 with this model. Only the default (1) value is supported.","type":"invalid_request_error","param":"temperature","code":"unsupported_value"}}`
+	var bodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		bodies = append(bodies, payload)
+		if _, ok := payload["temperature"]; ok {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(rejection))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := newOpenAIHTTPClient(server.Client())
+	send := func(model string) int {
+		body := []byte(`{"model":"` + model + `","temperature":0,"messages":[{"role":"user","content":"ping"}]}`)
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/openai/v1/chat/completions", bytes.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// A reasoning model behind an arbitrary Azure deployment name.
+	assert.Equal(t, http.StatusOK, send("team-assistant"))
+	require.Len(t, bodies, 2)
+	assert.Contains(t, bodies[0], "temperature")
+	assert.NotContains(t, bodies[1], "temperature")
+
+	assert.Equal(t, http.StatusOK, send("team-assistant"))
+	require.Len(t, bodies, 3, "a remembered deployment must not pay the rejected call again")
+	assert.NotContains(t, bodies[2], "temperature")
+}
+
+func TestTemperatureSanitizer_PassesThroughOtherBadRequests(t *testing.T) {
+	const otherError = `{"error":{"message":"This model's maximum context length is 8192 tokens.","param":"messages"}}`
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(otherError))
+	}))
+	defer server.Close()
+
+	body := []byte(`{"model":"gpt-4o","temperature":0,"messages":[]}`)
+	req, err := http.NewRequest(http.MethodPost, server.URL+"/chat/completions", bytes.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := newOpenAIHTTPClient(server.Client()).Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	got, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	assert.Equal(t, otherError, string(got), "the caller must still see the provider's error body")
+	assert.Equal(t, 1, calls)
+}
+
+func TestIsTemperatureRejection(t *testing.T) {
+	assert.True(t, isTemperatureRejection([]byte(`{"error":{"message":"Unsupported value: 'temperature' does not support 0 with this model. Only the default (1) value is supported.","param":"temperature"}}`)))
+	assert.True(t, isTemperatureRejection([]byte(`{"error":{"message":"Unsupported parameter: 'temperature' is not supported with this model."}}`)))
+	assert.True(t, isTemperatureRejection([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"`+"`temperature`"+` is deprecated for this model."}}`)))
+	assert.False(t, isTemperatureRejection([]byte(`{"error":{"message":"Invalid 'temperature': decimal above maximum value. Expected a value <= 2, but got 3 instead.","param":"temperature"}}`)))
+	assert.False(t, isTemperatureRejection([]byte(`{"error":{"message":"Unsupported value: 'reasoning_effort'","param":"reasoning_effort"}}`)))
+	assert.False(t, isTemperatureRejection([]byte(`not json`)))
+}
