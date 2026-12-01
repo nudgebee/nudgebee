@@ -1016,10 +1016,6 @@ const Header1 = ({ showBorder = false }) => {
                       groupByCloudProvider
                       showPadding={true}
                       showMiddleEllipsis
-                      // A wider list than the field, so long account names show whole; it grows
-                      // leftward from the field's right edge. The popper is portaled, so its
-                      // width can't come from the wrapper's sx.
-                      componentsProps={{ popper: { placement: 'bottom-end', style: { width: ds.space.mul(0, 220) } } }}
                       isDisabled={Boolean(anchorActiveTab.disableDropdown)}
                       disableRouteChanges={setupLocked}
                     />
