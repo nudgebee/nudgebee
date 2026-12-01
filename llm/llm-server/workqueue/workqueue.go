@@ -324,6 +324,11 @@ var (
 	startErr  error
 )
 
+// claimsHere reports whether this process runs lanes and maintenance: in-cluster
+// pods do, a developer's laptop does not unless forced, the same rule as the
+// scheduler's leader election. A var so tests can force it.
+var claimsHere = config.IsSchedulerLeaderEligible
+
 // recheckEvery is how often a pod that started no lane looks for rows left in the
 // table, e.g. by a pod still on the old setting during a rolling change.
 const recheckEvery = 5 * time.Minute
@@ -345,6 +350,21 @@ func Start() error {
 				laneSlots:    map[string]int{LaneBackground: max(config.Config.EventMqConcurrency, 1)},
 				investWindow: 30 * time.Minute,
 			}
+		}
+		if !claimsHere() {
+			// A laptop pointed at a shared database must not take its rows: its
+			// claim transaction crosses a slow link while holding the lane's lock,
+			// and it would run that environment's work on the laptop. It doesn't
+			// enqueue either, so nothing waits on a worker that never claims: every
+			// source takes its old inline path, as with the queue off. Set before
+			// the settings are published, so no reader sees a source on here.
+			slog.Info("workqueue: off on an out-of-cluster worker; to use it here, set llm_server_scheduler_leader_eligible=true and a private LLM_SERVER_SERVICE_NAME",
+				"configured", config.Config.WorkQueueSources)
+			s.enabled = map[string]bool{}
+			currentMu.Lock()
+			current = s
+			currentMu.Unlock()
+			return
 		}
 		currentMu.Lock()
 		current = s

@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"nudgebee/llm/config"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -162,4 +164,30 @@ func TestLaneLoopFillsSlotsAndPollsOnce(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	after, _, _ := snapshot()
 	assert.LessOrEqual(t, after-before, 16)
+}
+
+// A worker outside the cluster starts no lane and no maintenance, so it neither
+// takes the lane's claim lock nor runs a shared environment's work, and it turns
+// every source off, so it enqueues nothing that no one here would claim.
+func TestStartClaimsNothingOutOfCluster(t *testing.T) {
+	orig := claimsHere
+	claimsHere = func() bool { return false }
+	src := SourceType{Name: "offcluster_" + t.Name(), Lane: "offcluster_lane", Run: func(context.Context, Item) Outcome { return Done }}
+	Register(src)
+	origSources := config.Config.WorkQueueSources
+	config.Config.WorkQueueSources = src.Name
+	t.Cleanup(func() {
+		claimsHere = orig
+		config.Config.WorkQueueSources = origSources
+		registryMu.Lock()
+		delete(registry, src.Name)
+		registryMu.Unlock()
+	})
+
+	require.NoError(t, Start())
+	lanesMu.Lock()
+	defer lanesMu.Unlock()
+	assert.Empty(t, lanesStarted, "no lane runs out of cluster")
+	assert.Empty(t, startedSlots(), "no slots are reported out of cluster")
+	assert.Empty(t, getSettings().enabled, "every source takes its inline path")
 }
