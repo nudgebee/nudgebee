@@ -98,29 +98,29 @@ var ScannerCatalog = map[string]Scanner{
 		Name: "trivy_cis_scan",
 		BuildSpec: func(_ ScanAccount, _ map[string]any) JobSpec {
 			// Mirrors robusta/playbooks/nudgebee_playbooks/trivy_cis_scan.py:75-83.
-			// Stdout (no -o flag) so get_k8s_job_logs picks up the JSON directly
-			// without the pod-file-copy dance Robusta did.
-			return JobSpec{
-				NamePrefix: "trivy-cis-scan",
-				Image:      TrivyImage(),
-				Args: []string{
-					"k8s",
-					"--no-progress",
-					"--compliance=k8s-cis-1.23",
-					"--report=all",
-					"--format=json",
-					"--disable-node-collector",
-					"--skip-java-db-update",
-					"--skip-check-update",
-					// No request to check.trivy.dev from the customer's cluster,
-					// and no version notice printed after the JSON report.
-					"--skip-version-check",
-					"--disable-telemetry",
-					"--timeout=3600s",
-				},
+			// The report goes to the pod log gzipped (wrapInReportEnvelope): a
+			// large cluster's raw report outgrows the kubelet's log rotation size.
+			return wrapInReportEnvelope(JobSpec{
+				NamePrefix:         "trivy-cis-scan",
+				Image:              TrivyImage(),
 				ServiceAccount:     "{{SCANNER_SA}}",
 				TimeoutHintSeconds: 600,
-			}
+			},
+				"trivy",
+				"k8s",
+				"--no-progress",
+				"--compliance=k8s-cis-1.23",
+				"--report=all",
+				"--format=json",
+				"--disable-node-collector",
+				"--skip-java-db-update",
+				"--skip-check-update",
+				// No request to check.trivy.dev from the customer's cluster,
+				// and no version notice printed after the JSON report.
+				"--skip-version-check",
+				"--disable-telemetry",
+				"--timeout=3600s",
+			)
 		},
 		Parse:          ParseTrivyCIS,
 		RuleName:       TrivyCISRuleName,
@@ -132,17 +132,16 @@ var ScannerCatalog = map[string]Scanner{
 			// Mirrors robusta/playbooks/nudgebee_playbooks/kube_bench.py: needs
 			// HostPID + the eleven hostPath volumes kube-bench reads from the
 			// node, all read-only. No Privileged required (Robusta ran without).
-			return JobSpec{
+			// Gzipped into the pod log like trivy_cis: see wrapInReportEnvelope.
+			return wrapInReportEnvelope(JobSpec{
 				NamePrefix:         "kube-bench-scan",
 				Image:              KubeBenchImage(),
-				Command:            []string{"kube-bench"},
-				Args:               []string{"--json"},
 				HostPID:            true,
 				ServiceAccount:     "{{SCANNER_SA}}",
 				Volumes:            kubeBenchVolumes(),
 				VolumeMounts:       kubeBenchVolumeMounts(),
 				TimeoutHintSeconds: 300,
-			}
+			}, "kube-bench", "--json")
 		},
 		Parse:          ParseKubeBench,
 		RuleName:       KubeBenchRuleName,

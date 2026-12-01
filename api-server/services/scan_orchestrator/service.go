@@ -109,11 +109,15 @@ func runScanJob(ctx *security.RequestContext, account ScanAccount, scannerName s
 	if logs.Truncated {
 		logger.Warn("scan_orchestrator: stdout truncated", "bytes_dropped", logs.StdoutBytesDropped)
 	}
-	if strings.TrimSpace(logs.Stdout) == "" {
+	stdout, err := unwrapReportEnvelope(logs.Stdout)
+	if err != nil {
+		return "", withReason(reasonOutputUnreadable, fmt.Errorf("scan_orchestrator: job %s: %w", jobName, err))
+	}
+	if strings.TrimSpace(stdout) == "" {
 		return "", withReason(reasonNoOutput, fmt.Errorf("scan_orchestrator: job %s produced no output", jobName))
 	}
 
-	return logs.Stdout, nil
+	return stdout, nil
 }
 
 func scheduleWithBackoff(accountID string, spec JobSpec, deadline time.Time, logger *slog.Logger) (jobName, jobUUID string, err error) {
