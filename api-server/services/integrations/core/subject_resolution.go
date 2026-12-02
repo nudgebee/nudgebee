@@ -10,6 +10,7 @@ import (
 	"nudgebee/services/security"
 	"nudgebee/services/tenant"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/lib/pq"
@@ -542,9 +543,10 @@ func singleLearnedService(serviceLists []string) string {
 // agent was never asked. The values are the matched service name, "not_found"
 // (agent declined), "skipped_cluster_scoped" (alert names no object),
 // "skipped_learned_mapping" (this exact title has resolved before), "error"
-// (the call failed) and "empty" (the call returned nothing). They are diagnostic
-// — nothing parses them; the sole reader is the presence check in
-// enrichEventsWithSubjectResolution.
+// (the call failed), "empty" (the call returned nothing) and "region_conflict"
+// (every name the agent gave is another region's copy, see dropRegionConflicts).
+// They are diagnostic — nothing parses them; the sole reader is the presence
+// check in enrichEventsWithSubjectResolution.
 func ResolveSubjectNameViaAgent(sc *security.RequestContext, accountId, title, description, sourceURL string, labels map[string]string) string {
 	if labels == nil {
 		labels = map[string]string{}
@@ -570,13 +572,21 @@ func ResolveSubjectNameViaAgent(sc *security.RequestContext, accountId, title, d
 	// through the caller's workload validation, so a mapping that has gone stale is
 	// caught exactly as an LLM pick would be. Titles whose history disagrees fall
 	// through on purpose: choosing between them is what the agent is for.
+	//
+	// A learned service in another region than the alert is not used: it is a past
+	// wrong pick, and reusing it would repeat that pick on every firing without asking.
+	alertRegions := alertRegionCodes(title, description, sourceURL, labels)
 	if learned := lookupLearnedSubject(sc, title); learned != "" {
-		labels["nb_llm_match"] = "skipped_learned_mapping"
-		labels["nb_subject_resolution"] = "learned-mapping"
-		if labels["service"] == "" {
-			labels["service"] = learned
+		if kept, _ := dropRegionConflicts(learned, alertRegions); kept != "" {
+			labels["nb_llm_match"] = "skipped_learned_mapping"
+			labels["nb_subject_resolution"] = "learned-mapping"
+			if labels["service"] == "" {
+				labels["service"] = learned
+			}
+			return learned
 		}
-		return learned
+		sc.GetLogger().Warn("subject_resolution: learned service is in another region than the alert, asking the agent",
+			"learned", learned, "alert_regions", sortedKeys(alertRegions))
 	}
 
 	payload, _ := json.Marshal(map[string]any{
@@ -633,6 +643,17 @@ func ResolveSubjectNameViaAgent(sc *security.RequestContext, accountId, title, d
 		labels["nb_llm_match"] = "not_found"
 		return ""
 	}
+	kept, dropped := dropRegionConflicts(answer, alertRegions)
+	if len(dropped) > 0 {
+		sc.GetLogger().Warn("subject_resolution: dropping extractor names in another region than the alert",
+			"dropped", dropped, "alert_regions", sortedKeys(alertRegions))
+	}
+	if kept == "" {
+		labels["nb_llm_match"] = "region_conflict"
+		return ""
+	}
+	answer = kept
+	primary = primarySubjectName(answer)
 	labels["nb_llm_match"] = answer
 	// The full answer goes on the `service` label so an alert spanning several
 	// services records all of them; only the primary one becomes the subject below.
@@ -655,6 +676,110 @@ func ResolveSubjectNameViaAgent(sc *security.RequestContext, accountId, title, d
 func primarySubjectName(answer string) string {
 	primary, _, _ := strings.Cut(answer, ",")
 	return strings.TrimSpace(primary)
+}
+
+// regionCodes are the region codes an application that runs once per region
+// carries in its names: prod_ca_shop-web, shop-web-eu, us-east-1. Only country and
+// bloc codes that never stand for one another are listed. Broader or spelled-out
+// names (apac, europe, northamerica, AWS's ap-) can cover one of them, and some
+// codes are also ordinary name parts: "in" (sign-in), "de" (de-register) and "sg"
+// (AWS security-group ids such as sg-0a1b2c3d). All of those are left out: a code
+// missing from the list only means a conflict goes unnoticed, never that a right
+// answer is refused.
+var regionCodes = map[string]bool{
+	"us": true, "eu": true, "uk": true, "ca": true, "au": true, "nz": true,
+	"jp": true, "br": true, "fr": true,
+}
+
+// nameLikeWord matches name characters joined by at least one separator, the shape
+// of a service, workload or cloud-region name. Region codes are read only out of
+// such names, never out of prose, where "us" and "ca" are ordinary words.
+var nameLikeWord = regexp.MustCompile(`[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+`)
+
+var nameSeparator = regexp.MustCompile(`[-_.]`)
+
+// addRegionCodes adds to into each region code that text carries inside a name.
+func addRegionCodes(into map[string]bool, text string) {
+	for _, word := range nameLikeWord.FindAllString(text, -1) {
+		for _, part := range nameSeparator.Split(strings.ToLower(word), -1) {
+			if regionCodes[part] {
+				into[part] = true
+			}
+		}
+	}
+}
+
+// alertRegionCodes returns the region codes an alert names in its title,
+// description, source URL and labels. Labels Nudgebee adds (nb_*) are left out:
+// they record what resolution did, not what the alert said.
+func alertRegionCodes(title, description, sourceURL string, labels map[string]string) map[string]bool {
+	regions := map[string]bool{}
+	for _, text := range []string{title, description, sourceURL} {
+		addRegionCodes(regions, text)
+	}
+	for key, value := range labels {
+		if !strings.HasPrefix(key, "nb_") {
+			addRegionCodes(regions, value)
+		}
+	}
+	return regions
+}
+
+// dropRegionConflicts removes from answer (the extractor's comma-separated reply)
+// each name that carries region codes the alert does not name, and returns the
+// remaining names joined as the agent joins them, with the names it removed.
+//
+// The agent chooses among the workloads of the one account the alert was routed
+// to. When an alert about prod_ca_shop-web is routed to the account of the EU
+// cluster, the CA workload is not on that list and the closest name left is the EU
+// copy, shop-web-eu. That is another deployment, and naming it sends the
+// investigation to the wrong cluster. A name with no region code, or an alert with
+// none, is never a conflict.
+func dropRegionConflicts(answer string, alertRegions map[string]bool) (kept string, dropped []string) {
+	if len(alertRegions) == 0 {
+		return answer, nil
+	}
+	var names []string
+	for _, name := range strings.Split(answer, ",") {
+		if name = strings.TrimSpace(name); name == "" {
+			continue
+		}
+		if namesOtherRegion(name, alertRegions) {
+			dropped = append(dropped, name)
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(dropped) == 0 {
+		return answer, nil
+	}
+	return strings.Join(names, ", "), dropped
+}
+
+// namesOtherRegion reports whether name carries a region code and none of them is
+// one the alert names.
+func namesOtherRegion(name string, alertRegions map[string]bool) bool {
+	nameRegions := map[string]bool{}
+	addRegionCodes(nameRegions, name)
+	if len(nameRegions) == 0 {
+		return false
+	}
+	for region := range nameRegions {
+		if alertRegions[region] {
+			return false
+		}
+	}
+	return true
+}
+
+// sortedKeys returns set's keys in order, for a stable log line.
+func sortedKeys(set map[string]bool) []string {
+	keys := make([]string, 0, len(set))
+	for key := range set {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // implausibleSubjectNameChars matches characters no real k8s name has but prose does.

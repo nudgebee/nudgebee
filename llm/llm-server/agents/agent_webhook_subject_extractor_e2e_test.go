@@ -3,7 +3,10 @@
 package agents
 
 import (
+	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"nudgebee/llm/agents/core"
@@ -78,5 +81,55 @@ func TestWebhookSubjectExtractorAgent_Execute(t *testing.T) {
 				assert.NotEmpty(t, choice)
 			}
 		})
+	}
+}
+
+// TestWebhookSubjectExtractorAgent_OtherRegionIsNotAMatch checks REGIONS MUST AGREE:
+// an alert about one region's copy of a service must not be given another region's
+// copy. The agent's options are the workloads of the one account the alert was
+// routed to, so when the alert's region runs in another cluster the closest name on
+// the list is the wrong region's copy. The case takes a running service named
+// "<app>-<region>" and sends an alert about <app> in a region the account does not
+// run it in.
+func TestWebhookSubjectExtractorAgent_OtherRegionIsNotAMatch(t *testing.T) {
+	if os.Getenv("TEST_ACCOUNT") == "" {
+		t.Skip("skipping: TEST_ACCOUNT not set")
+	}
+	sc := security.NewRequestContextForSuperAdmin()
+	accountId, userId := os.Getenv("TEST_ACCOUNT"), os.Getenv("TEST_USER")
+	agent := &WebhookSubjectExtractorAgent{accountId: accountId}
+
+	options := agent.GetOptions()
+	var target, app, otherRegion string
+	for _, option := range options {
+		for _, region := range []string{"us", "eu", "uk", "ca", "au"} {
+			base, ok := strings.CutSuffix(option, "-"+region)
+			if !ok || base == "" {
+				continue
+			}
+			for _, other := range []string{"ca", "eu", "us", "uk", "au"} {
+				if other != region && !slices.Contains(options, base+"-"+other) {
+					target, app, otherRegion = option, base, other
+					break
+				}
+			}
+		}
+		if target != "" {
+			break
+		}
+	}
+	if target == "" {
+		t.Skip("skipping: the account runs no service whose name ends in a region code")
+	}
+
+	sessionId := "ut-webhook-subject-extractor-other-region"
+	assert.Nil(t, core.DeleteConversationBySession(sessionId, accountId, userId))
+	query := fmt.Sprintf(`{"title":"prod_%[1]s_%[2]s error rate above 5%%","description":"failed transaction rate","source_url":"","labels":{"service.name":"prod_%[1]s_%[2]s"}}`, otherRegion, app)
+
+	resp, err := core.HandleConversationSessionRequest(sc, agent, userId, accountId, sessionId, query)
+	assert.Nil(t, err)
+	if assert.NotNil(t, resp) && assert.Greater(t, len(resp.Response), 0) {
+		t.Logf("alert in %q, account runs %q, extractor chose %q", otherRegion, target, resp.Response[0])
+		assert.NotContains(t, resp.Response[0], target, "another region's copy is not the alert's service")
 	}
 }
