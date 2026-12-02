@@ -245,8 +245,16 @@ func mapOpenObserveAlertToEvent(accountId string, raw map[string]any) (*core.Eve
 		// shows every namespace the alert spanned.
 		labels["namespaces"] = strings.Join(namespaces, ",")
 	}
-	if subjectName != "" && labels["service"] == "" {
-		labels["service"] = subjectName
+	// `service` names the service, so it comes from the payload's service field
+	// when there is exactly one. Falling back to subjectName only when there is
+	// none: subjectName is usually the pod, and a pod name under `service` sends
+	// service-scoped lookups (traces by service) after a service that doesn't exist.
+	if labels["service"] == "" {
+		if svc := singleOpenObserveValue(firstOpenObserveValue(fields, openObserveServiceLabelAliases...)); svc != "" {
+			labels["service"] = svc
+		} else if subjectName != "" {
+			labels["service"] = subjectName
+		}
 	}
 	if len(candidates) > 0 {
 		// Hand the full candidate list to core.MatchWorkloadAndEnrich so it can
@@ -637,6 +645,11 @@ var openObserveSubjectAliases = []struct {
 	{"job", []string{"k8s_job_name", "job_name", "job"}},
 	{"node", []string{"k8s_node_name", "node_name", "node"}},
 }
+
+// openObserveServiceLabelAliases are the payload keys that name a service, in
+// priority order. Container names are deliberately absent: they are fine as
+// workload match candidates, but a sidecar's name (istio-proxy) is not a service.
+var openObserveServiceLabelAliases = []string{"service_name", "app", "app_name"}
 
 // extractOpenObserveSubject resolves the alert's K8s subject and the ordered
 // candidate list handed to core.MatchWorkloadAndEnrich. The service name is a

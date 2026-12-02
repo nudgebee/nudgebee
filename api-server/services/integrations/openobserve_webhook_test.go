@@ -65,6 +65,8 @@ func TestMapOpenObserveAlertToEvent_CanonicalTemplate(t *testing.T) {
 	assert.Equal(t, "checkout-7d9f-abcde", got.EventSubjectName)
 	assert.Equal(t, "prod", got.EventSubjectNamespace)
 	assert.Equal(t, "checkout-7d9f-abcde,checkout", got.Investigation.Labels["nb_workload_candidates"])
+	// `service` is the service, not the pod that names the subject.
+	assert.Equal(t, "checkout", got.Investigation.Labels["service"])
 
 	assert.Equal(t, "HighErrorRate", got.Investigation.RuleName)
 	assert.Equal(t, "HighErrorRate", got.Investigation.RuleId)
@@ -209,6 +211,45 @@ func TestMapOpenObserveAlertToEvent_AggregatedFieldsKeepFingerprintStable(t *tes
 	require.NoError(t, err)
 	assert.Equal(t, "payments", scoped.EventSubjectNamespace)
 	assert.NotEqual(t, first, scoped.Investigation.Fingerprint)
+}
+
+func TestMapOpenObserveAlertToEvent_ServiceLabel(t *testing.T) {
+	cases := []struct {
+		name   string
+		fields map[string]any
+		want   string
+	}{
+		// The NB-33095 test-env delivery: service_name present, pod names the subject.
+		{"service_name beats the pod subject",
+			map[string]any{"k8s_pod_name": "worker-59dc46fc6f-trwqk", "k8s_deployment_name": "worker", "service_name": "worker-svc"},
+			"worker-svc"},
+		{"a payload service field is kept as sent",
+			map[string]any{"k8s_pod_name": "worker-59dc46fc6f-trwqk", "service": "billing", "service_name": "worker-svc"},
+			"billing"},
+		{"no service field falls back to the subject",
+			map[string]any{"k8s_pod_name": "worker-59dc46fc6f-trwqk"},
+			"worker-59dc46fc6f-trwqk"},
+		{"an aggregated service_name is not one service",
+			map[string]any{"k8s_deployment_name": "worker", "service_name": "a, b"},
+			"worker"},
+		{"a container name is not a service",
+			map[string]any{"k8s_pod_name": "worker-59dc46fc6f-trwqk", "k8s_container_name": "istio-proxy"},
+			"worker-59dc46fc6f-trwqk"},
+		{"an app label names the service",
+			map[string]any{"k8s_pod_name": "worker-59dc46fc6f-trwqk", "app": "worker"},
+			"worker"},
+		{"an unsubstituted service_name is ignored",
+			map[string]any{"k8s_deployment_name": "worker", "service_name": "{service_name}"},
+			"worker"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.fields["alert_name"] = "WorkerErrors"
+			got, _, err := mapOpenObserveAlertToEvent("acct-1", tc.fields)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.Investigation.Labels["service"])
+		})
+	}
 }
 
 func TestExtractOpenObserveSubject_AggregatedWorkloads(t *testing.T) {
