@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"nudgebee/llm/config"
 	"nudgebee/llm/knowledge"
 	"nudgebee/llm/security"
 )
@@ -345,11 +344,8 @@ var (
 )
 
 // procedureContextForSuggestion returns the outline block for the procedures the message's
-// answer used, or "" when the feature is off, no procedure was referenced, or anything fails.
+// answer used, or "" when no procedure was referenced or anything fails.
 func procedureContextForSuggestion(ctx *security.RequestContext, request ConversationSuggestionRequest) (block string) {
-	if !config.Config.ConversationSuggestionProcedureEnabled {
-		return ""
-	}
 	defer func() {
 		if r := recover(); r != nil {
 			ctx.GetLogger().Error("suggestions: procedure context failed, continuing without it", "panic", r)

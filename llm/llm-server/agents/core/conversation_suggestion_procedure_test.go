@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"nudgebee/llm/config"
 	"nudgebee/llm/knowledge"
 	"nudgebee/llm/security"
 	toolcore "nudgebee/llm/tools/core"
@@ -248,21 +247,20 @@ func TestBuildProcedureBlock_NothingReadableGivesEmptyString(t *testing.T) {
 	assert.Equal(t, "", buildProcedureBlock(nil, fetch))
 }
 
-// withProcedureFeature turns the feature on and replaces the two reads for the length of a test.
+// withProcedureFeature replaces the two reads for the length of a test.
 func withProcedureFeature(t *testing.T, list func() ([]ConversationReference, error), read func(kbID, documentID string) (*knowledge.KBDocument, error)) {
 	t.Helper()
-	previousFlag, previousList, previousRead := config.Config.ConversationSuggestionProcedureEnabled, listAgentReferencesFn, readKBDocumentFn
-	config.Config.ConversationSuggestionProcedureEnabled = true
+	previousList, previousRead := listAgentReferencesFn, readKBDocumentFn
 	listAgentReferencesFn = func(string, string, string) ([]ConversationReference, error) { return list() }
 	readKBDocumentFn = func(_ *security.RequestContext, _, kbID, documentID string) (*knowledge.KBDocument, error) {
 		return read(kbID, documentID)
 	}
 	t.Cleanup(func() {
-		config.Config.ConversationSuggestionProcedureEnabled, listAgentReferencesFn, readKBDocumentFn = previousFlag, previousList, previousRead
+		listAgentReferencesFn, readKBDocumentFn = previousList, previousRead
 	})
 }
 
-func TestProcedureContextForSuggestion_BuildsTheOutlineWhenEnabled(t *testing.T) {
+func TestProcedureContextForSuggestion_BuildsTheOutline(t *testing.T) {
 	content, contentType := "<h2>Step 1 &mdash; Confirm</h2>", "text/html"
 	withProcedureFeature(t,
 		func() ([]ConversationReference, error) {
@@ -339,20 +337,6 @@ func TestProcedureContextForSuggestion_FailsOpen(t *testing.T) {
 			})
 		assert.Equal(t, "<procedure>\nprocedure: T\n- Step 1\n</procedure>", procedureContextForSuggestion(testRequestContext(), request))
 	})
-}
-
-func TestProcedureContextForSuggestion_IsOffByDefaultAndTouchesNothing(t *testing.T) {
-	previous, previousList := config.Config.ConversationSuggestionProcedureEnabled, listAgentReferencesFn
-	config.Config.ConversationSuggestionProcedureEnabled = false
-	listAgentReferencesFn = func(string, string, string) ([]ConversationReference, error) {
-		t.Fatal("references must not be read while the feature is off")
-		return nil, nil
-	}
-	t.Cleanup(func() {
-		config.Config.ConversationSuggestionProcedureEnabled, listAgentReferencesFn = previous, previousList
-	})
-
-	assert.Equal(t, "", procedureContextForSuggestion(nil, ConversationSuggestionRequest{}))
 }
 
 func TestSuggestionHumanMessage_IsUnchangedWithoutAProcedure(t *testing.T) {
