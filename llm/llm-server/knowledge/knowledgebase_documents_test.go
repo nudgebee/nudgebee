@@ -727,7 +727,7 @@ func TestSOPAccountIntegrations_LeavesTheCachedSummaryAlone(t *testing.T) {
 	const accountID = "acct-sop-offline-agent"
 	cached, err := common.MarshalJson(core.AccountConfigSummary{CloudProviders: map[string]bool{"k8s": true}})
 	require.NoError(t, err)
-	require.NoError(t, common.CacheSet(core.CacheNamespaceLlmToolConfig, "account_config_summary:v3:"+accountID, cached,
+	require.NoError(t, common.CacheSet(core.CacheNamespaceLlmToolConfig, "account_config_summary:v4:"+accountID, cached,
 		common.CacheSetWithTags(core.ToolConfigAccountTag(accountID))))
 	t.Cleanup(func() { core.InvalidateAccountIntegrationCache(accountID) })
 

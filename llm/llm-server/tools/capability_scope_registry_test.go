@@ -92,7 +92,7 @@ func TestCapabilityIntegrationGap(t *testing.T) {
 	// A cluster account, as the review reads it (its agent counts, online or
 	// not), in a tenant whose AWS is on another account: this account's summary
 	// has no AWS, so an AWS step cannot run here and is flagged.
-	cluster := toolcore.AccountConfigSummary{IntegrationTypes: map[string]bool{}, TenantIntegrationTypes: map[string]bool{"jira": true}, CloudProviders: map[string]bool{"k8s": true}, HasAgent: true}
+	cluster := toolcore.AccountConfigSummary{IntegrationTypes: map[string]bool{}, TenantIntegrationTypes: map[string]bool{"jira": true}, UnlinkedIntegrationTypes: map[string]bool{"jira": true}, CloudProviders: map[string]bool{"k8s": true}, HasAgent: true}
 	for _, capability := range []string{"kubectl_execute", "k8s.cli", "k8s.workload_restart", "resource_search_execute", "tickets.create"} {
 		assert.Empty(t, toolcore.CapabilityIntegrationGap(ctx, "", capability, cluster), capability)
 	}
