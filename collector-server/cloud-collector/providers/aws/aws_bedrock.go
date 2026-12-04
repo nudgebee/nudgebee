@@ -20,7 +20,10 @@ type amazonBedrock struct {
 // API is not available or not enabled in the current region. The list is
 // broader than the AWS-wide regional-availability errors because Bedrock has
 // per-API regional gaps: a region may host Bedrock but not, for example,
-// ListCustomModels (returns UnknownOperationException with HTTP 404).
+// ListCustomModels (returns UnknownOperationException with HTTP 404). Regions
+// with no Bedrock control plane at all (e.g. us-west-1) instead answer HTTP 400
+// ValidationException "Unknown operation"; that exact message is matched so any
+// other ValidationException (a genuinely bad request) still surfaces.
 func isBedrockApiUnavailable(err error) bool {
 	var apiErr smithy.APIError
 	if !errors.As(err, &apiErr) {
@@ -29,6 +32,10 @@ func isBedrockApiUnavailable(err error) bool {
 	switch apiErr.ErrorCode() {
 	case "AuthFailure", "UnrecognizedClientException", "UnknownOperationException":
 		return true
+	case "ValidationException":
+		if strings.EqualFold(strings.TrimSpace(apiErr.ErrorMessage()), "Unknown operation") {
+			return true
+		}
 	}
 	return strings.Contains(apiErr.ErrorMessage(), "is not supported in this region")
 }
