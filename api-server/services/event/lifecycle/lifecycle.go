@@ -101,6 +101,46 @@ func hooksFor(phase Phase) []namedHandler {
 	return cp
 }
 
+// WorkflowEnricher adds fields to the payload published to workflows. It gets
+// the payload copy (never the caller's event map), so what it adds reaches
+// automations on every published phase and re-fire, and nothing else. It is
+// best-effort: on failure it leaves its fields out.
+type WorkflowEnricher func(ctx *security.RequestContext, payload map[string]any)
+
+type namedEnricher struct {
+	name string
+	fn   WorkflowEnricher
+}
+
+var enrichers []namedEnricher
+
+// RegisterWorkflowEnricher adds an enricher, run in registration order on every
+// workflow publish. Call from package init(); this package stays a leaf, so the
+// enricher lives with the data it reads.
+func RegisterWorkflowEnricher(name string, fn WorkflowEnricher) {
+	mu.Lock()
+	defer mu.Unlock()
+	enrichers = append(enrichers, namedEnricher{name: name, fn: fn})
+}
+
+func enrichWorkflowPayload(ctx *security.RequestContext, payload map[string]any) {
+	mu.RLock()
+	es := make([]namedEnricher, len(enrichers))
+	copy(es, enrichers)
+	mu.RUnlock()
+	for _, e := range es {
+		func() {
+			// A broken enricher must not cost the publish.
+			defer func() {
+				if r := recover(); r != nil {
+					ctx.GetLogger().Error("lifecycle: workflow enricher panicked", "enricher", e.name, "panic", r)
+				}
+			}()
+			e.fn(ctx, payload)
+		}()
+	}
+}
+
 // workflowEligiblePhases are the phases published to the runbook event exchange
 // for workflow matching. investigation.enqueued is intentionally excluded — it
 // is an internal api-server marker with no workflow-trigger use case, and
@@ -195,10 +235,12 @@ func publishToWorkflows(ctx *security.RequestContext, phase Phase, event map[str
 		return
 	}
 
+	payload := workflowPayload(event)
+	enrichWorkflowPayload(ctx, payload)
 	if err := common.MqPublish(
 		config.Config.RabbitMqRunbookEventExchange,
 		config.Config.RabbitMqRunbookEventRoutingKey,
-		workflowPayload(event),
+		payload,
 		common.MqPublishWithExpiration(2*time.Hour),
 		// runbook-server's queue is durable; a persistent message is what
 		// survives a broker restart while it waits there.

@@ -1191,6 +1191,17 @@ func loadLiveGroups(ctx context.Context, tx *sqlx.Tx, event *models.Event, heads
 	return live, nil
 }
 
+// GroupLeader returns the leader of the alert group eventID belongs to, by the
+// rule grouping itself uses: follow links to the root, the lower id when a child
+// has two parents. An alert in no group is its own leader.
+func GroupLeader(ctx context.Context, db sqlx.QueryerContext, accountID, eventID string) (string, error) {
+	links, err := loadGroupLinks(ctx, db, accountID, []string{eventID})
+	if err != nil {
+		return "", err
+	}
+	return links.root(eventID), nil
+}
+
 func (l groupLinks) root(row string) string {
 	for i := 0; i < maxLeaderFollow+1; i++ {
 		p, ok := l.parent[row]
@@ -1206,7 +1217,7 @@ func (l groupLinks) root(row string) string {
 // leaders, and follows leaders that are themselves children so groupOf can
 // answer with a root. A child with two parents (links written before the lock
 // existed) resolves to the lower id, as the inbox query does.
-func loadGroupLinks(ctx context.Context, tx *sqlx.Tx, accountID string, rows []string) (groupLinks, error) {
+func loadGroupLinks(ctx context.Context, tx sqlx.QueryerContext, accountID string, rows []string) (groupLinks, error) {
 	links := groupLinks{parent: map[string]string{}, leads: map[string]bool{}, timing: map[string]bool{}}
 	type linkRow struct {
 		Child  string `db:"event_id"`

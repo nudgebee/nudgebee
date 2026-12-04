@@ -5052,6 +5052,10 @@ func processPagerDutyComment(ctx *security.RequestContext, newEvent map[string]a
 // to PRODUCE the lifecycle phases (triage sets nb_status; llm enqueues the
 // investigation). See package event/lifecycle.
 func init() {
+	// Every payload published to automations carries the alert group it belongs
+	// to, so an automation can key one external ticket per group.
+	lifecycle.RegisterWorkflowEnricher("group_leader", addGroupLeader)
+
 	// notification fires at creation and is never gated on the LLM — the
 	// primary alert must be instant and reliable (augment, don't gate).
 	lifecycle.RegisterLifecycleHook(lifecycle.PhaseEventCreated, "notification", notification.ProcessEvent)
@@ -5232,6 +5236,42 @@ func PostProcessEvent(ctx *security.RequestContext, newEvent map[string]any) err
 // duplicate.
 func ReEmitForWorkflows(ctx *security.RequestContext, newEvent map[string]any) {
 	emitWorkflowOnly(ctx, lifecycle.PhaseEventCreated, newEvent)
+}
+
+// groupLeaderLookupTimeout bounds the group lookup on the workflow publish path.
+const groupLeaderLookupTimeout = 2 * time.Second
+
+// groupLeaderDB is the database the group lookup reads; a variable for tests.
+var groupLeaderDB = func() (sqlx.QueryerContext, error) {
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return nil, err
+	}
+	return dbms.Db, nil
+}
+
+// addGroupLeader sets group_leader_event_id on a workflow payload: the leader of
+// the event's alert group, or the event itself when it is in none. On a failed
+// lookup the field is left out rather than guessed.
+func addGroupLeader(ctx *security.RequestContext, payload map[string]any) {
+	eventID, _ := payload["id"].(string)
+	accountID, _ := payload["cloud_account_id"].(string)
+	if eventID == "" || accountID == "" {
+		return
+	}
+	db, err := groupLeaderDB()
+	if err != nil {
+		ctx.GetLogger().Warn("workflow payload: no database for the group lookup", "event_id", eventID, "error", err)
+		return
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx.GetContext(), groupLeaderLookupTimeout)
+	defer cancel()
+	leader, err := triage.GroupLeader(lookupCtx, db, accountID, eventID)
+	if err != nil {
+		ctx.GetLogger().Warn("workflow payload: group lookup failed", "event_id", eventID, "error", err)
+		return
+	}
+	payload["group_leader_event_id"] = leader
 }
 
 // runStep runs a single pipeline step (triage / llm), logging any error and

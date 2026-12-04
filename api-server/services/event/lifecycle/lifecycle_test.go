@@ -144,3 +144,37 @@ func TestWorkflowPayloadStampsFreshDeliveryID(t *testing.T) {
 	assert.Equal(t, "e1", first["id"])
 	assert.NotContains(t, ev, WorkflowDeliveryIDKey)
 }
+
+func resetEnrichers() {
+	mu.Lock()
+	defer mu.Unlock()
+	enrichers = nil
+}
+
+func TestEnrichWorkflowPayloadAddsToPayloadOnly(t *testing.T) {
+	// Enrichers write onto the published copy, never the caller's event map.
+	resetEnrichers()
+	t.Cleanup(resetEnrichers)
+	RegisterWorkflowEnricher("first", func(_ *security.RequestContext, p map[string]any) { p["a"] = 1 })
+	RegisterWorkflowEnricher("second", func(_ *security.RequestContext, p map[string]any) { p["b"] = p["a"] })
+
+	ev := map[string]any{"id": "e1"}
+	payload := workflowPayload(ev)
+	enrichWorkflowPayload(testCtx(), payload)
+
+	assert.Equal(t, 1, payload["a"])
+	assert.Equal(t, 1, payload["b"], "enrichers run in registration order")
+	assert.NotContains(t, ev, "a")
+}
+
+func TestEnrichWorkflowPayloadSurvivesPanickingEnricher(t *testing.T) {
+	// A panicking enricher is logged and skipped; later enrichers still run.
+	resetEnrichers()
+	t.Cleanup(resetEnrichers)
+	RegisterWorkflowEnricher("broken", func(_ *security.RequestContext, _ map[string]any) { panic("boom") })
+	RegisterWorkflowEnricher("ok", func(_ *security.RequestContext, p map[string]any) { p["ok"] = true })
+
+	payload := map[string]any{"id": "e1"}
+	assert.NotPanics(t, func() { enrichWorkflowPayload(testCtx(), payload) })
+	assert.Equal(t, true, payload["ok"])
+}
