@@ -280,6 +280,28 @@ class TestIsolationTree:
             metrics.false_positive_rate <= 0.10
         ), f"FPR should be <= 10%, got {metrics.false_positive_rate * 100:.1f}%"
 
+    def test_constant_training_window_with_varying_evaluation_window(self):
+        """A flat training window yields no model; the evaluation points must still be scored, not dropped.
+
+        Regression: latency that sat at 0 for the whole training window raised
+        ``IndexError: Boolean index has wrong length: 1009 instead of 1002``.
+        """
+        idx = pd.date_range("2026-12-01", periods=1009, freq="1min", tz="UTC")
+        values = np.zeros(len(idx))
+        values[-7:] = [0.2, 0.3, 0.0, 0.5, 0.1, 0.0, 0.4]
+        data = pd.Series(values, index=idx)
+
+        algo = AlgorithmFactory.create("ISOLATION_TREE", anomaly_type="latency", evaluation_period=timedelta(minutes=7))
+        algo.config.start_time = idx.min()
+        algo.config.end_time = idx.max()
+        algo.config.training_start_time = idx.min()
+        algo.config.training_end_time = idx[-7]
+
+        response = algo.get_anomaly(data, algo.config)
+
+        assert len(response.df) == 7
+        assert not response.df["anomaly"].any()
+
 
 class TestZScore:
     """Tests for Z-Score anomaly detection algorithm."""
