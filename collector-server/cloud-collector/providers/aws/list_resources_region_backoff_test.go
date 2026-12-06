@@ -16,7 +16,6 @@ import (
 const (
 	backoffTestDeadRegion = "me-south-1"
 	backoffTestLiveRegion = "us-east-1"
-	backoffTestAccount    = "123456789012"
 )
 
 // regionListerFake lists one resource per region, except where failIn says the
@@ -57,7 +56,7 @@ func listInRegions(t *testing.T, serviceKey string, svc awsService, regions ...s
 	t.Helper()
 	swapAwsService(t, serviceKey, svc)
 	ctx := &targetedFetchTestCtx{ctx: context.Background()}
-	account := providers.Account{AccountNumber: backoffTestAccount}
+	account := providers.Account{AccountNumber: fakeAwsAccount}
 	return (&awsProvider{}).ListResources(ctx, account, providers.ListResourceRequest{ServiceName: serviceKey, Regions: regions})
 }
 
@@ -90,8 +89,8 @@ func TestListResourcesSetsAsideRegionAfterTwoServicesFailToConnect(t *testing.T)
 // StoreResources would archive everything it has stored for that service.
 func TestListResourcesSetAsideOnlyRegionIsNotAnEmptyResult(t *testing.T) {
 	freshResourceListBackoff(t)
-	resourceListBackoff.recordUnreachable(backoffTestAccount, backoffTestDeadRegion)
-	resourceListBackoff.recordUnreachable(backoffTestAccount, backoffTestDeadRegion)
+	resourceListBackoff.recordUnreachable(fakeAwsAccount, backoffTestDeadRegion)
+	resourceListBackoff.recordUnreachable(fakeAwsAccount, backoffTestDeadRegion)
 
 	svc := &regionListerFake{failIn: func(string) bool { return false }}
 	resp, err := listInRegions(t, "zzonly", svc, backoffTestDeadRegion)
@@ -114,5 +113,5 @@ func TestListResourcesSuccessInRegionClearsEarlierFailure(t *testing.T) {
 	_, err = listInRegions(t, "zzblockedagain", &regionListerFake{failIn: deadRegionOnly}, backoffTestDeadRegion, backoffTestLiveRegion)
 	require.NoError(t, err)
 
-	assert.False(t, resourceListBackoff.shouldSkip(backoffTestAccount, backoffTestDeadRegion))
+	assert.False(t, resourceListBackoff.shouldSkip(fakeAwsAccount, backoffTestDeadRegion))
 }

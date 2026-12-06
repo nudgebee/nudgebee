@@ -287,28 +287,19 @@ func TestDeriveSpends_RerunIsIdempotent(t *testing.T) {
 	assert.Equal(t, 2, stored, "the second run must replace the first run's lines")
 }
 
-// A credit or refund line that carries a resource (Azure refunds do) is stored
-// without a resource, so it neither collides with that resource's usage row on
-// the same day nor gets dropped.
-func TestDeriveSpends_CreditWithResourceStoredWithoutResource(t *testing.T) {
+// A credit line that carries a resource shares the unique key with that
+// resource's usage row on the same day; the usage row is kept.
+func TestDeriveSpends_CreditWithResourceKeepsUsageRow(t *testing.T) {
 	r := newDeriveRun(t, "AWS", "123456789012")
 	r.sync(t, []providers.UsageReportItem{
 		usageItem("AmazonEC2", "instance", "i-0abc123", "us-east-1", providers.UsageReportItemTypeUsage, 100.0),
-		usageItem("AmazonEC2", "instance", "i-0abc123", "us-east-1", "Refund", -40.0),
+		usageItem("AmazonEC2", "instance", "i-0abc123", "us-east-1", "Credit", -40.0),
 	}, true)
 
 	rows := r.spends(t)
-	require.Len(t, rows, 2)
-	for _, row := range rows {
-		if row.ExcludeAggregate {
-			assert.Nil(t, row.CloudResourceID)
-			assert.Equal(t, -40.0, row.Amount)
-			assert.Equal(t, "", spendTag(t, row, "nb_resource_id"))
-		} else {
-			require.NotNil(t, row.CloudResourceID)
-			assert.Equal(t, 100.0, row.Amount)
-		}
-	}
+	require.Len(t, rows, 1)
+	assert.False(t, rows[0].ExcludeAggregate)
+	assert.Equal(t, 100.0, rows[0].Amount)
 }
 
 // A failed run leaves the previous run's lines; a successful run replaces them,

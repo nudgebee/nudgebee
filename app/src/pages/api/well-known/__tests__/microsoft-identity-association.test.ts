@@ -25,14 +25,18 @@ function makeRes() {
 }
 
 describe('/.well-known/microsoft-identity-association.json', () => {
-  const origEnv = process.env;
+  const originalId = process.env.MICROSOFT_IDENTITY_APPLICATION_ID;
 
   afterEach(() => {
-    process.env = origEnv;
+    if (originalId === undefined) {
+      delete process.env.MICROSOFT_IDENTITY_APPLICATION_ID;
+    } else {
+      process.env.MICROSOFT_IDENTITY_APPLICATION_ID = originalId;
+    }
   });
 
   it('names the configured application', () => {
-    process.env = { ...origEnv, MICROSOFT_IDENTITY_APPLICATION_ID: '11111111-2222-4333-8444-555555555555' };
+    process.env.MICROSOFT_IDENTITY_APPLICATION_ID = '11111111-2222-4333-8444-555555555555';
     const res = makeRes();
     handler({ method: 'GET' } as NextApiRequest, res);
     expect(res.statusCode).toBe(200);
@@ -41,7 +45,7 @@ describe('/.well-known/microsoft-identity-association.json', () => {
   });
 
   it('lists no application when none is configured', () => {
-    process.env = { ...origEnv, MICROSOFT_IDENTITY_APPLICATION_ID: '' };
+    process.env.MICROSOFT_IDENTITY_APPLICATION_ID = '';
     const res = makeRes();
     handler({ method: 'GET' } as NextApiRequest, res);
     expect(res.body).toEqual({ associatedApplications: [] });
