@@ -48,9 +48,19 @@ nudgebee_secret:
   # auto (465 = SSL, 587 = STARTTLS) | ssl | starttls | none. Use none for a plain-SMTP relay, e.g. port 25.
   EMAIL_SERVER_TLS: 'auto'
   EMAIL_SERVER_USER: ''
-  APP_DATABASE_URL: 'postgresql://postgres:password@postgresql:5432/postgres?sslmode=disable'
-  # Note: If you change APP_DATABASE_URL, ensure you also update the 'temporal.server.config.persistence' section below
-  # to match the host, port, user, and SSL settings.
+  # Leave empty for the bundled Postgres: the chart builds the URL from its
+  # password. Set it for an external database, and also update the
+  # 'temporal.server.config.persistence' section below to match the host, port,
+  # user, and SSL settings.
+  APP_DATABASE_URL: ''
+  # Bundled datastore passwords: POSTGRES_PASSWORD, TEMPORAL_DB_PASSWORD,
+  # REDIS_USER_PASSWORD, RABBIT_MQ_PASSWORD, RABBIT_MQ_ERLANG_COOKIE and
+  # CLICKHOUSE_PASSWORD. Leave them unset: a fresh install generates random
+  # ones and upgrades keep what is in the cluster. Set them for an external
+  # datastore, and for offline renders (Argo CD, `helm template`), which cannot
+  # read the cluster, so unset values fall back to the old public defaults
+  # ("password", "default", a fixed Erlang cookie) instead of being generated.
+  # See deploy/kubernetes/README.md, "Datastore passwords".
   # NUDGEBEE_ENCRYPTION_KEY encrypts DB-stored integration credentials and similar
   # at-rest secrets. MUST be set per install (the chart fails if empty or left as
   # __REPLACE__) — regenerating it after data is written makes previously-encrypted
@@ -71,7 +81,7 @@ nudgebee_secret:
   CLOUD_COLLECTOR_ORG_REGISTRATION_SQS: ''
   CLOUD_COLLECTOR_AWS_EVENTBRIDGE_SQS: ''
   NEXTAUTH_DUMMY_CREDS_ENABLED: true
-  TEMPORAL_DB_PASSWORD: 'password'
+  TEMPORAL_DB_PASSWORD: ''
   TEMPORAL_GRPC_ENDPOINT: 'temporal-frontend:7233'
 
   # ------------------------------------------------------------------
@@ -312,7 +322,8 @@ redis:
     pullSecrets: []
   auth:
     enabled: true
-    password: 'password'
+    # Unused: the password comes from the `redis` Secret (nudgebee_secret.REDIS_USER_PASSWORD).
+    password: ''
     existingSecret: 'redis'
     existingSecretPasswordKey: 'redis-password'
   # Same behaviour as the Bitnami chart shipped: AOF on, RDB snapshots off.
@@ -405,7 +416,9 @@ rabbitmq:
     failureThreshold: 3
     successThreshold: 1
   auth:
-    password: 'password'
+    # Empty, so the broker takes its first-boot password from the `rabbitmq`
+    # Secret (nudgebee_secret.RABBIT_MQ_PASSWORD) instead of a literal here.
+    password: ''
     securePassword: false
     existingPasswordSecret: 'rabbitmq'
     existingErlangSecret: 'rabbitmq'

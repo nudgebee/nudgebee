@@ -252,11 +252,9 @@ func firstNonEmptyString(values ...string) string {
 // the rule that fired. The context is detached from the request, so finishing
 // the response does not cancel the write, and bounded, so a stuck write cannot
 // hold the goroutine forever.
-//
-// On this release the rule row cannot carry SigNoz's rule id from a firing
-// (EventConfig has no ExternalRuleID); provider sync fills it in.
-func registerSigNozEventRule(sc *security.RequestContext, accountId, alertName, severity, _ string, annotations map[string]string) {
-	if sc == nil {
+func registerSigNozEventRule(sc *security.RequestContext, accountId, alertName, severity, ruleId string, annotations map[string]string) {
+	// No account means no rule to register: never write one without it.
+	if sc == nil || accountId == "" {
 		return
 	}
 	logger := sc.GetLogger()
@@ -288,14 +286,15 @@ func registerSigNozEventRule(sc *security.RequestContext, accountId, alertName, 
 			Labels: struct {
 				Severity string `json:"severity"`
 			}{Severity: severity},
-			Alert:         alertName,
-			AccountID:     accountId,
-			Source:        IntegrationSigNozWebhook,
-			Category:      "alert",
-			Severity:      severity,
-			Enabled:       true,
-			TriggerParams: []map[string]interface{}{},
-			ActionParams:  []map[string]interface{}{},
+			Alert:          alertName,
+			AccountID:      accountId,
+			Source:         IntegrationSigNozWebhook,
+			Category:       "alert",
+			Severity:       severity,
+			Enabled:        true,
+			TriggerParams:  []map[string]interface{}{},
+			ActionParams:   []map[string]interface{}{},
+			ExternalRuleID: ruleId,
 		}
 		if _, err := eventrule.CreateEventRule(asc, eventReq); err != nil {
 			logger.Error("signoz webhook: CreateEventRule failed", "error", err, "alert", alertName)

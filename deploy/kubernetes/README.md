@@ -58,6 +58,8 @@ The chart's `$knownKeys` validator (in `nudgebee/templates/secrets-nudgebee.yaml
 
 If you supply the shared `nudgebee` Secret yourself, include non-empty `ACTION_API_SERVER_TOKEN` and `CLOUD_COLLECTOR_SERVER_TOKEN` values. Each caller and destination reads the matching value from that Secret; a missing value makes private routes return 503. It must also hold `LLM_SERVER_TOKEN`, `LLM_SERVER_JWT_SECRET` and `RELAY_SERVER_SECRET_KEY` (`openssl rand -hex 32` each): llm-server refuses to start without the last two.
 
+The bundled datastores' passwords are generated the same way — see [Datastore passwords](#datastore-passwords).
+
 ### Often-set
 
 | Value                                       | Purpose                                                                   |
@@ -113,7 +115,7 @@ Equivalents for the other bundled subcharts:
 
 | Disabling | Set in `nudgebee_secret`                                                |
 |-----------|-------------------------------------------------------------------------|
-| Postgres  | `APP_DATABASE_URL` (+ matching Temporal persistence config)             |
+| Postgres  | `APP_DATABASE_URL` + `TEMPORAL_DB_PASSWORD` (+ matching Temporal persistence config) |
 | RabbitMQ  | `RABBIT_MQ_HOST` / `_PORT` / `_USERNAME` / `_PASSWORD`                  |
 | Redis     | `REDIS_SERVER_HOST` / `_PORT` / `REDIS_USER_NAME` / `REDIS_USER_PASSWORD` |
 | ClickHouse | `CLICKHOUSE_HOST` / `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD`          |
@@ -247,7 +249,63 @@ Before flipping production traffic onto the install:
 - [ ] **Observability sidecars** (Datadog / NewRelic agents / Prometheus exporters) wired in if you run them — Nudgebee already exposes Prometheus metrics on each service's `/metrics`.
 - [ ] **HPA / KEDA** (optional) — bundled charts don't add autoscalers by default.
 - [ ] **Image registry mirrored**, if you don't want to fetch from `ghcr.io/nudgebee` at deploy time.
-- [ ] **For GitOps (Argo CD / Flux):** explicitly set `NEXTAUTH_SECRET`, `ACTION_API_SERVER_TOKEN`, `CLOUD_COLLECTOR_SERVER_TOKEN`, `LLM_SERVER_TOKEN` and `LLM_SERVER_JWT_SECRET`, or reference an external shared Secret containing them — offline rendering can't use the chart's lookup-or-generate fallback.
+- [ ] **For GitOps (Argo CD / Flux):** explicitly set `NEXTAUTH_SECRET`, `ACTION_API_SERVER_TOKEN`, `CLOUD_COLLECTOR_SERVER_TOKEN`, `LLM_SERVER_TOKEN`, `LLM_SERVER_JWT_SECRET`, `WORKFLOW_SERVER_TOKEN` and the [datastore passwords](#datastore-passwords), or reference an external shared Secret containing them — offline rendering can't use the chart's lookup-or-generate fallback, so on Argo CD unset datastore passwords stay on the old built-in values.
+- [ ] **No datastore is on the old built-in password.** `helm upgrade` prints a warning listing any that are; rotate them per [Datastore passwords](#datastore-passwords).
+
+## Datastore passwords
+
+The bundled Postgres, Redis, RabbitMQ and ClickHouse need passwords, and RabbitMQ an Erlang cookie. Charts before this change fell back to fixed values (`password`, `default` for ClickHouse, a constant cookie) when you set nothing.
+
+| Value | Used by |
+|---|---|
+| `nudgebee_secret.POSTGRES_PASSWORD` | Postgres `postgres` user. `APP_DATABASE_URL` and Temporal's login follow it unless you set them. |
+| `nudgebee_secret.TEMPORAL_DB_PASSWORD` | Temporal's Postgres login. Only needed for an external database. |
+| `nudgebee_secret.REDIS_USER_PASSWORD` | Redis |
+| `nudgebee_secret.RABBIT_MQ_PASSWORD` | RabbitMQ user `user` |
+| `nudgebee_secret.RABBIT_MQ_ERLANG_COOKIE` | RabbitMQ node and CLI authentication |
+| `nudgebee_secret.CLICKHOUSE_PASSWORD` | ClickHouse `default` user (when `clickhouse.enabled`) |
+
+Leave them unset and the chart:
+
+- keeps the value already in the cluster's Secret — including the old built-in one, so an upgrade never changes a password under a running datastore;
+- generates a random 32-character value for a datastore that doesn't exist yet (fresh install, or one you enable later), when it can read the cluster (`helm install`, `helm upgrade`, `--dry-run=server`);
+- falls back to the old built-in value when it can't read the cluster (`helm template`, Argo CD, `--dry-run=client`; Flux runs a real `helm upgrade`, so it can), because a random value there would change on every render while the datastore keeps the one it started with;
+- when it can read the cluster, stops with an error naming the value to set when the datastore exists but its Secret doesn't — a deleted Secret, or a reinstall after `helm uninstall`, which keeps the Postgres and RabbitMQ volumes. Set the old value, or delete the volume if the data isn't needed.
+
+Set them explicitly when:
+
+- **the datastore is external** — the chart can't know its password;
+- **you render offline (Argo CD)** — the chart can't read the cluster, so unset values stay on the old built-in ones, which are public. Set every value above: for an existing install, to what your cluster has now (`kubectl get secret redis -n nudgebee -o jsonpath='{.data.redis-password}' | base64 -d`, and so on), then rotate per [Rotating a password](#rotating-a-password); for a new install, to values you generate (`openssl rand -hex 16`) before the first sync. One exception: if Postgres or RabbitMQ was **first started** by an offline render of a chart from 2026-11-06 to this fix, it was initialised with a random value that later syncs replaced, and no Secret holds it any more. Delete its data volume (`data-postgresql-0`, `data-rabbitmq-0`) if the data isn't needed, or reset the password inside the datastore (`ALTER ROLE postgres PASSWORD '…'`, `rabbitmqctl change_password user '…'`) to the value you set. Redis re-reads its password on restart and needs neither;
+- **you manage the `nudgebee` Secret yourself (`existingSecretName`)** — it must carry the same values the datastores get.
+
+### Rotating a password
+
+Postgres and RabbitMQ store the password in their data directory when it is first created, so changing the Secret alone doesn't change it. Run `helm upgrade` with the new value **first** — its pre-upgrade migration job still connects with the old one — then change it in the datastore, then restart. None of the datastore StatefulSets restart on a Secret change. Services lose their connections until both sides match — plan a short window.
+
+```bash
+NS=nudgebee
+NEW=$(openssl rand -hex 16)
+
+# Postgres: chart first (APP_DATABASE_URL and Temporal follow), then the database.
+# The running pod still has the old password in its environment.
+helm upgrade nudgebee <chart> -n $NS -f values-prod.yaml --set nudgebee_secret.POSTGRES_PASSWORD="$NEW"
+kubectl exec -n $NS postgresql-0 -c postgresql -- \
+  sh -c "PGPASSWORD=\"\$POSTGRES_PASSWORD\" psql -U postgres -c \"ALTER USER postgres PASSWORD '$NEW'\""
+
+# RabbitMQ: chart first, then the broker, then restart the broker.
+helm upgrade nudgebee <chart> -n $NS -f values-prod.yaml --set nudgebee_secret.RABBIT_MQ_PASSWORD="$NEW"
+kubectl exec -n $NS rabbitmq-0 -- rabbitmqctl change_password user "$NEW"
+kubectl rollout restart -n $NS statefulset/rabbitmq
+
+# Redis, the Erlang cookie and ClickHouse read the Secret at start: set it, then restart the datastore.
+helm upgrade nudgebee <chart> -n $NS -f values-prod.yaml --set nudgebee_secret.REDIS_USER_PASSWORD="$NEW"
+kubectl rollout restart -n $NS statefulset/redis-master   # or statefulset/rabbitmq, statefulset/clickhouse-shard0 ...
+
+# Then restart everything that connects to it.
+kubectl rollout restart -n $NS deployment
+```
+
+Put the new value in your values file (or secret manager) so the next upgrade keeps it. If you use `existingSecretName` for the `nudgebee` Secret, update the password there too.
 
 ## Upgrade flow
 
@@ -264,6 +322,10 @@ Don't use `--reuse-values`: it keeps the previous chart's defaults, including th
 
 To pin a specific chart version, add `--version <X.Y.Z>`. `helm history nudgebee -n nudgebee` shows past releases for rollback (`helm rollback nudgebee <revision>`).
 
+### Upgrading to the release with generated datastore passwords
+
+Helm upgrades keep each datastore's current password and print a warning if it is still the old built-in one. **Argo CD:** an unset datastore password renders as the old built-in value, as before, so a sync doesn't change it; set them in your values and rotate — see [Datastore passwords](#datastore-passwords).
+
 ### Upgrading from 1.12 or older
 
 1.13 deploys the official PostgreSQL, RabbitMQ and Redis images instead of the Bitnami subcharts.
@@ -278,6 +340,12 @@ The chart rejects misspelled or stale keys at install time. Either correct the k
 
 **Install fails with `[ERROR] NUDGEBEE_ENCRYPTION_KEY is required`**
 The chart refuses to auto-generate this — it's the single value you must persist outside the cluster. Generate one with `openssl rand -hex 32` and pass via `--set nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY=<value>`. Upgraders coming from old defaults: see the chart error message for the migration value.
+
+**Install or upgrade fails with `[ERROR] The <datastore> password could not be read from the cluster`**
+The datastore already exists (StatefulSet or data volume) but the Secret holding its password is missing — deleted, or this is a reinstall onto volumes a previous release left behind. Set the current value in `nudgebee_secret` (the error names the key). An install that never set it is on the old built-in value, which the error shows. See [Datastore passwords](#datastore-passwords).
+
+**Install fails with `[ERROR] APP_DATABASE_URL is required`, `TEMPORAL_DB_PASSWORD is required` or `POSTGRES_PASSWORD is required`**
+`postgresql.enabled=false`, or `postgresql.auth.existingSecret` names a Secret the chart can't read, so it can't know the credentials. Set the named values — see [Bringing your own infrastructure](#bringing-your-own-infrastructure).
 
 **Pods stuck `Pending` because of pull-secret errors**
 Set `global.imagePullSecrets` and provide credentials via `nudgebee_registry_secret`, or pre-create the pull secret in the `nudgebee` namespace and reference it by name.

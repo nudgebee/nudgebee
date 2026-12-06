@@ -341,12 +341,7 @@ func deriveSpends(ctx *security.RequestContext, dbms *common.DatabaseManager, ac
 					'nb_resource_id', jsonb_build_array(COALESCE(k.cloud_resource_id::text, '')))
 			FROM (
 				SELECT u.line_no, u.cost, u.cost_currency, u.resource_tags, u.product_code, u.resource_type,
-					u.resource_region_code, u.start_date::date AS d,
-					-- Credits and refunds are kept per product and region, never per
-					-- resource (the AWS and GCP parsers already clear the resource on
-					-- them); a resource here would make them collide with that
-					-- resource's usage row and be dropped.
-					CASE WHEN u.cost_category IN ('Credit', 'Refund') THEN NULL ELSE c.id END AS cloud_resource_id,
+					u.resource_region_code, u.start_date::date AS d, c.id AS cloud_resource_id,
 					u.cost_category IN ('Credit', 'Refund') AS is_credit,
 					CASE
 						WHEN u.cost_category IN ('Credit', 'Refund') THEN 'credit:' || u.product_code || ':' || u.resource_region_code
@@ -371,9 +366,14 @@ func deriveSpends(ctx *security.RequestContext, dbms *common.DatabaseManager, ac
 		t0 = time.Now()
 		defer func() { wroteIn = time.Since(t0) }()
 
+		// A credit line can carry a resource, so a resource can have a credit
+		// row and a usage row on one day; they share the unique key, and one
+		// statement cannot update a row twice. Keep the usage row (and, between
+		// two credit rows, the same one every run).
 		if _, err := tx.Exec(`INSERT INTO spends (id, date, amount, unit, business_unit, tenant, cloud_account, cloud_resource_id, exclude_aggregate, tags)
-			SELECT gen_random_uuid(), d, amount, unit, NULL::uuid, $2::uuid, $1::uuid, cloud_resource_id, exclude_aggregate, tags
+			SELECT DISTINCT ON (cloud_resource_id, d) gen_random_uuid(), d, amount, unit, NULL::uuid, $2::uuid, $1::uuid, cloud_resource_id, exclude_aggregate, tags
 			FROM nb_spend_stage WHERE cloud_resource_id IS NOT NULL
+			ORDER BY cloud_resource_id, d, exclude_aggregate, tags::text
 			ON CONFLICT (tenant, cloud_account, cloud_resource_id, date)
 			DO UPDATE SET amount = EXCLUDED.amount, unit = EXCLUDED.unit, tags = EXCLUDED.tags, exclude_aggregate = EXCLUDED.exclude_aggregate`,
 			accountId, s.tenantId); err != nil {
