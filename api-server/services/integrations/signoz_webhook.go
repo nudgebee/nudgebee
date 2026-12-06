@@ -253,7 +253,8 @@ func firstNonEmptyString(values ...string) string {
 // the response does not cancel the write, and bounded, so a stuck write cannot
 // hold the goroutine forever.
 func registerSigNozEventRule(sc *security.RequestContext, accountId, alertName, severity, ruleId string, annotations map[string]string) {
-	if sc == nil {
+	// No account means no rule to register: never write one without it.
+	if sc == nil || accountId == "" {
 		return
 	}
 	logger := sc.GetLogger()
