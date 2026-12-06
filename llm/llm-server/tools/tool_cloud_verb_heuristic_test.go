@@ -1,10 +1,15 @@
 package tools
 
 import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestInferAwsVerbType(t *testing.T) {
@@ -63,6 +68,22 @@ func TestInferAwsVerbType(t *testing.T) {
 		{"s3 cp with verb-like filename", "aws s3 cp delete-report.csv s3://bucket/", core.ToolRequestTypeCreate},
 		{"s3 cp with remove-prefix filename", "aws s3 cp remove-old-data.tar s3://bucket/", core.ToolRequestTypeCreate},
 		{"s3 sync with verb-like dir name", "aws s3 sync update-scripts/ s3://bucket/", core.ToolRequestTypeCreate},
+
+		// SSM run-script calls are judged by their script (the LLM classifier); every other send-command is a write
+		{"ssm PowerShell script", `aws ssm send-command --instance-ids i-1 --document-name AWS-RunPowerShellScript --parameters 'commands=["Get-Process"]' --region us-east-1`, ""},
+		{"ssm shell script, region first", `aws --region us-east-1 ssm send-command --document-name=AWS-RunShellScript --instance-ids i-1 i-2 --parameters 'commands=["df -h"]' --output json`, ""},
+		{"ssm other document", "aws ssm send-command --instance-ids i-1 --document-name AWS-ApplyPatchBaseline --parameters Operation=Install", core.ToolRequestTypeCreate},
+		{"ssm document arn", "aws ssm send-command --instance-ids i-1 --document-name arn:aws:ssm:us-east-1:1:document/AWS-RunShellScript", core.ToolRequestTypeCreate},
+		{"ssm no document", `aws ssm send-command --instance-ids i-1 --parameters 'commands=["df -h"]'`, core.ToolRequestTypeCreate},
+		{"ssm output to S3", `aws ssm send-command --document-name AWS-RunShellScript --parameters 'commands=["df -h"]' --output-s3-bucket-name b`, core.ToolRequestTypeCreate},
+		{"ssm abbreviated option", `aws ssm send-command --document-name AWS-RunShellScript --parameters 'commands=["df -h"]' --output-s3-b b`, core.ToolRequestTypeCreate},
+		{"ssm notification", `aws ssm send-command --document-name AWS-RunShellScript --parameters 'commands=["df -h"]' --notification-config NotificationArn=arn:aws:sns:x`, core.ToolRequestTypeCreate},
+		{"ssm script from a file", "aws ssm send-command --document-name AWS-RunShellScript --parameters file://script.json", core.ToolRequestTypeCreate},
+		{"ssm script from a file with equals", "aws ssm send-command --document-name AWS-RunShellScript --parameters=file://script.json", core.ToolRequestTypeCreate},
+		{"ssm input json", "aws ssm send-command --document-name AWS-RunShellScript --cli-input-json '{}'", core.ToolRequestTypeCreate},
+		{"ssm profile", `aws --profile other ssm send-command --document-name AWS-RunShellScript --parameters 'commands=["df -h"]'`, core.ToolRequestTypeCreate},
+		{"ssm document flag without a value", "aws ssm send-command --document-name", core.ToolRequestTypeCreate},
+		{"ssm start-session stays an update", "aws ssm start-session --target i-1", core.ToolRequestTypeUpdate},
 
 		// Edge cases
 		{"empty command", "", ""},
@@ -127,6 +148,25 @@ func TestInferAzureVerbType(t *testing.T) {
 		// Positional args with verb-like names must NOT cause false positives
 		{"create vm with verb-like name", "az vm create remove-old-backup --resource-group myRG", core.ToolRequestTypeCreate},
 		{"stop vm with verb-like name", "az vm stop delete-queue-worker --resource-group myRG", core.ToolRequestTypeUpdate},
+
+		// run-command scripts are judged by their script (the LLM classifier); every other run-command is a write
+		{"run-command PowerShell script", `az vm run-command invoke -g rg -n vm1 --command-id RunPowerShellScript --scripts "Get-Process"`, ""},
+		{"run-command shell scripts, output first", `az -o json vm run-command invoke --resource-group rg --name vm1 --command-id=RunShellScript --scripts "df -h" "free -m"`, ""},
+		{"vmss run-command script", `az vmss run-command invoke -g rg -n ss --instance-id 0 --command-id RunShellScript --scripts "uptime"`, ""},
+		{"run-command other command id", "az vm run-command invoke -g rg -n vm1 --command-id EnableAdminAccount", core.ToolRequestTypeCreate},
+		{"run-command no command id", `az vm run-command invoke -g rg -n vm1 --scripts "uptime"`, core.ToolRequestTypeCreate},
+		{"run-command script from a file", "az vm run-command invoke -g rg -n vm1 --command-id RunShellScript --scripts @diag.sh", core.ToolRequestTypeCreate},
+		{"run-command script from a file with equals", "az vm run-command invoke -g rg -n vm1 --command-id RunShellScript --scripts=@diag.sh", core.ToolRequestTypeCreate},
+		{"run-command duplicate command id", `az vm run-command invoke -g rg -n vm1 --command-id RunShellScript --command-id EnableAdminAccount --scripts "uptime"`, core.ToolRequestTypeCreate},
+		{"run-command debug", `az --debug vm run-command invoke -g rg -n vm1 --command-id RunShellScript --scripts "uptime"`, core.ToolRequestTypeCreate},
+		{"run-command attached output", `az vm run-command invoke -g rg -n vm1 --command-id RunShellScript --scripts "uptime" -ojson`, core.ToolRequestTypeCreate},
+		{"run-command parameter from a file", `az vm run-command invoke -g rg -n vm1 --command-id RunShellScript --scripts "uptime" --parameters x=@/etc/passwd`, core.ToolRequestTypeCreate},
+		{"run-command another subscription", `az vm run-command invoke -g rg -n vm1 --command-id RunShellScript --scripts "uptime" --subscription other`, core.ToolRequestTypeCreate},
+		{"run-command by resource id", "az vm run-command invoke --ids /subscriptions/s/resourceGroups/r/providers/Microsoft.Compute/virtualMachines/v --command-id RunShellScript --scripts uptime", core.ToolRequestTypeCreate},
+		{"run-command unknown option", `az vm run-command invoke -g rg -n vm1 --command-id RunShellScript --scripts "uptime" --no-wait`, core.ToolRequestTypeCreate},
+		{"managed run command stays a write", `az vm run-command create -g rg --vm-name vm1 --name diag --script "uptime"`, core.ToolRequestTypeCreate},
+		{"an aws command is not an Azure script", `aws ssm send-command --document-name AWS-RunShellScript --parameters 'commands=["df -h"]'`, core.ToolRequestTypeCreate},
+		{"aks command invoke stays a write", `az aks command invoke -g rg -n aks1 --command "kubectl get pods"`, core.ToolRequestTypeCreate},
 
 		// Edge cases
 		{"empty command", "", ""},
@@ -360,4 +400,22 @@ func TestFallbackConsistency(t *testing.T) {
 				"unrecognized verbs should return empty string for LLM fallthrough, got: %s", result)
 		})
 	}
+}
+
+// shell_execute running `aws ssm send-command` takes the same path as aws_execute:
+// no static verdict, then the aws classifier prompt that judges the script.
+func TestShellSsmRunScriptUsesTheAwsPrompt(t *testing.T) {
+	ctx := security.NewRequestContext(context.Background(), nil, slog.Default(), nil, nil)
+	command := `aws ssm send-command --instance-ids i-1 --document-name AWS-RunPowerShellScript --parameters 'commands=["Get-Process"]'`
+	input, err := json.Marshal(map[string]string{"command": command})
+	require.NoError(t, err)
+	requestType, err := ShellTool{}.InferToolRequestType(ctx, "shell_execute", string(input))
+	require.NoError(t, err)
+	assert.Empty(t, requestType)
+	prompt, err := ShellTool{}.InferToolRequestTypePrompt(ctx, "shell_execute", string(input))
+	require.NoError(t, err)
+	awsPrompt, err := AwsCliTool{}.InferToolRequestTypePrompt(ctx, ToolExecuteAwsCliCommand, command)
+	require.NoError(t, err)
+	assert.Equal(t, awsPrompt, prompt)
+	assert.Contains(t, prompt, "AWS-RunPowerShellScript")
 }

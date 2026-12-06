@@ -313,7 +313,7 @@ func TestShellTool_InferToolRequestType_AzureAndGcpMutationsFailClosed(t *testin
 			core.ToolRequestTypeUpdate,
 		},
 		"azure remote command": {
-			"az vm run-command invoke --resource-group rg-prod --name vm-prod --command-id RunShellScript --scripts 'ps aux'",
+			"az vm run-command invoke --resource-group rg-prod --name vm-prod --command-id EnableAdminAccount",
 			core.ToolRequestTypeCreate,
 		},
 		"gcp compound": {
