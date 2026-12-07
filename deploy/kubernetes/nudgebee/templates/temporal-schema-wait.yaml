@@ -1,0 +1,43 @@
+{{- if .Values.temporal.enabled }}
+{{- $persistence := .Values.temporal.server.config.persistence }}
+{{- $versions := dict $persistence.defaultStore .Values.temporal.schemaWait.schemaVersion $persistence.visibilityStore .Values.temporal.schemaWait.visibilitySchemaVersion }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: temporal-schema-wait
+data:
+  wait.sh: |
+    # Holds a Temporal server pod until the schema Job has migrated each store to
+    # the version the server requires, since the server exits on an older schema.
+    # Only errors that mean "not created yet" are waited on; any other error lets
+    # the server start and report it. Gives up after 5 minutes either way.
+    export PGCONNECT_TIMEOUT=5
+    deadline=$(( $(date +%s) + 300 ))
+    ready() {
+      out=$(psql -h "$1" -p "$2" -U "$3" -d "$4" -tAX -c "SELECT string_to_array(curr_version, '.')::int[] >= string_to_array('$5', '.')::int[] FROM schema_version" 2>&1)
+      case "$out" in
+        t) return 0 ;;
+        f|'') return 1 ;;
+        *'does not exist'*|*'Connection refused'*|*'could not translate host name'*|*'starting up'*|*'timeout expired'*) return 1 ;;
+      esac
+      echo "$4: cannot read the schema version, starting anyway: $out"
+    }
+    wait_for() {
+      until ready "$@"; do
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+          echo "$4: schema still below $5 after 5 minutes, starting anyway"
+          return
+        fi
+        echo "$4: waiting for schema $5"
+        sleep 3
+      done
+      echo "$4: schema ready"
+    }
+    {{- range $store, $version := $versions }}
+    {{- $sql := (index $persistence.datastores $store).sql }}
+    {{- if and $sql (hasPrefix "postgres" $sql.pluginName) (not (and $sql.tls $sql.tls.enabled)) }}
+    {{- $addr := splitList "," $sql.connectAddr | first | trim }}
+    wait_for {{ regexReplaceAll ":[0-9]+$" $addr "" | trimPrefix "[" | trimSuffix "]" | squote }} {{ regexFind "[0-9]+$" $addr | squote }} {{ $sql.user | squote }} {{ $sql.databaseName | squote }} {{ $version | squote }}
+    {{- end }}
+    {{- end }}
+{{- end }}

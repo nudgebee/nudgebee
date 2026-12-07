@@ -743,10 +743,38 @@ temporal:
     # are reachable. Documented by the chart as the setting for GitOps / any
     # flow that can't rely on hook ordering.
     useHelmHooks: false
+  # The schema versions server.image.tag requires: Version and VisibilityVersion
+  # in schema/postgresql/v12/version.go at its Temporal tag. Bump them with the
+  # tag. Read by templates/temporal-schema-wait.yaml, not the subchart.
+  schemaWait:
+    schemaVersion: '1.19'
+    visibilitySchemaVersion: '1.14'
   server:
     image:
       repository: ghcr.io/nudgebee/temporal-server
       tag: '1.31.4-nb3-20261212-145'
+    # Keeps each server pod from starting before the schema Job has migrated its
+    # databases (see templates/temporal-schema-wait.yaml). The schema Job is not a
+    # hook, so nothing else orders it first. The subchart renders this list as is,
+    # so the image is global.initImages.postgres spelled out; keep them in step.
+    # global.initImages.registry does not reach it: private-registry installs override it.
+    additionalInitContainers:
+      - name: wait-for-schema
+        image: 'ghcr.io/nudgebee/postgres-client:ubi9-nb1'
+        command: ['sh', '/schema-wait/wait.sh']
+        env:
+          - name: PGPASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: nudgebee-temporal
+                key: password
+        volumeMounts:
+          - name: schema-wait
+            mountPath: /schema-wait
+    additionalVolumes:
+      - name: schema-wait
+        configMap:
+          name: temporal-schema-wait
     enabled: true
     replicaCount: 1
     # Small-tier resources. Upstream ships no resources for any temporal role, so
