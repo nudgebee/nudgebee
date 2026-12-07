@@ -733,7 +733,7 @@ func init() {
 	viper.SetDefault("webhook_async_execution", true)
 	viper.SetDefault("es_metrics_zero_match_sample_enabled", true)
 
-	viper.SetDefault("LLM_SERVER_TOOL_SHELL_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.3.12")
+	viper.SetDefault("LLM_SERVER_TOOL_SHELL_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.3.14")
 
 	viper.SetDefault("services_server_relay_command_execution_timeout_seconds", 60)
 
