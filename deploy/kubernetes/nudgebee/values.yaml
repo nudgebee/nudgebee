@@ -922,7 +922,7 @@ temporal:
     # databases (see templates/temporal-schema-wait.yaml). The schema Job is not a
     # hook, so nothing else orders it first. The subchart renders this list as is,
     # so the image is global.initImages.postgres spelled out; keep them in step.
-    # global.initImages.registry does not reach it: private-registry installs override it.
+    # global.initImages.registry does not reach it: scripts/registry_overlay.py does.
     additionalInitContainers:
       - name: wait-for-schema
         image: 'ghcr.io/nudgebee/postgres-client:ubi9-nb1'
