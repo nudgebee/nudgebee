@@ -160,6 +160,25 @@ RUN npm install --no-save --prefix /tmp/tarfix "tar@${TAR_VERSION}" \
            || { echo "ERROR: unpatched pnpm vendored tar at $d"; exit 1; }; \
        done
 
+# Patch the undici that npm vendors (for node-gyp) in the Red Hat nodejs:24 RPM.
+# npm 11.19.1 ships undici 6.28.0 (GHSA-rfgv-xxqx-mfg5, GHSA-xjj6-f33q-929c,
+# GHSA-qrxm-fqhp-jwvm, GHSA-2m5v-pch6-74hx); Red Hat has no fixed npm build yet.
+# undici is pure JS with no dependencies, and this is a bump within node-gyp's
+# ^6.25.0 range. Copies are discovered, not hardcoded; every copy found must report
+# the patched version afterwards, and at least one must be found. Drop this once
+# the RPM catches up.
+ARG UNDICI_VERSION=6.29.1
+RUN npm install --no-save --prefix /tmp/npmfix "undici@${UNDICI_VERSION}" \
+    && patched=0 \
+    && for d in $(find /rootfs/usr/lib/node_modules/npm -type d -path "*/node_modules/undici" -prune -print); do \
+         rm -rf "$d" && cp -R /tmp/npmfix/node_modules/undici "$d"; \
+         grep -q "\"version\": \"${UNDICI_VERSION}\"" "$d/package.json" \
+           || { echo "ERROR: unpatched npm vendored undici at $d"; exit 1; }; \
+         patched=$((patched + 1)); \
+       done \
+    && { [ "$patched" -gt 0 ] || { echo "ERROR: no npm vendored undici found to patch"; exit 1; }; } \
+    && rm -rf /tmp/npmfix
+
 # Final stage
 FROM registry.access.redhat.com/ubi9/ubi-micro
 ARG IMAGE_VERSION=0.0.0
