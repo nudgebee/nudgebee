@@ -39,7 +39,8 @@ import CreateWorkflowOptionsModal from './components/CreateWorkflowOptionsModal'
 import WorkflowTemplatesModal from './components/WorkflowTemplatesModal';
 import { getAutomationToggleAction } from './automationMenu';
 import { findWorkflowSavedBySession, parseConversationPollResult } from './aiBuildSession';
-import { buildWorkflowExportJson, buildWorkflowShareUrl, sanitizeWorkflowDefinitionForExport } from './workflowExport';
+import { buildAutomationListExportJson, buildWorkflowExportJson, buildWorkflowShareUrl, sanitizeWorkflowDefinitionForExport } from './workflowExport';
+import { collectCalledAutomations } from './automationImport';
 import {
   manualTriggerIcon,
   SettingsIcon,
@@ -652,8 +653,33 @@ const WorkflowListing: React.FC = () => {
         return;
       }
 
-      await navigator.clipboard.writeText(buildWorkflowExportJson(fullWorkflow));
-      snackbar.success('Automation JSON copied to clipboard');
+      // The automations it calls go along: without them it cannot be created
+      // where they do not exist yet. Create from Code takes the list.
+      // If they cannot be read, the automation is still copied on its own, as before.
+      let readError = '';
+      const { called, missing } = await collectCalledAutomations(workflowAccountId, fullWorkflow).catch((err) => {
+        readError = err?.message || 'unknown error';
+        return { called: [] as any[], missing: [] as string[] };
+      });
+      await navigator.clipboard.writeText(
+        called.length > 0 ? buildAutomationListExportJson([fullWorkflow, ...called]) : buildWorkflowExportJson(fullWorkflow)
+      );
+      const copied =
+        called.length > 0
+          ? `Copied "${fullWorkflow.name}" and the ${called.length} automation${called.length === 1 ? '' : 's'} it calls`
+          : 'Automation JSON copied to clipboard';
+      if (readError) {
+        snackbar.warning(`Copied "${fullWorkflow.name}" without the automations it calls, which could not be read: ${readError}`);
+      } else if (missing.length > 0) {
+        const names = missing.map((name) => `"${name}"`).join(', ');
+        snackbar.warning(
+          `${copied}. It also calls ${names}, which ${missing.length === 1 ? 'does' : 'do'} not exist here, so the copy leaves ${
+            missing.length === 1 ? 'it' : 'them'
+          } out.`
+        );
+      } else {
+        snackbar.success(copied);
+      }
     } catch (error) {
       console.error('Error copying workflow JSON:', error);
       snackbar.error(`Failed to copy JSON for "${workflow.name}"`);

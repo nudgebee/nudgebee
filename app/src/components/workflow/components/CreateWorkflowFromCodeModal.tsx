@@ -7,12 +7,10 @@ import { Modal } from '@ui/Modal';
 import { Banner } from '@ui/Banner';
 import { Button } from '@ui/Button';
 import { snackbar } from '@shared/snackbarService';
-import apiWorkflow from '@api1/workflow';
-import type { WorkflowCreateRequest } from '@api1/workflow/types';
-import { parseHttpResponseBodyMessage } from 'src/utils/common';
 import { ds } from 'src/utils/colors';
 import { Toggle } from '@ui/Toggle';
-import { buildWorkflowRequestFromCode } from '../workflowExport';
+import { parseAutomationsFromCode, topLevelAutomations } from '../workflowExport';
+import { importAutomations } from '../automationImport';
 
 type CodeFormat = 'json' | 'yaml';
 
@@ -22,6 +20,8 @@ interface CreateWorkflowFromCodeModalProps {
   accountId: string;
   onCreated?: () => void;
 }
+
+const quoteNames = (items: Array<string | { name: string }>) => items.map((item) => `"${typeof item === 'string' ? item : item.name}"`).join(', ');
 
 const DEFAULT_JSON = JSON.stringify(
   {
@@ -121,62 +121,51 @@ const CreateWorkflowFromCodeModal: React.FC<CreateWorkflowFromCodeModalProps> = 
       return;
     }
 
-    const formatLabel = format.toUpperCase();
-    const containerWord = format === 'json' ? 'object' : 'mapping';
-
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      snackbar.error(`${formatLabel} must be ${format === 'json' ? 'an' : 'a'} ${containerWord} with "name" and "definition"`);
+    const pasted = parseAutomationsFromCode(parsed, format);
+    if ('error' in pasted) {
+      snackbar.error(pasted.error);
       return;
     }
-    if (!parsed.name || typeof parsed.name !== 'string') {
-      snackbar.error(`${formatLabel} must include a string "name" field`);
-      return;
-    }
-    if (!parsed.definition || typeof parsed.definition !== 'object' || Array.isArray(parsed.definition)) {
-      snackbar.error(`${formatLabel} must include a "definition" ${containerWord}`);
-      return;
-    }
-
-    // Refused rather than dropped: an optional field that is silently ignored is
-    // only noticed after the automation exists without it.
-    if (parsed.description != null && typeof parsed.description !== 'string') {
-      snackbar.error(`"description" must be a string`);
-      return;
-    }
-    if (
-      parsed.tags != null &&
-      (typeof parsed.tags !== 'object' || (Array.isArray(parsed.tags) && parsed.tags.some((tag: unknown) => typeof tag !== 'string')))
-    ) {
-      snackbar.error(`"tags" must be ${format === 'json' ? 'an object' : 'a mapping'} or a list of "key:value" strings`);
-      return;
-    }
-    if (parsed.status != null && typeof parsed.status !== 'string') {
-      snackbar.error(`"status" must be a string`);
-      return;
-    }
-
-    const request: WorkflowCreateRequest = {
-      account_id: accountId,
-      workflow: buildWorkflowRequestFromCode(parsed),
-    };
 
     setSubmitting(true);
     try {
-      const response: any = await apiWorkflow.createWorkflow(request);
-      const errorMessage = parseHttpResponseBodyMessage(response);
-      if (errorMessage) {
-        snackbar.error(errorMessage);
+      const result = await importAutomations(accountId, pasted.requests);
+      if ('error' in result) {
+        snackbar.error(result.error);
         return;
       }
-      const newWorkflowId = response?.data?.workflow_create?.id;
-      if (!newWorkflowId) {
-        snackbar.error('Automation was created but no id was returned');
+      const { created, skipped, failed, notTried } = result;
+      if (created.length > 0) onCreated?.();
+
+      if (failed) {
+        const done = created.length > 0 ? ` Created before it: ${quoteNames(created)}.` : '';
+        const left = notTried.length > 0 ? ` Not created yet: ${quoteNames(notTried)}.` : '';
+        const retry = created.length > 0 ? ' Fix it and create again: automations that already exist are skipped.' : '';
+        snackbar.error(`Could not create "${failed.name}": ${failed.message.replace(/[.\s]+$/, '')}.${done}${left}${retry}`);
         return;
       }
-      snackbar.success(`Automation "${parsed.name}" created successfully`);
-      onCreated?.();
+      if (created.length === 0) {
+        // Nothing new: the modal stays open, so a copy meant to be separate can be renamed.
+        snackbar.warning(
+          skipped.length === 1
+            ? `An automation named "${skipped[0].name}" already exists here, so nothing was created.`
+            : `Nothing was created: all ${skipped.length} automations already exist here (${quoteNames(skipped)}).`
+        );
+        return;
+      }
+
+      const already =
+        skipped.length > 0 ? ` Skipped ${skipped.length} that already exist${skipped.length === 1 ? 's' : ''}: ${quoteNames(skipped)}.` : '';
+      snackbar.success(
+        created.length === 1 && pasted.requests.length === 1
+          ? `Automation "${created[0].name}" created successfully`
+          : `Created ${created.length} automation${created.length === 1 ? '' : 's'}: ${quoteNames(created)}.${already}`
+      );
       onClose();
-      router.push(`/automation/${encodeURIComponent(newWorkflowId)}?accountId=${encodeURIComponent(accountId)}`);
+      // Open the automation the paste was for, when that one is new: the only top-level one.
+      const topLevel = topLevelAutomations(pasted.requests, accountId);
+      const opened = topLevel.length === 1 ? created.find((item) => item.name === topLevel[0].name) : undefined;
+      if (opened) router.push(`/automation/${encodeURIComponent(opened.id)}?accountId=${encodeURIComponent(accountId)}`);
     } catch (err: any) {
       snackbar.error(err?.message || 'Failed to create automation');
     } finally {
@@ -233,7 +222,9 @@ const CreateWorkflowFromCodeModal: React.FC<CreateWorkflowFromCodeModalProps> = 
         />
         <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[400] }}>
           The {formatLabel} must include a <strong>name</strong> string and a <strong>definition</strong> {containerWord}.{' '}
-          <strong>description</strong>, <strong>tags</strong> and <strong>status</strong> are optional.
+          <strong>description</strong>, <strong>tags</strong> and <strong>status</strong> are optional. To create several at once, paste a list of
+          them, as Copy JSON gives for an automation that calls others: each is created after the automations it calls, and one whose name already
+          exists here is skipped, not duplicated.
         </Typography>
       </Box>
     </Modal>
