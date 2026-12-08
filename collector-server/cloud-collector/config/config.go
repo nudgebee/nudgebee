@@ -98,6 +98,11 @@ type appConfig struct {
 	CloudCollectorAwsEventbridgeSqs                 string `mapstructure:"cloud_collector_aws_eventbridge_sqs"`
 	CloudCollectorNotificationSlackChannel          string `mapstructure:"cloud_collector_notifications_slack_channel"`
 
+	// CloudCollectorSkipMutedAlarms drops a firing of a CloudWatch alarm whose
+	// actions the customer has disabled (ActionsEnabled=false), on the poll and
+	// on the EventBridge push. Off stores them as every other alarm.
+	CloudCollectorSkipMutedAlarms bool `mapstructure:"cloud_collector_skip_muted_alarms"`
+
 	// Azure Pricing API Configuration
 	AzurePricingEnabled bool `mapstructure:"azure_pricing_enabled"`
 	// AzureMonitoringInventoryEnabled turns on the flow log, data collection
@@ -311,6 +316,7 @@ func init() {
 
 	viper.SetDefault("cloud_collector_server_event_cloudtrail_enabled", false)
 	viper.SetDefault("cloud_collector_server_event_cloudwatchalarm_enabled", true)
+	viper.SetDefault("cloud_collector_skip_muted_alarms", true)
 
 	viper.SetDefault("cloud_collector_request_timeout_seconds", 130)
 
