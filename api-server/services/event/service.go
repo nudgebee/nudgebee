@@ -646,7 +646,7 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 		if persistentVolumeClaimName == "" {
 			return EventRecommendationApplyResponse{}, fmt.Errorf("recommendation: persistent volume claim not found")
 		}
-		if err := checkVolumeExpansion(*r.CloudAccountId, common.StrVal(r.SubjectNamespace), persistentVolumeClaimName); err != nil {
+		if err := checkVolumeExpansion(common.StrVal(r.CloudAccountId), common.StrVal(r.SubjectNamespace), persistentVolumeClaimName); err != nil {
 			return EventRecommendationApplyResponse{}, err
 		}
 		recommendationRequest = adapter.ApplyRecommendationRequest{

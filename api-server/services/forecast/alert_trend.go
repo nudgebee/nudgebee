@@ -133,7 +133,11 @@ func (a *alertTrend) Execute(ctx playbooks.PlaybookActionContext, rawParams map[
 	if at := ctx.GetEvent().AlertStart(); at != nil && !at.IsZero() {
 		end = at.UTC()
 	}
-	reqCtx := security.NewRequestContextForTenantAdmin(ctx.GetTenantId(), ctx.GetLogger(), nil, nil)
+	tenantID := ctx.GetTenantId()
+	if tenantID == "" {
+		return nil, fmt.Errorf("%s: tenant id is required", a.action)
+	}
+	reqCtx := security.NewRequestContextForTenantAdmin(tenantID, ctx.GetLogger(), nil, nil)
 	res, _ := evaluateTrend(reqCtx, Request{
 		AccountId: accountId, Namespace: namespace, Name: workload, Kind: kind,
 		Container: container, ScopeToContainer: true, Condition: a.condition, EndTime: end,
