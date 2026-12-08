@@ -18,7 +18,7 @@ import (
 )
 
 // Workspace routes skip the service-token middleware and workspace pods can
-// reach them, so extractWorkspacePayloadAndContext is their only gate.
+// reach them, so extractWorkspacePayloadAndContext is their only gate (#43649).
 
 const testServiceToken = "svc-token-for-tests"
 
@@ -46,27 +46,27 @@ func workspaceRequest(t *testing.T, body any, headers map[string]string) *gin.Co
 	return c
 }
 
-// RPC action bodies that claim the server's admin role or another tenant,
-// sent from a workspace with no token.
-func unauthenticatedActionBodies() map[string]map[string]any {
+// The forged requests seen in the incident: an RPC action body claiming the
+// server's admin role or another tenant, sent from a workspace with no token.
+func forgedActionBodies() map[string]map[string]any {
 	return map[string]map[string]any{
 		"session_variables role admin": {
 			"action":            map[string]any{"name": "ai_list_workspace_files"},
-			"input":             map[string]any{"account_id": "other-acct"},
+			"input":             map[string]any{"account_id": "victim-acct"},
 			"session_variables": map[string]any{"role": "admin", "allowed_roles": []any{"super_admin"}},
 		},
 		"payload tenant_id": {
 			"action": map[string]any{"name": "ai_get_workspace_file"},
-			"input":  map[string]any{"request": map[string]any{"account_id": "other-acct", "tenant_id": "other-tenant", "path": "x"}},
+			"input":  map[string]any{"request": map[string]any{"account_id": "victim-acct", "tenant_id": "victim-tenant", "path": "x"}},
 		},
 	}
 }
 
 func TestWorkspaceActionWithoutServiceTokenIsRefused(t *testing.T) {
 	withServiceToken(t, testServiceToken)
-	for name, body := range unauthenticatedActionBodies() {
+	for name, body := range forgedActionBodies() {
 		t.Run(name, func(t *testing.T) {
-			c := workspaceRequest(t, body, map[string]string{"x-tenant-id": "other-tenant"})
+			c := workspaceRequest(t, body, map[string]string{"x-tenant-id": "victim-tenant"})
 			_, ctx, _, err := extractWorkspacePayloadAndContext(c, nil, nil)
 			require.ErrorContains(t, err, "missing X-ACTION-TOKEN")
 			assert.Nil(t, ctx)
@@ -76,18 +76,18 @@ func TestWorkspaceActionWithoutServiceTokenIsRefused(t *testing.T) {
 
 func TestWorkspaceActionWithWrongServiceTokenIsRefused(t *testing.T) {
 	withServiceToken(t, testServiceToken)
-	body := unauthenticatedActionBodies()["session_variables role admin"]
+	body := forgedActionBodies()["session_variables role admin"]
 	c := workspaceRequest(t, body, map[string]string{"X-ACTION-TOKEN": "wrong"})
 	_, ctx, _, err := extractWorkspacePayloadAndContext(c, nil, nil)
 	require.ErrorContains(t, err, "invalid X-ACTION-TOKEN")
 	assert.Nil(t, ctx)
 }
 
-// With no LLM_SERVER_TOKEN configured an action can't be authenticated, so
-// every action is refused, even one sending an empty header.
+// With no LLM_SERVER_TOKEN configured an action can't be told apart from a
+// forged one, so every action is refused, even one sending an empty header.
 func TestWorkspaceActionRefusedWhenServiceTokenUnset(t *testing.T) {
 	withServiceToken(t, "")
-	for name, body := range unauthenticatedActionBodies() {
+	for name, body := range forgedActionBodies() {
 		t.Run(name, func(t *testing.T) {
 			c := workspaceRequest(t, body, nil)
 			_, ctx, _, err := extractWorkspacePayloadAndContext(c, nil, nil)
@@ -148,7 +148,7 @@ func TestWorkspaceExecutionTokenStillAuthorizes(t *testing.T) {
 	withServiceToken(t, testServiceToken)
 	security.SetTenantIdCacheForTest("jwt-acct", "jwt-tenant")
 	stubTenantAccounts(t, "jwt-acct")
-	token, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin("jwt-tenant", "jwt-user", []string{"jwt-acct"}), "jwt-acct", "", time.Minute)
+	token, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin("jwt-tenant", "jwt-user", []string{"jwt-acct"}), "jwt-acct", "", "", time.Minute)
 	require.NoError(t, err)
 
 	c := workspaceRequest(t, map[string]any{"account_id": "jwt-acct", "tool": "kubectl"}, map[string]string{"X-Workspace-Token": token})
@@ -159,7 +159,7 @@ func TestWorkspaceExecutionTokenStillAuthorizes(t *testing.T) {
 	assert.False(t, ctx.GetSecurityContext().IsSuperAdmin())
 
 	// The same JWT does not unlock the action branch.
-	body := unauthenticatedActionBodies()["session_variables role admin"]
+	body := forgedActionBodies()["session_variables role admin"]
 	c = workspaceRequest(t, body, map[string]string{"X-Workspace-Token": token})
 	_, _, _, err = extractWorkspacePayloadAndContext(c, nil, nil)
 	require.ErrorContains(t, err, "missing X-ACTION-TOKEN")
