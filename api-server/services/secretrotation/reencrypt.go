@@ -34,6 +34,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -54,6 +55,11 @@ type store struct {
 	selectPage string
 	// update sets $1 where id = $2 and the value is still $3.
 	update string
+	// jsonField, when set, names a string field inside a JSON value that holds
+	// the ciphertext; the rest of the value is plaintext. Only that field is
+	// classified and re-encrypted, and the JSON is written back with every
+	// other field unchanged. A value without the field counts as plaintext.
+	jsonField string
 }
 
 var stores = []store{
@@ -124,6 +130,17 @@ var stores = []store{
 			WHERE id > $1::uuid AND provider = 'token' AND credential IS NOT NULL AND credential <> ''
 			ORDER BY id LIMIT $2`,
 		update: `UPDATE user_auths SET credential = $1 WHERE id = $2::uuid AND provider = 'token' AND credential = $3`,
+	},
+	{
+		// A forager datasource is JSON; with credential sealing off its "creds"
+		// field is ciphertext under this key (integrations/core/forager_seal.go).
+		// The integration_config_values store sees the whole value as plaintext.
+		name: "integration_config_values.forager_datasource",
+		selectPage: `SELECT id::text, value FROM integration_config_values
+			WHERE id > $1::uuid AND name = 'forager_datasource' AND value IS NOT NULL AND value <> ''
+			ORDER BY id LIMIT $2`,
+		update:    `UPDATE integration_config_values SET value = $1 WHERE id = $2::uuid AND name = 'forager_datasource' AND value = $3`,
+		jsonField: "creds",
 	},
 }
 
@@ -256,6 +273,14 @@ func runStore(ctx context.Context, db *sqlx.DB, logger *slog.Logger, st store, o
 		for _, r := range page {
 			batch.Scanned++
 			value := strings.TrimPrefix(r.value, legacyPrefix)
+			if st.jsonField != "" {
+				inner, ok := jsonStringField(r.value, st.jsonField)
+				if !ok {
+					batch.Neither++
+					continue
+				}
+				value = inner
+			}
 			plaintext, slot, _ := common.DecryptWithSlot(value)
 			switch slot {
 			case common.KeySlotPrimary:
@@ -266,6 +291,11 @@ func runStore(ctx context.Context, db *sqlx.DB, logger *slog.Logger, st store, o
 					sealed, err := common.Encrypt(plaintext)
 					if err != nil {
 						return total, err
+					}
+					if st.jsonField != "" {
+						if sealed, err = setJSONStringField(r.value, st.jsonField, sealed); err != nil {
+							return total, err
+						}
 					}
 					rewrites = append(rewrites, rewrite{id: r.id, oldValue: r.value, newValue: sealed})
 				}
@@ -362,6 +392,43 @@ func writeBatch(ctx context.Context, db *sqlx.DB, st store, rewrites []rewrite) 
 		return 0, 0, err
 	}
 	return written, conflicts, nil
+}
+
+// jsonStringField returns the string field of a JSON object, and false when the
+// value is not a JSON object or the field is missing, empty or not a string.
+func jsonStringField(value, field string) (string, bool) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(value), &obj); err != nil {
+		return "", false
+	}
+	raw, ok := obj[field]
+	if !ok {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil || s == "" {
+		return "", false
+	}
+	return s, true
+}
+
+// setJSONStringField returns value with field set to s. The other fields keep
+// their JSON values; key order may change, which readers do not depend on.
+func setJSONStringField(value, field, s string) (string, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(value), &obj); err != nil {
+		return "", err
+	}
+	encoded, err := json.Marshal(s)
+	if err != nil {
+		return "", err
+	}
+	obj[field] = encoded
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
 }
 
 // looksLikeCiphertext reports whether s is hex of at least 28 bytes, the

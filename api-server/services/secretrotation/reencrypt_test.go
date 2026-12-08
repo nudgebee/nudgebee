@@ -3,6 +3,7 @@ package secretrotation
 import (
 	"context"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -229,6 +230,7 @@ func TestRunPagesByIDAcrossStores(t *testing.T) {
 	mock.ExpectQuery(selectFor(stores[6])).WithArgs(firstID, 2).WillReturnRows(pageRows())
 	mock.ExpectQuery(selectFor(stores[7])).WithArgs(firstID, 2).WillReturnRows(pageRows())
 	mock.ExpectQuery(selectFor(stores[8])).WithArgs(firstID, 2).WillReturnRows(pageRows())
+	mock.ExpectQuery(selectFor(stores[9])).WithArgs(firstID, 2).WillReturnRows(pageRows())
 
 	result, err := Run(context.Background(), db, quietLogger(), opts)
 
@@ -363,4 +365,79 @@ func TestLatestHealthResetTriggerHonoursReencrypt(t *testing.T) {
 	assert.Contains(t, string(b), "current_setting('nudgebee.reencrypt', true) = 'on'",
 		"%s replaces the health-reset trigger without the re-encrypt check", filepath.Base(latest))
 	assert.Contains(t, txSettings, "SET LOCAL nudgebee.reencrypt = 'on'")
+}
+
+// jsonCredsSealedUnderPrimary matches a forager datasource whose "creds" only
+// the primary key opens, to want, and whose "config" is unchanged.
+type jsonCredsSealedUnderPrimary struct{ want, config string }
+
+func (m jsonCredsSealedUnderPrimary) Match(v driver.Value) bool {
+	s, ok := v.(string)
+	if !ok {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(s), &obj) != nil || string(obj["config"]) != m.config {
+		return false
+	}
+	var creds string
+	if json.Unmarshal(obj["creds"], &creds) != nil {
+		return false
+	}
+	plain, slot, err := common.DecryptWithSlot(creds)
+	return err == nil && slot == common.KeySlotPrimary && plain == m.want
+}
+
+// A forager datasource keeps its credentials as ciphertext inside JSON. The
+// whole value is not ciphertext, so only the "creds" field is re-encrypted.
+func TestRunReencryptsForagerDatasourceCreds(t *testing.T) {
+	withPhaseB(t)
+	db, mock := newMock(t)
+	forager := stores[len(stores)-1]
+	require.Equal(t, "creds", forager.jsonField)
+
+	cfg := `{"base_url":"https://es.example:9200","auth_type":"basic"}`
+	underOld := `{"config":` + cfg + `,"creds":"` + ctA + `"}`
+	underNew := `{"config":` + cfg + `,"creds":"` + ctB + `"}`
+	sealedPerAccount := `{"config":` + cfg + `,"accounts":{"acc-1":{"box":"x"}}}`
+	unopenable := `{"config":` + cfg + `,"creds":"` + strings.Repeat("ab", 40) + `"}`
+
+	for _, st := range stores[:len(stores)-1] {
+		mock.ExpectQuery(selectFor(st)).WithArgs(firstID, 10).WillReturnRows(pageRows())
+	}
+	mock.ExpectQuery(selectFor(forager)).WithArgs(firstID, 10).WillReturnRows(pageRows(
+		[2]string{id1, underOld},
+		[2]string{id2, underNew},
+		[2]string{id3, sealedPerAccount},
+		[2]string{id4, unopenable},
+	))
+	mock.ExpectBegin()
+	mock.ExpectExec(txSettingsFor()).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(updateFor(forager)).
+		WithArgs(jsonCredsSealedUnderPrimary{want: ptA, config: cfg}, id1, underOld).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	result, err := Run(context.Background(), db, quietLogger(), testOptions(false))
+
+	require.NoError(t, err)
+	assert.Equal(t, StoreCounts{
+		Scanned: 4, OkPrimary: 1, PreviousOnly: 1, Reencrypted: 1,
+		Neither: 2, NeitherCiphertextShaped: 1,
+	}, result.Stores[forager.name])
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestJSONStringField(t *testing.T) {
+	v, ok := jsonStringField(`{"creds":"abc","n":1}`, "creds")
+	assert.True(t, ok)
+	assert.Equal(t, "abc", v)
+	for _, in := range []string{`not json`, `{"n":1}`, `{"creds":""}`, `{"creds":5}`, `[]`} {
+		_, ok := jsonStringField(in, "creds")
+		assert.False(t, ok, in)
+	}
+
+	out, err := setJSONStringField(`{"config":{"a":1},"creds":"old"}`, "creds", "new")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"config":{"a":1},"creds":"new"}`, out)
 }
