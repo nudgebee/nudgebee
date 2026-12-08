@@ -4,7 +4,7 @@ name: Migrations image check
 # inside the image against an empty database (twice, to prove the rerun is a
 # no-op), and prints a Trivy report. Nothing is pushed. The published image comes
 # from the release pipeline, so without this a Dockerfile change is first built
-# at release time. Tracks nudgebee-enterprise#40418.
+# at release time.
 
 on:
   pull_request:
