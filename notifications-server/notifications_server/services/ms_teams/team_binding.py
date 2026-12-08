@@ -112,8 +112,9 @@ def eligible(session, aad_tenant_id) -> Set[str]:
 
 def workspaces_for(session, activity) -> Set[str]:
     """The workspaces a conversation may act in: in a team, the team's owner; in
-    a personal or group chat, every workspace eligible for the conversation's
-    Microsoft tenant; anywhere else, none."""
+    a personal or group chat, the one workspace eligible for the conversation's
+    Microsoft tenant — when several workspaces share the tenant, none, so one
+    workspace's accounts are never offered in another's chat; anywhere else, none."""
     if in_team(activity):
         team = team_of(activity)
         if team.get("aadGroupId"):
@@ -123,7 +124,8 @@ def workspaces_for(session, activity) -> Set[str]:
         return {owner} if owner else set()
     if in_chat(activity):
         tenant = channel_data_of(activity).get("tenant")
-        return eligible(session, tenant.get("id") if isinstance(tenant, dict) else None)
+        workspaces = eligible(session, tenant.get("id") if isinstance(tenant, dict) else None)
+        return workspaces if len(workspaces) == 1 else set()
     return set()
 
 
