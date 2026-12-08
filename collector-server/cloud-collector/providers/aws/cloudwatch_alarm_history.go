@@ -200,7 +200,7 @@ func listClearedAlarmFirings(ctx providers.CloudProviderContext, client alarmHis
 		event.Raw["stateTransitionedTimestamp"] = f.start.Format(time.RFC3339)
 		delete(event.Raw, "stateReasonData")
 		delete(event.Raw, "stateUpdatedTimestamp")
-		labels := make(map[string]string, len(event.Labels)+1)
+		labels := make(map[string]string, len(event.Labels))
 		for k, v := range event.Labels {
 			labels[k] = v
 		}
