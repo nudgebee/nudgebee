@@ -363,7 +363,7 @@ func throughputOwner(id, database, container string, settings *armcosmos.Through
 		owner.Manual = *settings.Throughput
 	}
 	if settings.MinimumThroughput != nil {
-		if minimum, err := strconv.Atoi(*settings.MinimumThroughput); err == nil {
+		if minimum, err := strconv.Atoi(*settings.MinimumThroughput); err == nil && minimum >= math.MinInt32 && minimum <= math.MaxInt32 {
 			owner.Minimum = int32(minimum)
 		}
 	}
