@@ -838,9 +838,6 @@ func TestK8sAgent_ApprovalFlows(t *testing.T) {
 func TestK8sAgent_WriteCardShowsImpactAndUndo(t *testing.T) {
 	skipIfNoFixtureEnv(t)
 	agent := newK8sOrchestratorAgent(os.Getenv("TEST_ACCOUNT"))
-	previous := config.Config.WriteCardReviewEnabled
-	config.Config.WriteCardReviewEnabled = true
-	t.Cleanup(func() { config.Config.WriteCardReviewEnabled = previous })
 
 	const ns, deploy = "nudgebee", "rag-server"
 	orig, err := getDeploymentReplicas(t, ns, deploy)

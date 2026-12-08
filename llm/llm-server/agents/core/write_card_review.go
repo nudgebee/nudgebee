@@ -58,14 +58,11 @@ const (
 // non-parallel.
 var generateWriteCardReviewFn = generateWriteCardReview
 
-// writeCardReview is the assessment for a write's approval card, or nil: the flag is off, the
-// call failed or timed out, or it returned nothing usable. The card is raised either way. The
+// writeCardReview is the assessment for a write's approval card, or nil: the call failed or
+// timed out, or it returned nothing usable. The card is raised either way. The
 // same card raised again while still pending (the same agent, the same confirmation key) keeps
 // the review it already shows, so it does not change under the person reading it.
 func (e *plannerExecutor) writeCardReview(action NBAgentPlannerToolAction, card FollowupRequest, confirmationKey string) *WriteCardReview {
-	if !config.Config.WriteCardReviewEnabled {
-		return nil
-	}
 	if r := pendingCardReview(e.agentRequest, card, confirmationKey); r != nil {
 		return r
 	}

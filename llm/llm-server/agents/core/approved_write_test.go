@@ -304,12 +304,19 @@ func TestWriteApprovedByARuleIsRecorded(t *testing.T) {
 	assert.Equal(t, approvedKubectlKey, claims[0].ConfirmationKey)
 }
 
-// stubWriteCardReview turns the card review on and answers it with review (or err), counting calls
+// The review runs on every write card raised. A test that does not stub it gets no review rather
+// than a real LLM call.
+func init() {
+	generateWriteCardReviewFn = func(*security.RequestContext, NBAgentRequest, FollowupRequest, []NBAgentPlannerToolActionStep) (*WriteCardReview, error) {
+		return nil, nil
+	}
+}
+
+// stubWriteCardReview answers the card review with review (or err), counting calls
 // and keeping the steps it was given.
 func stubWriteCardReview(t *testing.T, review *WriteCardReview, err error) (calls *int, gotSteps *[]NBAgentPlannerToolActionStep) {
 	t.Helper()
-	previousEnabled, previousFn := config.Config.WriteCardReviewEnabled, generateWriteCardReviewFn
-	config.Config.WriteCardReviewEnabled = true
+	previousFn := generateWriteCardReviewFn
 	n, steps := 0, []NBAgentPlannerToolActionStep{}
 	generateWriteCardReviewFn = func(_ *security.RequestContext, _ NBAgentRequest, card FollowupRequest, s []NBAgentPlannerToolActionStep) (*WriteCardReview, error) {
 		n++
@@ -318,7 +325,7 @@ func stubWriteCardReview(t *testing.T, review *WriteCardReview, err error) (call
 		return review, err
 	}
 	t.Cleanup(func() {
-		config.Config.WriteCardReviewEnabled, generateWriteCardReviewFn = previousEnabled, previousFn
+		generateWriteCardReviewFn = previousFn
 	})
 	return &n, &steps
 }
@@ -378,22 +385,13 @@ func TestWriteCardReviewSkipsPlanWrites(t *testing.T) {
 	assert.Nil(t, finish.Followup.Review)
 }
 
-// Off by default; a failed review raises the card without one.
-func TestWriteCardReviewOffOrFailedRaisesTheCardAsBefore(t *testing.T) {
-	t.Run("flag off", func(t *testing.T) {
-		calls, _ := stubWriteCardReview(t, &WriteCardReview{Undo: "x"}, nil)
-		config.Config.WriteCardReviewEnabled = false
-		finish := raiseReaskedCard(t, &reaskDao{followup: uuid.New()}, false, nil)
-		assert.Zero(t, *calls)
-		assert.Nil(t, finish.Followup.Review)
-	})
-	t.Run("review failed", func(t *testing.T) {
-		calls, _ := stubWriteCardReview(t, nil, errors.New("context deadline exceeded"))
-		finish := raiseReaskedCard(t, &reaskDao{followup: uuid.New()}, false, nil)
-		assert.Equal(t, 1, *calls)
-		assert.Nil(t, finish.Followup.Review)
-		assert.Equal(t, "Approve this change?\nCommand - kubectl scale deploy/x --replicas=5 -n demo", finish.Followup.Question)
-	})
+// A failed review raises the card without one.
+func TestWriteCardReviewFailedRaisesTheCardAsBefore(t *testing.T) {
+	calls, _ := stubWriteCardReview(t, nil, errors.New("context deadline exceeded"))
+	finish := raiseReaskedCard(t, &reaskDao{followup: uuid.New()}, false, nil)
+	assert.Equal(t, 1, *calls)
+	assert.Nil(t, finish.Followup.Review)
+	assert.Equal(t, "Approve this change?\nCommand - kubectl scale deploy/x --replicas=5 -n demo", finish.Followup.Question)
 }
 
 // pendingReviewDao is a reaskDao whose pending card already carries a review.
