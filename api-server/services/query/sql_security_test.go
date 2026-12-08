@@ -334,6 +334,33 @@ func TestDateUnit_RejectsUnsafeInput(t *testing.T) {
 	assert.Equal(t, "DATE_TRUNC(created_at, WEEK)", (&bigQueryDialect{}).FuncDateTruncate("week", "created_at"))
 }
 
+func TestDateUnit_SQLInjection(t *testing.T) {
+	payloads := []string{
+		"day', created_at), (select count(*)::text from llm_conversation_tool_calls where parameters::text like '%akia%'), date_trunc('day",
+		"day') || (select credential from user_auths limit 1) || ('",
+		"DAY, created_at) UNION SELECT 1 --",
+		"day'; select pg_sleep(5); --",
+	}
+	dialectsUnderTest := map[string]sqlDialect{
+		"postgres":   &postgresDialect{},
+		"clickhouse": &clickhouseDialect{},
+		"bigquery":   &bigQueryDialect{},
+	}
+	for name, d := range dialectsUnderTest {
+		for _, p := range payloads {
+			out := d.FuncDateTruncate(p, "created_at")
+			assert.NotContains(t, out, "select", "%s leaked payload: %s", name, out)
+			assert.NotContains(t, out, "SELECT", "%s leaked payload: %s", name, out)
+			assert.NotContains(t, out, ";", "%s leaked payload: %s", name, out)
+			assert.Contains(t, strings.ToLower(out), "day", "%s should fall back to day: %s", name, out)
+		}
+	}
+
+	assert.Equal(t, "DATE_TRUNC('month', created_at)", (&postgresDialect{}).FuncDateTruncate("Month", "created_at"))
+	assert.Equal(t, "DATE_TRUNC('hour', created_at)", (&clickhouseDialect{}).FuncDateTruncate("hour", "created_at"))
+	assert.Equal(t, "DATE_TRUNC(created_at, WEEK)", (&bigQueryDialect{}).FuncDateTruncate("week", "created_at"))
+}
+
 func TestGenerateSelectColumnsClause_RejectsInjectedDateUnit(t *testing.T) {
 	tableDef := TableDefinition{
 		Type:   Normal,
