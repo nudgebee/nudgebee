@@ -340,6 +340,33 @@ def test_a_batch_never_carries_the_same_key_twice(monkeypatch):
     assert params["capabilities_0"] == ["a"], "the first row with capabilities wins over an empty one"
 
 
+def test_a_batch_is_written_in_key_order_so_concurrent_writers_lock_rows_alike(monkeypatch):
+    executed = []
+
+    class _Conn:
+        def execute(self, statement, params):
+            executed.append(params)
+            return SimpleNamespace(rowcount=3)
+
+        def begin(self):
+            from contextlib import nullcontext
+
+            return nullcontext()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(db_query, "engine", SimpleNamespace(connect=lambda: _Conn()))
+    row = {"collection_name": "c", "kind": "sop", "shape": None, "capabilities": [], "source_version": None}
+    db_query.upsert_kb_document_labels([{**row, "document_key": key} for key in ("c|9", "c|1", "c|5")])
+
+    (params,) = executed
+    assert [params[f"document_key_{i}"] for i in range(3)] == ["c|1", "c|5", "c|9"]
+
+
 OLD_SYS = "24d9243187032100deddb882a2e3ec33"
 NEW_SYS = "10fa09b3c34013106146feac0501311f"
 GONE_SYS = "6925e7c6330c9750088176273e5c7bf6"

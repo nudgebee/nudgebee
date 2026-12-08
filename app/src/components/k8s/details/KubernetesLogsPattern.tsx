@@ -128,7 +128,10 @@ const KubernetesLogsPattern: React.FC<KubernetesLogsPatternProps> = ({
   const [count, setCount] = useState(0);
   const [allowInActivePod, setAllowInActivePod] = useState(false);
   const { openWithContext: openNubiChat } = useNubiGlobalChat();
-  const { providerCapabilities } = useData();
+  const { providerCapabilities, ensureProviderCapabilities } = useData();
+  useEffect(() => {
+    ensureProviderCapabilities(accountId);
+  }, [accountId, ensureProviderCapabilities]);
   const logsProviderEntry = providerCapabilities.find((e: any) => e.provider_type === 'logs');
   const logsCaps = logsProviderEntry?.capabilities;
   // Mirror the backend's own resolution order (getLogGroupSourceForAccount): the log
