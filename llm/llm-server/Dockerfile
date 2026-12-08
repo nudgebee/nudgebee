@@ -155,10 +155,9 @@ COPY --from=repo LICENSE /licenses/LICENSE
 
 WORKDIR /app
 
-# Refresh OS packages here, not only in Dockerfile_base: the base image is built
-# by hand, so its packages (and CA bundle) go stale between rebuilds. Bumping
-# OS_PKG_EPOCH changes this layer's cache key so the registry cache can't serve a
-# stale package layer (same convention as Dockerfile_base).
+# Refresh OS packages here so the CA bundle and packages don't go stale between
+# rebuilds. Bumping OS_PKG_EPOCH changes this layer's cache key so the registry
+# cache can't serve a stale package layer.
 # W44 pulls the ca-certificates update that drops the distrusted emSign ECC Root CA - G3.
 ARG OS_PKG_EPOCH=2026-W44
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
