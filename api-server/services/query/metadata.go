@@ -3213,8 +3213,9 @@ var table_metadata = map[string]TableDefinition{
 				Def:  "user_id",
 			},
 			"tenant_id": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "tenant_id",
+				Type:     ColumnDefinitionTypeString,
+				Def:      auditTenantIdDef,
+				WhereDef: auditTenantIdWhereDef,
 			},
 			"account_id": {
 				Type: ColumnDefinitionTypeString,
@@ -3229,17 +3230,23 @@ var table_metadata = map[string]TableDefinition{
 			"event_type": {
 				Type: ColumnDefinitionTypeString,
 			},
+			// Tenant ids are returned as a placeholder, and sign-in and
+			// tenant-switch state as null; the row keeps both (#43412).
 			"event_prev_state": {
 				Type: ColumnDefinitionTypeString,
+				Def:  auditHiddenStateDef("event_prev_state"),
 			},
 			"event_state": {
 				Type: ColumnDefinitionTypeString,
+				Def:  auditHiddenStateDef("event_state"),
 			},
 			"event_actor": {
 				Type: ColumnDefinitionTypeString,
 			},
 			"event_target": {
-				Type: ColumnDefinitionTypeString,
+				Type:     ColumnDefinitionTypeString,
+				Def:      auditRedactedDef("event_target"),
+				WhereDef: "event_target",
 			},
 			"event_action": {
 				Type: ColumnDefinitionTypeString,
@@ -3252,6 +3259,7 @@ var table_metadata = map[string]TableDefinition{
 			},
 			"event_attr": {
 				Type: ColumnDefinitionTypeJson,
+				Def:  auditRedactedDef("event_attr"),
 			},
 		},
 	},
@@ -3299,8 +3307,9 @@ var table_metadata = map[string]TableDefinition{
 				Def:  "user_id",
 			},
 			"tenant_id": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "tenant_id",
+				Type:     ColumnDefinitionTypeString,
+				Def:      auditTenantIdDef,
+				WhereDef: auditTenantIdWhereDef,
 			},
 			"account_id": {
 				Type: ColumnDefinitionTypeString,
@@ -3319,7 +3328,9 @@ var table_metadata = map[string]TableDefinition{
 				Type: ColumnDefinitionTypeString,
 			},
 			"event_target": {
-				Type: ColumnDefinitionTypeString,
+				Type:     ColumnDefinitionTypeString,
+				Def:      auditRedactedDef("event_target"),
+				WhereDef: "event_target",
 			},
 			"event_action": {
 				Type: ColumnDefinitionTypeString,

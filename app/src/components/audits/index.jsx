@@ -121,6 +121,16 @@ const DiffTab = (option, query, _row) => {
   );
 };
 
+const AUTH_PROVIDER_LABELS = {
+  saml: 'SAML',
+  ldap: 'LDAP',
+  email: 'Magic Link',
+  credentials: 'Password',
+  'azure-ad': 'Azure AD',
+  'azure-ad-b2c': 'Azure AD B2C',
+  onelogin: 'OneLogin',
+};
+
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
 
 export const AuditsTable = () => {
@@ -487,7 +497,38 @@ export const AuditsTable = () => {
     return <Text value={'Cloud Command Executed'} showAutoEllipsis />;
   }
 
+  // Sign-in and tenant-switch rows (#43412). event_attr carries provider, reason
+  // and the client address; the detail panel only diffs event_state, so the
+  // address is shown here.
+  function getSummaryMessageForAccess(item) {
+    const parse = (value) => {
+      if (value && typeof value === 'object') return value;
+      try {
+        return JSON.parse(value || '{}') || {};
+      } catch (e) {
+        console.error(e);
+        return {};
+      }
+    };
+    const attr = parse(item.event_attr);
+    const failed = (item.event_status || '').toUpperCase() === 'FAILURE';
+    const reason = failed && attr.reason ? ` (${snakeToTitleCase(attr.reason)})` : '';
+    const from = attr.ip ? ` from ${attr.ip}` : '';
+    if (item.event_type === 'USER_AUTH_LOGIN') {
+      const via = attr.provider ? ` via ${AUTH_PROVIDER_LABELS[attr.provider] || snakeToTitleCase(attr.provider)}` : '';
+      // A refusal may have no user id (unknown account), so name the account
+      // tried. The audit query returns sign-in state as null; the target holds it.
+      const account = failed && item.event_target && item.event_target !== 'unknown' ? ` for ${item.event_target}` : '';
+      return <Text value={`${failed ? 'Sign-in Refused' : 'Signed In'}${account}${via}${from}${reason}`} showAutoEllipsis />;
+    }
+    // Tenants are not named: the audit query returns a switch's state as null.
+    return <Text value={`${failed ? 'Tenant Switch Refused' : 'Switched Tenant'}${from}${reason}`} showAutoEllipsis />;
+  }
+
   function getSummaryMessage(item, accountName) {
+    if (item.event_action == 'READ' && (item.event_type == 'USER_AUTH_LOGIN' || item.event_type == 'TENANT_SWITCH')) {
+      return getSummaryMessageForAccess(item);
+    }
     if (item.event_action == 'CREATE') {
       return getSummaryMessageForCreate(item);
     } else if (item.event_action == 'UPDATE') {

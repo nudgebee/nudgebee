@@ -74,3 +74,53 @@ describe('AuditsTable deep link', () => {
     await waitFor(() => expect(filterTrigger('audit-filter-cluster')).toHaveTextContent('cluster-one'));
   });
 });
+
+describe('AuditsTable sign-in and tenant-switch rows (#43412)', () => {
+  const row = (overrides) => ({
+    id: overrides.event_type + overrides.event_status,
+    user_id: 'u1',
+    account_id: null,
+    event_time: '2026-11-05T12:51:45.123Z',
+    event_category: 'USERS',
+    event_action: 'READ',
+    event_actor: 'UI_SERVICE',
+    event_target: 'ada@example.com',
+    event_prev_state: null,
+    ...overrides,
+  });
+
+  it('summarises sign-ins, refusals and tenant switches with the source address', async () => {
+    mockListAudits.mockReset();
+    mockListAudits.mockResolvedValue({
+      data: {
+        count: 3,
+        audits: [
+          row({
+            event_type: 'USER_AUTH_LOGIN',
+            event_status: 'SUCCESS',
+            event_state: 'null',
+            event_attr: JSON.stringify({ provider: 'saml', ip: '203.0.113.7' }),
+          }),
+          row({
+            event_type: 'USER_AUTH_LOGIN',
+            event_status: 'FAILURE',
+            event_state: 'null',
+            event_attr: JSON.stringify({ provider: 'ldap', reason: 'invalid_credentials', ip: '203.0.113.7' }),
+          }),
+          row({
+            event_type: 'TENANT_SWITCH',
+            event_status: 'FAILURE',
+            // The audit query returns sign-in and switch state as null; event_attr
+            // can also arrive already parsed.
+            event_state: 'null',
+            event_attr: { reason: 'not_a_member', ip: '203.0.113.7' },
+          }),
+        ],
+      },
+    });
+    const { findByText } = render(<AuditsTable />);
+    expect(await findByText('Signed In via SAML from 203.0.113.7')).toBeInTheDocument();
+    expect(await findByText('Sign-in Refused for ada@example.com via LDAP from 203.0.113.7 (Invalid Credentials)')).toBeInTheDocument();
+    expect(await findByText('Tenant Switch Refused from 203.0.113.7 (Not A Member)')).toBeInTheDocument();
+  });
+});

@@ -18,11 +18,18 @@ jest.mock('@lib/authHooks', () => ({
 jest.mock('next-auth', () => ({ __esModule: true, default: jest.fn() }));
 jest.mock('jose', () => ({ createRemoteJWKSet: jest.fn(), jwtVerify: jest.fn() }));
 jest.mock('@lib/sessionRevocation', () => ({ isSessionRevoked: jest.fn(), revokeAllUserSessions: jest.fn() }));
+jest.mock('@lib/authAudit', () => ({
+  recordLoginAudit: jest.fn(),
+  recordTenantSwitchAudit: jest.fn(),
+  runWithAuthRequest: jest.fn((_req: unknown, fn: () => unknown) => fn()),
+  withLoginFailureAudit: jest.fn((_provider: string, fn: unknown) => fn),
+}));
 
 import type { Account, User } from 'next-auth';
 import { authOptions } from '@pages/api/auth/[...nextauth]';
 import { getUserByUsername } from '@lib/UserService';
 import { enrichAuthToken } from '@lib/authHooks';
+import { recordLoginAudit } from '@lib/authAudit';
 
 const jwt = authOptions.callbacks!.jwt! as unknown as (p: {
   token: Record<string, unknown>;
@@ -43,16 +50,29 @@ describe('NextAuth jwt: bee accounts', () => {
     });
     expect(token).toEqual({});
     expect(enrichAuthToken).not.toHaveBeenCalled();
+    expect(recordLoginAudit).toHaveBeenCalledTimes(1);
+    expect(recordLoginAudit).toHaveBeenCalledWith(expect.objectContaining({ status: 'FAILURE', reason: 'bee_account', provider }));
   });
 
   it('still builds a session for a person', async () => {
     (getUserByUsername as jest.Mock).mockResolvedValue({ data: { users: [{ id: 'u1', status: 'active', kind: 'person' }] } });
-    const token = await jwt({ token: { email: 'ada@example.com' }, user: { id: 'u1', email: 'ada@example.com' } as User, account: null });
+    const token = await jwt({
+      token: { email: 'ada@example.com', tenant: { id: 't1', name: 'Home' } },
+      user: { id: 'u1', email: 'ada@example.com' } as User,
+      account: null,
+    });
     expect(token.id).toBe('u1');
+    // The sign-in itself is the Audit Log entry (#43412), recorded once, under
+    // the tenant the session opened in.
+    expect(recordLoginAudit).toHaveBeenCalledTimes(1);
+    expect(recordLoginAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'SUCCESS', userId: 'u1', email: 'ada@example.com', tenantId: 't1', tenantName: 'Home' })
+    );
   });
 
   it('does not look users up on an existing session', async () => {
     await jwt({ token: { id: 'u1', email: 'ada@example.com' } });
     expect(getUserByUsername).not.toHaveBeenCalled();
+    expect(recordLoginAudit).not.toHaveBeenCalled();
   });
 });
