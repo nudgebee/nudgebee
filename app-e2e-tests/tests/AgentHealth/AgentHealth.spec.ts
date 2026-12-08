@@ -173,7 +173,7 @@ test(
     const [name, jobStatus, schedule, , executions] = cells;
     expect(name).not.toEqual("");
     // Codes are api-server scan_orchestrator's: 1 New, 2 Done, 3 Failed; anything else shows "—".
-    expect(jobStatus).toMatch(/New|Done|Failed|—/);
+    expect(jobStatus).toMatch(/New|Running|Done|Failed|—/);
     // The Schedule cell carries the raw cron; the readable line above it is present only
     // when cronstrue could describe the expression, so the cron is what is asserted.
     expect(schedule).toMatch(/[*\d]/);

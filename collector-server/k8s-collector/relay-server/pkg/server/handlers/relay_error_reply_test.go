@@ -73,7 +73,7 @@ func TestPrometheusHandler_ExpiredRequestIs504(t *testing.T) {
 	meter := noop.NewMeterProvider().Meter("test")
 	r := gin.New()
 	r.Any("/prometheus-v2/*path", NewPrometheusHandler(&fakeStore{allowed: true}, fakeRPCClient{resp: expiredRequestReply},
-		nil, cfg, &tr, &meter, slog.New(slog.NewTextHandler(io.Discard, nil))))
+		nil, cfg, nil, &tr, &meter, slog.New(slog.NewTextHandler(io.Discard, nil))))
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/prometheus-v2/api/v1/query?query=up", nil)

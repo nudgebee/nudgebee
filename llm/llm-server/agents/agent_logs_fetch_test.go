@@ -1167,14 +1167,16 @@ func TestFilteredEmptyLogsCaveat(t *testing.T) {
 }
 
 func TestBuildKubectlLogCommandHonorsRequestedWindow(t *testing.T) {
-	absolute := buildKubectlLogCommand(kubectlLogQuery{
+	absolute, err := buildKubectlLogCommand(kubectlLogQuery{
 		ResourceName: "web-0", Namespace: "default", Tail: 100,
 		StartTime: "2026-08-13T04:50:15Z", TimeRange: "24h",
 	})
+	assert.NoError(t, err)
 	assert.Contains(t, absolute, "--since-time=2026-08-13T04:50:15Z")
 	assert.NotContains(t, absolute, "--since=24h")
 
-	relative := buildKubectlLogCommand(kubectlLogQuery{ResourceName: "web-0", Tail: 100, TimeRange: "7d"})
+	relative, err := buildKubectlLogCommand(kubectlLogQuery{ResourceName: "web-0", Tail: 100, TimeRange: "7d"})
+	assert.NoError(t, err)
 	assert.Contains(t, relative, "--since=168h0m0s")
 }
 
