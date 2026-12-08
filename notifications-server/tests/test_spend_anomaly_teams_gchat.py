@@ -118,7 +118,7 @@ def test_the_bot_adds_mark_expected_to_spend_items_only():
     assert reason["id"] == f"{ca.EXPECTED_REASON}{ANOMALY}" and reason["isRequired"] and reason["maxLength"] == 500
     data = show["card"]["actions"][0]["data"]
     assert data[ca.ACTION_KEY] == ca.MARK_EXPECTED
-    signed = ca.verify(data[ca.MARK_EXPECTED_DATA], ca.MARK_EXPECTED, TENANT)
+    signed = ca.verify(data[ca.MARK_EXPECTED_DATA], ca.MARK_EXPECTED, {TENANT})
     assert signed == {
         "tenant_id": TENANT,
         "anomaly_id": ANOMALY,
@@ -213,7 +213,7 @@ def _run(activity, *, user=("user-1", [TENANT]), refusal=None, claimed=True):
     common = SimpleNamespace(teams_reply=mock.AsyncMock())
     sender = mock.Mock()
     with (
-        mock.patch.object(ca, "_tenant_for", return_value=uuid.UUID(TENANT)),
+        mock.patch.object(ca, "_allowed_for", return_value={TENANT}),
         mock.patch.object(actions_module, "validate_and_get_user_tenants", return_value=user),
         mock.patch.object(spend, "close_expected", return_value=refusal) as close,
         mock.patch.object(ca.Cache, "claim_card_action", return_value=claimed),
@@ -266,7 +266,7 @@ def test_someone_who_is_not_a_user_of_the_tenant_is_refused_and_nothing_is_sent(
 def test_a_click_without_an_email_is_refused_before_any_lookup(store):
     common = SimpleNamespace(teams_reply=mock.AsyncMock())
     with (
-        mock.patch.object(ca, "_tenant_for", return_value=uuid.UUID(TENANT)),
+        mock.patch.object(ca, "_allowed_for", return_value={TENANT}),
         mock.patch.object(actions_module, "validate_and_get_user_tenants") as lookup,
         mock.patch.object(spend, "close_expected") as close,
     ):

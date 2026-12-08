@@ -783,13 +783,14 @@ async def _mark_expected(common_service, activity, user_email, aad_tenant_id) ->
         await common_service.teams_reply(activity, text, aad_tenant_id)
 
     raw = activity.value.get(MARK_EXPECTED_DATA)
-    tenant_id = await asyncio.to_thread(_tenant_for, aad_tenant_id)
-    params = verify(raw, MARK_EXPECTED, tenant_id) if raw else None
+    allowed = await asyncio.to_thread(_allowed_for, activity)
+    params = verify(raw, MARK_EXPECTED, allowed) if raw else None
     if not (params and params.get("anomaly_id")):
-        if raw and expired(raw, MARK_EXPECTED, tenant_id):
+        if raw and expired(raw, MARK_EXPECTED, allowed):
             return await reply(_branded(EXPECTED_CARD_TOO_OLD))
         LOG.warning("Rejecting a Teams Mark expected click with invalid data")
         return await reply(UNABLE_TO_PROCESS_REQUEST)
+    tenant_id = uuid.UUID(str(params["tenant_id"]))
     anomaly_id = params["anomaly_id"]
     reason = str(activity.value.get(f"{EXPECTED_REASON}{anomaly_id}") or "").strip()
     if not reason or len(reason) > spend.REASON_MAX:
