@@ -62,7 +62,7 @@ dependencies = [
     "beautifulsoup4==4.15.0",
     "lxml==6.1.1",
     "markdownify==1.2.3",
-    "pymupdf==2.0",
+    "pymupdf==1.28.2",
     "jq==1.12.0",
 
     # --- Security-forced transitive bumps (CVE fixes; none imported directly) ---
@@ -94,9 +94,9 @@ dependencies = [
     "types-requests==2.33.0.20260712",
     "types-botocore==1.0.2",
     "types-beautifulsoup4==4.12.0.20250516",
-    "types-psutil==7.2.2.20260906",
+    "types-psutil==7.2.2.20260130",
     "types-awscrt==0.37.0",
-    "types-html5lib==1.1.11.20260518",
+    "types-html5lib==1.1.11.20260402",
 ]
 
 [project.optional-dependencies]
@@ -276,8 +276,8 @@ constraint-dependencies = [
     "types-aiofiles==25.1.0.20260518",
     "types-beautifulsoup4==4.12.0.20250516",
     "types-botocore==1.0.2",
-    "types-html5lib==1.1.11.20260518",
-    "types-psutil==7.2.2.20260906",
+    "types-html5lib==1.1.11.20260402",
+    "types-psutil==7.2.2.20260130",
     "types-requests==2.33.0.20260712",
     "types-webencodings==0.5.0.20260408",
     "typing-extensions==4.16.0",
