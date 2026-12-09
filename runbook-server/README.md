@@ -348,6 +348,7 @@ All config is read by Viper from environment variables (and an optional `.env` f
 | `notification_service_url` | `http://notifications:8080` | |
 | `cloud_collector_server_url` | `http://localhost:8000` | |
 | `cloud_collector_server_token` | — | |
+| `ml_service_url` | `http://ml-k8s-server:9999` | ML server base URL for the recommendation-refresh cron. Helm installs set it to `http://ml-server`. |
 
 ### Auth and crypto
 

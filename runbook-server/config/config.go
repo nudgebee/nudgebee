@@ -15,6 +15,10 @@ import (
 
 const SERVICE_NAME = "runbook-server"
 
+// DefaultMlServiceUrl is the ML server URL used when ML_SERVICE_URL is unset or blank:
+// the address the recommendation-refresh cron hardcoded before it was configurable.
+const DefaultMlServiceUrl = "http://ml-k8s-server:9999"
+
 var Config appConfig
 
 type appConfig struct {
@@ -88,6 +92,10 @@ type appConfig struct {
 
 	CloudCollectorServerUrl   string `mapstructure:"cloud_collector_server_url"`
 	CloudCollectorServerToken string `mapstructure:"cloud_collector_server_token"`
+
+	// MlServiceUrl is the ML server's base URL, for the recommendation-refresh cron.
+	// The Service is ml-k8s-server:9999 on our clusters and ml-server on Helm installs.
+	MlServiceUrl string `mapstructure:"ml_service_url"`
 
 	RabbitMqUsername string `mapstructure:"rabbit_mq_username"`
 	RabbitMqPassword string `mapstructure:"rabbit_mq_password"`
@@ -296,6 +304,7 @@ func init() {
 	viper.SetDefault("SCRIPT_EXECUTOR_POWERSHELL_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.5.2")
 
 	viper.SetDefault("notification_service_url", "http://notifications:8080")
+	viper.SetDefault("ml_service_url", DefaultMlServiceUrl)
 	viper.SetDefault("notification_server_token", "")
 	viper.SetDefault("workflow_server_token", "")
 

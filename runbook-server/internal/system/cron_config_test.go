@@ -77,3 +77,44 @@ func TestLoadCronTriggersRoutesServicesServerCronsToCronEndpoint(t *testing.T) {
 	}
 	t.Logf("%d of %d triggers routed to the cron endpoint", toWorker, len(triggers))
 }
+
+// The ML server's Service is ml-k8s-server:9999 on our clusters and ml-server on
+// Helm installs. A hardcoded host failed DNS on every Helm install, so the
+// refresh cron must follow ML_SERVICE_URL, asserted against the embedded YAML.
+func TestLoadCronTriggersRoutesRecommendationRefreshToMlServiceUrl(t *testing.T) {
+	orig := config.Config.MlServiceUrl
+	t.Cleanup(func() { config.Config.MlServiceUrl = orig })
+
+	tests := []struct {
+		name string
+		url  string
+		want string
+	}{
+		{"helm install", "http://ml-server", "http://ml-server/update_recommendations"},
+		{"our clusters", "http://ml-k8s-server:9999", "http://ml-k8s-server:9999/update_recommendations"},
+		{"trailing slash trimmed", "http://ml-server/", "http://ml-server/update_recommendations"},
+		{"blank falls back to the default", "  ", config.DefaultMlServiceUrl + "/update_recommendations"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config.Config.MlServiceUrl = tt.url
+			triggers, err := LoadCronTriggers()
+			if err != nil {
+				t.Fatalf("LoadCronTriggers: %v", err)
+			}
+			found := false
+			for _, tr := range triggers {
+				if tr.Name != "ML-Server Recommendation Refresh" {
+					continue
+				}
+				found = true
+				if tr.Webhook != tt.want {
+					t.Errorf("webhook = %q, want %q", tr.Webhook, tt.want)
+				}
+			}
+			if !found {
+				t.Fatal("ML-Server Recommendation Refresh trigger not found")
+			}
+		})
+	}
+}
