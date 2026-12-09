@@ -126,7 +126,7 @@ jobs:
           - { image: kubectl,           context: deploy/kubernetes/nudgebee-mirrors/kubectl,           tag: 1.32.13-nb2 }
           # Upstream 1.31.4 images with their Go binaries rebuilt from the same tags on
           # a patched Go. Drop both once an upstream release carries the fixes.
-          - { image: temporal-server,      context: deploy/kubernetes/nudgebee-mirrors/temporal-server,      tag: 1.31.4-nb2 }
+          - { image: temporal-server,      context: deploy/kubernetes/nudgebee-mirrors/temporal-server,      tag: 1.31.4-nb3 }
           - { image: temporal-admin-tools, context: deploy/kubernetes/nudgebee-mirrors/temporal-admin-tools, tag: 1.31.4-nb2 }
           # The official image's binary and UI on a Red Hat UBI 9 base (Red Hat chart
           # certification; same Qdrant version).
@@ -203,7 +203,7 @@ jobs:
           - { image: trivy,             tag: 0.76.1-nb3 }
           - { image: kube-bench,        tag: v0.16.0-nb2 }
           - { image: kubectl,           tag: 1.32.13-nb2 }
-          - { image: temporal-server,      tag: 1.31.4-nb2, immutable: true }
+          - { image: temporal-server,      tag: 1.31.4-nb3, immutable: true }
           - { image: temporal-admin-tools, tag: 1.31.4-nb2, immutable: true }
           - { image: qdrant,               tag: v1.19.2-nb2, immutable: true }
           # immutable: an existing tag is left alone and the rebuild is published as
