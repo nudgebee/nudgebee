@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 # Frontend image on Red Hat UBI 9 Node.js (Red Hat container certification, #40411).
 # The -minimal image has node, npm, sh and microdnf; it runs the build and the runtime.
 # UBI ships Node 22 and 24 only (no 25/26), so this is Node 24 LTS.

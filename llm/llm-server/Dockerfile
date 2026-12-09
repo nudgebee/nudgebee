@@ -26,11 +26,6 @@ ARG RUNTIME_BASE=llm-base
 FROM ghcr.io/nudgebee/golang:1.27.3 AS gh-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 RUN go install github.com/cli/cli/v2/cmd/gh@v2.103.3
-
-# glab v1.122+ requires Go 1.27, so it is built on the 1.27 builder (same pin as
-# code-analysis's glab-builder stage).
-FROM ghcr.io/nudgebee/golang:1.27.3 AS glab-builder
-ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 RUN go install gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0
 
 # --- Base: chroot with packages and the browser ---
@@ -86,8 +81,7 @@ RUN case "${TARGETARCH}" in \
 FROM registry.access.redhat.com/ubi9/ubi-micro AS llm-base
 ENV HOME=/opt/nb-home LANG=C.UTF-8
 COPY --from=rootfs-builder /rootfs/ /
-COPY --from=gh-builder /go/bin/gh /usr/bin/
-COPY --from=glab-builder /go/bin/glab /usr/bin/
+COPY --from=gh-builder /go/bin/gh /go/bin/glab /usr/bin/
 COPY --from=rootfs-builder /opt/nb-home /opt/nb-home
 COPY --from=rootfs-builder /opt/chrome /opt/chrome
 COPY --from=rootfs-builder /usr/local/bin/tini /usr/local/bin/tini
@@ -154,15 +148,6 @@ LABEL name="nudgebee-llm-server" \
 COPY --from=repo LICENSE /licenses/LICENSE
 
 WORKDIR /app
-
-# Refresh OS packages here so the CA bundle and packages don't go stale between
-# rebuilds. Bumping OS_PKG_EPOCH changes this layer's cache key so the registry
-# cache can't serve a stale package layer.
-# W44 pulls the ca-certificates update that drops the distrusted emSign ECC Root CA - G3.
-ARG OS_PKG_EPOCH=2026-W44
-RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
-    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
-    && rm -rf /var/lib/apt/lists/*
 
 # Copy the compiled Go application from the build stage
 COPY --from=build-stage /app/services /app/services

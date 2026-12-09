@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 # --- Build Stage ---
 # Debian-based Go image (mirrored); the binary is static, so it runs on the UBI runtime
 FROM ghcr.io/nudgebee/golang:1.27.3 AS builder
@@ -30,10 +29,6 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # Packages are installed into a chroot on full UBI and copied onto ubi9-micro, which has no
 # package manager (same pattern as llm/code-analysis). Red Hat container certification (#40411).
 FROM registry.access.redhat.com/ubi9 AS rootfs-builder
-# PowerShell LTS pin: the GitHub release tarball is pinned by version + sha256 instead of a
-# Microsoft image, whose alpine 7.4 line stopped at 7.4.6 and carries fixable .NET CVEs.
-# Bump PWSH_VERSION when the Trivy scan flags the bundled .NET servicing: 7.4.17 accrued
-# CVEs cleared by 7.4.18; 7.4.22 ships runtime 8.0.33 and Crypto.Xml 8.0.5 (2026-10-25).
 ARG PWSH_VERSION=7.4.22
 ARG PWSH_SHA256_X64=9de443bef974f219c98a33b0f4096aace7f30b42188f37a1b14c5da7e82c8a6a
 ARG PWSH_SHA256_ARM64=ef95973facf60cf735f6d8caef3383394b9e8200cbd078d6068f7e14ca6b9078

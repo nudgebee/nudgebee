@@ -12,7 +12,7 @@
 # at release time, so its CVEs stay until upstream cuts a new release. Only the
 # modules a scan flags are bumped, each to an explicit version, so every build is
 # reproducible and every bump shows up in a diff. When a new Atlas release ships
-# them, drop the go get. x/net@v0.62.0 requires x/text@v0.43.0.
+# them, drop the go get. x/net@v0.60.0 requires x/text@v0.42.0.
 # CGO is off because only SQLite needs it; we only talk to Postgres.
 FROM --platform=$BUILDPLATFORM ghcr.io/nudgebee/golang:1.27.3-alpine AS atlas-build
 ARG TARGETOS
@@ -25,8 +25,8 @@ RUN apk add --no-cache git && \
     git fetch -q --depth 1 origin "${ATLAS_COMMIT}" && git checkout -q FETCH_HEAD && \
     cd cmd/atlas && \
     go get \
-        golang.org/x/net@v0.62.0 \
-        golang.org/x/text@v0.43.0 \
+        golang.org/x/net@v0.60.0 \
+        golang.org/x/text@v0.42.0 \
         google.golang.org/grpc@v1.83.2 && \
     go mod tidy && \
     CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -trimpath \
@@ -56,13 +56,15 @@ ENV TZ=Etc/UTC
 #     nudgebee.atlas_schema_revisions) before handing off to atlas
 # bash runs the script; curl (curl-minimal in the base) does the services-server /
 # RabbitMQ health probes; ca-certificates/tzdata cover TLS + timezone; gawk is the
-# awk run-migrations.sh calls. python3 runs the search_path checks in
-# run-migrations.sh. Stdlib only, no pip or venv.
+# awk run-migrations.sh calls. The atlas binary is static, so it needs nothing from the base.
+# python3 runs detect_migration_gap.py, the pre-cutover check that blocks
+# `atlas migrate set` from stamping a silently-skipped migration as applied.
+# Stdlib only -- no pip, no venv, no requirements file.
 # OS-package cache-bust: bumping OS_PKG_EPOCH (ISO week) changes this layer's
 # cache key so BuildKit re-runs the upgrade and pulls current security patches --
 # a registry cache otherwise serves a stale package layer forever.
 # Committed (not a build-arg) so each refresh is a reviewable, revertable diff.
-ARG OS_PKG_EPOCH=2026-W48
+ARG OS_PKG_EPOCH=2026-W44
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" && \
     microdnf -y upgrade --refresh --nodocs && \
     microdnf -y install --nodocs --setopt=install_weak_deps=0 bash postgresql python3 ca-certificates tzdata gawk sed && \

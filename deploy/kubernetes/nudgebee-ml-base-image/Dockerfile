@@ -7,12 +7,12 @@
 # base scans clean (0 CVEs after the msgpack patch below).
 #
 # Deliberately tracks :latest (Wolfi's free tier has no version-rolling/dated
-# tags). This base's whole purpose is to be fresh: ml-base-image.yaml rebuilds
-# it weekly + on push, so :latest keeps it continuously patched — pinning a
-# digest would refreeze it into the staleness this migration is fixing.
-# Reproducibility for consumers comes from the immutable OUTPUT tags this
-# workflow publishes (:<YYYYMMDD>-<sha7>), which they can pin; the CI Trivy gate
-# catches any regression a bad upstream push might introduce.
+# tags). This base's whole purpose is to be fresh: the ml-base image build
+# (nudgebee-infra) rebuilds it regularly, so :latest keeps it continuously
+# patched — pinning a digest would refreeze it into the staleness this migration
+# is fixing. Reproducibility for consumers comes from the immutable OUTPUT tags
+# the build publishes (:<YYYYMMDD>-<sha7>), which they can pin; the Trivy image
+# gate catches any regression a bad upstream push might introduce.
 FROM cgr.dev/chainguard/wolfi-base AS python-base
 LABEL org.nudgebee.image.authors="dev@nudgebee.com"
 LABEL maintainer="nudgebee"
@@ -53,14 +53,9 @@ RUN if [ "$TARGETARCH" = "arm64" ]; then MF_ARCH=aarch64; else MF_ARCH=x86_64; f
     "${CONDA_DIR}/bin/conda" install -n myenv -c conda-forge pulp -y && \
     "${CONDA_DIR}/bin/conda" run -n myenv pip install uv && \
     "${CONDA_DIR}/bin/conda" run -n myenv pip uninstall -y importlib-metadata || true && \
-    # Patch the conda base env's tooling deps off the versions trivy flags:
-    # msgpack 1.1.2 (HIGH) and the miniforge-bundled setuptools 82.0.1
-    # (MEDIUM, CVE-2026-59890 — fixed in 83.0.0). The app runs from `myenv`,
-    # but the base env still ships in the image, so both get bumped. Keep them
-    # in ONE `conda install`: the solver is the slow part of this build and a
-    # second invocation re-downloads metadata and re-solves from scratch.
-    # The consumers' own setuptools floor lives in their pyproject
-    # (ml-k8s-server, rag-server); this only covers the base env.
+    # Patch the conda base env's msgpack (tooling dep) off the vulnerable 1.1.2
+    # that trivy flags HIGH. The app runs from `myenv`, but the base env still
+    # ships in the image, so bump it to the fixed release.
     "${CONDA_DIR}/bin/conda" install -n base -c conda-forge "msgpack-python>=1.2.1" "setuptools>=83" -y && \
     # conda-rattler-solver is an experimental, optional conda solver plugin
     # (conda's default remains libmamba, also installed). It vendors py-rattler,
