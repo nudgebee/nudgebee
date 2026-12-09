@@ -1,4 +1,4 @@
-FROM public.ecr.aws/docker/library/golang:1.27.3-alpine AS build-stage
+FROM ghcr.io/nudgebee/golang:1.27.3-alpine AS build-stage
 
 # Use the builder image's bundled Go toolchain, never an auto-downloaded one.
 # Pins the compile to the base's Go and gives the build layer a distinct cache

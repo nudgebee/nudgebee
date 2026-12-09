@@ -12,7 +12,7 @@
 # at release time, so its CVEs stay until upstream cuts a new release. Only the
 # modules a scan flags are bumped, each to an explicit version, so every build is
 # reproducible and every bump shows up in a diff. When a new Atlas release ships
-# them, drop the go get. x/net@v0.60.0 requires x/text@v0.42.0.
+# them, drop the go get. x/net@v0.62.0 requires x/text@v0.43.0.
 # CGO is off because only SQLite needs it; we only talk to Postgres.
 FROM --platform=$BUILDPLATFORM ghcr.io/nudgebee/golang:1.27.3-alpine AS atlas-build
 ARG TARGETOS
@@ -25,8 +25,8 @@ RUN apk add --no-cache git && \
     git fetch -q --depth 1 origin "${ATLAS_COMMIT}" && git checkout -q FETCH_HEAD && \
     cd cmd/atlas && \
     go get \
-        golang.org/x/net@v0.60.0 \
-        golang.org/x/text@v0.42.0 \
+        golang.org/x/net@v0.62.0 \
+        golang.org/x/text@v0.43.0 \
         google.golang.org/grpc@v1.83.2 && \
     go mod tidy && \
     CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -trimpath \

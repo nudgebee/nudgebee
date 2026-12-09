@@ -7,7 +7,7 @@
 # internal registry via --build-arg.
 ARG RUNTIME_BASE=ghcr.io/nudgebee/nudgebee-cloud-collector-base:ubi9
 
-FROM public.ecr.aws/docker/library/golang:1.27.3-alpine AS build-stage
+FROM ghcr.io/nudgebee/golang:1.27.3-alpine AS build-stage
 
 # Use the builder image's bundled Go toolchain, never an auto-downloaded one.
 # GOTOOLCHAIN=local guarantees the compile uses whatever go the base image ships
