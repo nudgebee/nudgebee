@@ -312,7 +312,7 @@ redis:
     # Mirror of the official redis:7.2.17-alpine image
     # (nudgebee-mirrors/clone-third-party.sh); 0 Critical/High in Grype.
     repository: redis
-    tag: 7.2.17-alpine
+    tag: 7.2.17-alpine-nb1
     digest: ''
     pullPolicy: IfNotPresent
     pullSecrets: []
