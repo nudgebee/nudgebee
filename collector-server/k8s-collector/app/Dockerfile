@@ -69,10 +69,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app
 
-# The production stage builds nothing, so remove the compilers the base preinstalls.
-# They are unused at runtime, and binutils carries scanner findings.
-RUN apk del --no-cache build-base gcc libc-dev musl-dev
-
 WORKDIR /app
 # Copy application code
 COPY . .
