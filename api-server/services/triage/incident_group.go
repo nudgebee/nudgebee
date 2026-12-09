@@ -262,7 +262,7 @@ func loadActiveRows(ctx context.Context, db sqlx.ExtContext, event *models.Event
 		*event.Tenant, *event.CloudAccountId, event.Id,
 		start.Add(-IncidentAttachWindow), start.Add(IncidentAttachWindow),
 		start.Add(-incidentStillFiringLookback), start,
-		pq.Array(cloudResourceAlarmSources), pq.Array(resourceTagKeys()))
+		pq.Array(CloudResourceAlarmSources), pq.Array(resourceTagKeys()))
 	if err != nil {
 		return nil, fmt.Errorf("failed to load alerts around the event: %w", err)
 	}

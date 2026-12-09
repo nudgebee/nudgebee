@@ -20,7 +20,7 @@ import apiKubernetes from '@api1/kubernetes';
 import { getSpecificTime } from '@lib/datetime';
 import CustomTooltip from '@ui/Tooltip';
 import { isValidSeverity } from 'src/utils/common';
-import { hasWriteAccess } from '@lib/auth';
+import { isTenantAdmin } from '@lib/auth';
 import apiKubernetes1 from '@api1/kubernetes1';
 import { ds } from '@utils/colors';
 
@@ -504,7 +504,7 @@ const KubernetesApplicationGrouping = () => {
           actions={
             <>
               <DownloadButton id='k8s-grouping-download' onClick={async () => ({ tableId: k8sGroupigId })} />
-              {hasWriteAccess() ? (
+              {isTenantAdmin() ? (
                 <Button
                   tone='primary'
                   onClick={() => {

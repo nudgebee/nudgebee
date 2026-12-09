@@ -35,6 +35,7 @@ func approvalTestDB(t *testing.T) *sqlx.DB {
 
 	// The shape after the per-run approval migration.
 	_, err = db.Exec(`
+		CREATE TABLE users (id uuid PRIMARY KEY);
 		CREATE TABLE auto_pilot_approvals (
 			id uuid PRIMARY KEY,
 			autopilot_id uuid NOT NULL,
@@ -47,7 +48,8 @@ func approvalTestDB(t *testing.T) *sqlx.DB {
 			account_id uuid NOT NULL,
 			attributes jsonb NOT NULL,
 			auto_pilot_type text NOT NULL,
-			policy_id uuid
+			policy_id uuid,
+			FOREIGN KEY (reviewer_id) REFERENCES users (id)
 		);
 		CREATE TABLE auto_pilot_task (
 			id uuid PRIMARY KEY,
@@ -99,6 +101,8 @@ func TestApprovalDao_DecideHasOneWinner(t *testing.T) {
 	tenant, account := uuid.New(), uuid.New()
 	a := fileApproval(t, dao, uuid.New(), tenant, account, now.Add(time.Hour))
 	reviewer := uuid.New()
+	_, err := db.Exec(`INSERT INTO users (id) VALUES ($1)`, reviewer)
+	require.NoError(t, err)
 	comment := "ok"
 
 	won, err := dao.DecideAutoOptimizeApproval(ctx, a.ID, model.AutoOptimizeApprovalStatusPending, model.AutoOptimizeApprovalStatusApproved, &reviewer, &comment, &now)
@@ -166,16 +170,40 @@ func TestApprovalDao_CancelReturnsOnlyPending(t *testing.T) {
 	_, err := dao.DecideAutoOptimizeApproval(ctx, decided.ID, model.AutoOptimizeApprovalStatusPending, model.AutoOptimizeApprovalStatusRejected, nil, nil, nil)
 	require.NoError(t, err)
 	open := fileApproval(t, dao, aoID, tenant, account, now.Add(time.Hour))
+	actor := uuid.New()
+	_, err = db.Exec(`INSERT INTO users (id) VALUES ($1)`, actor)
+	require.NoError(t, err)
 
-	cancelled, err := dao.CancelPendingAutoOptimizeApprovals(ctx, aoID)
+	cancelled, err := dao.CancelPendingAutoOptimizeApprovals(ctx, aoID, &actor, "The automation was disabled")
 	require.NoError(t, err)
 	require.Len(t, cancelled, 1)
 	assert.Equal(t, open.ID, cancelled[0].ID)
 	assert.Equal(t, model.AutoOptimizeApprovalStatusCancelled, cancelled[0].Status)
+	assert.Equal(t, &actor, cancelled[0].ReviewerID)
+	require.NotNil(t, cancelled[0].ReviewerComments)
+	assert.Equal(t, "The automation was disabled", *cancelled[0].ReviewerComments)
 
 	got, err := dao.GetAutoOptimizeApproval(ctx, decided.ID, tenant, account)
 	require.NoError(t, err)
 	assert.Equal(t, model.AutoOptimizeApprovalStatusRejected, got.Status)
+}
+
+// An actor that is not a user, such as an API token, still cancels: the
+// reviewer foreign key must not leave the plan waiting.
+func TestApprovalDao_CancelByNonUserRecordsNobody(t *testing.T) {
+	db := approvalTestDB(t)
+	dao := &OptimizerDao{db: db}
+	ctx := context.Background()
+	aoID, tenant, account := uuid.New(), uuid.New(), uuid.New()
+	fileApproval(t, dao, aoID, tenant, account, time.Now().UTC().Add(time.Hour))
+	notAUser := uuid.New()
+
+	cancelled, err := dao.CancelPendingAutoOptimizeApprovals(ctx, aoID, &notAUser, "The automation was disabled")
+	require.NoError(t, err)
+	require.Len(t, cancelled, 1)
+	assert.Nil(t, cancelled[0].ReviewerID)
+	require.NotNil(t, cancelled[0].ReviewerComments)
+	assert.Equal(t, "The automation was disabled", *cancelled[0].ReviewerComments)
 }
 
 func TestApprovalDao_GetIsTenantAndAccountScoped(t *testing.T) {

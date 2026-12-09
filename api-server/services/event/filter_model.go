@@ -37,6 +37,12 @@ func IsValidFilterType(ft EventFilterType) bool {
 	return validFilterTypes[ft]
 }
 
+// Columns the StartTime/EndTime window may apply to.
+const (
+	EventFilterTimeColumnCreatedAt = "created_at"
+	EventFilterTimeColumnStartsAt  = "starts_at"
+)
+
 // GetEventFilterValuesRequest represents the request to get filter values
 type GetEventFilterValuesRequest struct {
 	// AccountID is optional - if not provided, aggregate across all user-accessible accounts
@@ -51,6 +57,13 @@ type GetEventFilterValuesRequest struct {
 	// TimeRange for filtering events (optional)
 	StartTime *time.Time `json:"start_time,omitempty" mapstructure:"start_time"`
 	EndTime   *time.Time `json:"end_time,omitempty" mapstructure:"end_time"`
+
+	// TimeColumn selects which timestamp StartTime/EndTime window on:
+	// "created_at" (default) or "starts_at". A caller whose event list windows
+	// on starts_at (the cloud account Events tab) must pass "starts_at" —
+	// re-fired events are upserted with a fresh starts_at but keep their
+	// original created_at, so created_at-windowed options miss them (#40329).
+	TimeColumn *string `json:"time_column,omitempty" mapstructure:"time_column"`
 
 	// Limit maximum number of values per filter type (default: 500, max: 1000)
 	Limit *int `json:"limit,omitempty" mapstructure:"limit"`

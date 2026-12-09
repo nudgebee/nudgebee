@@ -356,7 +356,9 @@ const CloudAccountServices = (props: {
       });
       data.push({ component: <Text value={item.count_resource ?? '-'} /> });
       data.push({ component: <Text value={item.count_recommendation ?? '-'} /> });
-      data.push({ component: <Currency prefix={currencySymbol} value={item.sum_spend_amount?.toFixed(2) ?? '-'} /> });
+      // Raw numbers, not .toFixed(2): Currency prints '-' for 0, but the string
+      // "0.00" slips past that check and renders as "<$1" (#41420).
+      data.push({ component: <Currency prefix={currencySymbol} value={item.sum_spend_amount ?? '-'} /> });
 
       const currentCost = item.sum_spend_amount;
       const prevCost = prevPeriodCosts[item.resource_service_name];
@@ -370,7 +372,7 @@ const CloudAccountServices = (props: {
           ),
       });
 
-      data.push({ component: <Currency prefix='$' value={item.sum_recommendation_estimated_savings?.toFixed(2) ?? '-'} /> });
+      data.push({ component: <Currency prefix='$' suffix='/mo' value={item.sum_recommendation_estimated_savings ?? '-'} /> });
       data.push({
         component: (
           <Box display={'flex'} justifyContent={'flex-end'} alignItems={'center'}>
@@ -1041,13 +1043,15 @@ const CloudAccountResources = (props: {
           data.push({
             component: <Text value={item.count_recommendation ?? '-'} />,
           });
+          // Raw numbers, not .toFixed(2): Currency prints '-' for 0, but the string
+          // "0.00" slips past that check and renders as "<$1" (#41420).
           data.push({
-            component: <Currency prefix={props.currencySymbol} value={item.sum_spend_amount?.toFixed(2) ?? '-'} />,
+            component: <Currency prefix={props.currencySymbol} value={item.sum_spend_amount ?? '-'} />,
           });
           data.push({
             component: (
               <Box sx={{ textAlign: 'center', width: '100%' }}>
-                <Currency prefix='$' value={item.sum_recommendation_estimated_savings?.toFixed(2) ?? '-'} />
+                <Currency prefix='$' suffix='/mo' value={item.sum_recommendation_estimated_savings ?? '-'} />
               </Box>
             ),
           });

@@ -8,6 +8,7 @@ export const isPromQLFamilyProvider = (logProvider, providerType) =>
   logProvider === 'victoria-metrics' ||
   (logProvider === 'openobserve' && providerType === 'metrics') ||
   (logProvider === 'cubeapm' && providerType === 'metrics') ||
+  (logProvider === 'sciencelogic' && providerType === 'metrics') ||
   (logProvider === 'newrelic' && providerType === 'traces');
 
 // `logTextField` is the field line filters target. Resolved per provider from the

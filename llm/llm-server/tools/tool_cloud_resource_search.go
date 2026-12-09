@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"nudgebee/llm/common"
+	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
 
 	"github.com/lib/pq"
@@ -145,6 +146,15 @@ func (r CloudResourceSearchTool) Call(nbRequestContext core.NbToolContext, input
 	// 1. Get Tenant ID from the current Account
 	var tenantId string
 	_ = dbms.Db.Get(&tenantId, "SELECT tenant FROM cloud_accounts WHERE id = $1", nbRequestContext.AccountId)
+	// With cross-account access off, search only this account.
+	scopeNote := ""
+	if tenantId != "" {
+		if allowed, err := crossAccountAllowed(nbRequestContext.Ctx, nbRequestContext.AccountId); err != nil {
+			tenantId, scopeNote = "", " Only this account was searched: whether other accounts may be searched could not be checked."
+		} else if !allowed {
+			tenantId, scopeNote = "", " Only this account was searched: cross-account access is turned off for this tenant."
+		}
+	}
 
 	// 2. Query resources across all accounts in the tenant OR fallback to current account
 	// Require at least one search criterion to avoid returning all cloud resources
@@ -160,6 +170,13 @@ func (r CloudResourceSearchTool) Call(nbRequestContext core.NbToolContext, input
 		}, nil
 	}
 
+	var readable []string
+	if tenantId != "" {
+		if readable, err = readableTenantAccounts(nbRequestContext, dbms, tenantId); err != nil {
+			return core.NBToolResponse{Data: err.Error(), Status: core.NBToolResponseStatusError}, err
+		}
+	}
+
 	var query string
 	var args []interface{}
 	if tenantId != "" {
@@ -167,9 +184,9 @@ func (r CloudResourceSearchTool) Call(nbRequestContext core.NbToolContext, input
 			SELECT cr.name, cr.resourse_id AS resource_id, cr.type, cr.service_name as service, cr.region, cr.account as account_id, ca.account_name
 			FROM cloud_resourses cr
 			JOIN cloud_accounts ca ON cr.account = ca.id
-			WHERE ca.tenant = $1 AND cr.is_active = true AND ca.status = 'active'
+			WHERE ca.tenant = $1 AND ca.id = ANY($2::uuid[]) AND cr.is_active = true AND ca.status = 'active'
 		`
-		args = append(args, tenantId)
+		args = append(args, tenantId, pq.Array(readable))
 	} else {
 		query = `
 			SELECT cr.name, cr.resourse_id AS resource_id, cr.type, cr.service_name as service, cr.region, cr.account as account_id, ca.account_name
@@ -223,7 +240,7 @@ func (r CloudResourceSearchTool) Call(nbRequestContext core.NbToolContext, input
 
 	response := CloudResourceSearchResponse{
 		Resources: resources,
-		Message:   fmt.Sprintf("Found %d cloud resources matching your query.", len(resources)) + cloudCutoffNote(resources),
+		Message:   fmt.Sprintf("Found %d cloud resources matching your query.", len(resources)) + cloudCutoffNote(resources) + scopeNote,
 	}
 
 	// On a miss, bound any live fallback to the regions this account actually uses.
@@ -386,4 +403,24 @@ func cloudCutoffNote(resources []CloudResourceInfo) string {
 		parts = append(parts, fmt.Sprintf("%s %d", n, byAccount[n]))
 	}
 	return fmt.Sprintf(" Showing %d of %d (by account: %s); narrow with resource_name, service, resource_type or region to see the rest.", len(resources), resources[0].Total, strings.Join(parts, ", "))
+}
+
+// readableTenantAccounts is the tenant's active accounts the caller can read.
+func readableTenantAccounts(ctx core.NbToolContext, dbms *common.DatabaseManager, tenantID string) ([]string, error) {
+	var ids []string
+	if err := dbms.Db.Select(&ids, `SELECT id::text FROM cloud_accounts WHERE tenant = $1 AND status = 'active'`, tenantID); err != nil {
+		return nil, fmt.Errorf("cloud_resource_search: list tenant accounts: %w", err)
+	}
+	return readableAccounts(ctx, ids), nil
+}
+
+// readableAccounts keeps the call's own account and those the caller can read.
+func readableAccounts(ctx core.NbToolContext, ids []string) []string {
+	readable := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id == ctx.AccountId || security.ToolPathAccountAccess(ctx.Ctx, id, "cloud", security.SecurityAccessTypeRead) {
+			readable = append(readable, id)
+		}
+	}
+	return readable
 }

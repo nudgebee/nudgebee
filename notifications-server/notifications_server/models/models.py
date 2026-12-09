@@ -1,5 +1,4 @@
 from datetime import datetime, timezone
-import json
 from typing import Dict, Any
 from uuid import UUID
 
@@ -22,7 +21,7 @@ from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import relationship
 
 from notifications_server.utils.datetime_utils import utc_now
-from notifications_server.utils.encode_utils import ModelEncoder, gen_id
+from notifications_server.utils.encode_utils import gen_id
 
 
 def get_current_timestamp():
@@ -37,9 +36,6 @@ class Base(DeclarativeBase):
 
     def to_dict(self):
         return {c.key: getattr(self, c.key) for c in inspect(self).mapper.column_attrs}
-
-    def to_json(self):
-        return json.dumps(self.to_dict(), cls=ModelEncoder)
 
 
 class BaseModel:
@@ -620,18 +616,6 @@ class K8sPod(Base):
     cloud_account_id = Column(PG_UUID(as_uuid=True), nullable=True)
     is_active = Column(Boolean, nullable=True)
     creation_time = Column(DateTime, nullable=True)
-
-
-class CloudResource(Base):
-    __tablename__ = "cloud_resourses"
-
-    id = Column(PG_UUID(as_uuid=True), primary_key=True)
-    name = Column(String(255), nullable=True)
-    meta = Column(JSON, nullable=True)
-    is_active = Column(Boolean, nullable=True)
-    account = Column(PG_UUID(as_uuid=True), nullable=True)
-    service_name = Column(String(255), nullable=True)
-    tenant = Column(PG_UUID(as_uuid=True), nullable=True)
 
 
 class AiFeedback(Base):

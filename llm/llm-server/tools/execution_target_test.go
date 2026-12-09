@@ -2,13 +2,31 @@ package tools
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"nudgebee/llm/common"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
 )
+
+// TestMain runs the package with cross-account access on, as a tenant with no
+// flag row has it; tests of the turned-off path stub it themselves.
+func TestMain(m *testing.M) {
+	restore := common.StubCrossAccountReader(func(string) (bool, error) { return true, nil })
+	code := m.Run()
+	restore()
+	os.Exit(code)
+}
+
+// stubCrossAccount sets the tenant's cross-account access for one test.
+func stubCrossAccount(t *testing.T, allowed bool) {
+	t.Helper()
+	restore := common.StubCrossAccountReader(func(string) (bool, error) { return allowed, nil })
+	t.Cleanup(restore)
+}
 
 func TestDelegatedTargetIdentityCannotMoveAfterApproval(t *testing.T) {
 	ctx := core.NbToolContext{QueryConfig: core.NBQueryConfig{DelegatedTarget: &core.ExecutionTarget{Provider: "aws", Name: "aws-prod", AccountID: "original-id"}}}
@@ -150,9 +168,10 @@ func TestExecutedTargetOf(t *testing.T) {
 // call's conversation belongs to origin-id, and prod-id is k8s-prod.
 func stubStampAccounts(t *testing.T) {
 	t.Helper()
-	conv, describe := conversationAccountOf, describeAccount
-	t.Cleanup(func() { conversationAccountOf, describeAccount = conv, describe })
+	conv, describe, record := conversationAccountOf, describeAccount, recordConversationTarget
+	t.Cleanup(func() { conversationAccountOf, describeAccount, recordConversationTarget = conv, describe, record })
 	conversationAccountOf = func(core.NbToolContext) string { return "origin-id" }
+	recordConversationTarget = func(string, string, string, string) error { return nil }
 	describeAccount = func(id string) *core.ExecutionTarget {
 		if id != "prod-id" {
 			return nil
@@ -252,6 +271,50 @@ func TestStampExecutedTarget_Integration(t *testing.T) {
 	require.Equal(t, "dev-pg", got.AdditionalDetails[core.MetadataResolvedTarget])
 }
 
+// A stamped call records, on its conversation, the other account it ran on
+// and the integration it ran with. The conversation's own account is already
+// recorded when the conversation is saved.
+func TestStampExecutedTarget_RecordsConversationTargets(t *testing.T) {
+	stubStampAccounts(t)
+	var recorded []string
+	recordConversationTarget = func(conversationID, kind, targetID, via string) error {
+		recorded = append(recorded, strings.Join([]string{conversationID, kind, targetID, via}, " "))
+		return nil
+	}
+	ok := core.NBToolResponse{Status: core.NBToolResponseStatusSuccess}
+
+	asProd := core.NbToolContext{AccountId: "prod-id", ConversationId: "conv", ToolConfig: core.ToolConfig{Id: "prom-prod-id", Name: "prometheus-prod"}}
+	StampExecutedTarget(core.NBToolResponse{Status: core.NBToolResponseStatusError}, nil, RecommendationExecuteTool{}, asProd, "")
+	require.Equal(t, []string{"conv account prod-id tool", "conv integration prom-prod-id tool"}, recorded, "a failed call still reached k8s-prod")
+
+	recorded = nil
+	own := core.NbToolContext{AccountId: "origin-id", ConversationId: "conv", ToolConfig: core.ToolConfig{Id: "dev-pg-id", Name: "dev-pg"}}
+	StampExecutedTarget(ok, nil, RecommendationExecuteTool{}, own, "")
+	require.Equal(t, []string{"conv integration dev-pg-id tool"}, recorded, "only the integration: the own account is recorded on save")
+
+	recorded = nil
+	StampExecutedTarget(core.NBToolResponse{Status: core.NBToolResponseStatusWaiting}, nil, RecommendationExecuteTool{}, asProd, "")
+	require.Empty(t, recorded, "a call waiting on the user has not been sent")
+}
+
+// A result whose target could not be recorded is not handed back: who may read
+// the conversation is decided from those records.
+func TestStampExecutedTarget_WithholdsUnrecordedResult(t *testing.T) {
+	stubStampAccounts(t)
+	recordConversationTarget = func(string, string, string, string) error { return errors.New("db down") }
+	asProd := core.NbToolContext{AccountId: "prod-id", ConversationId: "conv", ToolConfig: core.ToolConfig{Id: "prom-prod-id", Name: "prometheus-prod"}}
+	ok := core.NBToolResponse{Status: core.NBToolResponseStatusSuccess, Data: "secret pod list"}
+
+	got := StampExecutedTarget(ok, nil, RecommendationExecuteTool{}, asProd, "")
+	require.Equal(t, core.NBToolResponseStatusError, got.Status)
+	require.NotContains(t, got.Data, "secret pod list")
+	require.Equal(t, "prod-id", ranOnAccount(got), "the call is still stamped with where it ran")
+
+	own := core.NbToolContext{AccountId: "origin-id", ConversationId: "conv"}
+	got = StampExecutedTarget(ok, nil, RecommendationExecuteTool{}, own, "")
+	require.Equal(t, "secret pod list", got.Data, "a call on the conversation's own account records nothing, so nothing is withheld")
+}
+
 // An agent called with a target (metrics, prometheus, delegate) is stamped
 // from its input, whether it succeeded or failed, but not while it is waiting
 // on the user.
@@ -284,4 +347,34 @@ func TestStampExecutedTarget_AgentInput(t *testing.T) {
 	require.NotContains(t, got.AdditionalDetails, core.MetadataExecutedTarget, "the conversation's own cluster")
 	got = StampExecutedTarget(core.NBToolResponse{Status: core.NBToolResponseStatusSuccess}, nil, agent, ctx, `{"command":"cpu trend"}`)
 	require.NotContains(t, got.AdditionalDetails, core.MetadataExecutedTarget, "no target")
+}
+
+func TestResolveCallTargetRefusesAnotherAccountWhenCrossAccountIsOff(t *testing.T) {
+	const account = "own-id"
+	clusters := []core.ToolConfig{
+		{Name: "k8s-own", Values: []core.ToolConfigValue{{Name: "id", Value: account}}},
+		{Name: "k8s-other", Values: []core.ToolConfigValue{{Name: "id", Value: "other-id"}}},
+	}
+	cacheShellTargets(t, account, ToolExecuteKubectlCommand, clusters[:1])
+	cacheTenantClusters(t, "tenant", clusters)
+	ctx := core.NbToolContext{
+		Ctx:         security.NewRequestContextForTenantAccountAdmin("tenant", "user", []string{account, "other-id"}),
+		AccountId:   account,
+		QueryConfig: core.NBQueryConfig{DelegatedTarget: &core.ExecutionTarget{Provider: "kubernetes", Name: "k8s-other"}},
+	}
+
+	resolved, err := ResolveCallTarget(ctx, core.NBToolCallRequest{})
+	require.NoError(t, err)
+	require.Equal(t, "other-id", resolved.TargetAccountId)
+
+	stubCrossAccount(t, false)
+	_, err = ResolveCallTarget(ctx, core.NBToolCallRequest{})
+	require.Error(t, err, "a handed target on another account is refused")
+
+	// A target already bound to an account id, with no caller context, is refused too.
+	bound := ctx
+	bound.Ctx = nil
+	bound.QueryConfig.DelegatedTarget = &core.ExecutionTarget{Provider: "kubernetes", Name: "k8s-other", AccountID: "other-id"}
+	_, err = ResolveCallTarget(bound, core.NBToolCallRequest{})
+	require.Error(t, err)
 }

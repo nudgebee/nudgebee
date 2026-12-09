@@ -129,17 +129,21 @@ type decisionRow struct {
 	Id      string `db:"id"`
 	Status  string `db:"status"`
 	NotSent bool   `db:"not_sent"`
-	Manual  bool   `db:"manual"`
+	// Refused: the run was sent and the executor refused it for lack of permission (api markRefusal).
+	Refused bool `db:"refused"`
+	Manual  bool `db:"manual"`
 	// WaitSeconds is how much of UnknownRerunWait is left since the row was created.
 	WaitSeconds int    `db:"wait_seconds"`
 	Ref         string `db:"ref"`
 }
 
-// decides reports whether a row is a decision that closes its step. An Unknown run and a run that
-// provably never ran (not_sent) do not: the first may be re-run after acknowledgement, the second is
-// simply retried. The partial unique index on data->>'approval_key' encodes the same rule.
+// decides reports whether a row is a decision that closes its step. An Unknown run, a run that
+// provably never ran (not_sent) and a run refused for permission do not: the first may be re-run after
+// acknowledgement, the second is simply retried, and the third is handed to the person, who runs it
+// and marks it done, or runs it again once the permission is granted. The partial unique index on
+// data->>'approval_key' encodes the same rule.
 func (r decisionRow) decides() bool {
-	return r.Status != RunStatusUnknown && (r.Status != RunStatusFailed || !r.NotSent)
+	return r.Status != RunStatusUnknown && (r.Status != RunStatusFailed || (!r.NotSent && !r.Refused))
 }
 
 func (r decisionRow) conflict(reason string) *DecisionConflict {
@@ -219,7 +223,8 @@ func claimDecisionInTx(goCtx context.Context, tx *sqlx.Tx, d RemediationDecision
 	}
 	var rows []decisionRow
 	if err := tx.SelectContext(goCtx, &rows, `SELECT id, status, 0 AS wait_seconds, COALESCE(type_reference_id, '') AS ref,
-		       COALESCE(data->>'not_sent', '') = 'true' AS not_sent, COALESCE(data->>'manual', '') = 'true' AS manual
+		       COALESCE(data->>'not_sent', '') = 'true' AS not_sent, COALESCE(data->>'refused', '') = 'true' AS refused,
+		       COALESCE(data->>'manual', '') = 'true' AS manual
 		  FROM event_resolution
 		 WHERE event_id = $1 AND type = 'CommandExecution'
 		   AND (data->>'approval_key' IN ($2, $3) OR data->>'step_key' IN ($2, $3))
@@ -241,7 +246,7 @@ func claimDecisionInTx(goCtx context.Context, tx *sqlx.Tx, d RemediationDecision
 		// while the other is running or unresolved. not_sent runs are skipped so they don't hide an Unknown run.
 		// ponytail: type_reference_id is not indexed; CommandExecution rows are few. Index it if they are not.
 		var last []decisionRow
-		if err := tx.SelectContext(goCtx, &last, `SELECT er.id, er.status, false AS not_sent, false AS manual, COALESCE(er.type_reference_id, '') AS ref,
+		if err := tx.SelectContext(goCtx, &last, `SELECT er.id, er.status, false AS not_sent, false AS refused, false AS manual, COALESCE(er.type_reference_id, '') AS ref,
 			       GREATEST(0, CEIL(EXTRACT(EPOCH FROM (er.created_at + $3::interval - LOCALTIMESTAMP))))::int AS wait_seconds
 			  FROM event_resolution er JOIN events e ON e.id = er.event_id
 			 WHERE e.cloud_account_id = $1 AND er.type = 'CommandExecution' AND er.type_reference_id = $2

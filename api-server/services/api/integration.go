@@ -22,7 +22,7 @@ func handleIntegrationApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Me
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "integration_list_config", "invalid_json")
 			logger.Error("integration: error binding request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		tenantId := c.Request.Header.Get("x-tenant-id")
@@ -35,7 +35,7 @@ func handleIntegrationApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Me
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "integration_list_config", "list_config_failed")
 			logger.Error("integration: error creating access", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -100,7 +100,7 @@ func handleIntegrationApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Me
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "integration_webhook_request", "invalid_json")
 			logger.Error("integration: error binding request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -130,7 +130,7 @@ func handleIntegrationApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Me
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "integration_webhook_request", "process_webhook_failed")
 			logger.Error("integration: error creating access", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -144,7 +144,7 @@ func handleIntegrationApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Me
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "integration_replay_webhook", "invalid_json")
 			logger.Error("integration: error binding request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -159,7 +159,7 @@ func handleIntegrationApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Me
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "integration_replay_webhook", "replay_webhook_failed")
 			logger.Error("integration: error replaying webhook event", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 

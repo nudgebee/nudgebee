@@ -368,6 +368,8 @@ func runRemediationStep(ctx *security.RequestContext, request RemediationExecute
 	}
 	if notSent {
 		patch["not_sent"] = true
+	} else if status == events.RunStatusFailed {
+		markRefusal(patch, failureText(response))
 	}
 	if sent.Err != nil {
 		logger.Warn("remediation: run ended without a clean result", "status", status, "not_sent", notSent, "error", sent.Err)

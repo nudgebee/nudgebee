@@ -52,6 +52,12 @@ ANALYSIS_STATUS_ID = "nb_analysis_status"
 FEEDBACK = "feedback"
 FEEDBACK_DATA = "nb_feedback"
 FEEDBACK_ID = "nb_feedback"
+MARK_EXPECTED = "mark_spend_expected"
+MARK_EXPECTED_DATA = "nb_expected"
+MARK_EXPECTED_ID = "nb_expected_"
+# The reason input, one per item: inputs share one namespace on a card.
+EXPECTED_REASON = "nb_expected_reason_"
+EXPECTED_STATUS_ID = "nb_expected_status_"
 # Analysis text past this is cut, with a link to the event in NudgeBee.
 WRITEUP_LIMIT = 20_000
 # Sections posted to the card's thread as they complete, in order.
@@ -114,6 +120,10 @@ ANALYSIS_LOST_LINE = "{assistant} lost track of this analysis. See the thread."
 FEEDBACK_ALREADY = "This answer was already rated."
 FEEDBACK_FAILED = "Couldn't record your feedback. Please try again."
 FEEDBACK_CARD_TOO_OLD = "This answer is too old to rate."
+SAY_WHY_EXPECTED = "Say why this spend is expected, then press Mark expected."
+STILL_MARKING = "Still marking this anomaly expected."
+ALREADY_MARKED = "This anomaly was already marked expected from this card."
+EXPECTED_CARD_TOO_OLD = "This digest is too old to act on. Mark the anomaly expected from its event in {brand}."
 ASK_NUBI_CARD_TOO_OLD = (
     "This card is more than 7 days old, so its buttons no longer work." " Ask {assistant} about the event from {brand}."
 )
@@ -243,6 +253,95 @@ def suppress_action(finding: dict, tenant_id) -> Optional[dict]:
     }
 
 
+def with_mark_expected(card: dict, params, tenant_id) -> dict:
+    """A bot-sent anomaly digest with Mark expected on each spend anomaly's
+    item: a reason box under a button. Only the bot can receive the click, so
+    only its send adds them; a card that would outgrow Teams' limit is left
+    without."""
+    # Imported here: message_templates imports this module while loading.
+    from notifications_server.message_templates.ms_teams.grouped_anomaly_notification import ITEM_ACTIONS_ID
+    from notifications_server.message_templates.slack.grouped_anomaly_notification import (
+        LABEL_ANOMALY_ID,
+        AnomalyAlertSummaryParams,
+    )
+
+    # Every bot template send comes through here, SLO digests included.
+    if not (buttons_enabled() and tenant_id and isinstance(params, AnomalyAlertSummaryParams)):
+        return card
+    targets = {}
+    for alert in params.events:
+        labels = alert.labels if isinstance(alert.labels, dict) else {}
+        anomaly_id = str(labels.get(LABEL_ANOMALY_ID) or "")
+        if anomaly_id and alert.cloud_account_id and (alert.status or "").upper() not in ("RESOLVED", "CLOSED"):
+            subject = f"{alert.subject_name} in {alert.cluster}" if alert.cluster else alert.subject_name
+            targets[f"{ITEM_ACTIONS_ID}{anomaly_id}"] = (anomaly_id, alert.cloud_account_id, subject)
+    if not targets:
+        return card
+
+    body = []
+    for item in card.get("body") or []:
+        target = targets.get(item.get("id") or "") if item.get("type") == "ActionSet" else None
+        if target:
+            anomaly_id, account_id, subject = target
+            data = sign(
+                MARK_EXPECTED,
+                {"tenant_id": str(tenant_id), "anomaly_id": anomaly_id, "account_id": account_id, "subject": subject},
+            )
+            show = {
+                "type": "Action.ShowCard",
+                "id": f"{MARK_EXPECTED_ID}{anomaly_id}",
+                "title": "Mark expected…",
+                "card": {
+                    "type": "AdaptiveCard",
+                    "body": [
+                        {
+                            "type": "Input.Text",
+                            "id": f"{EXPECTED_REASON}{anomaly_id}",
+                            "label": "Why is this spend expected?",
+                            "placeholder": "For example: new traffic from the rollout on 14 Sep",
+                            "isMultiline": True,
+                            "isRequired": True,
+                            "maxLength": 500,
+                            "errorMessage": "Say why this spend is expected",
+                        }
+                    ],
+                    "actions": [
+                        {
+                            "type": "Action.Submit",
+                            "title": "Mark expected",
+                            "data": {ACTION_KEY: MARK_EXPECTED, MARK_EXPECTED_DATA: data},
+                        }
+                    ],
+                },
+            }
+            item = {**item, "actions": [*(item.get("actions") or []), show]}
+        body.append(item)
+    marked = {**card, "body": body}
+    return marked if fits(marked) else card
+
+
+def _expected_marked(card: dict, anomaly_id: str, line: Optional[str]) -> dict:
+    """The digest with one item's Mark expected removed and its status line set
+    to line (or removed when None); every other item is left as it is."""
+    from notifications_server.message_templates.ms_teams.grouped_anomaly_notification import ITEM_ACTIONS_ID
+
+    body = []
+    for item in card.get("body") or []:
+        if item.get("id") == f"{EXPECTED_STATUS_ID}{anomaly_id}":
+            continue
+        if item.get("id") == f"{ITEM_ACTIONS_ID}{anomaly_id}":
+            if line:
+                body.append(
+                    {"type": "TextBlock", "id": f"{EXPECTED_STATUS_ID}{anomaly_id}", "text": line, "wrap": True}
+                )
+                actions = [a for a in item.get("actions") or [] if a.get("id") != f"{MARK_EXPECTED_ID}{anomaly_id}"]
+                item = {**item, "actions": actions}
+            if not item.get("actions"):
+                continue
+        body.append(item)
+    return {**card, "body": body}
+
+
 def _label(option: str) -> str:
     return option.replace("_", " ").replace("-", " ").title()
 
@@ -310,7 +409,17 @@ def ask_nubi_action(finding: dict, tenant_id) -> Optional[dict]:
 
 def has_actions(card: dict) -> bool:
     ids = [a.get("id") or "" for a in card.get("actions") or []]
-    return any(i in (SUPPRESS_ACTION_ID, ASK_NUBI_ID) or i.startswith(APPROVAL_ID) for i in ids)
+    # A digest's Mark expected sits in its items' action sets, not the card's.
+    ids += [
+        a.get("id") or ""
+        for item in card.get("body") or []
+        if isinstance(item, dict) and item.get("type") == "ActionSet"
+        for a in item.get("actions") or []
+    ]
+    return any(
+        i in (SUPPRESS_ACTION_ID, ASK_NUBI_ID) or i.startswith(APPROVAL_ID) or i.startswith(MARK_EXPECTED_ID)
+        for i in ids
+    )
 
 
 def with_analysis_status(card: dict, text: Optional[str]) -> dict:
@@ -540,6 +649,8 @@ async def handle(common_service, activity, user_email, aad_tenant_id) -> None:
         await _approve(common_service, activity, user_email, aad_tenant_id)
     elif action == FEEDBACK:
         await _feedback(common_service, activity, user_email, aad_tenant_id)
+    elif action == MARK_EXPECTED:
+        await _mark_expected(common_service, activity, user_email, aad_tenant_id)
     else:
         LOG.info("Ignoring unknown Teams card action %s", action)
 
@@ -660,6 +771,84 @@ async def _suppress_claimed(activity, reply, card_ref, params, tenant_id, user_i
         f"{clicker} suppressed {scope_label} for {duration_label}. Repeat alerts won't notify until"
         f" {until_text}. [Open Triage Rules]({triage_rules_url}) to undo."
     )
+
+
+async def _mark_expected(common_service, activity, user_email, aad_tenant_id) -> None:
+    """Close a spend anomaly expected from its digest item, as the clicker."""
+    from notifications_server.services.actions import validate_and_get_user_tenants
+    from notifications_server.services.actions_common import UNABLE_TO_PROCESS_REQUEST
+    from notifications_server.services import spend_anomaly_actions as spend
+
+    async def reply(text):
+        await common_service.teams_reply(activity, text, aad_tenant_id)
+
+    raw = activity.value.get(MARK_EXPECTED_DATA)
+    allowed = await asyncio.to_thread(_allowed_for, activity)
+    params = verify(raw, MARK_EXPECTED, allowed) if raw else None
+    if not (params and params.get("anomaly_id")):
+        if raw and expired(raw, MARK_EXPECTED, allowed):
+            return await reply(_branded(EXPECTED_CARD_TOO_OLD))
+        LOG.warning("Rejecting a Teams Mark expected click with invalid data")
+        return await reply(UNABLE_TO_PROCESS_REQUEST)
+    tenant_id = uuid.UUID(str(params["tenant_id"]))
+    anomaly_id = params["anomaly_id"]
+    reason = str(activity.value.get(f"{EXPECTED_REASON}{anomaly_id}") or "").strip()
+    if not reason or len(reason) > spend.REASON_MAX:
+        return await reply(SAY_WHY_EXPECTED)
+
+    # The clicker's identity fails closed: api-server acts as tenant admin for a
+    # request with no user, so a clicker who is not exactly one user of the
+    # tenant is refused here.
+    not_a_user = _branded(spend.NOT_A_USER.replace("{platform}", "Teams"))
+    if not user_email:
+        return await reply(not_a_user)
+    user_id, tenants = await asyncio.to_thread(validate_and_get_user_tenants, user_email)
+    if not user_id or str(tenant_id) not in {str(t) for t in tenants or []}:
+        return await reply(not_a_user)
+
+    message_id = activity.reply_to_id
+    channel_id = channel_of(activity.conversation.id if activity.conversation else "")
+    card_ref = (tenant_id, channel_id, message_id) if message_id and channel_id else None
+    action = f"{MARK_EXPECTED}:{anomaly_id}"
+    claim = f"{tenant_id}:{message_id}:{action}"
+    cache = Cache()
+    if not (await cache.aio.claim_card_action(claim, CLAIM_SECONDS)):
+        return await reply(STILL_MARKING)
+    try:
+        if card_ref:
+            started = await asyncio.to_thread(begin, card_ref, action, lambda c: c)
+            if started is REFUSED:
+                return await reply(ALREADY_MARKED)
+            if started is BUSY:
+                return await reply(STILL_MARKING)
+        refusal = await asyncio.to_thread(spend.close_expected, anomaly_id, str(tenant_id), str(user_id), reason)
+        if refusal:
+            if card_ref:
+                await asyncio.to_thread(finish, card_ref, action, None, lambda c: c)
+            return await reply(refusal)
+        clicker = (activity.from_property.name if activity.from_property else None) or user_email or "someone"
+        line = f"**Marked expected** by {_plain(clicker)}: {_plain(reason)}"
+        card = None
+        if card_ref:
+            card = await asyncio.to_thread(
+                finish, card_ref, action, DONE, lambda c: _expected_marked(c, anomaly_id, line)
+            )
+        if card:
+            await _show(activity, card)
+        else:
+            await reply(spend.DONE)
+    except Exception as e:
+        LOG.exception("Marking a spend anomaly expected from Teams failed: %s", e)
+        await reply(UNABLE_TO_PROCESS_REQUEST)
+    finally:
+        await cache.aio.release_card_action(claim)
+
+
+def _plain(text: str) -> str:
+    """A person's own words, shown as written rather than as markdown."""
+    for ch in ("\\", "*", "_", "[", "]", "`"):
+        text = text.replace(ch, "\\" + ch)
+    return " ".join(text.split())
 
 
 async def _approve(common_service, activity, user_email, aad_tenant_id) -> None:

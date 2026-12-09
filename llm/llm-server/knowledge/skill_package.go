@@ -61,6 +61,9 @@ type SkillMeta struct {
 	Files         []SkillFileInfo    `json:"files,omitempty"`
 }
 
+// skillNameMaxChars is the longest name a knowledge base row holds.
+const skillNameMaxChars = 255
+
 // SkillPackage is one parsed Agent Skills folder.
 type SkillPackage struct {
 	Name        string
@@ -117,6 +120,10 @@ func ParseSkillFolder(dir string, files map[string][]byte, tooLarge map[string]i
 	if strings.ContainsAny(pkg.Name, "/,") {
 		// load_skills reads "<skill>/<file>" and splits lists on commas.
 		return nil, fmt.Errorf("name %q contains / or ,", pkg.Name)
+	}
+	if n := utf8.RuneCountInString(pkg.Name); n > skillNameMaxChars {
+		// Longer than a knowledge base name can be: the insert would fail.
+		return nil, fmt.Errorf("name is %d characters; at most %d fit", n, skillNameMaxChars)
 	}
 	if !skillSpecNameRe.MatchString(pkg.Name) || len(pkg.Name) > 64 {
 		warn("name %q is not 1-64 lowercase letters, digits and single hyphens", pkg.Name)
@@ -298,13 +305,14 @@ var providedRuntimes = map[string]bool{"python": true, "shell": true, "node": tr
 // rows): docker run --platform linux/amd64 --entrypoint python3
 // <dev registry>/code-analysis-agent:<tag>-amd64 -c 'import importlib.util as u;
 // print(u.find_spec("yaml"))'. pyyaml and packaging come with Alpine's
-// yamllint (llm/code-analysis/Dockerfile); nothing else on this list is there.
+// yamllint, and requests, urllib3 and certifi with py3-requests
+// (llm/code-analysis/Dockerfile); nothing else on this list is there.
 var knownPythonPackages = map[string]struct {
 	Package  string
 	Provided bool
 }{
 	"yaml": {"pyyaml", true}, "packaging": {"packaging", true},
-	"requests": {"requests", false}, "jinja2": {"jinja2", false},
+	"requests": {"requests", true}, "jinja2": {"jinja2", false},
 	"numpy": {"numpy", false}, "pandas": {"pandas", false}, "matplotlib": {"matplotlib", false},
 	"boto3": {"boto3", false}, "botocore": {"botocore", false}, "kubernetes": {"kubernetes", false},
 	"httpx": {"httpx", false}, "pydantic": {"pydantic", false}, "click": {"click", false},
@@ -314,7 +322,7 @@ var knownPythonPackages = map[string]struct {
 	"pymysql": {"pymysql", false}, "redis": {"redis", false}, "jsonschema": {"jsonschema", false},
 	"toml": {"toml", false}, "tqdm": {"tqdm", false}, "dotenv": {"python-dotenv", false},
 	"prometheus_client": {"prometheus-client", false}, "dateutil": {"python-dateutil", false},
-	"urllib3": {"urllib3", false}, "certifi": {"certifi", false}, "cryptography": {"cryptography", false},
+	"urllib3": {"urllib3", true}, "certifi": {"certifi", true}, "cryptography": {"cryptography", false},
 }
 
 // pythonImportRe matches "import a, b" and "from a.b import c" lines.

@@ -6,6 +6,7 @@ import { CommonLocators } from "../GlobalLocators";
 // Values are URL fragments; the Cost tab's fragment is `cost` while its anchor id stays
 // `recommendations` (RecommendationsTab locates it by the id).
 export const OptimizeTabs = {
+    spend: "spend",
     summary: "summary",
     recommendations: "cost",
     resolutions: "resolutions",
@@ -17,6 +18,7 @@ export type OptimizeTab = typeof OptimizeTabs[keyof typeof OptimizeTabs];
 
 export class OptimizeLocators extends CommonLocators {
     // Anchor-strip tab locators.
+    readonly SpendTab: Locator;
     readonly SummaryTab: Locator;
     readonly RecommendationsTab: Locator;
     readonly ResolutionsTab: Locator;
@@ -25,6 +27,7 @@ export class OptimizeLocators extends CommonLocators {
 
     constructor(page: Page) {
         super(page);
+        this.SpendTab = page.locator("#anchor-tab-spend");
         this.SummaryTab = page.locator("#anchor-tab-summary");
         this.RecommendationsTab = page.locator("#anchor-tab-recommendations");
         this.ResolutionsTab = page.locator("#anchor-tab-resolutions");
@@ -35,6 +38,8 @@ export class OptimizeLocators extends CommonLocators {
     // Resolve a tab id to its named Locator.
     private tabLocator(tab: OptimizeTab): Locator {
         switch (tab) {
+            case OptimizeTabs.spend:
+                return this.SpendTab;
             case OptimizeTabs.summary:
                 return this.SummaryTab;
             case OptimizeTabs.recommendations:
@@ -87,10 +92,7 @@ export class OptimizeLocators extends CommonLocators {
     private async isTabActive(tab: OptimizeTab): Promise<boolean> {
         const selected = await this.tabLocator(tab).getAttribute("data-tab-selected").catch(() => null);
         if (selected === "true") return true;
-        const url = this.page.url();
-        // Summary is the default tab — active when the URL carries no hash yet.
-        if (tab === OptimizeTabs.summary && !url.includes("#")) return true;
-        return url.includes(`#${tab}`);
+        return this.page.url().includes(`#${tab}`);
     }
 
     // Open a sub-tab — Plan A: click the strip tab and verify it went active; Plan B: hash-route goto.

@@ -47,6 +47,28 @@ func TestPrometheusDiscoveryWiring(t *testing.T) {
 	assert.NotContains(t, joined, "http_server_", "must not hardcode a specific metric family")
 }
 
+// #42990: the user's own question reaches the prompt when the delegated task paraphrases
+// it, only for a person's question, and never duplicates the task.
+func TestPrometheusPromptCarriesOriginalUserQuestion(t *testing.T) {
+	agent := PrometheusAgent{accountId: "test"}
+	const task = "HTTP requests and status codes for ecr-proxy-server in nudgebee"
+	const asked = "What share of registry proxy requests were rejected with 401 or 403?"
+	render := func(req core.NBAgentRequest) string {
+		return strings.Join(agent.GetSystemPrompt(nil, req).Instructions, "\n")
+	}
+
+	got := render(core.NBAgentRequest{Query: task, OriginalQuery: asked, OriginalQueryFromUser: true})
+	assert.Contains(t, got, `**Original user question:** "`+asked+`"`)
+	last := agent.GetSystemPrompt(nil, core.NBAgentRequest{Query: task, OriginalQuery: asked, OriginalQueryFromUser: true}).Instructions
+	assert.Contains(t, last[len(last)-1], asked, "the per-request question must come last so the rest stays cacheable")
+
+	assert.NotContains(t, render(core.NBAgentRequest{Query: task, OriginalQuery: asked}), "Original user question",
+		"a generated question (event investigation, automation) is left out")
+	assert.NotContains(t, render(core.NBAgentRequest{Query: asked, OriginalQuery: asked, OriginalQueryFromUser: true}), "Original user question",
+		"nothing to add when the task is the question")
+	assert.NotContains(t, render(core.NBAgentRequest{Query: task}), "Original user question")
+}
+
 // #40909: the planner view of a prometheus_execute result keeps the chart note verbatim
 // instead of formatting it as a query.
 func TestPrometheusPlannerViewKeepsChartNote(t *testing.T) {

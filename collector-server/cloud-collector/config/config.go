@@ -158,6 +158,11 @@ type appConfig struct {
 	CloudCollectorDiskPerformanceRuleAwsEnabled   bool `mapstructure:"cloud_collector_disk_performance_rule_aws_enabled"`
 	CloudCollectorDiskPerformanceRuleAzureEnabled bool `mapstructure:"cloud_collector_disk_performance_rule_azure_enabled"`
 	CloudCollectorDiskPerformanceRuleGcpEnabled   bool `mapstructure:"cloud_collector_disk_performance_rule_gcp_enabled"`
+	// The Cosmos DB throughput rule sizes the RU/s of NoSQL databases and containers
+	// against 14 days of usage read from Azure Monitor during the recommendation
+	// sync. On by default; the switch turns it off without a release, and while it
+	// is off the rule reports nothing, which archives rows raised while it was on.
+	CloudCollectorCosmosThroughputRuleEnabled bool `mapstructure:"cloud_collector_cosmos_throughput_rule_enabled"`
 	// Provisional thresholds of the disk performance rule: the headroom kept above
 	// the observed peak (generous, because the peak is a one-minute or five-minute
 	// figure while disks throttle per second), the peak utilization below which a setting counts as
@@ -280,6 +285,7 @@ func init() {
 	// The disk performance rule is on by default — see CloudCollectorDiskPerformanceRuleAwsEnabled.
 	viper.SetDefault("cloud_collector_disk_performance_rule_aws_enabled", true)
 	viper.SetDefault("cloud_collector_disk_performance_rule_azure_enabled", true)
+	viper.SetDefault("cloud_collector_cosmos_throughput_rule_enabled", true)
 	viper.SetDefault("cloud_collector_disk_performance_rule_gcp_enabled", true)
 	viper.SetDefault("cloud_collector_disk_performance_headroom_percent", 50)
 	viper.SetDefault("cloud_collector_disk_performance_max_utilization_percent", 50)

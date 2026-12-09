@@ -11,13 +11,13 @@ import PropTypes from 'prop-types';
 import { Modal } from '@ui/Modal';
 import { Button } from '@ui/Button';
 import { Input } from '@ui/Input';
-import { Select } from '@ui/Select';
 import { Callout } from '@ui/Callout';
 import { toast as snackbar } from '@ui/Toast';
 import { Form } from '@shared/forms/Form';
 import apiKnowledgeGraph from '@api1/knowledge-graph';
 import { ds } from 'src/utils/colors';
-import { detectedRoleText, nodeRoleState, useNodeRoles } from './nodeRoles';
+import { detectedRoleText, nodeRoleState, resetNodeRoleVocabulary, useNodeRoles } from './nodeRoles';
+import NodeRolePicker from './NodeRolePicker';
 
 const nodeName = (node) => node?.properties?.name || node?.name || '';
 
@@ -36,7 +36,7 @@ const reportResult = (result, verb) => {
 };
 
 const NodeRoleDialog = ({ open, node, onClose, onSaved }) => {
-  const { roles } = useNodeRoles();
+  const { roles, custom } = useNodeRoles();
   const current = nodeRoleState(node?.properties);
   const [role, setRole] = useState('');
   const [engine, setEngine] = useState('');
@@ -68,6 +68,7 @@ const NodeRoleDialog = ({ open, node, onClose, onSaved }) => {
         return;
       }
       const result = res?.data?.data?.[field]?.data;
+      resetNodeRoleVocabulary(); // a new custom role is suggested from now on
       reportResult(result, verb);
       finish(result);
     } catch (err) {
@@ -130,13 +131,17 @@ const NodeRoleDialog = ({ open, node, onClose, onSaved }) => {
           <Typography sx={{ fontSize: ds.text.small, color: ds.gray[700] }}>{detected || 'Nothing detected'}</Typography>
         </Box>
         <Form variant='stacked' density='compact'>
-          <Form.Field label='This node acts as' required helperText='Overrides the detected role. The graph, its filters and the assistant use it.'>
-            <Select
-              size='sm'
-              options={roles.map((r) => ({ value: r.value, label: r.label }))}
+          <Form.Field
+            label='This node acts as'
+            required
+            helperText='What the node does. Pick a role, or type your own when none fits (for example etl-worker); the technology goes in Engine. Overrides the detected role. The graph, its filters and the assistant use it.'
+          >
+            <NodeRolePicker
+              roles={roles}
+              custom={custom}
               value={role}
-              onChange={(next) => setRole(next || '')}
-              placeholder='Pick a role'
+              onChange={setRole}
+              placeholder='Pick or type a role'
               required
               id='kg-node-role-select'
             />

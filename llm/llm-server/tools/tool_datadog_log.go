@@ -76,6 +76,7 @@ func (m DatadogLogExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 		startTime = t1
 		endTime = t2
 	}
+	requestedStart, requestedEnd := startTime, endTime
 	startTime, endTime = ExpandNarrowTimeWindow(nbRequestContext.Ctx.GetLogger(), startTime, endTime)
 
 	response, err := m.executeDatadogLogs(nbRequestContext, finalQuery, map[string]any{
@@ -87,6 +88,7 @@ func (m DatadogLogExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 		respData := ""
 		return core.NBToolResponse{Data: respData, Status: core.NBToolResponseStatusError}, err
 	}
+	response.WindowNote = JoinWindowNotes(WidenedWindowNote(requestedStart, requestedEnd, startTime, endTime), response.WindowNote)
 	data, err := common.MarshalJson(response)
 	if err != nil {
 		nbRequestContext.Ctx.GetLogger().Error("datadog: unable to serialize json", "error", err.Error())

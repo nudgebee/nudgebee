@@ -10,13 +10,16 @@ type ConfigValue struct {
 }
 
 type TicketConfigurations struct {
-	ID            string        `json:"id,omitempty" db:"id"`
-	URL           string        `json:"url,omitempty" db:"url"`
-	AuthType      string        `json:"auth_type,omitempty" db:"auth_type"`
-	Tool          string        `json:"tool,omitempty" db:"tool"`
-	Name          string        `json:"name,omitempty" db:"name"`
-	Username      string        `json:"username,omitempty" db:"username"`
-	Password      string        `json:"password,omitempty" db:"password"`
+	ID       string `json:"id,omitempty" db:"id"`
+	URL      string `json:"url,omitempty" db:"url"`
+	AuthType string `json:"auth_type,omitempty" db:"auth_type"`
+	Tool     string `json:"tool,omitempty" db:"tool"`
+	Name     string `json:"name,omitempty" db:"name"`
+	Username string `json:"username,omitempty" db:"username"`
+	Password string `json:"password,omitempty" db:"password"`
+	// GitHub: the integration's own App (auth_type "application"); empty means Nudgebee's App.
+	AppID         string        `json:"app_id,omitempty" db:"-"`
+	PrivateKey    string        `json:"private_key,omitempty" db:"-"`
 	CreatedBy     *string       `json:"created_by,omitempty" db:"created_by"`
 	UpdatedBy     *string       `json:"updated_by,omitempty" db:"updated_by"`
 	Tenant        string        `json:"tenant,omitempty" db:"tenant"`

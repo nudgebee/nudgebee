@@ -919,17 +919,24 @@ func DisableEventRule(context *security.RequestContext, eventRequest DisableEven
 
 	// Cloud rules have a native switch (GCP policy enabled, Azure alert enabled);
 	// the rule stays defined upstream and the next sync mirrors the new state.
+	// SolarWinds has no sync to do that, so a switch that landed with a problem
+	// (a result alongside the error) is still recorded before the error is returned.
+	var landedErr error
 	if provider, ref := target.CloudWriteRef(); provider != "" {
 		enable := eventRequest.Enable
-		if _, err := alertrule.UpdateAlertRule(context, provider, "user", ref, alertrule.AlertRuleConfig{
+		result, err := updateAlertRuleAtSource(context, provider, "user", ref, alertrule.AlertRuleConfig{
 			AccountId:  eventRequest.AccountID,
 			Name:       rule.Alert,
 			AlertType:  rule.AlertType,
 			Severity:   rule.Severity,
 			Enabled:    enable,
 			SetEnabled: &enable,
-		}); err != nil {
+		})
+		if err != nil && result == nil {
 			return data, fmt.Errorf("failed to %s alert rule in %s: %w", op, provider, err)
+		}
+		if err != nil {
+			landedErr = fmt.Errorf("the alert rule was %sd in %s, but: %w", op, provider, err)
 		}
 	}
 
@@ -945,8 +952,14 @@ func DisableEventRule(context *security.RequestContext, eventRequest DisableEven
 	}
 	context.GetLogger().Info("DisableEventRule", "rule_id", updatedId)
 	data["response"] = updatedId != ""
+	if landedErr != nil {
+		return data, landedErr
+	}
 	return data, nil
 }
+
+// updateAlertRuleAtSource is alertrule.UpdateAlertRule, replaceable in tests.
+var updateAlertRuleAtSource = alertrule.UpdateAlertRule
 
 func refreshAgentPlaybooks(ctx stdctx.Context, logger *slog.Logger, accountId string) error {
 	relayRequest := relay.RelayExecuteRequest{

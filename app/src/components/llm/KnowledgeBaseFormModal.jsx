@@ -7,7 +7,7 @@ import { Select } from '@ui/Select';
 import apiUserManagement from '@api1/user';
 import Tooltip from '@ui/Tooltip';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import { KB_AGENT_WILDCARD } from '@api1/knowledge-base';
+import apiKnowledgeBase, { KB_AGENT_WILDCARD } from '@api1/knowledge-base';
 import { toast as snackbar } from '@ui/Toast';
 import Text from '@shared/format/Text';
 import { Button } from '@ui/Button';
@@ -15,12 +15,27 @@ import { Modal } from '@ui/Modal';
 import { UploadIcon } from '@assets';
 import { ds } from '@utils/colors';
 import SafeIcon from '@shared/icons/SafeIcon';
+import CloudProviderIcon from '@shared/icons/CloudIcon';
 import MentionContentInput from '@components/llm/MentionContentInput';
 import KnowledgeContextTags from '@components/llm/KnowledgeContextTags';
 import { getKbNameError } from '@components/llm/kbName';
-import { KB_FORMAT_PDF, KB_FORMAT_TEXT, MAX_UPLOAD_BYTES, arrayBufferToBase64, isPdfFile, isTextFile } from '@components/llm/kbUploadFormat';
+import {
+  DEFAULT_KB_LIMITS,
+  KB_FORMAT_PDF,
+  KB_FORMAT_TEXT,
+  arrayBufferToBase64,
+  formatBytes,
+  isPdfFile,
+  isTextFile,
+  pdfUploadLimit,
+  textBytes,
+} from '@components/llm/kbUploadFormat';
 
-const MAX_CONTENT_LENGTH = 40000;
+// 'Other' is the bucket for an account with no cloud_provider, and
+// CloudProviderIcon falls through to a generic cloud glyph for it, so that one
+// group shows no icon rather than a misleading one.
+const renderAccountGroupIcon = (provider) =>
+  provider === 'Other' ? null : <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
 
 // Note type — manual knowledge treatment; does not affect agent routing or retrieval.
 const NOTE_CATEGORY_OPTIONS = [
@@ -180,16 +195,27 @@ const KnowledgeBaseFormModal = ({
     setSelectedAgentIds([]);
   }, [editKnowledgeBase, open, initialAgentIds]);
 
-  const validateFile = (file) => {
-    const maxSize = MAX_UPLOAD_BYTES;
+  // The server owns the limits; the form only mirrors them for early feedback.
+  const [limits, setLimits] = useState(DEFAULT_KB_LIMITS);
+  useEffect(() => {
+    if (!open) return undefined;
+    let active = true;
+    apiKnowledgeBase.getKbLimits().then((next) => active && next && setLimits(next));
+    return () => {
+      active = false;
+    };
+  }, [open]);
+  const pdfLimit = pdfUploadLimit(limits.maxSizeBytes);
 
+  const validateFile = (file) => {
     if (!isTextFile(file) && !isPdfFile(file)) {
       snackbar.error('Please select a .txt or .pdf file');
       return false;
     }
 
+    const maxSize = isPdfFile(file) ? pdfLimit : limits.maxSkillSizeBytes;
     if (file.size > maxSize) {
-      snackbar.error('File size must be less than 5MB');
+      snackbar.error(`File size must be less than ${formatBytes(maxSize)}`);
       return false;
     }
 
@@ -204,16 +230,6 @@ const KnowledgeBaseFormModal = ({
     const reader = new FileReader();
     reader.onload = (e) => {
       const text = e.target.result;
-      if (text.trim().length > MAX_CONTENT_LENGTH) {
-        snackbar.error(
-          `File content is ${text
-            .trim()
-            .length.toLocaleString()} characters — over the ${MAX_CONTENT_LENGTH.toLocaleString()}-character limit. Please shorten it.`
-        );
-        setSelectedFile(null);
-        setFileContent('');
-        return;
-      }
       setSelectedFile(file);
       setFileContent(text);
       setFileFormat(KB_FORMAT_TEXT);
@@ -282,7 +298,12 @@ const KnowledgeBaseFormModal = ({
     }
   };
 
-  const isEditWithOverflow = !!(editKnowledgeBase && (editKnowledgeBase.content?.length || 0) > MAX_CONTENT_LENGTH);
+  const editContentBytes = useMemo(() => textBytes(editKnowledgeBase?.content || ''), [editKnowledgeBase?.content]);
+  // An existing skill over the limit can still be renamed or re-tagged: the server checks
+  // size only when the content changes, so the bypass ends as soon as the content does.
+  // Measured as it is saved (trimmed), so the badge and the save check agree.
+  const contentBytes = useMemo(() => textBytes(content.trim()), [content]);
+  const isEditWithOverflow = !!editKnowledgeBase && editContentBytes > limits.maxSkillSizeBytes && content === (editKnowledgeBase.content || '');
   // Editing a PDF-backed KB with no replacement file: name, description and
   // tags are editable, the document itself stays as it is.
   const isPdfEdit = editKnowledgeBase?.format === KB_FORMAT_PDF;
@@ -304,8 +325,8 @@ const KnowledgeBaseFormModal = ({
         snackbar.error('Provide valid content or upload file for knowledge base');
         return;
       }
-      if (!isEditWithOverflow && content.trim().length > MAX_CONTENT_LENGTH) {
-        snackbar.error(`Content must not exceed ${MAX_CONTENT_LENGTH} characters`);
+      if (!isEditWithOverflow && contentBytes > limits.maxSkillSizeBytes) {
+        snackbar.error(`Content must not exceed ${formatBytes(limits.maxSkillSizeBytes)}`);
         return;
       }
     }
@@ -323,7 +344,7 @@ const KnowledgeBaseFormModal = ({
     });
   };
 
-  const contentOverBy = content.length - MAX_CONTENT_LENGTH;
+  const contentOverBy = contentBytes - limits.maxSkillSizeBytes;
   const contentOverLimit = !fileContent && !isEditWithOverflow && contentOverBy > 0;
 
   return (
@@ -442,6 +463,7 @@ const KnowledgeBaseFormModal = ({
                   placeholder='Select accounts'
                   multiple
                   grouped
+                  groupIcon={renderAccountGroupIcon}
                   searchable
                   options={tenantAccountOptions}
                   value={scopeAccountIds}
@@ -688,7 +710,9 @@ const KnowledgeBaseFormModal = ({
               </Typography>
             ) : (
               <Text
-                value={`.txt up to ${MAX_CONTENT_LENGTH.toLocaleString()} characters · .pdf up to 5MB`}
+                value={`.txt up to ${formatBytes(limits.maxSkillSizeBytes)} · .pdf up to ${formatBytes(pdfLimit)} · Nubi reads ${formatBytes(
+                  limits.readBytes
+                )} at a time, so longer content is read in several steps and searched`}
                 sx={{
                   fontSize: 'var(--ds-text-caption)',
                   color: 'var(--ds-gray-500)',
@@ -765,10 +789,7 @@ const KnowledgeBaseFormModal = ({
             data-testid='kb-content-input'
           >
             {contentOverLimit && (
-              <Tooltip
-                title={`Content is ${contentOverBy.toLocaleString()} character(s) over the ${MAX_CONTENT_LENGTH.toLocaleString()} limit`}
-                placement='top'
-              >
+              <Tooltip title={`Content is ${formatBytes(contentOverBy)} over the ${formatBytes(limits.maxSkillSizeBytes)} limit`} placement='top'>
                 <Box
                   sx={{
                     position: 'absolute',
@@ -786,7 +807,7 @@ const KnowledgeBaseFormModal = ({
                     userSelect: 'none',
                   }}
                 >
-                  -{contentOverBy.toLocaleString()}
+                  -{formatBytes(contentOverBy)}
                 </Box>
               </Tooltip>
             )}

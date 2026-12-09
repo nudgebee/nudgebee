@@ -407,6 +407,10 @@ type Query {
 }
 
 type Query {
+  ai_get_kb_limits: GetKBLimitsResponse
+}
+
+type Query {
   ai_get_model_config(
     request: AIGetModelConfigRequest!
   ): AIGetModelConfigResponse
@@ -493,6 +497,12 @@ type Query {
   ai_list_agents(
     request: ListAgentRequest!
   ): ListAgentResponse
+}
+
+type Query {
+  ai_get_agent_defaults(
+    request: GetAgentDefaultsRequest!
+  ): GetAgentDefaultsResponse
 }
 
 type Query {
@@ -2356,6 +2366,56 @@ type Query {
   ): SpendSummaryWindowsResponse
 }
 
+type Query {
+  spend_windows_v2(
+    where: SpendWindowsWhereRequest
+    limit: Int
+    offset: Int
+    order_by: [QuerySortByRequest]
+    columns: [String]
+  ): SpendWindowsResponse
+}
+
+type Query {
+  anomaly_spend_markers_v2(
+    where: SpendAnomalyMarkersWhereRequest
+    limit: Int
+    offset: Int
+    order_by: [QuerySortByRequest]
+    columns: [String]
+  ): SpendAnomalyMarkersResponse
+}
+
+type Query {
+  spend_tag_keys_v2(
+    where: SpendTagWhereRequest
+    limit: Int
+    offset: Int
+    order_by: [QuerySortByRequest]
+    columns: [String]
+  ): SpendTagKeysResponse
+}
+
+type Query {
+  spend_tag_values_v2(
+    where: SpendTagWhereRequest
+    limit: Int
+    offset: Int
+    order_by: [QuerySortByRequest]
+    columns: [String]
+  ): SpendTagValuesResponse
+}
+
+type Query {
+  spend_tag_resources_v2(
+    where: SpendTagWhereRequest
+    limit: Int
+    offset: Int
+    order_by: [QuerySortByRequest]
+    columns: [String]
+  ): SpendTagResourcesResponse
+}
+
 type Mutation {
   tenant_attribute_delete(
     names: [String!]!
@@ -2566,6 +2626,9 @@ type Mutation {
   anomaly_execute(
     request: TriggerAnomalyExecuteRequest!
   ): TriggerAnomalyExecuteResponse
+  anomaly_update_spend_status(
+    request: UpdateSpendAnomalyStatusRequest!
+  ): UpdateSpendAnomalyStatusResponse
 }
 
 type Mutation {
@@ -3082,6 +3145,8 @@ input ticket_integration_create_config_input {
   auth_type: String
   id: uuid
   config_values: [TicketIntegrationConfigValueInput]
+  app_id: String
+  private_key: String
 }
 
 input tickets_insert_one_input {
@@ -3674,6 +3739,43 @@ input SpendGroupingsWhereRequest {
   amount: QueryWhereFloatRequest
 }
 
+input SpendWindowsWhereRequest {
+  _and: [SpendWindowsWhereRequest]
+  _or: [SpendWindowsWhereRequest]
+  _not: SpendWindowsWhereRequest
+  tenant_id: QueryWhereStringRequest
+  account_id: QueryWhereStringRequest
+  currency_type: QueryWhereStringRequest
+  resource_service_name: QueryWhereStringRequest
+  service_rank: QueryWhereIntRequest
+  mover_rank: QueryWhereIntRequest
+  month: QueryWhereStringRequest
+}
+
+input SpendAnomalyMarkersWhereRequest {
+  _and: [SpendAnomalyMarkersWhereRequest]
+  _or: [SpendAnomalyMarkersWhereRequest]
+  _not: SpendAnomalyMarkersWhereRequest
+  account_id: QueryWhereStringRequest
+  anomaly_type: QueryWhereStringRequest
+  marker: QueryWhereStringRequest
+}
+
+input SpendTagWhereRequest {
+  _and: [SpendTagWhereRequest]
+  _or: [SpendTagWhereRequest]
+  _not: SpendTagWhereRequest
+  tenant_id: QueryWhereStringRequest
+  account_id: QueryWhereStringRequest
+  currency_type: QueryWhereStringRequest
+  tag_key: QueryWhereStringRequest
+  resource_service_name: QueryWhereStringRequest
+  month: QueryWhereStringRequest
+  tag_value: QueryWhereStringRequest
+  tag_filter_key: QueryWhereStringRequest
+  tag_filter_value: QueryWhereStringRequest
+}
+
 input SpendCurrencyWhereRequest {
   _and: [SpendCurrencyWhereRequest]
   _or: [SpendCurrencyWhereRequest]
@@ -4008,6 +4110,7 @@ input RecommendationGroupingWhereRequest {
   _and: [RecommendationGroupingWhereRequest]
   _or: [RecommendationGroupingWhereRequest]
   _not: RecommendationGroupingWhereRequest
+  cost_view: QueryWhereBooleanRequest
   tenant_id: QueryWhereStringRequest
   account_id: QueryWhereStringRequest
   resource_id: QueryWhereStringRequest
@@ -4291,6 +4394,7 @@ input AWSCloudFormationInput {
   account_env: String
   account_access: String
   ssm_access: Boolean
+  skip_cost_report: Boolean
 }
 
 input CloudMetricGroupingsWhereRequest {
@@ -4757,6 +4861,14 @@ input SaveLLMConversationRequest {
   conversation_id: String!
 }
 
+input GetAgentDefaultsRequest {
+  account_id: String
+}
+
+type GetAgentDefaultsResponse {
+  data: jsonb
+}
+
 input ListAgentRequest {
   account_id: String!
   "Also return organisation agents this account switched off."
@@ -4787,6 +4899,7 @@ input AIFollowupRequest {
   conversation_id: String!
   message_id: String!
   agent_id: String!
+  platform: String
   async: Boolean!
   config: AIConfigInput
   resolution: String
@@ -4908,6 +5021,12 @@ input AnomalyTemplateListRequest {
 
 input TriggerAnomalyExecuteRequest {
   account_id: String!
+}
+
+input UpdateSpendAnomalyStatusRequest {
+  anomaly_id: String!
+  status: String!
+  reason: String!
 }
 
 input ListAnomalyWhereRequest {
@@ -6006,12 +6125,14 @@ input CreateKBSkillSourceRequest {
 
 input UpdateKBSkillSourceRequest {
   id: String!
-  visibility: String!
+  visibility: String
   account_ids: [String!]
+  auto_sync: Boolean
 }
 
 input KBSkillSourceIdRequest {
   id: String!
+  commit: String
 }
 
 type KBSkillSource {
@@ -6024,6 +6145,8 @@ type KBSkillSource {
   visibility: String!
   account_ids: [String!]
   last_commit: String
+  auto_sync: Boolean
+  available_commit: String
   last_synced_at: timestamp
   status: String!
   error_message: String
@@ -6235,6 +6358,7 @@ input AITriggerInvestigationRequest {
   conversation_id: String
   session_id: String
   source: String
+  platform: String
   async: Boolean!
   config: AIConfigInput
   capabilities: AIConfigCapabilitiesInput
@@ -7468,6 +7592,106 @@ type SpendCurrencyRowResponse {
   currency_type: String
 }
 
+type SpendAnomalyMarkersResponse {
+  rows: [SpendAnomalyMarkersRowResponse]
+  has_more: Boolean
+}
+
+type SpendAnomalyMarkersRowResponse {
+  id: String
+  account_id: String
+  anomaly_type: String
+  name: String
+  marker: String
+  start_date: String
+  accepted_at: String
+  accept_reason: String
+  event_id: String
+}
+
+type SpendWindowsResponse {
+  rows: [SpendWindowsRowResponse]
+  has_more: Boolean
+}
+
+type SpendWindowsRowResponse {
+  tenant_id: String
+  account_id: String
+  currency_type: String
+  resource_service_name: String
+  data_through: String
+  mtd_spend: Float
+  mtd_charges: Float
+  mtd_adjustments: Float
+  mtd_credits: Float
+  lm_same_period_spend: Float
+  lm_full_spend: Float
+  ytd_spend: Float
+  run_rate_daily: Float
+  projected_month_end: Float
+  change_vs_same_period_pct: Float
+  top_mover_service: String
+  top_mover_delta: Float
+  service_rank: Int
+  share_of_account_pct: Float
+  mtd_change: Float
+  mover_rank: Int
+}
+
+type SpendTagKeysResponse {
+  rows: [SpendTagKeysRowResponse]
+  has_more: Boolean
+}
+
+type SpendTagKeysRowResponse {
+  tenant_id: String
+  account_id: String
+  currency_type: String
+  tag_key: String
+  covered_spend: Float
+  value_count: Int
+  data_through: String
+  providers: String
+  scope_spend: Float
+  scope_accounts: Int
+  scope_data_through: String
+}
+
+type SpendTagValuesResponse {
+  rows: [SpendTagValuesRowResponse]
+  has_more: Boolean
+}
+
+type SpendTagValuesRowResponse {
+  tenant_id: String
+  account_id: String
+  currency_type: String
+  tag_key: String
+  row_kind: String
+  tag_value: String
+  resource_service_name: String
+  mtd_spend: Float
+  lm_same_period_spend: Float
+  resource_count: Int
+  data_through: String
+}
+
+type SpendTagResourcesResponse {
+  rows: [SpendTagResourcesRowResponse]
+  has_more: Boolean
+}
+
+type SpendTagResourcesRowResponse {
+  tenant_id: String
+  account_id: String
+  currency_type: String
+  tag_key: String
+  resource_service_name: String
+  resource_id: String
+  resource_name: String
+  mtd_spend: Float
+}
+
 type SpendSummaryWindowsResponse {
   rows: [SpendSummaryWindowsRowResponse]
 }
@@ -7763,6 +7987,7 @@ type TraceRowGroupResponse {
 
 type RecommendationGroupingResponse {
   rows: [RecommendationGroupingRowResponse]
+  has_more: Boolean
 }
 
 type RecommendationGroupingRowResponse {
@@ -8677,6 +8902,12 @@ type TriggerAnomalyExecuteResponse {
   message: String!
 }
 
+type UpdateSpendAnomalyStatusResponse {
+  anomaly_id: String!
+  status: String!
+  also_closed: [String!]!
+}
+
 type AnomalyTemplateResponse {
   anomaly_type: String!
   buffer_percentage: Float!
@@ -8744,6 +8975,7 @@ type IntegrationSchemaResponse {
 type IntegrationAutogenOption {
   label: String!
   value: String!
+  group: String
 }
 
 type IntegrationAutogenOptionsResponse {
@@ -10308,6 +10540,7 @@ type kg_filter_values {
   filter_type: String!
   filter_key: String!
   values: [String]
+  value_providers: Json
 }
 
 type kg_get_tenant_filter_output {
@@ -10423,6 +10656,17 @@ type CreateKBResponse {
 
 type GetKBResponse {
   data: KnowledgebaseOutput
+  errors: [Error]
+}
+
+type KBLimits {
+  max_size_bytes: Int
+  max_skill_size_bytes: Int
+  read_bytes: Int
+}
+
+type GetKBLimitsResponse {
+  data: KBLimits
   errors: [Error]
 }
 
@@ -11409,6 +11653,7 @@ type AutoPilotRowResponse {
   schedule_time: String
   next_schedule_time: String
   last_executed_time: String
+  last_schedule_time: String
   created_by: String
   creation_date: String
   start_at: String

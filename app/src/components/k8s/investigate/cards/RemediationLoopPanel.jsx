@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import PropTypes from 'prop-types';
 import { Box, CircularProgress } from '@mui/material';
 import { Button } from '@ui/Button';
@@ -71,15 +71,23 @@ import {
   automationHref,
   optionOfCommand,
   optionRepoOf,
+  sinceMerge,
+  spanText,
   prOf,
   prRequestText,
   requiredChangeOf,
+  planSteps,
+  nextStepOffer,
+  stepNote,
+  triedOptions,
+  pickableStep,
 } from '../remediationLoop';
 
 // The Remediation tab while the tenant's remediation loop is on (#40734). It only reads: the assistant writes the
 // plan in the background, every change waits on the assistant's own approval (answered here, in web chat, or in
 // Slack when asked from Slack), and the run records say what happened. Three parts: where it stands (one headline,
-// one detail, at most one action), the plan, and the attempts. No Run, Decline or "I ran this" here.
+// one detail, at most one action), the plan, and the attempts. No Run or Decline here; "I ran it" only for a change a
+// person makes or a step the executor was refused.
 
 // A mitigation restores service while the cause survives: it is labelled for what it does.
 const KIND_META = {
@@ -255,6 +263,8 @@ function OptionRow({
   error,
   showAsk = true,
   showConfidence = true,
+  label,
+  note,
 }) {
   const [details, setDetails] = useState(false);
   // A change no command applies: a code fix (raised as a PR from the alert's chat when it names a repository), or a
@@ -325,7 +335,9 @@ function OptionRow({
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-1)', minWidth: 0 }} data-testid={`remediation-loop-option-${index}`}>
       <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 'var(--ds-space-3)' }}>
         <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 'var(--ds-space-2)', minWidth: 0 }}>
-          <Box component='span' sx={headSx}>{`${index} · ${optionTitle(action)}`}</Box>
+          <Box component='span' sx={headSx}>
+            {label || `${index} · ${optionTitle(action)}`}
+          </Box>
           {kind ? <Label tone={kind.tone} size='sm' text={kind.text} /> : null}
           {/* Only a number the plan carries and that tells the options apart, said for what it is. */}
           {showConfidence && confidence ? (
@@ -334,6 +346,11 @@ function OptionRow({
         </Box>
         {askButton ? <Box sx={{ flexShrink: 0 }}>{askButton}</Box> : null}
       </Box>
+      {note ? (
+        <Box sx={hintSx} data-testid={`remediation-loop-option-note-${index}`}>
+          {note}
+        </Box>
+      ) : null}
       {optionDescription(action) ? <Box sx={hintSx}>{optionDescription(action)}</Box> : null}
       {change ? (
         <Box
@@ -349,6 +366,19 @@ function OptionRow({
                 {change.target}
               </Box>
               {change.repo ? <Box component='span' sx={{ color: 'var(--ds-gray-600)' }}>{` · repo ${change.repo}`}</Box> : null}
+            </Box>
+          ) : null}
+          {/* What the server found when it read the repository's files: said as a check, the person decides. */}
+          {change.target && repo?.targetMissing ? (
+            <Box sx={{ color: 'var(--ds-amber-700)', overflowWrap: 'anywhere' }} data-testid={`remediation-loop-option-target-missing-${index}`}>
+              {`Path not found in ${repo.repo || 'the repository'}${
+                repo.targetRef ? ` on ${repo.targetRef}` : ''
+              }: check where the change belongs before raising a PR.`}
+            </Box>
+          ) : null}
+          {change.target && repo?.otherEnvs?.length ? (
+            <Box sx={{ ...hintSx, overflowWrap: 'anywhere' }} data-testid={`remediation-loop-option-other-envs-${index}`}>
+              {`Changes one environment only: ${repo.otherEnvs.join(', ')} ${repo.otherEnvs.length === 1 ? 'is' : 'are'} not changed.`}
             </Box>
           ) : null}
           <Box sx={{ overflowWrap: 'anywhere' }}>
@@ -433,7 +463,13 @@ OptionRow.propTypes = {
   disabled: PropTypes.bool,
   onAsk: PropTypes.func.isRequired,
   // How the option's repository is known ({repo, known}: optionRepoOf).
-  repo: PropTypes.shape({ repo: PropTypes.string, known: PropTypes.string }),
+  repo: PropTypes.shape({
+    repo: PropTypes.string,
+    known: PropTypes.string,
+    targetMissing: PropTypes.bool,
+    targetRef: PropTypes.string,
+    otherEnvs: PropTypes.arrayOf(PropTypes.string),
+  }),
   // A change in the repository the workload comes from: sends the PR request into the alert's chat.
   onRaisePr: PropTypes.func,
   // A change in a repository the person confirms or picks first: opens the repository picker.
@@ -450,6 +486,9 @@ OptionRow.propTypes = {
   showAsk: PropTypes.bool,
   // Confidence is shown only when it tells the options apart.
   showConfidence: PropTypes.bool,
+  // The heading in place of "N · title" ("Step 2 of 6 · title"), and a line under it ("after step 1").
+  label: PropTypes.string,
+  note: PropTypes.string,
 };
 
 // ClampText is a labelled paragraph kept to two lines, with "more" when it is longer.
@@ -695,6 +734,7 @@ const ATTEMPT_ACCENT = {
   not_fixed: 'var(--ds-red-500)',
   unclear: 'var(--ds-amber-500)',
   needs_human: 'var(--ds-amber-500)',
+  refused: 'var(--ds-amber-500)',
   checked: 'var(--ds-gray-400)',
   came_back: 'var(--ds-amber-500)',
   denied: 'var(--ds-gray-400)',
@@ -1094,6 +1134,55 @@ function friendlySendError(message, assistantLabel) {
 
 const timeMs = (value) => (value ? new Date(value).getTime() : NaN);
 
+// useStoredState is useState kept in this browser tab's sessionStorage under key: a pick or an approval in flight
+// survives the panel unmounting (switching to another tab of the page and back) and a reload. A value is kept for
+// STORED_MAX_AGE_MS from when it was set, and only while keep(value) holds (a send still under way is not kept: the
+// panel cannot finish it once unmounted). Without a key or storage it is plain useState.
+const STORED_MAX_AGE_MS = 30 * 60 * 1000;
+function readStored(key, keep) {
+  if (!key) return { value: null, savedAt: 0 };
+  try {
+    const v = JSON.parse(window.sessionStorage.getItem(key) || 'null');
+    return v && Date.now() - v.savedAt < STORED_MAX_AGE_MS && keep(v.value) ? { value: v.value, savedAt: v.savedAt } : { value: null, savedAt: 0 };
+  } catch {
+    return { value: null, savedAt: 0 };
+  }
+}
+const keepAll = () => true;
+function useStoredState(key, keep = keepAll) {
+  const [state, setState] = useState(() => ({ key, ...readStored(key, keep) }));
+  // Another event opened in place reads its own value once, and the state follows it (React's adjust-state-on-prop
+  // pattern), so it is not re-read on every render.
+  let current = state;
+  if (state.key !== key) {
+    current = { key, ...readStored(key, keep) };
+    setState(current);
+  }
+  const setValue = useCallback(
+    (next) =>
+      setState((s) => {
+        const prev = s.key === key ? s.value : readStored(key, keep).value;
+        return { key, value: typeof next === 'function' ? next(prev) : next, savedAt: Date.now() };
+      }),
+    // keep is a module-level function at every call site.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [key]
+  );
+  useEffect(() => {
+    if (!key || state.key !== key) return;
+    try {
+      if (state.value === null || state.value === undefined || !keep(state.value)) window.sessionStorage.removeItem(key);
+      else window.sessionStorage.setItem(key, JSON.stringify({ savedAt: state.savedAt, value: state.value }));
+    } catch {
+      // Not kept: the value lasts as long as the panel.
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, state]);
+  return [current.value, setValue];
+}
+// A pick is kept once it was sent; while its send is under way it lives only in the panel.
+const sentPick = (p) => !p?.sending;
+
 const RemediationLoopPanel = ({
   accountId,
   eventId,
@@ -1141,6 +1230,9 @@ const RemediationLoopPanel = ({
     }
   };
   const options = planOptions(remediation);
+  // Options linked by `after` are steps of one change, in order; the rest are alternatives.
+  const steps = planSteps(options);
+  const stepTitle = (n) => (steps[n - 1] ? `Step ${steps[n - 1].step} of ${steps[n - 1].of} · ` : '') + optionTitle(options[n - 1]);
   const hardening = Array.isArray(remediation?.optional_hardening) ? remediation.optional_hardening.filter((h) => trimmed(h?.change)) : [];
   const hasPlan = planExists(remediation);
   const preparing = loop.plan_status === 'preparing';
@@ -1165,7 +1257,7 @@ const RemediationLoopPanel = ({
   const recheckWaiting = Boolean(recheckAsked && !recheckAsked.sawPreparing && !preparing);
   // "Raise a PR" sent from here: {option, planVersion, at (ISO), title}. A pull request row names no plan option, so
   // the newest one opened after this send is taken as that option's attempt (kept for this tab only).
-  const [prPick, setPrPick] = useState(null);
+  const [prPick, setPrPick] = useStoredState(eventId ? `remediation-loop:${eventId}:pr-pick` : '');
   const prRowForPick = prPick
     ? (resolutions || [])
         .filter(
@@ -1191,13 +1283,16 @@ const RemediationLoopPanel = ({
   // assistant's turn ended without running it, and the card says so until the person's next action. A failed send
   // leaves the options as they were, with the error on the option.
   const busy = Boolean(loop.conversation_busy);
-  const [picked, setPicked] = useState(null);
+  const [picked, setPicked] = useStoredState(eventId ? `remediation-loop:${eventId}:picked` : '', sentPick);
   const [pickError, setPickError] = useState({ option: 0, message: '', notRun: false });
+  // The run recorded when this tab picked is an earlier step's (the pick is the next step of a chain): the pick is
+  // still under way until another run lands.
+  const recordedForPick = Boolean(recorded) && !(picked?.priorRunId && String(recorded.row?.id) === picked.priorRunId);
   const pickedHere =
-    !recorded && picked && !picked.sending && picked.planVersion === trimmed(remediation?.plan_version)
+    !recordedForPick && picked && !picked.sending && picked.planVersion === trimmed(remediation?.plan_version)
       ? { option: picked.option, preparing: true }
       : null;
-  const chosen = recorded || pickedHere;
+  const chosen = pickedHere || recorded;
   // A run or PR of the not-run pick's option recorded since that pick wins over "didn't run it": the runs list can be
   // read before the row lands. An older run of the same option does not.
   const recordedSincePick =
@@ -1205,7 +1300,7 @@ const RemediationLoopPanel = ({
   // Right after the send the conversation may not read busy yet; a pick that never saw it busy ends after a grace.
   const PICK_GRACE_MS = 60 * 1000;
   useEffect(() => {
-    if (!picked || picked.sending || recorded) return;
+    if (!picked || picked.sending || recordedForPick) return;
     if (busy) {
       if (!picked.sawBusy) setPicked((p) => (p ? { ...p, sawBusy: true } : p));
       return;
@@ -1217,7 +1312,7 @@ const RemediationLoopPanel = ({
     }
     // Re-evaluated on every read of the remediation.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remediation, busy, web.length, slack.length, recorded, picked]);
+  }, [remediation, busy, web.length, slack.length, recordedForPick, picked]);
   const resolved = String(nbStatus || '').toUpperCase() === 'RESOLVED';
   const stale = Boolean(loop?.relevance?.stale);
   const duplicate = trimmed(loop?.primary_event_id);
@@ -1232,12 +1327,13 @@ const RemediationLoopPanel = ({
   const sendPick = async (n, text, { pr = false, repo = '' } = {}) => {
     if (picked?.sending) return false;
     setPickError({ option: 0, message: '', notRun: false });
-    setPicked({ option: n, planVersion: trimmed(remediation?.plan_version), sending: true, pr });
+    const priorRunId = recorded?.row?.id ? String(recorded.row.id) : '';
+    setPicked({ option: n, planVersion: trimmed(remediation?.plan_version), sending: true, pr, priorRunId });
     try {
       // The text is what the chat shows until the server's own words replace it; the server checks and words the pick.
       const pick = { option: n, kind: pr ? 'pr' : 'run', planVersion: trimmed(remediation?.plan_version), repo };
       await sendToConversation({ accountId, sessionId, eventId: targetEventId, text, pick });
-      setPicked({ option: n, planVersion: trimmed(remediation?.plan_version), sending: false, at: Date.now(), sawBusy: false, pr });
+      setPicked({ option: n, planVersion: trimmed(remediation?.plan_version), sending: false, at: Date.now(), sawBusy: false, pr, priorRunId });
       onReload?.();
       return true;
     } catch (e) {
@@ -1364,7 +1460,7 @@ const RemediationLoopPanel = ({
   // Approve clicked here: {messageId, at, option, knownRunIds, sawBusy}. From the click the card says the change is
   // running; it stays so until a run row that was not there at the click appears, and the tab reads again meanwhile.
   // If the conversation goes idle with no new run, the assistant ran nothing.
-  const [approved, setApproved] = useState(null);
+  const [approved, setApproved] = useStoredState(eventId ? `remediation-loop:${eventId}:approved` : '');
   const [approveError, setApproveError] = useState('');
   const newRunSinceApprove = approved ? runs.some((r) => !approved.knownRunIds.includes(String(r.id))) : false;
   const approvedPending = Boolean(approved) && !newRunSinceApprove;
@@ -1432,6 +1528,33 @@ const RemediationLoopPanel = ({
   const phase = runPhase(currentRun);
   const pickedOptionNumber = pickedHere?.option || picked?.option || pickError.option || 0;
   const titleOfOption = (n) => (n >= 1 && n <= options.length ? optionTitle(options[n - 1]) : '');
+  // The step after the one attempted, once its attempt settled without fixing the alert (or only bought time): the
+  // card offers it as the next action. Only for the run the card reports on (the newest plan step), and not while
+  // this tab's pick of the next step is under way.
+  const attemptedOption = recorded && recorded.row === currentRun && !pickedHere ? recorded.option : 0;
+  const attemptedMitigation = attemptedOption > 0 && trimmed(options[attemptedOption - 1]?.kind).toLowerCase() === 'mitigation';
+  const nextStep = attemptedOption ? nextStepOffer(options, attemptedOption, runPhase(recorded.row).key) : 0;
+  const nextStepEl = nextStep ? (
+    <Box sx={{ borderTop: '1px solid var(--ds-gray-200)', pt: 'var(--ds-space-2)' }} data-testid='remediation-loop-next-step'>
+      <OptionRow
+        index={nextStep}
+        action={options[nextStep - 1]}
+        label={`Next: step ${steps[nextStep - 1].step} of ${steps[nextStep - 1].of} — ${optionTitle(options[nextStep - 1])}`}
+        accountId={accountId}
+        showConfidence={false}
+        disabled={busy || !canAct || Boolean(picked?.sending)}
+        sending={picked?.sending === true && picked.option === nextStep}
+        error={!pickError.notRun && pickError.option === nextStep ? pickError.message : ''}
+        assistantLabel={assistantLabel}
+        onAsk={goWith}
+        repo={optionRepoOf(loop, nextStep)}
+        onRaisePr={raisePr}
+        onPickRepo={(n, action) => setRepoPicker({ option: n, action })}
+        onMarkDone={canAct ? markDone : undefined}
+        marking={marking === nextStep}
+      />
+    </Box>
+  ) : null;
   const currentTitle =
     (currentRun &&
       (runOptionTitle(remediation, currentRun) ||
@@ -1667,6 +1790,7 @@ const RemediationLoopPanel = ({
       ]
         .filter(Boolean)
         .join(' · '),
+      body: nextStepEl,
       action:
         onReinvestigate && canAct && reinv !== 'done' ? (
           <Box sx={{ display: 'flex', gap: 'var(--ds-space-2)', flexWrap: 'wrap' }}>
@@ -1708,12 +1832,39 @@ const RemediationLoopPanel = ({
         {`${pr.number ? `#${pr.number}` : 'View PR'} ↗`}
       </Link>
     ) : null;
+    // Merged is not deployed, and the tab cannot see the deploy: the alert's own firings since the merge are the
+    // evidence, weighed against how often it fired before. It stays a suggestion; a person marks it fixed.
+    const merge = phase.key === 'pr_merged' ? sinceMerge(pr?.endedAt, loop) : null;
+    const quietEnough = Boolean(merge?.typicalGapMs) && merge.quietMs >= Math.max(3 * merge.typicalGapMs, 60 * 60 * 1000);
+    // A pause longer than its usual gap before the merge: an alert that clears between bursts always stopped "before" it.
+    const stoppedBefore = Boolean(merge) && merge.stoppedBeforeMs > Math.max(merge.typicalGapMs, 60 * 60 * 1000);
+    const mergedHeadline = !merge
+      ? 'PR merged — mark fixed after it’s deployed'
+      : merge.firedAgainAt
+      ? `PR merged, but the alert fired again ${spanText((timeMs(merge.firedAgainAt) || 0) - (timeMs(pr.endedAt) || 0))} later`
+      : merge.stillFiring
+      ? 'PR merged — the alert is still firing'
+      : stoppedBefore
+      ? `PR merged — quiet ${spanText(merge.quietMs)}, but it had stopped before the merge`
+      : quietEnough
+      ? `Likely fixed — quiet ${spanText(merge.quietMs)} since the PR merged`
+      : `PR merged — quiet ${spanText(merge.quietMs)} so far`;
+    const mergedLines = merge
+      ? [
+          merge.typicalGapMs ? `Before the merge it fired about every ${spanText(merge.typicalGapMs)}.` : '',
+          stoppedBefore ? `It had already stopped ${spanText(merge.stoppedBeforeMs)} before the merge, so the quiet may not be this PR’s doing.` : '',
+          merge.firedAgainAt || merge.stillFiring
+            ? 'The change may not be deployed yet, or it did not fix the cause.'
+            : 'Mark it fixed once the change is deployed.',
+        ].filter(Boolean)
+      : [];
     where =
       phase.key === 'pr_merged'
         ? {
             key: 'pr-merged',
-            tone: 'success',
-            headline: 'PR merged — mark fixed after it’s deployed',
+            tone: merge?.firedAgainAt || merge?.stillFiring ? 'warning' : stoppedBefore ? 'neutral' : 'success',
+            headline: mergedHeadline,
+            lines: mergedLines,
             detail: (
               <>
                 {currentTitle ? `${currentTitle} · ` : ''}
@@ -1721,19 +1872,21 @@ const RemediationLoopPanel = ({
                 {prLink}
               </>
             ),
-            action:
-              prOption >= 1 && prOption <= options.length ? (
-                <Button
-                  tone='primary'
-                  size='xs'
-                  onClick={() => markDone(prOption, options[prOption - 1])}
-                  loading={marking === prOption}
-                  disabled={!canAct || Boolean(marking)}
-                  data-testid='remediation-loop-pr-mark-fixed'
-                >
-                  Mark fixed
-                </Button>
-              ) : null,
+            // Fired again after the merge: the fix is in doubt, so the next step is a re-check, not marking it fixed.
+            action: merge?.firedAgainAt ? (
+              askButton('recheck', 'Re-check the fix', 'remediation-loop-pr-merged-recheck')
+            ) : prOption >= 1 && prOption <= options.length ? (
+              <Button
+                tone='primary'
+                size='xs'
+                onClick={() => markDone(prOption, options[prOption - 1])}
+                loading={marking === prOption}
+                disabled={!canAct || Boolean(marking)}
+                data-testid='remediation-loop-pr-mark-fixed'
+              >
+                Mark fixed
+              </Button>
+            ) : null,
           }
         : phase.key === 'pr_closed'
         ? {
@@ -1790,15 +1943,23 @@ const RemediationLoopPanel = ({
   } else if (currentRun && ['fixed', 'cleared_before_change'].includes(phase.key)) {
     // The verdict is a suggestion: a person confirms it and resolves the event.
     const clearedBefore = phase.key === 'cleared_before_change';
+    // A mitigation that held only bought time: the step after it fixes the cause.
+    const boughtTime = attemptedMitigation && Boolean(nextStep);
     where = {
       key: 'likely-fixed',
-      tone: 'success',
-      headline: clearedBefore ? 'Cleared before the change' : `Likely fixed${currentTitle ? `: ${currentTitle}` : ''}`,
+      tone: boughtTime ? 'info' : 'success',
+      headline: boughtTime
+        ? `Bought time${currentTitle ? `: ${currentTitle}` : ''}`
+        : clearedBefore
+        ? 'Cleared before the change'
+        : `Likely fixed${currentTitle ? `: ${currentTitle}` : ''}`,
       lines: [
+        boughtTime ? 'This step is a mitigation: the cause is still there until the next step.' : '',
         phase.reason ? `${phase.reason.charAt(0).toUpperCase()}${phase.reason.slice(1)}.` : '',
         `Based on the alert’s own firings: ${assistantLabel} did not check that the alert’s monitoring is healthy.`,
         canAct ? '' : 'A person with write access resolves the event.',
       ].filter(Boolean),
+      body: nextStepEl,
       detail: resolveState.error ? (
         <Box component='span' sx={{ color: 'var(--ds-red-600)' }} data-testid='remediation-loop-resolve-error'>
           {resolveState.error}
@@ -1808,7 +1969,7 @@ const RemediationLoopPanel = ({
       ),
       action: canAct ? (
         <Button
-          tone='primary'
+          tone={boughtTime ? 'secondary' : 'primary'}
           size='xs'
           onClick={() => confirmResolve(currentRun)}
           disabled={resolveState.sending}
@@ -1819,6 +1980,62 @@ const RemediationLoopPanel = ({
         </Button>
       ) : null,
     };
+  } else if (currentRun && phase.key === 'refused') {
+    // The executor was refused permission, so the step is the person's: they run the command with access that allows
+    // it and mark it done, or run it again once that access is granted. Either way the alert is re-checked.
+    const n = recorded?.row === currentRun ? recorded.option : 0;
+    const action = n >= 1 && n <= options.length ? options[n - 1] : null;
+    const command = trimmed(readData(currentRun).command) || trimmed(currentRun.type_reference_id);
+    where = {
+      key: 'refused',
+      tone: 'warning',
+      headline: `Needs you — ${assistantLabel} isn’t allowed to make this change`,
+      lines: [
+        phase.reason ? (
+          <Box component='span' key='reason' sx={{ overflowWrap: 'anywhere' }} data-testid='remediation-loop-refused-reason'>
+            {phase.reason}
+          </Box>
+        ) : (
+          ''
+        ),
+        `Run it with access that allows it, then mark it done: ${assistantLabel} re-checks the alert. Or run it again once that access is granted.`,
+      ].filter(Boolean),
+      body: command ? <CommandBlock command={command} /> : null,
+      detail:
+        pickError.option === n && pickError.message ? (
+          <Box component='span' sx={{ color: 'var(--ds-red-600)' }} data-testid='remediation-loop-refused-error'>
+            {pickError.message}
+          </Box>
+        ) : currentTitle ? (
+          `Attempt: ${currentTitle}`
+        ) : (
+          ''
+        ),
+      action:
+        canAct && action ? (
+          <Box sx={{ display: 'flex', gap: 'var(--ds-space-2)', flexWrap: 'wrap' }}>
+            <Button
+              tone='primary'
+              size='xs'
+              onClick={() => markDone(n, action)}
+              loading={marking === n}
+              disabled={Boolean(marking) || Boolean(picked?.sending)}
+              data-testid='remediation-loop-refused-mark-done'
+            >
+              I ran it
+            </Button>
+            <Button
+              tone='secondary'
+              size='xs'
+              onClick={() => goWith(n, action)}
+              disabled={Boolean(marking) || Boolean(picked?.sending) || busy}
+              data-testid='remediation-loop-refused-run-again'
+            >
+              {picked?.sending ? `Asking ${assistantLabel}…` : 'Run again'}
+            </Button>
+          </Box>
+        ) : null,
+    };
   } else if (currentRun && (phase.key === 'not_fixed' || phase.key === 'unclear')) {
     where = {
       key: phase.key,
@@ -1828,13 +2045,15 @@ const RemediationLoopPanel = ({
           ? `Not fixed — ${phase.reason || 'the alert is still firing after the change'}`
           : `Couldn’t confirm the fix — ${phase.reason || 'it is not known whether the change worked'}`,
       detail: currentTitle ? `Attempt: ${currentTitle}` : '',
-      action: askButton('recheck', 'Re-check the fix', 'remediation-loop-recheck-plan'),
+      body: nextStepEl,
+      action: askButton('recheck', 'Re-check the fix', 'remediation-loop-recheck-plan', nextStep ? 'secondary' : 'primary'),
     };
   } else if (currentRun && phase.key === 'checked') {
     where = {
       key: 'checked',
       headline: `${assistantLabel} checked the change${phase.reason ? ` — ${phase.reason}` : ''}`,
       detail: currentTitle ? `Attempt: ${currentTitle}` : '',
+      body: nextStepEl,
       action: askButton('recheck', 'Re-check the fix', 'remediation-loop-recheck-plan', 'secondary'),
     };
   } else if (currentRun && phase.key === 'needs_human') {
@@ -1843,6 +2062,7 @@ const RemediationLoopPanel = ({
       tone: 'warning',
       headline: `${assistantLabel} needs a person${phase.reason ? ` — ${phase.reason}` : ''}`,
       detail: currentTitle ? `Attempt: ${currentTitle}` : '',
+      body: nextStepEl,
       action: (
         <Button tone='primary' size='xs' onClick={() => openChat('')} data-testid='remediation-loop-needs-human-chat'>
           Open the conversation
@@ -1895,7 +2115,15 @@ const RemediationLoopPanel = ({
           ? 'Cause is in code — fix needs a change'
           : 'The fix is a change made outside the cluster'
         : fixOptionsName(remediation, loop),
-      detail: [`${options.length} ${options.length === 1 ? 'option' : 'options'} below`, stillFiring].filter(Boolean).join(' · '),
+      detail: [
+        // One chain of steps is one change made in order, not options to choose from.
+        steps[0] && steps.every((x) => x && x.chain === steps[0].chain)
+          ? `${options.length} steps below, in order`
+          : `${options.length} ${options.length === 1 ? 'option' : 'options'} below`,
+        stillFiring,
+      ]
+        .filter(Boolean)
+        .join(' · '),
       ...(refreshIdle
         ? {
             lines: [
@@ -1951,6 +2179,7 @@ const RemediationLoopPanel = ({
   const wholeCard = ['approval', 'approval-slack', 'resolved'].includes(where.key);
   const collapsed = Boolean(chosen) || resolved || wholeCard;
   const chosenTitle = chosen ? titleOfOption(chosen.option) : '';
+  const tried = triedOptions(remediation, resolutions);
   const chosenPhase = recorded ? runPhase(recorded.row) : null;
   const chosenChip = resolved
     ? resultChip('fixed', assistantLabel)
@@ -1982,12 +2211,20 @@ const RemediationLoopPanel = ({
             i + 1 === chosen.option ? (
               <Box key={i} sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)' }} data-testid='remediation-loop-chosen'>
                 <Box component='span' sx={headSx}>
-                  {optionTitle(a)}
+                  {stepTitle(i + 1)}
                 </Box>
                 {chosenChip ? <Label tone={chosenChip.tone} size='sm' text={chosenChip.text} /> : null}
               </Box>
             ) : (
-              <Box key={i} sx={hintSx} data-testid='remediation-loop-not-chosen'>{`${optionTitle(a)} · not chosen`}</Box>
+              <Box key={i} sx={hintSx} data-testid={steps[i] ? 'remediation-loop-step' : 'remediation-loop-not-chosen'}>{`${stepTitle(
+                i + 1
+              )} · ${stepNote({
+                options,
+                n: i + 1,
+                chosen: chosen.option,
+                next: nextStep,
+                tried,
+              })}`}</Box>
             )
           )}
           {!resolved ? (
@@ -2010,8 +2247,10 @@ const RemediationLoopPanel = ({
               <OptionRow
                 index={i + 1}
                 action={a}
+                label={steps[i] ? stepTitle(i + 1) : undefined}
+                note={steps[i]?.prev ? `after step ${steps[i].step - 1}` : undefined}
                 accountId={accountId}
-                showAsk={picking}
+                showAsk={picking && pickableStep(options, i + 1)}
                 showConfidence={distinctConfidence && confidences[i] !== 50}
                 disabled={Boolean(goDisabledReason) || Boolean(picked?.sending)}
                 sending={picked?.sending === true && picked.option === i + 1}
@@ -2053,11 +2292,17 @@ const RemediationLoopPanel = ({
         data-testid='remediation-loop-options'
       >
         {collapsed ? (
-          <Box>
+          // The line names the chosen option, which can be long: it is cut to the card's width, not run past it.
+          <Box
+            sx={{ minWidth: 0, '& button': { maxWidth: '100%', justifyContent: 'flex-start' }, '& button > span': { display: 'flex', minWidth: 0 } }}
+          >
             <Button tone='ghost' size='xs' onClick={() => setPlanOpen((v) => !v)} aria-expanded={planOpen} data-testid='remediation-loop-plan-toggle'>
-              {`${fixOptionsName(remediation, loop)}${chosenTitle ? ` · ${chosenTitle}` : ''}${
-                hardening.length ? ` · ${hardening.length} hardening ${hardening.length === 1 ? 'idea' : 'ideas'}` : ''
-              }${planTag ? ` · ${planTag}` : ''} ${planOpen ? '▾' : '▸'}`}
+              <Box component='span' sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {`${fixOptionsName(remediation, loop)}${chosenTitle ? ` · ${chosenTitle}` : ''}${
+                  hardening.length ? ` · ${hardening.length} hardening ${hardening.length === 1 ? 'idea' : 'ideas'}` : ''
+                }${planTag ? ` · ${planTag}` : ''}`}
+              </Box>
+              {` ${planOpen ? '▾' : '▸'}`}
             </Button>
           </Box>
         ) : (
@@ -2121,7 +2366,7 @@ const RemediationLoopPanel = ({
             }}
             data-testid='remediation-loop-status'
           >
-            {where.spinner ? <CircularProgress size={14} thickness={5} /> : null}
+            {where.spinner && !where.detail ? <CircularProgress size={14} thickness={5} /> : null}
             <Box component='span'>{where.headline}</Box>
           </Box>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-1)', flexShrink: 0 }}>
@@ -2151,9 +2396,11 @@ const RemediationLoopPanel = ({
             {headerExtras}
           </Box>
         </Box>
+        {/* The spinner sits on the line saying what is under way, so the headline lines up with the text below it. */}
         {where.detail ? (
-          <Box sx={hintSx} data-testid='remediation-loop-where-detail'>
-            {where.detail}
+          <Box sx={{ ...hintSx, display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)' }} data-testid='remediation-loop-where-detail'>
+            {where.spinner ? <CircularProgress size={12} thickness={5} data-testid='remediation-loop-spinner' /> : null}
+            <Box component='span'>{where.detail}</Box>
           </Box>
         ) : null}
         {(where.lines || []).map((line, i) => (
@@ -2210,26 +2457,33 @@ const RemediationLoopPanel = ({
         </Box>
       ) : null}
       {showTimeline ? (
-        <Box
-          sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row-reverse' }, alignItems: { md: 'flex-start' }, gap: 'var(--ds-space-5)' }}
-          data-testid='remediation-loop-columns'
-        >
+        // Side by side only when the panel itself is wide enough (the chat drawer narrows it at any screen size):
+        // narrower, the actions stack on top of the timeline.
+        <Box sx={{ containerType: 'inline-size' }}>
           <Box
             sx={{
-              flex: { md: '0 0 60%' },
-              minWidth: 0,
               display: 'flex',
               flexDirection: 'column',
-              gap: 'var(--ds-space-4)',
-              position: { md: 'sticky' },
-              top: { md: 'var(--ds-space-4)' },
+              gap: 'var(--ds-space-5)',
+              '@container (min-width: 760px)': { flexDirection: 'row-reverse', alignItems: 'flex-start' },
             }}
-            data-testid='remediation-loop-actions-column'
+            data-testid='remediation-loop-columns'
           >
-            {whereEl}
-          </Box>
-          <Box sx={{ flex: { md: '1 1 40%' }, minWidth: 0 }} data-testid='remediation-loop-timeline-column'>
-            <TimelineList items={timeline} onOpenChat={() => openChat('')} onOpenEvent={onOpenEvent} />
+            <Box
+              sx={{
+                minWidth: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 'var(--ds-space-4)',
+                '@container (min-width: 760px)': { flex: '0 0 60%', position: 'sticky', top: 'var(--ds-space-4)' },
+              }}
+              data-testid='remediation-loop-actions-column'
+            >
+              {whereEl}
+            </Box>
+            <Box sx={{ minWidth: 0, '@container (min-width: 760px)': { flex: '1 1 40%' } }} data-testid='remediation-loop-timeline-column'>
+              <TimelineList items={timeline} onOpenChat={() => openChat('')} onOpenEvent={onOpenEvent} />
+            </Box>
           </Box>
         </Box>
       ) : (

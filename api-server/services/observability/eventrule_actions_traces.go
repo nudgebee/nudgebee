@@ -1420,6 +1420,11 @@ func (a *observabilityTracesAction) autoExecuteByWorkload(ctx playbooks.Playbook
 	}
 
 	var finalSpans []common.OpenTelemetryTrace
+	// Set only when no error spans are found: the slowest requests the
+	// workload served, every span under each, how many spans were read to pick
+	// them, and the recent sample on its own.
+	var slowRoots, slowSpans, recentSpans []common.OpenTelemetryTrace
+	var slowSampled int
 
 	if len(errorSpans) > 0 {
 		// Phase 2: expand by trace_id to bring in the full call graph for each error trace.
@@ -1443,9 +1448,25 @@ func (a *observabilityTracesAction) autoExecuteByWorkload(ctx playbooks.Playbook
 			return nil, fbErr
 		}
 		finalSpans = fallbackRes.Traces
+		recentSpans = fallbackRes.Traces
 		sourceRes = fallbackRes
-		ctx.GetLogger().Info("traces auto action: no error spans found, using recent-sample fallback",
-			"workload", workloadName, "namespace", namespace, "spans", len(finalSpans))
+
+		// The slowest requests, every span under each, go first: with no errors, they
+		// are where a latency cause shows. The recent sample stays behind them
+		// for the attribute-trend insight, which reads it.
+		var slowRes TracesResult
+		var slowErr error
+		slowRoots, slowSpans, slowRes, slowErr = a.querySlowestRequestTraces(reqCtx, ctx.GetAccountId(), workloadName, namespace, startTime, endTime)
+		if slowErr != nil {
+			ctx.GetLogger().Warn("traces auto action: slowest-request query failed, keeping recent sample only", "error", slowErr)
+		} else if len(slowRoots) > 0 {
+			finalSpans = mergeSpansDedup(slowSpans, finalSpans)
+			slowSampled = len(slowRes.Traces)
+			sourceRes = slowRes
+			queryMode = "slowest_requests_plus_recent_sample"
+		}
+		ctx.GetLogger().Info("traces auto action: no error spans found, using slowest requests and recent sample",
+			"workload", workloadName, "namespace", namespace, "slow_requests", len(slowRoots), "spans", len(finalSpans))
 	}
 
 	if len(finalSpans) == 0 {
@@ -1467,7 +1488,14 @@ func (a *observabilityTracesAction) autoExecuteByWorkload(ctx playbooks.Playbook
 
 	traceRows := convertOTelTracesToMapRows(finalSpans)
 	insights := traceHandleTracesInsight(traceRows)
-	insights = append(insights, spanAttributeTrendInsights(finalSpans)...)
+	// A trend is read across a window's requests in time order; the slowest
+	// requests are picked by duration, and pooling them in would make or break
+	// one, so in that mode it reads the recent sample alone.
+	trendSpans := finalSpans
+	if queryMode == "slowest_requests_plus_recent_sample" {
+		trendSpans = recentSpans
+	}
+	insights = append(insights, spanAttributeTrendInsights(trendSpans)...)
 
 	// Say so when this is the phase-3 sample rather than error spans.
 	// Unlabelled, a card of 23 arbitrary healthy spans reads as the evidence for
@@ -1478,12 +1506,25 @@ func (a *observabilityTracesAction) autoExecuteByWorkload(ctx playbooks.Playbook
 	// (an OOM) is carried by exactly these spans, and "not traces of the
 	// failure" made the investigation of event 07f70dc8 skip the spans that held
 	// its cause.
-	if queryMode == "fallback_recent_sample" {
+	switch queryMode {
+	case "fallback_recent_sample":
 		insights = append([]playbooks.PlaybookActionResponseInsight{{
 			Message: "No error spans were found for " + workloadName + " in this window. " +
 				"The spans below are its most recent requests from the same window.",
 			Severity: "Info",
 		}}, insights...)
+	case "slowest_requests_plus_recent_sample":
+		lead := []playbooks.PlaybookActionResponseInsight{{
+			Message: fmt.Sprintf("No error spans were found for %s in this window. "+
+				"The spans below start with every span of the %d slowest requests it served (of %d of its spans read, longest first), "+
+				"then its most recent requests. A span's own time is its duration minus the calls it made.",
+				workloadName, len(slowRoots), slowSampled),
+			Severity: "Info",
+		}}
+		if in, ok := slowRequestTimeInsight(workloadName, slowRoots, slowSpans); ok {
+			lead = append(lead, in)
+		}
+		insights = append(lead, insights...)
 	}
 
 	metadata := map[string]any{

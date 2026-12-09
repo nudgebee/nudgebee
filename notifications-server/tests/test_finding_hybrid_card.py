@@ -8,6 +8,7 @@ a duplicate heading), and no attachment may carry blocks/footer/ts (Slack's
 import json
 from types import SimpleNamespace
 
+import pytest
 import requests
 
 import notifications_server.services.actions_common as actions_common
@@ -455,7 +456,15 @@ class TestAskNubiAnalyse:
     card with a bare "OK", because the handler never re-sent the card's
     content and ran the LLM call synchronously past Slack's ack window."""
 
-    def test_click_marks_card_analyzing_and_defers_analysis(self, monkeypatch):
+    @pytest.fixture(autouse=True)
+    def started(self, monkeypatch):
+        """Records analyses the handler starts, instead of starting their threads."""
+        started = []
+        monkeypatch.setattr(actions_common, "_start_event_analysis", started.append)
+        monkeypatch.setattr(actions_common, "_active_event_analyses", 0)
+        return started
+
+    def test_click_marks_card_analyzing_and_defers_analysis(self, monkeypatch, started):
         # user_id lookup / cache write / reaction are deliberately NOT done
         # here (they moved into the background task) -- this handler's only
         # job before returning is pinning the card, as fast as possible.
@@ -473,8 +482,7 @@ class TestAskNubiAnalyse:
         )
         service = _ask_nubi_service_with(common_service, event_service=None)
 
-        scheduled = {}
-        background_tasks = SimpleNamespace(add_task=lambda fn: scheduled.setdefault("fn", fn))
+        background_tasks = SimpleNamespace()
         action_params = {"tenant_id": "tenant-1", "event_id": "find-77", "cluster_id": "acc-1"}
 
         service.handle_event_analysis_call("C1", "T1", "U1", "u@x.com", data, action_params, background_tasks)
@@ -484,7 +492,78 @@ class TestAskNubiAnalyse:
         assert "Analyzing" in updated["text"]
         # The card is never left for Slack's default fallback to replace with "OK",
         # and the slow LLM call is deferred rather than run synchronously.
-        assert "fn" in scheduled
+        assert len(started) == 1
+        assert actions_common._active_event_analyses == 1  # held until the analysis thread ends
+
+    def test_click_past_the_cap_is_refused_without_touching_the_card(self, monkeypatch, started):
+        monkeypatch.setattr(
+            actions_common, "_active_event_analyses", actions_common.settings.slack.event_analysis_max_pollers
+        )
+        calls = {}
+        common_service = SimpleNamespace(
+            update_slack_message_attachments=lambda *a: calls.setdefault("update", a),
+            slack_reply_in_thread=lambda ch, team, ts, msg: calls.setdefault("reply", msg),
+            app_id="A0BMNEUDJMA",
+        )
+        service = _ask_nubi_service_with(common_service, event_service=None)
+        _, _, (attachment,) = _render(_finding())
+        data = {"message": {"ts": "111.222", "thread_ts": "111.222", "attachments": [attachment]}}
+        action_params = {"tenant_id": "tenant-1", "event_id": "find-77", "cluster_id": "acc-1"}
+
+        service.handle_event_analysis_call("C1", "T1", "U1", "u@x.com", data, action_params, SimpleNamespace())
+
+        assert started == []
+        assert "update" not in calls  # never stamped "Analyzing..." with nothing behind it
+        assert "analyzing a lot of alerts" in calls["reply"]
+
+    def test_slot_is_released_when_the_click_fails_before_the_analysis_starts(self, monkeypatch, started):
+        def fail(*a):
+            raise RuntimeError("slack down")
+
+        common_service = SimpleNamespace(
+            update_slack_message_attachments=fail,
+            slack_reply_in_thread=lambda *a: None,
+            app_id="A0BMNEUDJMA",
+        )
+        service = _ask_nubi_service_with(common_service, event_service=None)
+        _, _, (attachment,) = _render(_finding())
+        data = {"message": {"ts": "111.222", "thread_ts": "111.222", "attachments": [attachment]}}
+        action_params = {"tenant_id": "tenant-1", "event_id": "find-77", "cluster_id": "acc-1"}
+
+        service.handle_event_analysis_call("C1", "T1", "U1", "u@x.com", data, action_params, SimpleNamespace())
+
+        assert started == []
+        assert actions_common._active_event_analyses == 0
+
+    def test_analysis_thread_releases_its_slot_even_when_it_fails(self, monkeypatch):
+        monkeypatch.setattr(actions_common, "_active_event_analyses", 1)
+
+        def boom():
+            raise RuntimeError("analysis crashed")
+
+        with pytest.raises(RuntimeError):
+            actions_common._run_reserved_event_analysis(boom)
+        assert actions_common._active_event_analyses == 0
+
+    def test_slow_kickoff_hands_the_analysis_to_the_poller(self, monkeypatch):
+        def slow(**kwargs):
+            raise requests.ReadTimeout("llm-server took too long")
+
+        calls, _ = _run_background(monkeypatch, analysis_result=None, analyze=slow)
+
+        assert calls.get("poller_started") is True
+        assert "thread" not in calls  # no "something went wrong" reply
+
+    def test_kickoff_call_is_bounded(self, monkeypatch):
+        seen = {}
+
+        def analyze(**kwargs):
+            seen.update(kwargs)
+            return {"status": "COMPLETED"}
+
+        _run_background(monkeypatch, analysis_result=None, analyze=analyze)
+
+        assert seen["timeout"] == actions_common._EVENT_ANALYSIS_KICKOFF_TIMEOUT_SECONDS
 
     def test_resolves_app_id_from_tenant_id_when_click_gave_none(self, monkeypatch):
         # Regression: a real legacy interactive_message click never carries
@@ -510,7 +589,7 @@ class TestAskNubiAnalyse:
             app_id=None,
         )
         service = _ask_nubi_service_with(common_service, event_service=None)
-        background_tasks = SimpleNamespace(add_task=lambda fn: None)
+        background_tasks = SimpleNamespace()
         action_params = {"tenant_id": "tenant-1", "event_id": "find-77", "cluster_id": "acc-1"}
 
         service.handle_event_analysis_call("C1", "T1", "U1", "u@x.com", data, action_params, background_tasks)
@@ -540,7 +619,7 @@ class TestAskNubiAnalyse:
             app_id=None,
         )
         service = _ask_nubi_service_with(common_service, event_service=None)
-        background_tasks = SimpleNamespace(add_task=lambda fn: None)
+        background_tasks = SimpleNamespace()
         action_params = {"tenant_id": "tenant-1", "event_id": "find-77", "cluster_id": "acc-1"}
 
         service.handle_event_analysis_call("C1", "T1", "U1", "u@x.com", data, action_params, background_tasks)
@@ -566,7 +645,7 @@ class TestAskNubiAnalyse:
             app_id="A_ALREADY_KNOWN",
         )
         service = _ask_nubi_service_with(common_service, event_service=None)
-        background_tasks = SimpleNamespace(add_task=lambda fn: None)
+        background_tasks = SimpleNamespace()
         action_params = {"tenant_id": "tenant-1", "event_id": "find-77", "cluster_id": "acc-1"}
 
         service.handle_event_analysis_call("C1", "T1", "U1", "u@x.com", data, action_params, background_tasks)
@@ -1469,3 +1548,23 @@ class TestEventAnalysisPoller:
         ]
         result = actions_common._with_status_line(attachments, None)
         assert result[0]["text"] == "para one\n\npara two\nSuppressed by <@U2>"
+
+
+def test_a_started_analysis_releases_its_slot_when_it_ends(monkeypatch):
+    """The real thread wiring: the analysis runs through the wrapper that frees its slot."""
+    monkeypatch.setattr(actions_common, "_active_event_analyses", 1)
+    ran = []
+
+    class InlineThread:
+        def __init__(self, target, args, daemon):
+            self.target, self.args = target, args
+
+        def start(self):
+            self.target(*self.args)
+
+    monkeypatch.setattr(actions_common.threading, "Thread", InlineThread)
+
+    actions_common._start_event_analysis(lambda: ran.append(True))
+
+    assert ran == [True]
+    assert actions_common._active_event_analyses == 0

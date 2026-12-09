@@ -9,6 +9,7 @@ from rag.qdrant.client import get_qdrant_client
 from rag.qdrant.client import list_collections_optimized
 from rag.core import replica_broadcast
 from rag.core.documents import source_store
+from rag.core.log_fields import describe_query
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +190,8 @@ def query_collection(collection_name: str, query: str, limit=10) -> List[str] | 
     Returns:
         List of document strings, or None if collection not found
     """
-    logger.info(f"Querying collection {collection_name} with query: {query}")
+    logger.info(f"Querying collection {collection_name} with query {describe_query(query)}")
+    logger.debug(f"Query text: {query}")
 
     try:
         from rag.core.metadata_cache import get_metadata_cache

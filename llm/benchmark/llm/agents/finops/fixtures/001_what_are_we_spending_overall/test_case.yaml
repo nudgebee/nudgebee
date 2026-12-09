@@ -1,7 +1,7 @@
 user_prompt: "What are we spending across our cloud accounts this month?"
 expected_output:
   - |
-    The answer should lead with a headline of total monthly cloud spend in dollars
+    The answer should lead with a headline of total monthly cloud spend in the account's billing currency
     (e.g. "Your cloud spend is $X/month, up/down Y% from last month") followed by
     a per-account or per-service breakdown table with current spend, previous
     period spend, and percentage change. Cite [spend_summary] at the table

@@ -1,6 +1,7 @@
 package gcloud
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -227,4 +228,26 @@ func TestConvertWebhookIncidentRejectsInvalidPayload(t *testing.T) {
 
 	_, err = ConvertWebhookIncident(nil, account, []byte(`{"incident":{"incident_id":"  "}}`))
 	assert.Error(t, err)
+}
+
+// A firing the webhook stored must be the one the poll's closed copy names, or
+// the copy is stored as a second row of the same firing.
+func TestClearedIncidentMatchesTheFiringTheWebhookStored(t *testing.T) {
+	for _, tc := range webhookParityCases {
+		t.Run(tc.name, func(t *testing.T) {
+			pushed, err := ConvertWebhookIncident(providers.NewCloudProviderContext(context.Background()), providers.Account{AccountNumber: "example-project"}, []byte(tc.webhook))
+			require.NoError(t, err)
+
+			var alert Alert
+			require.NoError(t, json.Unmarshal([]byte(tc.alert), &alert))
+			alert.State = AlertStateClosed
+			alert.CloseTime = "2026-09-29T09:00:00Z"
+			events := convertIncidents([]*Alert{&alert})
+
+			records := clearedIncidentRecords([]*Alert{&alert}, events)
+
+			require.Len(t, records, 1)
+			assert.Equal(t, pushed.FiringFindingID(), records[0].FiringFindingID())
+		})
+	}
 }

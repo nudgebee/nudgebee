@@ -9,6 +9,7 @@ import (
 	"nudgebee/llm/workspace"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -253,23 +254,76 @@ func isCloudMetricRead(spec cloudMetricReadSpec, command string) bool {
 	if err != nil || len(args) == 0 || !strings.EqualFold(args[0], spec.binary) {
 		return false
 	}
-	var positional []string
-	for i := 1; i < len(args); i++ {
-		a := args[i]
-		if strings.HasPrefix(a, "-") {
-			if !strings.Contains(a, "=") && spec.valueFlags[strings.ToLower(a)] {
-				i++
-			}
-			continue
-		}
-		positional = append(positional, strings.ToLower(a))
-	}
+	positional := cliPositionals(spec.valueFlags, args[1:])
 	for _, path := range spec.paths {
 		if len(positional) >= len(path) && slices.Equal(positional[:len(path)], path) {
 			return true
 		}
 	}
 	return false
+}
+
+// cliPositionals returns args' positional tokens, lowercased, skipping flags and
+// the values of valueFlags.
+func cliPositionals(valueFlags map[string]bool, args []string) []string {
+	var positional []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "-") {
+			if !strings.Contains(a, "=") && valueFlags[strings.ToLower(a)] {
+				i++
+			}
+			continue
+		}
+		positional = append(positional, strings.ToLower(a))
+	}
+	return positional
+}
+
+// awsLogsTimeUnits is the unit each aws logs command takes for --start-time and --end-time.
+var awsLogsTimeUnits = map[string]time.Duration{
+	"filter-log-events": time.Millisecond,
+	"get-log-events":    time.Millisecond,
+	"start-query":       time.Second,
+}
+
+// AwsLogsEpochTimes rewrites ISO 8601 --start-time/--end-time values on aws logs
+// commands (argv without the leading "aws") to the epoch number the CLI takes,
+// since [[Time:…]] macros expand to ISO 8601 (#42167).
+func AwsLogsEpochTimes(argv []string) []string {
+	positional := cliPositionals(awsMetricRead.valueFlags, argv)
+	if len(positional) < 2 || positional[0] != "logs" {
+		return argv
+	}
+	unit, ok := awsLogsTimeUnits[positional[1]]
+	if !ok {
+		return argv
+	}
+	out := slices.Clone(argv)
+	for i, arg := range out {
+		flag, value, inline := strings.Cut(arg, "=")
+		if flag != "--start-time" && flag != "--end-time" {
+			continue
+		}
+		if !inline && i+1 < len(out) {
+			value = out[i+1]
+		}
+		at, err := time.Parse(time.RFC3339, value)
+		if err != nil {
+			continue
+		}
+		n := at.Unix()
+		if unit == time.Millisecond {
+			n = at.UnixMilli()
+		}
+		epoch := strconv.FormatInt(n, 10)
+		if inline {
+			out[i] = flag + "=" + epoch
+		} else {
+			out[i+1] = epoch
+		}
+	}
+	return out
 }
 
 // saveCloudMetricRead saves the raw JSON stdout of a successful metric read to the

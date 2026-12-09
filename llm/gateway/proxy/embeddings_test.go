@@ -40,6 +40,7 @@ func TestHandleEmbeddings_UnresolvableModelIs400(t *testing.T) {
 	require.Len(t, sink.Events(), 1)
 	assert.Equal(t, 400, sink.Events()[0].StatusCode)
 	assert.Contains(t, sink.Events()[0].Attributes, "unknown_model")
+	assert.Empty(t, sink.Events()[0].Provider, "no provider was resolved, so none is recorded")
 }
 
 func TestHandleEmbeddings_SubstitutionDispatchesToTargetProvider(t *testing.T) {

@@ -43,7 +43,7 @@ import RemoveCircleOutlineIcon from '@mui/icons-material/RemoveCircleOutline';
 import Heading from '@components/common/Heading';
 import Text from '@shared/format/Text';
 import DownloadButton from '@shared/buttons/DownloadButton';
-import { DEFAULT_TITLE, getNubiIconUrl } from '@hooks/useTenantBranding';
+import { getNubiIconUrl, toAssistantLabel, useBrandingConfig } from '@hooks/useTenantBranding';
 import Tooltip from '@ui/Tooltip';
 const KubernetesLogs = dynamic(() => import('@components/k8s/details/KubernetesLogs'));
 import { FiArrowRight } from 'react-icons/fi';
@@ -2263,6 +2263,7 @@ KubernetesReplicaTrend.propTypes = {
 };
 
 export const KubernetesPodProfilerHistory = ({ accountId, query }) => {
+  const assistantLabel = toAssistantLabel(useBrandingConfig().assistantName);
   const [showLoading, setShowLoading] = useState(false);
   const [data, setData] = useState([]);
 
@@ -2460,18 +2461,18 @@ export const KubernetesPodProfilerHistory = ({ accountId, query }) => {
               },
               {
                 component: showNubeIcon && (
-                  <Tooltip title={`Ask ${DEFAULT_TITLE} for analysis`}>
+                  <Tooltip title={`Ask ${assistantLabel} for analysis`}>
                     <Box sx={{ display: 'inline-flex', mr: ds.space[2] }}>
                       <DsButton
                         tone='secondary'
                         size='md'
                         composition='icon-only'
-                        aria-label={`Ask ${DEFAULT_TITLE}`}
+                        aria-label={`Ask ${assistantLabel}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           handleGenerateAnalysis(analysisType, { data: fileObject.downloadableData });
                         }}
-                        icon={<SafeIcon src={getNubiIconUrl()} width={24} height={24} alt={`Ask ${DEFAULT_TITLE}`} />}
+                        icon={<SafeIcon src={getNubiIconUrl()} width={24} height={24} alt={`Ask ${assistantLabel}`} />}
                       />
                     </Box>
                   </Tooltip>

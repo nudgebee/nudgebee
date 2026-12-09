@@ -163,3 +163,55 @@ func TestGenerateAndTrackLLMContent_ContinuesOnTruncation(t *testing.T) {
 	assert.Equal(t, "part one part two", resp.Choices[0].Content, "truncated response is continued and concatenated")
 	assert.Equal(t, 2, fake.callCount(), "one initial call plus one continuation")
 }
+
+// An early stop in the continuation loop (here an empty continuation chunk)
+// leaves a cut-off note on the answer instead of only logging it (#40199).
+func TestGenerateAndTrackLLMContent_EmptyContinuationMarksCutOff(t *testing.T) {
+	fake := &fakeLLMModel{turns: []fakeTurn{
+		{content: "part one", stopReason: "max_tokens"},
+		{content: "", stopReason: "max_tokens"},
+	}}
+	withFakeLLMModel(t, fake)
+
+	resp, err := GenerateAndTrackLLMContent(
+		llmOverrideContext(), "user", "", "conv", "msg", "agent", false,
+		[]llms.MessageContent{llms.TextParts(llms.ChatMessageTypeHuman, "write a long answer")},
+		false,
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, "part one"+continuationCutOffNote, resp.Choices[0].Content)
+}
+
+// When every continuation still stops at the output limit, the answer says it
+// may be incomplete.
+func TestGenerateAndTrackLLMContent_MaxContinuationsMarksCutOff(t *testing.T) {
+	fake := &fakeLLMModel{turns: []fakeTurn{{content: "chunk ", stopReason: "max_tokens"}}}
+	withFakeLLMModel(t, fake)
+
+	resp, err := GenerateAndTrackLLMContent(
+		llmOverrideContext(), "user", "", "conv", "msg", "agent", false,
+		[]llms.MessageContent{llms.TextParts(llms.ChatMessageTypeHuman, "write a long answer")},
+		false,
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, "chunk chunk chunk chunk "+continuationMaxReachedNote, resp.Choices[0].Content)
+	assert.Equal(t, 4, fake.callCount(), "one initial call plus three continuations")
+}
+
+func TestMarkSummarised(t *testing.T) {
+	first := markSummarised("a very long tool output", "short summary", 12000)
+	assert.Equal(t, "[message summarised to fit the context window: was ~12000 tokens]\nshort summary", first)
+
+	// Summarised again on a later pass: one note, still the first original size,
+	// even when the summariser copied the earlier note into its output.
+	second := markSummarised(first, first[:strings.Index(first, "\n")+1]+"shorter", 3000)
+	assert.Equal(t, "[message summarised to fit the context window: was ~12000 tokens]\nshorter", second)
+
+	// The summariser changed the newline after the copied note to a space.
+	spaced := markSummarised(first, "[message summarised to fit the context window: was ~12000 tokens]  shorter", 3000)
+	assert.Equal(t, "[message summarised to fit the context window: was ~12000 tokens]\nshorter", spaced)
+
+	assert.Equal(t, "[message summarised to fit the context window]\nsummary", markSummarised("x", "summary", 0))
+}

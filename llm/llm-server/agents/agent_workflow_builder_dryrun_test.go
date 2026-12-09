@@ -19,6 +19,7 @@ func dryRunBuilderCtx() *security.RequestContext {
 // toolDryRun must POST the inner definition to workflows/dry-run and surface the
 // per-task result so the editor assistant can verify/diagnose with real execution.
 func TestWorkflowBuilderAgent_ToolDryRun(t *testing.T) {
+	withAIDryRun(t, true)
 	var gotPath string
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +51,45 @@ func TestWorkflowBuilderAgent_ToolDryRun(t *testing.T) {
 }
 
 func TestWorkflowBuilderAgent_ToolDryRun_NotInitialized(t *testing.T) {
+	withAIDryRun(t, true)
 	agent := newWorkflowBuilderAgent("acct-1")
 	out := agent.toolDryRun(dryRunBuilderCtx(), nil)
 	assert.Contains(t, out, "not initialized")
+}
+
+// #42752: with the tenant flag off, the builder's prompts and tool list must not
+// offer a dry run that runbook-server will refuse.
+func TestWorkflowBuilderPrompts_DryRunFlagOff(t *testing.T) {
+	assert.Contains(t, getWorkflowToolDescriptions(true), "**dry_run**")
+	assert.NotContains(t, getWorkflowToolDescriptions(false), "dry_run")
+
+	for name, prompt := range map[string]string{
+		"read-only": buildReadOnlyPrompt("does this work?", "{}"),
+		"edit":      getEditSystemPrompt("", "", "", "{}"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			off := withoutBuilderDryRun(prompt)
+			assert.NotEqual(t, prompt, off, "the prompt's dry-run wording was found and replaced")
+			assert.NotRegexp(t, `(?i)dry[-_]run`, off, "a phrase changed upstream; update builderDryRunOff")
+			assert.Contains(t, off, "Dry run button in the automation editor")
+		})
+	}
+}
+
+// With the tenant flag off the builder's dry_run is not sent, and the model is told not to retry.
+func TestWorkflowBuilderAgent_ToolDryRun_FlagOff(t *testing.T) {
+	withAIDryRun(t, false)
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }))
+	defer srv.Close()
+	prev := config.Config.WorkflowServerEndpoint
+	config.Config.WorkflowServerEndpoint = srv.URL
+	defer func() { config.Config.WorkflowServerEndpoint = prev }()
+
+	agent := newWorkflowBuilderAgent("acct-1")
+	agent.state.WorkingWorkflow = map[string]interface{}{"definition": map[string]interface{}{"tasks": []interface{}{}}}
+	out := agent.toolDryRun(dryRunBuilderCtx(), nil)
+	assert.Contains(t, out, "Dry-run NOT started")
+	assert.Contains(t, out, "do not retry")
+	assert.False(t, called)
 }

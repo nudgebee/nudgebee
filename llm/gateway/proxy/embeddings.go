@@ -39,11 +39,11 @@ func (h *handler) handleEmbeddings(c *gin.Context) {
 		if errors.As(err, &maxErr) {
 			edgeerr.Write(c, edgeerr.OpenAI, http.StatusRequestEntityTooLarge, "request_too_large",
 				"request body exceeds the gateway limit")
-			h.recordReject(id, schemas.OpenAI, "", c.Request.Method, embeddingsPath, http.StatusRequestEntityTooLarge, "too_large", start)
+			h.recordReject(id, "", "", c.Request.Method, embeddingsPath, http.StatusRequestEntityTooLarge, "too_large", start)
 			return
 		}
 		edgeerr.Write(c, edgeerr.OpenAI, http.StatusBadRequest, "invalid_request", "could not read request body")
-		h.recordReject(id, schemas.OpenAI, "", c.Request.Method, embeddingsPath, http.StatusBadRequest, "bad_request", start)
+		h.recordReject(id, "", "", c.Request.Method, embeddingsPath, http.StatusBadRequest, "bad_request", start)
 		return
 	}
 
@@ -54,7 +54,7 @@ func (h *handler) handleEmbeddings(c *gin.Context) {
 	requestedModel, _, bodyOK := parseBody(body) // embeddings are never streamed
 	if !bodyOK {
 		edgeerr.Write(c, edgeerr.OpenAI, http.StatusBadRequest, "invalid_request", unreadableBodyMessage)
-		h.recordReject(identity, schemas.OpenAI, "", c.Request.Method, embeddingsPath, http.StatusBadRequest, "unreadable_body", start)
+		h.recordReject(identity, "", "", c.Request.Method, embeddingsPath, http.StatusBadRequest, "unreadable_body", start)
 		return
 	}
 	// A tenant's explicit model mapping selects its exact account before the built-in
@@ -80,7 +80,7 @@ func (h *handler) handleEmbeddings(c *gin.Context) {
 	} else {
 		edgeerr.Write(c, edgeerr.OpenAI, http.StatusBadRequest, "invalid_request",
 			`unknown or missing model; address it as "provider/model" (e.g. "openai/text-embedding-3-small") or a known model name`)
-		h.recordReject(identity, schemas.OpenAI, requestedModel, c.Request.Method, embeddingsPath, http.StatusBadRequest, "unknown_model", start)
+		h.recordReject(identity, "", requestedModel, c.Request.Method, embeddingsPath, http.StatusBadRequest, "unknown_model", start)
 		return
 	}
 
@@ -96,6 +96,7 @@ func (h *handler) handleEmbeddings(c *gin.Context) {
 	}
 	defer rc.ReleaseSlots()
 	rc.MappedModel = mappedModel
+	defer rc.releaseHold() // no-op once meter settled it
 	if stop, err := h.pipeline.Run(rc); err != nil {
 		slog.Error("proxy: embeddings pipeline error", "error", err, "provider", provider, "model", model)
 		edgeerr.Write(c, edgeerr.OpenAI, http.StatusInternalServerError, "gateway_error", "request pipeline error")
@@ -134,6 +135,7 @@ func (h *handler) handleEmbeddings(c *gin.Context) {
 		reqAttrs:  extractRequestAttributes(rc.Provider, rc.Body),
 		identity:  identity,
 		decision:  rc.Decision,
+		quotaHold: rc.quotaHold,
 	}
 	h.unaryEmbedding(c, bctx, rc, rm)
 }

@@ -5,7 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	"nudgebee/llm/security"
+	"nudgebee/llm/tools/core"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestMissRegionHint pins the empty-result message that bounds a live fallback to the
@@ -159,4 +165,40 @@ func TestCloudResourceFilters(t *testing.T) {
 	sql, args = cloudResourceFilters(CloudResourceSearchRequest{Region: "us-east-1"}, nil, nil, 2)
 	assert.Equal(t, " AND cr.region = $2", sql)
 	assert.Equal(t, []interface{}{"us-east-1"}, args)
+}
+
+// The search covers only the tenant accounts the caller can read, plus the
+// call's own account.
+func TestCloudResourceSearchOnlyReadableAccounts(t *testing.T) {
+	db, mock := mockMetastore(t)
+	defer func() { _ = db.Close() }()
+
+	nbCtx := core.NbToolContext{
+		AccountId: "own",
+		Ctx:       security.NewRequestContextForTenantAccountAdmin("tenant", "user", []string{"readable"}),
+	}
+	mock.ExpectQuery(`SELECT tenant FROM cloud_accounts`).WithArgs("own").
+		WillReturnRows(sqlmock.NewRows([]string{"tenant"}).AddRow("tenant"))
+	mock.ExpectQuery(`SELECT id::text FROM cloud_accounts WHERE tenant = \$1 AND status = 'active'`).WithArgs("tenant").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("own").AddRow("readable").AddRow("unreadable"))
+	mock.ExpectQuery(`ca.id = ANY\(\$2::uuid\[\]\)`).
+		WithArgs("tenant", pq.Array([]string{"own", "readable"}), "%orders%", "orders").
+		WillReturnRows(sqlmock.NewRows([]string{"name", "resource_id", "type", "service", "region", "account_id", "account_name", "total", "account_counts"}).
+			AddRow("orders-db", "arn:db", "db", "rds", "us-east-1", "readable", "prod", 1, `{"prod":1}`))
+
+	resp, err := CloudResourceSearchTool{}.Call(nbCtx, core.NBToolCallRequest{Command: `{"resource_name":"orders"}`})
+	require.NoError(t, err)
+	assert.Contains(t, resp.Data, "orders-db")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestReadableAccounts(t *testing.T) {
+	nbCtx := core.NbToolContext{
+		AccountId: "own",
+		Ctx:       security.NewRequestContextForTenantAccountAdmin("tenant", "user", []string{"readable"}),
+	}
+	assert.Equal(t, []string{"own", "readable"}, readableAccounts(nbCtx, []string{"own", "readable", "unreadable"}))
+
+	nbCtx.Ctx = security.NewRequestContext(t.Context(), nil, nil, nil, nil)
+	assert.Equal(t, []string{"own"}, readableAccounts(nbCtx, []string{"own", "readable"}), "no security context reads only the call's own account")
 }

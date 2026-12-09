@@ -1577,7 +1577,7 @@ func (o *NBReActPlanner3) processFinalAnswer(output string) *NBAgentPlannerFinis
 	if !strings.Contains(output, "<final_answer>") {
 		return nil
 	}
-	content := common.XmlExtractTagContent(output, "content")
+	content := FinalAnswerContent(output, common.XmlExtractTagContent)
 	thought := common.XmlExtractTagContent(output, "thought")
 
 	if content == "" {

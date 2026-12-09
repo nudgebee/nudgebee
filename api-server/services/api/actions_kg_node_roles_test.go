@@ -28,25 +28,27 @@ func TestNodeRoleWriteStatus(t *testing.T) {
 }
 
 // The UI offers exactly what the server accepts.
-func TestHandleKgListNodeRoles(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodPost, "/rpc/kg", nil)
-	handleKgListNodeRoles(c)
-	require.Equal(t, 200, rec.Code)
-
+func TestNodeRoleVocabulary(t *testing.T) {
+	raw, err := json.Marshal(nodeRoleVocabulary([]core.CustomNodeRole{{Value: "kafka-broker", Count: 3}}))
+	require.NoError(t, err)
 	var body struct {
-		Data struct {
-			Roles           []core.NodeRoleDef `json:"roles"`
-			TargetNodeTypes []string           `json:"target_node_types"`
-		} `json:"data"`
+		Roles           []core.NodeRoleDef    `json:"roles"`
+		Custom          []core.CustomNodeRole `json:"custom"`
+		MaxCustomLength int                   `json:"max_custom_length"`
+		TargetNodeTypes []string              `json:"target_node_types"`
 	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	assert.Equal(t, core.NodeRoles, body.Data.Roles)
-	assert.Contains(t, body.Data.TargetNodeTypes, "Workload")
-	assert.Contains(t, body.Data.TargetNodeTypes, "ComputeInstance")
-	assert.NotContains(t, body.Data.TargetNodeTypes, "Namespace")
+	require.NoError(t, json.Unmarshal(raw, &body))
+	assert.Equal(t, core.NodeRoles, body.Roles)
+	assert.Equal(t, []core.CustomNodeRole{{Value: "kafka-broker", Count: 3}}, body.Custom)
+	assert.Equal(t, core.MaxCustomNodeRoleLen, body.MaxCustomLength)
+	assert.Contains(t, body.TargetNodeTypes, "Workload")
+	assert.Contains(t, body.TargetNodeTypes, "ComputeInstance")
+	assert.NotContains(t, body.TargetNodeTypes, "Namespace")
+
+	// No custom roles is an empty list, never null.
+	raw, err = json.Marshal(nodeRoleVocabulary(nil))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"custom":[]`)
 }
 
 func TestHandleKgWriteNodeRole_RejectsMalformedRequests(t *testing.T) {

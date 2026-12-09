@@ -139,14 +139,12 @@ func (a *githubPRHistoryAction) Execute(ctx PlaybookActionContext, rawParams map
 		return nil, errors.New("repo_url is required")
 	}
 
-	// Parse org/repo from URL
-	org, repo, err := parseRepoURL(params.RepoURL)
+	host, org, repo, err := parseRepoURL(params.RepoURL)
 	if err != nil {
 		return nil, err
 	}
 
-	// Fetch GitHub token from jira_configurations
-	token, err := fetchGitHubCredentials(ctx.GetTenantId(), params.ConfigName)
+	token, apiBase, err := fetchGitHubCredentials(ctx.GetTenantId(), params.ConfigName, host, org+"/"+repo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch GitHub credentials: %w", err)
 	}
@@ -155,13 +153,13 @@ func (a *githubPRHistoryAction) Execute(ctx PlaybookActionContext, rawParams map
 	// fall back to fetching latest merged PRs when no revision is available.
 	var prs []githubPRItem
 	if params.Revision != "" {
-		prs, err = fetchPRsForCommit(org, repo, token, params.Revision)
+		prs, err = fetchPRsForCommit(apiBase, org, repo, token, params.Revision)
 		if err != nil {
 			ctx.GetLogger().Debug("github_pr_history: commit-based PR lookup failed, falling back to recent PRs", "error", err)
 		}
 	}
 	if len(prs) == 0 {
-		prs, err = fetchMergedPRs(org, repo, token, params.Limit)
+		prs, err = fetchMergedPRs(apiBase, org, repo, token, params.Limit)
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch PRs from GitHub: %w", err)
 		}
@@ -202,21 +200,27 @@ func (a *githubPRHistoryAction) Execute(ctx PlaybookActionContext, rawParams map
 
 	// Fetch workflow runs if we have a revision (commit hash)
 	if params.Revision != "" {
-		runs := fetchWorkflowRunsForCommit(ctx.GetLogger(), org, repo, token, params.Revision, params.RepoURL)
+		runs := fetchWorkflowRunsForCommit(ctx.GetLogger(), apiBase, org, repo, token, params.Revision, params.RepoURL)
 		response.WorkflowRuns = append(response.WorkflowRuns, runs...)
 	}
 
 	// If we have a CI repo URL from raw params, fetch workflow runs using the CI-specific revision
 	if ciRepoURL, ok := rawParams["ci_repo_url"].(string); ok && ciRepoURL != "" && ciRepoURL != params.RepoURL {
-		ciOrg, ciRepo, ciErr := parseRepoURL(ciRepoURL)
-		if ciErr == nil {
+		ciHost, ciOrg, ciRepo, ciErr := parseRepoURL(ciRepoURL)
+		ciToken, ciAPIBase := token, apiBase
+		if ciErr == nil && (ciHost != host || ciOrg != org) {
+			ciToken, ciAPIBase, ciErr = fetchGitHubCredentials(ctx.GetTenantId(), "", ciHost, ciOrg+"/"+ciRepo)
+		}
+		if ciErr != nil {
+			ctx.GetLogger().Debug("github_pr_history: skipping CI repo workflow runs", "ci_repo_url", ciRepoURL, "error", ciErr)
+		} else {
 			// Use ci_revision (infra commit) for the infra repo, not the app commit
 			ciRevision, _ := rawParams["ci_revision"].(string)
 			if ciRevision == "" {
 				ciRevision = params.Revision
 			}
 			if ciRevision != "" {
-				runs := fetchWorkflowRunsForCommit(ctx.GetLogger(), ciOrg, ciRepo, token, ciRevision, ciRepoURL)
+				runs := fetchWorkflowRunsForCommit(ctx.GetLogger(), ciAPIBase, ciOrg, ciRepo, ciToken, ciRevision, ciRepoURL)
 				response.WorkflowRuns = append(response.WorkflowRuns, runs...)
 			}
 		}
@@ -475,9 +479,9 @@ func fetchRepoURLFromWorkload(accountId, subjectName, subjectOwner, serviceName,
 
 // fetchWorkflowRunsForCommit fetches GitHub Actions workflow runs for a specific commit SHA.
 // Fails silently — returns empty slice on any error.
-func fetchWorkflowRunsForCommit(logger *slog.Logger, org, repo, token, commitSHA, repoURL string) []workflowRunSummary {
-	url := fmt.Sprintf("https://api.github.com/repos/%s/%s/actions/runs?head_sha=%s&per_page=5",
-		org, repo, commitSHA)
+func fetchWorkflowRunsForCommit(logger *slog.Logger, apiBase, org, repo, token, commitSHA, repoURL string) []workflowRunSummary {
+	url := fmt.Sprintf("%s/repos/%s/%s/actions/runs?head_sha=%s&per_page=5",
+		apiBase, org, repo, commitSHA)
 
 	resp, err := common.HttpGet(url, common.HttpWithHeaders(map[string]string{
 		"Authorization": fmt.Sprintf("Bearer %s", token),
@@ -569,16 +573,34 @@ func hasGitHubIntegration(tenantId string) bool {
 	return err == nil && exists
 }
 
-// Helper function to fetch GitHub credentials from jira_configurations
-func fetchGitHubCredentials(tenantId, configName string) (token string, err error) {
+type githubIntegrationRow struct {
+	Name              string
+	EncryptedPassword string
+	AuthType          string
+	URL               string
+	AppID             string
+	EncryptedAppKey   string
+	Projects          string // synced repo list, JSON [{"key":"org/repo"}]
+}
+
+// fetchGitHubCredentials returns a token for, and the API root of, the enabled
+// GitHub integration whose server is repoHost, preferring one that lists repo
+// (org/repo) among its synced projects. The repo URL's host only picks the
+// integration; requests go to the integration's own url, so a workload
+// annotation cannot send the token to another host.
+func fetchGitHubCredentials(tenantId, configName, repoHost, repo string) (token, apiBase string, err error) {
 	dbms, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
-	query := `SELECT
-	            MAX(CASE WHEN icv.name = 'password' THEN icv.value END) as password,
-	            MAX(CASE WHEN icv.name = 'auth_type' THEN icv.value END) as auth_type
+	query := `SELECT i.name,
+	            COALESCE(MAX(CASE WHEN icv.name = 'password' THEN icv.value END), '') as password,
+	            COALESCE(MAX(CASE WHEN icv.name = 'auth_type' THEN icv.value END), '') as auth_type,
+	            COALESCE(MAX(CASE WHEN icv.name = 'url' THEN icv.value END), '') as url,
+	            COALESCE(MAX(CASE WHEN icv.name = 'app_id' THEN icv.value END), '') as app_id,
+	            COALESCE(MAX(CASE WHEN icv.name = 'private_key' THEN icv.value END), '') as private_key,
+	            COALESCE(MAX(CASE WHEN icv.name = 'projects' THEN icv.value END), '') as projects
               FROM integrations i
               JOIN integration_config_values icv ON i.id = icv.integration_id
               WHERE i.tenant_id = $1 AND i.status = 'enabled' AND i.type = 'github'`
@@ -591,67 +613,117 @@ func fetchGitHubCredentials(tenantId, configName string) (token string, err erro
 		args = append(args, configName)
 	}
 
-	query += " GROUP BY i.id LIMIT 1"
+	query += " GROUP BY i.id, i.name ORDER BY i.name"
 
-	var encryptedPassword string
-	var authType *string
-	err = dbms.Db.QueryRowx(query, args...).Scan(&encryptedPassword, &authType)
+	rows, err := dbms.Db.Queryx(query, args...)
 	if err != nil {
-		return "", fmt.Errorf("GitHub configuration not found: %w", err)
+		return "", "", fmt.Errorf("querying GitHub integrations: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var integrations []githubIntegrationRow
+	for rows.Next() {
+		var row githubIntegrationRow
+		if err := rows.Scan(&row.Name, &row.EncryptedPassword, &row.AuthType, &row.URL, &row.AppID, &row.EncryptedAppKey, &row.Projects); err != nil {
+			return "", "", fmt.Errorf("scanning GitHub integration: %w", err)
+		}
+		integrations = append(integrations, row)
+	}
+	if err := rows.Err(); err != nil {
+		return "", "", fmt.Errorf("iterating GitHub integrations: %w", err)
 	}
 
-	if encryptedPassword == "" {
-		return "", errors.New("GitHub token is empty in configuration")
+	integration, err := pickGitHubIntegration(integrations, repoHost, repo, configName)
+	if err != nil {
+		return "", "", err
+	}
+	endpoints := common.GithubEndpointsFor(integration.URL)
+
+	if integration.EncryptedPassword == "" {
+		return "", "", errors.New("GitHub token is empty in configuration")
 	}
 
 	// Decrypt the password/installation_id
-	password, err := common.Decrypt(encryptedPassword)
+	password, err := common.Decrypt(integration.EncryptedPassword)
 	if err != nil {
-		return "", fmt.Errorf("failed to decrypt GitHub token: %w", err)
+		return "", "", fmt.Errorf("failed to decrypt GitHub token: %w", err)
 	}
 
 	// For GitHub App auth, password is the installation ID — generate an installation token
-	if authType != nil && *authType == "application" {
-		token, err = common.GetGithubAppInstallationToken(context.Background(), password)
-		if err != nil {
-			return "", fmt.Errorf("failed to get GitHub App installation token: %w", err)
+	if integration.AuthType == "application" {
+		app := common.GithubApp{ID: integration.AppID}
+		if integration.EncryptedAppKey != "" {
+			if app.PrivateKeyPEM, err = common.Decrypt(integration.EncryptedAppKey); err != nil {
+				return "", "", fmt.Errorf("failed to decrypt GitHub App private key: %w", err)
+			}
 		}
-		return token, nil
+		token, err = common.GithubAppInstallationToken(context.Background(), integration.URL, app, password)
+		if err != nil {
+			return "", "", fmt.Errorf("failed to get GitHub App installation token: %w", err)
+		}
+		return token, endpoints.API, nil
 	}
 
-	return password, nil
+	return password, endpoints.API, nil
 }
 
-// Helper function to parse repo URL
-func parseRepoURL(repoURL string) (org, repo string, err error) {
-	// Remove .git suffix if present
-	repoURL = strings.TrimSuffix(repoURL, ".git")
-
-	// Remove trailing slashes
-	repoURL = strings.TrimSuffix(repoURL, "/")
-
-	// Parse URL: https://github.com/org/repo
-	repoURL = strings.TrimPrefix(repoURL, "https://")
-	repoURL = strings.TrimPrefix(repoURL, "http://")
-
-	parts := strings.Split(repoURL, "/")
-	if len(parts) < 3 || parts[0] != "github.com" {
-		return "", "", fmt.Errorf("invalid GitHub repo URL: %s (expected format: https://github.com/org/repo)", repoURL)
+// pickGitHubIntegration returns the integration whose server is repoHost:
+// the first that lists repo among its synced projects (two integrations on one
+// server can each see different repos), else the first on that server.
+func pickGitHubIntegration(integrations []githubIntegrationRow, repoHost, repo, configName string) (githubIntegrationRow, error) {
+	var first *githubIntegrationRow
+	for i, integration := range integrations {
+		if common.GithubEndpointsFor(integration.URL).Host != repoHost {
+			continue
+		}
+		if integrationListsRepo(integration.Projects, repo) {
+			return integration, nil
+		}
+		if first == nil {
+			first = &integrations[i]
+		}
 	}
+	if first != nil {
+		return *first, nil
+	}
+	if configName != "" {
+		if len(integrations) == 0 {
+			return githubIntegrationRow{}, fmt.Errorf("GitHub configuration not found: integration %q does not exist or is not enabled", configName)
+		}
+		return githubIntegrationRow{}, fmt.Errorf("GitHub integration %q is for %s, not %s", configName, common.GithubEndpointsFor(integrations[0].URL).Host, repoHost)
+	}
+	return githubIntegrationRow{}, fmt.Errorf("GitHub configuration not found: no enabled GitHub integration for %s", repoHost)
+}
 
-	return parts[1], parts[2], nil
+func integrationListsRepo(projectsJSON, repo string) bool {
+	var projects []struct {
+		Key string `json:"key"`
+	}
+	if repo == "" || json.Unmarshal([]byte(projectsJSON), &projects) != nil {
+		return false
+	}
+	for _, p := range projects {
+		if strings.EqualFold(p.Key, repo) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseRepoURL splits an http(s) repo URL into its host, org and repo.
+func parseRepoURL(repoURL string) (host, org, repo string, err error) {
+	return common.GithubRepoFromURL(repoURL)
 }
 
 // Helper function to fetch merged PRs from GitHub API
-func fetchMergedPRs(org, repo, token string, limit int) ([]githubPRItem, error) {
+func fetchMergedPRs(apiBase, org, repo, token string, limit int) ([]githubPRItem, error) {
 	// Fetch more PRs than needed since we'll filter for merged ones
 	perPage := limit * 3
 	if perPage > 100 {
 		perPage = 100 // GitHub API max per page
 	}
 
-	url := fmt.Sprintf("https://api.github.com/repos/%s/%s/pulls?state=closed&sort=updated&direction=desc&per_page=%d",
-		org, repo, perPage)
+	url := fmt.Sprintf("%s/repos/%s/%s/pulls?state=closed&sort=updated&direction=desc&per_page=%d",
+		apiBase, org, repo, perPage)
 
 	resp, err := common.HttpGet(url, common.HttpWithHeaders(map[string]string{
 		"Authorization": fmt.Sprintf("Bearer %s", token),
@@ -695,9 +767,9 @@ func fetchMergedPRs(org, repo, token string, limit int) ([]githubPRItem, error) 
 // GET /repos/{owner}/{repo}/commits/{sha}/pulls.
 // This is more accurate than fetchMergedPRs for monorepos because it returns
 // only the PR(s) that introduced the given commit, not the latest repo-wide PRs.
-func fetchPRsForCommit(org, repo, token, commitSHA string) ([]githubPRItem, error) {
-	url := fmt.Sprintf("https://api.github.com/repos/%s/%s/commits/%s/pulls",
-		org, repo, commitSHA)
+func fetchPRsForCommit(apiBase, org, repo, token, commitSHA string) ([]githubPRItem, error) {
+	url := fmt.Sprintf("%s/repos/%s/%s/commits/%s/pulls",
+		apiBase, org, repo, commitSHA)
 
 	resp, err := common.HttpGet(url, common.HttpWithHeaders(map[string]string{
 		"Authorization": fmt.Sprintf("Bearer %s", token),

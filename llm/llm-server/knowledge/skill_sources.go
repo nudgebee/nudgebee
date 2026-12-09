@@ -53,23 +53,27 @@ var (
 
 // SkillSource is one row of llm_kb_skill_sources.
 type SkillSource struct {
-	Id           string           `json:"id" db:"id"`
-	TenantId     string           `json:"tenant_id" db:"tenant_id"`
-	Provider     string           `json:"provider" db:"provider"`
-	Repo         string           `json:"repo" db:"repo"`
-	Folder       string           `json:"folder" db:"folder"`
-	Branch       string           `json:"branch" db:"branch"`
-	Visibility   string           `json:"visibility" db:"visibility"`
-	AccountIds   pq.StringArray   `json:"account_ids" db:"account_ids"`
-	LastCommit   *string          `json:"last_commit,omitempty" db:"last_commit"`
-	LastSyncedAt *time.Time       `json:"last_synced_at,omitempty" db:"last_synced_at"`
-	Status       string           `json:"status" db:"status"`
-	ErrorMessage *string          `json:"error_message,omitempty" db:"error_message"`
-	SyncReport   *json.RawMessage `json:"sync_report,omitempty" db:"sync_report"`
-	SkillCount   int              `json:"skill_count" db:"skill_count"`
-	CreatedBy    *string          `json:"-" db:"created_by"`
-	CreatedAt    time.Time        `json:"created_at" db:"created_at"`
-	UpdatedAt    time.Time        `json:"updated_at" db:"updated_at"`
+	Id         string         `json:"id" db:"id"`
+	TenantId   string         `json:"tenant_id" db:"tenant_id"`
+	Provider   string         `json:"provider" db:"provider"`
+	Repo       string         `json:"repo" db:"repo"`
+	Folder     string         `json:"folder" db:"folder"`
+	Branch     string         `json:"branch" db:"branch"`
+	Visibility string         `json:"visibility" db:"visibility"`
+	AccountIds pq.StringArray `json:"account_ids" db:"account_ids"`
+	LastCommit *string        `json:"last_commit,omitempty" db:"last_commit"`
+	// AutoSync applies new commits on the scheduled sync. Off, the schedule
+	// only records a newer commit in AvailableCommit for an admin to review.
+	AutoSync        bool             `json:"auto_sync" db:"auto_sync"`
+	AvailableCommit *string          `json:"available_commit,omitempty" db:"available_commit"`
+	LastSyncedAt    *time.Time       `json:"last_synced_at,omitempty" db:"last_synced_at"`
+	Status          string           `json:"status" db:"status"`
+	ErrorMessage    *string          `json:"error_message,omitempty" db:"error_message"`
+	SyncReport      *json.RawMessage `json:"sync_report,omitempty" db:"sync_report"`
+	SkillCount      int              `json:"skill_count" db:"skill_count"`
+	CreatedBy       *string          `json:"-" db:"created_by"`
+	CreatedAt       time.Time        `json:"created_at" db:"created_at"`
+	UpdatedAt       time.Time        `json:"updated_at" db:"updated_at"`
 }
 
 // SkillSyncReport is what one sync did, stored on the source for admins.
@@ -99,9 +103,13 @@ var skillSyncSlots = make(chan struct{}, 2)
 // integration, which lives in a package this one can't import).
 var FetchSkillSource SkillSourceFetcher
 
+// ResolveSkillSourceCommit resolves ref to a commit without downloading; set
+// with FetchSkillSource.
+var ResolveSkillSourceCommit func(ctx context.Context, tenantId, repo, ref string) (string, error)
+
 var skillSourceSelect = `
 	SELECT s.id, s.tenant_id, s.provider, s.repo, s.folder, s.branch, s.visibility, s.account_ids,
-	       s.last_commit, s.last_synced_at, s.status, s.error_message, s.sync_report, s.created_by,
+	       s.last_commit, s.auto_sync, s.available_commit, s.last_synced_at, s.status, s.error_message, s.sync_report, s.created_by,
 	       s.created_at, s.updated_at,
 	       (SELECT count(*) FROM llm_knowledgebases kb WHERE kb.source_id = s.id AND kb.status <> 'archived') AS skill_count
 	FROM llm_kb_skill_sources s`
@@ -277,6 +285,31 @@ func UpdateSkillSourceVisibility(sc *security.RequestContext, id, visibility str
 	return getSkillSource(dbms, tenantId, id)
 }
 
+// SetSkillSourceAutoSync turns the source's Auto sync on or off. Turning it on
+// drops a waiting update: the next scheduled sync applies the branch as it is.
+// updated_at is left alone, so that sync isn't pushed back an interval.
+func SetSkillSourceAutoSync(sc *security.RequestContext, id string, on bool) (SkillSource, error) {
+	tenantId := sc.GetSecurityContext().GetTenantId()
+	if !canManageOrgKBs(sc, tenantId, security.SecurityAccessTypeUpdate) {
+		return SkillSource{}, errors.New(errKBOrgAdminOnly)
+	}
+	dbms, err := common.GetDatabaseManager(common.Metastore)
+	if err != nil {
+		return SkillSource{}, err
+	}
+	res, err := dbms.Db.Exec(`
+		UPDATE llm_kb_skill_sources
+		SET auto_sync = $3, available_commit = CASE WHEN $3 THEN NULL ELSE available_commit END, updated_by = NULLIF($4, '')::uuid
+		WHERE id = $1 AND tenant_id = $2`, id, tenantId, on, sc.GetSecurityContext().GetUserId())
+	if err != nil {
+		return SkillSource{}, fmt.Errorf("skill source: update auto sync: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return SkillSource{}, errSkillSourceNotFound
+	}
+	return getSkillSource(dbms, tenantId, id)
+}
+
 // applySourceVisibility makes one synced skill follow its source: the row's
 // visibility, and for selected_accounts a switch-on row per selected account.
 // A switch-off an admin set on one skill for one account is kept; switch-ons
@@ -318,6 +351,28 @@ func DeleteSkillSource(sc *security.RequestContext, id string) error {
 	if _, err := getSkillSource(dbms, tenantId, id); err != nil {
 		return err
 	}
+	// Take the source the way a sync does, so no sync adds a skill while its
+	// skills are deleted (the source row would then be refused). Released as
+	// "error" if the delete stops part way, so a retry can take it again.
+	res, err := dbms.Db.Exec(`
+		UPDATE llm_kb_skill_sources SET status = 'syncing', updated_at = NOW()
+		WHERE id = $1 AND tenant_id = $2 AND (status <> 'syncing' OR updated_at < NOW() - INTERVAL '30 minutes')`, id, tenantId)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("a sync of this source is running; delete it when the sync finishes")
+	}
+	if err := deleteSkillSourceRows(sc, dbms, tenantId, id); err != nil {
+		if _, uerr := dbms.Db.Exec(`UPDATE llm_kb_skill_sources SET status = 'error', error_message = $2, updated_at = NOW() WHERE id = $1`, id, "delete failed: "+err.Error()); uerr != nil {
+			slog.Error("skill source: status write failed", "source_id", id, "error", uerr)
+		}
+		return err
+	}
+	return nil
+}
+
+func deleteSkillSourceRows(sc *security.RequestContext, dbms *common.DatabaseManager, tenantId, id string) error {
 	var kbIds []string
 	if err := dbms.Db.Select(&kbIds, `SELECT id FROM llm_knowledgebases WHERE source_id = $1`, id); err != nil {
 		return err
@@ -340,10 +395,44 @@ func DeleteSkillSource(sc *security.RequestContext, id string) error {
 // downloads (Sync now); scheduled syncs skip a repository still at the synced
 // commit.
 func SyncSkillSource(sc *security.RequestContext, id string) (SkillSyncReport, error) {
-	return syncSkillSourceByID(sc, id, true)
+	return SyncSkillSourceTo(sc, id, "")
 }
 
-func syncSkillSourceByID(sc *security.RequestContext, id string, force bool) (SkillSyncReport, error) {
+// SyncSkillSourceTo is Sync now. commit is the update the admin was shown
+// (available_commit), or "" for the source's own choice; see syncTarget.
+func SyncSkillSourceTo(sc *security.RequestContext, id, commit string) (SkillSyncReport, error) {
+	return syncSkillSourceByID(sc, id, commit, true)
+}
+
+// syncTarget is the ref a Sync now applies. With Auto sync on it is the
+// branch. With it off, only a commit an admin could have reviewed: the update
+// the source shows, else the commit it already has (a repair). The branch head
+// is taken only before a source's first sync.
+func syncTarget(src SkillSource, commit string) (string, error) {
+	if src.AutoSync {
+		return src.Branch, nil
+	}
+	available, last := "", ""
+	if src.AvailableCommit != nil {
+		available = *src.AvailableCommit
+	}
+	if src.LastCommit != nil {
+		last = *src.LastCommit
+	}
+	switch {
+	case commit != "" && (commit == available || commit == last):
+		return commit, nil
+	case commit != "":
+		return "", errors.New("the repository has a newer update than the one shown: refresh and review it before syncing")
+	case available != "":
+		return available, nil
+	case last != "":
+		return last, nil
+	}
+	return src.Branch, nil
+}
+
+func syncSkillSourceByID(sc *security.RequestContext, id, commit string, force bool) (SkillSyncReport, error) {
 	tenantId := sc.GetSecurityContext().GetTenantId()
 	if !canManageOrgKBs(sc, tenantId, security.SecurityAccessTypeUpdate) {
 		return SkillSyncReport{}, errors.New(errKBOrgAdminOnly)
@@ -359,22 +448,28 @@ func syncSkillSourceByID(sc *security.RequestContext, id string, force bool) (Sk
 	if err != nil {
 		return SkillSyncReport{}, err
 	}
+	ref, err := syncTarget(src, commit)
+	if err != nil {
+		return SkillSyncReport{}, err
+	}
 	// One sync at a time per source; a stale "syncing" (crashed run) is retaken.
+	// Only if Auto sync is still what ref was chosen by: a sync that read it on
+	// must not apply the branch after an admin turned it off.
 	res, err := dbms.Db.Exec(`
 		UPDATE llm_kb_skill_sources SET status = 'syncing', updated_at = NOW()
-		WHERE id = $1 AND (status <> 'syncing' OR updated_at < NOW() - INTERVAL '30 minutes')`, id)
+		WHERE id = $1 AND (status <> 'syncing' OR updated_at < NOW() - INTERVAL '30 minutes') AND auto_sync = $2`, id, src.AutoSync)
 	if err != nil {
 		return SkillSyncReport{}, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return SkillSyncReport{}, errors.New("a sync of this source is already running")
+		return SkillSyncReport{}, errors.New("a sync of this source is already running, or its Auto sync just changed: try again")
 	}
 
 	knownCommit := ""
 	if !force && src.Status == SkillSourceStatusActive && src.LastCommit != nil && !sourceHasFailedSkills(dbms, id) {
 		knownCommit = *src.LastCommit
 	}
-	report, syncErr := syncSkillSource(sc, dbms, src, knownCommit)
+	report, syncErr := syncSkillSource(sc, dbms, src, ref, knownCommit)
 	reportJSON, _ := json.Marshal(report)
 	// A failed status write is logged: the source then shows "syncing" until
 	// the 30-minute retake.
@@ -388,12 +483,12 @@ func syncSkillSourceByID(sc *security.RequestContext, id string, force bool) (Sk
 		return report, syncErr
 	}
 	if report.Unchanged {
-		logWrite(dbms.Db.Exec(`UPDATE llm_kb_skill_sources SET status = 'active', last_synced_at = NOW(), updated_at = NOW() WHERE id = $1`, id))
+		logWrite(dbms.Db.Exec(`UPDATE llm_kb_skill_sources SET status = 'active', available_commit = NULLIF(available_commit, $2), last_synced_at = NOW(), updated_at = NOW() WHERE id = $1`, id, report.Commit))
 		return report, nil
 	}
 	logWrite(dbms.Db.Exec(`
 		UPDATE llm_kb_skill_sources
-		SET status = 'active', error_message = NULL, last_commit = $2, last_synced_at = NOW(), sync_report = $3, updated_at = NOW()
+		SET status = 'active', error_message = NULL, last_commit = $2, available_commit = NULLIF(available_commit, $2), last_synced_at = NOW(), sync_report = $3, updated_at = NOW()
 		WHERE id = $1`, id, report.Commit, reportJSON))
 	return report, nil
 }
@@ -407,7 +502,7 @@ type syncedRow struct {
 	ContentSHA string `db:"content_sha"`
 }
 
-func syncSkillSource(sc *security.RequestContext, dbms *common.DatabaseManager, src SkillSource, knownCommit string) (SkillSyncReport, error) {
+func syncSkillSource(sc *security.RequestContext, dbms *common.DatabaseManager, src SkillSource, ref, knownCommit string) (SkillSyncReport, error) {
 	ctx, cancel := context.WithTimeout(sc.GetContext(), 5*time.Minute)
 	defer cancel()
 	select {
@@ -416,7 +511,7 @@ func syncSkillSource(sc *security.RequestContext, dbms *common.DatabaseManager, 
 	case <-ctx.Done():
 		return SkillSyncReport{}, fmt.Errorf("waiting for another sync to finish: %w", ctx.Err())
 	}
-	commit, tarball, err := FetchSkillSource(ctx, src.TenantId, src.Repo, src.Branch, knownCommit)
+	commit, tarball, err := FetchSkillSource(ctx, src.TenantId, src.Repo, ref, knownCommit)
 	if err != nil {
 		return SkillSyncReport{}, fmt.Errorf("download %s: %w", src.Repo, err)
 	}
@@ -554,12 +649,23 @@ func syncSkillSource(sc *security.RequestContext, dbms *common.DatabaseManager, 
 			if reembed {
 				status = string(KBStatusProcessing)
 			}
-			if _, err := dbms.Db.Exec(`
-				UPDATE llm_knowledgebases
-				SET name = $2, description = $3, data = $4, data_size_bytes = $5, files = $6, skill_meta = $7,
-				    status = $8, error_message = NULL, updated_by = NULLIF($9, '')::uuid, updated_at = NOW()
-				WHERE id = $1`,
-				row.Id, name, pkg.Description, pkg.Body, len(pkg.Body), filesJSON, metaJSON, status, userId); err != nil {
+			update := func(name string) error {
+				_, err := dbms.Db.Exec(`
+					UPDATE llm_knowledgebases
+					SET name = $2, description = $3, data = $4, data_size_bytes = $5, files = $6, skill_meta = $7,
+					    status = $8, error_message = NULL, updated_by = NULLIF($9, '')::uuid, updated_at = NOW()
+					WHERE id = $1`,
+					row.Id, name, pkg.Description, pkg.Body, len(pkg.Body), filesJSON, metaJSON, status, userId)
+				return err
+			}
+			err := update(name)
+			var pqErr *pq.Error
+			if errors.As(err, &pqErr) && pqErr.Code == "23505" && name != row.Name {
+				// The new name was taken after the check above: keep the old one.
+				report.Skipped = append(report.Skipped, SkippedSkill{SourcePath: path, Reason: fmt.Sprintf("renamed to %q, which another skill uses; kept the name %q", name, row.Name)})
+				err = update(row.Name)
+			}
+			if err != nil {
 				return report, fmt.Errorf("update skill %s: %w", path, err)
 			}
 			if reembed {
@@ -713,6 +819,30 @@ const (
 	anonymousSkillSyncInterval = time.Hour
 )
 
+// checkSkillSourceUpdate records the branch's commit as available_commit when
+// it isn't the synced one. It costs one commit lookup, which GitHub doesn't
+// count against the rate limit when the branch hasn't moved.
+func checkSkillSourceUpdate(dbms *common.DatabaseManager, id, tenantId, repo, branch string) {
+	if ResolveSkillSourceCommit == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	head, err := ResolveSkillSourceCommit(ctx, tenantId, repo, branch)
+	if err != nil {
+		slog.Warn("skill source: update check failed", "source_id", id, "error", err)
+		// Counted as an attempt, so a failing check waits for the next interval.
+		_, _ = dbms.Db.Exec(`UPDATE llm_kb_skill_sources SET updated_at = NOW() WHERE id = $1`, id)
+		return
+	}
+	// Not while a Sync now runs: it writes its own commit when it finishes.
+	if _, err := dbms.Db.Exec(`
+		UPDATE llm_kb_skill_sources SET available_commit = NULLIF($2, last_commit), updated_at = NOW()
+		WHERE id = $1 AND NOT auto_sync AND status <> 'syncing'`, id, head); err != nil {
+		slog.Error("skill source: update check write failed", "source_id", id, "error", err)
+	}
+}
+
 // hasGitHubToken reports whether the tenant's syncs authenticate to GitHub.
 // When unsure (no resolver, lookup error) it says no, the cautious schedule.
 func hasGitHubToken(tenantId string) bool {
@@ -725,7 +855,8 @@ func hasGitHubToken(tenantId string) bool {
 
 // SyncDueSkillSources syncs sources not synced (or attempted, for one in
 // error) within the KB sync interval, and retakes a sync a crashed run left
-// "syncing" for 30 minutes. Registered as a leader-only job.
+// "syncing" for 30 minutes. A source with Auto sync off is only checked for a
+// newer commit. Registered as a leader-only job.
 func SyncDueSkillSources() error {
 	dbms, err := common.GetDatabaseManager(common.Metastore)
 	if err != nil {
@@ -736,13 +867,16 @@ func SyncDueSkillSources() error {
 		interval = time.Hour
 	}
 	var due []struct {
-		Id           string     `db:"id"`
-		TenantId     string     `db:"tenant_id"`
-		CreatedBy    *string    `db:"created_by"`
-		LastSyncedAt *time.Time `db:"last_synced_at"`
+		Id        string    `db:"id"`
+		TenantId  string    `db:"tenant_id"`
+		Repo      string    `db:"repo"`
+		Branch    string    `db:"branch"`
+		AutoSync  bool      `db:"auto_sync"`
+		CreatedBy *string   `db:"created_by"`
+		UpdatedAt time.Time `db:"updated_at"`
 	}
 	if err := dbms.Db.Select(&due, `
-		SELECT id, tenant_id, created_by::text AS created_by, last_synced_at FROM llm_kb_skill_sources
+		SELECT id, tenant_id, repo, branch, auto_sync, created_by::text AS created_by, updated_at FROM llm_kb_skill_sources
 		WHERE (status <> 'syncing' OR updated_at < NOW() - INTERVAL '30 minutes')
 		  AND updated_at < NOW() - $1::interval
 		  AND (last_synced_at IS NULL OR last_synced_at < NOW() - $1::interval)
@@ -755,7 +889,9 @@ func SyncDueSkillSources() error {
 		if synced >= skillSyncsPerRun {
 			break
 		}
-		if s.LastSyncedAt != nil && time.Since(*s.LastSyncedAt) < anonymousSkillSyncInterval {
+		// updated_at is the last attempt, failed ones and never-synced sources
+		// included: a repository that keeps failing costs anonymous quota too.
+		if time.Since(s.UpdatedAt) < anonymousSkillSyncInterval {
 			has, seen := withToken[s.TenantId]
 			if !seen {
 				has = hasGitHubToken(s.TenantId)
@@ -765,13 +901,19 @@ func SyncDueSkillSources() error {
 				continue
 			}
 		}
+		if !s.AutoSync {
+			// Never a download, including the retries a failed sync or skill
+			// would get: anything applied waits for an admin's Sync now.
+			checkSkillSourceUpdate(dbms, s.Id, s.TenantId, s.Repo, s.Branch)
+			continue
+		}
 		synced++
 		userId := ""
 		if s.CreatedBy != nil {
 			userId = *s.CreatedBy
 		}
 		sc := security.NewRequestContextForTenantAdminWithUser(context.Background(), s.TenantId, userId)
-		if _, err := syncSkillSourceByID(sc, s.Id, false); err != nil {
+		if _, err := syncSkillSourceByID(sc, s.Id, "", false); err != nil {
 			slog.Warn("skill source: scheduled sync failed", "source_id", s.Id, "error", err)
 		}
 	}

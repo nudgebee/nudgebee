@@ -46,6 +46,11 @@ func stubRecorder(t *testing.T, recorder func(*security.RequestContext, Approved
 
 const approvedWritePerson = "dddddddd-dddd-dddd-dddd-dddddddddddd"
 
+// The write approvedKubectlExecutor runs, and the key its approval is recorded under.
+const approvedKubectlInput = `{"command":"kubectl scale deploy/x --replicas=0 -n demo"}`
+
+var approvedKubectlKey = perCallApprovalKey("kubectl_execute", approvedKubectlInput)
+
 // approvedKubectlExecutor is an executor whose request carries a person's "yes" for kubectl_execute,
 // answered in follow-up message "followup-1".
 func approvedKubectlExecutor(tool toolcore.NBTool, refs map[string]toolcore.ToolConfirmationRef) (*plannerExecutor, NBAgentPlannerToolAction) {
@@ -56,13 +61,13 @@ func approvedKubectlExecutor(tool toolcore.NBTool, refs map[string]toolcore.Tool
 		MessageId:      "message-1",
 		AgentId:        uuid.NewString(),
 		QueryConfig: toolcore.NBQueryConfig{
-			ToolConfirmations:    map[string]string{"kubectl_execute": "yes"},
+			ToolConfirmations:    map[string]string{approvedKubectlKey: "yes"},
 			ToolConfirmationRefs: refs,
 		},
 	}
 	executor := newPlannerExecutor(ctx, &mockNBAgentPlanner{}, &MockAgent{SupportedTools: []toolcore.NBTool{tool}}, request, 3)
 	executor.toolCallbackHandler = nil
-	return executor, NBAgentPlannerToolAction{ToolID: "w-1", Tool: "kubectl_execute", ToolInput: `{"command":"kubectl scale deploy/x --replicas=0 -n demo"}`}
+	return executor, NBAgentPlannerToolAction{ToolID: "w-1", Tool: "kubectl_execute", ToolInput: approvedKubectlInput}
 }
 
 // A person's approved write reaches the recorder once, with the approval it was given under, before
@@ -76,7 +81,7 @@ func TestApprovedWriteIsClaimedBeforeItRunsAndSettledOnce(t *testing.T) {
 	})
 	tool := newCountingWriteTool()
 	tool.err = errors.New("exit status 1")
-	refs := map[string]toolcore.ToolConfirmationRef{"kubectl_execute": {MessageId: "followup-1", ApprovedBy: approvedWritePerson}}
+	refs := map[string]toolcore.ToolConfirmationRef{approvedKubectlKey: {MessageId: "followup-1", ApprovedBy: approvedWritePerson}}
 	executor, action := approvedKubectlExecutor(tool, refs)
 
 	_, finish, err := executor.doAction(getNameToTool([]toolcore.NBTool{tool}), action, "")
@@ -84,7 +89,7 @@ func TestApprovedWriteIsClaimedBeforeItRunsAndSettledOnce(t *testing.T) {
 	assert.Nil(t, finish)
 	assert.Equal(t, 1, tool.runs)
 	require.Len(t, claims, 1)
-	assert.Equal(t, "kubectl_execute", claims[0].ConfirmationKey)
+	assert.Equal(t, approvedKubectlKey, claims[0].ConfirmationKey)
 	assert.Equal(t, toolcore.ToolConfirmationRef{MessageId: "followup-1", ApprovedBy: approvedWritePerson}, claims[0].Ref)
 	assert.Equal(t, "kubectl_execute", claims[0].Tool)
 	assert.Equal(t, approvalTestAccount, claims[0].AccountId)
@@ -94,13 +99,28 @@ func TestApprovedWriteIsClaimedBeforeItRunsAndSettledOnce(t *testing.T) {
 	assert.EqualError(t, settled[0], "exit status 1", "the settle sees the tool's own error")
 }
 
+// Resume finds the approval even when the call holds a [[Time:…]] macro (re-expanded each pass).
+func TestApprovedWriteWithATimeMacroRunsOnResume(t *testing.T) {
+	stubRecorder(t, func(*security.RequestContext, ApprovedWrite) ApprovedWriteClaim { return ApprovedWriteClaim{} })
+	tool := newCountingWriteTool()
+	executor, action := approvedKubectlExecutor(tool, nil)
+	action.ToolInput = `{"command":"kubectl annotate deploy/x paused-at=[[Time:-1h]] -n demo"}`
+	nameToTool := getNameToTool([]toolcore.NBTool{tool})
+	executor.agentRequest.QueryConfig.ToolConfirmations = map[string]string{executor.confirmationKeyOf(nameToTool, action): "yes"}
+
+	_, finish, err := executor.doAction(nameToTool, action, "")
+	require.NoError(t, err)
+	assert.Nil(t, finish, "the approved write is not asked again")
+	assert.Equal(t, 1, tool.runs)
+}
+
 // A refused claim never runs the tool; its refusal is what the model reads.
 func TestRefusedApprovedWriteDoesNotRun(t *testing.T) {
 	stubRecorder(t, func(*security.RequestContext, ApprovedWrite) ApprovedWriteClaim {
 		return ApprovedWriteClaim{Refusal: "This change already ran under this approval, so it was not run again."}
 	})
 	tool := newCountingWriteTool()
-	executor, action := approvedKubectlExecutor(tool, map[string]toolcore.ToolConfirmationRef{"kubectl_execute": {MessageId: "followup-1"}})
+	executor, action := approvedKubectlExecutor(tool, map[string]toolcore.ToolConfirmationRef{approvedKubectlKey: {MessageId: "followup-1"}})
 	step, finish, err := executor.doAction(getNameToTool([]toolcore.NBTool{tool}), action, "")
 	require.NoError(t, err)
 	assert.Nil(t, finish)
@@ -148,13 +168,13 @@ func TestApprovedWriteWhoseApprovalIsUsedIsAskedAgain(t *testing.T) {
 	t.Cleanup(func() { ApprovalCardQuestion = previousCard })
 
 	tool := newCountingWriteTool()
-	executor, action := approvedKubectlExecutor(tool, map[string]toolcore.ToolConfirmationRef{"kubectl_execute": {MessageId: "followup-1"}})
+	executor, action := approvedKubectlExecutor(tool, map[string]toolcore.ToolConfirmationRef{approvedKubectlKey: {MessageId: "followup-1"}})
 	step, finish, err := executor.doAction(getNameToTool([]toolcore.NBTool{tool}), action, "")
 	require.NoError(t, err)
 	assert.Zero(t, tool.runs)
 	require.NotNil(t, finish)
 	assert.Equal(t, ConversationStatusWaiting, finish.Status)
-	assert.Equal(t, "kubectl_execute", finish.Followup.ConfirmationKey)
+	assert.Equal(t, approvedKubectlKey, finish.Followup.ConfirmationKey)
 	assert.Equal(t, "Approve this change?\nCommand - kubectl scale deploy/x --replicas=0 -n demo", finish.Followup.Question)
 	assert.Equal(t, ToolStatusWaiting, step.Status)
 }
@@ -280,5 +300,5 @@ func TestWriteApprovedByARuleIsRecorded(t *testing.T) {
 	require.Len(t, claims, 1)
 	assert.Equal(t, &RuleApproval{RuleID: ruleID.String(), RuleName: "restart api", Revision: 3, ToolCallID: "w-1"}, claims[0].Rule)
 	assert.Empty(t, claims[0].Ref.MessageId)
-	assert.Equal(t, "kubectl_execute", claims[0].ConfirmationKey)
+	assert.Equal(t, approvedKubectlKey, claims[0].ConfirmationKey)
 }

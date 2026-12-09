@@ -32,6 +32,8 @@ var logger = slog.New(
 )
 
 func main() {
+	// Route stdlib log through the JSON stdout logger instead of the default stderr.
+	slog.SetDefault(logger)
 
 	if err := godotenv.Load(); err != nil {
 		logger.Warn("Error loading .env file")

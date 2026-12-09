@@ -203,49 +203,6 @@ def list_recent_messages(
         return []
 
 
-def list_thread_messages(
-    session: Session,
-    *,
-    tenant_id,
-    platform: str,
-    team_id: str,
-    channel_id: str,
-    thread_id: str,
-    limit: int = 10,
-) -> List[dict]:
-    """The thread root plus the newest replies, oldest-first, at most ``limit``.
-
-    The root is fetched separately rather than left to compete in the recency
-    window it cannot win: it is the oldest message in the thread, so a single
-    ORDER BY posted_at DESC LIMIT would evict it from any thread longer than
-    ``limit`` — exactly the message that frames what the thread is about. It is
-    also stored with a null thread_id, since it is not itself a reply.
-
-    At ``limit`` 1 the root is the one message kept; it carries more of the
-    topic than any single reply does.
-    """
-    try:
-        base = _scoped(session.query(MessagingChannelMessage), tenant_id, platform, team_id, channel_id, None)
-        root = base.filter(MessagingChannelMessage.provider_message_id == thread_id).first()
-        reply_budget = limit - 1 if root else limit
-        replies = []
-        if reply_budget > 0:
-            replies = (
-                base.filter(
-                    MessagingChannelMessage.thread_id == thread_id,
-                    MessagingChannelMessage.provider_message_id != thread_id,
-                )
-                .order_by(MessagingChannelMessage.posted_at.desc())
-                .limit(reply_budget)
-                .all()
-            )
-        rows = ([root] if root else []) + list(reversed(replies))
-        return [_row_to_dict(row) for row in rows]
-    except Exception as e:
-        LOG.error("Failed to list thread messages for %s/%s: %s", team_id, thread_id, e)
-        return []
-
-
 def list_by_ids(
     session: Session, *, tenant_id, platform: str, team_id: str, channel_id: str, message_ids: List[str]
 ) -> List[dict]:

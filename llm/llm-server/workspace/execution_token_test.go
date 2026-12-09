@@ -44,7 +44,7 @@ func TestExecutionTokenCarriesCallerGrants(t *testing.T) {
 	executionTokenTestSetup(t)
 	ctx := userContext(t, `{"TenantId":"t1","UserId":"u1","AccountIds":["ws-acct","other-cluster"],"Roles":["account_admin_readonly"],"ScopedEntityIds":{"account_admin_readonly":["ws-acct"]}}`)
 
-	token, err := ExecutionToken(ctx, "ws-acct", "", time.Minute)
+	token, err := ExecutionToken(ctx, "ws-acct", "", "", time.Minute)
 	require.NoError(t, err)
 	claims := parseExecutionToken(t, token)
 	assert.Equal(t, jwt.ClaimStrings{AudienceWorkspaceExecute}, claims.Audience)
@@ -55,13 +55,13 @@ func TestExecutionTokenCarriesCallerGrants(t *testing.T) {
 	assert.Equal(t, []string{"account_admin_readonly"}, claims.Grants.Roles)
 	assert.WithinDuration(t, time.Now().Add(time.Minute), claims.ExpiresAt.Time, 5*time.Second)
 
-	_, err = ExecutionToken(ctx, "ws-acct", "other-cluster", time.Minute)
+	_, err = ExecutionToken(ctx, "ws-acct", "other-cluster", "", time.Minute)
 	require.ErrorContains(t, err, "access denied", "a target the user cannot read is refused")
 }
 
 func TestExecutionTokenForSystemFlowNeverCarriesSuperAdmin(t *testing.T) {
 	executionTokenTestSetup(t)
-	token, err := ExecutionToken(security.NewRequestContextForSuperAdmin(), "ws-acct", "other-cluster", time.Minute)
+	token, err := ExecutionToken(security.NewRequestContextForSuperAdmin(), "ws-acct", "other-cluster", "", time.Minute)
 	require.NoError(t, err)
 	claims := parseExecutionToken(t, token)
 	assert.Equal(t, "t1", claims.TenantId, "tenant comes from the workspace account, not the context")
@@ -80,7 +80,7 @@ func TestCommandEnvMintsPerAttemptWithoutMutatingCaller(t *testing.T) {
 		ENV_NB_WORKSPACE_TOKEN:   "caller-supplied",
 	}
 
-	env, err := w.commandEnv(ctx, "ws-acct", caller)
+	env, err := w.commandEnv(ctx, "ws-acct", "conv-1", caller)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{
 		ENV_NB_TOOL_CONFIG_NAME:  "other",
@@ -93,6 +93,7 @@ func TestCommandEnvMintsPerAttemptWithoutMutatingCaller(t *testing.T) {
 
 	claims := parseExecutionToken(t, env[ENV_NB_WORKSPACE_TOKEN])
 	assert.Equal(t, "other-cluster", claims.TargetAccountId, "caller-supplied tokens are replaced")
+	assert.Equal(t, "conv-1", claims.ConversationId, "the proxy records targets against this conversation")
 	assert.WithinDuration(t, time.Now().Add(90*time.Second), claims.ExpiresAt.Time, 5*time.Second)
 }
 

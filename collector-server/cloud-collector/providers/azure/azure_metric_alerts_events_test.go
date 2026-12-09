@@ -7,8 +7,11 @@ import (
 	"nudgebee/collector/cloud/providers"
 	"os"
 	"testing"
+	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/alertsmanagement/armalertsmanagement"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGetAzureAlerts(t *testing.T) {
@@ -219,4 +222,46 @@ func getMetricAlertsTestAccount() providers.Account {
 		AccessKey:     &clientID,
 		AccessSecret:  &encryptedSecret,
 	}
+}
+
+func TestPolledAlertEvents(t *testing.T) {
+	start := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	end := start.Add(4 * time.Minute)
+	alertID := "/subscriptions/sub-1/providers/Microsoft.AlertsManagement/alerts/11111111-1111-1111-1111-111111111111"
+	name := "cpu high"
+	rule := "/subscriptions/sub-1/resourceGroups/rg/providers/microsoft.insights/metricalerts/cpu"
+	target := "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1"
+	alert := &armalertsmanagement.Alert{ID: &alertID, Name: &name}
+	condition := func(c armalertsmanagement.MonitorCondition) *armalertsmanagement.Essentials {
+		return &armalertsmanagement.Essentials{AlertRule: &rule, TargetResource: &target, MonitorCondition: &c, StartDateTime: &start}
+	}
+
+	t.Run("resolved alert also sends the record of its firing", func(t *testing.T) {
+		essentials := condition(armalertsmanagement.MonitorConditionResolved)
+		essentials.MonitorConditionResolvedDateTime = &end
+
+		events := polledAlertEvents("sub-1", alert, essentials)
+
+		require.Len(t, events, 2)
+		assert.Equal(t, providers.EventStatusResolved, events[0].EventStatus)
+		assert.Equal(t, end, events[0].Date)
+		assert.Equal(t, providers.EventStatusClosed, events[1].EventStatus)
+		assert.Equal(t, start, events[1].Date)
+		require.NotNil(t, events[1].EndsAt)
+		assert.Equal(t, end, *events[1].EndsAt)
+		assert.Equal(t, "true", events[1].Labels[providers.RecordOnlyLabel])
+		assert.Equal(t, events[0].FiringFindingID(), events[1].FiringFindingID())
+	})
+
+	t.Run("resolved alert with no resolve time sends no record", func(t *testing.T) {
+		events := polledAlertEvents("sub-1", alert, condition(armalertsmanagement.MonitorConditionResolved))
+		assert.Len(t, events, 1)
+	})
+
+	t.Run("fired alert sends only itself", func(t *testing.T) {
+		events := polledAlertEvents("sub-1", alert, condition(armalertsmanagement.MonitorConditionFired))
+		require.Len(t, events, 1)
+		assert.Equal(t, providers.EventStatusFiring, events[0].EventStatus)
+		assert.Empty(t, events[0].Labels[providers.RecordOnlyLabel])
+	})
 }

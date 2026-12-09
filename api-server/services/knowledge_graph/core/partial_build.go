@@ -175,6 +175,28 @@ func dropContextOnlyEdges(edges []*DbEdge, contextIDs map[string]struct{}) []*Db
 	return kept
 }
 
+// dropCrossAccountEdges removes edges whose source account may not reach the destination account.
+// Endpoints with no account (tenant-level nodes) or not in nodes are left to SaveEdges.
+func dropCrossAccountEdges(edges []*DbEdge, nodes []*DbNode, mayCross func(from, to string) bool) []*DbEdge {
+	accountOf := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		if n != nil {
+			accountOf[n.ID] = n.CloudAccountID
+		}
+	}
+	kept := make([]*DbEdge, 0, len(edges))
+	for _, e := range edges {
+		if e != nil {
+			src, dst := accountOf[e.SourceNodeID], accountOf[e.DestinationNodeID]
+			if src != "" && dst != "" && !mayCross(src, dst) {
+				continue
+			}
+		}
+		kept = append(kept, e)
+	}
+	return kept
+}
+
 // collectRanEdgeSources returns the set of edge `source` stamps whose producer
 // actually ran during this build. It is the ran-set the scoped edge sweep keys
 // on: an edge stamped by a producer that did not run is protected rather than

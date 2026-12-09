@@ -132,6 +132,20 @@ const MARKED_OPTIONS = {
   smartypants: true,
 };
 
+// Markdown parsed as the viewer parses it, as plain sanitized HTML: no charts, code-run buttons or styles. For a
+// print view of a report; a <style> or form in the text could otherwise blank or restyle the printed page.
+export const markdownToPrintableHtml = (data) =>
+  DOMPurify.sanitize(
+    markedParser.parse(
+      (data || '')
+        .split('\n')
+        .map((line) => line.trim())
+        .join('\n'),
+      MARKED_OPTIONS
+    ),
+    { FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select'] }
+  );
+
 const defaultStyles = {
   fontFamily: '"Roboto", "Helvetica", "Arial", sans-serif',
   fontSize: 'var(--ds-text-body)',

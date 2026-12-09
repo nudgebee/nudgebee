@@ -118,3 +118,57 @@ func TestDetectGitProviderFromURL(t *testing.T) {
 		})
 	}
 }
+
+// Same cases as llm-server's agents/agent_code2_git_host_test.go (#42615).
+func TestGitRepoHost(t *testing.T) {
+	cases := map[string]string{
+		"https://github.com/acme/app":               "github.com",
+		"https://github.com/acme/app.git":           "github.com",
+		"http://www.github.com/acme/app":            "github.com",
+		"api.github.com":                            "github.com",
+		"github.com/acme/app":                       "github.com",
+		"git@github.com:acme/app.git":               "github.com",
+		"https://gitlab.com":                        "gitlab.com",
+		"https://code.acme.com":                     "code.acme.com",
+		"https://Code.Acme.com:8443/team/app":       "code.acme.com",
+		"ssh://git@code.acme.com:2222/team/app.git": "code.acme.com",
+		"git@code.acme.com:team/sub/app.git":        "code.acme.com",
+		"https://acme.com/gitlab/team/app":          "acme.com",
+		"https://ghe.acme.com/api/v3":               "ghe.acme.com",
+		"https://api.acme.ghe.com":                  "acme.ghe.com",
+		"https://acme.ghe.com/org/app":              "acme.ghe.com",
+		"my.group/app":                              "",
+		"acme/app":                                  "",
+		"not-a-url":                                 "",
+		"":                                          "",
+	}
+	for in, want := range cases {
+		if got := gitRepoHost(in); got != want {
+			t.Errorf("gitRepoHost(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestProviderOnHostUsesTheIntegrationOnTheReposServer(t *testing.T) {
+	servers := []gitIntegrationServer{
+		{GitProviderGitHub, integrationServerHost(GitProviderGitHub, "api.github.com")},
+		{GitProviderGitHub, integrationServerHost(GitProviderGitHub, "")},
+		{GitProviderGitLab, integrationServerHost(GitProviderGitLab, "https://code.acme.com")},
+		{GitProviderGitLab, integrationServerHost(GitProviderGitLab, "")},
+		{GitProviderGitLab, integrationServerHost(GitProviderGitLab, "https://both.acme.com")},
+		{GitProviderGitHub, integrationServerHost(GitProviderGitHub, "https://both.acme.com/api/v3")},
+	}
+	cases := map[string]string{
+		"https://code.acme.com/team/app": GitProviderGitLab, // the URL heuristic returns ""
+		"git@code.acme.com:team/app.git": GitProviderGitLab,
+		"https://github.com/acme/app":    GitProviderGitHub,
+		"https://gitlab.com/acme/app":    GitProviderGitLab,
+		"https://other.acme.com/x/y":     "",
+		"https://both.acme.com/x/y":      "",
+	}
+	for repo, want := range cases {
+		if got := providerOnHost(gitRepoHost(repo), servers); got != want {
+			t.Errorf("providerOnHost(%q) = %q, want %q", repo, got, want)
+		}
+	}
+}

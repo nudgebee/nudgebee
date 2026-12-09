@@ -583,3 +583,28 @@ func TestServiceNowLevelCode_AcceptsJSONNumbersAndRejectsOtherTypes(t *testing.T
 		t.Errorf("nil -> %q, %v; want empty and no error", got, err)
 	}
 }
+
+func TestCheckServiceNowJSONBody(t *testing.T) {
+	cases := []struct {
+		name        string
+		contentType string
+		body        string
+		wantErr     bool
+	}{
+		{"json", "application/json;charset=UTF-8", `{"result":[]}`, false},
+		{"html content type", "text/html; charset=utf-8", `{"result":[]}`, true},
+		{"xml content type", "text/xml", `<response/>`, true},
+		{"sso page with json content type", "application/json", "  \n<html><body>Login</body></html>", true},
+		{"bom before html", "", "\xef\xbb\xbf<!DOCTYPE html>", true},
+		{"bom before json", "application/json", "\xef\xbb\xbf{\"result\":[]}", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{Header: http.Header{"Content-Type": []string{tc.contentType}}}
+			err := checkServiceNowJSONBody("snow test", resp, []byte(tc.body))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}

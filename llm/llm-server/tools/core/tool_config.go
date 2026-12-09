@@ -572,7 +572,9 @@ func ListToolConfigs(context *security.RequestContext, accountId string, tool NB
 				MAX(CASE WHEN icv.name = 'url' THEN icv.value END) as url,
 				MAX(CASE WHEN icv.name = 'password' THEN icv.value END) as password,
 				MAX(CASE WHEN icv.name = 'auth_type' THEN icv.value END) as auth_type,
-				MAX(CASE WHEN icv.name = 'projects' THEN icv.value END) as projects
+				MAX(CASE WHEN icv.name = 'projects' THEN icv.value END) as projects,
+				MAX(CASE WHEN icv.name = 'app_id' THEN icv.value END) as app_id,
+				MAX(CASE WHEN icv.name = 'private_key' THEN icv.value END) as private_key
 			FROM integrations i
 			JOIN integration_config_values icv ON i.id = icv.integration_id
 			WHERE i.tenant_id IN (SELECT tenant FROM cloud_accounts WHERE id = $1)
@@ -591,10 +593,14 @@ func ListToolConfigs(context *security.RequestContext, accountId string, tool NB
 		}()
 
 		for configRows.Next() {
-			var configId, configName, configType, username, url, password, authType, projects *string
-			err = configRows.Scan(&configId, &configName, &configType, &username, &url, &password, &authType, &projects)
+			var configId, configName, configType, username, url, password, authType, projects, appID, appKey *string
+			err = configRows.Scan(&configId, &configName, &configType, &username, &url, &password, &authType, &projects, &appID, &appKey)
 			if err != nil {
 				slog.Error("tools: failed to scan ticket config (all)", "error", err)
+				return configs, err
+			}
+			appValues, err := githubAppValues(appID, appKey)
+			if err != nil {
 				return configs, err
 			}
 
@@ -637,8 +643,9 @@ func ListToolConfigs(context *security.RequestContext, accountId string, tool NB
 			}
 
 			configs = append(configs, ToolConfig{
+				Id:   safeConfigId,
 				Name: safeConfigName,
-				Values: []ToolConfigValue{
+				Values: append([]ToolConfigValue{
 					{Name: "id", Value: safeConfigId},
 					{Name: "name", Value: safeConfigName},
 					{Name: "type", Value: safeConfigType},
@@ -647,7 +654,7 @@ func ListToolConfigs(context *security.RequestContext, accountId string, tool NB
 					{Name: "password", Value: safePassword},
 					{Name: "auth_type", Value: safeAuthType},
 					{Name: "projects", Value: safeProjects},
-				},
+				}, appValues...),
 				Tags:   map[string]string{},
 				Schema: toolConfigSchema,
 			})
@@ -662,7 +669,9 @@ func ListToolConfigs(context *security.RequestContext, accountId string, tool NB
 				MAX(CASE WHEN icv.name = 'url' THEN icv.value END) as url,
 				MAX(CASE WHEN icv.name = 'password' THEN icv.value END) as password,
 				MAX(CASE WHEN icv.name = 'auth_type' THEN icv.value END) as auth_type,
-				MAX(CASE WHEN icv.name = 'projects' THEN icv.value END) as projects
+				MAX(CASE WHEN icv.name = 'projects' THEN icv.value END) as projects,
+				MAX(CASE WHEN icv.name = 'app_id' THEN icv.value END) as app_id,
+				MAX(CASE WHEN icv.name = 'private_key' THEN icv.value END) as private_key
 			FROM integrations i
 			JOIN integration_config_values icv ON i.id = icv.integration_id
 			WHERE i.tenant_id IN (SELECT tenant FROM cloud_accounts WHERE id = $1)
@@ -681,10 +690,14 @@ func ListToolConfigs(context *security.RequestContext, accountId string, tool NB
 		}()
 
 		for configRows.Next() {
-			var configId, configName, username, url, password, authType, projects *string
-			err = configRows.Scan(&configId, &configName, &username, &url, &password, &authType, &projects)
+			var configId, configName, username, url, password, authType, projects, appID, appKey *string
+			err = configRows.Scan(&configId, &configName, &username, &url, &password, &authType, &projects, &appID, &appKey)
 			if err != nil {
 				slog.Error("tools: failed to scan tool", "error", err)
+				return configs, err
+			}
+			appValues, err := githubAppValues(appID, appKey)
+			if err != nil {
 				return configs, err
 			}
 
@@ -725,8 +738,9 @@ func ListToolConfigs(context *security.RequestContext, accountId string, tool NB
 
 			labels := map[string]string{}
 			configs = append(configs, ToolConfig{
+				Id:   safeConfigId,
 				Name: safeConfigName,
-				Values: []ToolConfigValue{
+				Values: append([]ToolConfigValue{
 					{
 						Name:  "id",
 						Value: safeConfigId,
@@ -755,7 +769,7 @@ func ListToolConfigs(context *security.RequestContext, accountId string, tool NB
 						Name:  "projects",
 						Value: safeProjects,
 					},
-				},
+				}, appValues...),
 				Tags:   labels,
 				Schema: toolConfigSchema,
 			})
@@ -1182,4 +1196,18 @@ func ListTenantAccountToolConfigs(context *security.RequestContext, tool NBTool)
 		return nil, fmt.Errorf("ListTenantAccountToolConfigs: %w", err)
 	}
 	return queryTenantAccountConfigs(dbms, context.GetSecurityContext().GetTenantId(), schema)
+}
+
+// githubAppValues returns a GitHub integration's own App (app_id and the
+// decrypted private_key) as config values, or none when it has no own App.
+func githubAppValues(appID, encryptedKey *string) ([]ToolConfigValue, error) {
+	if appID == nil || *appID == "" || encryptedKey == nil || *encryptedKey == "" {
+		return nil, nil
+	}
+	key, err := common.Decrypt(*encryptedKey)
+	if err != nil {
+		slog.Error("tools: failed to decrypt github app private key", "error", err)
+		return nil, err
+	}
+	return []ToolConfigValue{{Name: "app_id", Value: *appID}, {Name: "private_key", Value: key}}, nil
 }

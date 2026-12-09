@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
+	"unicode"
 
 	"nudgebee/services/common"
 	"nudgebee/services/event"
@@ -130,7 +132,7 @@ func (z ZenDutyWebhook) WebhookLabelHelp() core.WebhookLabelHelp {
 			{Label: "alert_source", Source: "incident.alert_source"},
 			{Label: "alert_type", Source: "incident.alert_type"},
 			{Label: "<alert label>", Source: "Labels: and Annotations: lines in incident.summary"},
-			{Label: "alertname", Source: "the original alert, read through the Zenduty API"},
+			{Label: "alertname", Source: "the original alert, read through the Zenduty API, or else the incident title"},
 		},
 		Notes: []string{
 			"Zenduty tags, urgency and status are not labels.",
@@ -182,7 +184,19 @@ var (
 	zenDutyReNamespace   = regexp.MustCompile(`namespace=\"([^\"]+)\"`)
 	zenDutyRePod         = regexp.MustCompile(`pod=\"([^\"]+)\"`)
 	zenDutyReServiceName = regexp.MustCompile(`service_name=\"([^\"]+)\"`)
-	zendutyMD5EntityID   = regexp.MustCompile(`(?i)^[0-9a-f]{32}$`)
+
+	// zendutyStatePrefix matches the alert-state markers sources put in front of a
+	// rule name. A closed set: a bracket that is part of the name ("[P0-Android]
+	// page fetch failures") has to stay.
+	zendutyStatePrefix = regexp.MustCompile(`(?i)^\s*(?:\[(?:OK|RESOLVED|RECOVERED|FIRING(?::\d+)?|TRIGGERED|ALERT|CRITICAL|CRIT|WARNING|WARN|INFO|ERROR|UNKNOWN|SEV-?\d+|P\d+)\]\s*)+`)
+	// zendutyPrometheusTitle matches the title Zenduty's Prometheus integration
+	// builds: "[Prometheus][AlertName] - text".
+	zendutyPrometheusTitle = regexp.MustCompile(`(?i)^\[prometheus\]\[([^\]]+)\]\s+-\s`)
+	// zendutyLiveValue matches title parts that change between firings of one alert:
+	// a UUID, a long hex id, a decimal, a percentage. Dotted numbers with two or more
+	// dots also match, so an IP is not read as two decimals; zendutyMaskLiveValue
+	// leaves those alone, because an IP or a host identifies the alert's target.
+	zendutyLiveValue = regexp.MustCompile(`(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b[0-9a-f]{16,}\b|\d+(?:\.\d+)+%?|\d+%`)
 )
 
 func (z ZenDutyWebhook) ProcessEventWebook(sc *security.RequestContext, settings []core.IntegrationConfigValue, accountId, webhookPayloadString string) ([]core.EventIncomingWebhook, error) {
@@ -340,7 +354,7 @@ func (z ZenDutyWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 	enrichWithZendutyAPI(sc, &alert, incident.UniqueID, incident.Summary)
 
 	// Fingerprint is derived after subject resolution below — see the block that
-	// calls core.CanonicalFingerprint. Nothing Zenduty puts on the incident is a
+	// calls zendutyFingerprint. Nothing Zenduty puts on the incident is a
 	// usable dedup key: incident_key reads like one but Zenduty auto-generates it
 	// per incident (a second random id alongside unique_id) whenever the upstream
 	// integration does not supply its own, so keying on it fragmented every repeat
@@ -349,11 +363,19 @@ func (z ZenDutyWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 	// RuleId / RuleName: derive from the extracted alertname so multiple firings
 	// of the same underlying rule share an aggregation_key. Reads from alert.Labels
 	// (a superset of summaryLabels post-enrichment) so the API-derived alertname —
-	// when present — also drives the rule. Falls back to the per-incident UniqueID
-	// only when neither the summary nor the API yielded an alertname/rulename.
+	// when present — also drives the rule. Without one, the incident title is the
+	// alert's identity: a Prometheus title names the alert outright, and for any
+	// other source the title with its state marker and live values removed is the
+	// only name the payload carries. Falls back to the per-incident UniqueID only
+	// when the title has no name left in it.
 	alertname := alert.Labels["alertname"]
 	rulename := alert.Labels["rulename"]
 	annSummary := alert.Labels["summary"] // annotation_summary — parseFiringLabels does not prefix
+	displayTitle, titleKey := zendutyTitleIdentity(incident.Title)
+	titleAlertname := ""
+	if match := zendutyPrometheusTitle.FindStringSubmatch(displayTitle); len(match) == 2 {
+		titleAlertname = match[1]
+	}
 	switch {
 	case alertname != "":
 		alert.RuleId = alertname
@@ -361,11 +383,21 @@ func (z ZenDutyWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 	case rulename != "":
 		alert.RuleId = rulename
 		alert.RuleName = rulename
+	case titleAlertname != "":
+		// The same rule the API path produces, so a throttled firing does not mint
+		// a second one. EventTitle stays as sent: its text names the workload, and
+		// the subject resolution below has nothing else to read.
+		alert.RuleId = titleAlertname
+		alert.RuleName = titleAlertname
+	case titleKey != "":
+		alert.RuleId = titleKey
+		alert.RuleName = titleKey
+		parsedPayload.EventTitle = displayTitle
 	default:
 		alert.RuleId = incident.UniqueID
 		alert.RuleName = incident.Title
-		// Last resort: neither the summary nor the API yielded an alertname, so
-		// the only identifier left is the incident's own unique_id — which
+		// Last resort: nothing named the alert, not even the title, so the only
+		// identifier left is the incident's own unique_id — which
 		// Zenduty generates fresh per incident. Every firing of the same alert
 		// therefore lands a different RuleId (and aggregation_key). Flag it so
 		// event-type registration skips it instead of minting one event_rules
@@ -374,16 +406,13 @@ func (z ZenDutyWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 	}
 
 	// Title rewrite: prefer the human-readable annotation summary or rule name
-	// over the noisy alertmanager-concatenated incident.Title. An alertname that
-	// is only an md5 entity_id (Zenduty's Azure integration, when the payload
-	// could not be recovered) is less readable than the incident title, so it
-	// never replaces it.
+	// over the noisy alertmanager-concatenated incident.Title.
 	switch {
 	case annSummary != "":
 		parsedPayload.EventTitle = annSummary
 	case rulename != "":
 		parsedPayload.EventTitle = rulename
-	case alertname != "" && !zendutyMD5EntityID.MatchString(alertname):
+	case alertname != "":
 		parsedPayload.EventTitle = alertname
 	}
 
@@ -408,7 +437,7 @@ func (z ZenDutyWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 		switch {
 		case alert.Labels["grafana_folder"] != "" || alert.Labels["datasource_uid"] != "":
 			alert.Labels["nb_alert_source"] = "grafana"
-		case alert.Labels["alertname"] != "":
+		case alert.Labels["alertname"] != "" || titleAlertname != "":
 			alert.Labels["nb_alert_source"] = "prometheus"
 		}
 	}
@@ -470,12 +499,16 @@ func (z ZenDutyWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 		if alertType == "" {
 			alertType = rulename
 		}
+		if alertType == "" {
+			alertType = titleAlertname
+		}
 		parsedPayload.Investigation.Fingerprint = zendutyFingerprint(
 			parsedPayload.Investigation.Labels,
 			alertType,
 			parsedPayload.EventSubjectNamespace,
 			parsedPayload.EventSubjectName,
-			incident.Title,
+			titleKey,
+			incident.Service.UniqueID,
 			incident.IncidentKey,
 			incident.UniqueID,
 		)
@@ -523,33 +556,53 @@ func (z ZenDutyWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 //     without a recoverable payload (a non-Alertmanager integration, or the
 //     payload endpoint failing). Coarser than (1) — it cannot see the labels that
 //     distinguish sibling alerts on one workload — but stable, which is the point.
-//  3. The same canonical key with the incident title standing in for the alert
-//     name, when a subject resolved but nothing named the alert. The title is the
-//     only alert identity such a payload carries; without it the key is "zenduty +
-//     subject" alone, which merges every alert on that workload into one chain —
-//     an LLM latency alert, a tool-failure alert and a crash-loop all sharing one
-//     occurrence chain (58 distinct alerts collapsed onto llm-server on dev).
-//  4. incident_key, only when nothing above identifies the alert. Zenduty
-//     auto-generates it per incident, so it is worthless as a dedup key for
-//     incidents Zenduty raised itself; it is a real key only when the caller
-//     supplied one through Zenduty's Events API. It sits below (3) only for the
-//     subjectless shape, where a title on its own has nothing to anchor it to.
+//  3. The title key (see zendutyTitleIdentity) within the Zenduty service, when
+//     nothing named the alert. The title is the only alert identity such a payload
+//     carries; a key of "zenduty + subject" alone merged every alert on a workload
+//     into one chain (58 distinct alerts collapsed onto llm-server on dev). The
+//     service anchors it instead of the subject because the subject may come from
+//     the LLM and differ between firings, which would split the chain.
+//  4. incident_key, only when the title names nothing. Zenduty auto-generates it
+//     per incident: every stored webhook on dev and prod carries a random 22-char
+//     key, so it is a real key only if a caller supplied one through the Events API.
 //  5. The per-incident unique_id — a guaranteed-unique last resort, which means no
 //     grouping at all.
-func zendutyFingerprint(labels map[string]string, alertType, namespace, subject, title, incidentKey, uniqueID string) string {
+func zendutyFingerprint(labels map[string]string, alertType, namespace, subject, titleKey, serviceID, incidentKey, uniqueID string) string {
 	if fp := labels["nb_alert_fingerprint"]; fp != "" {
 		return fp
 	}
 	if alertType != "" {
 		return core.CanonicalFingerprint("zenduty", alertType, namespace, subject)
 	}
-	if subject != "" {
-		return core.CanonicalFingerprint("zenduty", title, namespace, subject)
+	if titleKey != "" {
+		return core.CanonicalFingerprint("zenduty", titleKey, serviceID)
 	}
 	if incidentKey != "" {
 		return incidentKey
 	}
 	return uniqueID
+}
+
+// zendutyTitleIdentity turns an incident title into what the alert shows and what
+// identifies it across firings. display drops the leading state marker, which is
+// not part of the alert's name and, as "[OK]", would read as a recovery on an alert
+// that is firing. key also masks the live values, so "CPU at 97.3% on web-1" and
+// "CPU at 91.8% on web-1" are one alert. key is empty when no name is left, as with
+// a title that is only an id: such a key would merge unrelated alerts.
+func zendutyTitleIdentity(title string) (display, key string) {
+	display = strings.TrimSpace(zendutyStatePrefix.ReplaceAllString(title, ""))
+	key = zendutyLiveValue.ReplaceAllStringFunc(display, zendutyMaskLiveValue)
+	if !strings.ContainsFunc(key, unicode.IsLetter) {
+		return display, ""
+	}
+	return display, key
+}
+
+func zendutyMaskLiveValue(value string) string {
+	if strings.Count(value, ".") >= 2 {
+		return value
+	}
+	return "#"
 }
 
 // mapZenDutyStatusToString converts ZenDuty numeric status to Nudgebee standard status.
@@ -650,7 +703,7 @@ func resolveZendutySubjectFromService(sc *security.RequestContext, parsedPayload
 	}
 
 	// reServiceNamePattern (pagerduty_webhook.go) matches lowercase hyphenated
-	// identifiers — "prod-unicorn-app" passes, "Database Team" does not.
+	// identifiers — "prod-checkout-app" passes, "Database Team" does not.
 	if !reServiceNamePattern.MatchString(serviceName) ||
 		accountHasWorkloadInventory(sc, secCtx.GetTenantId(), accountId) {
 		parsedPayload.EventSubjectName = ""

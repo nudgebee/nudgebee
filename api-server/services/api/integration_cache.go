@@ -166,7 +166,7 @@ func llmTenantWideAccounts(ctx *security.RequestContext, integrationName string,
 	if !strings.EqualFold(integrationName, "llm") {
 		return accountIds
 	}
-	ids, err := tenant.GetAccountIdsForTenant(ctx, ctx.GetSecurityContext().GetTenantId())
+	ids, err := tenant.GetActiveAccountIdsForTenant(ctx, ctx.GetSecurityContext().GetTenantId())
 	if err != nil {
 		ctx.GetLogger().Error("integrations: failed to list tenant accounts for LLM cache clear", "error", err)
 		return accountIds

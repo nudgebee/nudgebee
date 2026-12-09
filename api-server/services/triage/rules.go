@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"nudgebee/services/common"
+	"nudgebee/services/event/types"
 	"nudgebee/services/internal/database/models"
 
 	"github.com/google/uuid"
@@ -536,9 +537,9 @@ func MatchesRuleWithOccurrence(event *models.Event, rule *TriageRule, occurrence
 		}
 	}
 
-	// Check priority (exact match)
+	// Check priority (exact match on the uppercase event priority; see eventPriorityMatch)
 	if rule.MatchPriority != nil && *rule.MatchPriority != "" {
-		if event.Priority == nil || *event.Priority != *rule.MatchPriority {
+		if event.Priority == nil || *event.Priority != eventPriorityMatch(*rule.MatchPriority) {
 			return false
 		}
 	}
@@ -1157,6 +1158,9 @@ func CreateTriageRule(ctx context.Context, db *sqlx.DB, req CreateTriageRuleRequ
 	if err := validateRegexField(req.MatchService, "match_service"); err != nil {
 		return nil, err
 	}
+	if err := validateMatchPriority(req.MatchPriority); err != nil {
+		return nil, err
+	}
 
 	// A priority_pin rule is meaningless without a valid pinned priority — reject early rather
 	// than store a rule resolvePriorityPin will silently ignore.
@@ -1185,7 +1189,7 @@ func CreateTriageRule(ctx context.Context, db *sqlx.DB, req CreateTriageRuleRequ
 		MatchService:     req.MatchService,
 		MatchFingerprint: req.MatchFingerprint,
 		MatchLabels:      req.MatchLabels,
-		MatchPriority:    req.MatchPriority,
+		MatchPriority:    normalizeMatchPriority(req.MatchPriority),
 		MatchFindingType: req.MatchFindingType,
 		Action:           req.Action,
 		ActionValue:      req.ActionValue,
@@ -1405,7 +1409,7 @@ func PreviewTriageRule(ctx context.Context, db *sqlx.DB, req RulePreviewRequest,
 
 	if req.MatchPriority != nil && *req.MatchPriority != "" {
 		conditions += fmt.Sprintf(" AND priority = $%d", argIndex)
-		args = append(args, *req.MatchPriority)
+		args = append(args, eventPriorityMatch(*req.MatchPriority))
 		argIndex++
 	}
 
@@ -1522,7 +1526,7 @@ func ApplyRuleToExistingEvents(ctx context.Context, db *sqlx.DB, rule *TriageRul
 
 	if rule.MatchPriority != nil && *rule.MatchPriority != "" {
 		query += fmt.Sprintf(" AND priority = $%d", argIndex)
-		args = append(args, *rule.MatchPriority)
+		args = append(args, eventPriorityMatch(*rule.MatchPriority))
 		argIndex++
 	}
 
@@ -1615,7 +1619,7 @@ func applyScoreAdjustmentToExistingEvents(ctx context.Context, db *sqlx.DB, rule
 
 	if rule.MatchPriority != nil && *rule.MatchPriority != "" {
 		conditions += fmt.Sprintf(" AND priority = $%d", argIndex)
-		args = append(args, *rule.MatchPriority)
+		args = append(args, eventPriorityMatch(*rule.MatchPriority))
 		argIndex++
 	}
 
@@ -1730,7 +1734,7 @@ func applyPriorityPinToExistingEvents(ctx context.Context, db *sqlx.DB, rule *Tr
 	}
 	if rule.MatchPriority != nil && *rule.MatchPriority != "" {
 		conditions += fmt.Sprintf(" AND priority = $%d", argIndex)
-		args = append(args, *rule.MatchPriority)
+		args = append(args, eventPriorityMatch(*rule.MatchPriority))
 		argIndex++
 	}
 	if rule.MatchFindingType != nil && *rule.MatchFindingType != "" {
@@ -1813,6 +1817,9 @@ func UpdateTriageRule(ctx context.Context, db *sqlx.DB, req UpdateTriageRuleRequ
 	if err := validateRegexField(req.MatchService, "match_service"); err != nil {
 		return nil, err
 	}
+	if err := validateMatchPriority(req.MatchPriority); err != nil {
+		return nil, err
+	}
 
 	// First verify the rule exists and is editable
 	var existingRule TriageRule
@@ -1887,7 +1894,7 @@ func UpdateTriageRule(ctx context.Context, db *sqlx.DB, req UpdateTriageRuleRequ
 		req.MatchService,
 		req.MatchFingerprint,
 		req.MatchLabels,
-		req.MatchPriority,
+		normalizeMatchPriority(req.MatchPriority),
 		req.MatchFindingType,
 		req.Action,
 		req.ActionValue,
@@ -2013,4 +2020,39 @@ func GetSystemRuleOverride(ctx context.Context, db *sqlx.DB, systemRuleID, cloud
 	}
 
 	return &override, nil
+}
+
+// eventPriorityMatch returns the value a rule's match_priority must equal on an event.
+// Events always store an uppercase types.EventPriority (DEBUG/INFO/LOW/MEDIUM/HIGH), while
+// the rule form used to save lowercase values ("low"), so compare on the uppercase form.
+// "critical" is not an event priority: webhooks map it to HIGH (integrations/event_webhook.go),
+// so old rules saved as "critical" match HIGH too.
+func eventPriorityMatch(p string) string {
+	v := strings.ToUpper(strings.TrimSpace(p))
+	if v == "CRITICAL" {
+		return string(types.EventPriorityHigh)
+	}
+	return v
+}
+
+// normalizeMatchPriority stores match_priority in the same form events use.
+func normalizeMatchPriority(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	v := eventPriorityMatch(*p)
+	return &v
+}
+
+// validateMatchPriority rejects a priority no event can carry, so a rule can't be saved that
+// silently never matches.
+func validateMatchPriority(p *string) error {
+	if p == nil {
+		return nil
+	}
+	switch types.EventPriority(eventPriorityMatch(*p)) {
+	case "", types.EventPriorityDebug, types.EventPriorityInfo, types.EventPriorityLow, types.EventPriorityMedium, types.EventPriorityHigh:
+		return nil
+	}
+	return fmt.Errorf("match_priority must be one of HIGH, MEDIUM, LOW, INFO or DEBUG, got %q", *p)
 }

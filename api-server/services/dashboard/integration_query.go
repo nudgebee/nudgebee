@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"nudgebee/services/account"
-	"nudgebee/services/integrations/core"
 	"nudgebee/services/relay"
 	"nudgebee/services/security"
 )
@@ -22,8 +21,9 @@ import (
 //     host, the auth flags, or the binary.
 //  2. Anything that could end the command and start another — quoting, shell
 //     metacharacters, newlines — is rejected outright.
-//  3. The verb must be on a read-only allowlist. `CONFIG GET` is allowed;
-//     `CONFIG SET`, `FLUSHALL` and `rabbitmqadmin delete queue` are not.
+//  3. The verb must be on a read-only allowlist. `CONFIG GET maxmemory` is
+//     allowed; `CONFIG GET requirepass`, `CONFIG SET`, `FLUSHALL` and
+//     `rabbitmqadmin delete queue` are not.
 //
 // `kubectl` is the one datasource whose agent-side action has a guard of its own
 // — and it is not one to lean on: kubectl_command_executor defaults
@@ -42,8 +42,10 @@ const (
 	// psql reads PGHOST/PGUSER/PGPASSWORD from the integration's secret, so no
 	// connection flags are needed — only output ones. `-A -F '|'` is the
 	// unaligned pipe-separated format (present in every psql version, unlike
-	// --csv), which parses without guessing at column widths.
-	postgresCommandPrefix = `psql -A -F '|' -c`
+	// --csv), which parses without guessing at column widths. `-q` keeps the
+	// BEGIN/ROLLBACK status lines of the read-only wrapper (see
+	// buildShellCommand) out of the output.
+	postgresCommandPrefix = `psql -q -A -F '|'`
 	// The binary only — every kubectl panel supplies its own verb and args, and
 	// the relay action prepends nothing.
 	kubectlCommandPrefix = "kubectl"
@@ -103,6 +105,25 @@ var readOnlySQLPrefixes = []string{"SELECT", "WITH", "SHOW", "EXPLAIN", "TABLE",
 // this list already makes.
 var writeSQLKeywords = regexp.MustCompile(`(?i)\b(INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|COPY|VACUUM|ANALYZE|REINDEX|CALL|DO|SET|RESET|REFRESH|LOCK|NOTIFY|LISTEN|PREPARE|DEALLOCATE|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|INTO)\b`)
 
+/*
+Functions a panel may not call, wherever they appear.
+
+The statement runs inside `BEGIN READ ONLY` (see buildShellCommand), which
+stops writes to tables, sequences and large objects. It does NOT stop a SELECT
+from calling functions whose effect is outside the transaction: signalling or
+cancelling other sessions, reloading config, taking advisory locks, resetting
+statistics, consuming a replication slot, reading server files, or opening a
+second connection with dblink — which is not read-only at all. Those are named
+here.
+
+query_to_xml, ts_stat, ts_rewrite, crosstab and connectby are here because each
+runs a query passed as (or built from) a STRING, and a string can be
+concatenated (`'pg_term' || 'inate_backend(1)'`) past any name check — so the
+function is refused rather than its arguments inspected. This is a keyword filter like the one above, so a column that
+happens to share a name is refused too.
+*/
+var sideEffectSQLFunctions = regexp.MustCompile(`(?i)\b(pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile\w*|pg_promote|pg_switch_wal|pg_switch_xlog|pg_create_restore_point|pg_wal_replay_\w+|pg_(start|stop)_backup|pg_backup_\w+|pg_log_backend_memory_contexts|pg_(try_)?advisory\w*|pg_stat_reset\w*|pg_stat_statements_reset|pg_notify|pg_create_\w+_replication_slot|pg_drop_replication_slot|pg_copy_\w+_replication_slot|pg_replication_slot_advance|pg_logical_slot_get_\w+|pg_logical_emit_message|pg_replication_origin_(create|drop|advance|session_\w+|xact_\w+)|pg_read_file|pg_read_binary_file|pg_stat_file|pg_ls_\w+|pg_file_\w+|lo_\w+|dblink\w*|set_config|query_to_xml\w*|ts_stat|ts_rewrite|crosstab\w*|connectby)\b`)
+
 // Read-only verbs per datasource. A nil subcommand list means the verb is safe
 // with any arguments; a non-nil one means the second word must be in it, which
 // is what separates `CONFIG GET` from `CONFIG SET`.
@@ -121,6 +142,15 @@ var (
 		"LATENCY":  {"LATEST", "HISTORY"},
 		"SLOWLOG":  {"GET", "LEN"},
 		"COMMAND":  {"COUNT", "DOCS"},
+	}
+	// The parameters `CONFIG GET` may read. Everything else is refused, because
+	// the full set includes `requirepass` and `masterauth`, and a panel is shown
+	// to every viewer of the dashboard.
+	redisReadableConfigParams = map[string]bool{
+		"maxmemory": true, "maxmemory-policy": true, "maxclients": true,
+		"timeout": true, "tcp-keepalive": true, "databases": true,
+		"appendonly": true, "save": true,
+		"slowlog-log-slower-than": true, "slowlog-max-len": true,
 	}
 	// rabbitmqadmin's read verbs. Everything else it exposes — declare, delete,
 	// purge, publish, get, close, import — mutates or drains.
@@ -265,6 +295,9 @@ func ValidatePanelCommand(datasource, command string) error {
 	sub := strings.ToUpper(fields[1])
 	for _, candidate := range subcommands {
 		if sub == candidate {
+			if datasource == DatasourceRedis && verb == "CONFIG" {
+				return validateRedisConfigGet(fields[2:])
+			}
 			return nil
 		}
 	}
@@ -293,6 +326,25 @@ func validateReadOnlySQL(sql string) error {
 	}
 	if match := writeSQLKeywords.FindString(sql); match != "" {
 		return fmt.Errorf("%q is not allowed — panels may only read", strings.ToUpper(match))
+	}
+	if match := sideEffectSQLFunctions.FindString(sql); match != "" {
+		return fmt.Errorf("%s() is not allowed — panels may only read", strings.ToLower(match))
+	}
+	return nil
+}
+
+// validateRedisConfigGet accepts `CONFIG GET` only for parameters on the
+// allowlist, named exactly. A glob (`*`, `ma*`) is refused because it would
+// match `requirepass` and `masterauth`, whose values are passwords.
+func validateRedisConfigGet(params []string) error {
+	allowed := strings.Join(sortedBoolKeys(redisReadableConfigParams), ", ")
+	if len(params) == 0 {
+		return fmt.Errorf("CONFIG GET needs one of: %s", allowed)
+	}
+	for _, param := range params {
+		if !redisReadableConfigParams[strings.ToLower(param)] {
+			return fmt.Errorf("CONFIG GET %s is not readable from a panel; allowed: %s", param, allowed)
+		}
 	}
 	return nil
 }
@@ -431,28 +483,25 @@ func ExecuteQuery(ctx *security.RequestContext, req ExecuteQueryRequest) (*Query
 		return executeKubectlQuery(ctx, req)
 	}
 
-	integration, err := core.GetIntegrationByType(ctx, req.AccountId, req.Datasource)
+	candidates, err := listPanelIntegrations(ctx, req.AccountId, req.Datasource)
 	if err != nil {
 		return nil, err
 	}
-	if integration == nil {
-		return nil, fmt.Errorf("no %s integration is connected to this account", req.Datasource)
+	integration, err := resolvePanelIntegration(candidates, req.Datasource, strings.TrimSpace(req.IntegrationId))
+	if err != nil {
+		return nil, err
+	}
+
+	// A VM-agent integration is reached through forager, which holds the
+	// credentials and runs the statement itself — there is no pod and no shell.
+	if integration.VMAgent {
+		return executeVMAgentQuery(ctx, req, integration)
 	}
 
 	// The relay executes inside the cluster and reads credentials from the k8s
 	// secret the integration names, so the secret never leaves the cluster and
 	// this service never handles the password.
-	secretName, err := core.GetIntegrationConfigValueByName(ctx, integration.Id, "k8s_secret")
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(secretName) == "" {
-		// Redis and Postgres also offer a vm_agent connection mode, which has no
-		// k8s secret and no relay command path.
-		return nil, fmt.Errorf("the %s integration for this account is not configured with a Kubernetes secret, which is the only mode dashboards can query", req.Datasource)
-	}
-
-	resp, err := relay.CommandExecutor(req.AccountId, buildShellCommand(req.Datasource, strings.TrimSpace(req.Command)), secretName, map[string]string{})
+	resp, err := relay.CommandExecutor(req.AccountId, buildShellCommand(req.Datasource, strings.TrimSpace(req.Command)), integration.K8sSecret, map[string]string{})
 	if err != nil {
 		return nil, err
 	}
@@ -638,6 +687,15 @@ Only Postgres needs the command QUOTED — psql takes the statement as one `-c`
 argument, where redis-cli and rabbitmqadmin take theirs as ordinary words. The
 double quotes are safe because validateReadOnlySQL has already refused any `"`,
 `$`, backslash or backtick that could escape them.
+
+The Postgres statement also runs between `BEGIN READ ONLY` and `ROLLBACK`, so
+the server — not the keyword filter — refuses a write the filter missed. psql
+runs each `-c` in order on one connection, and the statement cannot end the
+transaction early: `;`, COMMIT, ROLLBACK and SET are all refused by
+validateReadOnlySQL. This is used rather than
+`PGOPTIONS=-c default_transaction_read_only=on` because PgBouncer refuses a
+startup `options` parameter unless configured to ignore it, which would break
+every panel behind a pooler.
 */
 func buildShellCommand(datasource, command string) string {
 	switch datasource {
@@ -646,7 +704,7 @@ func buildShellCommand(datasource, command string) string {
 	case DatasourceKubectl:
 		return kubectlCommandPrefix + " " + command
 	case DatasourcePostgres:
-		return fmt.Sprintf(`%s "%s"`, postgresCommandPrefix, command)
+		return fmt.Sprintf(`%s -c 'BEGIN READ ONLY' -c "%s" -c 'ROLLBACK'`, postgresCommandPrefix, command)
 	default:
 		return redisCommandPrefix + " " + command
 	}

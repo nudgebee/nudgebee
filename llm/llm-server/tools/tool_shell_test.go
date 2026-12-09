@@ -358,6 +358,12 @@ func TestShellErrorHint(t *testing.T) {
 			command:     "nosuchcmd --help",
 			wantHintSub: "Available CLIs",
 		},
+		{
+			name:        "missing python package points at the CLIs",
+			rawError:    "Traceback (most recent call last):\n  File \"<stdin>\", line 1, in <module>\nModuleNotFoundError: No module named 'boto3'",
+			command:     "python3 - <<'PY'\nimport boto3\nPY",
+			wantHintSub: "aws",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

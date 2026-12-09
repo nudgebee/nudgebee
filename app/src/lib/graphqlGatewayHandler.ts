@@ -106,7 +106,22 @@ export async function handleGatewayRequest(req: NextApiRequest, res: NextApiResp
       // Bearer. authenticateRequest resolves both flows to the same shape.
       const authSpan = tracer.startSpan('authenticateUser', undefined, trace.setSpan(context.active(), span));
       const tGetToken = performance.now();
-      const auth = await authenticateRequest(req);
+      let auth;
+      try {
+        auth = await authenticateRequest(req);
+      } catch (e: any) {
+        if (e?.name === 'AuthUnavailableError') {
+          authSpan.recordException(e);
+          authSpan.setStatus({ code: SpanStatusCode.ERROR, message: e.message });
+          authSpan.end();
+          res.setHeader('Retry-After', '5');
+          res.status(503).json({
+            errors: [{ message: 'Metastore unavailable', extensions: { code: 'SERVICE_UNAVAILABLE' } }],
+          });
+          return;
+        }
+        throw e;
+      }
       timing.getToken_ms = Math.round(performance.now() - tGetToken);
 
       if (!auth || !auth.jwt) {

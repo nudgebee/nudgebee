@@ -123,7 +123,7 @@ It takes effect within ~30s. See [`app/src/styles/defaultTokens.ts`](src/styles/
 
 ### The row
 
-**Allowed fields** mirror the house `theme.json`: copy (`title`, `assistantName`), every asset URL (`logoUrl`, `faviconUrl`, `loaderUrl`, `signinImageUrl`, `signinLeftImageUrl`, the nubi/bee illustration set, `connectClusterGifUrl`, `carouselSlides`), and styling (`theme`, `colorTokens`, `fontRemap`), plus an `email` block read only by notifications-server (see below). One field is refused, with its reason in the error:
+**Allowed fields** mirror the house `theme.json`: copy (`title`, `assistantName`, `bCortexName`), every asset URL (`logoUrl`, `faviconUrl`, `loaderUrl`, `signinImageUrl`, `signinLeftImageUrl`, the nubi/bee illustration set, `connectClusterGifUrl`, `carouselSlides`), and styling (`theme`, `colorTokens`, `fontRemap`), plus an `email` block read only by notifications-server (see below). One field is refused, with its reason in the error:
 
 - `isWhiteLabel` — derived, never stored. A host is white-label when its row sets `title` or `logoUrl` (a rename or re-logo is a different brand, so the Nudgebee mascots are suppressed). A colour-only row is a retint of the house brand and keeps them.
 
@@ -131,7 +131,7 @@ It takes effect within ~30s. See [`app/src/styles/defaultTokens.ts`](src/styles/
 
 **Legal links are the one exception.** `privacyUrl` and `termsUrl` take an absolute, ASCII-only `https://` URL to the partner's own policy pages (punycode for an internationalised domain), or `""` for none. When a host's row sets one, `/privacy.html` or `/terms_of_use.html` on that host redirects there (`src/pages/api/public/legal/[doc].ts`) and the email footer links to it. A host that sets neither serves the house pages as before; the OSS build ships no house pages (`.oss-exclude`), so there they answer 404. The house brand's own hosts set these too, so their emails carry the links — point them at an external page (the marketing site), never at the host's own `/privacy.html`, which would then redirect to itself.
 
-**Merge semantics** ([`mergeOverride.ts`](src/ee/branding/mergeOverride.ts)): `title`/`assistantName` and asset URLs replace, `colorTokens` merge per key over the house tokens, `theme` merges one level deep (setting `palette` keeps `typography`), `fontRemap` and `carouselSlides` replace wholesale.
+**Merge semantics** ([`mergeOverride.ts`](src/ee/branding/mergeOverride.ts)): `title`/`assistantName`/`bCortexName` and asset URLs replace, `colorTokens` merge per key over the house tokens, `theme` merges one level deep (setting `palette` keeps `typography`), `fontRemap` and `carouselSlides` replace wholesale.
 
 **Actions** — super-admin only, because rows are keyed by hostname and carry no tenant column (branding resolves before authentication, so there is no tenant scope to constrain a `tenant_admin`):
 

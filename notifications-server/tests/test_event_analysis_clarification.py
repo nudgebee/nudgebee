@@ -64,6 +64,43 @@ def test_handle_followup_response_marks_event_analysis_flow(monkeypatch):
     assert merged["event_analysis_followup"] is True
 
 
+def test_handle_followup_response_adds_investigation_link_when_the_payload_carries_one(monkeypatch):
+    monkeypatch.setattr(events_module.event_cache, "update_event_entry", lambda *a, **k: None)
+    svc = Events.__new__(Events)
+    svc.common_service = MagicMock()
+    svc.common_service.slack_reply_in_thread_as_blocks.return_value = "1786.55"
+    monkeypatch.setattr(events_module.slack_progress, "stop_progress_stream", lambda *a, **k: None)
+
+    payload = SimpleNamespace(
+        response=json.dumps({"question": "Which namespace?", "agent_id": "a1", "message_id": "m1"}),
+        conversation_id="event-fp-1",
+        session_id="event-fp-1",
+        investigation_url=actions_common.investigation_url("evt-1"),
+    )
+    svc.handle_followup_response(payload, {"slack_user_id": "U1", "account_id": "acc"}, "C1", "1786.1", "T1")
+
+    blocks = svc.common_service.slack_reply_in_thread_as_blocks.call_args.args[3]
+    assert any(actions_common.investigation_url("evt-1") in json.dumps(b) for b in blocks)
+
+
+def test_handle_followup_response_has_no_link_for_a_plain_chat_followup(monkeypatch):
+    monkeypatch.setattr(events_module.event_cache, "update_event_entry", lambda *a, **k: None)
+    svc = Events.__new__(Events)
+    svc.common_service = MagicMock()
+    svc.common_service.slack_reply_in_thread_as_blocks.return_value = "1786.55"
+    monkeypatch.setattr(events_module.slack_progress, "stop_progress_stream", lambda *a, **k: None)
+
+    payload = SimpleNamespace(
+        response=json.dumps({"question": "Which namespace?", "agent_id": "a1", "message_id": "m1"}),
+        conversation_id="chat-session-1",
+        session_id="chat-session-1",
+    )
+    svc.handle_followup_response(payload, {"slack_user_id": "U1", "account_id": "acc"}, "C1", "1786.1", "T1")
+
+    blocks = svc.common_service.slack_reply_in_thread_as_blocks.call_args.args[3]
+    assert "investigate?id=" not in json.dumps(blocks)
+
+
 # --- _surface_event_clarification ------------------------------------------
 
 
@@ -76,7 +113,7 @@ def test_surface_delivers_pending_clarification(monkeypatch):
     service.event_service.cache = cache
     captured = {}
     service.event_service.handle_followup_response.side_effect = lambda p, *a: captured.update(
-        {"resp": json.loads(p.response), "conv_id": p.conversation_id}
+        {"resp": json.loads(p.response), "conv_id": p.conversation_id, "investigation_url": p.investigation_url}
     )
 
     actions_common._surface_event_clarification(service, _ctx(), "user-1", "fp-1")
@@ -86,6 +123,7 @@ def test_surface_delivers_pending_clarification(monkeypatch):
     assert captured["resp"]["followupOptions"] == ["a", "b"]
     assert captured["resp"]["agent_id"] == "ag1"
     assert captured["resp"]["message_id"] == "gen-9"
+    assert captured["investigation_url"] == actions_common.investigation_url("evt-1")
     cache.update_event_entry.assert_called_once()
     assert cache.update_event_entry.call_args.kwargs["event_followup_src_msg_id"] == "fm1"
 
@@ -211,9 +249,15 @@ def test_stale_followup_button_click_is_ignored(monkeypatch):
 def test_followup_click_from_superseded_message_is_ignored(monkeypatch):
     svc = Events.__new__(Events)
     svc.cache = MagicMock()
-    svc.cache.get_event_entry.return_value = {"followup_msg_ts": "TS2", "agent_id": "A2", "message_id": "M2"}
+    svc.cache.get_event_entry.return_value = {
+        "followup_msg_ts": "TS2",
+        "agent_id": "A2",
+        "message_id": "M2",
+        "tenant_id": "t1",
+    }
     monkeypatch.setattr(svc, "_submit_followup", MagicMock())
     monkeypatch.setattr(svc, "_thread_sender", MagicMock(return_value="user-1"))
+    monkeypatch.setattr(svc, "_slack_workspaces_of", MagicMock(return_value={"t1"}))
 
     svc.update_followup_for_event({"action_id": "select_followup_option--nudgebee"}, "C1", "T1", "U1", "1786.1", "TS1")
     svc._submit_followup.assert_not_called()

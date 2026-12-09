@@ -2,11 +2,15 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"nudgebee/llm/common"
+	"nudgebee/llm/knowledge"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
@@ -30,6 +34,12 @@ func writeTargetExecutor(t *testing.T, prodID string) *plannerExecutor {
 		ctx:          security.NewRequestContextForTenantAccountAdmin("tenant", "user", []string{"dev-id", prodID}),
 		agentRequest: NBAgentRequest{AccountId: "dev-id", UserId: "user"},
 	}
+}
+
+// perCallApprovalKey is the approval key of a call whose tool or target key is key.
+func perCallApprovalKey(key, input string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(input)))
+	return key + "#" + hex.EncodeToString(sum[:])[:12]
 }
 
 func approvalKey(e *plannerExecutor, tool toolcore.NBTool, input string) string {
@@ -123,7 +133,7 @@ func TestResumeFindsTheTargetApproval(t *testing.T) {
 	kubectl := tools.KubectlExecuteTool{}
 	action := NBAgentPlannerToolAction{Tool: kubectl.Name(), ToolInput: `{"command":"kubectl scale deploy x --replicas=2","cluster":"k8s-prod"}`}
 	nameToTool := getNameToTool([]toolcore.NBTool{kubectl})
-	gate := approvalKey(e, kubectl, action.ToolInput)
+	gate := e.approvalKey(kubectl, action, e.writeTargetOf(kubectl, action))
 	require.Equal(t, gate, e.confirmationKeyOf(nameToTool, action))
 
 	confirmations := map[string]string{gate: "yes"}
@@ -217,32 +227,92 @@ func TestOwnDatabaseSwitchIsApprovedSeparately(t *testing.T) {
 		return e.approvalKey(postgres, action, e.writeTargetOf(postgres, action))
 	}
 	picked := key(`{"query":"delete from t"}`)
-	require.Equal(t, "postgres_query_execute", picked, "the conversation's pick keeps today's key")
-	require.Equal(t, picked, key(`{"query":"delete from t","instance":"dev-pg"}`), "naming the pick is no switch")
 	switched := key(`{"query":"delete from t","instance":"test-pg"}`)
-	require.Equal(t, "postgres_query_execute#test-pg", switched)
 	require.False(t, isToolConfirmationApproved(map[string]string{picked: "yes"}, switched), "a yes for dev-pg does not run a write on test-pg")
 
 	nameToTool := getNameToTool([]toolcore.NBTool{postgres})
 	require.Equal(t, switched, e.confirmationKeyOf(nameToTool, NBAgentPlannerToolAction{Tool: postgres.Name(), ToolInput: `{"query":"delete from t","instance":"test-pg"}`}), "resume looks the approval up under the gate's key")
 }
 
-// Naming the conversation's own cluster is the same write as naming none: one
-// approval, not two (seen live: the model retried a create without `cluster`
-// and the user was asked again for k8s-dev).
-func TestOwnClusterNamedOrNotIsOneApproval(t *testing.T) {
+// A "yes" runs only its own write, not the next one on the cluster/tool (#42191: postgres yes -> loadgen scaled).
+func TestApprovalCoversOnlyTheApprovedWrite(t *testing.T) {
 	e := writeTargetExecutor(t, "prod-id")
-	e.agentRequest.QueryConfig.ToolConfigs = map[string]string{"kubectl_execute": "k8s-dev"}
-	kubectl := tools.KubectlExecuteTool{}
-	key := func(input string) string {
-		action := NBAgentPlannerToolAction{Tool: kubectl.Name(), ToolInput: input}
-		return e.approvalKey(kubectl, action, e.writeTargetOf(kubectl, action))
+	nameToTool := getNameToTool([]toolcore.NBTool{tools.KubectlExecuteTool{}, tools.WorkflowResumeTool{}})
+	key := func(tool, input string) string {
+		return e.confirmationKeyOf(nameToTool, NBAgentPlannerToolAction{Tool: tool, ToolInput: input})
 	}
-	unnamed := key(`{"command":"kubectl create configmap x"}`)
-	require.Equal(t, "kubectl_execute", unnamed)
-	require.Equal(t, unnamed, key(`{"command":"kubectl create configmap x","cluster":"k8s-dev"}`))
-	require.Equal(t, unnamed, key(`{"command":"kubectl create configmap x --context k8s-dev"}`))
-	require.Equal(t, "kubectl_execute@k8s-prod@prod-id", key(`{"command":"kubectl create configmap x","cluster":"k8s-prod"}`), "another cluster keeps its own approval")
+	for _, c := range []struct{ tool, approved, other string }{
+		{"kubectl_execute", `{"command":"kubectl scale statefulset postgres -n ecommerce --replicas=1"}`, `{"command":"kubectl scale deployment loadgen -n ecommerce --replicas=1"}`},
+		{"kubectl_execute", `{"command":"kubectl scale statefulset postgres --replicas=1","cluster":"k8s-prod"}`, `{"command":"kubectl scale deployment loadgen --replicas=1","cluster":"k8s-prod"}`},
+		{"workflow_resume", `{"id":"wf-1"}`, `{"id":"wf-2"}`},
+	} {
+		confirmations := map[string]string{key(c.tool, c.approved): "yes"}
+		require.True(t, isToolConfirmationApproved(confirmations, key(c.tool, c.approved)), "resume finds the approval")
+		require.False(t, isToolConfirmationApproved(confirmations, key(c.tool, c.other)), "%s is asked again", c.other)
+	}
+}
+
+// approved_tools (bare tool name, no card) covers the tool's writes on the own account;
+// a card's "yes" or a write on another account does not (nb-35813, #42191).
+func TestCallerApprovedToolCoversItsWritesOnItsOwnAccount(t *testing.T) {
+	e := writeTargetExecutor(t, "prod-id")
+	nameToTool := getNameToTool([]toolcore.NBTool{tools.KubectlExecuteTool{}})
+	key := func(input string) string {
+		return e.confirmationKeyOf(nameToTool, NBAgentPlannerToolAction{Tool: "kubectl_execute", ToolInput: input})
+	}
+	restart := `{"command":"kubectl rollout restart deploy/x -n demo"}`
+	scale := `{"command":"kubectl scale deploy/y --replicas=0 -n demo"}`
+	onProd := `{"command":"kubectl scale deploy/y --replicas=0 -n demo","cluster":"k8s-prod"}`
+
+	e.agentRequest.QueryConfig.ToolConfirmations = map[string]string{"kubectl_execute": "yes"}
+	confirmations := e.agentRequest.QueryConfig.ToolConfirmations
+	require.True(t, isToolConfirmationApproved(confirmations, key(restart)))
+	require.True(t, isToolConfirmationApproved(confirmations, key(scale)))
+	require.False(t, isToolConfirmationApproved(confirmations, key(onProd)), "another account is not covered")
+
+	e.agentRequest.QueryConfig.ToolConfirmationRefs = map[string]toolcore.ToolConfirmationRef{"kubectl_execute": {MessageId: "followup-1"}}
+	require.False(t, isToolConfirmationApproved(confirmations, key(scale)), "a card's yes covers only its own call")
+}
+
+// approved_tools covers only where the call runs anyway: the chosen integration
+// or cluster, named or not, not another integration on the same account.
+func TestCallerApprovedToolCoversOnlyItsDefaultIntegration(t *testing.T) {
+	e := writeTargetExecutor(t, "prod-id")
+	postgres := tools.PostgresExecuteTool{}
+	kubectl := tools.KubectlExecuteTool{}
+	nameToTool := getNameToTool([]toolcore.NBTool{postgres, kubectl})
+	e.agentRequest.QueryConfig.ToolConfigs = map[string]string{postgres.Name(): "dev-pg", kubectl.Name(): "k8s-dev"}
+	e.agentRequest.QueryConfig.ToolConfirmations = map[string]string{postgres.Name(): "yes", kubectl.Name(): "yes"}
+	approved := func(tool, input string) bool {
+		key := e.confirmationKeyOf(nameToTool, NBAgentPlannerToolAction{Tool: tool, ToolInput: input})
+		return isToolConfirmationApproved(e.agentRequest.QueryConfig.ToolConfirmations, key)
+	}
+
+	require.True(t, approved(postgres.Name(), `{"query":"delete from t"}`))
+	require.True(t, approved(postgres.Name(), `{"query":"delete from t","instance":"dev-pg"}`), "naming the chosen database is no switch")
+	require.False(t, approved(postgres.Name(), `{"query":"delete from t","instance":"test-pg"}`), "another database on the account is not covered")
+	require.True(t, approved(kubectl.Name(), `{"command":"kubectl scale deploy x --replicas=0","cluster":"k8s-dev"}`), "naming the chosen cluster is no switch")
+}
+
+// A bare tool name never covered a tool approved per action (a message, a recommendation, a ticket)
+// or skill code on main, and still does not: those calls ask.
+func TestCallerApprovedToolDoesNotCoverPerActionToolsOrSkillCode(t *testing.T) {
+	old := knowledge.ConversationHasSkillScripts
+	t.Cleanup(func() { knowledge.ConversationHasSkillScripts = old })
+	knowledge.ConversationHasSkillScripts = func(_, conversation string) bool { return conversation == "conv-with-skill" }
+	e := writeTargetExecutor(t, "prod-id")
+	e.agentRequest.ConversationId = "conv-with-skill"
+	send := tools.IMMessageSendTool{}
+	shell := tools.ShellTool{AccountId: "dev-id"}
+	nameToTool := getNameToTool([]toolcore.NBTool{send, shell})
+	e.agentRequest.QueryConfig.ToolConfirmations = map[string]string{send.Name(): "yes", shell.Name(): "yes"}
+	approved := func(tool, input string) bool {
+		key := e.confirmationKeyOf(nameToTool, NBAgentPlannerToolAction{Tool: tool, ToolInput: input})
+		return isToolConfirmationApproved(e.agentRequest.QueryConfig.ToolConfirmations, key)
+	}
+
+	require.False(t, approved(send.Name(), `{"channel":"#ops","message":"deploying now"}`), "a per-action tool asks")
+	require.False(t, approved(shell.Name(), `{"command":"python3 skills/x/scripts/y.py"}`), "skill code asks")
 }
 
 // An automation runs on the account it belongs to: a run on another account

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nudgebee/llm/common"
+	"nudgebee/llm/config"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
 	toolcore "nudgebee/llm/tools/core"
@@ -42,13 +43,15 @@ func oneConversationDB(t *testing.T) (*sqlx.DB, *ConversationDao) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close(); _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE"); _ = admin.Close() })
 	_, err = db.Exec(`
-		CREATE TABLE llm_conversations (id uuid PRIMARY KEY, account_id uuid, session_id text, status text, updated_at timestamp DEFAULT now());
+		CREATE TABLE llm_conversations (id uuid PRIMARY KEY, account_id uuid, session_id text, status text, source text, updated_at timestamp DEFAULT now());
 		CREATE TABLE llm_conversation_messages (id uuid PRIMARY KEY, account_id uuid, user_id uuid, conversation_id uuid, role text, message text,
 			response text, message_type text, status text, worker_name text, agent_name text, parent_agent_id uuid, message_config text,
 			message_context text, llm_provider text, llm_model text, metadata jsonb, created_at timestamp DEFAULT clock_timestamp(),
 			updated_at timestamp DEFAULT now());
-		CREATE TABLE llm_conversation_agent (id uuid PRIMARY KEY, conversation_id uuid, account_id uuid, status text, response text, updated_at timestamp);
-		CREATE TABLE llm_conversation_tool_calls (id uuid PRIMARY KEY, conversation_id uuid, account_id uuid, status text, response text, updated_at timestamp)`)
+		CREATE TABLE llm_conversation_agent (id uuid PRIMARY KEY, conversation_id uuid, account_id uuid, message_id uuid, followup_message_id uuid,
+			status text, response text, updated_at timestamp);
+		CREATE TABLE llm_conversation_tool_calls (id uuid PRIMARY KEY, conversation_id uuid, account_id uuid, message_id uuid, agent_id uuid,
+			status text, response text, updated_at timestamp)`)
 	require.NoError(t, err)
 	return db, NewConversationDao(&common.DatabaseManager{Db: db})
 }
@@ -208,6 +211,113 @@ func TestCloseWaitingConversation_StampsTheReason(t *testing.T) {
 	closed, err = dao.ExpireWaitingConversation(security.NewRequestContextForSuperAdmin(), account, conversation, "again")
 	require.NoError(t, err)
 	assert.False(t, closed, "no longer waiting")
+}
+
+// Rows left live in a conversation that had already ended refused every new turn in it, so the alert's
+// investigation failed (or waited) on every firing for good. The waiting-expiry job closes them once idle as long as an
+// unanswered prompt; a newer row, a queued one, and anything in a live or killed conversation stay as they are.
+func TestCloseLapsedRows_EndsWhatNothingCanFinish(t *testing.T) {
+	db, dao := oneConversationDB(t)
+	account := uuid.NewString()
+	queued := config.Config.QueuedMessagesEnabled
+	config.Config.QueuedMessagesEnabled = true
+	t.Cleanup(func() { config.Config.QueuedMessagesEnabled = queued })
+	idle := func(id string) {
+		_, err := db.Exec(`UPDATE llm_conversation_messages SET updated_at = now() - interval '13 hours' WHERE id = $1`, id)
+		require.NoError(t, err)
+	}
+	type row struct {
+		Status   string `db:"status"`
+		Reason   string `db:"reason"`
+		Response string `db:"response"`
+		Idle     bool   `db:"idle"`
+	}
+	read := func(id string) row {
+		var r row
+		require.NoError(t, db.Get(&r, `SELECT status, COALESCE(metadata->>'closed_reason', '') AS reason, response,
+			updated_at < now() - interval '12 hours' AS idle FROM llm_conversation_messages WHERE id = $1`, id))
+		return r
+	}
+	newTurn := func(conversation string) error {
+		_, err := dao.SaveConversationMessage("", conversation, account, "", MessageRoleHuman, MessageTypeGeneration, "investigate", "", "rootcause",
+			uuid.Nil, toolcore.NBQueryConfig{}, "", "", "", ConversationStatusInProgress)
+		return err
+	}
+
+	// The old waiting-expiry job's leftovers: an approval nobody answered, in a conversation it marked TERMINATED.
+	stopped := addConversation(t, db, account, ConversationStatusTerminated)
+	turn := addMessage(t, db, account, stopped, "generation", ConversationStatusWaiting, "")
+	followup := addMessage(t, db, account, stopped, "followup", ConversationStatusWaiting, "")
+	queuedRow := addMessage(t, db, account, stopped, "generation", ConversationStatusQueued, "")
+	idle(turn)
+	idle(followup)
+	idle(queuedRow)
+	agent, tool := uuid.NewString(), uuid.NewString()
+	_, err := db.Exec(`INSERT INTO llm_conversation_agent (id, conversation_id, account_id, message_id, followup_message_id, status) VALUES ($1, $2, $3, $4, $5, 'waiting')`,
+		agent, stopped, account, turn, followup)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO llm_conversation_tool_calls (id, conversation_id, account_id, message_id, agent_id, status) VALUES ($1, $2, $3, $4, $5, 'waiting')`,
+		tool, stopped, account, turn, agent)
+	require.NoError(t, err)
+	fresh := addMessage(t, db, account, stopped, "generation", ConversationStatusInProgress, "") // a turn admitted since
+
+	closed, err := dao.CloseLapsedRows(context.Background(), account, stopped, 12*time.Hour)
+	require.NoError(t, err)
+	assert.Equal(t, 2, closed)
+	assert.Equal(t, row{"TERMINATED", "lapsed", "r", true}, read(turn), "closed as an unanswered prompt; response and updated_at kept")
+	assert.Equal(t, row{"TERMINATED", "lapsed", "r", true}, read(followup))
+	assert.Equal(t, "QUEUED", read(queuedRow).Status, "a queued message waits for its turn")
+	assert.Equal(t, "IN_PROGRESS", read(fresh).Status, "a turn newer than the idle time is left alone")
+	var agentStatus, toolStatus string
+	require.NoError(t, db.Get(&agentStatus, `SELECT status FROM llm_conversation_agent WHERE id = $1`, agent))
+	require.NoError(t, db.Get(&toolStatus, `SELECT status FROM llm_conversation_tool_calls WHERE id = $1`, tool))
+	assert.Equal(t, "terminated", agentStatus, "the approval can no longer be resumed through its agent")
+	assert.Equal(t, "terminated", toolStatus)
+
+	// A stopped conversation holding only a turn that never finished: NudgeBee closed it, so its own turns start again.
+	orphaned := addConversation(t, db, account, ConversationStatusTerminated)
+	orphanTurn := addMessage(t, db, account, orphaned, "generation", ConversationStatusInProgress, "")
+	idle(orphanTurn)
+	closed, err = dao.CloseLapsedRows(context.Background(), account, orphaned, 12*time.Hour)
+	require.NoError(t, err)
+	assert.Equal(t, 1, closed)
+	assert.Equal(t, row{"TERMINATED", "lapsed", "r", true}, read(orphanTurn))
+	idleNow, err := dao.AutomaticTurnIdle(context.Background(), orphaned, account, nil)
+	require.NoError(t, err)
+	assert.True(t, idleNow, "not read as a person's Stop")
+
+	// A conversation that completed around a follow-up and its turn that never finished: the alert's investigation is
+	// refused (and held by the gate) until they close.
+	completed := addConversation(t, db, account, ConversationStatusCompleted)
+	oldFollowup := addMessage(t, db, account, completed, "followup", ConversationStatusInProgress, "")
+	oldTurn := addMessage(t, db, account, completed, "generation", ConversationStatusInProgress, "")
+	idle(oldFollowup)
+	idle(oldTurn)
+	require.Error(t, newTurn(completed), "refused while the rows look live")
+	closed, err = dao.CloseLapsedRows(context.Background(), account, completed, 12*time.Hour)
+	require.NoError(t, err)
+	assert.Equal(t, 2, closed)
+	assert.Equal(t, row{"TERMINATED", "lapsed", "r", true}, read(oldFollowup))
+	assert.Equal(t, row{"COMPLETED", "", "r", true}, read(oldTurn), "a turn takes its conversation's status")
+	idleNow, err = dao.AutomaticTurnIdle(context.Background(), completed, account, nil)
+	require.NoError(t, err)
+	assert.True(t, idleNow)
+	require.NoError(t, newTurn(completed), "the next turn is taken")
+
+	// A live conversation's waiting prompt and a killed conversation's rows stay.
+	live := addConversation(t, db, account, ConversationStatusWaiting)
+	liveFollowup := addMessage(t, db, account, live, "followup", ConversationStatusWaiting, "")
+	killed := addConversation(t, db, account, ConversationStatusKilled)
+	killedTurn := addMessage(t, db, account, killed, "generation", ConversationStatusWaiting, "")
+	idle(liveFollowup)
+	idle(killedTurn)
+	for _, conversation := range []string{live, killed} {
+		closed, err = dao.CloseLapsedRows(context.Background(), account, conversation, 12*time.Hour)
+		require.NoError(t, err)
+		assert.Zero(t, closed)
+	}
+	assert.Equal(t, "WAITING", read(liveFollowup).Status)
+	assert.Equal(t, "WAITING", read(killedTurn).Status)
 }
 
 // R3/AC6: a stage turn is saved with its run in typed metadata, and the history leaves it out; flag-off rows

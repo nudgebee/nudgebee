@@ -9,6 +9,10 @@ import UpgradeIcon from '@mui/icons-material/Upgrade';
 import SyncIcon from '@mui/icons-material/Sync';
 import { safeParseJSON } from '@components/optimise-new/utils';
 
+// nova sends Go's zero time when it has no date (e.g. a release found from
+// object labels has no deploy time); treat that as missing.
+const hasHelmDate = (d?: string): d is string => !!d && !d.startsWith('0001-01-01');
+
 interface InfraUpgradeEvidenceProps {
   recommendation: any;
   ruleName: string;
@@ -169,8 +173,8 @@ const InfraUpgradeEvidence = ({ recommendation, ruleName: _ruleName, estimatedSa
           {helmLatestVersion && <MetricRow label='Latest Version' value={helmLatestVersion} highlight />}
           {helmRelease && <MetricRow label='Release Name' value={helmRelease} />}
           {helmNamespace && <MetricRow label='Namespace' value={helmNamespace} />}
-          {rec.Installed?.date && <MetricRow label='Installed Date' value={new Date(rec.Installed.date).toLocaleDateString()} />}
-          {rec.Latest?.date && <MetricRow label='Latest Release Date' value={new Date(rec.Latest.date).toLocaleDateString()} />}
+          {hasHelmDate(rec.Installed?.date) && <MetricRow label='Installed Date' value={new Date(rec.Installed.date).toLocaleDateString()} />}
+          {hasHelmDate(rec.Latest?.date) && <MetricRow label='Latest Release Date' value={new Date(rec.Latest.date).toLocaleDateString()} />}
         </Box>
 
         {estimatedSavings != null && estimatedSavings !== 0 && <SavingsFooter savings={estimatedSavings} />}

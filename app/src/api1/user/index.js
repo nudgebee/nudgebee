@@ -52,6 +52,10 @@ export const PREFERENCE_PRODUCT_UPDATES_LAST_SEEN = 'product_updates_last_seen';
 // suppress it on another tenant sharing the same browser. It gates nothing
 // (the underlying gate is accounts, not this flag) — see SetupProgressBanner.tsx.
 export const PREFERENCE_SETUP_BANNER_HIDDEN_UNTIL = 'setup_banner_hidden_until';
+// Map of tenantId -> the Setup page's "Worth checking" notes (`provider:text`)
+// this user has acknowledged. A note that shows up later (a new account brings
+// its own) is not in the list, so the banner comes back for just that note.
+export const PREFERENCE_SETUP_FOLLOWUPS_ACKNOWLEDGED = 'setup_followups_acknowledged';
 
 const availablePreferences = [
   PREFERENCE_LAST_ACCOUNT_ID,
@@ -69,6 +73,7 @@ const availablePreferences = [
   PREFERENCE_CLOUD_TOUR_SEEN,
   PREFERENCE_PRODUCT_UPDATES_LAST_SEEN,
   PREFERENCE_SETUP_BANNER_HIDDEN_UNTIL,
+  PREFERENCE_SETUP_FOLLOWUPS_ACKNOWLEDGED,
 ];
 
 export const GET_CLOUD_ACCOUNTS = `
@@ -716,6 +721,26 @@ const apiUser = {
     const prefs = apiUser.getUserPreferences() || {};
     const existing = prefs[PREFERENCE_SETUP_BANNER_HIDDEN_UNTIL] || {};
     apiUser.storeUserPreferences(PREFERENCE_SETUP_BANNER_HIDDEN_UNTIL, { ...existing, [tenantId]: until });
+  },
+
+  // The Setup "Worth checking" notes this user has acknowledged for a tenant.
+  getSetupFollowUpsAcknowledged: function (tenantId) {
+    const prefs = apiUser.getUserPreferences() || {};
+    const list = (prefs[PREFERENCE_SETUP_FOLLOWUPS_ACKNOWLEDGED] || {})[tenantId || ''];
+    return Array.isArray(list) ? list : [];
+  },
+
+  acknowledgeSetupFollowUps: function (keys, tenantId) {
+    if (!Array.isArray(keys) || keys.length === 0) {
+      return;
+    }
+    const prefs = apiUser.getUserPreferences() || {};
+    const existing = prefs[PREFERENCE_SETUP_FOLLOWUPS_ACKNOWLEDGED] || {};
+    const current = Array.isArray(existing[tenantId || '']) ? existing[tenantId || ''] : [];
+    apiUser.storeUserPreferences(PREFERENCE_SETUP_FOLLOWUPS_ACKNOWLEDGED, {
+      ...existing,
+      [tenantId || '']: Array.from(new Set([...current, ...keys])),
+    });
   },
 
   // Whether the K8s-agent banner for a given cluster has been dismissed by the

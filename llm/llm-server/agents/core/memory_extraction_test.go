@@ -3,6 +3,9 @@ package core
 import (
 	"testing"
 
+	"nudgebee/llm/memory"
+	toolcore "nudgebee/llm/tools/core"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/tmc/langchaingo/llms"
 )
@@ -122,11 +125,32 @@ func TestIsAcceptableMemoryFact(t *testing.T) {
 }
 
 func TestMemoryWriteSucceeded(t *testing.T) {
-	call := func(name string, failed bool) ToolInvocation {
-		return ToolInvocation{Call: llms.ToolCall{FunctionCall: &llms.FunctionCall{Name: name}}, Failed: failed}
+	call := func(name string, failed bool, reply string) ToolInvocation {
+		return ToolInvocation{Call: llms.ToolCall{FunctionCall: &llms.FunctionCall{Name: name}}, Failed: failed,
+			Response: llms.ToolCallResponse{Content: reply}}
 	}
+	saved := `Remembered: fact "checkout" (written_by=user, layer=collective).`
 	assert.False(t, memoryWriteSucceeded(nil))
-	assert.False(t, memoryWriteSucceeded([]ToolInvocation{call("kubectl", false), {}}))
-	assert.False(t, memoryWriteSucceeded([]ToolInvocation{call("memory_write", true)}), "a refused write does not count")
-	assert.True(t, memoryWriteSucceeded([]ToolInvocation{call("kubectl", false), call("memory_write", false)}))
+	assert.False(t, memoryWriteSucceeded([]ToolInvocation{call("kubectl", false, saved), {}}))
+	assert.False(t, memoryWriteSucceeded([]ToolInvocation{call("memory_write", true, saved)}), "a failed call does not count")
+	assert.True(t, memoryWriteSucceeded([]ToolInvocation{call("kubectl", false, ""), call("memory_write", false, saved)}))
+	assert.True(t, memoryWriteSucceeded([]ToolInvocation{call("memory_write", false, `Updated: preference "x" (written_by=user, layer=preferences).`)}))
+	assert.False(t, memoryWriteSucceeded([]ToolInvocation{call("memory_write", false,
+		toolcore.MemoryWriteNotSaved+" These existing memories may be the same thing:")}), "a write that returned related memories saved nothing")
+	assert.False(t, memoryWriteSucceeded([]ToolInvocation{call("memory_write", false,
+		"Memory writes are not allowed in automated runs (event / autopilot / cron / workflow).")}), "a refusal saved nothing")
+}
+
+// One investigation can't show that something recurs, so the per-turn
+// extractor keeps only the single-conversation types.
+func TestIsRecurrenceMemoryType_KeepsOnlySingleConversationTypes(t *testing.T) {
+	for _, mt := range []memory.MemoryType{memory.MemoryTypePattern, memory.MemoryTypeWorkflow, memory.MemoryTypeTroubleshooting, "troubleshooting", " Pattern "} {
+		assert.True(t, isRecurrenceMemoryType(mt), mt)
+	}
+	for _, mt := range []memory.MemoryType{
+		memory.MemoryTypeUserPreference, memory.MemoryTypeArchitecturalFact, memory.MemoryTypeDependencyMapping,
+		memory.MemoryTypeConfigInsight, memory.MemoryTypeInvestigationResult,
+	} {
+		assert.False(t, isRecurrenceMemoryType(mt), mt)
+	}
 }

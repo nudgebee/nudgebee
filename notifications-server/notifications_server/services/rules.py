@@ -645,10 +645,13 @@ class NotificationRulesService:
         return policies
 
     async def get_default_policy(self, tenant_id, source):
+        return self.policy_for(await self.get_default_policies(tenant_id), source)
+
+    @staticmethod
+    def policy_for(policies, source):
         """The type's own default, else the all-types default. The singletons
         (daily email, AI cost report, budget alerts) never follow the all-types default;
         an opt-in type with no row of its own drops."""
-        policies = await self.get_default_policies(tenant_id)
         if source in policies:
             return policies[source]
         if source in ALL_TYPES_SOURCES:

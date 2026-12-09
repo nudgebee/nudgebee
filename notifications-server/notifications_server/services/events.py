@@ -8,7 +8,6 @@ from typing import Any, List, Optional, Set
 
 import aiohttp
 import requests
-from datetime import datetime
 
 from botbuilder.core import TurnContext
 from botbuilder.schema import Activity, ActivityTypes
@@ -26,6 +25,7 @@ from notifications_server.services.channel_context import ChannelContextService
 from notifications_server.services.common import THREAD_CONTEXT_MARKER, latest_slack_notification
 from notifications_server.services.messaging_installations import (
     load_installation_by_team,
+    slack_team_owners,
 )
 from notifications_server.services.ms_teams import card_actions, connect_link
 from notifications_server.services.ms_teams import thinking as teams_thinking
@@ -112,12 +112,11 @@ _DELIMITER_PATTERN = re.compile(r"([,;:])\s+")
 # that same conversation instead of starting an unrelated one.
 EVENT_CONVERSATION_SESSION_PREFIX = "event-"
 NO_ALERT_ACCOUNT_ACCESS = "You don't have access to this alert's account, so I can't discuss it."
-
-
-def _parse_iso(iso_str):
-    if isinstance(iso_str, str):
-        return datetime.fromisoformat(iso_str)
-    return iso_str  # already datetime
+# llm-server answers an async chat with 202 once it has routed the question,
+# which can include an LLM call, so the read gets more room than the connect.
+LLM_CHAT_TIMEOUT = (10, 60)
+LLM_CHAT_CLIENT_TIMEOUT = aiohttp.ClientTimeout(sock_connect=10, sock_read=60)
+ACCOUNT_CONTEXT_CLIENT_TIMEOUT = aiohttp.ClientTimeout(sock_connect=10, sock_read=30)
 
 
 class LLMServerError(aiohttp.ClientError):
@@ -206,6 +205,7 @@ class Events:
             "user_id": cached_entry["user_id"],
             "session_id": cached_entry["session_id"],
             "source": "InstantNotification",
+            "platform": "slack",
             "async": True,
         }
         # Per-question correlator, always this exact physical thread — unlike
@@ -335,8 +335,11 @@ class Events:
                 # or the user never finished cluster selection). Re-trigger account
                 # resolution immediately instead of falling through to
                 # _process_event, which would just reply "session expired" and
-                # force the user to mention the bot a third time.
-                if not (cached_entry.get("account_id") and cached_entry.get("tenant_id")):
+                # force the user to mention the bot a third time. A thread on a
+                # workspace that didn't install this Slack team starts over too.
+                if not (cached_entry.get("account_id") and cached_entry.get("tenant_id")) or str(
+                    cached_entry["tenant_id"]
+                ) not in self._slack_workspaces_of(team_id):
                     self.cache.remove_event_entry(thread_ts)
                     self._handle_new_conversation(
                         channel_id,
@@ -582,7 +585,7 @@ class Events:
         session_id = self._session_id(channel_id, thread_ts)
         with Session(self.session.get_bind()) as session:
             conversation = get_llm_conversation_by_session(session, session_id)
-        if not conversation:
+        if not conversation or str(conversation["tenant_id"]) not in self._slack_workspaces_of(team_id):
             return False
 
         user_id = self._thread_sender(conversation, user_email)
@@ -696,7 +699,10 @@ class Events:
             # The channel's conversation runs on its bound account, as whoever writes. update_event_entry skips a
             # None user_id, so one with no user here would otherwise run as the channel's previous writer.
             bound = existing_entry.get("account_id") and existing_entry.get("tenant_id")
-            if bound and not self._thread_sender(existing_entry, user_email):
+            if bound and (
+                str(existing_entry["tenant_id"]) not in self._slack_workspaces_of(team_id)
+                or not self._thread_sender(existing_entry, user_email)
+            ):
                 self._refuse_thread_sender(channel_id, team_id, thread_ts)
                 return
 
@@ -758,6 +764,10 @@ class Events:
     def _request_cluster_confirmation(self, channel_id, team_id, thread_ts, user_email, slack_user_id=None):
         try:
             user_id, tenants = validate_and_get_user_tenants(user_email)
+            # A Slack chat only ever sees the workspaces that installed its Slack team, never the asker's
+            # other workspaces.
+            workspaces = self._slack_workspaces_of(team_id)
+            tenants = [t for t in tenants or [] if str(t) in workspaces]
             if not user_id or not tenants:
                 LOG.warning("No account found for user email: %s", user_email)
                 self._reply_error(
@@ -797,6 +807,11 @@ class Events:
 
         except Exception as e:
             LOG.error("Failed to request cluster confirmation: %s", e, exc_info=True)
+
+    def _slack_workspaces_of(self, team_id) -> set:
+        """The NudgeBee tenants that installed the Slack app in this Slack team, as strings."""
+        with Session(self.session.get_bind()) as session:
+            return slack_team_owners(session, team_id, app_id=self.common_service.app_id)
 
     @staticmethod
     def _bound_session_id(mapping):
@@ -859,7 +874,7 @@ class Events:
                 payload = {"user_id": user_id, "tenant_id": tenant}
                 headers = {"X-ACTION-TOKEN": settings.action_api_server_token}
 
-                async with aiohttp.ClientSession() as session:
+                async with aiohttp.ClientSession(timeout=ACCOUNT_CONTEXT_CLIENT_TIMEOUT) as session:
                     async with session.post(url, json=payload, headers=headers) as response:
                         response.raise_for_status()
                         data = await response.json()
@@ -1058,7 +1073,7 @@ class Events:
                 return
 
             account = self._get_offered_account(cached_entry, action_id.split("--")[1])
-            if not account:
+            if not account or str(account.get("tenant")) not in self._slack_workspaces_of(team_id):
                 self.common_service.slack_reply_in_thread(channel_id, team_id, thread_ts, CLUSTER_NOT_FOUND)
                 return
             account_name, account_id = account["account_name"], account["id"]
@@ -1123,6 +1138,9 @@ class Events:
             alert = self._alert_of_thread(team_id, channel_id, thread_ts)
             if alert and not self._alert_account_user(alert, user_email):
                 self._reply_error(channel_id, team_id, thread_ts, NO_ALERT_ACCOUNT_ACCESS)
+                return
+            if cached_entry and str(cached_entry.get("tenant_id")) not in self._slack_workspaces_of(team_id):
+                self.reply(channel_id, team_id, thread_ts, get_session_expired_message())
                 return
             # Answered as whoever picks, before the pick is taken, so one who can't access the thread's account
             # leaves the question waiting for someone who can.
@@ -1412,7 +1430,7 @@ class Events:
         try:
             LOG.info("Sending request to LLM Server: %s", Events._llm_payload_summary(payload))
             url = settings.services.llm_server + LLM_CHAT_ENDPOINT
-            result = requests.post(url, headers=Events._with_llm_auth(headers), json=payload)
+            result = requests.post(url, headers=Events._with_llm_auth(headers), json=payload, timeout=LLM_CHAT_TIMEOUT)
             result.raise_for_status()
         except requests.RequestException as e:
             LOG.error(
@@ -1429,7 +1447,7 @@ class Events:
         try:
             LOG.info("Sending async request to LLM Server: %s", Events._llm_payload_summary(payload))
             url = settings.services.llm_server + LLM_CHAT_ENDPOINT
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(timeout=LLM_CHAT_CLIENT_TIMEOUT) as session:
                 async with session.post(url, headers=Events._with_llm_auth(headers), json=payload) as response:
                     if response.status >= 400:
                         error_response = None
@@ -1464,7 +1482,7 @@ class Events:
         if is_conversation_in_progress_error(error_response):
             return get_llm_busy_message(other_asker_name)
         if status == 429 or is_budget_exceeded_error(error_response):
-            return get_budget_exceeded_message()
+            return get_budget_exceeded_message(error_response)
         return get_llm_offline_message()
 
     @staticmethod
@@ -1540,37 +1558,6 @@ class Events:
             self.common_service.slack_reply_in_thread(channel_id, team_id, thread_ts, get_feedback_thanks_message())
         except Exception as e:
             LOG.error("Failed to update LLM chat feedback: %s", e)
-
-    def cache_and_query_llm(self, payload, tenant_id, channel_id, team_id, thread_ts, slack_user_id):
-        self.safe_add_reaction(channel_id, team_id, thread_ts, "mag")
-
-        event_entry = {
-            "event_id": payload.get("event_id"),
-            "text": payload.get("query"),
-            "user_id": payload.get("user_id"),
-            "account_id": payload.get("account_id"),
-            "tenant_id": tenant_id,
-            "slack_user_id": slack_user_id,
-            "channel_id": channel_id,
-            "team_id": team_id,
-            "session_id": self._session_id(channel_id, thread_ts),
-            "platform": "slack",
-        }
-
-        try:
-            self.cache.cache_event_entry(thread_ts=thread_ts, event_entry=event_entry)
-            headers = {"x-tenant-id": tenant_id, "x-user-id": payload.get("user_id")}
-            self.query_llm_server(payload, headers)
-        except requests.RequestException as e:
-            LOG.debug(f"Query to llm failed with {e}")
-            status = getattr(getattr(e, "response", None), "status_code", None)
-            error_response = self._safe_error_response(e)
-            self.common_service.slack_reply_in_thread(
-                channel_id, team_id, thread_ts, self._llm_error_reply(status, error_response)
-            )
-        except Exception as e:
-            LOG.debug(f"Query to llm failed with {e}")
-            self.common_service.slack_reply_in_thread(channel_id, team_id, thread_ts, get_llm_offline_message())
 
     @staticmethod
     def call_event_analysis_api(event_id, account_id, user_id, tenant_id, timeout=1200, regenerate=False):
@@ -2061,6 +2048,16 @@ class Events:
                     ContextBlock(text="_Reply by mentioning me in this thread with your answer._")
                 )
 
+            # An event-analysis clarification (surfaced from the event-<fingerprint> conversation by
+            # actions_common._surface_event_clarification, not a real llm-server webhook) carries its own
+            # investigation link on the payload -- the final write-up always has one, but this path otherwise
+            # posted with none at all when the clarification was the first thing shown in the thread.
+            investigation_url = getattr(payload, "investigation_url", None)
+            if investigation_url:
+                blocks += Transformer.to_slack(
+                    ContextBlock(text=f"<{investigation_url}|View in {settings.urls.branding_name}>")
+                )
+
             if cached_entry:
                 event_cache.update_event_entry(thread_ts, agent_id=agent_id, message_id=message_id)
                 # An "Ask Nubi to Analyse!" run resumes a distinct
@@ -2115,6 +2112,13 @@ class Events:
         upstream error string, never posted verbatim -- sniffed here for the
         pending-followup/in-progress guards to pick an accurate message
         instead of the generic one."""
+        # Same rule as handle_final_response: an event run without reply_ref was
+        # started by the alert pipeline or the Analyse poller, not by a question,
+        # so nobody here is waiting on it (the poller posts its own failure; the
+        # router has already logged this one).
+        if (payload.conversation_id or "").startswith(EVENT_CONVERSATION_SESSION_PREFIX) and not payload.reply_ref:
+            return
+
         slack_progress.stop_progress_stream(self.common_service, cached_entry, channel_id, team_id, thread_ts)
 
         asker = self._response_asker(payload, cached_entry)
@@ -2747,6 +2751,7 @@ class Events:
                 "user_id": cached_entry["user_id"],
                 "session_id": cached_entry["session_id"],
                 "source": "InstantNotification",
+                "platform": "ms_teams",
                 "async": True,
             }
             if alert_context:
@@ -3235,6 +3240,7 @@ class Events:
                 "user_id": cached_entry["user_id"],
                 "session_id": cached_entry.get("session_id", thread_name),
                 "source": "InstantNotification",
+                "platform": "google_chat",
                 "async": True,
             }
             headers = {

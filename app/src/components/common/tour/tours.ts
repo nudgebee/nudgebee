@@ -120,8 +120,9 @@ export interface TourDef {
   route?: string;
   /**
    * Optional intro card shown before the first step. Rendered by the launcher
-   * (a centered dialog), not the engine. When present, the engine counts it as
-   * step 1 in the progress text so the dialog and popovers stay in sync.
+   * (a centered dialog), not the engine. A launcher that shows it passes
+   * `start(id, { welcomeShown: true })` so the engine counts it as step 1 in the
+   * progress text; launchers that skip it (the Guides catalog) don't.
    */
   welcome?: { title: string; description: string };
   /**
@@ -176,7 +177,9 @@ const createUserTour: TourDef = {
   title: 'Add a user',
   module: 'Users',
   description: 'Add a teammate and set their role and group access, step by step.',
-  route: '/user-management',
+  // The Users list (and its "Add New User" button) lives under Access & Users;
+  // a bare /user-management opens the Admin Overview tab instead.
+  route: '/user-management#access-users',
   // Adding a user is a write action; the "Add New User" button this guide
   // drives is gated on hasWriteAccess() (account_admins don't see it).
   requires: 'write',
@@ -247,11 +250,11 @@ const createUserTour: TourDef = {
  *   #k8s-prerequisites   → K8sAccountModal prerequisites panel
  *   #create-k8s-acc          → K8sAccountModal "Next" button
  *   #learn-how-to-install-btn→ header "Learn How to Install" link (both steps)
- *   #included-components     → step-2 component checkbox grid
+ *   #included-components     → step-2 component checkbox grid (on by default)
  *   #advanced-toggle         → step-2 "Advanced" expander (opened to reveal fields)
- *   #adv-fields-panel        → step-2 Prometheus URL + Image Registry inputs
- *   #panel-shell             → K8sAccountModal step-2 install-command panel
- *   #tab-helm                → step-2 "Helm" install-method tab (Tabs id=`tab-<value>`)
+ *   #adv-fields-panel        → step-2 Image Registry input
+ *   #panel-helm              → step-2 Helm install-command panel (the default tab)
+ *   #tab-shell               → step-2 "Shell Script" install-method tab (Tabs id=`tab-<value>`)
  *
  * Clicking "Next" normally creates a real account. To demo the whole flow
  * without that side-effect, K8sAccountModal detects this tour (`useTour()`) and
@@ -322,46 +325,47 @@ const connectClusterTour: TourDef = {
     {
       element: '#included-components',
       title: 'Choose what to install',
-      description:
-        'Every component ships by default — tick a box to DISABLE one you don’t need (skip OpenCost, the Node Agent, and so on). The install command updates automatically.',
+      description: 'The Node Agent and Pod Monitor are on by default — untick one you don’t need. The install command updates automatically.',
       side: 'top',
       align: 'center',
     },
     {
       element: '#advanced-toggle',
       title: 'Advanced options',
-      description: 'Running your own Prometheus, a private image registry, or an air-gapped cluster? Open Advanced to set those.',
+      description: 'Installing on an air-gapped or on-prem cluster that mirrors our images into a private registry? Open Advanced to set it.',
       side: 'top',
       align: 'start',
       // Expand the Advanced panel so the next step's fields are on screen.
+      // Check for the panel itself, not the toggle's aria-expanded: driver.js
+      // sets aria-expanded="true" on whatever element it spotlights, so while
+      // this step is showing the toggle always reads as expanded and the
+      // click was skipped — the guide then ended waiting for the panel.
       onBeforeNext: () => {
-        const adv = document.querySelector<HTMLElement>('#advanced-toggle');
-        if (adv?.getAttribute('aria-expanded') !== 'true') {
-          adv?.click();
+        if (!document.querySelector('#adv-fields-panel')) {
+          document.querySelector<HTMLElement>('#advanced-toggle')?.click();
         }
       },
     },
     {
       element: '#adv-fields-panel',
-      title: 'Existing Prometheus & registry',
-      description:
-        'Point the agent at an existing Prometheus URL (required for OpenCost if you disable the built-in stack), or override the image registry for air-gapped and on-prem installs.',
+      title: 'Private image registry',
+      description: 'Point the agent at the registry your cluster pulls from. Leave it blank to use the default.',
       side: 'top',
       align: 'start',
     },
     {
-      element: '#panel-shell',
+      element: '#panel-helm',
       title: 'Run this on your cluster',
       description:
-        'The Shell Script (recommended) auto-discovers existing Prometheus and Loki and installs anything missing — copy it and run it on any machine with kubectl access. The key here is a sample; your real one appears after you create the account.',
+        'Helm (recommended) honours every option above — copy the command and run it on any machine with kubectl and Helm access. The key here is a sample; your real one appears after you create the account.',
       side: 'top',
       align: 'center',
     },
     {
-      element: '#tab-helm',
-      title: 'Prefer Helm?',
+      element: '#tab-shell',
+      title: 'Prefer a script?',
       description:
-        'Switch to the Helm tab for the equivalent `helm upgrade --install` command with the same options — handy if you manage the agent through your own Helm workflow. Close this window when you’re done exploring.',
+        'The Shell Script tab is a minimal, safe-to-re-run install that looks for an existing Loki — but it ignores some options above, so stay on Helm if you changed them. Close this window when you’re done exploring.',
       side: 'bottom',
       align: 'start',
     },
@@ -451,7 +455,7 @@ const appOverviewTour: TourDef = {
       element: '[data-testid="nav-bcortex-btn"]',
       title: '{Assistant}',
       description:
-        '{Assistant} is the AI that runs alongside you — ask it anything from Home, or about any finding you’re looking at. b-Cortex is its memory: what it has learned about your estate and past incidents, so its answers get sharper over time.',
+        '{Assistant} is the AI that runs alongside you — ask it anything from Home, or about any finding you’re looking at. {bCortex} is its memory: what it has learned about your estate and past incidents, so its answers get sharper over time.',
       side: 'right',
       align: 'start',
       // Hidden in OSS deployments (NUDGEBEE_DEPLOYMENT_MODE=oss) — see
@@ -820,7 +824,9 @@ const knowledgeGraphTour: TourDef = {
  *   #connect-aws-console-btn → CloudFormation "Connect via AWS Console" button
  *   #aws-tab-role-arn / #aws-tab-access-keys → the two manual method tabs
  *   #aws-role-arn / #aws-external-id          → IAM Role ARN tab fields
- *   #aws-access-key-id / #aws-secret-access-key / #aws-region → Access Keys fields
+ *   #aws-access-key-id / #aws-secret-access-key → Access Keys fields
+ *   #aws-regions             → optional region allow-list, under Display Name
+ *                              (rendered on both manual tabs, not CloudFormation)
  *   #aws-connect-btn         → validate & connect (pointed at, not clicked)
  */
 const connectAwsTour: TourDef = {
@@ -913,10 +919,11 @@ const connectAwsTour: TourDef = {
       align: 'start',
     },
     {
-      element: '#aws-region',
-      title: 'AWS Region',
-      description: 'Region used to bootstrap the AWS SDK (defaults to us-east-1). Cost & Usage Report discovery always runs in us-east-1.',
-      side: 'top',
+      element: '#aws-regions',
+      title: 'AWS Regions (optional)',
+      description:
+        'Leave it blank and {brand} discovers your regions automatically. List regions only if the IAM role is restricted to them — an unlisted region isn’t monitored.',
+      side: 'bottom',
       align: 'start',
     },
     {
@@ -1122,7 +1129,21 @@ const connectAzureTour: TourDef = {
  * gated on `hasWriteAccess(accountId)` (WorkflowListing.tsx), which account
  * admins pass — so 'write' (tenant-scoped) would hide these guides from users
  * who can see the button.
+ *
+ * The dialog's option cards stay inert until an account is picked
+ * (#wf-create-account-select). WorkflowListing preselects one while a guide in
+ * the 'Automations' module is running — the user's single filtered account,
+ * else the first writable one — so a multi-account tenant doesn't dead-end on
+ * the card step. `pickAutomationAccountStep` points at that choice.
  */
+const pickAutomationAccountStep: TourStepDef = {
+  element: '#wf-create-account-select',
+  title: 'Pick an account',
+  description: 'Every automation runs in one account. We’ve picked one for this walkthrough — choose the right one here when you build for real.',
+  side: 'bottom',
+  align: 'start',
+};
+
 const automationFromCodeTour: TourDef = {
   id: 'automation-from-code',
   title: 'Create an automation from code',
@@ -1141,6 +1162,7 @@ const automationFromCodeTour: TourDef = {
         document.querySelector<HTMLElement>('#workflow-listing-create-btn')?.click();
       },
     },
+    pickAutomationAccountStep,
     {
       element: '#wf-create-from-code-card',
       title: 'From code',
@@ -1186,6 +1208,7 @@ const automationWithAiTour: TourDef = {
         document.querySelector<HTMLElement>('#workflow-listing-create-btn')?.click();
       },
     },
+    pickAutomationAccountStep,
     {
       element: '#wf-create-from-ai-card',
       title: 'Ask AI',
@@ -1232,6 +1255,7 @@ const automationFromTemplateTour: TourDef = {
         document.querySelector<HTMLElement>('#workflow-listing-create-btn')?.click();
       },
     },
+    pickAutomationAccountStep,
     {
       element: '#wf-create-from-template-card',
       title: 'From a template',
@@ -1287,6 +1311,7 @@ const automationFromScratchTour: TourDef = {
         document.querySelector<HTMLElement>('#workflow-listing-create-btn')?.click();
       },
     },
+    pickAutomationAccountStep,
     {
       element: '#wf-create-from-scratch-card',
       title: 'From scratch',
@@ -1529,11 +1554,11 @@ const optimizeSummaryTour: TourDef = {
     {
       element: '#anchor-tab-summary',
       title: 'The Summary tab',
-      description: 'Where Optimize opens — the whole savings picture before you drill into individual recommendations.',
+      description: 'The whole savings picture before you drill into individual recommendations.',
       side: 'bottom',
       align: 'start',
-      // Summary is the default tab, but re-assert it so the guide works when
-      // launched from Recommendations or any other tab.
+      // Open Summary so the guide works when launched from Spend,
+      // Recommendations or any other tab.
       onBeforeNext: () => {
         document.querySelector<HTMLElement>('#anchor-tab-summary')?.click();
       },
@@ -1551,8 +1576,15 @@ const optimizeSummaryTour: TourDef = {
       description: '{brand} ranks findings by severity, impact and age — not just savings — and surfaces the ones worth your time first.',
       side: 'bottom',
       align: 'start',
-      // Only renders once findings have loaded and are non-empty.
-      optional: true,
+      // Renders once findings have loaded and are non-empty — in the same
+      // block as the category/provider facets that follow, so it is exactly as
+      // available as they are. As an `optional` step it waited only 600ms and
+      // was skipped on every load slower than that, even with findings. This
+      // is the first step to wait on that fetch, so give it the time: with no
+      // findings the next (required) step would end the guide here anyway.
+      // 8s beats the old effective budget (600ms skip + the facet step's 5s)
+      // without leaving a tenant with no findings staring at a stuck popover.
+      waitMs: 8000,
     },
     {
       element: '#summary-filter-category',

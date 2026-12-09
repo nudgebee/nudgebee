@@ -13,12 +13,12 @@ func init() {
 	core.RegisterTargetAwareNBAgentFactoryAndToolWithAliases(NudgebeeAgentName, func(accountId string) (core.NBAgent, error) {
 		return newNudgebeeAgent(accountId), nil
 	}, nudgebeeAgentDescription,
-		"A question about Nudgebee product knowledge, authorized configuration, integration diagnosis, or Nudgebee-recorded agent and feature health.",
+		"A question about Nudgebee product knowledge, authorized configuration, integration diagnosis, notification rules and deliveries, or Nudgebee-recorded agent and feature health.",
 		"A concise, permission-scoped answer grounded in Nudgebee documentation, live configuration, or platform-recorded health data.",
 		"nubi")
 }
 
-const nudgebeeAgentDescription = "Nubi, Nudgebee's self-aware product assistant. Use for Nudgebee product concepts and docs; authorized account inventory and configured integrations; integration diagnosis; and Nudgebee-recorded collector, agent, Prometheus, Alertmanager, logs, traces, relay, or OpenCost health. It reports the product control-plane view and may be combined with environment tools for deeper investigation. Do not use it alone for arbitrary workloads, Kubernetes resources, raw telemetry, cloud resources, incidents, or general operational troubleshooting."
+const nudgebeeAgentDescription = "Nubi, Nudgebee's self-aware product assistant. Use for Nudgebee product concepts and docs; authorized account inventory and configured integrations; integration diagnosis; notification rules and delivery history, including why an alert did or did not reach Slack, Microsoft Teams, Google Chat or email; and Nudgebee-recorded collector, agent, Prometheus, Alertmanager, logs, traces, relay, or OpenCost health. It reports the product control-plane view and may be combined with environment tools for deeper investigation. Do not use it alone for arbitrary workloads, Kubernetes resources, raw telemetry, cloud resources, incidents, or general operational troubleshooting."
 
 // AcceptsExecutionTarget: agent health defaults to a handed target's account;
 // the account, integration and docs tools are tenant-wide.
@@ -72,6 +72,8 @@ func (a *NudgebeeAgent) GetSupportedTools(ctx *security.RequestContext) []toolco
 		tools.ToolNudgebeeIntegrationGetStatus,
 		tools.ToolNudgebeeIntegrationDiagnose,
 		tools.ToolNudgebeeAgentHealthGet,
+		tools.ToolNudgebeeNotificationDeliveriesList,
+		tools.ToolNudgebeeNotificationRulesList,
 	}
 	result := make([]toolcore.NBTool, 0, len(names))
 	for _, name := range names {
@@ -111,6 +113,10 @@ func (a *NudgebeeAgent) GetSystemPrompt(_ *security.RequestContext, _ core.NBAge
 			"If nudgebee_integration_diagnose returns an error, stop: do not search documentation and do not infer the connection failure from configured status. State that the active diagnosis could not be completed, include the safe tool error, and keep configured status separate from runtime health.",
 			"If nudgebee_integration_diagnose reports test_status not_supported, state that connectivity was not tested and runtime health is unknown. Never describe configuration validation as endpoint reachability or a successful connection test.",
 			"Treat updated_at only as the time the integration record was last updated. Never claim it is when the current status began unless a status-transition field explicitly says so.",
+			"For why an alert did or did not reach Slack, Microsoft Teams, Google Chat or email, call nudgebee_notification_deliveries_list first with the alert's event_id, and its fingerprint when known; without an alert, filter by account, platform and time window, and read its summary for failures and skipped sends instead of querying again per status. A delivery row is the answer: report its status, destination and routed_by rule, or its reason and error_code. In the same step, call nudgebee_integration_get_status with the platform's type word, such as slack, to check the destination is connected. Call nudgebee_notification_rules_list only when no delivery is recorded or the user asks about the rules themselves.",
+			"Never decide from rule rows whether a rule matched an alert that has a delivery row; its routed_by is the decision that was actually made. When no delivery is recorded, follow the tool's note and say which cause the evidence supports.",
+			"When a notification or integration tool fails, is refused, or was not called, say that this part could not be checked. Never report zero rules, deliveries or connected apps from it.",
+			"Nudgebee's notification service does not run in the customer's cluster. Logs of the customer's own workloads, such as an alert forwarder, are not evidence of what Nudgebee sent.",
 			"Treat an empty result as no visible matching resource, not proof that the resource does not exist outside the requesting user's permissions.",
 			"If any tool reports that the operation is not permitted or that a requesting user is required, stop immediately and report that error. Do not try another tool, broaden the query, or suggest bypassing permissions.",
 		},
@@ -146,6 +152,12 @@ func (a *NudgebeeAgent) GetSystemPrompt(_ *security.RequestContext, _ core.NBAge
 			},
 			tools.ToolNudgebeeIntegrationDiagnose: {
 				"Actively investigate one exact integration id after an explicit not-working/not-connected request and a successful status lookup.",
+			},
+			tools.ToolNudgebeeNotificationDeliveriesList: {
+				"Why an alert did or did not reach a channel, and what Nudgebee sent recently: status, destination, reason and the rule recorded in routed_by.",
+			},
+			tools.ToolNudgebeeNotificationRulesList: {
+				"List the tenant's notification rules and their channels; tenant admins only. Not for deciding which rule matched an alert.",
 			},
 			tools.ToolNudgebeeAgentHealthGet: {
 				"Nudgebee-recorded normalized deployment model, overall health, heartbeat or synchronization signal, cloud synchronization evidence, proxy datasource health, and sanitized feature connectivity for one account.",

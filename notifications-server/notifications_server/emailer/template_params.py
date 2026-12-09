@@ -30,10 +30,6 @@ def _get_additional_info(event):
     return {"customer_name": customer_name}
 
 
-def _relevant_image_name():
-    return {}
-
-
 def _tint(color):
     """Pale background for a pill whose text is `color`: the colour mixed 83% toward white.
 

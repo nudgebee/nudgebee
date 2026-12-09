@@ -283,6 +283,8 @@ func interpretServiceNowError(err error) error {
 		return fmt.Errorf("servicenow authentication failed: user lacks permission to read the incident table")
 	case strings.Contains(msg, "404"):
 		return fmt.Errorf("servicenow connection failed: instance URL not found (check the URL field)")
+	case strings.Contains(msg, "text/html") || strings.Contains(msg, "factory registered"):
+		return fmt.Errorf("servicenow connection failed: received HTML response instead of JSON (check instance URL, SSO, or proxy configuration)")
 	default:
 		return fmt.Errorf("servicenow auth failed: %w", err)
 	}

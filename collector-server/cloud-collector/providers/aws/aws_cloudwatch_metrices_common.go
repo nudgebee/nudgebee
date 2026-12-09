@@ -246,7 +246,7 @@ var serviceCloudwatchNamespaceMap = map[string]serviceNamespace{
 		Metrices:              map[string][]string{"function": {"Invocations", "Errors", "Duration", "Throttles"}},
 		Instances:             getLambdaFunctions,
 	},
-	"amazonelasticcache": {
+	"amazonelasticache": {
 		Name:                  "AWS/ElastiCache",
 		ResourceDimensionName: "CacheClusterId",
 		ServiceName:           ServiceNameElastiCache,

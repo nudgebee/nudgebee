@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 
 from notifications_server import slack_app, sync_engine
 from notifications_server.configs.settings import settings
-from notifications_server.message_templates.slack.generic import _build_buttons
+from notifications_server.message_templates.slack.generic import _build_buttons, _chunk_into_sections
 from notifications_server.models.models import SentNotifications
 from notifications_server.services import delivery_records
 from notifications_server.services.cache import Cache
@@ -223,33 +223,51 @@ def _button(button: Button, index: int) -> dict:
     return out
 
 
+def _context_chunks(text: str) -> list:
+    """``text`` as one or more context blocks, chunked the same word/line-boundary-safe way a long section is."""
+    return [{"type": "context", "elements": [block["text"]]} for block in _chunk_into_sections(text)]
+
+
 def blocks(post: Post) -> list:
     """A post as Slack blocks: its text, its sections (each with its button beside it), its status footer, and its
     buttons. A legacy step message (a ``remediation:`` token and no buttons) gets main's approval buttons (Run,
-    Decline); the token is in the message metadata, as main's approval messages keep it."""
-    out = [{"type": "section", "text": {"type": "mrkdwn", "text": _cap(slack_text(post))}}]
-    sections = (post.sections or [])[:MAX_SECTIONS]
-    for i, section in enumerate(sections):
-        block = {
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": _cap(Transformer.markdown_to_slack_markdown(section.text))},
-        }
+    Decline); the token is in the message metadata, as main's approval messages keep it.
+
+    Nothing here is cut short unless Slack itself can't take it: the main text and each section split across
+    several blocks, not truncated, when they alone run past one block's limit. Each extra block narrows the room
+    left for what follows, so the total never passes Slack's 50-block cap; a section that would overflow it is
+    dropped whole, never posted half-cut, and a one-line note says how many were left out."""
+    out = _chunk_into_sections(slack_text(post)) or [{"type": "section", "text": {"type": "mrkdwn", "text": ""}}]
+    budget = max(MAX_SECTIONS - (len(out) - 1), 0)
+    included = 0
+    for i, section in enumerate(post.sections or []):
+        section_blocks = _chunk_into_sections(Transformer.markdown_to_slack_markdown(section.text)) or [
+            {"type": "section", "text": {"type": "mrkdwn", "text": ""}}
+        ]
+        if len(section_blocks) > budget:
+            break
         if section.button:
-            block["accessory"] = _button(section.button, i)
-        out.append(block)
-    if post.status:
+            section_blocks[-1]["accessory"] = _button(section.button, i)
+        out.extend(section_blocks)
+        budget -= len(section_blocks)
+        included += 1
+    remaining = len(post.sections or []) - included
+    if remaining:
+        noun = "option" if remaining == 1 else "options"
         out.append(
             {
-                "type": "context",
-                "elements": [{"type": "mrkdwn", "text": _cap(Transformer.markdown_to_slack_markdown(post.status))}],
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": f"_{remaining} more {noun} didn't fit in this message._"},
             }
         )
+    if post.status:
+        out.extend(_context_chunks(Transformer.markdown_to_slack_markdown(post.status)))
     if post.buttons is not None:
         if post.buttons:
             out.append(
                 {
                     "type": "actions",
-                    "elements": [_button(b, len(sections) + i) for i, b in enumerate(post.buttons[:MAX_BUTTONS])],
+                    "elements": [_button(b, included + i) for i, b in enumerate(post.buttons[:MAX_BUTTONS])],
                 }
             )
         return out

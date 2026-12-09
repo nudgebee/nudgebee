@@ -11,6 +11,6 @@ export const SUBTASK_BLOCKED_TYPES = new Set([
   'core.switch',
   'core.call-workflow',
   'core.approval',
-  'ai.router',
-  'ai.llm_event_investigate',
+  'llm.router',
+  'llm.event_investigate',
 ]);

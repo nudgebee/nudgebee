@@ -518,7 +518,7 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 		if gitRepoURL == "" {
 			return EventRecommendationApplyResponse{}, fmt.Errorf("event resolution: %s annotation not found on workload", annotations.CIGitRepo)
 		}
-		detected := adapter.DetectGitProviderFromURL(gitRepoURL)
+		detected := adapter.DetectGitProvider(ctx, gitRepoURL)
 		if detected == "" {
 			return EventRecommendationApplyResponse{}, fmt.Errorf("event resolution: unable to detect git provider from URL - %s", gitRepoURL)
 		}
@@ -607,12 +607,14 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 			return EventRecommendationApplyResponse{}, err
 		}
 		recommendationRequest = revertRequest
-	} else if *r.AggregationKey == "KubePersistentVolumeFillingUp" || *r.AggregationKey == "KubernetesVolumeOutOfDiskSpace" {
+	} else if isPVCResizeResolvable(*r.AggregationKey) {
 		if queryData["size"] == "" || queryData["size"] == nil {
 			return EventRecommendationApplyResponse{}, fmt.Errorf("recommendation: to increase persistent volume size is required")
 		}
-		var persistentVolumeClaimName = ""
-		if r.Evidences.IsArray() {
+		// A disk forecast names its claim in a label; Alertmanager alerts carry it in
+		// the alert-labels evidence table.
+		var persistentVolumeClaimName = labelValue(r.Labels, "persistentvolumeclaim")
+		if persistentVolumeClaimName == "" && r.Evidences.IsArray() {
 			for _, item := range r.Evidences.Array() {
 				switch v := item.(type) {
 				case map[string]any:
@@ -643,6 +645,9 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 
 		if persistentVolumeClaimName == "" {
 			return EventRecommendationApplyResponse{}, fmt.Errorf("recommendation: persistent volume claim not found")
+		}
+		if err := checkVolumeExpansion(common.StrVal(r.CloudAccountId), common.StrVal(r.SubjectNamespace), persistentVolumeClaimName); err != nil {
+			return EventRecommendationApplyResponse{}, err
 		}
 		recommendationRequest = adapter.ApplyRecommendationRequest{
 			Data: query.Data.(map[string]any),
@@ -3084,6 +3089,12 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 		return id, err
 	}
 	id = storedId
+	// Both branches of the upsert write cloud_resource_id, so both sync the tags
+	// copied from it. Before the post-processing publish below: triage reads the
+	// row back and its rules match on these labels.
+	if err := syncResourceTagLabels(dbms.Db, id); err != nil {
+		slog.Error("event: failed to copy resource tags onto the event", "error", err, "event_id", id)
+	}
 
 	// Publish new events for post-processing (replaces RPC new_event_notification trigger).
 	// Use background-retry: the row is already committed and the caller (webhook / cron /
@@ -3454,6 +3465,11 @@ func InvestigateEvent(sc *security.RequestContext, webhookEvent Event, id string
 			sc.GetLogger().Error("event: failed to update existing event", "error", err)
 			return "", err
 		}
+		// A repeat can move the event to another resource; the sync is a no-op
+		// when it did not.
+		if err := syncResourceTagLabels(dbms.Db, existingEventId); err != nil {
+			sc.GetLogger().Error("event: failed to copy resource tags onto the event", "error", err, "event_id", existingEventId)
+		}
 
 		// Honour close transitions only: a FIRING on a CLOSED event leaves it
 		// CLOSED, and a new firing must arrive with a new finding_id.
@@ -3732,6 +3748,10 @@ func setVMSubjectFields(webhookEvent *Event, vm integrationcore.VMSubject) {
 	}
 }
 
+// executePlaybook is the playbook runner runPlaybookEnrichment calls. Overridden
+// in tests.
+var executePlaybook = eventrule.ExecutePlaybook
+
 // runPlaybookEnrichment executes the event's playbook and applies every
 // post-playbook mutation to webhookEvent in place: it appends evidence cards,
 // merges aggregated-alert labels and links the cloud resource.
@@ -3760,6 +3780,11 @@ func runPlaybookEnrichment(sc *security.RequestContext, webhookEvent *Event, eve
 	// Skip playbook execution for configuration change events
 	if webhookEvent.FindingType == "configuration_change" {
 		sc.GetLogger().Info("event: skipping playbook execution for configuration change event", "event_id", eventId, "aggregation_key", webhookEvent.AggregationKey)
+	} else if hasRecordOnlyLabel(webhookEvent.Source, webhookEvent.Labels) {
+		// Nothing acts on a record-only event (see PostProcessEvent), so nothing
+		// is fetched for it either: the playbook reads the customer's logs and
+		// metrics, and no one will read the result.
+		sc.GetLogger().Info("event: skipping playbook execution for record-only event", "event_id", eventId, "aggregation_key", webhookEvent.AggregationKey, recordOnlyLabel, "true")
 	} else {
 		eventruleStart, eventruleEnd, eventruleDetected := getPlaybookStartEndTime(*webhookEvent)
 
@@ -3775,7 +3800,7 @@ func runPlaybookEnrichment(sc *security.RequestContext, webhookEvent *Event, eve
 		existingEvidenceActions := extractEvidenceActionNames(webhookEvent.Evidences)
 
 		var err error
-		evidenceResponse, err = eventrule.ExecutePlaybook(sc, webhookEvent.AccountId, playbooks.PlaybookEvent{
+		evidenceResponse, err = executePlaybook(sc, webhookEvent.AccountId, playbooks.PlaybookEvent{
 			EventId:     eventId,
 			Deadline:    deadline,
 			Name:        playbookName,
@@ -3787,6 +3812,7 @@ func runPlaybookEnrichment(sc *security.RequestContext, webhookEvent *Event, eve
 			IncidentAt: resolveIncidentAt(sc, webhookEvent.AggregationKey, webhookEvent.AccountId,
 				webhookEvent.SubjectName, webhookEvent.SubjectNamespace, webhookEvent.SubjectType, webhookEvent.StartsAt),
 			Source:                  webhookEvent.Source,
+			Status:                  string(webhookEvent.Status),
 			SubjectName:             webhookEvent.SubjectName,
 			SubjectType:             webhookEvent.SubjectType,
 			SubjectOwner:            webhookEvent.SubjectOwner,
@@ -4130,6 +4156,7 @@ func RefreshInvestigation(sc *security.RequestContext, eventId string) error {
 		IncidentAt: resolveIncidentAt(sc, *event.AggregationKey, accountId,
 			*event.SubjectName, subjectNamespace, common.StrVal(event.SubjectType), event.StartsAt),
 		Source:           *event.Source,
+		Status:           common.StrVal(event.Status),
 		SubjectName:      *event.SubjectName,
 		SubjectType:      *event.SubjectType,
 		SubjectOwner:     subjectOwner,
@@ -4931,7 +4958,7 @@ func pagerdutyCommentIfNotInvestigated(ctx *security.RequestContext, newEvent ma
 }
 
 // recordOnlyLabel marks an event the producer wants stored and counted but not
-// acted on. The cloud collector sets it (providers/aws RecordOnlyLabel).
+// acted on. The cloud collector sets it (providers.RecordOnlyLabel).
 const recordOnlyLabel = "nb_record_only"
 
 // recordOnlySources are the sources whose labels are written by our own cloud
@@ -4949,10 +4976,18 @@ var recordOnlySources = map[string]bool{
 // shapes the post-process map carries them in, for an event from one of
 // recordOnlySources.
 func isRecordOnly(event map[string]any) bool {
-	if source, _ := event["source"].(string); !recordOnlySources[source] {
+	source, _ := event["source"].(string)
+	return hasRecordOnlyLabel(source, event["labels"])
+}
+
+// hasRecordOnlyLabel reads recordOnlyLabel from labels, in any of the shapes
+// the post-process map carries them in, for an event from one of
+// recordOnlySources.
+func hasRecordOnlyLabel(source string, labels any) bool {
+	if !recordOnlySources[source] {
 		return false
 	}
-	switch labels := event["labels"].(type) {
+	switch labels := labels.(type) {
 	case map[string]any:
 		v, _ := labels[recordOnlyLabel].(string)
 		return v == "true"
@@ -5000,7 +5035,8 @@ func PostProcessEvent(ctx *security.RequestContext, newEvent map[string]any) {
 	runStep(ctx, "triage", triageStep, newEvent)
 
 	// A record-only event is history, not an alert: the cloud collector sends an
-	// alarm firing that started and cleared between two of its polls this way.
+	// alarm firing that started and cleared between two of its polls this way,
+	// and an alarm AWS created for a target-tracking scaling policy.
 	// Triage above has counted it (repeats, grouping, alert tuning); nothing
 	// after this point acts on it — no investigation, no notification, no
 	// workflow — since event.created below is the one place those fan out from.

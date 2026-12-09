@@ -17,7 +17,7 @@ import { EmptyState } from '@ui/EmptyState';
 import Chart from '@ui/Chart';
 import SectionHeader from '../components/Section';
 import { seriesColor } from '../components/palette';
-import { fmtCost, fmtDuration, fmtTokens } from '../format';
+import { costDigits, fmtCost, fmtDuration, fmtTokens } from '../format';
 import { makeSeverity, SeverityCell } from '../components/severity';
 import { bucketsToSeries, timeSeriesToChart } from '../adapt';
 import type { UsageGroupRow, UsageMetrics } from '@api1/ai-cost';
@@ -109,6 +109,13 @@ export function ModelsView({ metrics, filters }: ModelsViewProps) {
     [metrics, filters.startDate, filters.endDate, filters.granularity]
   );
 
+  // Hooks stay above the empty-state return below: going from rows to none must
+  // render the same hooks, or React throws and the section shows the error
+  // boundary instead of the empty state.
+  // Relative outlier highlighting: rank total cost / avg latency across models.
+  const costSev = React.useMemo(() => makeSeverity(summaries.map((m) => m.totalCost)), [summaries]);
+  const latSev = React.useMemo(() => makeSeverity(summaries.map((m) => m.avgLatencyMs)), [summaries]);
+
   if (!rows.length) {
     return (
       <EmptyState
@@ -130,10 +137,6 @@ export function ModelsView({ metrics, filters }: ModelsViewProps) {
     { name: 'Avg latency', width: '14%', sortEnabled: true },
   ];
 
-  // Relative outlier highlighting: rank total cost / avg latency across models.
-  const costSev = React.useMemo(() => makeSeverity(summaries.map((m) => m.totalCost)), [summaries]);
-  const latSev = React.useMemo(() => makeSeverity(summaries.map((m) => m.avgLatencyMs)), [summaries]);
-
   const tableData = summaries.map((m) => [
     {
       component: (
@@ -143,7 +146,7 @@ export function ModelsView({ metrics, filters }: ModelsViewProps) {
     {
       component: (
         <SeverityCell severity={costSev(m.totalCost)} metric='cost'>
-          <CostCallout value={m.totalCost} size='sm' tone='neutral' fractionDigits={2} />
+          <CostCallout value={m.totalCost} size='sm' tone='neutral' fractionDigits={costDigits(m.totalCost)} />
         </SeverityCell>
       ),
     },

@@ -118,7 +118,7 @@ func NewLeaderIntervalJob(jobName string, job func() error, interval time.Durati
 
 // NewLeaderCronJob runs job on a cron schedule (e.g. "*/30 * * * *"),
 // only on the elected leader replica. Used by memory-maintenance jobs
-// (session-distill, preferences-consolidate, etc.) where the schedule is
+// (session-expire, preferences-consolidate, etc.) where the schedule is
 // time-of-day-based rather than interval-based and only one replica must
 // execute per tick.
 //

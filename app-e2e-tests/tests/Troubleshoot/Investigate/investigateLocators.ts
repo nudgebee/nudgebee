@@ -4,12 +4,12 @@ import { TroubleshootEventsLocators } from "../troubleshootEventsLocators";
 
 // The three tabs app/src/pages/investigate.jsx renders through a11yProps(index).
 // Only Tasks is unconditional: Investigation Analysis mounts when an AskAiCard
-// matched, RCA Report when an RCACard did — both depend on what the event
+// matched, Postmortem when an RCACard did — both depend on what the event
 // produced, so every lookup here has to tolerate their absence.
 export const InvestigateTabs = {
   analysis: { id: "simple-tab-0", panelId: "simple-tabpanel-0", label: "Investigation Analysis" },
   tasks: { id: "simple-tab-1", panelId: "simple-tabpanel-1", label: "Tasks" },
-  rca: { id: "simple-tab-2", panelId: "simple-tabpanel-2", label: "RCA Report" },
+  rca: { id: "simple-tab-2", panelId: "simple-tabpanel-2", label: "Postmortem" },
   // Same tab strip as the three above; index 3 is fixed in investigate.jsx regardless of which conditional tabs render.
   remediation: { id: "simple-tab-3", panelId: "simple-tabpanel-3", label: "Remediation" },
 } as const;
@@ -130,11 +130,11 @@ export class InvestigateLocators extends TroubleshootEventsLocators {
       .or(page.getByRole("button", { name: "Ask a follow up" }))
       .first();
 
-    // Label flips to 'Generating RCA...' while a generation is in flight, so the
-    // fallback matches the stem both states share.
+    // Label flips to 'Generating postmortem...' while a generation is in flight, so the
+    // fallback matches both states.
     this.generateRcaBtn = page
       .getByTestId("generate-rca-btn")
-      .or(page.getByRole("button", { name: /Generat.* RCA/ }))
+      .or(page.getByRole("button", { name: /^(Postmortem|Generating postmortem\.\.\.)$/ }))
       .first();
 
     this.refreshInvestigationBtn = page

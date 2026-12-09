@@ -207,6 +207,20 @@ def test_openai_provider_with_azure_type_rejects_a_missing_api_version():
         provider_map["openai"]()
 
 
+def test_openai_provider_sends_embeddings_to_the_configured_endpoint(fake_azure):
+    from rag.core.embeddings.generator import build_embeddings_provider_map
+
+    base, seen = fake_azure
+    cfg = {
+        "embeddings_api_key": "k",
+        "embeddings_model_id": "text-embedding-3-small",
+        "embeddings_api_endpoint": base + "/v1",
+    }
+    provider_map, _ = build_embeddings_provider_map(lambda key, default=None: cfg.get(key, default), None)
+    assert provider_map["openai"]().embed_query("hello") == [0.1, 0.2]
+    assert seen[-1]["path"] == "/v1/embeddings"
+
+
 @pytest.mark.parametrize("expires_in", [None, "3599", 3599])
 def test_entra_token_tolerates_null_or_string_expiry(monkeypatch, expires_in):
     from types import SimpleNamespace

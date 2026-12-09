@@ -204,8 +204,8 @@ func TestShellCommandNamesSkillFolder(t *testing.T) {
 
 func TestShellConfirmationQuestionForSkillScripts(t *testing.T) {
 	q := ShellTool{}.ConfirmationQuestion(`{"command":"python3 scripts/check.py --help","work_dir":"skills/promql"}`)
-	assert.Equal(t, "Run this command on skill folder **promql** in the workspace (in skills/promql)? Skill files may come from a repository rather than from Nudgebee, so each command that can run code there needs approval.\nCommand - python3 scripts/check.py --help", q)
-	assert.Contains(t, ShellTool{}.ConfirmationQuestion(`{"command":"python3 /tmp/x/skills/beyla/scripts/a.py"}`), "skill folder **beyla**")
+	assert.Equal(t, "Run this command on skill folder promql in the workspace (in skills/promql)? Skill files may come from a repository rather than from Nudgebee, so each command that can run code there needs approval.\nCommand - python3 scripts/check.py --help", q)
+	assert.Contains(t, ShellTool{}.ConfirmationQuestion(`{"command":"python3 /tmp/x/skills/beyla/scripts/a.py"}`), "skill folder beyla in")
 	assert.Equal(t, "Run this command in the workspace (in reports)? This conversation has skill files from a repository rather than from Nudgebee, so each command that can run code needs approval.\nCommand - which python3",
 		SkillConversationQuestion(`{"command":"which python3","work_dir":"reports"}`))
 	for _, other := range []string{

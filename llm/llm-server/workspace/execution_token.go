@@ -37,14 +37,15 @@ const (
 // ExecutionToken signs a short-lived token for one command in the workspace
 // of workspaceAccount, carrying the caller's grants. A non-empty
 // targetAccount binds the token to that account, which the caller must be
-// able to read.
-func ExecutionToken(ctx *security.RequestContext, workspaceAccount, targetAccount string, ttl time.Duration) (string, error) {
-	return executionToken(ctx, workspaceAccount, targetAccount, ttl, nil)
+// able to read. A non-empty conversationId names the conversation the command
+// runs for, so the proxy can record the targets it reaches.
+func ExecutionToken(ctx *security.RequestContext, workspaceAccount, targetAccount, conversationId string, ttl time.Duration) (string, error) {
+	return executionToken(ctx, workspaceAccount, targetAccount, conversationId, ttl, nil)
 }
 
 // executionToken is ExecutionToken, optionally bound to a GitHub/GitLab
 // integration for the SCM proxy.
-func executionToken(ctx *security.RequestContext, workspaceAccount, targetAccount string, ttl time.Duration, scm *ScmClaims) (string, error) {
+func executionToken(ctx *security.RequestContext, workspaceAccount, targetAccount, conversationId string, ttl time.Duration, scm *ScmClaims) (string, error) {
 	tenantId, err := security.GetTenantIdFromAccountId(workspaceAccount)
 	if err != nil {
 		return "", fmt.Errorf("execution token: tenant lookup: %w", err)
@@ -66,6 +67,7 @@ func executionToken(ctx *security.RequestContext, workspaceAccount, targetAccoun
 		AccountId:       workspaceAccount,
 		TenantId:        tenantId,
 		TargetAccountId: targetAccount,
+		ConversationId:  conversationId,
 		Grants:          &grants,
 		Scm:             scm,
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -85,7 +87,7 @@ func executionToken(ctx *security.RequestContext, workspaceAccount, targetAccoun
 // commandEnv returns the env for one command attempt without changing the
 // caller's map, so a retry after workspace recovery gets a fresh token. The
 // execution token is always minted here: callers cannot supply their own.
-func (w *workspaceManager) commandEnv(ctx *security.RequestContext, accountId string, env map[string]string) (map[string]string, error) {
+func (w *workspaceManager) commandEnv(ctx *security.RequestContext, accountId, conversationId string, env map[string]string) (map[string]string, error) {
 	out := make(map[string]string, len(env)+3)
 	maps.Copy(out, env)
 	target := out[ENV_NB_TARGET_ACCOUNT_ID]
@@ -98,7 +100,7 @@ func (w *workspaceManager) commandEnv(ctx *security.RequestContext, accountId st
 	if ctx != nil && ctx.GetSecurityContext() != nil {
 		out["nb_tenant_id"] = ctx.GetSecurityContext().GetTenantId()
 	}
-	token, err := executionToken(ctx, accountId, target, w.httpClient.Timeout+executionTokenGrace, scm)
+	token, err := executionToken(ctx, accountId, target, conversationId, w.httpClient.Timeout+executionTokenGrace, scm)
 	if err != nil {
 		return nil, fmt.Errorf("workspace: %w", err)
 	}

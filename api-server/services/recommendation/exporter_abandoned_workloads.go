@@ -3,6 +3,8 @@ package recommendation
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lib/pq"
@@ -198,7 +200,7 @@ func (e *AbandonedWorkloadsExporter) FetchData(
 		var recData map[string]interface{}
 		currentTraffic := 0.0
 		threshold := 0.0
-		duration := 7 // Default duration in days
+		duration := abandonedResourceObservationPeriodDaysDefault
 
 		if err := json.Unmarshal(recommendationJSON, &recData); err == nil {
 			if traffic, ok := recData["traffic"].(float64); ok {
@@ -207,9 +209,7 @@ func (e *AbandonedWorkloadsExporter) FetchData(
 			if thresh, ok := recData["threshold"].(float64); ok {
 				threshold = thresh
 			}
-			if dur, ok := recData["duration"].(float64); ok {
-				duration = int(dur)
-			}
+			duration = abandonedObservationDays(recData)
 		}
 
 		row := &AbandonedWorkloadsRow{
@@ -232,4 +232,20 @@ func (e *AbandonedWorkloadsExporter) FetchData(
 	}
 
 	return exportRows, accountName, nil
+}
+
+// abandonedObservationDays reads the scan window from a recommendation payload.
+// The producer writes it as "window": "<N> DAY"; older rows carried "duration".
+func abandonedObservationDays(recData map[string]interface{}) int {
+	if window, ok := recData["window"].(string); ok {
+		if fields := strings.Fields(window); len(fields) > 0 {
+			if days, err := strconv.Atoi(fields[0]); err == nil && days > 0 {
+				return days
+			}
+		}
+	}
+	if dur, ok := recData["duration"].(float64); ok && dur > 0 {
+		return int(dur)
+	}
+	return abandonedResourceObservationPeriodDaysDefault
 }

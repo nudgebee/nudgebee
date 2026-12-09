@@ -7,59 +7,64 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-// The platform App's signed JWT must never leave github.com: any other host
-// could replay it to mint tokens for every installation of the App.
-func TestBuildInstallationTokenURL(t *testing.T) {
-	const id int64 = 42
-	const githubURL = "https://api.github.com/app/installations/42/access_tokens"
-	tests := []struct {
-		name    string
-		apiURL  string
-		allowed bool
-	}{
-		{name: "empty url", apiURL: "", allowed: true},
-		{name: "api.github.com", apiURL: "https://api.github.com", allowed: true},
-		{name: "github.com with path", apiURL: "https://github.com/acme", allowed: true},
-		{name: "www.github.com", apiURL: "https://www.github.com/", allowed: true},
-		{name: "no scheme", apiURL: "api.github.com", allowed: true},
-		{name: "upper case host with port", apiURL: "https://API.GitHub.com:443", allowed: true},
-		{name: "enterprise host", apiURL: "https://ghe.example.com", allowed: false},
-		{name: "enterprise api/v3", apiURL: "https://ghe.example.com/api/v3", allowed: false},
-		{name: "github.com as a subdomain of another host", apiURL: "https://api.github.com.example.com", allowed: false},
-		{name: "github.com in the path only", apiURL: "https://example.com/api.github.com", allowed: false},
-		{name: "github.com as userinfo", apiURL: "https://api.github.com@example.com", allowed: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := buildInstallationTokenURL(tt.apiURL, id)
-			if tt.allowed {
-				if err != nil || got != githubURL {
-					t.Fatalf("buildInstallationTokenURL(%q) = %q, %v; want %q", tt.apiURL, got, err, githubURL)
-				}
-				return
-			}
-			if !errors.Is(err, ErrGithubAppOnEnterprise) || got != "" {
-				t.Fatalf("buildInstallationTokenURL(%q) = %q, %v; want ErrGithubAppOnEnterprise", tt.apiURL, got, err)
-			}
-		})
-	}
+func ownGithubApp(t *testing.T) (GithubApp, *rsa.PublicKey) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	return GithubApp{ID: "4242", PrivateKeyPEM: string(keyPEM)}, &key.PublicKey
 }
 
-// GetGithubAppInstallationToken must refuse a non-github.com host before
-// sending anything, even with the App credentials configured.
-func TestGetGithubAppInstallationToken_RefusesOtherHosts(t *testing.T) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
+func TestOwnGithubAppMintsOnTheIntegrationsServer(t *testing.T) {
+	app, pub := ownGithubApp(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/api/v3/app/installations/77/access_tokens", r.URL.Path)
+		raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		token, err := jwt.ParseWithClaims(raw, &jwt.RegisteredClaims{}, func(*jwt.Token) (any, error) { return pub, nil })
+		require.NoError(t, err, "signed with the integration's own key")
+		assert.Equal(t, "4242", token.Claims.(*jwt.RegisteredClaims).Issuer)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"token":"ghs_own"}`))
+	}))
+	defer server.Close()
+
+	token, err := GetGithubAppInstallationToken(context.Background(), server.URL, app, 77)
+	require.NoError(t, err)
+	assert.Equal(t, "ghs_own", token)
+
+	client, err := CreateGithubClient(context.Background(), server.URL, "application", "octo", "77", app)
+	require.NoError(t, err)
+	assert.Equal(t, server.URL+"/api/v3/", client.BaseURL.String())
+}
+
+// Nudgebee's App key must never be signed for, or sent to, another host.
+func TestNudgebeeGithubAppRefusedForAnotherHost(t *testing.T) {
+	hits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits++ }))
+	defer server.Close()
+
+	_, err := GetGithubAppInstallationToken(context.Background(), server.URL, GithubApp{}, 77)
+	assert.True(t, errors.Is(err, ErrGithubAppOnEnterprise))
+	_, err = CreateGithubClientWithInstallationToken(context.Background(), server.URL, GithubApp{ID: "4242"}, 77)
+	assert.True(t, errors.Is(err, ErrGithubAppOnEnterprise), "an App id without its key is not the integration's own App")
+	assert.Zero(t, hits)
+}
+
+func TestIsPublicGithub(t *testing.T) {
+	for _, public := range []string{"", "api.github.com", "https://api.github.com", "https://api.github.com:443", "https://github.com", "github.com", "https://www.github.com/"} {
+		assert.True(t, isPublicGithub(public), public)
 	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	t.Setenv("GITHUB_APP_ID", "1")
-	t.Setenv("GITHUB_PRIVATE_KEY", string(keyPEM))
-	_, err = GetGithubAppInstallationToken(context.Background(), "https://ghe.example.com", 42)
-	if !errors.Is(err, ErrGithubAppOnEnterprise) {
-		t.Fatalf("err = %v, want ErrGithubAppOnEnterprise", err)
+	for _, other := range []string{"https://github.example.com", "github.example.com", "https://github.example.com/api/v3"} {
+		assert.False(t, isPublicGithub(other), other)
 	}
 }

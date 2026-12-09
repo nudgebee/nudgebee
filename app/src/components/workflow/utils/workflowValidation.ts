@@ -29,9 +29,20 @@ export const validateWorkflowForSave = (
   }
 
   // Check for invalid task configurations
-  const invalidNodes = nodes.filter((node) => node.type === 'action' && node.data.taskConfig && !node.data.taskConfig.valid);
-  if (invalidNodes.length > 0) {
-    errors.push(`${invalidNodes.length} task(s) have validation errors`);
+  const invalidNodes = nodes.filter(
+    (node) => (node.type === 'action' || node.type === 'switch') && node.data?.taskConfig && !node.data.taskConfig.valid
+  );
+  for (const node of invalidNodes) {
+    const label = node.data?.label || node.data?.taskConfig?.id || node.id;
+    const taskErrors = node.data?.taskConfig?.errors;
+    if (taskErrors && Object.keys(taskErrors).length > 0) {
+      const fieldMsgs = Object.entries(taskErrors)
+        .map(([field, msg]) => (msg ? `${field}: ${msg}` : field))
+        .join(', ');
+      errors.push(`Task "${label}" has validation errors: ${fieldMsgs}`);
+    } else {
+      errors.push(`Task "${label}" has validation errors`);
+    }
   }
 
   // Schedule triggers are checked against the cron parser rather than the

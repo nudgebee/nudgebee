@@ -116,6 +116,10 @@ func fetchConfigurationList() ([]models.TicketConfigurations, error) {
 			cfg.Password = value
 		case "auth_type":
 			cfg.AuthType = value
+		case "app_id":
+			cfg.AppID = value
+		case "private_key":
+			cfg.PrivateKey = value
 		case "projects":
 			if value != "" {
 				if err := json.Unmarshal([]byte(value), &cfg.Projects); err != nil {

@@ -60,6 +60,7 @@ func (t *GithubCliTask) Execute(taskCtx types.TaskContext, params map[string]any
 	}
 
 	var authType, password, apiUrl string
+	var app GithubApp // the integration's own App, if it has one
 	for _, v := range integrationConfig.Values {
 		if v.Name == "auth_type" {
 			authType = v.Value
@@ -69,6 +70,12 @@ func (t *GithubCliTask) Execute(taskCtx types.TaskContext, params map[string]any
 		}
 		if v.Name == "password" {
 			password = v.Value
+		}
+		if v.Name == "app_id" {
+			app.ID = v.Value
+		}
+		if v.Name == "private_key" {
+			app.PrivateKeyPEM = v.Value
 		}
 	}
 
@@ -83,7 +90,7 @@ func (t *GithubCliTask) Execute(taskCtx types.TaskContext, params map[string]any
 			return nil, fmt.Errorf("installation_id is required for GitHub App authentication")
 		}
 
-		token, err := GetGithubAppInstallationToken(taskCtx.GetContext(), apiUrl, installationID)
+		token, err := GetGithubAppInstallationToken(taskCtx.GetContext(), apiUrl, app, installationID)
 		if err != nil {
 			taskCtx.GetLogger().Error("github: unable to get installation token", "error", err.Error())
 			return nil, fmt.Errorf("failed to get GitHub App installation token: %w", err)
@@ -102,12 +109,10 @@ func (t *GithubCliTask) Execute(taskCtx types.TaskContext, params map[string]any
 	namespace := config.Config.NudgebeeNamespace
 
 	executionConfig := executors.ExecutionConfig{
-		AccountID: accountId,
-		Script:    command,
-		Language:  "bash", // Use bash to execute the command
-		Env: map[string]string{
-			"GITHUB_TOKEN": githubToken,
-		},
+		AccountID:    accountId,
+		Script:       command,
+		Language:     "bash", // Use bash to execute the command
+		Env:          githubCLIEnv(apiUrl, githubToken),
 		K8sImage:     config.Config.ScriptExecutorGithubCliImage,
 		K8sNamespace: &namespace,
 	}

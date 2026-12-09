@@ -1,11 +1,14 @@
 import { parseVmMetricResults, VmMetricResult } from '@api1/vm';
 import {
+  chartFormats,
   cpuChart,
   diskIoChart,
   emptyReasons,
   formatBytes,
   hasAnyData,
+  hasSeries,
   joinFleetMetrics,
+  memoryChart,
   latest,
   serviceName,
   serviceRows,
@@ -223,6 +226,63 @@ describe('joinFleetMetrics', () => {
   it('tolerates empty results', () => {
     expect(joinFleetMetrics([], [vm('v')])).toEqual({});
     expect(joinFleetMetrics(fleet([]), [])).toEqual({});
+  });
+});
+
+describe('percent-only stores (ScienceLogic SL1)', () => {
+  const pctResult = (key: string, v: number[]) => result(key, [{ metric: { unit: '%' }, t: v.map((_, i) => 100 + i * 60), v }]);
+
+  it('charts CPU and memory as a percentage when there are no cores or bytes', () => {
+    const results = [
+      result('cpu_usage_line', [], 'no cores'),
+      pctResult('cpu_usage_percent', [70.1, 75.38]),
+      pctResult('memory_usage_percent', [1.28]),
+    ];
+    expect(cpuChart(results).series).toEqual([{ key: 'CPU used (%)', data: [70.1, 75.38] }]);
+    expect(memoryChart(results).series).toEqual([{ key: 'Memory used (%)', data: [1.28] }]);
+    expect(hasSeries(results, 'cpu_usage_percent')).toBe(true);
+    expect(hasSeries(results, 'cpu_usage_line')).toBe(false);
+  });
+
+  it('keeps cores and bytes when a store has both, so nothing changes for node-agent stores', () => {
+    const results = [
+      result('cpu_usage_line', [{ t: [1], v: [1.5] }]),
+      result('memory_usage_line', [{ t: [1], v: [2 * GIB] }]),
+      pctResult('cpu_usage_percent', [99]),
+    ];
+    expect(cpuChart(results).series).toEqual([{ key: 'CPU used (cores)', data: [1.5] }]);
+    expect(memoryChart(results).series).toEqual([{ key: 'Memory used (GiB)', data: [2] }]);
+  });
+
+  it('labels percent charts in %, and every chart as a plain number rather than money', () => {
+    const percent = chartFormats({ labels: ['a'], series: [{ key: 'CPU used (%)', data: [75.38] }] });
+    expect(percent.format(75.38)).toBe('75.4%');
+    expect(percent.compactFormat(100)).toBe('100%');
+    expect(percent.compactFormat(1.25)).toBe('1.3%');
+    const cores = chartFormats({ labels: ['a'], series: [{ key: 'CPU used (cores)', data: [1.5] }] });
+    expect(cores.format(1.5)).toBe('1.50');
+    expect(cores.compactFormat(0.5)).toBe('0.5');
+  });
+
+  it('does not add an empty percent key to the reasons a VM has no data', () => {
+    // Every other provider leaves the percent keys empty and silent (optional on the server).
+    const results = [result('cpu_usage_line', [], 'No metrics reported'), result('cpu_usage_percent', [])];
+    expect(emptyReasons(results)).toEqual(['No metrics reported']);
+  });
+
+  it('joins the fleet on the reported share when there are no cores or totals', () => {
+    const out = joinFleetMetrics(
+      [
+        {
+          key: 'vm_fleet_identity',
+          series: [{ metric: { instance: '1294', instance_id: 'vm-172.31.75.58', local_ipv4: '172.31.75.58' }, timestamps: [1], values: [1] }],
+        },
+        { key: 'vm_fleet_cpu_pct', series: [{ metric: { instance: '1294', unit: '%' }, timestamps: [1], values: [75.38] }] },
+        { key: 'vm_fleet_mem_pct', series: [{ metric: { instance: '1294', unit: '%' }, timestamps: [1], values: [120] }] },
+      ],
+      [{ id: 'v1', name: '172.31.75.58', resourse_id: 'vm-172.31.75.58', meta: {} }]
+    );
+    expect(out.v1).toEqual({ cpuPct: 75.38, memPct: 100 });
   });
 });
 

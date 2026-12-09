@@ -32,8 +32,9 @@ import { getIntegrationDescription } from '@lib/integrationDescriptions';
 // Helm/script run itself takes minutes.
 const AGENT_INSTALL_POLL_MS = 10000;
 
-// The chart enables these three by default; a minimum install has to turn them
-// off explicitly. Isolated here so the whole set is one edit when the chart's
+// The chart enables the Prometheus stack and the OTel collector + ClickHouse by default
+// (OpenCost is off; -x just keeps it off); a minimum install turns them all off explicitly.
+// Isolated here so the whole set is one edit when the chart's
 // defaults change (see docs/k8s-onboarding.md §1.4).
 const MINIMAL_INSTALL_SHELL_FLAGS = ' -g true -x true -t true';
 const MINIMAL_INSTALL_HELM_VALUES = [
@@ -378,8 +379,8 @@ const K8sAccountModal = ({ openModal, handleClose, handleOnAccountCreate }) => {
     if (!nodeAgentEnabled) {
       cmd += ' -d true';
     }
-    // Bare-minimum install: the chart enables the Prometheus stack, OpenCost
-    // and the OTel collector by default, so turn all three off explicitly.
+    // Bare-minimum install: keep the Prometheus stack, OpenCost and the OTel
+    // collector off.
     cmd += MINIMAL_INSTALL_SHELL_FLAGS;
     if (signingPublicKey) {
       cmd += ` -S "${signingPublicKey}"`;
@@ -862,8 +863,8 @@ helm repo update`;
                 {activeInstallTab === 'shell' && (
                   <Box id='panel-shell' role='tabpanel' sx={{ p: 'var(--ds-space-3) var(--ds-space-4) var(--ds-space-4)' }}>
                     <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[400], mb: 'var(--ds-space-2)', lineHeight: 1.5 }}>
-                      <strong style={{ fontWeight: 'var(--ds-font-weight-medium)' }}>Auto-discovers</strong> existing Prometheus and Loki; installs
-                      any missing dependencies. Safe to re-run.
+                      <strong style={{ fontWeight: 'var(--ds-font-weight-medium)' }}>Minimal install</strong>: skips the Prometheus stack, OpenCost,
+                      the OTel collector and ClickHouse. It looks for an existing Loki and offers to install one if none is found. Safe to re-run.
                     </Typography>
                     {!podMonitorEnabled && (
                       <Box sx={{ mb: 1.5 }}>

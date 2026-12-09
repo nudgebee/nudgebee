@@ -109,6 +109,8 @@ const (
 	EventTypeKGNodeRoleUpsert      EventType = "KG_NODE_ROLE_UPSERT"
 	EventTypeKGNodeRoleDelete      EventType = "KG_NODE_ROLE_DELETE"
 
+	// USER_AUTH_LOGIN and TENANT_SWITCH are written by the app (lib/authAudit.ts)
+	// through /v1/audit: SUCCESS on a sign-in or switch, FAILURE on a refusal.
 	EventTypeUserLogin       EventType = "USER_AUTH_LOGIN"
 	EventTypeUserLoginCreate EventType = "USER_AUTH_CREATE"
 	EventTypeUserLoginDelete EventType = "USER_AUTH_DELETE"
@@ -123,6 +125,7 @@ const (
 	EventTypeTenantUserCreate EventType = "TENANT_USER_CREATE"
 	EventTypeTenantUserUpdate EventType = "TENANT_USER_UPDATE"
 	EventTypeTenantUserDelete EventType = "TENANT_USER_DELETE"
+	EventTypeTenantSwitch     EventType = "TENANT_SWITCH"
 
 	EventTypeAccountCreate EventType = "ACCOUNT_CREATE"
 	EventTypeAccountUpdate EventType = "ACCOUNT_UPDATE"
@@ -188,6 +191,10 @@ const (
 	// pkg/audit (separate Go module — cannot import this package).
 	EventTypeK8sRelayAgentConnected    EventType = "K8SRELAY_AGENT_CONNECTED"
 	EventTypeK8sRelayAgentDisconnected EventType = "K8SRELAY_AGENT_DISCONNECTED"
+	// Emitted by relay-server once per proxy-agent session, after the session's
+	// datasource metadata is persisted, when the agent reports a discovery
+	// datasource. The server sweeps the account's discovery datasources on it.
+	EventTypeK8sRelayProxyDatasourcesReported EventType = "K8SRELAY_PROXY_DATASOURCES_REPORTED"
 
 	EventTypeTicketConfigCreate EventType = "TICKET_CONFIGURATION_CREATE"
 	EventTypeTicketConfigUpdate EventType = "TICKET_CONFIGURATION_UPDATE"

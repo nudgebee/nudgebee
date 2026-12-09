@@ -129,9 +129,10 @@ resources:
 # worker — runbook-server bakes the URL into its schedules at startup.
 #
 # Worth knowing before enabling: background work started from inside a
-# user-facing HTTP handler (scan_orchestrator's heartbeat evaluation,
-# application/profiler tickers, triage's rule-match batcher) is NOT moved by
-# this — it still runs on the API pods. Don't size API resources down on the
+# user-facing HTTP handler (application/profiler tickers, triage's rule-match
+# batcher) is NOT moved by this — it still runs on the API pods. The agent
+# heartbeat's missed scans, first-connect scans and manual image scans are
+# queued to the worker instead (scanner_heartbeat, agent_connect, image_scan). Don't size API resources down on the
 # assumption they are now HTTP-only.
 worker:
   enabled: false
@@ -174,8 +175,10 @@ annotations: {}
 # Keep in sync with the defaults in
 # api-server/services/scan_orchestrator/images.go — scanner-images-verify.yaml
 # fails the build if a tag here doesn't resolve on its registry.
+# Bumping trivy or kube-bench requires re-validating the scan_orchestrator
+# parser_*.go against the new output schema.
 env:
-  NOVA_IMAGE: 'ghcr.io/nudgebee/nova:2026-11-01T06-52-28_672e9c0c399afd5b92709ce34a52434e6f05d603'
+  NOVA_IMAGE: 'ghcr.io/nudgebee/nova:2026-11-18T11-12-50_61d38c02d15ce03f7c09d22891e7fc2193a8b139'
   TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb2'
   POPEYE_IMAGE: 'ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.2'
   KUBE_BENCH_IMAGE: 'ghcr.io/nudgebee/kube-bench:v0.16.0-nb2'

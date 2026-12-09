@@ -1667,8 +1667,8 @@ const KnowledgeBaseTab = ({ accountId, focusKbId = null }) => {
         />
       )}
 
-      {/* Empty State */}
-      {knowledgeBases.length === 0 && activeTab !== 'sources' && (
+      {/* Empty State — org admins get the tabs below, each with its own empty text */}
+      {knowledgeBases.length === 0 && !tenantAdmin && (
         <EmptyState
           surface
           size='section'

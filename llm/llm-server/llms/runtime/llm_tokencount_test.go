@@ -1,6 +1,9 @@
 package runtime
 
 import (
+	"bytes"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -83,4 +86,21 @@ func TestGetLlmMinCacheTokens(t *testing.T) {
 				"model %q resolves to the wrong cache minimum", tt.model)
 		})
 	}
+}
+
+// An unknown model's fallback window is logged once per model, not per count.
+func TestGetLlmMaxTokenLength_WarnsOncePerUnknownModel(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	model := "unknown-model-warn-once-test"
+	for range 3 {
+		assert.Equal(t, unknownModelContextWindow, GetLlmMaxTokenLength(model))
+	}
+	GetLlmMaxTokenLength("gemini-3-pro") // known: no warning
+
+	assert.Equal(t, 1, strings.Count(buf.String(), "context window unknown for model"))
+	assert.Contains(t, buf.String(), model)
 }

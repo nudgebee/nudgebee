@@ -989,3 +989,61 @@ func (pc *PricingCache) GetLoadBalancerPrice(ctx providers.CloudProviderContext,
 	})
 	return monthly, nil
 }
+
+// GetCosmosThroughputPrice returns the hourly retail price of 100 RU/s of Cosmos DB
+// provisioned throughput in a region: manual ("Azure Cosmos DB" / "100 RU/s") or
+// autoscale ("Azure Cosmos DB autoscale" / "AP<n> 100 RUs", one price per region).
+func (pc *PricingCache) GetCosmosThroughputPrice(ctx providers.CloudProviderContext, region string, autoscale bool) (float64, error) {
+	if !pc.IsEnabled() {
+		return 0, fmt.Errorf("dynamic pricing is disabled")
+	}
+	normalizedRegion := normalizeAzureRegion(region)
+	cacheKey := fmt.Sprintf("cosmos-throughput:%t:%s", autoscale, normalizedRegion)
+	if price, found := pc.getCachedPrice(cacheKey); found {
+		return price, nil
+	}
+
+	filter := fmt.Sprintf("serviceName eq 'Azure Cosmos DB' and armRegionName eq '%s' and priceType eq 'Consumption'", normalizedRegion)
+	items, err := pc.fetchPrices(ctx, filter)
+	if err != nil {
+		return 0, fmt.Errorf("failed to fetch Cosmos DB pricing: %w", err)
+	}
+	price, ok := selectCosmosThroughputPrice(items, autoscale)
+	if !ok {
+		return 0, fmt.Errorf("no Cosmos DB throughput price found in region %s (autoscale=%t)", normalizedRegion, autoscale)
+	}
+
+	pc.setCachedPrice(cacheKey, PriceEntry{
+		ServiceName:   "Azure Cosmos DB",
+		SKUName:       fmt.Sprintf("100 RU/s autoscale=%t", autoscale),
+		Region:        normalizedRegion,
+		UnitPrice:     price,
+		CurrencyCode:  "USD",
+		UnitOfMeasure: "1/Hour",
+		FetchedAt:     time.Now(),
+	})
+	return price, nil
+}
+
+// selectCosmosThroughputPrice picks the provisioned-throughput meter from a region's
+// Cosmos DB prices. Free-tier and multi-region-write meters carry other names and are
+// not matched.
+func selectCosmosThroughputPrice(items []RetailPriceItem, autoscale bool) (float64, bool) {
+	for _, item := range items {
+		meter := strings.ToLower(item.MeterName)
+		product := strings.ToLower(item.ProductName)
+		var match bool
+		if autoscale {
+			match = product == "azure cosmos db autoscale" && strings.HasSuffix(meter, " 100 rus")
+		} else {
+			match = product == "azure cosmos db" && meter == "100 ru/s"
+		}
+		if !match {
+			continue
+		}
+		if price := retailPriceOf(item); price > 0 {
+			return price, true
+		}
+	}
+	return 0, false
+}

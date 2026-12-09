@@ -127,6 +127,40 @@ func TestNudgebeeDebugAgent_Execute(t *testing.T) {
 				MaxToolCalls:                 1,
 				ExpectedFinalAnswerFragments: []string{"agent"},
 			},
+			// Notification routing: each answer must come from the tool that reads it.
+			{
+				SessionId: "ut-nudgebee-notify-81",
+				AccountId: os.Getenv("TEST_ACCOUNT"),
+				UserId:    os.Getenv("TEST_USER"),
+				Query:     "why am I not able to see my alerts in slack?",
+				ExpectedToolCalls: []expectedNudgebeeToolCall{
+					{Name: "nudgebee_notification_deliveries_list"},
+					{Name: "nudgebee_integration_get_status", ResponseFragment: `"type":"slack"`},
+				},
+				MaxToolCalls:                 3,
+				ExpectedFinalAnswerFragments: []string{"slack"},
+				ExpectedLLMClaims: []string{
+					"The answer does not say that no notification rules exist, or that no Slack app is connected, unless a tool result in this run shows it.",
+				},
+			},
+			{
+				SessionId:                    "ut-nudgebee-notify-82",
+				AccountId:                    os.Getenv("TEST_ACCOUNT"),
+				UserId:                       os.Getenv("TEST_USER"),
+				Query:                        "which notification rules send alerts to slack?",
+				ExpectedToolCalls:            []expectedNudgebeeToolCall{{Name: "nudgebee_notification_rules_list", ResponseFragment: `"notification_rule_mappings"`}},
+				MaxToolCalls:                 2,
+				ExpectedFinalAnswerFragments: []string{"rule", "slack"},
+			},
+			{
+				SessionId:                    "ut-nudgebee-notify-83",
+				AccountId:                    os.Getenv("TEST_ACCOUNT"),
+				UserId:                       os.Getenv("TEST_USER"),
+				Query:                        "is slack connected?",
+				ExpectedToolCalls:            []expectedNudgebeeToolCall{{Name: "nudgebee_integration_get_status", ResponseFragment: `"type":"slack"`}},
+				MaxToolCalls:                 1,
+				ExpectedFinalAnswerFragments: []string{"slack"},
+			},
 			// Product-docs answers. Each pins a fact that NuBi previously got wrong or
 			// that a docs page now states; a failure means retrieval or the docs drifted.
 			{

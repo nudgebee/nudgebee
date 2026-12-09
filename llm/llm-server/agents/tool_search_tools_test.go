@@ -2,6 +2,7 @@ package agents
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -226,4 +227,16 @@ func TestSearchToolsAllowsAPersonWhoMayRunAI(t *testing.T) {
 	resp, err = search.Call(asPerson(map[string]bool{"k8s:Read": true}), query)
 	require.NoError(t, err)
 	assert.Equal(t, toolcore.NBToolResponseStatusError, resp.Status, "no right to run the AI here")
+}
+
+func TestRenderSearchToolsOverflow_CountsBuiltInAndAgentCuts(t *testing.T) {
+	assert.Empty(t, renderSearchToolsOverflow(nil))
+
+	out := renderSearchToolsOverflow([]searchToolCandidate{
+		{name: "kubectl_execute", kind: "tool"},
+		{name: "aws_orchestrator", kind: "agent"},
+		{name: "qa_click", kind: "tool", integration: "qa"},
+	})
+	assert.Contains(t, out, "1 more qa tools matched but are not shown")
+	assert.Contains(t, out, fmt.Sprintf("2 more built-in tools and agents matched but are not shown (the result keeps the top %d)", searchToolsMaxResults))
 }

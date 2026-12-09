@@ -55,14 +55,14 @@ func handleCacheApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, l
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "cache_list_namespace_keys", "invalid_json")
 			logger.Error("namespace: error binding request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := common.CacheListKeys(payload["namespace"])
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "cache_list_namespace_keys", "list_keys_failed")
 			logger.Error("namespace: error creating access", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -89,7 +89,7 @@ func handleCacheApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, l
 		if err := c.ShouldBindJSON(&payload); err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "cache_invalidate_namespace", "invalid_json")
 			logger.Error("invalidate_namespace: error binding request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -134,7 +134,7 @@ func handleCacheApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, l
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "cache_get_namespace_value", "invalid_json")
 			logger.Error("cache: error binding request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, exists := common.CacheGet(payload["namespace"], payload["key"])

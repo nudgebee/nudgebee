@@ -140,7 +140,21 @@ export function Banner({
       }}
     >
       <Box component={Icon as React.ElementType} aria-hidden='true' sx={{ fontSize: 18, color: cfg.iconColor, flexShrink: 0 }} />
-      <Box sx={{ flex: wrapsInlineActions ? '1 1 240px' : 1, display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-1)' }}>
+      {/*
+        minWidth lets the column shrink past its min-content width: a flex item defaults to
+        min-width:auto, so one long unbreakable token (an error URL, an ID) would otherwise
+        widen the whole Banner and scroll its container. overflowWrap then breaks that token.
+      */}
+      <Box
+        sx={{
+          flex: wrapsInlineActions ? '1 1 240px' : 1,
+          minWidth: 0,
+          overflowWrap: 'anywhere',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 'var(--ds-space-1)',
+        }}
+      >
         {title && (
           <Box
             component='div'

@@ -55,8 +55,10 @@ spec:
           volumeMounts:
             - name: storage
               mountPath: {{ .Values.persistence.mountPath }}
-          {{- if .Values.config }}
           env:
+            - name: QDRANT__TELEMETRY_DISABLED
+              value: "true"
+          {{- if .Values.config }}
             {{- if .Values.config.storage }}
             {{- if .Values.config.storage.on_disk_payload }}
             - name: QDRANT__STORAGE__ON_DISK_PAYLOAD

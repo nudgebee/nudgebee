@@ -349,7 +349,7 @@ export const OBSERVED_AGE_HELP =
   'How long before this assessment an active traffic signal (eBPF, traces or APM) last saw this dependency. A window, not an instant — dependencies stay listed for up to 7 days after traffic stops, so an old sighting may mean the dependency is already gone.';
 
 export const CRITICALITY_HELP =
-  'How business-critical this workload is, curated in Settings → Workload Criticality. Informational: it explains why a dependent matters, but it does not change the safety verdict.';
+  'How business-critical this workload is, curated per cluster under Events → Service Criticality. Informational: it explains why a dependent matters, but it does not change the safety verdict.';
 
 // isProdEnvironment mirrors the backend's isProdEnv so prod dependents get the
 // critical treatment consistently.
@@ -368,7 +368,7 @@ export const prodChipState = (impact?: ImpactSummary | null): 'prod' | 'verified
 };
 
 export const PROD_CHIP_HELP =
-  'A dependent counts as production when it runs in an account marked Production (Settings → Accounts) or carries a production environment label — the label wins. Unresolved external callers are never assumed production.';
+  'A dependent counts as production when it runs in an account set to Production (Admin → Integrations → the account → Change Environment) or carries a production environment label — the label wins. Unresolved external callers are never assumed production.';
 
 export const ENV_UNKNOWN_HELP =
   'This assessment predates environment resolution, so a zero here means "environment unknown", not "no production impact". It refreshes automatically while the recommendation is Open.';

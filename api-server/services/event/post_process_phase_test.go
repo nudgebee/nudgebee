@@ -113,6 +113,13 @@ func TestPostProcessEvent_RecordOnlyIsTriagedButNotActedOn(t *testing.T) {
 			assert.Equal(t, []string{"triage"}, *called)
 		})
 	}
+	for _, source := range []string{"Azure_Monitor_Alert", "GCP_Metric_Alert"} {
+		t.Run(source, func(t *testing.T) {
+			called := stubPipeline(t, false)
+			PostProcessEvent(testCtx(), map[string]any{"source": source, "labels": map[string]any{recordOnlyLabel: "true"}})
+			assert.Equal(t, []string{"triage"}, *called)
+		})
+	}
 }
 
 func TestPostProcessEvent_OtherLabelsAreActedOn(t *testing.T) {

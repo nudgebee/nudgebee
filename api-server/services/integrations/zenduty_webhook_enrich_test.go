@@ -103,6 +103,24 @@ func TestZendutyEnrich_Apply_FillsMissingFields(t *testing.T) {
 	assert.Equal(t, "Sample Service", alert.Labels["nb_zenduty_service_name"], "existing labels preserved")
 }
 
+// Outside the Alertmanager family entity_id can differ on every firing, so it must
+// stay out of alertname: there it became a rule per firing with no unstable flag.
+func TestZendutyEnrich_Apply_EntityIDIsNotANameForOtherSources(t *testing.T) {
+	for _, integration := range []string{"Azure Monitor (poc)", "New Relic", "Events API", ""} {
+		alert := &core.EventIncomingWebhookInvestigation{Labels: map[string]string{}}
+		applyZendutyEnrichResult(alert, zendutyEnrichResult{EntityID: "783c8bc5d79e91a5222b059d1b881787", IntegrationName: integration})
+
+		assert.Empty(t, alert.Labels["alertname"], integration)
+		assert.Equal(t, "783c8bc5d79e91a5222b059d1b881787", alert.Labels["nb_alert_entity_id"], integration)
+	}
+}
+
+func TestZendutyEntityIDIsAlertName(t *testing.T) {
+	for _, integration := range []string{"vmalert", "Prometheus (AlertManager)", "Grafana V8+", "SigNoz Alert Manager"} {
+		assert.True(t, zendutyEntityIDIsAlertName(integration), integration)
+	}
+}
+
 func TestZendutyEnrich_Apply_DoesNotClobberExistingValues(t *testing.T) {
 	alert := &core.EventIncomingWebhookInvestigation{
 		Labels: map[string]string{
@@ -136,7 +154,7 @@ func TestZendutyEnrich_Apply_NilLabelsMapInitialized(t *testing.T) {
 	alert := &core.EventIncomingWebhookInvestigation{Labels: nil}
 	applyZendutyEnrichResult(alert, zendutyEnrichResult{EntityID: "X"})
 	assert.NotNil(t, alert.Labels)
-	assert.Equal(t, "X", alert.Labels["alertname"])
+	assert.Equal(t, "X", alert.Labels["nb_alert_entity_id"])
 }
 
 // normalizeZendutyIntegrationName is a pure lookup table.

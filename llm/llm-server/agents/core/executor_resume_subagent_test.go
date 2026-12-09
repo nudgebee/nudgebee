@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -141,6 +142,66 @@ func TestResume_SubAgentApprovalKeepsDelegationInput(t *testing.T) {
 	assert.NotContains(t, planner.steps[0].Observation, "missing required fields")
 }
 
+// notStartedDao has no tool-call row for the call: it never started.
+type notStartedDao struct{ resumeDao }
+
+func (d *notStartedDao) GetConversationToolResponse(_, _, _, _ string) (string, toolcore.NBToolResponseStatus, error) {
+	return "", "", sql.ErrNoRows
+}
+
+// A queued call that never started runs with its own input on resume, not failed as
+// "configuration not resolved" nor given the reply as input (#42191).
+func TestResume_CallThatNeverStartedRunsWithItsOwnInput(t *testing.T) {
+	previousDao := GetConversationDao()
+	SetConversationDao(&notStartedDao{})
+	t.Cleanup(func() { SetConversationDao(previousDao) })
+
+	for _, query := range []string{"yes", ""} {
+		t.Run("query="+query, func(t *testing.T) {
+			tool := &resumeProbeTool{name: "workflow_get", required: []string{"prompt"}}
+			ctx := security.NewRequestContextForTenantAccountAdmin("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", []string{resumeAccountID})
+			agent := &MockAgent{SupportedTools: []toolcore.NBTool{tool}}
+			planner := &resumeProbePlanner{tools: []toolcore.NBTool{tool}}
+			request := NBAgentRequest{Query: query, AccountId: resumeAccountID, ConversationId: "conversation", MessageId: "message", AgentId: resumeParentID}
+
+			paused := newPlannerExecutor(ctx, planner, agent, request, 3)
+			paused.currentAction = []NBAgentPlannerToolAction{{ToolID: resumeToolID, Tool: tool.name, ToolInput: delegationInput}}
+			state, err := paused.Marshal()
+			require.NoError(t, err)
+			_, err = executeAgentPlanner(ctx, planner, agent, request, string(state))
+			require.NoError(t, err)
+
+			require.Equal(t, 1, tool.calls, "the call runs; it is neither failed as an unresolved configuration nor dropped")
+			assert.Equal(t, "rerun the failed CI job and report the result", tool.gotInput.Arguments["prompt"], "the reply is not the call's input")
+		})
+	}
+}
+
+// A client-tool wait is saved with no follow-up card; it paused, so with no
+// row on resume it fails fast as before instead of re-running.
+func TestResume_ClientToolWaitWithoutRowIsNotRerun(t *testing.T) {
+	previousDao := GetConversationDao()
+	SetConversationDao(&notStartedDao{})
+	t.Cleanup(func() { SetConversationDao(previousDao) })
+
+	tool := &resumeProbeTool{name: "workflow_get", required: []string{"prompt"}}
+	ctx := security.NewRequestContextForTenantAccountAdmin("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", []string{resumeAccountID})
+	agent := &MockAgent{SupportedTools: []toolcore.NBTool{tool}}
+	planner := &resumeProbePlanner{tools: []toolcore.NBTool{tool}}
+	request := NBAgentRequest{Query: "yes", AccountId: resumeAccountID, ConversationId: "conversation", MessageId: "message", AgentId: resumeParentID}
+
+	action := NBAgentPlannerToolAction{ToolID: resumeToolID, Tool: tool.name, ToolInput: delegationInput}
+	paused := newPlannerExecutor(ctx, planner, agent, request, 3)
+	paused.currentAction = []NBAgentPlannerToolAction{action}
+	paused.steps = []NBAgentPlannerToolActionStep{{Action: action, Status: ToolStatusWaitingForClient}}
+	state, err := paused.Marshal()
+	require.NoError(t, err)
+	_, err = executeAgentPlanner(ctx, planner, agent, request, string(state))
+	require.NoError(t, err)
+
+	assert.Zero(t, tool.calls, "a paused client-tool call is not re-run")
+}
+
 // The sub-agent asked the user a question. The answer is for the sub-agent,
 // not a replacement for the delegation's input.
 func TestResume_SubAgentQuestionPassesAnswerToSubAgent(t *testing.T) {
@@ -183,10 +244,8 @@ func TestResume_SubAgentPauseWithResolvedConfigIsUnchanged(t *testing.T) {
 	assert.Empty(t, tool.gotAnswer)
 }
 
-// This agent's own tool paused on an approval whose key does not match: the
-// old behaviour (the reply replaces the input) is untouched — the fix is
-// scoped to pauses that came from a sub-agent.
-func TestResume_OwnApprovalWithoutKeyMatchIsUnchanged(t *testing.T) {
+// Own approval card unanswered (the reply approved another write) -> the call keeps its input (#42191).
+func TestResume_OwnApprovalWithoutKeyMatchKeepsInput(t *testing.T) {
 	tool := &resumeProbeTool{name: "workflow_trigger"}
 	fup := FollowupRequest{
 		FollowupType: FollowupTypeToolConfirmation,
@@ -198,7 +257,7 @@ func TestResume_OwnApprovalWithoutKeyMatchIsUnchanged(t *testing.T) {
 	resumeWaitingTool(t, tool, fup, request)
 
 	require.Equal(t, 1, tool.calls)
-	assert.Equal(t, "run it", tool.gotInput.Command)
+	assert.Equal(t, delegationInput, tool.gotInput.Command)
 	assert.Empty(t, tool.gotAnswer)
 }
 

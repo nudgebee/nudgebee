@@ -82,3 +82,20 @@ func TestIsWebhookMessagingIntegration(t *testing.T) {
 		t.Fatal("the OAuth slack bot install must not be treated as a webhook messaging integration")
 	}
 }
+
+func TestInvalidatesMessagingCache(t *testing.T) {
+	// Every type notifications-server reads as a tenant's messaging install.
+	for _, name := range []string{
+		IntegrationSlack, IntegrationMsTeams, IntegrationDiscord, IntegrationGoogleChatSpace,
+		IntegrationSlackWebhook, IntegrationMsTeamsWebhook, IntegrationGoogleChatWebhook,
+	} {
+		if !InvalidatesMessagingCache(name) {
+			t.Errorf("%s must invalidate the messaging cache", name)
+		}
+	}
+	for _, name := range []string{IntegrationMsTeamsTeam, "jira", "prometheus", ""} {
+		if InvalidatesMessagingCache(name) {
+			t.Errorf("%s is not a messaging install", name)
+		}
+	}
+}

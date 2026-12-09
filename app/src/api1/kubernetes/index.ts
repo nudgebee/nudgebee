@@ -1,21 +1,12 @@
 import { queryGraphQL, gqlStringify, unwrapGraphQL } from '@lib/HttpService';
 import { isAccessDenied } from '@lib/accessDenied';
-import { eventSearchClause } from '@lib/eventSearch';
+import { eventLabelsClause, eventSearchClause } from '@lib/eventSearch';
 
-import {
-  getStartOfYear,
-  getEndOfYear,
-  getStartOfDay,
-  getEndOfDay,
-  getStartOfMonth,
-  getEndOfMonth,
-  getStartOfLastMonth,
-  getYesterday,
-  formatDateTime,
-} from '@lib/datetime';
+import { getStartOfDay, getEndOfDay, getStartOfMonth, getEndOfMonth, getStartOfLastMonth, getYesterday, formatDateTime } from '@lib/datetime';
 import { getBudgetExpectedMonthlyExpense, getExpectedYearlyExpense } from '@lib/budget';
 import { parseHttpResponseBodyMessage, safeJSONParse, ALERT_STATUS_OPTIONS, deriveGroupAlertStatus } from 'src/utils/common';
 import getMockData from '@api1/mock';
+import apiSpendWindows, { primarySpendWindow } from '@api1/spend-windows';
 import observability from '@api1/observability';
 import { getClusterData } from '@context/DataContext';
 
@@ -57,6 +48,13 @@ function parseInsightJsonFields(rows: any[]) {
   }));
 }
 
+// Splits a comma list of Nubi ranks ("P0,P1", the urgent band) into trimmed, non-empty values.
+const splitRanks = (value: unknown): string[] =>
+  String(value)
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean);
+
 export const LIST_k8_CLUSTER_DATA = `
 query listK8ClusterData {
   k8s_cluster_groupings: k8s_cluster_groupings_v2 {
@@ -82,33 +80,14 @@ query listK8ClusterData {
   }
 }`;
 
-const SPEND_AGGREGATES_FIELDS = `
-  spends_aggregate: spend_groupings_v2(where:{account_id: {_eq:$accountId1}, spend_date:{_gte:$startDate, _lte:$endDate}, exclude_aggregate: {_eq: false}}){
-    rows{
-      spend_amount
-    }
-  }
-  yearly_spends_aggregate: spend_groupings_v2(where:{account_id: {_eq:$accountId1}, spend_date:{_gte:$yearStartDate, _lte:$yearEndDate}, exclude_aggregate: {_eq: false}}){
-    rows{
-      spend_amount
-    }
-  }
-  lm_spends_aggregate: spend_groupings_v2(where:{account_id: {_eq:$accountId1}, spend_date:{_gte:$lmStartDate, _lte:$lmEndDate}, exclude_aggregate: {_eq: false}}){
-    rows{
-      spend_amount
-    }
-  }
-`;
-
 export const LIST_k8_CLUSTER_YEARLY_SAVING = `
-query listK8ClusterYearlySaving($accountId1: String,$startDate:Datetime, $endDate:Datetime,$yearStartDate:Datetime, $yearEndDate:Datetime, $lmStartDate: Datetime, $lmEndDate: Datetime){
+query listK8ClusterYearlySaving($accountId1: String){
   recommendation_aggregate: recommendation_groupings_v2(where: {account_id: {_eq: $accountId1}, status:{_in:["Open", "Assigned"]}}){
     rows{
       count
       sum_estimated_savings
     }
   }
-  ${SPEND_AGGREGATES_FIELDS}
 }`;
 export const GET_k8_CLUSTER_GROUPINGS = `
 query get_k8_cluster_groupings($accountId1: String) {
@@ -135,11 +114,6 @@ query get_k8_recommendation_aggregate($accountId1: String) {
       count
     }
   }
-}`;
-
-export const GET_k8_SPEND_AGGREGATES = `
-query get_k8_spend_aggregates($accountId1: String, $startDate:Datetime, $endDate:Datetime, $lmStartDate:Datetime, $lmEndDate:Datetime, $yearStartDate:Datetime, $yearEndDate:Datetime) {
-  ${SPEND_AGGREGATES_FIELDS}
 }`;
 
 export const GET_k8_EVENT_GROUPINGS = `
@@ -941,6 +915,9 @@ function buildEventFilterParams(query: any) {
   if (query?.computed_priority) {
     if (Array.isArray(query['computed_priority'])) {
       filterParams['computed_priority'] = { _in: query['computed_priority'] };
+    } else if (String(query['computed_priority']).includes(',')) {
+      // "P0,P1" is the urgent band the Troubleshoot analytics drill-down opens.
+      filterParams['computed_priority'] = { _in: splitRanks(query['computed_priority']) };
     } else {
       filterParams['computed_priority'] = { _eq: query['computed_priority'] };
     }
@@ -961,6 +938,10 @@ function buildEventFilterParams(query: any) {
   }
   if (query?.searchByLabel) {
     filterParams['labels'] = { _contains: query.searchByLabel };
+  }
+  const labelsClause = eventLabelsClause(query?.labelFilter);
+  if (labelsClause) {
+    and.push(labelsClause);
   }
   const searchClause = eventSearchClause(query?.messageSearch);
   if (searchClause) {
@@ -1092,29 +1073,22 @@ const yearlySavingInFlight = new Map<string, Promise<any>>();
 
 async function fetchK8sClusterYearlySaving(accountId: string) {
   try {
-    const currentDate = new Date();
-    // Pinned to the 1st: stepping back a month from the 29th–31st with setMonth
-    // overflows into the current month (Oct 31 -> "Sep 31" -> Oct 1).
-    const lastMonthStart = getStartOfLastMonth(currentDate);
-    const response = await queryGraphQL(LIST_k8_CLUSTER_YEARLY_SAVING, 'listK8ClusterYearlySaving', {
-      accountId1: accountId,
-      startDate: getStartOfMonth(currentDate),
-      endDate: getEndOfMonth(currentDate),
-      yearStartDate: getStartOfYear(currentDate),
-      yearEndDate: getEndOfYear(currentDate),
-      lmStartDate: getStartOfMonth(lastMonthStart),
-      lmEndDate: getEndOfMonth(lastMonthStart),
-    });
+    // Spend comes from spend_windows_v2 (the same month, comparison and
+    // projection as every other spend screen). A spend failure leaves the
+    // spend figures empty without taking the savings figure down with it.
+    const [response, spend] = await Promise.all([
+      queryGraphQL(LIST_k8_CLUSTER_YEARLY_SAVING, 'listK8ClusterYearlySaving', { accountId1: accountId }),
+      apiSpendWindows
+        .listSpendWindows({ accountIds: [accountId] })
+        .then(primarySpendWindow)
+        .catch(() => undefined),
+    ]);
     return {
       data: {
         yearly_recommendation_saving: (response?.data?.data?.recommendation_aggregate?.rows?.[0]?.sum_estimated_savings || 0) * 12,
-        current_year_projected_spend: getExpectedYearlyExpense(
-          getBudgetExpectedMonthlyExpense(response?.data?.data?.spends_aggregate?.rows?.[0]?.spend_amount || 0),
-          response?.data?.data?.yearly_spends_aggregate?.rows?.[0]?.spend_amount || 0
-        ),
-        current_month_projected_spend: getBudgetExpectedMonthlyExpense(response?.data?.data?.spends_aggregate?.rows?.[0]?.spend_amount || 0),
-        previous_cost: response?.data?.data?.lm_spends_aggregate?.rows?.[0]?.spend_amount || 0,
-        mtd_cost: response?.data?.data?.spends_aggregate?.rows?.[0]?.spend_amount || 0,
+        current_month_projected_spend: spend?.projectedMonthEnd ?? null,
+        previous_cost: spend ? spend.lmFullSpend : null,
+        mtd_cost: spend?.dataThrough ? spend.mtdSpend : null,
       },
     };
   } catch (error) {
@@ -1484,15 +1458,10 @@ const apiKubernetes = {
         queryGraphQL(GET_k8_RECOMMENDATION_AGGREGATE, 'get_k8_recommendation_aggregate', {
           accountId1: accountId,
         }),
-        queryGraphQL(GET_k8_SPEND_AGGREGATES, 'get_k8_spend_aggregates', {
-          accountId1: accountId,
-          startDate: getStartOfMonth(currentDate),
-          endDate: getEndOfMonth(currentDate),
-          lmStartDate: getStartOfMonth(lastMonthStart),
-          lmEndDate: getEndOfMonth(lastMonthStart),
-          yearStartDate: getStartOfYear(currentDate),
-          yearEndDate: getEndOfYear(currentDate),
-        }),
+        apiSpendWindows
+          .listSpendWindows({ accountIds: [accountId] })
+          .then((rows) => ({ spend: primarySpendWindow(rows) }))
+          .catch((error: Error) => ({ spend: null, data: { errors: [{ message: error?.message || 'Failed to load Cost' }] } })),
         queryGraphQL(GET_k8_EVENT_GROUPINGS, 'get_k8_event_groupings', {
           accountId1: accountId,
           todayStartDate: getStartOfDay(currentDate),
@@ -1516,10 +1485,7 @@ const apiKubernetes = {
 
       const cluster = clusterRes?.data?.data?.k8s_cluster_groupings?.rows?.[0];
       const recommendation = recommendationRes?.data?.data?.recommendation_aggregate?.rows?.[0];
-      const spendData = spendRes?.data?.data;
-      const currentMonthSpend = spendData?.spends_aggregate?.rows?.[0]?.spend_amount || 0;
-      const lastMonthSpend = spendData?.lm_spends_aggregate?.rows?.[0]?.spend_amount || 0;
-      const yearlySpend = spendData?.yearly_spends_aggregate?.rows?.[0]?.spend_amount || 0;
+      const spend = spendRes?.spend;
       const recommendedSaving = recommendation?.sum_estimated_savings || 0;
       const nodeCount = cluster?.node_count ?? 0;
       const spotCount = cluster?.node_spot_count ?? 0;
@@ -1534,16 +1500,13 @@ const apiKubernetes = {
             workload_type_counts: cluster?.workload_type_counts ? JSON.parse(cluster.workload_type_counts) : {},
             event: eventRes?.data?.data?.events?.rows,
           },
-          last_month_spend: lastMonthSpend,
-          current_month_spend: currentMonthSpend,
-          current_month_projected_spend: getBudgetExpectedMonthlyExpense(currentMonthSpend),
+          last_month_spend: spend ? spend.lmFullSpend : null,
+          current_month_spend: spend?.dataThrough ? spend.mtdSpend : null,
+          current_month_projected_spend: spend?.projectedMonthEnd ?? null,
+          data_through: spend?.dataThrough ?? null,
           recommended_saving: recommendedSaving,
           yearly_recommendation_saving: recommendedSaving * 12,
           total_recommendations: recommendation?.count || 0,
-          current_month_avg_daily_cost: currentMonthSpend / currentDate.getDate(),
-          last_month_avg_daily_cost: lastMonthSpend / getEndOfMonth(lastMonthStart).getDate(),
-          current_year_spend: yearlySpend,
-          current_year_projected_spend: getExpectedYearlyExpense(getBudgetExpectedMonthlyExpense(currentMonthSpend), yearlySpend),
         },
         ...(errors.length ? { errors } : {}),
       };
@@ -2045,6 +2008,8 @@ query list_k8_issues_count {
       nb_status?: string | string[];
       is_new_issue?: boolean;
       search?: string;
+      // Label / resource-tag filter text ("application-name=Citrix"), see eventLabelsClause.
+      labelFilter?: string;
     } = {
       account_id: 'demo',
       onlyGroupingCount: false,
@@ -2192,7 +2157,9 @@ query list_k8_issues_count {
       // lists then add up to more rows than the unfiltered one.
       const havingParams: any = {};
       if (query['nb_priority']) {
-        havingParams['latest_computed_priority'] = { _eq: query['nb_priority'] };
+        // "P0,P1" (the urgent band) matches either rank; a single rank matches exactly.
+        const ranks = splitRanks(query['nb_priority']);
+        havingParams['latest_computed_priority'] = ranks.length > 1 ? { _in: ranks } : { _eq: query['nb_priority'] };
       }
       if (query['latest_priority']) {
         havingParams['latest_priority'] = { _eq: query['latest_priority'] };
@@ -2208,9 +2175,9 @@ query list_k8_issues_count {
       if (query.is_new_issue !== undefined) {
         filterParams['is_new_issue'] = { _eq: query.is_new_issue };
       }
-      const searchClause = eventSearchClause(query.search);
-      if (searchClause) {
-        filterParams['_and'] = [searchClause];
+      const clauses = [eventSearchClause(query.search), eventLabelsClause(query.labelFilter)].filter(Boolean);
+      if (clauses.length) {
+        filterParams['_and'] = clauses;
       }
 
       const endDate = query.end_date;
@@ -2292,6 +2259,36 @@ query k8s_event_groupings($limit:Int,$offset:Int){
       console.log('Your Error is', error);
       return error;
     }
+  },
+
+  // Values of one label over the alerts in view, most frequent first, with how many
+  // alerts carry each: the suggestions of the tag filter. json_key groups on one key
+  // of the labels column; alerts without the label come back as a null value.
+  async getEventLabelValueCounts(query: { account_id?: string[]; start_date: Date; end_date: Date; labelKey: string }, limit = 50) {
+    const where: any = {
+      _and: [{ created_at: { _gte: query.start_date.toISOString() } }, { created_at: { _lte: query.end_date.toISOString() } }],
+    };
+    if (query.account_id?.length) {
+      where.account_id = { _in: query.account_id };
+    }
+    const gql = `
+query event_label_values($limit:Int){
+  values: event_groupings_v2(where:${gqlStringify(where)}, group_by:["labels"], column_transformations:${gqlStringify([
+      { name: 'labels', expr: 'json_key', args: [query.labelKey] },
+    ])}, order_by:${gqlStringify([{ column: 'event_count', order: 'desc' }], ['order'])}, limit:$limit){
+    rows{
+      labels
+      event_count
+    }
+  }
+}
+`;
+    const response = await queryGraphQL(gql, 'event_label_values', { limit: limit + 1 });
+    const rows: Array<{ labels: string | null; event_count: number }> = response?.data?.data?.values?.rows ?? [];
+    return rows
+      .filter((row) => row.labels !== null && row.labels !== '')
+      .slice(0, limit)
+      .map((row) => ({ value: row.labels as string, count: Number(row.event_count) }));
   },
 
   async getK8sNamespaceNames(accountId: string) {
@@ -3447,7 +3444,14 @@ query k8s_event_groupings($limit:Int,$offset:Int){
    * Get event filter values using consolidated API
    * Fetches multiple filter types in a single request for better performance
    */
-  async getEventFilterValues(params: { accountId?: string; filterTypes: string[]; startTime?: string; endTime?: string; limit?: number }) {
+  async getEventFilterValues(params: {
+    accountId?: string;
+    filterTypes: string[];
+    startTime?: string;
+    endTime?: string;
+    timeColumn?: 'created_at' | 'starts_at';
+    limit?: number;
+  }) {
     if (params.accountId === 'demo') {
       return {
         data: { event_get_filter_values: { filters: [], account_id: null } },
@@ -3476,6 +3480,7 @@ query k8s_event_groupings($limit:Int,$offset:Int){
           filter_types: params.filterTypes,
           start_time: params.startTime || null,
           end_time: params.endTime || null,
+          time_column: params.timeColumn || null,
           limit: params.limit || null,
         },
       });

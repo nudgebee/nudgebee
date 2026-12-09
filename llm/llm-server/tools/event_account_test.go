@@ -105,3 +105,22 @@ func TestEventsExecuteByIDAsksForTheEventsAccount(t *testing.T) {
 	_, _ = EventsExecuteTool{}.Call(ctx, core.NBToolCallRequest{Command: "SELECT * FROM events ORDER BY starts_at DESC LIMIT 5"})
 	require.Empty(t, asked)
 }
+
+func TestEventLookupStaysOnTheOwnAccountWhenCrossAccountIsOff(t *testing.T) {
+	prevLookup, prevDescribe := eventOwnerLookup, describeAccount
+	t.Cleanup(func() { eventOwnerLookup, describeAccount = prevLookup, prevDescribe })
+	eventOwnerLookup = func(*security.RequestContext, string) (string, error) { return "prod-id", nil }
+	describeAccount = func(id string) *core.ExecutionTarget {
+		return &core.ExecutionTarget{Provider: "kubernetes", Name: "k8s-prod", AccountID: id}
+	}
+	stubCrossAccount(t, false)
+	ctx := core.NbToolContext{Ctx: security.NewRequestContextForTenantAccountAdmin("tenant", "user", []string{"dev-id", "prod-id"}), AccountId: "dev-id", TargetAccountId: "dev-id"}
+	ranOn := ""
+	resp, err := onEventAccount(ctx, "evt-prod", func(c core.NbToolContext) (core.NBToolResponse, error) {
+		ranOn = c.ForTarget().AccountId
+		return core.NBToolResponse{Data: `[]`, Status: core.NBToolResponseStatusSuccess}, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, "dev-id", ranOn, "an event on another account is not followed")
+	require.Nil(t, resp.AdditionalDetails)
+}

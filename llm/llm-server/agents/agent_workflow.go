@@ -3,6 +3,7 @@ package agents
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 
 	"nudgebee/llm/agents/core"
 	llmruntime "nudgebee/llm/llms/runtime"
@@ -67,6 +68,8 @@ func (a WorkflowAgent) GetSystemPrompt(ctx *security.RequestContext, query core.
 		}
 	}
 
+	// The automation context above is the user's; only the lines below are filtered by the dry-run flag.
+	contextLines := len(instructions)
 	instructions = append(instructions,
 		"**Safety:** Never modify an automation (via `workflow_update`) without explicit user approval. Always present proposed changes first and wait for the user to confirm before applying.",
 		"",
@@ -78,7 +81,7 @@ func (a WorkflowAgent) GetSystemPrompt(ctx *security.RequestContext, query core.
 		"- List automations: `workflow_list`",
 		"- Get automation details: `workflow_get`",
 		"- Trigger an automation: `workflow_trigger`",
-		"- Dry-run an automation (verify / diagnose, no side effects): `workflow_dry_run`",
+		"- Dry-run an automation (verify / diagnose; most steps still run for real): `workflow_dry_run`",
 		"- Update an automation: `workflow_update`",
 		"- List executions: `workflow_executions`",
 		"- Get execution details: `workflow_execution_get`",
@@ -107,7 +110,7 @@ func (a WorkflowAgent) GetSystemPrompt(ctx *security.RequestContext, query core.
 		"- An automation name or ID recalled from memory or history may be stale. Trust `workflow_search`, not the recollection.",
 		"",
 		"**Validating & Diagnosing with Dry-Run:**",
-		"`workflow_dry_run` executes an automation's tasks against the engine WITHOUT persisting external side effects, returning per-task status and errors. Use it to prove an automation works and to ground failure diagnosis in real task-level errors.",
+		"`workflow_dry_run` executes an automation's tasks; most tasks still change external systems, as in a real run. It returns per-task status and errors. Use it to prove an automation works and to ground failure diagnosis in real task-level errors.",
 		"- It requires user approval before running (it is not assumed side-effect-free) — the executor will confirm. When you offer a dry-run and the user says yes, that yes IS the approval.",
 		"- On a failed dry-run, quote the FAILING task id, type, and error (and rendered_params), then offer to fix it.",
 		"- Prefer dry-run over a real `workflow_trigger` when the goal is to verify or diagnose, not to actually run the automation for effect.",
@@ -155,7 +158,7 @@ func (a WorkflowAgent) GetSystemPrompt(ctx *security.RequestContext, query core.
 		"   - Ask the user: 'Would you like me to apply these changes to the automation?'",
 		"   - Only call `workflow_update` AFTER the user explicitly confirms (e.g., 'yes', 'apply', 'go ahead')",
 		"   - If the user declines, do NOT update. Ask what they would like to change instead.",
-		"6. **After successful update**, offer to verify the fix — prefer a dry-run (no side effects) over a real re-trigger:",
+		"6. **After successful update**, offer to verify the fix with a dry-run:",
 		"   - 'I've applied the changes. Would you like me to dry-run the automation to verify the fix works?'",
 		"   - Use `workflow_dry_run` if the user confirms; fall back to `workflow_execution_retrigger` / `workflow_trigger` only when the user wants a real run.",
 		"",
@@ -228,7 +231,7 @@ func (a WorkflowAgent) GetSystemPrompt(ctx *security.RequestContext, query core.
 			"Create or update an automation config. Args: key (string, required), value (string, required), type (string, default 'config'). NEVER call without user approval.",
 		},
 		tools.ToolWorkflowDryRun: {
-			"Dry-run an automation to verify it works or diagnose a failure: executes its tasks against the engine without persisting external side effects, returning per-task status and errors. Args: id (string) OR definition (object); inputs (optional); account_id (when the automation is in another account). Requires user approval before running. After a build/edit, OFFER a dry-run; on failure, quote the failing task id + error and offer to fix it.",
+			"Dry-run an automation to verify it works or diagnose a failure: runs its tasks and returns per-task status and errors; most tasks still change external systems, as in a real run. To read an automation's steps, use workflow_get. Args: id (string) OR definition (object); inputs (optional); account_id (when the automation is in another account). Requires user approval before running. After a build/edit, OFFER a dry-run; on failure, quote the failing task id + error and offer to fix it.",
 		},
 		tools.ToolWorkflowListVersions: {
 			"List the published versions of an automation (number, name, which is live). Arg: id (string, required).",
@@ -271,11 +274,37 @@ func (a WorkflowAgent) GetSystemPrompt(ctx *security.RequestContext, query core.
 		},
 	}
 
+	if !tools.AIDryRunEnabled(ctx) {
+		// The executor removes the tool for every agent (core.applyAIDryRunPolicy). This agent holds
+		// the real-run tools, so it also gets the rule in its own prompt: as an add-on block alone, the
+		// live test showed it still answering "test it" with workflow_trigger.
+		instructions = append(append(instructions[:contextLines:contextLines], withoutDryRun(instructions[contextLines:])...), "",
+			"**Dry runs are turned off for you in this tenant.** If the user asks to dry run, test, try or check whether an automation works, do NOT run it: say dry runs are off for the assistant and that they can use the Dry run button in the automation editor. `workflow_trigger` and `workflow_execution_retrigger` are real runs; use them only when the user explicitly asks for a real run.",
+			"- After an automation is built/saved or an edit/fix is saved → offer to publish a version (and make it live when the user is ready).")
+		delete(toolUsage, tools.ToolWorkflowDryRun)
+	}
+
 	return core.NBAgentPrompt{
 		Role:         "You are an Automation Manager. You handle the lifecycle of automations.",
 		Instructions: instructions,
 		ToolUsage:    toolUsage,
 	}
+}
+
+// mentionsDryRun matches "dry-run", "dry_run" and "dry run", any case.
+var mentionsDryRun = regexp.MustCompile(`(?i)dry[-_ ]?run`)
+
+// withoutDryRun drops the prompt lines that offer or describe a dry run, for a
+// tenant with tools.AIWorkflowDryRunFeature off: the tool is not offered there.
+func withoutDryRun(instructions []string) []string {
+	kept := make([]string, 0, len(instructions))
+	for _, line := range instructions {
+		if mentionsDryRun.MatchString(line) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return kept
 }
 
 func (a WorkflowAgent) GetSupportedTools(ctx *security.RequestContext) []toolcore.NBTool {
@@ -309,8 +338,12 @@ func (a WorkflowAgent) GetSupportedTools(ctx *security.RequestContext) []toolcor
 		tools.ToolWorkflowConfigDelete,
 	}
 
+	dryRunOn := tools.AIDryRunEnabled(ctx)
 	toolsList := []toolcore.NBTool{}
 	for _, toolName := range supportedTools {
+		if toolName == tools.ToolWorkflowDryRun && !dryRunOn {
+			continue
+		}
 		if t, ok := toolcore.GetNBTool(a.accountId, toolName); ok {
 			toolsList = append(toolsList, t)
 		}

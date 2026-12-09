@@ -67,6 +67,32 @@ func TestAgentConnectedUsesCache(t *testing.T) {
 	}
 }
 
+// TestForgetAgentStatusDropsCachedAnswer asserts a forgotten "not connected" is
+// no longer served: with no database manager the fresh lookup fails open to true,
+// so reading true back proves the stale entry was bypassed.
+func TestForgetAgentStatusDropsCachedAnswer(t *testing.T) {
+	const accountID = "forget-account"
+
+	agentStatusCache.Lock()
+	agentStatusCache.entries[accountID] = agentStatusCacheEntry{
+		connected: false,
+		expiresAt: time.Now().Add(time.Minute),
+	}
+	agentStatusCache.Unlock()
+
+	t.Cleanup(func() {
+		agentStatusCache.Lock()
+		delete(agentStatusCache.entries, accountID)
+		agentStatusCache.Unlock()
+	})
+
+	ForgetAgentStatus(accountID)
+
+	if !AgentConnected(accountID) {
+		t.Error("AgentConnected() = false after ForgetAgentStatus, want the stale cached false to be dropped")
+	}
+}
+
 // TestAgentNotConnectedCacheTTLUnderRelayNegativeTTL keeps this gate from
 // outliving the relay server's own negative cache (2m, wsNotConnectedCacheTTL in
 // relay-server/pkg/db/db_store.go). Staying under it means skipping a call here

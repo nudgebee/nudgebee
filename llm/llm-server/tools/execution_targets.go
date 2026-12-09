@@ -66,7 +66,7 @@ func executionTargets(ctx *security.RequestContext, accountID string, saved map[
 	} else if narrowed, err := core.ListToolConfigs(ctx, accountID, tool); err == nil && len(narrowed) == 1 {
 		current = narrowed[0]
 	}
-	all, err := TenantAccountLister(ctx, tool)
+	all, err := tenantAccountTargets(ctx, accountID, tool)
 	if err != nil {
 		return current, nil, fmt.Errorf("execution targets for %s: %w", toolName, err)
 	}

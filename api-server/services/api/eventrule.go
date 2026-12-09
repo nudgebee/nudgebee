@@ -29,7 +29,7 @@ func handleEventRuleApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Mete
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "execute_action", "invalid_json")
 			logger.Error("eventrule: error binding request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if playload.TenantId == "" || playload.AccountId == "" || playload.ActionName == "" {
@@ -47,7 +47,7 @@ func handleEventRuleApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Mete
 		result, err := action.Execute(playbooks.NewPlaybookActionContext(playload.TenantId, playload.AccountId, logger, playbooks.PlaybookEvent{}), playload.ActionArgs)
 		if err != nil {
 			logger.Error("eventrule: error executing action", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, result)

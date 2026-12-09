@@ -122,8 +122,14 @@ func (m LLM) Category() core.IntegrationCategory {
 
 func (m LLM) ConfigSchema() core.IntegrationSchema {
 	return core.IntegrationSchema{
-		Type:     core.ToolSchemaTypeObject,
-		Required: []string{"llm_provider", "llm_model_name"},
+		Type: core.ToolSchemaTypeObject,
+		// llm_model_name is intentionally NOT required: in the v2 flow a credential
+		// can be saved before a model is added ("add credentials" then "add model").
+		// A model-less config is registered-but-unusable — the resolver skips an
+		// empty model, and a model-less config cannot be marked the tenant default
+		// (enforced in the default-check). The classic modal still requires a model
+		// in its own UI.
+		Required: []string{"llm_provider"},
 		// Testable opts in to the form's "Test Connection" button. The button
 		// hits integrations_check_connection_config, which now routes LLM through
 		// the live provider probe in llm-server (TestableIntegration interface).
@@ -472,9 +478,9 @@ func (m LLM) ValidateConfig(securityContext *security.SecurityContext, integrati
 	if provider == "" {
 		errs = append(errs, fmt.Errorf("llm_provider is required"))
 	}
-	if cfg["llm_model_name"] == "" {
-		errs = append(errs, fmt.Errorf("llm_model_name is required"))
-	}
+	// llm_model_name is optional (see ConfigSchema.Required): a credential may be
+	// saved before its model. Usability is enforced elsewhere — the resolver skips
+	// an empty model, and a model-less config cannot be made the tenant default.
 
 	// Authentication mode: api_key (default when unset) or OAuth2 client
 	// credentials. OAuth replaces the static API key, so the key requirement

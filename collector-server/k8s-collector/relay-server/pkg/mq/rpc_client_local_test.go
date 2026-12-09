@@ -17,7 +17,7 @@ func newTestClient() *ClientImpl {
 
 // waitFor registers a pending caller the way Call does and returns its channel.
 func waitFor(c *ClientImpl, corrID string) chan []byte {
-	call := &pendingCall{resp: make(chan []byte, 1), abandon: make(chan struct{})}
+	call := &pendingCall{resp: make(chan []byte, 1), abandon: make(chan struct{}), err: make(chan error, 1)}
 	c.pending.Store(corrID, call)
 	return call.resp
 }

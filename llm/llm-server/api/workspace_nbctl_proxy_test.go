@@ -186,7 +186,7 @@ func TestWorkspaceNbctlProxy(t *testing.T) {
 	security.SetTenantIdCacheForTest(ws, tenant)
 	stubTenantAccounts(t, ws, "nbctl-other")
 	admin := func() string {
-		tok, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin(tenant, "user-1", []string{ws, "nbctl-other"}), ws, "", time.Minute)
+		tok, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin(tenant, "user-1", []string{ws, "nbctl-other"}), ws, "", "", time.Minute)
 		require.NoError(t, err)
 		return tok
 	}
@@ -238,7 +238,7 @@ func TestWorkspaceNbctlProxy(t *testing.T) {
 		calls := nbctlProxySetup(t)
 		sc, err := security.NewSecurityContextFromWorkspaceGrants(tenant, security.WorkspaceGrants{UserId: "ns-user", Roles: []string{"k8s_namespace_admin"}, AccountIds: []string{ws}, ScopedEntityIds: map[string][]string{"k8s_namespace_admin": {ws}}})
 		require.NoError(t, err)
-		tok, err := workspace.ExecutionToken(security.NewRequestContext(t.Context(), sc, nil, nil, nil), ws, "", time.Minute)
+		tok, err := workspace.ExecutionToken(security.NewRequestContext(t.Context(), sc, nil, nil, nil), ws, "", "", time.Minute)
 		require.NoError(t, err)
 		w := nbctlProxyCall(t, tok, "metrics_list", ws)
 		assert.Equal(t, http.StatusForbidden, w.Code, "metrics_list excludes k8s_namespace_admin in actions.yaml")
@@ -281,7 +281,7 @@ func TestWorkspaceNbctlProxy(t *testing.T) {
 
 	t.Run("a bound target is the only account the command can read", func(t *testing.T) {
 		calls := nbctlProxySetup(t)
-		tok, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin(tenant, "user-1", []string{ws, "nbctl-other"}), ws, "nbctl-other", time.Minute)
+		tok, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin(tenant, "user-1", []string{ws, "nbctl-other"}), ws, "nbctl-other", "", time.Minute)
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusOK, nbctlProxyCall(t, tok, "metrics_list_names", "nbctl-other").Code)
 		assert.Equal(t, http.StatusForbidden, nbctlProxyCall(t, tok, "metrics_list_names", ws).Code)
@@ -348,7 +348,7 @@ func TestNbctlProxyForwardsOnlyNbctlFields(t *testing.T) {
 	security.SetTenantIdCacheForTest(ws, tenant)
 	stubTenantAccounts(t, ws)
 	token := func() string {
-		tok, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin(tenant, "user-1", []string{ws}), ws, "", time.Minute)
+		tok, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin(tenant, "user-1", []string{ws}), ws, "", "", time.Minute)
 		require.NoError(t, err)
 		return tok
 	}
@@ -437,7 +437,7 @@ func TestNbctlProxyBackendErrors(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			config.Config.ServiceEndpoint = srv.URL
-			tok, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin(tenant, "user-1", []string{ws}), ws, "", time.Minute)
+			tok, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin(tenant, "user-1", []string{ws}), ws, "", "", time.Minute)
 			require.NoError(t, err)
 			w := nbctlProxyCall(t, tok, "metrics_list_names", ws)
 			var resp struct {
@@ -510,7 +510,7 @@ func TestNbctlProxyErrorsHideInternalAddresses(t *testing.T) {
 	stubTenantAccounts(t, ws)
 	nbctlProxySetup(t)
 	config.Config.ServiceEndpoint = "http://127.0.0.1:1" // nothing listens here
-	tok, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin(tenant, "user-1", []string{ws}), ws, "", time.Minute)
+	tok, err := workspace.ExecutionToken(security.NewRequestContextForTenantAccountAdmin(tenant, "user-1", []string{ws}), ws, "", "", time.Minute)
 	require.NoError(t, err)
 	w := nbctlProxyCall(t, tok, "metrics_list_names", ws)
 	assert.Contains(t, w.Body.String(), "the metrics and logs service is unavailable right now")

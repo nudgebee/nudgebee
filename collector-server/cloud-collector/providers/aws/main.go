@@ -601,9 +601,9 @@ func (a *awsProvider) ListResources(ctx providers.CloudProviderContext, account 
 	// egress failure would mass-archive live resources. See the all-unreachable
 	// guard after wg.Wait(), which mirrors the zero-regions safeguard in
 	// account.StoreResources.
-	var successCount, unreachableCount, throttledCount, disabledCount int
-	// Regions requested but not observed this run (unreachable, throttled, or
-	// disabled for the account). Reported to the caller via SkippedRegions so
+	var successCount, unreachableCount, throttledCount, disabledCount, serverErrorCount int
+	// Regions requested but not observed this run (unreachable, throttled, failing
+	// on AWS's side, or disabled for the account). Reported via SkippedRegions so
 	// archival never treats an unobserved region's absence as deletion.
 	var skippedRegions []string
 
@@ -733,6 +733,9 @@ func (a *awsProvider) ListResources(ctx providers.CloudProviderContext, account 
 					case regionSkipThrottled:
 						throttledCount++
 						skippedRegions = append(skippedRegions, regionName)
+					case regionSkipServerError:
+						serverErrorCount++
+						skippedRegions = append(skippedRegions, regionName)
 					}
 					mu.Unlock()
 					return
@@ -763,8 +766,8 @@ func (a *awsProvider) ListResources(ctx providers.CloudProviderContext, account 
 	// resources". Returning nil here would let StoreResources archive every
 	// existing row for this service. Surface an error so the caller skips archival,
 	// exactly as it does when zero regions are queried.
-	if successCount == 0 && (unreachableCount > 0 || throttledCount > 0 || disabledCount > 0) {
-		allErrors = multierr.Append(allErrors, fmt.Errorf("all attempted region(s) failed for service %s (%d unreachable, %d throttled, %d disabled); refusing to report an empty result", query.ServiceName, unreachableCount, throttledCount, disabledCount))
+	if successCount == 0 && (unreachableCount > 0 || throttledCount > 0 || disabledCount > 0 || serverErrorCount > 0) {
+		allErrors = multierr.Append(allErrors, fmt.Errorf("all attempted region(s) failed for service %s (%d unreachable, %d throttled, %d disabled, %d server error); refusing to report an empty result", query.ServiceName, unreachableCount, throttledCount, disabledCount, serverErrorCount))
 	}
 
 	if len(query.Labels) > 0 {

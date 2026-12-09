@@ -7,17 +7,15 @@
 // an in-cluster exporter — querying standard kube-state-metrics instead of the
 // exporter's own metrics — is injected via a custom MetricsQuerier wrapped in a
 // DataSource (see querier.go / datasource.go). Per cluster we build an upstream
-// costmodel.Accesses and call its public ComputeAllocationHandler in-process, so
-// the JSON we return is byte-identical to the old standalone opencost server.
+// costmodel.Accesses and query it in-process. The spend sync's request is
+// computed an hour at a time and streamed (see allocation_stream.go); any other
+// request goes through upstream's handler unchanged.
 package opencostengine
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"sort"
 	"sync"
@@ -164,10 +162,10 @@ func Init() error {
 }
 
 // AllocationHandler serves GET /allocation/compute for a single cluster, selected
-// by the X-Scope-OrgID header (= cloud_accounts.id). It delegates to the upstream
-// ComputeAllocationHandler so the response body is the native {code,data} envelope
-// — byte-identical to the old standalone opencost server. window/step/aggregate
-// come from the query string and are read by the upstream handler.
+// by the X-Scope-OrgID header (= cloud_accounts.id). The response is the native
+// {code,data} envelope. The spend sync's request (window/step/aggregate only) is
+// served by serveAllocationStreaming; anything else by upstream's
+// ComputeAllocationHandler.
 func AllocationHandler(w http.ResponseWriter, r *http.Request) {
 	if err := Init(); err != nil {
 		http.Error(w, fmt.Sprintf("init: %v", err), http.StatusInternalServerError)
@@ -184,6 +182,9 @@ func AllocationHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseAccess(orgID)
+	if serveAllocationStreaming(access, w, r) {
+		return
+	}
 	access.ComputeAllocationHandler(w, r, httprouter.Params{})
 }
 
@@ -336,45 +337,6 @@ func applyClusterLabel(clusterID string, cfg *prom.OpenCostPrometheusConfig) {
 	} else {
 		cfg.ClusterFilter = fmt.Sprintf("%s=\"%s\"", cfg.ClusterLabel, cfg.ClusterID)
 	}
-}
-
-// ComputeAllocation runs one in-process allocation query for a cluster and returns
-// the raw `data` payload of the `{code, data}` response — identical bytes to the
-// old HTTP call to the standalone opencost server. `aggregate` is "node" or
-// "namespace,pod"; `accountId` (= cloud account id) selects the cluster.
-func ComputeAllocation(ctx context.Context, accountId, window, step, aggregate string) (json.RawMessage, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	access, err := getOrCreateAccess(accountId)
-	if err != nil {
-		return nil, err
-	}
-
-	q := url.Values{}
-	q.Set("window", window)
-	if step != "" {
-		q.Set("step", step)
-	}
-	q.Set("aggregate", aggregate)
-	req := httptest.NewRequest(http.MethodGet, "/allocation/compute?"+q.Encode(), nil).WithContext(ctx)
-	rec := httptest.NewRecorder()
-	access.ComputeAllocationHandler(rec, req, httprouter.Params{})
-
-	if rec.Code != http.StatusOK {
-		return nil, fmt.Errorf("opencost %s returned %d: %s", aggregate, rec.Code, truncate(rec.Body.Bytes(), 512))
-	}
-	var parsed struct {
-		Code int             `json:"code"`
-		Data json.RawMessage `json:"data"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
-		return nil, fmt.Errorf("decode opencost %s: %w", aggregate, err)
-	}
-	if parsed.Code != http.StatusOK {
-		return nil, fmt.Errorf("opencost %s code %d", aggregate, parsed.Code)
-	}
-	return parsed.Data, nil
 }
 
 func truncate(b []byte, n int) string {

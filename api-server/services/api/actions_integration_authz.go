@@ -76,6 +76,7 @@ var observabilityIntegrationTypes = map[string]bool{
 	integrations.IntegrationPrometheus:       true,
 	integrations.IntegrationChronosphere:     true,
 	integrations.IntegrationOrion:            true,
+	integrations.IntegrationScienceLogic:     true,
 	"otel_clickhouse":                        true,
 	integrations.IntegrationJaeger:           true,
 	integrations.IntegrationNewRelic:         true,

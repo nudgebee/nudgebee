@@ -11,6 +11,18 @@ import (
 	"nudgebee/llm/config"
 )
 
+// ExecutorRefusedError reports a command cloud-collector answered with a
+// failure status instead of a process result, such as credentials it could not
+// assume. Transport failures are returned as plain errors.
+type ExecutorRefusedError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *ExecutorRefusedError) Error() string {
+	return fmt.Sprintf("cloud CLI executor: %s", e.Message)
+}
+
 type executeV2Response struct {
 	Data   CliExecutionResult `json:"data"`
 	Errors []struct {
@@ -56,7 +68,7 @@ func ExecuteV2(cloudCliRequest CloudExecuteCliCommandRequest) (CliExecutionResul
 		if err := json.Unmarshal(body, &decoded); err == nil && len(decoded.Errors) > 0 && decoded.Errors[0].Message != "" {
 			message = decoded.Errors[0].Message
 		}
-		return CliExecutionResult{}, fmt.Errorf("cloud CLI executor: %s", message)
+		return CliExecutionResult{}, &ExecutorRefusedError{StatusCode: resp.StatusCode, Message: message}
 	}
 	var decoded executeV2Response
 	if err := json.Unmarshal(body, &decoded); err != nil {

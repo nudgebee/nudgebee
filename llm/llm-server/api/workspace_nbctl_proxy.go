@@ -21,6 +21,7 @@ import (
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
+	"nudgebee/llm/tools"
 	"nudgebee/llm/workspace"
 
 	"github.com/gin-gonic/gin"
@@ -466,6 +467,12 @@ func handleWorkspaceNbctlGraphQL(c *gin.Context, tracer trace.Tracer, meter metr
 		return
 	}
 	defer release()
+	if err := recordWorkspaceTarget(c, tools.ConversationTargetAccount, dataAccount); err != nil {
+		record("unrecorded_target")
+		writeWorkspaceExecuteAudit(ctx, audit, "nbctl", dataAccount, false)
+		nbctlGraphQLError(c, http.StatusServiceUnavailable, errWorkspaceTargetNotRecorded)
+		return
+	}
 	result, err := forwardNbctlAction(ctx, action.rpcPath, op.Field, map[string]any{"request": request})
 	writeWorkspaceExecuteAudit(ctx, audit, "nbctl", dataAccount, err == nil)
 	if err != nil {

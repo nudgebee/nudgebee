@@ -125,6 +125,28 @@ func TestMatchesRule(t *testing.T) {
 	}
 }
 
+// NB-42730: the rule form saved lowercase priorities ("low") while events store uppercase
+// ("LOW"), so a Priority criterion never matched. Matching and saving both use the uppercase form.
+func TestMatchesRule_PriorityIgnoresCase(t *testing.T) {
+	event := &models.Event{Id: "e1", Priority: strPtr("LOW")}
+
+	assert.True(t, MatchesRule(event, &TriageRule{MatchPriority: strPtr("low")}), "lowercase rule from the old form")
+	assert.True(t, MatchesRule(event, &TriageRule{MatchPriority: strPtr("LOW")}))
+	assert.False(t, MatchesRule(event, &TriageRule{MatchPriority: strPtr("high")}))
+
+	assert.Equal(t, "MEDIUM", *normalizeMatchPriority(strPtr(" medium ")))
+	assert.Nil(t, normalizeMatchPriority(nil))
+
+	// "critical" is not an event priority; webhooks store it as HIGH, so old rules match HIGH.
+	high := &models.Event{Id: "e2", Priority: strPtr("HIGH")}
+	assert.True(t, MatchesRule(high, &TriageRule{MatchPriority: strPtr("critical")}))
+
+	require.NoError(t, validateMatchPriority(strPtr("low")))
+	require.NoError(t, validateMatchPriority(strPtr("")))
+	require.NoError(t, validateMatchPriority(nil))
+	require.Error(t, validateMatchPriority(strPtr("P1")))
+}
+
 // NB-40110: a rule's Source filter (kubernetes/prometheus/pagerduty/datadog, the
 // TriageRuleModal.tsx dropdown values) must match the raw vendor-specific values
 // nudgebee writes to events.source, not just the group name itself.

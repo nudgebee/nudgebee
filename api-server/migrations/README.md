@@ -50,6 +50,7 @@ Examples:
 - **Atlas applies out-of-order arrivals natively.** A file with ts < current tracker (cherry-pick / HF backmerge) is applied via `--exec-order non-linear` — the V756/V758/V760 silent-skip class is structurally impossible.
 - **`CREATE INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY` are rejected by CI** (`.github/workflows/migrations-lint.yaml`). Atlas itself supports a per-file `-- atlas:txmode none` directive that would let a `CONCURRENTLY` statement run outside the `--tx-mode file` transaction, but OSS keeps the outright-reject lint for now. If you need a large-table index without the brief `ACCESS EXCLUSIVE` lock a plain statement takes, apply the `CONCURRENTLY` form manually via `psql` against the live DB *before* opening the PR, then write the migration with plain `CREATE INDEX IF NOT EXISTS` / `DROP INDEX IF EXISTS`.
 - Use `IF NOT EXISTS` / `IF EXISTS` where possible for idempotency.
+- A data rewrite that needs application code, or is too big for one transaction, is not a migration: see [`docs/data-backfills.md`](../../docs/data-backfills.md).
 
 ### Clickhouse (`migrations/clickhouse/`)
 
@@ -62,6 +63,9 @@ Shell scripts run sequentially after RabbitMQ is healthy:
 ```
 001_remove_autopilot_queues.sh
 002_collector_queue_limits.sh
+003_ml_recommendation_consumer_timeout.sh
+004_remove_llm_cache_invalidation.sh
+005_notifications_dlq_limits.sh
 ```
 
 They configure the broker and must be idempotent: they re-run on every deploy. The runner waits at most 3 minutes for the management API, then skips them with a warning, and a failing script is logged and skipped rather than failing the Job — the next deploy applies it.

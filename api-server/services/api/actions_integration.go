@@ -111,9 +111,9 @@ func notifyGoogleChatBinding(tenantId, spaceId, event string) {
 }
 
 // notifyMessagingCacheInvalidate drops notifications-server's cached per-tenant
-// messaging installs so a new/deleted webhook target, or a Slack/Discord setting
-// change, applies without waiting out the 60-minute cache TTL. Best-effort; a
-// miss only delays visibility.
+// messaging installs so a created, deleted, enabled or disabled messaging
+// integration (see integrations.InvalidatesMessagingCache) applies without
+// waiting out the 60-minute cache TTL. Best-effort; a miss only delays visibility.
 func notifyMessagingCacheInvalidate(tenantId string) {
 	if tenantId == "" || config.Config.NotificationServiceUrl == "" {
 		return
@@ -162,7 +162,7 @@ func notifyRulesCacheInvalidate(tenantId string) {
 func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) {
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -186,19 +186,19 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		err := common.UnmarshalMapToStruct(requestInput, &request)
 		if err != nil {
 			slog.Error("integrations: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.ValidateStruct(request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		if err := core.CheckMsTeamsGenericWrite(ctx.GetSecurityContext().GetTenantId(), request.IntegrationName,
 			request.IntegrationId, request.IntegrationConfigName, request.IntegrationConfigValues); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -228,7 +228,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		}
 		resp, err := core.CreateIntegrationConfig(ctx, request.IntegrationId, request.IntegrationName, request.IntegrationConfigName, request.IntegrationConfigValues, request.Tags, request.AccountIds, request.SkipValidation, request.Source)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -242,9 +242,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		if request.IntegrationName == integrations.IntegrationGoogleChatSpace && request.IntegrationId == "" {
 			notifyGoogleChatBinding(ctx.GetSecurityContext().GetTenantId(), request.IntegrationConfigName, "bound")
 		}
-		if integrations.IsWebhookMessagingIntegration(request.IntegrationName) ||
-			request.IntegrationName == integrations.IntegrationSlack ||
-			request.IntegrationName == integrations.IntegrationDiscord {
+		if integrations.InvalidatesMessagingCache(request.IntegrationName) {
 			notifyMessagingCacheInvalidate(ctx.GetSecurityContext().GetTenantId())
 		}
 		return
@@ -258,7 +256,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 			return
 		}
 		if err := common.UnmarshalMapToStruct(requestInput, &request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		switch request.Op {
@@ -269,7 +267,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		}
 		report, err := core.CheckLLMChange(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, report)
@@ -284,13 +282,13 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		err := common.UnmarshalMapToStruct(requestInput, &request)
 		if err != nil {
 			slog.Error("integrations: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.ValidateStruct(request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -321,7 +319,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 
 		err = core.DeleteIntegrationConfig(ctx, request.IntegrationName, request.IntegrationConfigName, request.Source)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -332,7 +330,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		if request.IntegrationName == integrations.IntegrationGoogleChatSpace {
 			notifyGoogleChatBinding(ctx.GetSecurityContext().GetTenantId(), request.IntegrationConfigName, "unbound")
 		}
-		if integrations.IsWebhookMessagingIntegration(request.IntegrationName) {
+		if integrations.InvalidatesMessagingCache(request.IntegrationName) {
 			notifyMessagingCacheInvalidate(ctx.GetSecurityContext().GetTenantId())
 		}
 		return
@@ -346,7 +344,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		err := common.UnmarshalMapToStruct(requestInput, &request)
 		if err != nil {
 			slog.Error("integrations: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -380,7 +378,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		err := common.UnmarshalMapToStruct(requestInput, &request)
 		if err != nil {
 			slog.Error("integrations: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -406,13 +404,13 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		err := common.UnmarshalMapToStruct(requestInput, &request)
 		if err != nil {
 			slog.Error("integrations: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.ValidateStruct(request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -423,7 +421,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 
 		err = core.UpdateIntegrationConfigStatus(ctx, request.IntegrationName, request.IntegrationConfigName, request.IntegrationConfigStatus, request.Source)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -442,7 +440,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		}
 
 		c.JSON(200, map[string]string{"status": "success"})
-		if integrations.IsWebhookMessagingIntegration(request.IntegrationName) {
+		if integrations.InvalidatesMessagingCache(request.IntegrationName) {
 			notifyMessagingCacheInvalidate(ctx.GetSecurityContext().GetTenantId())
 		}
 		// Audit is persisted by core.UpdateIntegrationConfigStatus (CreateAudit,
@@ -476,7 +474,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		integrationID, _ := requestInput["integration_id"].(string)
 		writeTools, _ := requestInput["write_tools"].(string)
 		if err := core.UpdateMCPWriteTools(ctx, integrationID, writeTools); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, map[string]string{"status": "success"})
@@ -500,7 +498,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		err := common.UnmarshalMapToStruct(requestInput, &request)
 		if err != nil {
 			slog.Error("integrations: failed to decode test connection request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -534,7 +532,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 			return
 		}
 		if err := common.UnmarshalMapToStruct(requestInput, &request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		integrationID := strings.TrimSpace(request["integration_id"])
@@ -566,7 +564,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		err := common.UnmarshalMapToStruct(requestInput, &request)
 		if err != nil {
 			slog.Error("integrations: failed to decode test connection config request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -621,7 +619,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		}
 		var request IntegrationCreateRequest
 		if err := common.UnmarshalMapToStruct(reqInput, &request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resolved, resolveErr := core.ResolveKeptSecrets(ctx, request.IntegrationId, request.IntegrationConfigValues)
@@ -660,12 +658,12 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 			return
 		}
 		if err := common.UnmarshalMapToStruct(requestInput, &request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := integrations.SyncWebhookSubjectMappings(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -680,7 +678,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		request := map[string]string{}
 		err := common.UnmarshalMapToStruct(inputRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		accountID := request["account_id"]
@@ -740,7 +738,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		}
 		if err := common.UnmarshalMapToStruct(reqMap, &req); err != nil {
 			slog.Error("integrations_autogen_options: decode failed", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if req.AutogenFunc == "" {
@@ -781,17 +779,17 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		var request vmpackage.DiscoveryTargetRequest
 		if err := common.UnmarshalMapToStruct(reqMap, &request); err != nil {
 			slog.Error("integrations: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		if err := common.ValidateStruct(request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		if err := vmpackage.UpsertDiscoveryTarget(ctx, request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 

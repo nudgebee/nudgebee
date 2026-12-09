@@ -78,8 +78,10 @@ const maxPrometheusMetricsInResponse = 100
 const maxPrometheusLabelValuesInResponse = 100
 
 func init() {
+	// Execution resolves the provider itself; this only names the store in the answer's
+	// source link (an agent taking the tool from the registry is not pinned).
 	core.RegisterNBToolFactory(ToolQueryPrometheus, func(accountId string) (core.NBTool, error) {
-		return PrometheusExecuteTool{}, nil
+		return PrometheusExecuteTool{Provider: MetricsDiscoveryProvider(accountId)}, nil
 	})
 	// Provider resolved the same way the agents resolve it. An agent that takes these
 	// from the registry rather than through GetSupportedTools would otherwise fall back
@@ -189,6 +191,10 @@ func resolvePromStep(requested, window time.Duration) (int, string) {
 
 type PrometheusExecuteTool struct {
 	core.ReadOnlyTool
+	// Provider names the store an agent pinned this tool to, for the answer's source
+	// link only (metricsQueryReferences). It does not route: execution resolves the
+	// account's provider on the services-server.
+	Provider string
 }
 
 func (m PrometheusExecuteTool) Name() string {
@@ -204,6 +210,7 @@ func (m PrometheusExecuteTool) Description() string {
 		Usage:
 		* Input: Provide a well-formatted PromQL query as input. To run multiple queries in one call, separate them with ';' (NOT ','). Optionally pass a time window via start_time/end_time (RFC3339 or Unix timestamp) or range (e.g. '1h', '2d').
 		* Output: The tool will return the time series data retrieved from Prometheus based on your query.
+		* Current values: for "now" / "current" questions pass instant: true. A range query's points are aligned to its step (about 24 minutes for the default 24h window), so its last point can be that old; each series' stats carry "last" and "last_timestamp" — quote the timestamp with the value.
 
 		Purpose: This tool enables you to access and analyze Kubernetes monitoring data, such as CPU usage, memory consumption, network traffic, and other key metrics, allowing you to provide informed assistance and insights to users.
 
@@ -237,6 +244,10 @@ func (m PrometheusExecuteTool) InputSchema() core.ToolSchema {
 			"step": {
 				Type:        core.ToolSchemaTypeString,
 				Description: "Optional resolution between points (e.g. '30s', '5m', '1h', or a number of seconds). Omit for ~60 points over the window. Minimum 15s; a step too fine for the window is raised so each series stays within 11,000 points, and the response says so.",
+			},
+			"instant": {
+				Type:        core.ToolSchemaTypeBoolean,
+				Description: "Set true for a value right now (\"current\", \"right now\", \"at the moment\"): runs an instant query at end_time instead of a range. Leave unset for trends over a window.",
 			},
 		},
 		Required: []string{"command"},
@@ -478,7 +489,13 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 			Status: core.NBToolResponseStatusError,
 		}, nil
 	}
-	stepSeconds, stepNote := resolvePromStep(requestedStep, endTime.Sub(startTime))
+	// An instant query has no step and returns one point per series, so neither
+	// the step note nor the long-window file below applies to it.
+	instant := boolArg(input, "instant")
+	stepSeconds, stepNote := 0, ""
+	if !instant {
+		stepSeconds, stepNote = resolvePromStep(requestedStep, endTime.Sub(startTime))
+	}
 
 	queryAccountId := nbRequestContext.AccountId
 	if target := nbRequestContext.QueryConfig.DelegatedTarget; target != nil && target.AccountID != "" {
@@ -514,6 +531,7 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 			"end_time":     endTime.UTC().Format("2006-01-02T15:04:05Z07:00"),
 			"start_time":   startTime.UTC().Format("2006-01-02T15:04:05Z07:00"),
 			"step_seconds": stepSeconds,
+			"instant":      instant,
 		})
 
 		if err != nil {
@@ -572,14 +590,20 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 
 				avgValue := sum / float64(len(valuesFloat))
 
-				// Get timestamps for min/max
-				var minTimestamp, maxTimestamp any
+				// Get timestamps for min/max, and for the last point: a range
+				// query's points sit on its step, so the last one can be a step old
+				// and a "current value" answer must say when it was taken.
+				lastIdx := len(valuesFloat) - 1
+				var minTimestamp, maxTimestamp, lastTimestamp any
 				if tsAny, ok := ss["timestamps"].([]any); ok {
 					if minIdx < len(tsAny) {
 						minTimestamp = tsAny[minIdx]
 					}
 					if maxIdx < len(tsAny) {
 						maxTimestamp = tsAny[maxIdx]
+					}
+					if lastIdx < len(tsAny) {
+						lastTimestamp = tsAny[lastIdx]
 					}
 				}
 
@@ -594,12 +618,14 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 				}
 
 				statsMap := map[string]any{
-					"min":           sortedValues[0],
-					"max":           sortedValues[len(sortedValues)-1],
-					"avg":           avgValue,
-					"p99":           sortedValues[p99Index],
-					"min_timestamp": minTimestamp,
-					"max_timestamp": maxTimestamp,
+					"min":            sortedValues[0],
+					"max":            sortedValues[len(sortedValues)-1],
+					"avg":            avgValue,
+					"p99":            sortedValues[p99Index],
+					"min_timestamp":  minTimestamp,
+					"max_timestamp":  maxTimestamp,
+					"last":           valuesFloat[lastIdx],
+					"last_timestamp": lastTimestamp,
 				}
 				ss["stats"] = statsMap
 				// Write sanitized values back to replace raw values (which may contain +Inf/NaN strings)
@@ -684,7 +710,7 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 		return core.NBToolResponse{
 			Data:       prometheusNoDataMessage(input.Command),
 			Status:     core.NBToolResponseStatusSuccess,
-			References: []core.NBToolResponseReference{core.GetNudgebeeUIReferenceForClusterDetails(nbRequestContext, []string{"monitoring", "query"}, "Query Prometheus", map[string]string{"tab": "4", "subtab": "2"}, input.Command)},
+			References: metricsQueryReferences(nbRequestContext, m.Provider, input.Command),
 		}, nil
 	}
 
@@ -696,7 +722,7 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 	}
 	if oversized {
 		dataNotes = append(dataNotes, seriesFileNote(fileRef, saveFailed, totalSeries, totalPoints, shown))
-	} else if endTime.Sub(startTime) > 24*time.Hour {
+	} else if !instant && endTime.Sub(startTime) > 24*time.Hour {
 		// A history longer than the default day is what a trend is computed from, so it
 		// lands in a file even when it is small enough to stay inline as well.
 		longRef, longRefs, err := saveSeriesToWorkspace(convCtx, seriesByQuery)
@@ -726,9 +752,30 @@ func (m PrometheusExecuteTool) Call(nbRequestContext core.NbToolContext, input c
 		Data:       string(dataResponse),
 		Type:       core.NBToolResponseTypeJson,
 		Status:     core.NBToolResponseStatusSuccess,
-		References: append(refs, core.GetNudgebeeUIReferenceForClusterDetails(nbRequestContext, []string{"monitoring", "query"}, "Query Prometheus", map[string]string{"tab": "4", "subtab": "2"}, input.Command)),
+		References: append(refs, metricsQueryReferences(nbRequestContext, m.Provider, input.Command)...),
 		Metadata:   core.MetricChartMetadata(charts),
 	}, nil
+}
+
+// metricsQueryReferences is the source link a metrics tool adds to its answer: the
+// cluster page's Query Metrics tab, which runs the query against the account's own
+// provider. Prometheus (also the default) and Datadog keep their names; every other
+// store reads "Query Metrics", the tab's own name, rather than claiming to be
+// Prometheus. No link where that tab cannot run what the link carries: an SL1
+// selector (no Nudgebee page runs one; on a VM account the link lands on the VM
+// summary), or the search word Elasticsearch and Splunk Enterprise discovery passes
+// here, which is not a query in their language.
+func metricsQueryReferences(ctx core.NbToolContext, provider, query string) []core.NBToolResponseReference {
+	label := "Query Metrics"
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "sciencelogic", "es", "elasticsearch", "opensearch", "splunk_enterprise":
+		return nil
+	case "", "prometheus":
+		label = "Query Prometheus"
+	case "datadog":
+		label = "Query Datadog Metrics"
+	}
+	return []core.NBToolResponseReference{core.GetNudgebeeUIReferenceForClusterDetails(ctx, []string{"monitoring", "query"}, label, map[string]string{"tab": "4", "subtab": "2"}, query)}
 }
 
 func (m PrometheusExecuteTool) executePromQl(nbRequestContext core.NbToolContext, query string, accountId string, configs map[string]any) ([]any, error) {
@@ -776,13 +823,22 @@ func (m PrometheusExecuteTool) executePromQl(nbRequestContext core.NbToolContext
 	if nbRequestContext.Ctx == nil {
 		return nil, fmt.Errorf("executePromQl: nil request context")
 	}
-	response, err := promQueryMetrics(*nbRequestContext.Ctx, core.ObservabilityMetricsQueryRequest{
+	req := core.ObservabilityMetricsQueryRequest{
 		AccountId:    accountId,
 		Queries:      map[string]string{"query": query},
 		StartTime:    startTime.UnixMilli(),
 		EndTime:      endTime.UnixMilli(),
 		StepInterval: stepSeconds,
-	})
+	}
+	if instant, _ := configs["instant"].(bool); instant {
+		// api-server's sources read the flag from two places: Prometheus and
+		// Chronosphere from request.instant, CubeAPM, SigNoz, OpenObserve and the
+		// rest from the top-level field. Set both so every provider runs it.
+		req.Instant = true
+		req.Request = map[string]any{"instant": true}
+		req.StepInterval = 0
+	}
+	response, err := promQueryMetrics(*nbRequestContext.Ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("executePromQl: metrics query: %w", err)
 	}
@@ -1429,11 +1485,7 @@ func (m MetricsListTool) Call(nbRequestContext core.NbToolContext, input core.NB
 	// Only add a reference if there are results to show
 	var refs []core.NBToolResponseReference
 	if len(deduped) > 0 {
-		refLabel := "Query Prometheus"
-		if strings.EqualFold(provider, "datadog") {
-			refLabel = "Query Datadog Metrics"
-		}
-		refs = []core.NBToolResponseReference{core.GetNudgebeeUIReferenceForClusterDetails(nbRequestContext, []string{"monitoring", "query"}, refLabel, map[string]string{"tab": "4", "subtab": "2"}, query)}
+		refs = metricsQueryReferences(nbRequestContext, provider, query)
 	}
 
 	result := core.NBToolResponse{
@@ -1837,11 +1889,7 @@ func (m ListMetricsLabelsTool) Call(nbRequestContext core.NbToolContext, input c
 	// Only add a reference if there are labels to show
 	var labelRefs []core.NBToolResponseReference
 	if len(labelsResponse.Labels) > 0 {
-		refLabel := "Query Prometheus"
-		if strings.EqualFold(provider, "datadog") {
-			refLabel = "Query Datadog Metrics"
-		}
-		labelRefs = []core.NBToolResponseReference{core.GetNudgebeeUIReferenceForClusterDetails(nbRequestContext, []string{"monitoring", "query"}, refLabel, map[string]string{"tab": "4", "subtab": "2"}, query)}
+		labelRefs = metricsQueryReferences(nbRequestContext, provider, query)
 	}
 
 	return core.NBToolResponse{
@@ -1968,6 +2016,26 @@ func filterAndCapLabelValues(raw []core.ObservabilityMetricsLabelValue, filter s
 	return values, matched, false
 }
 
+// labelValuesProviderParams builds the provider request for metrics_label_values:
+// ES takes its index pattern as metric_name, others the metric. ScienceLogic SL1
+// can hold thousands of devices, more than the value cap: the filter has to be
+// applied on SL1, or a device past the cap could never be found. The local filter
+// that follows then sees only matches.
+func labelValuesProviderParams(provider, metric, filter, esIndex string) map[string]any {
+	params := map[string]any{}
+	if strings.EqualFold(provider, "ES") {
+		if esIndex != "" {
+			params["metric_name"] = esIndex
+		}
+	} else if metric != "" {
+		params["metric_name"] = metric
+	}
+	if strings.EqualFold(provider, "sciencelogic") && filter != "" {
+		params["filter"] = filter
+	}
+	return params
+}
+
 func (m ListMetricsLabelValuesTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCallRequest) (core.NBToolResponse, error) {
 	originAccountID := nbRequestContext.AccountId
 	nbRequestContext = nbRequestContext.ForTarget()
@@ -2035,13 +2103,14 @@ func (m ListMetricsLabelValuesTool) Call(nbRequestContext core.NbToolContext, in
 	// `index_not_found_exception: no such index [aws.rds.cpu.total.pct]`. Reproduced
 	// on dev account 25f42d26 on 2026-08-26. ListMetricsLabelsTool already resolves
 	// this the same way; this tool was the outlier.
-	var extraRequest []map[string]any
+	esIndex := ""
 	if strings.EqualFold(provider, "ES") {
-		if idxPattern := getESMetricIndexPattern(nbRequestContext, m.DefaultIndex); idxPattern != "" {
-			extraRequest = append(extraRequest, map[string]any{"request": map[string]any{"metric_name": idxPattern}})
-		}
-	} else if metric != "" {
-		extraRequest = append(extraRequest, map[string]any{"request": map[string]any{"metric_name": metric}})
+		esIndex = getESMetricIndexPattern(nbRequestContext, m.DefaultIndex)
+	}
+	providerParams := labelValuesProviderParams(provider, metric, filter, esIndex)
+	var extraRequest []map[string]any
+	if len(providerParams) > 0 {
+		extraRequest = append(extraRequest, map[string]any{"request": providerParams})
 	}
 
 	valuesResponse, err := services_server.ListMetricsSeriesLabelValues(
@@ -2165,7 +2234,7 @@ func (s SearchMetricsTool) Call(nbRequestContext core.NbToolContext, input core.
 
 	results := knowledge.QueryRAG(
 		nbRequestContext.UserId, nbRequestContext.AccountId, query,
-		"prometheus", 5,
+		"prometheus", searchMetricsLimit,
 		nbRequestContext.ConversationId, nbRequestContext.MessageId, nbRequestContext.ParentAgentId, true,
 	)
 
@@ -2177,7 +2246,7 @@ func (s SearchMetricsTool) Call(nbRequestContext core.NbToolContext, input core.
 	}
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Found %d matching metrics:\n\n", len(results))
+	sb.WriteString(searchMetricsHeader(len(results)))
 	for i, result := range results {
 		var doc map[string]any
 		if err := json.Unmarshal([]byte(result.Document), &doc); err != nil {
@@ -2214,6 +2283,19 @@ func (s SearchMetricsTool) Call(nbRequestContext core.NbToolContext, input core.
 		Data:   sb.String(),
 		Status: core.NBToolResponseStatusSuccess,
 	}, nil
+}
+
+// searchMetricsLimit is how many semantic matches search_metrics returns.
+const searchMetricsLimit = 5
+
+// searchMetricsHeader opens the search_metrics result. Semantic search returns
+// only the closest matches and no total, so a full page says more may exist and
+// points to the keyword tool, which can list every matching name.
+func searchMetricsHeader(found int) string {
+	if found < searchMetricsLimit {
+		return fmt.Sprintf("Found %d matching metrics:\n\n", found)
+	}
+	return fmt.Sprintf("Note: showing the top %d matching metrics; more may exist. Refine the description, or use metrics_list with a keyword to list every matching metric name.\n\n", searchMetricsLimit)
 }
 
 func getESMetricIndexPattern(nbRequestContext core.NbToolContext, defaultIndex string) string {

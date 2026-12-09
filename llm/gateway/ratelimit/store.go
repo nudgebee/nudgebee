@@ -18,8 +18,13 @@ type CounterStore interface {
 	// limits, whose delta is only known after the response.
 	Get(ctx context.Context, key string) (int64, error)
 	// Add unconditionally increments key by delta, setting ttl on create. Used to
-	// reconcile token/cost counters post-response.
+	// reconcile token/cost counters post-response. A negative delta (a refunded hold)
+	// never takes the counter below 0.
 	Add(ctx context.Context, key string, delta int64, ttl time.Duration) error
+	// Reserve atomically holds min(want, capVal-current) when current < capVal, setting
+	// ttl on create, and adds the same to HeldKey(key). Returns ok=false (holding nothing)
+	// when the counter is already at cap.
+	Reserve(ctx context.Context, key string, want, capVal int64, ttl time.Duration) (held int64, ok bool, err error)
 }
 
 // --- in-memory (single-pod dev fallback) ---
@@ -74,6 +79,25 @@ func (s *memStore) Add(_ context.Context, key string, delta int64, ttl time.Dura
 	if e, ok := s.m[key]; ok && now.Before(e.expires) {
 		exp = e.expires // keep the original window expiry
 	}
-	s.m[key] = memEntry{val: c + delta, expires: exp}
+	s.m[key] = memEntry{val: max(c+delta, 0), expires: exp}
 	return nil
+}
+
+func (s *memStore) Reserve(_ context.Context, key string, want, capVal int64, ttl time.Duration) (int64, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	c := s.cur(key, now)
+	if c >= capVal {
+		return 0, false, nil
+	}
+	h := min(max(want, 0), capVal-c)
+	exp := now.Add(ttl)
+	if e, ok := s.m[key]; ok && now.Before(e.expires) {
+		exp = e.expires
+	}
+	s.m[key] = memEntry{val: c + h, expires: exp}
+	hk := HeldKey(key)
+	s.m[hk] = memEntry{val: s.cur(hk, now) + h, expires: exp}
+	return h, true, nil
 }

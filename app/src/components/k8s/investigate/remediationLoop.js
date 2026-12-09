@@ -105,6 +105,13 @@ export function dedupeSentences(value) {
 // the server uses). With none, the person can ask for one.
 export const planExists = (res) => planOptions(res).length > 0 || !!trimmed(res?.root_cause) || !!trimmed(res?.summary);
 
+// errorFirstLine is the first line of a run's error that says something: not blank, not the "[account: …]" tag.
+const errorFirstLine = (value) =>
+  trimmed(value)
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l && !/^\[account: .*\]$/.test(l)) || '';
+
 const commandLine = (value) => {
   const first = trimmed(value).split('\n')[0];
   return trimmed(value).includes('\n') ? `${first} …` : first;
@@ -214,6 +221,102 @@ export const optionDescription = (action) => {
   return description && optionTitle(action) !== description ? description : '';
 };
 
+// ── Steps in order (after) ──
+// An option's `after` names the option (by its action) that must be applied first; options without one are
+// alternatives (llm-server RemediationAction.After). Options linked this way form a chain of steps.
+
+// prevStepOf is, per option (from 0), the index of the option it comes after, or -1. An after naming an id two
+// options share names neither.
+const prevStepOf = (options) => {
+  const ids = options.map((a) => trimmed(a?.action));
+  return options.map((a, i) => {
+    const after = trimmed(a?.after);
+    const j = after ? ids.indexOf(after) : -1;
+    return j === i || ids.lastIndexOf(after) !== j ? -1 : j;
+  });
+};
+
+// planSteps is, per option (from 0), its place in a chain of two or more steps: {step, of, prev} (prev is the option
+// number it comes after, 0 for the first step), or null for an option on its own. A loop of afters is no chain, nor
+// is a tree (two options after the same one are alternatives sharing a prerequisite, not steps in one order).
+export function planSteps(options) {
+  const prev = prevStepOf(options);
+  const place = options.map((_, i) => {
+    const seen = new Set([i]);
+    let depth = 0;
+    let at = i;
+    while (prev[at] >= 0) {
+      at = prev[at];
+      if (seen.has(at)) return null;
+      seen.add(at);
+      depth += 1;
+    }
+    return { root: at, depth };
+  });
+  const length = {};
+  const members = {};
+  place.forEach((p) => {
+    if (!p) return;
+    length[p.root] = Math.max(length[p.root] || 0, p.depth + 1);
+    members[p.root] = (members[p.root] || 0) + 1;
+  });
+  // One step per depth, else it branches somewhere.
+  const chain = (p) => p && members[p.root] > 1 && members[p.root] === length[p.root];
+  return place.map((p, i) => (chain(p) ? { step: p.depth + 1, of: length[p.root], prev: p.depth ? prev[i] + 1 : 0, chain: p.root + 1 } : null));
+}
+
+// nextStepOf is the option (from 1) that comes right after option n in its chain, or 0.
+export function nextStepOf(options, n) {
+  return planSteps(options).findIndex((s) => s && s.prev === n) + 1;
+}
+
+// stepLabel is "Step k of N" for an option (from 1) in a chain, else ''.
+export function stepLabel(options, n) {
+  const s = n >= 1 ? planSteps(options)[n - 1] : null;
+  return s ? `Step ${s.step} of ${s.of}` : '';
+}
+
+// nextStepOffer is the step (from 1) offered once option n's attempt ended in phase `phaseKey` (runPhase), or 0: the
+// step right after it, once the follow-up settled and did not find the alert fixed. After a mitigation it is offered
+// whatever the follow-up found: buying time leaves the cause in place.
+const SETTLED_PHASES = ['fixed', 'cleared_before_change', 'not_fixed', 'unclear', 'checked', 'needs_human'];
+export function nextStepOffer(options, n, phaseKey) {
+  const next = n >= 1 ? nextStepOf(options, n) : 0;
+  if (!next || !SETTLED_PHASES.includes(phaseKey)) return 0;
+  const mitigation = trimmed(options[n - 1]?.kind).toLowerCase() === 'mitigation';
+  return mitigation || !['fixed', 'cleared_before_change'].includes(phaseKey) ? next : 0;
+}
+
+// stepNote is what the plan says beside option n (from 1) once option `chosen` is under way: 'next' (the step
+// offered next), 'tried' (run in an earlier attempt), 'not run' (an earlier step of the chosen one's chain that never
+// ran), 'after step k' (a later step), or 'not chosen' (an alternative).
+export function stepNote({ options, n, chosen, next = 0, tried = [] }) {
+  if (n === next) return 'next';
+  if (tried.includes(n)) return 'tried';
+  const steps = planSteps(options);
+  const s = steps[n - 1];
+  const c = steps[chosen - 1];
+  if (!s || !c || s.chain !== c.chain) return 'not chosen';
+  return s.step < c.step ? 'not run' : `after step ${s.step - 1}`;
+}
+
+// triedOptions is every plan option (from 1) a recorded run carried out on the shown plan.
+export const triedOptions = (res, rows) => [
+  ...new Set(
+    attemptRuns(rows)
+      .filter((r) => readData(r).slot !== 'rollback')
+      .map((r) => runOption(res, r))
+      .filter(Boolean)
+  ),
+];
+
+// pickableStep: an option a person can start with — one on its own, a chain's first step, or a step whose previous
+// step only buys time (a fix need not wait for a silence).
+export function pickableStep(options, n) {
+  const s = planSteps(options)[n - 1];
+  return !s || !s.prev || trimmed(options[s.prev - 1]?.kind).toLowerCase() === 'mitigation';
+}
+
 // ── Changes no command applies (required_change) ──
 // A fix whose change is made in code, a deployment source, infrastructure, a dependency or a process carries
 // required_change {where, target, change, repo?, reason?} and no command. A code change with a repository can be
@@ -250,10 +353,18 @@ export function repoChangeOf(action) {
 }
 
 // optionRepoOf is how option n's repository is known (loop.option_repos, llm-server optionRepos): {repo, known} with
-// known 'workload' (the workload comes from it), 'integration' (a connected repository) or '' (none known).
+// known 'workload' (the workload comes from it), 'integration' (a connected repository) or '' (none known). When the
+// server read that repository's files: targetMissing (the target is in none of them, on branch targetRef) and
+// otherEnvs (the same file for another environment, also in the repository).
 export function optionRepoOf(loop, n) {
   const found = (Array.isArray(loop?.option_repos) ? loop.option_repos : []).find((r) => Number(r?.option) === n);
-  return { repo: trimmed(found?.repo), known: trimmed(found?.known) };
+  return {
+    repo: trimmed(found?.repo),
+    known: trimmed(found?.known),
+    targetMissing: found?.target_found === false,
+    targetRef: trimmed(found?.target_ref),
+    otherEnvs: (Array.isArray(found?.other_envs) ? found.other_envs : []).map(trimmed).filter(Boolean),
+  };
 }
 
 // automationOf is the account's own automation an option runs (#42459): {id, name, inputs: [[key, text]]}, or null.
@@ -386,19 +497,30 @@ export const runApprover = (row) => {
   return (row?.resolver_type === 'User' && trimmed(row?.resolver_display_name)) || trimmed(data.approved_by);
 };
 
+// A change a person made with no command is keyed "change:<action>" (llm-server operatorStepRef): a key, not a command.
 const runCommand = (row) => {
   const data = readData(row);
-  return trimmed(data.command) || (row?.type === 'CommandExecution' ? trimmed(row?.type_reference_id) : '');
+  const ref = row?.type === 'CommandExecution' ? trimmed(row?.type_reference_id) : '';
+  return trimmed(data.command) || (ref.startsWith('change:') ? '' : ref);
 };
 
-// runOptionTitle is the plan option a run carried out, in words, or '' when the run names none on this plan.
+// runOptionTitle is the plan option a run carried out, in words, or '' when the run names none on this plan. A step
+// decided on the tab ("I ran it", Mark fixed) names its step ("1:apply" is option 2) rather than an option.
 export function runOptionTitle(res, row) {
+  const option = runOption(res, row);
+  return option ? optionTitle(planOptions(res)[option - 1]) : '';
+}
+
+// runOption is the plan option (from 1) a run carried out, or 0.
+export function runOption(res, row) {
   const data = readData(row);
   const options = planOptions(res);
-  const option = Number(data.option);
-  if (!Number.isInteger(option) || option < 1 || option > options.length) return '';
-  if (trimmed(data.plan_version) && trimmed(res?.plan_version) && data.plan_version !== res.plan_version) return '';
-  return optionTitle(options[option - 1]);
+  // Only an apply step names its option: a rollback ("0:rollback") is told as "Rollback", not as the fix it undoes.
+  const step = /^(\d+):apply$/.exec(trimmed(data.step));
+  const option = Number(data.option) || (step ? Number(step[1]) + 1 : NaN);
+  if (!Number.isInteger(option) || option < 1 || option > options.length) return 0;
+  if (trimmed(data.plan_version) && trimmed(res?.plan_version) && data.plan_version !== res.plan_version) return 0;
+  return option;
 }
 
 // summaryStatusLine is the "Status" line of a follow-up's markdown summary, as plain text on one line ('' when the
@@ -494,6 +616,8 @@ export function runPhase(row) {
   }
   const data = readData(row);
   const f = data.followup || {};
+  // Refused for lack of permission (llm-server markRefusal): the step is the person's to run, whatever the re-check said.
+  if (row.status === 'Failed' && data.refused === true) return { key: 'refused', reason: trimmed(data.refused_reason) };
   if (f.verdict) return { key: f.verdict, reason: plainReason(f.verdict_reason), at: f.verdict_at || '' };
   if (row.status === 'Failed') return { key: 'not_fixed', reason: plainReason('change_failed') };
   if (f.done_at) {
@@ -515,6 +639,7 @@ export const RESULT_CHIP = {
   not_fixed: { text: 'Not fixed', tone: 'critical' },
   unclear: { text: 'Couldn’t confirm', tone: 'warning' },
   needs_human: { text: 'Needs you', tone: 'warning' },
+  refused: { text: 'Refused', tone: 'warning' },
   checked: { text: 'Checked by {assistant}', tone: 'neutral' },
   running: { text: 'Running', tone: 'info' },
   checking: { text: 'Checking', tone: 'info' },
@@ -537,8 +662,10 @@ export function attemptsOf(res, rows, assistant = 'The assistant') {
     const phase = runPhase(r);
     const command = runCommand(r);
     const prUrl = r.type === 'PullRequest' && /^https?:\/\//.test(trimmed(r.type_reference_id)) ? trimmed(r.type_reference_id) : '';
+    // A step of a chain says which: "Step 1 of 6 · Disable …".
+    const step = stepLabel(planOptions(res), runOption(res, r));
     const title =
-      runOptionTitle(res, r) ||
+      (runOptionTitle(res, r) && [step, runOptionTitle(res, r)].filter(Boolean).join(' · ')) ||
       (r.type === 'PullRequest'
         ? 'PR raised'
         : r.type === 'WorkflowExecution' || data.tool === 'automation' || data.kind === 'automation'
@@ -569,7 +696,8 @@ export function attemptsOf(res, rows, assistant = 'The assistant') {
 }
 
 // planChanges turns plan.revision.changes ("Added: scale_to_zero, restore_image", "Removed: update_image") into
-// chips: a sign and the action's title where the slug names one of the plan's actions, else the slug in words.
+// chips: a sign and the action's title where the slug names one of the plan's actions, else the slug in words. A
+// step the server matched to a removed one under a new name ("Reworded: …") reads as reworded, not as − and +.
 export function planChanges(res) {
   const rev = res?.revision || {};
   const options = planOptions(res);
@@ -577,22 +705,23 @@ export function planChanges(res) {
     const action = options.find((a) => trimmed(a?.action) === slug);
     return action ? optionTitle(action) : capitalize(slug.replace(/[-_]+/g, ' '));
   };
-  const SIGN = { added: '+', removed: '−', changed: '~' };
+  const SIGN = { added: '+', removed: '−', changed: '~', reworded: '~' };
   const out = [];
   (Array.isArray(rev.changes) ? rev.changes : [])
     .map(trimmed)
     .filter(Boolean)
     .forEach((change) => {
-      const m = /^(added|removed|changed)\s*:\s*(.+)$/i.exec(change);
+      const m = /^(added|removed|changed|reworded)\s*:\s*(.+)$/i.exec(change);
       if (!m) {
         out.push({ sign: '', text: change });
         return;
       }
+      const verb = m[1].toLowerCase();
       m[2]
         .split(',')
         .map(trimmed)
         .filter(Boolean)
-        .forEach((slug) => out.push({ sign: SIGN[m[1].toLowerCase()], text: titleOf(slug) }));
+        .forEach((slug) => out.push({ sign: SIGN[verb], text: verb === 'reworded' ? `Reworded: ${titleOf(slug)}` : titleOf(slug) }));
     });
   return out;
 }
@@ -684,15 +813,55 @@ export function alertEpisodes(loop) {
   return episodes;
 }
 
+// spanText is a duration in words, rounded: "40 min", "12 h", "3 days".
+export function spanText(ms) {
+  const min = Math.max(1, Math.round(ms / 60000));
+  if (min < 90) return `${min} min`;
+  const h = Math.round(min / 60);
+  return h < 48 ? `${h} h` : `${Math.round(h / 24)} days`;
+}
+
+// sinceMerge is what the alert's own firings say about a merged pull request, since the tab cannot see the deploy:
+// firedAgainAt (the first episode that started after the merge), stillFiring (an episode open since before the
+// merge), quietMs (how long it has been quiet since the merge or its last clear, whichever is later), typicalGapMs
+// (the median gap between episode starts before the merge, 0 with fewer than three episodes) and stoppedBeforeMs (how
+// long before the merge it had already cleared). Null without a merge time or any firing.
+export function sinceMerge(mergedAt, loop, now = Date.now()) {
+  const at = timeOf(mergedAt);
+  const episodes = alertEpisodes(loop);
+  if (!at || !episodes.length) return null;
+  const startOf = (e) => timeOf(e.firings[0].starts_at) || 0;
+  const after = episodes.find((e) => startOf(e) > at);
+  const before = episodes.filter((e) => startOf(e) <= at);
+  const starts = before.map(startOf);
+  const gaps = starts
+    .slice(1)
+    .map((s, i) => s - starts[i])
+    .sort((a, b) => a - b);
+  const last = before[before.length - 1];
+  const stillFiring = Boolean(last && !last.ended);
+  return {
+    firedAgainAt: after ? after.firings[0].starts_at : '',
+    stillFiring,
+    quietMs: after || stillFiring ? 0 : now - Math.max(at, last?.endedAt || 0),
+    typicalGapMs: gaps.length >= 2 ? gaps[Math.floor(gaps.length / 2)] : 0,
+    stoppedBeforeMs: last?.ended && last.endedAt < at ? at - last.endedAt : 0,
+  };
+}
+
 // cameBackOf says whether the alert came back after a run: the alert cleared after the change (an episode ended after
 // the run), and a new episode started after it. {firedAt, minutes (from the run), cause} or null. loop.refire_after_run
 // describes only the newest run, so it gives the cause (and the server's minutes) only for that run; without
 // loop.firings it is the only source.
 export function cameBackOf(row, loop, episodes = alertEpisodes(loop)) {
-  if (!row) return null;
+  // A run that failed changed nothing, so the alert cannot come back after it.
+  if (!row || row.status === 'Failed') return null;
+  // A pull request changes nothing until it merges: it is judged from its merge, and an unmerged one not at all.
+  const pr = prOf(row);
+  if (pr && (pr.state !== 'merged' || !pr.endedAt)) return null;
   const refire = loop?.refire_after_run;
   const match = refire?.run_id && String(refire.run_id) === String(row.id);
-  const ran = timeOf(row.created_at) || 0;
+  const ran = timeOf(pr ? pr.endedAt : row.created_at) || 0;
   let firedAt = '';
   if (episodes.length) {
     const i = episodes.findIndex(
@@ -737,6 +906,11 @@ function alertRows(loop, toldAt = [], firstFiredAt = '') {
     const first = ep.firings[0];
     const n = ep.firings.length;
     const last = ep.firings[n - 1];
+    // A repeat of an alert that is still firing (Alertmanager re-sends it) keeps the alert's start, so when every
+    // firing shares one start a range of starts reads "00:54–00:54", as if all fired in one minute (#44095): say
+    // how many times it was sent instead.
+    const oneStart = (timeOf(last.starts_at) || 0) - (timeOf(first.starts_at) || 0) < 60000;
+    const count = oneStart ? `sent ${n} times` : `${n} alerts ${clockOnly(first.starts_at)}–${clockOnly(last.starts_at)}`;
     if (i === 0 && cut) {
       out.push({
         type: 'alert',
@@ -744,7 +918,7 @@ function alertRows(loop, toldAt = [], firstFiredAt = '') {
         kind: 'still',
         at: first.starts_at,
         eventId: trimmed(last.event_id),
-        text: n > 1 ? `Firing · ${n} alerts ${clockOnly(first.starts_at)}–${clockOnly(last.starts_at)}` : 'Firing',
+        text: n > 1 ? `Firing · ${count}` : 'Firing',
       });
     } else if (i === 0) {
       out.push({
@@ -753,7 +927,7 @@ function alertRows(loop, toldAt = [], firstFiredAt = '') {
         kind: 'fired',
         at: first.starts_at,
         eventId: trimmed(first.event_id),
-        text: n > 1 ? `Alert fired · still firing, ${n} alerts ${clockOnly(first.starts_at)}–${clockOnly(last.starts_at)}` : 'Alert fired',
+        text: n > 1 ? `Alert fired · still firing, ${count}` : 'Alert fired',
         first: true,
       });
     } else {
@@ -775,7 +949,7 @@ function alertRows(loop, toldAt = [], firstFiredAt = '') {
           kind: 'still',
           at: ep.firings[1].starts_at,
           eventId: trimmed(last.event_id),
-          text: `Still firing since ${clockOnly(first.starts_at)} · ${n} alerts`,
+          text: `Still firing since ${clockOnly(first.starts_at)} · ${oneStart ? `sent ${n} times` : `${n} alerts`}`,
         });
       }
     }
@@ -883,14 +1057,22 @@ export function timelineOf({ res, rows, labels, loop, nbStatus, pending = {}, as
         live: running,
       });
     } else if (r.status === 'Failed') {
-      steps.push({ key: 'ran', icon: 'ran', tone: 'critical', text: ranText('Failed'), command: full, at: r.updated_at || r.created_at || '' });
+      steps.push({
+        key: 'ran',
+        icon: 'ran',
+        tone: 'critical',
+        text: ranText(data.refused === true ? 'Refused' : 'Failed'),
+        command: full,
+        detail: trimmed(data.refused_reason) || errorFirstLine(data.error),
+        at: r.updated_at || r.created_at || '',
+      });
     } else if (r.status === 'Success' || r.status === 'Unknown') {
       steps.push({
         key: 'ran',
         icon: 'ran',
         tone: exit ? 'critical' : '',
-        // A change a person made outside (no command): marked done, not run.
-        text: data.manual === true && !full ? 'Marked done' : ranText('Ran'),
+        // A change a person made, with or without its command, is marked done: NudgeBee did not run it.
+        text: data.manual === true ? `Marked done${summary ? ` · ${summary}` : ''}` : ranText('Ran'),
         command: full,
         at: r.updated_at || r.created_at || '',
       });
@@ -910,7 +1092,7 @@ export function timelineOf({ res, rows, labels, loop, nbStatus, pending = {}, as
       );
     }
     if (f.verdict) {
-      const why = plainReason(f.verdict_reason);
+      const why = data.refused === true ? `${assistant} wasn’t allowed to make the change` : plainReason(f.verdict_reason);
       steps.push({
         key: 'recheck',
         icon: VERDICT_ICON[f.verdict] || 'check',

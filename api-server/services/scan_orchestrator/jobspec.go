@@ -30,7 +30,7 @@ type JobSpec struct {
 	HostNetwork bool `json:"host_network,omitempty"`
 
 	// NodeName pins the Job's pod to a node (bypassing the scheduler). image_scanner
-	// sets it to the node where the target image is already pulled so a `trivy fs`
+	// sets it to the node where the target image is already pulled so a `trivy rootfs`
 	// rootfs scan can reuse the node-local image and skip the registry.
 	NodeName string `json:"node_name,omitempty"`
 

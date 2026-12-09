@@ -1,4 +1,15 @@
-import { KB_FORMAT_PDF, KB_FORMAT_TEXT, MAX_UPLOAD_BYTES, arrayBufferToBase64, isPdfFile, isTextFile } from '../kbUploadFormat';
+import {
+  DEFAULT_KB_LIMITS,
+  KB_FORMAT_PDF,
+  KB_FORMAT_TEXT,
+  MAX_UPLOAD_BYTES,
+  arrayBufferToBase64,
+  formatBytes,
+  isPdfFile,
+  isTextFile,
+  pdfUploadLimit,
+  textBytes,
+} from '../kbUploadFormat';
 
 const fileOf = (name: string, type: string): File => ({ name, type } as File);
 
@@ -70,5 +81,34 @@ describe('kbUploadFormat', () => {
     expect(KB_FORMAT_TEXT).toBe('text');
     expect(KB_FORMAT_PDF).toBe('pdf');
     expect(MAX_UPLOAD_BYTES).toBe(5 * 1024 * 1024);
+  });
+
+  describe('server limits', () => {
+    it('falls back to llm-server defaults', () => {
+      expect(DEFAULT_KB_LIMITS).toEqual({ maxSizeBytes: 10 * 1024 * 1024, maxSkillSizeBytes: 64 * 1024, readBytes: 16384 });
+    });
+
+    it('measures text in UTF-8 bytes, as the server stores it', () => {
+      expect(textBytes('abc')).toBe(3);
+      expect(textBytes('Ω')).toBe(2);
+      expect(textBytes('€')).toBe(3);
+      expect(textBytes('😀')).toBe(4);
+      expect(textBytes('\ud83d')).toBe(3);
+      expect(textBytes('a😀Ωz')).toBe(new Blob(['a😀Ωz']).size);
+      expect(textBytes(undefined)).toBe(0);
+      expect(textBytes(null)).toBe(0);
+    });
+
+    it('keeps a PDF within the server cap after base64 inflation', () => {
+      expect(pdfUploadLimit(10 * 1024 * 1024)).toBe(MAX_UPLOAD_BYTES);
+      expect(pdfUploadLimit(4 * 1024 * 1024)).toBe(3 * 1024 * 1024);
+    });
+
+    it('formats sizes for people', () => {
+      expect(formatBytes(10 * 1024 * 1024)).toBe('10 MB');
+      expect(formatBytes(8192)).toBe('8 KB');
+      expect(formatBytes(1536)).toBe('1.5 KB');
+      expect(formatBytes(12)).toBe('12 bytes');
+    });
   });
 });

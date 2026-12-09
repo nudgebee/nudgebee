@@ -2882,6 +2882,10 @@ func (p *TemplatedEventBridgeProcessor) Process(ctx providers.CloudProviderConte
 				for k, v := range enrichment.Labels {
 					provEvent.Labels[k] = v
 				}
+				// Stored as the poll stores the same alarm (metricAlarmEvent).
+				if enrichment.ScalingAlarm {
+					provEvent.EventSeverity = providers.EventSeverityInfo
+				}
 				// Readers of a polled alarm find these at the top of the raw event.
 				if provEvent.Raw != nil {
 					if evaluation.HasThreshold {

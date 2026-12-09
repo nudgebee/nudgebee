@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"nudgebee/services/common"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 )
@@ -57,6 +58,41 @@ func maySuspend(sc *security.SecurityContext, manager *database.DatabaseManager,
 		return false, err
 	}
 	return !isAdmin, nil
+}
+
+// errSharedAccountStatus refuses an organisation admin's status change on a
+// person who also belongs to another organisation.
+var errSharedAccountStatus = common.ErrorUnauthorized(
+	"This person also belongs to another organisation, and their status applies there too, so it can't be changed from here. Contact support to change it.")
+
+// statusChangeReachesOtherTenants reports whether setting userId's status to
+// `status` would change it for a person who also belongs to an organisation
+// other than tenantId. users.status is one value for the whole account: sign-in
+// refuses a suspended account in every organisation, and suspending ends all of
+// its sessions. Because adding an existing account needs no acceptance, an admin
+// could otherwise add anyone and then lock them out of every organisation, or
+// reinstate someone another organisation suspended (#43888). This is a stopgap
+// until suspension is per organisation. A status equal to the current one is not
+// a change, so the profile editor, which always sends `status`, still saves a
+// name. A target outside tenantId reports false, and the caller's own
+// tenant-scoped lookup answers "not found" for it as before.
+func statusChangeReachesOtherTenants(manager *database.DatabaseManager, tenantId, userId, status string) (bool, error) {
+	var row struct {
+		Status string `db:"status"`
+		Shared bool   `db:"shared"`
+	}
+	err := manager.Db.Get(&row, `SELECT u.status::text AS status,
+			EXISTS (SELECT 1 FROM tenant_users o WHERE o."user" = u.id AND o.tenant <> tu.tenant) AS shared
+		FROM users u
+		JOIN tenant_users tu ON tu."user" = u.id AND tu.tenant = $1
+		WHERE u.id = $2`, tenantId, userId)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return row.Shared && !strings.EqualFold(row.Status, status), nil
 }
 
 // syncableRole reports whether role sync (SyncUserRoles) may write role as a

@@ -35,12 +35,13 @@ const runNotStartedTail = " No execution was created, so there is no execution I
 // with. The gate sends it inside the error message —
 // "workflow is not available to the AI assistant (not_active)" — and no
 // separate field carries it, so the message is the contract.
-var aiGateCode = regexp.MustCompile(`\((no_user|not_enabled|not_opted_in|not_active|no_manual_trigger)\)`)
+var aiGateCode = regexp.MustCompile(`\((no_user|not_enabled|not_opted_in|not_active|no_manual_trigger|dry_run_off)\)`)
 
 // runToolNames are the built-in tools that start an automation run. Each
 // AI-invocable automation is also a tool of its own, named with
-// automationToolPrefix.
-var runToolNames = []string{ToolWorkflowTrigger, ToolWorkflowExecutionRetrigger}
+// automationToolPrefix. A dry run is one: most tasks do not honour dry-run,
+// so its steps run for real.
+var runToolNames = []string{ToolWorkflowTrigger, ToolWorkflowExecutionRetrigger, ToolWorkflowDryRun}
 
 // RunToolNames returns the built-in tools that start an automation run.
 func RunToolNames() []string { return append([]string(nil), runToolNames...) }
@@ -97,6 +98,8 @@ func runNotStartedReason(status int, body string) string {
 				return "its live version has no manual trigger, so it cannot be run on request"
 			case "no_user":
 				return "the request has no identified user to run it as"
+			case "dry_run_off":
+				return "dry runs from the AI assistant are turned off in this tenant (most steps would run for real); the user can dry-run it from the automation editor instead"
 			}
 		}
 	}

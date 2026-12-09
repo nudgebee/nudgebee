@@ -286,6 +286,9 @@ export const getCloudProviderLabel = (cloudProvider: string) => {
     case 'ORION':
       label = 'SolarWinds Platform (Orion)';
       break;
+    case 'SCIENCELOGIC':
+      label = 'ScienceLogic SL1';
+      break;
     case 'OTEL':
       label = 'OpenTelemetry';
       break;
@@ -318,6 +321,9 @@ export const getCloudProviderLabel = (cloudProvider: string) => {
       break;
     case 'ORION_WEBHOOK':
       label = 'SolarWinds Platform (Orion) Webhook';
+      break;
+    case 'SCIENCELOGIC_WEBHOOK':
+      label = 'ScienceLogic SL1 Webhook';
       break;
     case 'WORKFLOW_WEBHOOK':
       label = 'Automation Webhook';

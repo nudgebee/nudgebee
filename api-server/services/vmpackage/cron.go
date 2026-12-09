@@ -284,7 +284,7 @@ func resolveDiscoveryDatasourceKey(dbms *database.DatabaseManager, integrationID
 // created_by/business_unit/etc.) works against the live schema. meta carries
 // PrivateIpAddress so resolveResourceIP (resource_match.go) has a uniform
 // way to recover a resource's IP regardless of which path created it.
-func findOrCreateVMResource(dbms *database.DatabaseManager, tenantID, accountID, ip string) (string, error) {
+func findOrCreateVMResource(dbms *database.DatabaseManager, tenantID, accountID, ip, source string) (string, error) {
 	resourceID := vmResourceIDPrefix + ip
 
 	var id string
@@ -295,7 +295,7 @@ func findOrCreateVMResource(dbms *database.DatabaseManager, tenantID, accountID,
 		return id, nil
 	}
 
-	meta, err := json.Marshal(map[string]string{"PrivateIpAddress": ip, "nb_source": "vmpackage"})
+	meta, err := json.Marshal(map[string]string{"PrivateIpAddress": ip, "nb_source": source})
 	if err != nil {
 		return "", fmt.Errorf("vmpackage: marshal meta for %s: %w", resourceID, err)
 	}
@@ -408,6 +408,13 @@ func ScanDiscoveryDatasource(ctx *security.RequestContext, dbms *database.Databa
 	// propagated here — one bad host must not block the rest of the sweep.
 	resolved := resolveTargets(tenantCtx.GetLogger(), dbms, ds.TargetAccountID, ds.AccountID, ds.TenantID, hosts)
 
+	// Reachable SSH hosts are listed before, and independently of, the
+	// inventory below: a datasource without a content pack, or whose
+	// inventory batch fails, must still show what it can reach.
+	if n := recordSweptSSHHosts(tenantCtx.GetLogger(), dbms, ds, datasourceKey, hosts, resolved); n > 0 {
+		tenantCtx.GetLogger().Info("vmpackage: recorded swept ssh hosts", "recorded", n)
+	}
+
 	if !slices.Contains(ds.Labels.Actions, "discovery_inventory") || len(ds.Labels.PackVersions) == 0 {
 		// Sweep-only datasource (no SSH creds/pack key configured yet) — there's
 		// nothing to inventory. Presence (and, when associated, identity) on
@@ -477,7 +484,7 @@ func scanTargetSafely(tenantCtx *security.RequestContext, dbms *database.Databas
 		// associated yet — fall back to the bare vm-<ip> placeholder under
 		// the agent's own account, exactly as before this change.
 		var err error
-		cloudResourceID, err = findOrCreateVMResource(dbms, ds.TenantID, ds.AccountID, target.Host)
+		cloudResourceID, err = findOrCreateVMResource(dbms, ds.TenantID, ds.AccountID, target.Host, vmSourceInventory)
 		if err != nil {
 			tenantCtx.GetLogger().Error("vmpackage: find-or-create cloud_resourse failed", "host", target.Host, "error", err)
 			return

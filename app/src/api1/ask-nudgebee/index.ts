@@ -603,6 +603,12 @@ const api = {
     if (data.remediation_pick) {
       query.remediation_pick = data.remediation_pick;
     }
+    // Always send explicitly: a conversation can be continued here after
+    // starting in Slack/Teams/Google Chat, where session_id keeps that
+    // platform's shape — so the backend's own guess from session_id would
+    // keep reporting the old platform. Sending "web" here wins over that
+    // guess (see NBAgentRequest.Platform).
+    query.platform = 'web';
     query.async = true;
     const response = await queryGraphQL(
       AI_TRIGGER_INVESTIGATE_RESPONSE.replace('__REQUEST__', gqlStringify(query)),
@@ -630,6 +636,9 @@ const api = {
     query.conversation_id = data.conversation_id;
     query.agent_id = data.agent_id;
     query.message_id = data.message_id;
+    // See the matching comment in aiGenerateInvestigate — a follow-up here can
+    // belong to a conversation that started on Slack/Teams/Google Chat.
+    query.platform = 'web';
     query.async = true;
     if (data.resolution) {
       query.resolution = data.resolution;
@@ -897,6 +906,28 @@ const api = {
       return response;
     } catch (error) {
       console.error('failed to save conversation-', error);
+      return null;
+    }
+  },
+  /** The server's step limits ({ max_turns, sub_agent_max_turns }) a custom agent's max steps can lower. */
+  async getAgentDefaults(accountId: string) {
+    if (accountId === 'demo') return null;
+    const GET_AGENT_DEFAULTS = `
+    query GetAgentDefaults {
+      ai_get_agent_defaults(request: __WHERE__) {
+        data
+      }
+    }
+    `;
+    try {
+      const response = await queryGraphQL(
+        GET_AGENT_DEFAULTS.replaceAll('__WHERE__', gqlStringify({ account_id: accountId || '' })),
+        'GetAgentDefaults',
+        {}
+      );
+      return response?.data?.data?.ai_get_agent_defaults?.data ?? null;
+    } catch (error) {
+      console.error('failed to fetch agent defaults', error);
       return null;
     }
   },
@@ -1480,8 +1511,8 @@ const api = {
     const currentWhere: any = {};
     const previousWhere: any = {};
 
-    currentWhere._and = [{ updated_at: { _gte: data.startDate } }, { updated_at: { _lte: data.endDate } }];
-    previousWhere._and = [{ updated_at: { _gte: data.previousStartDate } }, { updated_at: { _lte: data.previousEndDate } }];
+    currentWhere._and = [{ created_at: { _gte: data.startDate } }, { created_at: { _lte: data.endDate } }];
+    previousWhere._and = [{ created_at: { _gte: data.previousStartDate } }, { created_at: { _lte: data.previousEndDate } }];
 
     if (Array.isArray(data.source)) {
       currentWhere.source = { _in: data.source };

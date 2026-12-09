@@ -81,6 +81,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      additional_contexts:
+        repo: ..
     networks:
       - temporal-network
     environment:

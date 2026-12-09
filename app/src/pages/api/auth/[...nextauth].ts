@@ -51,6 +51,7 @@ import { dummyCredsAdminEmail } from '@lib/dummyCredsAdmin';
 import { ldapBindName, ldapSearchFilter } from '@lib/ldapUsername';
 import { getLicenseDetails, SERVICES_SERVER_UNREACHABLE_MSG, type LicenseTier } from '@lib/license';
 import { enrichAuthToken, enrichSession, onReturningOAuthSignIn, onUnknownOAuthSignIn, resolveLicensedTenantUser } from '@lib/authHooks';
+import { recordLoginAudit, recordTenantSwitchAudit, runWithAuthRequest, withLoginFailureAudit } from '@lib/authAudit';
 import { isSuperAdminAccessEnabled, restrictSuperAdmin } from '@lib/superAdminAccess';
 
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
@@ -831,7 +832,7 @@ if (process.env.NEXTAUTH_DUMMY_CREDS_ENABLED == 'true') {
         username: { label: 'Username', type: 'text', placeholder: 'Username' },
         password: { label: 'Password', type: 'password' },
       },
-      async authorize(credentials, _req) {
+      authorize: withLoginFailureAudit('credentials', async (credentials, _req) => {
         const emailPattern = new RegExp('[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+.[a-zA-Z]{2,4}$');
         if (!credentials?.username) {
           throw Error('Invalid Username');
@@ -882,7 +883,7 @@ if (process.env.NEXTAUTH_DUMMY_CREDS_ENABLED == 'true') {
             : '— this provider accepts ANY email with the configured password and bypasses OAuth / LDAP / SSO. Set admin.email (ADMIN_EMAIL) to pin it, or disable NEXTAUTH_DUMMY_CREDS_ENABLED if this is a production deployment.'
         );
         return await getOrCreateBootstrapAdminUser(normalizedUsername);
-      },
+      }),
     })
   );
 }
@@ -909,7 +910,7 @@ if (process.env.NEXTAUTH_LDAP_URI) {
         username: { label: 'Username', type: 'text', placeholder: 'LDAP Username' },
         password: { label: 'Password', type: 'password' },
       },
-      async authorize(credentials, _req) {
+      authorize: withLoginFailureAudit('ldap', async (credentials, _req) => {
         // LDAP availability is gated by NEXTAUTH_LDAP_URI on provider registration
         // above — no further license check needed. Self-hosted deployments
         // (OSS or licensed) configure LDAP via env vars; SaaS deployments don't.
@@ -1055,7 +1056,7 @@ if (process.env.NEXTAUTH_LDAP_URI) {
         }
 
         throw Error('Unable to search user attributes');
-      },
+      }),
     })
   );
 }
@@ -1100,7 +1101,7 @@ if (process.env.TELEPORT_ENABLED == 'true') {
           username: { label: 'Username', type: 'text', placeholder: 'Teleport Username' },
           password: { label: 'Password', type: 'password' },
         },
-        async authorize(_credentials, _req) {
+        authorize: withLoginFailureAudit('teleport', async (_credentials, _req) => {
           const teleportJwt = _req?.headers?.['teleport-jwt-assertion'];
           if (!teleportJwt || typeof teleportJwt !== 'string') {
             throw Error('Unable to find teleport jwt assertion');
@@ -1156,7 +1157,7 @@ if (process.env.TELEPORT_ENABLED == 'true') {
             })) as unknown as NudgebeeUser;
           }
           return await getOrCreateBootstrapAdminUser(normalizedUsername);
-        },
+        }),
       })
     );
   }
@@ -1215,11 +1216,16 @@ async function jwtUpdateTokenOnUpdateTrigger(token: any, session: any, trigger: 
       tenantId = await getTenantIdByName(session.tenantName, userEmail, isSuperAdmin);
       console.log('getTenantIdByName result:', JSON.stringify({ tenantName: session.tenantName, userEmail, isSuperAdmin, tenantId }));
     }
+    const currentTenantId = typeof token.tenant === 'object' ? token.tenant?.id : token.tenant;
+    const fromTenant = { id: currentTenantId, name: typeof token.tenant === 'object' ? token.tenant?.name : undefined };
+    const actorIsSuperAdmin = token.isSuperAdmin || token.isSuperAdminReadonly ? true : undefined;
+    const auditSwitch = (status: 'SUCCESS' | 'FAILURE', toTenant: { id?: string; name?: string }, reason?: string) =>
+      recordTenantSwitchAudit({ status, userId: token.id, email: userEmail, fromTenant, toTenant, reason, isSuperAdmin: actorIsSuperAdmin });
     if (!tenantId) {
       console.log('jwtUpdateTokenOnUpdateTrigger: tenantId is null, aborting switch');
+      auditSwitch('FAILURE', { name: session.tenantName }, 'tenant_not_accessible');
       return;
     }
-    const currentTenantId = typeof token.tenant === 'object' ? token.tenant?.id : token.tenant;
     const response = await listUserTenantRoles(userEmail, tenantId);
     const tenantName = response.tenantName;
     console.log(
@@ -1231,6 +1237,7 @@ async function jwtUpdateTokenOnUpdateTrigger(token: any, session: any, trigger: 
       // roles"; switching on them would move the default tenant in the database
       // while leaving the token on the old one.
       console.warn('jwtUpdateTokenOnUpdateTrigger: tenant-roles lookup failed, aborting switch');
+      auditSwitch('FAILURE', { id: tenantId, name: session.tenantName }, 'role_lookup_failed');
       return;
     }
 
@@ -1309,6 +1316,8 @@ async function jwtUpdateTokenOnUpdateTrigger(token: any, session: any, trigger: 
         token.namespacedReadOnlyAccountIds = [];
         token.k8sNamespaces = {};
       }
+      const switched = (typeof token.tenant === 'object' ? token.tenant?.id : token.tenant) === tenantId;
+      auditSwitch(switched ? 'SUCCESS' : 'FAILURE', { id: tenantId, name: tenantName }, switched ? undefined : 'not_a_member');
     }
   }
 }
@@ -1476,6 +1485,13 @@ export const authOptions: NextAuthOptions = {
         // a token exists; SAML and API keys mint theirs elsewhere and check there.
         if (user && (await isBeeUsername(user.email))) {
           console.warn('[auth] refusing a session for a bee account');
+          recordLoginAudit({
+            status: 'FAILURE',
+            userId: user.id,
+            email: user.email ?? undefined,
+            provider: oauthAccount?.provider,
+            reason: 'bee_account',
+          });
           return {};
         }
 
@@ -1537,7 +1553,22 @@ export const authOptions: NextAuthOptions = {
           }
         }
         // With super admin off, drop super-admin role strings.
-        return restrictSuperAdmin(token) ?? {};
+        const restricted = restrictSuperAdmin(token);
+        if (user && restricted) {
+          // `user` is only set on the request that completes a sign-in, after the
+          // tenant and grants above are final.
+          const tenant = token.tenant as { id?: string; name?: string } | undefined;
+          recordLoginAudit({
+            status: 'SUCCESS',
+            userId: token.id as string,
+            email: (token.email as string) ?? user.email ?? undefined,
+            tenantId: tenant?.id,
+            tenantName: tenant?.name,
+            provider: oauthAccount?.provider,
+            isSuperAdmin: token.isSuperAdmin || token.isSuperAdminReadonly ? true : undefined,
+          });
+        }
+        return restricted ?? {};
       } catch (error) {
         console.log('jwt, unable to handle jwt token ', error);
       }
@@ -1672,11 +1703,21 @@ export const authOptions: NextAuthOptions = {
       if (user?.email) {
         user.email = user.email.toLowerCase();
       }
+      const refuse = (reason: string) => {
+        recordLoginAudit({
+          status: 'FAILURE',
+          email: user?.email ?? undefined,
+          provider: account?.provider,
+          reason,
+          emailUnverified: reason === 'email_unverified',
+        });
+        return false;
+      };
       if (shouldRejectUnverifiedOAuthEmail({ user, account, profile })) {
         console.warn('Refusing OAuth sign-in: IdP reports the email as unverified and the IdP account is not linked yet', {
           provider: account?.provider,
         });
-        return false;
+        return refuse('email_unverified');
       }
       if (
         (account?.provider === 'email' || account?.provider === 'credentials' || account?.provider === 'ldap' || account?.provider === 'teleport') &&
@@ -1689,8 +1730,9 @@ export const authOptions: NextAuthOptions = {
           if (userAccount.status !== 'suspended') {
             return true;
           }
+          return refuse('user_suspended');
         }
-        return false;
+        return refuse('user_not_found');
       } else if (account?.type === 'oauth' && user?.email) {
         const userList = await getUserByUsername({ username: user?.email, fetchRoles: false, fetchAccounts: false, fetchGroups: true });
         const domainOfUser = user?.email?.split('@')?.[1] || '';
@@ -1722,7 +1764,7 @@ export const authOptions: NextAuthOptions = {
             return true;
           }
           // If user is suspended, sign in should fail.
-          return false;
+          return refuse('user_suspended');
         }
         const unknownHandled = await onUnknownOAuthSignIn({ user, account });
         if (unknownHandled) {
@@ -1741,7 +1783,7 @@ export const authOptions: NextAuthOptions = {
 
             if (newUser.errors) {
               console.error('Error onboarding new user via tenant routing:', newUser.errors);
-              return false; // Onboarding failed
+              return refuse('onboarding_failed');
             }
 
             if (newUser.data?.id && account) {
@@ -1757,24 +1799,24 @@ export const authOptions: NextAuthOptions = {
 
               if (linkResponse.errors) {
                 console.error('Error linking OAuth account to new saas user:', linkResponse.errors);
-                return false;
+                return refuse('onboarding_failed');
               }
               user.id = newUser.data.id;
               console.log('Successfully onboarded and linked saas account', { email: user.email });
               return true; // Successfully onboarded and linked
             }
             console.error('Failed to get new user ID or account details after saas onboarding.');
-            return false;
+            return refuse('onboarding_failed');
           } catch (e) {
             console.error('Exception during new user onboarding or account linking:', e);
-            return false;
+            return refuse('onboarding_failed');
           }
         } else {
           console.log('User not found and no tenant routing matched. Self-onboarding via OAuth is disabled.', { email: user.email });
-          return false;
+          return refuse('user_not_allowed');
         }
       }
-      return false;
+      return refuse('sign_in_refused');
     },
   },
   events: {
@@ -1864,5 +1906,6 @@ export default (req: NextApiRequest, res: NextApiResponse) => {
       return;
     }
   }
-  return NextAuth(req, res, authOptions);
+  // Audit events raised in the NextAuth callbacks read the client address from here.
+  return runWithAuthRequest(req, () => NextAuth(req, res, authOptions));
 };

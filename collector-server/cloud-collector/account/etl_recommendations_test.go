@@ -6,6 +6,7 @@ import (
 	"nudgebee/collector/cloud/providers"
 	"nudgebee/collector/cloud/security"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -222,7 +223,7 @@ func TestSplitUnevaluatedRecommendations(t *testing.T) {
 	}
 
 	t.Run("placeholders are taken out and turned into keys", func(t *testing.T) {
-		toStore, keys := splitUnevaluatedRecommendations(account, []providers.Recommendation{stored, placeholder})
+		toStore, keys, _ := splitUnevaluatedRecommendations(account, []providers.Recommendation{stored, placeholder})
 
 		assert.Equal(t, []providers.Recommendation{stored}, toStore)
 		// The key is the rule name joined to the account object id the row for this
@@ -233,17 +234,17 @@ func TestSplitUnevaluatedRecommendations(t *testing.T) {
 
 	t.Run("without placeholders nothing changes", func(t *testing.T) {
 		items := []providers.Recommendation{stored}
-		toStore, keys := splitUnevaluatedRecommendations(account, items)
+		toStore, keys, _ := splitUnevaluatedRecommendations(account, items)
 		assert.Equal(t, items, toStore)
 		assert.Nil(t, keys)
 
-		toStore, keys = splitUnevaluatedRecommendations(account, nil)
+		toStore, keys, _ = splitUnevaluatedRecommendations(account, nil)
 		assert.Nil(t, toStore)
 		assert.Nil(t, keys)
 	})
 
 	t.Run("only placeholders leaves nothing to store", func(t *testing.T) {
-		toStore, keys := splitUnevaluatedRecommendations(account, []providers.Recommendation{placeholder})
+		toStore, keys, _ := splitUnevaluatedRecommendations(account, []providers.Recommendation{placeholder})
 		assert.Empty(t, toStore)
 		assert.Len(t, keys, 1)
 	})
@@ -251,7 +252,7 @@ func TestSplitUnevaluatedRecommendations(t *testing.T) {
 	t.Run("the same resource under another rule gets a different key", func(t *testing.T) {
 		other := placeholder
 		other.RuleName = "orphaned_volume"
-		_, keys := splitUnevaluatedRecommendations(account, []providers.Recommendation{placeholder, other})
+		_, keys, _ := splitUnevaluatedRecommendations(account, []providers.Recommendation{placeholder, other})
 		require.Len(t, keys, 2)
 		assert.NotEqual(t, keys[0], keys[1])
 	})
@@ -263,14 +264,14 @@ func TestArchiveOpenRecommendationsQuery(t *testing.T) {
 	const unchanged = `update recommendation set status = 'Archive' where cloud_account_id = $1 and status = 'Open' and ((resource_id in (select id from cloud_resourses where lower(service_name) = $2 and account = $1) and (recommendation ->> 'service_name') is null) or lower(recommendation ->> 'service_name') = $2)`
 
 	t.Run("no protected rows", func(t *testing.T) {
-		query, args := archiveOpenRecommendationsQuery("acc-1", "AmazonEC2", nil)
+		query, args := archiveOpenRecommendationsQuery("acc-1", "AmazonEC2", nil, nil)
 		assert.Equal(t, unchanged, query)
 		assert.Equal(t, []any{"acc-1", "amazonec2"}, args)
 	})
 
 	t.Run("protected rows are excluded from the archive", func(t *testing.T) {
 		keys := []string{"disk_performance_overprovisioned\x1fobj-1", "disk_performance_overprovisioned\x1fobj-2"}
-		query, args := archiveOpenRecommendationsQuery("acc-1", "AmazonEC2", keys)
+		query, args := archiveOpenRecommendationsQuery("acc-1", "AmazonEC2", keys, nil)
 
 		assert.Equal(t, unchanged+` and not ((rule_name || chr(31) || coalesce(account_object_id, '')) = ANY($3::text[]))`, query)
 		require.Len(t, args, 3)
@@ -278,6 +279,44 @@ func TestArchiveOpenRecommendationsQuery(t *testing.T) {
 		assert.Equal(t, "amazonec2", args[1])
 		assert.Equal(t, pq.Array(keys), args[2])
 	})
+
+	t.Run("a placeholder for a resource's children protects every row under it", func(t *testing.T) {
+		prefixes := []string{"azure_cosmosdb_manual_throughput_oversized\x1f/subscriptions/s/resourcegroups/rg/providers/microsoft.documentdb/databaseaccounts/my_acct/"}
+		query, args := archiveOpenRecommendationsQuery("acc-1", "microsoft.documentdb/databaseaccounts", nil, prefixes)
+
+		assert.Equal(t, unchanged+` and not ((rule_name || chr(31) || coalesce(account_object_id, '')) LIKE ANY($3::text[]))`, query)
+		require.Len(t, args, 3)
+		// The prefix is matched literally — "_" is a LIKE wildcard, in the rule name as
+		// much as in the id — then anything.
+		assert.Equal(t, pq.Array([]string{`azure\_cosmosdb\_manual\_throughput\_oversized` + "\x1f" + `/subscriptions/s/resourcegroups/rg/providers/microsoft.documentdb/databaseaccounts/my\_acct/%`}), args[2])
+	})
+
+	t.Run("exact keys and prefixes together", func(t *testing.T) {
+		query, args := archiveOpenRecommendationsQuery("acc-1", "AmazonEC2", []string{"r\x1fobj"}, []string{"r\x1fparent/"})
+		assert.Equal(t, unchanged+` and not ((rule_name || chr(31) || coalesce(account_object_id, '')) = ANY($3::text[]))`+
+			` and not ((rule_name || chr(31) || coalesce(account_object_id, '')) LIKE ANY($4::text[]))`, query)
+		require.Len(t, args, 4)
+	})
+}
+
+func TestSplitUnevaluatedRecommendationsChildren(t *testing.T) {
+	account := providers.Account{CloudProvider: "Azure", AccountNumber: "s"}
+	accountID := "/subscriptions/s/resourceGroups/rg/providers/Microsoft.DocumentDB/databaseAccounts/acct"
+	placeholder := providers.Recommendation{
+		RuleName: "azure_cosmosdb_manual_throughput_oversized", Unevaluated: true, UnevaluatedChildren: true,
+		ResourceServiceName: "microsoft.documentdb/databaseaccounts", ResourceType: "databaseaccounts", ResourceId: accountID, ResourceRegion: "eastus",
+	}
+	toStore, keys, prefixes := splitUnevaluatedRecommendations(account, []providers.Recommendation{placeholder})
+	assert.Empty(t, toStore)
+	assert.Empty(t, keys)
+	require.Len(t, prefixes, 1)
+
+	// A container's row is stored under its own id, which starts with the prefix.
+	containerObjectId := buildExternalResourceId("Azure", "s", "eastus", "microsoft.documentdb/databaseaccounts", "databaseaccounts", accountID+"/sqlDatabases/db/containers/orders", "")
+	assert.True(t, strings.HasPrefix("azure_cosmosdb_manual_throughput_oversized\x1f"+containerObjectId, prefixes[0]))
+	// The account's own row (none is raised there) and another account's are not covered.
+	other := buildExternalResourceId("Azure", "s", "eastus", "microsoft.documentdb/databaseaccounts", "databaseaccounts", accountID+"2/sqlDatabases/db", "")
+	assert.False(t, strings.HasPrefix("azure_cosmosdb_manual_throughput_oversized\x1f"+other, prefixes[0]))
 }
 
 func TestRecommendationResourcesQuery(t *testing.T) {

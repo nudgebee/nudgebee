@@ -27,6 +27,10 @@ import (
 var logger = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 func main() {
+	// Route stdlib log (and libraries using it, e.g. OpenCost) through the JSON
+	// stdout logger instead of the default stderr.
+	slog.SetDefault(logger)
+
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "9003"

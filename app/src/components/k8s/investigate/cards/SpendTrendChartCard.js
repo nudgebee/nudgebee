@@ -21,7 +21,7 @@ class SpendTrendChartCard {
       this.renderContent = true;
       const rows = this.enricherData.data.rows;
       this.labels = rows.map((row) => row[0]);
-      this.amounts = rows.map((row) => parseFloat(row[1]?.replace(/[$,]/g, '') || 0));
+      this.amounts = rows.map((row) => parseFloat(String(row[1] ?? '').replace(/[^0-9.-]/g, '')) || 0);
 
       if (this.enricherData?.insight?.length > 0) {
         this.insightData = this.enricherData.insight;

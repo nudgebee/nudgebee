@@ -1640,6 +1640,27 @@ const WorkflowBuilderNoteBook: React.FC<WorkflowBuilderNotebookProps> = ({ mode 
       snackbar.error(`Cannot validate: ${jsonError}`);
       return false;
     }
+
+    // Check per-task configuration validity before running backend validation
+    const invalidTasks: string[] = [];
+    nodes.forEach((node) => {
+      if ((node.type === 'action' || node.type === 'switch') && node.data?.taskConfig && !node.data.taskConfig.valid) {
+        const label = node.data?.label || node.data?.taskConfig?.id || node.id;
+        const taskErrors = node.data?.taskConfig?.errors;
+        if (taskErrors && Object.keys(taskErrors).length > 0) {
+          const fieldMsgs = Object.entries(taskErrors)
+            .map(([field, msg]) => (msg ? `${field}: ${msg}` : field))
+            .join(', ');
+          invalidTasks.push(`Task "${label}" (${fieldMsgs})`);
+        } else {
+          invalidTasks.push(`Task "${label}"`);
+        }
+      }
+    });
+    if (invalidTasks.length > 0) {
+      snackbar.error(`Validation failed: ${invalidTasks.length} task(s) have invalid configuration: ${invalidTasks.join('; ')}`);
+      return false;
+    }
     try {
       const { definition: workflowDefinition } = prepareWorkflowForSave(
         nodes,

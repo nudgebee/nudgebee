@@ -31,13 +31,16 @@ func upgradeError(c *gin.Context, err error) {
 		c.JSON(http.StatusNotFound, common.ErrorActionBadRequest(err.Error()))
 		return
 	}
-	c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+	if respondIfInternal(c, err, "upgrade plan request failed") {
+		return
+	}
+	RespondError(c, err)
 }
 
 func handleUpgradePlanAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) {
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -58,7 +61,7 @@ func handleUpgradePlanAction(actionPayload *ActionRequest, c *gin.Context, trace
 
 		response, err := k8s_upgrade.CreateUpgradePlan(ctx, tenantID, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(http.StatusOK, response)
@@ -76,7 +79,7 @@ func handleUpgradePlanAction(actionPayload *ActionRequest, c *gin.Context, trace
 
 		response, err := k8s_upgrade.GetUpgradePlan(ctx, tenantID, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(http.StatusOK, response)
@@ -94,7 +97,7 @@ func handleUpgradePlanAction(actionPayload *ActionRequest, c *gin.Context, trace
 
 		response, err := k8s_upgrade.GetAllUpgradePlans(ctx, tenantID, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(http.StatusOK, response)
@@ -130,7 +133,7 @@ func handleUpgradePlanAction(actionPayload *ActionRequest, c *gin.Context, trace
 
 		err = k8s_upgrade.DeletePlan(ctx, tenantID, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(http.StatusOK, map[string]interface{}{"success": true, "plan_id": request.PlanID})
@@ -143,7 +146,7 @@ func handleUpgradePlanAction(actionPayload *ActionRequest, c *gin.Context, trace
 func handleClusterHealthAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) {
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 

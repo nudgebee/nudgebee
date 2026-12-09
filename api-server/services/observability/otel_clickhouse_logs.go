@@ -197,7 +197,9 @@ func lokiRendersExactly(w query.QueryWhereClause) bool {
 // is, for lokiRendersExactly to turn down. w itself is not changed: WhereCond
 // still runs the LIKE.
 func likeAsRegex(w query.QueryWhereClause) query.QueryWhereClause {
-	out := query.QueryWhereClause{}
+	// Start from w so a field added to the where-clause later is kept; the
+	// fields rewritten below are rebuilt, never written through to w.
+	out := w
 	if w.Binary != nil {
 		out.Binary = query.BinaryWhereClause{}
 		for field, ops := range w.Binary {
@@ -215,11 +217,17 @@ func likeAsRegex(w query.QueryWhereClause) query.QueryWhereClause {
 			out.Binary[field] = rewritten
 		}
 	}
-	for _, c := range w.And {
-		out.And = append(out.And, likeAsRegex(c))
+	if w.And != nil {
+		out.And = make([]query.QueryWhereClause, len(w.And))
+		for i, c := range w.And {
+			out.And[i] = likeAsRegex(c)
+		}
 	}
-	for _, c := range w.Or {
-		out.Or = append(out.Or, likeAsRegex(c))
+	if w.Or != nil {
+		out.Or = make([]query.QueryWhereClause, len(w.Or))
+		for i, c := range w.Or {
+			out.Or[i] = likeAsRegex(c)
+		}
 	}
 	if w.Not != nil {
 		n := likeAsRegex(*w.Not)
@@ -424,6 +432,19 @@ func (s *OtelClickhouseLogSource) QueryLabels(ctx *security.RequestContext, req 
 func (s *OtelClickhouseLogSource) QueryLabelValues(ctx *security.RequestContext, req FetchLogLabelValuesRequest) ([]OutputLogLabelValue, error) {
 	if req.AccountId == "" {
 		return nil, fmt.Errorf("otel_clickhouse: account ID is required")
+	}
+	// level (severity) holds only the values its expression produces, so they are
+	// listed without a query, whatever the window and chips. Listing them used to be a
+	// DISTINCT over a multiIf of three match(Body, ...) calls across the whole window,
+	// which every zero count's diagnosis ran over seven days; it is also checked before
+	// the window, so the diagnosis's widened window cannot fail the lookup.
+	if s.labelName(req.LabelName) == "level" {
+		values := logql2ch.LevelValues()
+		out := make([]OutputLogLabelValue, len(values))
+		for i, v := range values {
+			out[i] = OutputLogLabelValue{Value: v, Attributes: map[string]any{}}
+		}
+		return out, nil
 	}
 	var params url.Values
 	if q, ok := req.Request["query"].(string); ok {

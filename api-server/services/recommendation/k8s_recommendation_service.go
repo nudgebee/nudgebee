@@ -636,7 +636,7 @@ func runImageScannerServerOrchestrated(ctx *security.RequestContext, accountId, 
 				TargetNamespace: p.namespace,
 				TargetPodName:   p.podName,
 			}
-			if err := scan_orchestrator.RunOne(ctx, scanAccount, "image_scanner", nil); err != nil {
+			if err := scan_orchestrator.RunOne(ctx, scanAccount, "image_scanner", nil); err != nil && !errors.Is(err, scan_orchestrator.ErrScanInProgress) {
 				ctx.GetLogger().Error("image_scanner: per-image scan failed", "image", p.image, "node", p.node, "error", err)
 			}
 		}()
@@ -1149,7 +1149,9 @@ func GenerateRecommendation(ctx *security.RequestContext, request GenerateRecomm
 			PersistRecommendation: true,
 			MetricsProvider:       metricsProvider,
 		}
-		if metricsProvider == "datadog" {
+		if refuseErr := observability.RightsizingUnsupported(metricsProvider); refuseErr != nil {
+			accountCtx.GetLogger().Info("volume rightsizing skipped", "account_id", accountId, "reason", refuseErr.Error())
+		} else if metricsProvider == "datadog" {
 			if _, _, _, ddErr := integrations.GetDatadogConfigs(accountCtx, accountId); ddErr != nil {
 				accountCtx.GetLogger().Error("error getting datadog configs for volume rightsizing", "error", ddErr, "account_id", accountId)
 			} else if _, err := ml.TriggerVolumeRightsizing(accountCtx, request); err != nil {

@@ -6,7 +6,7 @@ import (
 )
 
 func TestGitHTTPSAuthEnv_WithToken(t *testing.T) {
-	env := gitHTTPSAuthEnv("ghs_exampletoken")
+	env := gitHTTPSAuthEnv("", "ghs_exampletoken")
 
 	joined := strings.Join(env, "\n")
 	for _, want := range []string{
@@ -22,7 +22,7 @@ func TestGitHTTPSAuthEnv_WithToken(t *testing.T) {
 }
 
 func TestGitHTTPSAuthEnv_WithoutToken(t *testing.T) {
-	env := gitHTTPSAuthEnv("")
+	env := gitHTTPSAuthEnv("", "")
 
 	if len(env) != 1 || env[0] != "GIT_TERMINAL_PROMPT=0" {
 		t.Fatalf("expected only GIT_TERMINAL_PROMPT=0 when no token, got: %v", env)

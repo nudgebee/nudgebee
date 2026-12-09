@@ -55,7 +55,7 @@ import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
 import WorkOutlineOutlined from '@mui/icons-material/WorkOutlineOutlined';
 import CustomTooltip from '@ui/Tooltip';
 import LangTypeIcon from '@shared/icons/LangTypeIcon';
-import { nodeRoleLabel } from '@components/knowledge-graph/nodeRoleLabels';
+import { nodeRoleLabel, nodeRoleState } from '@components/knowledge-graph/nodeRoleLabels';
 import { ds } from 'src/utils/colors';
 
 const ELK_OPTIONS = {
@@ -392,7 +392,9 @@ function transformKGData(kgNodes, kgEdges, targetService) {
     const isTarget = name === targetService;
     // The role a node acts as (a workload that is a cache) shares the type line,
     // so a card keeps the line count the layout measures.
-    const specificType = [specificTypeLabel(node.specific_type, nodeType), nodeRoleLabel(node.properties?.role)].filter(Boolean).join(' · ');
+    const specificType = [specificTypeLabel(node.specific_type, nodeType), nodeRoleLabel(nodeRoleState(node.properties).role)]
+      .filter(Boolean)
+      .join(' · ');
     // Namespace and cluster on one line. The cluster is what separates two nodes
     // that are otherwise identical on screen — the same workload in a dev and a
     // prod cluster under one tenant — so it is shown whenever the graph carries it.
@@ -492,6 +494,28 @@ const KnowledgeGraphMapInner = ({ nodes: kgNodes, edges: kgEdges, targetService 
     }));
   }, [edges, highlightedEdges]);
 
+  // Every hook stays above the early returns below. This one used to sit after them,
+  // so the "Computing layout..." render ran one hook fewer than the graph render that
+  // follows it, and React threw #310 the moment the layout finished — blanking the card.
+  const fitViewOptions = useMemo(() => {
+    const targetNode = nodes.find((n) => n.data?.isTarget);
+    let focusNodes;
+    if (targetNode) {
+      const neighborIds = new Set([targetNode.id]);
+      edges.forEach((e) => {
+        if (e.source === targetNode.id) neighborIds.add(e.target);
+        if (e.target === targetNode.id) neighborIds.add(e.source);
+      });
+      focusNodes = Array.from(neighborIds).map((id) => ({ id }));
+    }
+    return {
+      nodes: focusNodes,
+      padding: 0.2,
+      minZoom: 0.5,
+      maxZoom: 1.5,
+    };
+  }, [nodes, edges]);
+
   if (isLayoutLoading) {
     return (
       <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '400px' }}>
@@ -519,12 +543,12 @@ const KnowledgeGraphMapInner = ({ nodes: kgNodes, edges: kgEdges, targetService 
         onNodeMouseLeave={onNodeMouseLeave}
         nodeTypes={nodeTypes}
         fitView
-        fitViewOptions={{ padding: 0.2 }}
+        fitViewOptions={fitViewOptions}
         minZoom={0.1}
         maxZoom={2}
         proOptions={{ hideAttribution: true }}
       >
-        <Controls showInteractive={false} />
+        <Controls showInteractive={false} fitViewOptions={{ padding: 0.2 }} />
         <Background variant={BackgroundVariant.Dots} gap={16} size={1} color={ds.gray[200]} />
         <MiniMap
           nodeStrokeWidth={2}

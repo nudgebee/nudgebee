@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/prometheus/prometheus/promql/parser"
@@ -740,16 +741,91 @@ func fetchAWSMetricHistory(ctx context.Context, labels map[string]interface{}, a
 	return metricsResponseToHistory(metricsResp, startTime, endTime, int(step.Seconds()), alertDef.CurrentThreshold, isGreaterThanOperator(alertDef.Operator)), nil
 }
 
-// safeCliArg validates that a string only contains safe characters for CLI arguments.
-// Allows alphanumeric, underscores, hyphens, dots, slashes, colons, and spaces.
-var safeCliArgPattern = regexp.MustCompile(`^[a-zA-Z0-9_\-./: ]+$`)
+var (
+	cloudWatchRegionPattern    = regexp.MustCompile(`^[a-z0-9-]+$`)
+	cloudWatchStatisticPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9.]*$`)
+)
 
-func sanitizeCliArg(s string) string {
-	if safeCliArgPattern.MatchString(s) {
-		return s
+// quoteCliArg makes a value one literal argument of the command string. No shell runs
+// it: the cloud-collector splits the string with shlex and executes the tool directly,
+// so quoting, not a character allowlist, is what keeps a value whole. This is the
+// collector's own common.QuoteCommandArg. CloudWatch names use characters an allowlist
+// keeps missing (Windows agent counters are "LogicalDisk % Free Space"), and the
+// allowlist this replaces dropped any value with one of them, sending AWS an empty
+// --metric-name.
+func quoteCliArg(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+// validCloudWatchName reports whether s can be a CloudWatch namespace, metric name or
+// dimension name/value: not empty, at most maxLen bytes, no control characters.
+func validCloudWatchName(s string, maxLen int) bool {
+	if s == "" || len(s) > maxLen {
+		return false
 	}
-	// Strip unsafe characters
-	return safeCliArgPattern.FindString(s)
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// buildCloudWatchStatisticsCommand builds the get-metric-statistics call for a custom
+// namespace. A value CloudWatch cannot take fails with errMetricNameUnsupported rather
+// than being dropped: an empty name is rejected by AWS, and a dropped dimension would
+// read a different series.
+func buildCloudWatchStatisticsCommand(alertDef *AlertDefinition, statistic, region string, dimensions []map[string]string, startTime, endTime time.Time, periodSeconds int) (string, error) {
+	switch {
+	case !validCloudWatchName(alertDef.MetricNamespace, 255):
+		return "", fmt.Errorf("%w: namespace %q", errMetricNameUnsupported, alertDef.MetricNamespace)
+	case !validCloudWatchName(alertDef.MetricName, 255):
+		return "", fmt.Errorf("%w: metric name %q", errMetricNameUnsupported, alertDef.MetricName)
+	case !cloudWatchStatisticPattern.MatchString(statistic):
+		return "", fmt.Errorf("%w: statistic %q", errMetricNameUnsupported, statistic)
+	case !cloudWatchRegionPattern.MatchString(region):
+		return "", fmt.Errorf("%w: region %q", errMetricNameUnsupported, region)
+	}
+
+	// JSON rather than the Name=..,Value=.. shorthand, which splits on commas and spaces.
+	type dimension struct {
+		Name  string `json:"Name"`
+		Value string `json:"Value"`
+	}
+	var dims []dimension
+	for _, dim := range dimensions {
+		names := make([]string, 0, len(dim))
+		for name := range dim {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			value := dim[name]
+			if !validCloudWatchName(name, 255) || !validCloudWatchName(value, 1024) {
+				return "", fmt.Errorf("%w: dimension %q=%q", errMetricNameUnsupported, name, value)
+			}
+			dims = append(dims, dimension{Name: name, Value: value})
+		}
+	}
+
+	command := fmt.Sprintf(
+		`aws cloudwatch get-metric-statistics --namespace %s --metric-name %s --statistics %s --start-time %s --end-time %s --period %d --region %s`,
+		quoteCliArg(alertDef.MetricNamespace),
+		quoteCliArg(alertDef.MetricName),
+		quoteCliArg(statistic),
+		quoteCliArg(startTime.Format(time.RFC3339)),
+		quoteCliArg(endTime.Format(time.RFC3339)),
+		periodSeconds,
+		quoteCliArg(region),
+	)
+	if len(dims) > 0 {
+		dimsJSON, err := json.Marshal(dims)
+		if err != nil {
+			return "", err
+		}
+		command += " --dimensions " + quoteCliArg(string(dimsJSON))
+	}
+	return command + " --output json", nil
 }
 
 // fetchAWSCustomNamespaceMetrics fetches metrics for custom (non-AWS/) namespaces via CLI
@@ -759,45 +835,14 @@ func fetchAWSCustomNamespaceMetrics(ctx context.Context, reqCtx *security.Reques
 		statistic = "Sum"
 	}
 
-	// Sanitize inputs that come from external webhook labels
-	namespace := sanitizeCliArg(alertDef.MetricNamespace)
-	metricName := sanitizeCliArg(alertDef.MetricName)
-	statistic = sanitizeCliArg(statistic)
-	region = sanitizeCliArg(region)
-
-	// Build dimensions parameter
-	dimensionsParam := ""
-	if len(dimensions) > 0 {
-		var dimParts []string
-		for _, dim := range dimensions {
-			for name, value := range dim {
-				safeName := sanitizeCliArg(name)
-				safeValue := sanitizeCliArg(value)
-				if safeName == "" || safeValue == "" {
-					continue
-				}
-				dimParts = append(dimParts, fmt.Sprintf("Name=%s,Value=%s", safeName, safeValue))
-			}
-		}
-		if len(dimParts) > 0 {
-			dimensionsParam = fmt.Sprintf(" --dimensions %s", strings.Join(dimParts, " "))
-		}
-	}
-
 	step := calcStep(startTime, endTime)
 	periodSeconds := int(step.Seconds())
 
-	command := fmt.Sprintf(
-		`aws cloudwatch get-metric-statistics --namespace "%s" --metric-name "%s" --statistics %s --start-time "%s" --end-time "%s" --period %d --region %s%s --output json`,
-		namespace,
-		metricName,
-		statistic,
-		startTime.Format(time.RFC3339),
-		endTime.Format(time.RFC3339),
-		periodSeconds,
-		region,
-		dimensionsParam,
-	)
+	command, err := buildCloudWatchStatisticsCommand(alertDef, statistic, region, dimensions, startTime, endTime, periodSeconds)
+	if err != nil {
+		slog.WarnContext(ctx, "threshold_suggestion: CloudWatch metric not supported, skipping the query", "error", err)
+		return nil, err
+	}
 
 	cliResp, err := cloud.ExecuteCli(reqCtx, cloud.CloudExecuteCliCommandRequest{
 		AccountID: accountID,

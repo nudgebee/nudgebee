@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 	"sync"
@@ -238,7 +239,24 @@ func GetLlmMaxTokenLength(model string) int {
 	}
 
 	// final safe global default
-	return 32_000
+	warnUnknownContextWindow(model)
+	return unknownModelContextWindow
+}
+
+// unknownModelContextWindow is the window assumed for a model no rule above
+// knows. It is small for most current models, so it cuts prompts early.
+const unknownModelContextWindow = 32_000
+
+// unknownWindowWarned holds the models already warned about, so the warning is
+// logged once per model rather than on every token count.
+var unknownWindowWarned sync.Map
+
+func warnUnknownContextWindow(model string) {
+	if _, seen := unknownWindowWarned.LoadOrStore(model, struct{}{}); seen {
+		return
+	}
+	slog.Warn("llm: context window unknown for model, assuming the fallback; prompts may be cut early until a rule or catalog row is added",
+		"model", model, "assumed_tokens", unknownModelContextWindow)
 }
 
 // GetLlmMaxOutputTokens returns the model's output-token ceiling from the

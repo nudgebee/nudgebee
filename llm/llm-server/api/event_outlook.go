@@ -40,13 +40,34 @@ const firingMergeGap = 15 * time.Minute
 //     67%; misses were mostly an extra early firing or a skipped cycle.
 //   - burst: short gaps broken by at least two gaps 6x the median, the last
 //     gap short. It fired again within 1.2x the longest in-burst gap for 79%.
-//   - irregular: no time from history. A daily time of day (12%), the gap after
-//     a burst (14%) and a shrinking gap (58% vs 63%) predicted no better.
+//   - clock: the same time of day on most days, with stray firings and skipped
+//     days around it, which gaps cannot show. Backtested on 30 days of alerts
+//     that were not regular, in two environments (33 and 14 alerts): it fired
+//     again at that time the next day for 83% and 43%, and within 3 days for
+//     98% and 72%; 12 hours away from that time, the next day, for 21% and 2%.
+//   - irregular: no time from history. The gap after a burst (14%) and a
+//     shrinking gap (58% vs 63%) predicted no better.
 const (
 	firingRegularSpread = 0.3
 	firingRegularWindow = 0.25
 	firingBurstFactor   = 6
 	firingBurstSlack    = 1.2
+)
+
+// The clock pattern. firingClockOtherFactor drops hourly crons and flappers,
+// which land in every window: its window must hold twice the days of any
+// half-hour bucket firingClockOtherGap away. Weekdays need firingClockWeekdayDays
+// days because a daily alert's days all land on Monday to Friday by chance
+// (19% of the time for 5 days, 7% for 8). The pattern allows skipped days, so
+// it has stopped only after firingClockMisses expected times without a firing.
+const (
+	firingClockWindow      = 15 * time.Minute
+	firingClockMinDays     = 5
+	firingClockMinShare    = 0.5
+	firingClockOtherFactor = 2
+	firingClockOtherGap    = time.Hour
+	firingClockWeekdayDays = 8
+	firingClockMisses      = 3
 )
 
 // memoryNearLimitPct is the hourly-peak share of the memory limit at which a
@@ -66,6 +87,7 @@ const (
 	firingFirst     firingPattern = "first"
 	firingFew       firingPattern = "few"
 	firingRegular   firingPattern = "regular"
+	firingClock     firingPattern = "clock"
 	firingBurst     firingPattern = "burst"
 	firingIrregular firingPattern = "irregular"
 )
@@ -74,19 +96,39 @@ const (
 type firingHistory struct {
 	pattern firingPattern
 	count   int
+	sent    int // firings read, before merging: an alert re-sent while it keeps firing keeps its start (#44095)
 	last    time.Time
 	gaps    []time.Duration // latest up to 4
 	every   time.Duration   // regular: the median gap
-	next    time.Time       // regular: last + every
+	next    time.Time       // regular: last + every; clock: the next expected time after now
 	lo, hi  time.Time       // regular: the window around next
 	by      time.Time       // burst and irregular: likely again by
 	overdue bool            // the window or by has passed without a firing
+	clock   dailyClock      // clock: the time of day it keeps
+	missed  int             // clock: expected times passed since last
+}
+
+// dailyClock is a time of day an alert keeps.
+type dailyClock struct {
+	usual    time.Time // the latest firing's day, at the usual time of day
+	days     int       // days it fired at that time
+	of       int       // days, or weekdays, from the first of them to the latest firing
+	weekdays bool      // it keeps the time on Monday to Friday only
+}
+
+// after is the first expected time after t.
+func (c dailyClock) after(t time.Time) time.Time {
+	t = t.AddDate(0, 0, 1)
+	for c.weekdays && isWeekend(t) {
+		t = t.AddDate(0, 0, 1)
+	}
+	return t
 }
 
 // readFirings classifies firings (oldest first) as of now.
 func readFirings(times []time.Time, now time.Time) firingHistory {
 	occ := mergeFirings(times)
-	h := firingHistory{count: len(occ), last: occ[len(occ)-1], pattern: firingFirst}
+	h := firingHistory{count: len(occ), sent: len(times), last: occ[len(occ)-1], pattern: firingFirst}
 	if len(occ) == 1 {
 		return h
 	}
@@ -100,14 +142,28 @@ func readFirings(times []time.Time, now time.Time) firingHistory {
 		return h
 	}
 	med := medianDuration(h.gaps)
-	if !slices.ContainsFunc(h.gaps, func(g time.Duration) bool {
+	regular := !slices.ContainsFunc(h.gaps, func(g time.Duration) bool {
 		return math.Abs(float64(g-med)) > firingRegularSpread*float64(med)
-	}) {
+	})
+	clock, onClock := readClock(occ)
+	// On a Friday a weekday alert's last gaps are all a day, and a cadence would
+	// name Saturday.
+	if regular && (!onClock || !clock.weekdays) {
 		h.pattern, h.every = firingRegular, med
 		h.next = h.last.Add(med)
 		h.lo = h.last.Add(scaleDuration(med, 1-firingRegularWindow))
 		h.hi = h.last.Add(scaleDuration(med, 1+firingRegularWindow))
 		h.overdue = now.After(h.hi)
+		return h
+	}
+	if onClock {
+		h.pattern, h.clock = firingClock, clock
+		h.next = clock.after(clock.usual)
+		for now.After(h.next.Add(firingClockWindow)) {
+			h.next = clock.after(h.next)
+			h.missed++
+		}
+		h.overdue = h.missed >= firingClockMisses
 		return h
 	}
 	if len(gaps) >= 5 {
@@ -132,6 +188,81 @@ func readFirings(times []time.Time, now time.Time) firingHistory {
 	h.by = h.last.Add(slices.Max(h.gaps))
 	h.overdue = now.After(h.by)
 	return h
+}
+
+// readClock looks for a time of day the alert keeps, around its latest firing.
+// A firing away from that time, or a day without one, does not break it, which
+// is what gaps cannot do.
+func readClock(occ []time.Time) (dailyClock, bool) {
+	latest := occ[len(occ)-1]
+	at := minuteOfDay(latest)
+	days := map[time.Time]bool{}
+	others := map[int]map[time.Time]bool{}
+	var offsets []int
+	for _, t := range occ {
+		day, minute := t.Truncate(24*time.Hour), minuteOfDay(t)
+		if off := minutesApart(minute, at); abs(off) <= int(firingClockWindow.Minutes()) {
+			days[day] = true
+			offsets = append(offsets, off)
+		}
+		bucket := minute / 30
+		if abs(minutesApart(bucket*30+15, at)) > int(firingClockOtherGap.Minutes()) {
+			if others[bucket] == nil {
+				others[bucket] = map[time.Time]bool{}
+			}
+			others[bucket][day] = true
+		}
+	}
+	if len(days) < firingClockMinDays {
+		return dailyClock{}, false
+	}
+	first := latest
+	weekdays := len(days) >= firingClockWeekdayDays
+	for day := range days {
+		if day.Before(first) {
+			first = day
+		}
+		weekdays = weekdays && !isWeekend(day)
+	}
+	var of int
+	for day := first; !day.After(latest); day = day.AddDate(0, 0, 1) {
+		if !weekdays || !isWeekend(day) {
+			of++
+		}
+	}
+	if float64(len(days)) < firingClockMinShare*float64(of) {
+		return dailyClock{}, false
+	}
+	for _, other := range others {
+		if len(days) < firingClockOtherFactor*len(other) {
+			return dailyClock{}, false
+		}
+	}
+	slices.Sort(offsets)
+	usual := latest.Add(time.Duration(offsets[len(offsets)/2]) * time.Minute).Truncate(time.Minute)
+	return dailyClock{usual: usual, days: len(days), of: of, weekdays: weekdays}, true
+}
+
+func minuteOfDay(t time.Time) int { return t.Hour()*60 + t.Minute() }
+
+// minutesApart is a minus b on a 24-hour clock, from -720 to 720.
+func minutesApart(a, b int) int {
+	d := (a - b + 1440) % 1440
+	if d > 720 {
+		d -= 1440
+	}
+	return d
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+func isWeekend(t time.Time) bool {
+	return t.Weekday() == time.Saturday || t.Weekday() == time.Sunday
 }
 
 // memoryHeadroom is a container's hourly memory peaks against its limit, from
@@ -326,6 +457,10 @@ func headroomWords(m *memoryHeadroom) string {
 func firingWords(h firingHistory) string {
 	switch h.pattern {
 	case firingFirst:
+		if h.sent > 1 {
+			// Its re-sends are counted elsewhere on the page ("10th of 10"); "first" beside them read as a contradiction.
+			return fmt.Sprintf("This is the only firing on this workload in 30 days: it started %s and has been sent %d times.", firingWhen(h.last), h.sent)
+		}
 		return "This is the first firing on this workload in 30 days."
 	case firingFew:
 		return fmt.Sprintf("It fired %d times on this workload in 30 days (gaps %s), too few to show a pattern.", h.count, firingGaps(h.gaps))
@@ -334,6 +469,17 @@ func firingWords(h firingHistory) string {
 			firingSpan(h.every), h.count, firingWhen(h.next), firingWhen(h.lo), firingWhen(h.hi))
 		if h.overdue {
 			s += " That window has passed without a firing, so the cadence may have stopped."
+		}
+		return s
+	case firingClock:
+		on, days := "", "days"
+		if h.clock.weekdays {
+			on, days = " on weekdays", "weekdays"
+		}
+		s := fmt.Sprintf("It fires around %s UTC%s (on %d of the last %d %s, %d firings in 30 days in all); next around %s.",
+			h.clock.usual.Format("15:04"), on, h.clock.days, h.clock.of, days, h.count, firingWhen(h.next))
+		if h.overdue {
+			s += fmt.Sprintf(" The last %d expected times passed without a firing, so it may have stopped.", h.missed)
 		}
 		return s
 	case firingBurst:

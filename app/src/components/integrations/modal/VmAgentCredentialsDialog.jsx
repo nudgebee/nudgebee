@@ -13,6 +13,9 @@ import apiKubernetes1 from '@api1/kubernetes1';
 import { AGENT_CONNECTED } from '@components/integrations/pendingAgentInstall';
 
 const AGENT_POLL_MS = 10000;
+// Long enough to read the "Agent connected" banner before the dialog closes
+// itself — matches the K8s install dialog, which gets the same treatment.
+const CONNECTED_AUTO_CLOSE_MS = 2500;
 
 const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, accountId }) => {
   const { relayUrl, signingPublicKey } = useBrandingConfig();
@@ -62,13 +65,23 @@ const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, acco
     };
   }, [open, accountId, accessKey, accessSecret]);
 
+  // Not 'shared': that phase can't confirm the *new* agent connected, so it
+  // stays open for the user to check the agent list themselves.
+  useEffect(() => {
+    if (!open || agentPhase !== 'connected') {
+      return undefined;
+    }
+    const timer = setTimeout(onClose, CONNECTED_AUTO_CLOSE_MS);
+    return () => clearTimeout(timer);
+  }, [open, agentPhase, onClose]);
+
   if (!accessKey || !accessSecret) {
     return null;
   }
 
   const deployScript =
     deployMethod === 'script'
-      ? `curl -fsSL https://registry.nudgebee.com/downloads/forager/latest/install.sh | \\\n  NB_ACCESS_KEY=${accessKey} \\\n  NB_ACCESS_SECRET=${accessSecret} \\\n  NB_RELAY_URL=${relayUrl} \\\n${
+      ? `curl -fsSL https://registry.nudgebee.com/downloads/forager/latest/install.sh | \\\n  sudo NB_ACCESS_KEY=${accessKey} \\\n  NB_ACCESS_SECRET=${accessSecret} \\\n  NB_RELAY_URL=${relayUrl} \\\n${
           signingPublicKey ? `  NB_SIGNING_PUBLIC_KEY=${signingPublicKey} \\\n` : ''
         }  bash`
       : deployMethod === 'macos'
@@ -165,7 +178,8 @@ const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, acco
               {deployMethod === 'script' && (
                 <>
                   {'curl -fsSL https://registry.nudgebee.com/downloads/forager/latest/install.sh | \\\n'}
-                  <span style={{ color: 'var(--ds-blue-300)' }}>{'  NB_ACCESS_KEY'}</span>
+                  {'  sudo '}
+                  <span style={{ color: 'var(--ds-blue-300)' }}>{'NB_ACCESS_KEY'}</span>
                   {'='}
                   <span style={{ color: 'var(--ds-red-400)' }}>{accessKey}</span>
                   {' \\\n'}

@@ -37,3 +37,11 @@ func TestForecastTrendGuidance_MemoryNamesTheContainerAndKeepsOOMAsEvidence(t *t
 	assert.Contains(t, cpu, "## CPU SLO Forecast Alert", "an event without a condition label keeps the CPU text")
 	assert.Equal(t, cpu, forecastTrendGuidance("forecast", "cpu_saturation"))
 }
+
+func TestForecastTrendGuidance_DiskLeadsWithTheFillDate(t *testing.T) {
+	g := forecastTrendGuidance("forecast", "disk_saturation")
+	assert.Contains(t, g, "## Disk SLO Forecast Alert")
+	assert.Contains(t, g, "by day (daily mean)", "quotes the disk insight exactly")
+	assert.Contains(t, g, "allowVolumeExpansion")
+	assert.NotContains(t, g, "memory limit")
+}

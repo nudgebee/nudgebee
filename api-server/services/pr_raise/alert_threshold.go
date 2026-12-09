@@ -78,16 +78,17 @@ func ApplyAlertThresholdPR(ctx *security.RequestContext, req AlertThresholdPRReq
 	}
 
 	err = adapter.ApplyAlertThresholdUsingCodeAgent(ctx, adapter.AlertThresholdPRParams{
-		Provider:      req.Provider,
-		AccountID:     req.AccountID,
-		Org:           req.Org,
-		Repo:          req.Repo,
-		Branch:        req.Branch,
-		FilePath:      req.FilePath,
-		OldContent:    req.OldContent,
-		NewContent:    req.NewContent,
-		AlertName:     req.AlertName,
-		ReferenceLink: req.ReferenceLink,
+		Provider:        req.Provider,
+		IntegrationName: req.IntegrationName,
+		AccountID:       req.AccountID,
+		Org:             req.Org,
+		Repo:            req.Repo,
+		Branch:          req.Branch,
+		FilePath:        req.FilePath,
+		OldContent:      req.OldContent,
+		NewContent:      req.NewContent,
+		AlertName:       req.AlertName,
+		ReferenceLink:   req.ReferenceLink,
 	}, resolutionID)
 	if err != nil {
 		_, uerr := dbms.Db.Exec(`UPDATE event_resolution SET status = $2, status_message = $3, updated_at = $4 WHERE id = $1`,

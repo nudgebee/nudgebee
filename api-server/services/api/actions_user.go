@@ -36,18 +36,18 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.CreateUser(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -70,17 +70,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 	case "users_list_integration_accounts":
 		var request user.ListIntegrationAccountsRequest
 		if err := common.UnmarshalMapToStruct(tenantRequest, &request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.ListIntegrationAccountsForUser(ctx, request.UserId)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -88,17 +88,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 	case "users_list_unmapped_accounts":
 		var request user.ListUnmappedAccountsRequest
 		if err := common.UnmarshalMapToStruct(tenantRequest, &request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.ListUnmappedAccounts(ctx, request.IntegrationType)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -106,17 +106,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 	case "users_create_account_mapping":
 		var request user.CreateAccountMappingRequest
 		if err := common.UnmarshalMapToStruct(tenantRequest, &request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.CreateAccountMapping(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -138,17 +138,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 	case "users_delete_account_mapping":
 		var request user.DeleteAccountMappingRequest
 		if err := common.UnmarshalMapToStruct(tenantRequest, &request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.DeleteAccountMapping(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -177,18 +177,18 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.CreateUserAuthToken(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -218,18 +218,18 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.DeleteUserAuthToken(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -263,18 +263,18 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			return
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.UpdateUserAuthToken(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -297,12 +297,12 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 	case "users_list_token":
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.ListUserAuthTokens(ctx)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -312,13 +312,13 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 		var request user.TenantTokenListRequest
 		if raw, ok := tenantRequest["user"].(map[string]any); ok {
 			if err := common.UnmarshalMapToStruct(raw, &request); err != nil {
-				c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+				RespondError(c, err)
 				return
 			}
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.ListTenantTokens(ctx, request)
@@ -332,12 +332,12 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 		var request user.TenantTokenDeleteRequest
 		raw, _ := tenantRequest["user"].(map[string]any)
 		if err := common.UnmarshalMapToStruct(raw, &request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.DeleteTenantToken(ctx, request)
@@ -371,18 +371,18 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.DeleteUser(ctx, request.Id)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -411,17 +411,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			err = common.UnmarshalMapToStruct(tenantRequest, &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.ListUserTenantRoles(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -435,17 +435,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			err = common.UnmarshalMapToStruct(tenantRequest, &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.SyncUserRoles(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -473,17 +473,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			err = common.UnmarshalMapToStruct(tenantRequest, &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.UpdateUserAccessed(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -497,17 +497,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			err = common.UnmarshalMapToStruct(tenantRequest, &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.CreateUserAuth(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -535,17 +535,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			err = common.UnmarshalMapToStruct(tenantRequest, &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.UpdateUserStatus(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -573,17 +573,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			err = common.UnmarshalMapToStruct(tenantRequest, &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.DeleteUserAuth(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -611,17 +611,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			err = common.UnmarshalMapToStruct(tenantRequest, &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.UpdateDefaultTenant(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -649,17 +649,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			err = common.UnmarshalMapToStruct(tenantRequest, &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.OnboardUser(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -687,17 +687,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			err = common.UnmarshalMapToStruct(tenantRequest, &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.UpdateUserProfile(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -719,12 +719,12 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 	case "user_status_types_list", "users_list_status_types":
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.ListStatusTypes(ctx)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -732,7 +732,7 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 	case "roles_list":
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		var request user.RolesListRequest
@@ -742,12 +742,12 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			err = common.UnmarshalMapToStruct(tenantRequest, &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.ListRoles(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -755,7 +755,7 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 	case "user_list_tenants", "users_list_tenants":
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		var request user.UserTenantsListRequest
@@ -765,12 +765,12 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			err = common.UnmarshalMapToStruct(tenantRequest, &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.ListUserTenants(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -778,7 +778,7 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 	case "check_group_name_exists", "usergroups_check_name_exists":
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		var request user.GroupNameExistsRequest
@@ -788,12 +788,12 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			err = common.UnmarshalMapToStruct(tenantRequest, &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.CheckGroupNameExists(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -807,17 +807,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			err = common.UnmarshalMapToStruct(tenantRequest, &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.DeleteSession(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -845,17 +845,17 @@ func handleUserAction(actionPayload *ActionRequest, c *gin.Context, tracer *trac
 			err = common.UnmarshalMapToStruct(tenantRequest, &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := user.CheckSession(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)

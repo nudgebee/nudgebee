@@ -4,6 +4,7 @@ import {
   decodeFilterOptions,
   computeFilterOptionsClientSide,
   buildAccountOptions,
+  filterValueLabels,
   TENANT_ACCOUNT_LABEL,
 } from '../kgFilterCascade';
 
@@ -68,6 +69,16 @@ describe('parseUniqueKey', () => {
       name: 'dep1',
     });
   });
+  it('handles keys with more than 6 colon-separated parts (e.g. sha256 digests)', () => {
+    expect(parseUniqueKey('k8s:acctA:us-central1:ContainerImage:gke-release/acs_agent:sha256:2c2c1234')).toEqual({
+      provider: 'k8s',
+      account: 'acctA',
+      location: 'us-central1',
+      nodeType: 'ContainerImage',
+      hierarchy: 'gke-release/acs_agent',
+      name: 'sha256:2c2c1234',
+    });
+  });
   it('returns null for non-canonical keys', () => {
     expect(parseUniqueKey('legacy:flow:key')).toBeNull();
     expect(parseUniqueKey(undefined)).toBeNull();
@@ -88,15 +99,20 @@ describe('formatTypeBadge', () => {
     expect(formatTypeBadge('NudgebeeUser', 'external', false)).toBe('Nudgebee User');
     expect(formatTypeBadge('KubernetesConfigMap', 'k8s', false)).toBe('Kubernetes Config Map');
   });
-  it('leaves types with no brand prefix alone', () => {
-    // AWS specific_types carry no "AWS" prefix; humanization is unchanged for them.
-    expect(formatTypeBadge('EC2Instance', 'aws', true)).toBe('EC2Instance');
-    expect(formatTypeBadge('RDSInstance', 'aws', true)).toBe('RDSInstance');
+  it('spaces acronym types the way the Node Type filter does (#42122)', () => {
+    // AWS specific_types carry no "AWS" prefix, so only the spacing applies.
+    expect(formatTypeBadge('KMSKey', 'aws', true)).toBe('KMS Key');
+    expect(formatTypeBadge('IAMRole', 'aws', true)).toBe('IAM Role');
+    expect(formatTypeBadge('S3Bucket', 'aws', true)).toBe('S3 Bucket');
+    expect(formatTypeBadge('EC2Instance', 'aws', true)).toBe('EC2 Instance');
+    expect(formatTypeBadge('RDSInstance', 'aws', true)).toBe('RDS Instance');
+    expect(formatTypeBadge('DynamoDBTable', 'aws', true)).toBe('DynamoDB Table');
+    expect(formatTypeBadge('PagerDutyUser', 'pagerduty', false)).toBe('PagerDuty User');
     expect(formatTypeBadge('Workload', 'k8s', true)).toBe('Workload');
   });
   it('never strips down to an empty label, and only on a word boundary', () => {
     expect(formatTypeBadge('Kubernetes', 'k8s', true)).toBe('Kubernetes');
-    expect(formatTypeBadge('GCPlatformThing', 'gcp', true)).toBe('GCPlatform Thing');
+    expect(formatTypeBadge('GCPlatformThing', 'gcp', true)).toBe('GC Platform Thing');
     expect(formatTypeBadge('', 'k8s', true)).toBe('');
     expect(formatTypeBadge(undefined, 'k8s', true)).toBe('');
   });
@@ -223,5 +239,41 @@ describe('buildAccountOptions', () => {
 
   it('returns nothing before filter options load', () => {
     expect(buildAccountOptions(accounts, undefined, undefined, TENANT)).toEqual([]);
+  });
+});
+
+describe('filterValueLabels', () => {
+  // GCP's us-east1 (South Carolina) and AWS's us-east-1 (N. Virginia) differ by one dash.
+  const values = ['global', 'us-east1', 'us-east-1', 'untagged'];
+  const valueProviders = { global: ['aws', 'gcp'], 'us-east1': ['gcp'], 'us-east-1': ['aws', 'selfhosted'] };
+
+  it('tags each value with its clouds when the values span more than one cloud', () => {
+    expect(filterValueLabels(values, valueProviders)).toEqual({
+      global: 'global · AWS, GCP',
+      'us-east1': 'us-east1 · GCP',
+      'us-east-1': 'us-east-1 · AWS, Self-hosted',
+    });
+  });
+
+  it('tags nothing when every value comes from one cloud', () => {
+    expect(filterValueLabels(['us-east-1', 'us-west-2'], { 'us-east-1': ['aws'], 'us-west-2': ['aws'] })).toEqual({});
+  });
+
+  it('ignores providers that are not clouds, so a namespace list stays plain', () => {
+    // Namespaces come from Kubernetes and from nodes declared outside any account.
+    expect(filterValueLabels(['default', 'payments'], { default: ['k8s'], payments: ['external', 'k8s'] })).toEqual({});
+    // A mixed list tags only the values a cloud holds, and only with the cloud.
+    expect(filterValueLabels(['web-1', 'checkout', 'bucket'], { 'web-1': ['aws', 'k8s'], checkout: ['k8s'], bucket: ['gcp'] })).toEqual({
+      'web-1': 'web-1 · AWS',
+      bucket: 'bucket · GCP',
+    });
+  });
+
+  it('tags nothing when the response has no providers (an older backend)', () => {
+    expect(filterValueLabels(values, undefined)).toEqual({});
+  });
+
+  it('does not take an inherited property name for a cloud', () => {
+    expect(filterValueLabels(['a', 'b'], { a: ['aws'], b: ['constructor'] })).toEqual({});
   });
 });

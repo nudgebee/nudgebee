@@ -24,6 +24,7 @@ import CustomTable from '@shared/tables/CustomTable2';
 import AutoPilotApprovalStatusListingModal from '@components/autopilot/AutoPilotApprovalStatusListingModal';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from '@utils/colors';
+import LastExecutedTime from '@components/autopilot/LastExecutedTime';
 
 const LISTING_HEADER = [
   'Name',
@@ -85,6 +86,7 @@ const AutoOptimizeListingTable = ({
   const [recordsPerPage, setRecordsPerPage] = useState(apiUser.getUserPreferencesTablePageSize());
   const [selectedCategory, setSelectedCategory] = useState('');
   const [approvalStatusModalOpen, setApprovalStatusModalOpen] = useState(false);
+  const [waitingForApprovalIds, setWaitingForApprovalIds] = useState(new Set());
 
   const getMenuItems = (item) => {
     if (!hasWriteAccess(item?.account_id || selectedAccountId || router.query?.KubernetesDetails)) {
@@ -151,6 +153,7 @@ const AutoOptimizeListingTable = ({
       .then(async (res) => {
         const ids = (res?.data?.auto_pilot_listing ?? []).map((item) => item.id);
         const waitingForApproval = await apiAutoPilot.getAutoPilotIdsWaitingForApproval(ids).catch(() => new Set());
+        setWaitingForApprovalIds(waitingForApproval);
         let data = res?.data?.auto_pilot_listing?.map((item) => {
           return [
             {
@@ -215,7 +218,7 @@ const AutoOptimizeListingTable = ({
                 </CustomLink>
               ),
             },
-            { component: <DateTime value={item?.last_executed_time ? item?.last_executed_time : null} /> },
+            { component: <LastExecutedTime lastExecutedTime={item?.last_executed_time} lastScheduleTime={item?.last_schedule_time} /> },
             {
               component:
                 item?.next_schedule_time && item?.status != 'Disabled' ? <DateTime value={item.next_schedule_time + 'Z'} type='future' /> : '-',
@@ -320,7 +323,11 @@ const AutoOptimizeListingTable = ({
             <Banner
               tone='warning'
               title={`Disable "${selectedAutopilot.name}"?`}
-              message='This will stop the schedule from running. Existing recommendations are not reverted. You can re-enable any time.'
+              message={`This will stop the schedule from running. Existing recommendations are not reverted. You can re-enable any time.${
+                waitingForApprovalIds.has(selectedAutopilot.id)
+                  ? ' Its run waiting for approval will be cancelled, so none of its planned changes will be applied.'
+                  : ''
+              }`}
               surface='section'
             />
           ) : (

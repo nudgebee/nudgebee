@@ -24,18 +24,16 @@ export class NubiLocators {
   readonly searchAgentInput: Locator;
   readonly createCustomAgentBtn: Locator;
   // The agent form is one scrolling page of always-expanded FormCards
-  // (llm/CreateAgentNew.jsx). The "Agent Identity" / "Behavior & Guidelines" /
-  // "Tool/Agent Selection" / "Knowledge & Examples" controls in the left rail are
+  // (llm/CreateAgentNew.jsx). The "Agent Identity" / "Instructions" /
+  // "Tool/Agent Selection" / "Knowledge" controls in the left rail are
   // VerticalStepNavigation buttons whose only job is scrollIntoView — nothing is
   // gated behind them, so this suite reaches the fields directly and lets
   // Playwright scroll them into view.
   readonly agentNameInput: Locator;
   readonly agentDescriptionInput: Locator;
-  readonly agenRole: Locator;
   readonly agentInstructionsInput: Locator;
   readonly selectAgentOrTool: Locator;
   readonly listOfAgentsOrTools: Locator;
-  readonly agentToolUsage: Locator;
   readonly submitCreateAgentBtn: Locator;
   // create custom tool locators
   readonly ToolButton: Locator;
@@ -112,14 +110,12 @@ export class NubiLocators {
     this.searchAgentInput = page.getByPlaceholder('Search Agent')
     this.agentNameInput = page.getByRole("textbox", { name: "Agent Name" });
     this.agentDescriptionInput = page.getByRole("textbox", { name: 'Describe what this agent does' });
-    this.agenRole = page.getByRole('textbox', { name: 'You are a [role], responsible' })
-    this.agentInstructionsInput = page.getByRole('textbox', { name: 'Key responsibilities: 1. [' })
+    // One Markdown editor holds the whole prompt (role, instructions, tool usage, examples).
+    this.agentInstructionsInput = page.locator('#agent-instructions')
     this.selectAgentOrTool = page.getByRole("button", { name: "Select Tool/Agent" });
     // First tool the picker offers on this env, not a named one that may not exist everywhere.
     this.listOfAgentsOrTools = page.locator('.MuiPopover-root [role="option"]:visible').first()
 
-    // By placeholder: the role/name lookup misses it while the picker popover leaves the dialog aria-hidden.
-    this.agentToolUsage = page.getByPlaceholder(/^Tool: \[Tool Name\]/)
     this.submitCreateAgentBtn = page.getByRole("button", { name: "Create Agent" });
 
     // create custom tool locators
@@ -174,38 +170,61 @@ export class NubiLocators {
     this.toolCreationFailureMessage = page.getByText('Failed to create tool');
   }
 
+  // Fills the agent's instructions in whichever form the environment serves: the single
+  // Markdown editor, or (until that is deployed) the older Role + Instructions boxes.
+  async fillAgentInstructions(): Promise<void> {
+    if (await this.agentInstructionsInput.count()) {
+      await this.agentInstructionsInput.fill("## Role\nYou are a helpful assistant.\n\n## Instructions\nTesting Only\n\n## Tool Usage\nUsed for automated testing.");
+      return;
+    }
+    await this.page.getByPlaceholder(/^You are a \[role\]/).fill("You are a helpful assistant.");
+    await this.page.getByPlaceholder(/^Key responsibilities/).fill("Testing Only");
+  }
+
   /**
    * Closes an open ds/Select popover and waits until it is gone.
    *
    * A multiple Select stays open after a pick, and while it is up its invisible
    * MUI backdrop covers the page and MUI marks everything behind it aria-hidden —
    * so the next click lands on the backdrop and role-based lookups find nothing.
+   * A popover that will not close fails here, not later as a missing button.
    */
   async closeSelectPopover(timeout = 5000): Promise<void> {
-    const popover = this.page.locator(".MuiPopover-root").last();
-    if (!(await popover.isVisible().catch(() => false))) return;
+    // :visible - a closed or hidden popover root can sit later in the DOM, and .last() on it
+    // reads as "already closed" while the picker stays open over the dialog.
+    const popover = this.page.locator(".MuiPopover-root:visible").last();
+    // The budget is shared by the attempts, so a stuck popover still fails within `timeout`.
+    const attemptTimeout = Math.ceil(timeout / 3);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      if (!(await popover.isVisible().catch(() => false))) return;
 
-    // Escape pressed on the picker's OWN search input - never page-level. MUI closes the
-    // topmost modal only, and while the popover is up that is the popover, so the dialog
-    // underneath is untouched. A page-level Escape is the opposite: once the popover has
-    // gone it reaches that dialog and dismisses the form being filled in.
-    const search = popover.locator("input").first();
-    if (await search.isVisible().catch(() => false)) {
-      await search.press("Escape").catch(() => {});
+      // Escape pressed on the picker's OWN search input - never page-level. MUI closes the
+      // topmost modal only, and while the popover is up that is the popover, so the dialog
+      // underneath is untouched. A page-level Escape is the opposite: once the popover has
+      // gone it reaches that dialog and dismisses the form being filled in.
+      const search = popover.getByPlaceholder(/^Search/).first();
+      if (await search.isVisible().catch(() => false)) {
+        await search.press("Escape").catch(() => {});
+      }
+
+      if (await popover.isVisible().catch(() => false)) {
+        // The invisible backdrop spans the viewport, but its CENTRE sits behind the options
+        // panel, so Playwright's default centre-point click is intercepted and times out.
+        // A corner lands on backdrop that nothing covers.
+        await popover
+          .locator(".MuiBackdrop-root")
+          .first()
+          .click({ position: { x: 5, y: 5 }, timeout: attemptTimeout })
+          .catch(() => {});
+      }
+
+      const closed = await popover
+        .waitFor({ state: "detached", timeout: attemptTimeout })
+        .then(() => true)
+        .catch(() => false);
+      if (closed) return;
     }
-
-    if (await popover.isVisible().catch(() => false)) {
-      // The invisible backdrop spans the viewport, but its CENTRE sits behind the options
-      // panel, so Playwright's default centre-point click is intercepted and times out.
-      // A corner lands on backdrop that nothing covers.
-      await popover
-        .locator(".MuiBackdrop-root")
-        .first()
-        .click({ position: { x: 5, y: 5 }, timeout })
-        .catch(() => {});
-    }
-
-    await popover.waitFor({ state: "detached", timeout }).catch(() => {});
+    throw new Error("Select popover did not close after 3 attempts");
   }
 
   // Admin → AI & Tools' Agents/Tools & MCP sub-tabs each mount their own

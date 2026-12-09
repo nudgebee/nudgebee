@@ -35,7 +35,9 @@ export const buildSampleDeclarations = (schema) => {
     labels: { team: 'finance' },
     properties: { engine: 'postgres' },
     // What the node acts as: database, cache, messagequeue, search, objectstorage,
-    // loadbalancer, proxy, apigateway, scheduler, monitoring or auth.
+    // loadbalancer, proxy, apigateway, scheduler, monitoring, auth, or a role of
+    // your own in lowercase with hyphens when none fits (e.g. "etl-worker"). The
+    // technology goes in engine, not in the role.
     role: 'database',
     engine: 'postgres',
   });

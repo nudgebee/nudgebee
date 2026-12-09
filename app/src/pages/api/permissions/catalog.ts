@@ -67,7 +67,15 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     res.setHeader('Allow', 'GET');
     return res.status(405).json({ error: 'method_not_allowed' });
   }
-  const auth = await authenticateRequest(req);
+  let auth;
+  try {
+    auth = await authenticateRequest(req);
+  } catch (e: any) {
+    if (e?.name !== 'AuthUnavailableError') throw e;
+    res.setHeader('Retry-After', '5');
+    res.status(503).json({ error: 'service_unavailable' });
+    return;
+  }
   if (!auth) {
     return res.status(401).json({ error: 'unauthenticated' });
   }

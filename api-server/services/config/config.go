@@ -320,6 +320,12 @@ type appConfig struct {
 	FeatureAnomalyStableCloseEnabled bool `mapstructure:"feature_anomaly_stable_close_enabled"`
 	NBAnomalyCloseStableHours        int  `mapstructure:"nb_anomaly_close_stable_hours"`
 
+	// FeatureConversationTargetVisibilityEnabled hides a Nubi conversation from
+	// an account-scoped reader (not its owner) when it touched an account or
+	// integration that reader cannot read (llm_conversation_targets). Tenant-wide
+	// readers are unaffected. Default off: visibility is by home account only.
+	FeatureConversationTargetVisibilityEnabled bool `mapstructure:"feature_conversation_target_visibility_enabled"`
+
 	// CPU SLO breach forecasting (docs/cpu-throttling-forecast-spec.md). Providers is
 	// the comma-separated list of metrics providers whose utilisation keys meet the
 	// contract the forecast relies on (summed, honouring step, with pod_count); a
@@ -510,6 +516,20 @@ type appConfig struct {
 	// Turn the feature off to fall back to that in-process path without a release.
 	FeatureAgentConnectQueueEnabled bool `mapstructure:"feature_agent_connect_queue_enabled"`
 	RabbitMqAgentConnectConcurrency int  `mapstructure:"rabbit_mq_agent_connect_concurrency"`
+
+	// Scanner heartbeat queue: the missed scans an agent heartbeat finds. Queued
+	// so they run on the worker deployment instead of in a goroutine on whichever
+	// API pod took the heartbeat. Turn the feature off to fall back to that
+	// in-process path without a release.
+	FeatureScannerHeartbeatQueueEnabled bool `mapstructure:"feature_scanner_heartbeat_queue_enabled"`
+	RabbitMqScannerHeartbeatConcurrency int  `mapstructure:"rabbit_mq_scanner_heartbeat_concurrency"`
+
+	// Manual image scan queue: the images a "Scan image" click asks for, one
+	// message each. Queued so the scans run on the worker deployment instead of
+	// in a goroutine on whichever API pod took the click. Turn the feature off to
+	// fall back to that in-process path without a release.
+	FeatureImageScanQueueEnabled bool `mapstructure:"feature_image_scan_queue_enabled"`
+	RabbitMqImageScanConcurrency int  `mapstructure:"rabbit_mq_image_scan_concurrency"`
 
 	// LLM investigation-completed callback consumer. llm-server publishes a
 	// completion envelope here when an event investigation reaches a terminal
@@ -711,6 +731,7 @@ func init() {
 	viper.SetDefault("nb_anomaly_evaluation_hours", 1)
 	viper.SetDefault("feature_anomaly_stable_close_enabled", false)
 	viper.SetDefault("nb_anomaly_close_stable_hours", 3)
+	viper.SetDefault("feature_conversation_target_visibility_enabled", false)
 	viper.SetDefault("nb_forecast_providers", "prometheus")
 	viper.SetDefault("nb_forecast_min_hours", 48)
 	viper.SetDefault("nb_forecast_min_rise_throttling_pct", 5)
@@ -817,6 +838,18 @@ func init() {
 	// last one's scans wait behind everyone else's OpenCost sync.
 	viper.SetDefault("feature_agent_connect_queue_enabled", true)
 	viper.SetDefault("rabbit_mq_agent_connect_concurrency", 5)
+
+	// Scanner heartbeat queue configuration. One message can run for up to 30
+	// minutes, so concurrency stays above 1: a fleet of clusters that missed a
+	// cron tick together must not wait behind one another's scans.
+	viper.SetDefault("feature_scanner_heartbeat_queue_enabled", true)
+	viper.SetDefault("rabbit_mq_scanner_heartbeat_concurrency", 5)
+
+	// Manual image scan queue configuration. Each message is one trivy Job on a
+	// customer cluster, and the agent runs at most a handful at once; 2 matches
+	// the scheduled image pass's own per-account concurrency.
+	viper.SetDefault("feature_image_scan_queue_enabled", true)
+	viper.SetDefault("rabbit_mq_image_scan_concurrency", 2)
 
 	// LLM investigation-completed callback consumer. Exchange + routing key
 	// MUST match llm-server's publisher defaults; queue MUST differ from

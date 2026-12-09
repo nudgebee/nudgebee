@@ -348,3 +348,29 @@ func TestSecureExecuteUntrusted(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, cwd, strings.TrimSpace(stdout))
 }
+
+func TestSecureExecuteDefaultsHome(t *testing.T) {
+	t.Setenv("HOME", "/should/not/leak")
+
+	t.Run("no HOME supplied gets an isolated writable one", func(t *testing.T) {
+		stdout, _, err := SecureExecute(context.Background(), SecureCommandOptions{
+			Command: "sh -c 'echo $HOME; test -w $HOME'",
+			Env:     []string{"FOO=bar"},
+		})
+		require.NoError(t, err)
+		home := strings.TrimSpace(stdout)
+		assert.NotEmpty(t, home)
+		assert.NotEqual(t, "/should/not/leak", home)
+		_, statErr := os.Stat(home)
+		assert.True(t, os.IsNotExist(statErr), "home must be cleaned up after the call")
+	})
+
+	t.Run("caller-supplied HOME is kept", func(t *testing.T) {
+		stdout, _, err := SecureExecute(context.Background(), SecureCommandOptions{
+			Command: "sh -c 'echo $HOME'",
+			Env:     []string{"HOME=/custom"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "/custom", strings.TrimSpace(stdout))
+	})
+}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -378,4 +379,18 @@ func TestApprovedChatWriteUnderARuleIsRecordedInTheRulesName(t *testing.T) {
 	step := w
 	step.Tool, step.Input = toolcore.ToolRunStep, `{"plan_version":"pv-1","step":1,"action":"apply","command":"kubectl rollout undo deploy/api -n demo"}`
 	assert.Equal(t, agentcore.ApprovedWriteClaim{}, recordApprovedChatWrite(testCtx(), step))
+}
+
+// A chat write the cloud CLI refused for permission is marked refused with AWS's own sentence; another failure is not.
+func TestChatWriteOutcomeMarksAPermissionRefusal(t *testing.T) {
+	aws := chatWrite{Tool: "aws", Command: "aws events disable-rule --name r --region us-east-1", ExitCodes: true}
+	out := "[account: dev-aws]\n\nAn error occurred (AccessDeniedException) when calling the DisableRule operation: User: arn:aws:sts::1:assumed-role/r is not authorized to perform: events:DisableRule"
+	_, patch, _ := chatWriteOutcome(aws, toolcore.NBToolResponse{Data: out}, &workspace.CommandFailure{Status: "failed", StdErr: "exit status 254"})
+	assert.Equal(t, true, patch["refused"])
+	assert.True(t, strings.HasPrefix(patch["refused_reason"].(string), "An error occurred (AccessDeniedException)"), patch["refused_reason"])
+
+	_, patch, _ = chatWriteOutcome(aws, toolcore.NBToolResponse{Data: "An error occurred (ResourceNotFoundException)"}, &workspace.CommandFailure{Status: "failed", StdErr: "exit status 254"})
+	assert.Nil(t, patch["refused"])
+	_, patch, _ = chatWriteOutcome(aws, toolcore.NBToolResponse{}, &workspace.CommandFailure{Status: "failed", StdErr: "security validation failed: AccessDenied"})
+	assert.Nil(t, patch["refused"], "a write the workspace never sent is not_sent, not refused")
 }

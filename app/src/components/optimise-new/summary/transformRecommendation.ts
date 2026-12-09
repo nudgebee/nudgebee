@@ -1,4 +1,5 @@
 import { catalogTitle, formatRuleName, getRecommendationBrief, getResourceDisplayName, safeParseJSON } from '../utils';
+import { summarizePVRightSizing } from '../rightSizingData';
 import type { InsightItem, MainCategory, SubCategory, Provider, Environment } from './insights';
 
 // ─── Category & SubCategory mapping ────────────────────────────────────────
@@ -159,6 +160,8 @@ const getAgenticDescription = (apiRec: any): string => {
   if (rule === 'pod_right_sizing' || rule === 'vertical-rightsizing') {
     return describeRightSizing(recData, savingsStr);
   }
+
+  if (rule === 'pv_rightsize' && summarizePVRightSizing(recData)?.direction === 'grow') return 'This volume is nearly full for its actual usage.';
 
   const simple = SIMPLE_RULE_DESCRIPTIONS[rule];
   if (simple) return withSavings(simple[0], simple[1], savingsStr);

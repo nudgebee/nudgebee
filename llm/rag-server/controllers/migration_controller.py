@@ -223,7 +223,7 @@ def get_rag_collection_mappings():
 
 
 @router.post("/rag-collections/rename")
-async def rename_rag_collections(request: RAGCollectionRenameRequest):
+def rename_rag_collections(request: RAGCollectionRenameRequest):
     """
     Rename RAG collections from agent_{agent_id} to kb_{kb_id}.
 
@@ -256,7 +256,7 @@ async def rename_rag_collections(request: RAGCollectionRenameRequest):
             )
 
         # Get mappings from database
-        mappings_response = await get_rag_collection_mappings()
+        mappings_response = get_rag_collection_mappings()
         mappings = mappings_response["mappings"]
 
         if not mappings:
@@ -359,7 +359,7 @@ async def rename_rag_collections(request: RAGCollectionRenameRequest):
 
 
 @router.get("/rag-collections/verify")
-async def verify_rag_collections():
+def verify_rag_collections():
     """
     Verify that all required KB collections exist and are accessible.
 
@@ -381,7 +381,7 @@ async def verify_rag_collections():
             )
 
         # Get mappings
-        mappings_response = await get_rag_collection_mappings()
+        mappings_response = get_rag_collection_mappings()
         mappings = mappings_response["mappings"]
 
         qdrant_client = get_qdrant_client()
@@ -430,7 +430,7 @@ async def verify_rag_collections():
 
 
 @router.post("/rag-collections/cleanup")
-async def cleanup_old_rag_collections(confirm: bool = False):
+def cleanup_old_rag_collections(confirm: bool = False):
     """
     Delete old agent_ collections after verifying new kb_ collections work.
 
@@ -458,7 +458,7 @@ async def cleanup_old_rag_collections(confirm: bool = False):
             )
 
         # First verify migration is complete
-        verification_response = await verify_rag_collections()
+        verification_response = verify_rag_collections()
         verification = verification_response["verification"]
 
         if not verification["migration_complete"]:
@@ -468,7 +468,7 @@ async def cleanup_old_rag_collections(confirm: bool = False):
             )
 
         # Get mappings
-        mappings_response = await get_rag_collection_mappings()
+        mappings_response = get_rag_collection_mappings()
         mappings = mappings_response["mappings"]
 
         qdrant_client = get_qdrant_client()

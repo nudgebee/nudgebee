@@ -133,5 +133,29 @@ describe('PagerDutyAccountModal', () => {
       expect(api.testTicketConnectionByConfig).toHaveBeenCalled();
       expect(toast.success).toHaveBeenCalledWith('PagerDuty connection successful');
     });
+
+    it('enables Save button only after successful test connection and disables on credential change', async () => {
+      const { default: api } = require('@api1/integrations');
+      api.testTicketConnectionByConfig.mockResolvedValue({ success: true });
+      render(<PagerDutyAccountModal openModal={true} handleClose={jest.fn()} />);
+
+      const saveBtn = screen.getByTestId('create-pagerduty-acc');
+      expect(saveBtn).toBeDisabled();
+
+      fireEvent.change(screen.getByTestId('pagerDutyName'), { target: { value: 'Test PD' } });
+      fireEvent.change(screen.getByTestId('pagerDutyEmail'), { target: { value: 'user@test.com' } });
+      fireEvent.change(screen.getByTestId('pagerDutyApiKey'), { target: { value: 'my-token' } });
+
+      expect(saveBtn).toBeDisabled();
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('test-pagerduty-connection'));
+      });
+
+      expect(saveBtn).not.toBeDisabled();
+
+      fireEvent.change(screen.getByTestId('pagerDutyApiKey'), { target: { value: 'updated-token' } });
+      expect(saveBtn).toBeDisabled();
+    });
   });
 });

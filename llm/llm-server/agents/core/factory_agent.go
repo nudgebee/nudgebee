@@ -128,12 +128,8 @@ func registerAgentAliases(agentFactory func(accountId string) (NBAgent, error), 
 	}
 }
 
-func RegisterNBAgentFactoryAsTool(agent string, agentFactory func(accountId string) (NBAgent, error), toolDescription string, toolInput string, toolOutput string) {
-	registerNBAgentFactoryAsTool(agent, agentFactory, toolDescription, toolInput, toolOutput, false)
-}
-
-// RegisterTargetAwareNBAgentFactoryAsTool is RegisterNBAgentFactoryAsTool for
-// an agent that accepts a target (it implements ExecutionTargetAwareAgent).
+// RegisterTargetAwareNBAgentFactoryAsTool registers an agent that accepts a
+// target (it implements ExecutionTargetAwareAgent) as a tool.
 func RegisterTargetAwareNBAgentFactoryAsTool(agent string, agentFactory func(accountId string) (NBAgent, error), toolDescription string, toolInput string, toolOutput string) {
 	registerNBAgentFactoryAsTool(agent, agentFactory, toolDescription, toolInput, toolOutput, true)
 }
@@ -282,7 +278,7 @@ const nbToolCallAdditionalDatailsQuery = "query"
 const nbToolCallAdditionalDatailsFollowupRequest = "followup_request"
 
 // Exported aliases for bespoke sub-agent-as-tool wrappers (agent_delegate.go,
-// agent_log.go) that build their own AdditionalDetails maps outside this package
+// agent_nested_link.go) that build their own AdditionalDetails maps outside this package
 // and must use the same keys the callback persistence layer expects. Value-identical
 // to the unexported constants above; kept in sync so a single rename would catch both.
 const (

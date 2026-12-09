@@ -144,7 +144,7 @@ func manualNodeErrorBody(err error) any {
 func handleKgGetManualNodeSchema(actionPayload *ActionRequest, c *gin.Context, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) {
 	ctx, repo, _, tenantID, err := manualNodeHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	schema, err := repo.Schema(ctx.GetContext(), tenantID)
@@ -172,7 +172,7 @@ func manualNewKindAuthorizer(sc *security.SecurityContext) func() bool {
 func handleKgListManualNodes(actionPayload *ActionRequest, c *gin.Context, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) {
 	ctx, repo, _, tenantID, err := manualNodeHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	nodes, err := repo.List(ctx.GetContext(), tenantID)
@@ -199,7 +199,7 @@ func handleKgCreateManualNode(actionPayload *ActionRequest, c *gin.Context, trac
 
 	ctx, repo, kg, tenantID, err := manualNodeHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	req.TenantID = tenantID
@@ -240,7 +240,7 @@ func handleKgUpdateManualNode(actionPayload *ActionRequest, c *gin.Context, trac
 
 	ctx, repo, kg, tenantID, err := manualNodeHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	if !authorizeManualNodeWrite(c, ctx, repo, tenantID, req.ID, security.SecurityAccessTypeUpdate) {
@@ -277,7 +277,7 @@ func handleKgDeleteManualNode(actionPayload *ActionRequest, c *gin.Context, trac
 
 	ctx, repo, _, tenantID, err := manualNodeHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	if !authorizeManualNodeWrite(c, ctx, repo, tenantID, req.ID, security.SecurityAccessTypeDelete) {
@@ -321,7 +321,7 @@ func handleKgApplyManualNodeMerge(actionPayload *ActionRequest, c *gin.Context, 
 
 	ctx, repo, _, tenantID, err := manualNodeHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	if !authorizeManualNodeWrite(c, ctx, repo, tenantID, req.ID, security.SecurityAccessTypeUpdate) {
@@ -345,7 +345,7 @@ func handleKgApplyManualNodeMerge(actionPayload *ActionRequest, c *gin.Context, 
 func handleKgDeleteAllManualNodes(actionPayload *ActionRequest, c *gin.Context, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) {
 	ctx, repo, _, tenantID, err := manualNodeHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	// Withdraws every account's declarations, so it takes tenant-wide access.

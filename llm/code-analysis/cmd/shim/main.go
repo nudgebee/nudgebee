@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -26,6 +28,91 @@ type WorkspaceExecuteResponse struct {
 }
 
 const workspaceExecuteHTTPTimeout = 150 * time.Second
+
+// kubectl output is requested gzip-compressed: the cluster agent then streams
+// it into the compressor instead of holding it raw, and every hop back to this
+// shim carries the compressed size. A command that printed hundreds of MB used
+// to OOM-kill the agent. The output is decompressed only here, straight to
+// stdout. A server or agent that does not support it returns plain stdout, so
+// the reply's output_encoding decides how it is read.
+const (
+	outputEncodingParam = "output_encoding"
+	outputEncodingGzip  = "gzip"
+)
+
+func requestArguments(toolName string) map[string]any {
+	if toolName == "kubectl" {
+		return map[string]any{outputEncodingParam: outputEncodingGzip}
+	}
+	return map[string]any{}
+}
+
+// writeExecResult writes a command result of the {stdout, stderr} shape to the
+// given writers, adding the trailing newline the output lacks. It reports false
+// when the result is not of that shape.
+func writeExecResult(result map[string]any, stdout, stderr io.Writer) (bool, error) {
+	errText, hasStderr := result["stderr"].(string)
+	if result[outputEncodingParam] == outputEncodingGzip {
+		encoded, _ := result["stdout_gzip_b64"].(string)
+		if err := writeGzipBase64(stdout, encoded); err != nil {
+			return true, err
+		}
+	} else {
+		text, hasStdout := result["stdout"].(string)
+		if !hasStdout && !hasStderr {
+			return false, nil
+		}
+		writeLine(stdout, text)
+	}
+	writeLine(stderr, errText)
+	return true, nil
+}
+
+func writeLine(w io.Writer, text string) {
+	if text == "" {
+		return
+	}
+	_, _ = io.WriteString(w, text)
+	if !strings.HasSuffix(text, "\n") {
+		_, _ = io.WriteString(w, "\n")
+	}
+}
+
+// writeGzipBase64 decodes base64-encoded gzip data to w as it reads it, so the
+// decompressed output is never held in memory.
+func writeGzipBase64(w io.Writer, encoded string) error {
+	zr, err := gzip.NewReader(base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded)))
+	if err != nil {
+		return fmt.Errorf("decode compressed output: %w", err)
+	}
+	defer func() {
+		_ = zr.Close()
+	}()
+	tw := &trailWriter{w: w}
+	if _, err := io.Copy(tw, zr); err != nil {
+		return fmt.Errorf("decode compressed output: %w", err)
+	}
+	if tw.n > 0 && tw.last != '\n' {
+		_, _ = io.WriteString(w, "\n")
+	}
+	return nil
+}
+
+// trailWriter remembers the last byte written, to add a missing final newline.
+type trailWriter struct {
+	w    io.Writer
+	n    int64
+	last byte
+}
+
+func (t *trailWriter) Write(p []byte) (int, error) {
+	n, err := t.w.Write(p)
+	if n > 0 {
+		t.n += int64(n)
+		t.last = p[n-1]
+	}
+	return n, err
+}
 
 func resultExitCode(result any) int {
 	read := func(value any) int {
@@ -95,7 +182,7 @@ func main() {
 		AccountId:  accountId,
 		Tool:       toolName,
 		Command:    fullCommand,
-		Arguments:  map[string]any{},
+		Arguments:  requestArguments(toolName),
 		ConfigName: configName,
 	}
 
@@ -163,43 +250,22 @@ func main() {
 			if strings.HasPrefix(trimmed, "{") {
 				var inner map[string]any
 				if err := json.Unmarshal([]byte(trimmed), &inner); err == nil {
-					stdout, hasStdout := inner["stdout"].(string)
-					stderr, hasStderr := inner["stderr"].(string)
-					if hasStdout || hasStderr {
-						if hasStdout && stdout != "" {
-							fmt.Print(stdout)
-							if !strings.HasSuffix(stdout, "\n") {
-								fmt.Println()
-							}
-						}
-						if hasStderr && stderr != "" {
-							fmt.Fprint(os.Stderr, stderr)
-							if !strings.HasSuffix(stderr, "\n") {
-								fmt.Fprintln(os.Stderr)
-							}
-						}
-						isJSON = true
+					handled, err := writeExecResult(inner, os.Stdout, os.Stderr)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+						os.Exit(1)
 					}
+					isJSON = handled
 				}
 			}
 		case map[string]any:
 			// Check for standard execution output format
-			stdout, hasStdout := v["stdout"].(string)
-			stderr, hasStderr := v["stderr"].(string)
-
-			if hasStdout || hasStderr {
-				if hasStdout && stdout != "" {
-					fmt.Print(stdout)
-					if !strings.HasSuffix(stdout, "\n") {
-						fmt.Println()
-					}
-				}
-				if hasStderr && stderr != "" {
-					fmt.Fprint(os.Stderr, stderr)
-					if !strings.HasSuffix(stderr, "\n") {
-						fmt.Fprintln(os.Stderr)
-					}
-				}
+			handled, err := writeExecResult(v, os.Stdout, os.Stderr)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
+			if handled {
 				isJSON = true
 			} else {
 				// Fallback: pretty print the whole object

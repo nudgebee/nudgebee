@@ -2,22 +2,26 @@ package adapter
 
 import (
 	"fmt"
+
+	"nudgebee/services/common"
+	"nudgebee/services/internal/database"
 )
 
 // AlertThresholdPRParams describes a single alert-threshold rule-file change to land via PR.
 // Unlike rightsizing PRs (which resolve the repo from a k8s workload's annotations), an alert
 // rule has no workload, so the repo/branch/file location are supplied explicitly by the caller.
 type AlertThresholdPRParams struct {
-	Provider      string // "github" (the only currently supported provider)
-	AccountID     string // cloud account the code-agent conversation runs against
-	Org           string
-	Repo          string
-	Branch        string
-	FilePath      string // path of the rule file in the repo
-	OldContent    string // the current rule expression (used to locate the rule)
-	NewContent    string // replacement (the rewritten PromQL expr)
-	AlertName     string
-	ReferenceLink string
+	Provider        string // "github" (the only currently supported provider)
+	IntegrationName string // GitHub integration the repo is on; names its server
+	AccountID       string // cloud account the code-agent conversation runs against
+	Org             string
+	Repo            string
+	Branch          string
+	FilePath        string // path of the rule file in the repo
+	OldContent      string // the current rule expression (used to locate the rule)
+	NewContent      string // replacement (the rewritten PromQL expr)
+	AlertName       string
+	ReferenceLink   string
 }
 
 // ApplyAlertThresholdUsingCodeAgent routes an alert-threshold rule-file change through the
@@ -35,6 +39,10 @@ func ApplyAlertThresholdUsingCodeAgent(ctx AccountAdapterContext, p AlertThresho
 	if p.OldContent == "" || p.OldContent == p.NewContent {
 		return fmt.Errorf("no rule change to write")
 	}
+	repoURL, err := integrationRepoURL(ctx, p.IntegrationName, p.Org, p.Repo)
+	if err != nil {
+		return err
+	}
 
 	dispatchCodeAgentPR(ctx, codeAgentPRParams{
 		AccountID:         p.AccountID,
@@ -44,6 +52,7 @@ func ApplyAlertThresholdUsingCodeAgent(ctx AccountAdapterContext, p AlertThresho
 		Org:               p.Org,
 		Repo:              p.Repo,
 		Branch:            p.Branch,
+		RepoURL:           repoURL,
 		Label:             "alert threshold code agent",
 		SuccessMessage:    "Threshold PR raised successfully by code agent",
 	}, func() (string, error) {
@@ -51,6 +60,28 @@ func ApplyAlertThresholdUsingCodeAgent(ctx AccountAdapterContext, p AlertThresho
 	})
 
 	return nil
+}
+
+// integrationRepoURL is org/repo on the named GitHub integration's Enterprise
+// server, or "" for github.com or when no integration is named.
+func integrationRepoURL(ctx AccountAdapterContext, integrationName, org, repo string) (string, error) {
+	if integrationName == "" {
+		return "", nil
+	}
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return "", err
+	}
+	integrations, err := loadGitIntegrationConfigs(ctx.GetLogger(), dbms, ctx.GetSecurityContext().GetTenantId(), "github", integrationName)
+	if err != nil {
+		return "", err
+	}
+	for _, integration := range integrations {
+		if integration.Name == integrationName {
+			return enterpriseRepoURL(common.GithubEndpointsFor(integration.Values["url"]), org, repo), nil
+		}
+	}
+	return "", nil
 }
 
 // buildAlertThresholdPrompt renders the natural-language instructions for the code agent. It

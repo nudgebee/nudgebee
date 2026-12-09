@@ -1184,7 +1184,7 @@ const ToolCallSection = ({ tc, index, accountId, reasoning, showExecutionBatch }
   const thought = (tc.thought || '').split('\n\nAction:')[0];
   const responseText = tc.response;
   const tcName = tc.tool_name || `Tool Call ${index + 1}`;
-  const tcIcon = getIcon(tcName) || WrenchIcon;
+  const tcIcon = getIcon(tcName, tc.metadata) || WrenchIcon;
   const tcStatus = tc.status;
   const executionBatch = showExecutionBatch ? parseExecutionBatchMetadata(tc.metadata) : null;
 
@@ -1394,7 +1394,7 @@ const ToolDetails = ({ toolCall, accountId, conversationId, getReasoningForTool 
   };
 
   const toolName = toolCall.tool || toolCall.agentName || 'Tool Call';
-  const icon = getIcon(toolName) || WrenchIcon;
+  const icon = getIcon(toolName, toolCall.metadata) || WrenchIcon;
   const status = toolCall.response_status || toolCall.status;
   const toolCalls = toolCall.toolCalls || [];
   const hasMultipleToolCalls = toolCalls.length > 1;

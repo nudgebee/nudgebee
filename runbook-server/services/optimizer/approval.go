@@ -35,12 +35,21 @@ const (
 
 // Reasons written on tasks a parked run did not apply.
 const (
-	reasonApprovalRejected  = "Rejected by reviewer"
-	reasonApprovalExpired   = "Approval expired before anyone decided"
-	reasonApprovalCancelled = "Automation changed or was disabled before the approval was decided"
-	reasonRecNotApplicable  = "Recommendation is no longer open"
-	reasonRecChanged        = "Recommendation changed since the plan was reviewed"
-	reasonRecResolving      = "Recommendation already has a pull request or ticket in progress"
+	reasonApprovalRejected = "Rejected by reviewer"
+	reasonApprovalExpired  = "Approval expired before anyone decided"
+	reasonRecNotApplicable = "Recommendation is no longer open"
+	reasonRecChanged       = "Recommendation changed since the plan was reviewed"
+	reasonRecResolving     = "Recommendation already has a pull request or ticket in progress"
+)
+
+// Reasons a parked plan was cancelled. Each is written on the approval, shown
+// in its Comment column, and on the tasks it held.
+const (
+	reasonCancelDisabled    = "The automation was disabled"
+	reasonCancelEnded       = "The automation reached its end date"
+	reasonCancelEdited      = "The automation's settings changed"
+	reasonCancelApprovalOff = "Approval was turned off for the automation"
+	reasonCancelDryRun      = "The automation was switched to dry run"
 )
 
 // approvalNow is the clock used for approval windows; tests replace it.
@@ -112,18 +121,33 @@ func (s *optimizerService) settleApprovalsBeforeRun(ctx context.Context, ao *mod
 }
 
 // cancelPendingApprovals cancels the automation's open approvals after a change
-// that makes their plans obsolete. Best-effort: approving re-checks the
-// automation, so a missed cancel still cannot apply a stale plan.
-func (s *optimizerService) cancelPendingApprovals(ctx context.Context, ao *model.AutoOptimize) {
-	cancelled, err := s.dao.CancelPendingAutoOptimizeApprovals(ctx, ao.ID)
+// that makes their plans obsolete, recording the change and who made it (nil
+// when the system did). Best-effort: approving re-checks the automation, so a
+// missed cancel still cannot apply a stale plan.
+func (s *optimizerService) cancelPendingApprovals(ctx context.Context, ao *model.AutoOptimize, actorID *uuid.UUID, reason string) {
+	cancelled, err := s.dao.CancelPendingAutoOptimizeApprovals(ctx, ao.ID, actorID, reason)
 	if err != nil {
 		slog.Error("Failed to cancel pending approvals", "auto_optimize_id", ao.ID, "error", err)
 		return
 	}
 	for _, a := range cancelled {
-		s.releaseParkedTasks(ctx, a, reasonApprovalCancelled)
-		s.notifyApprovalOutcome(ao, a, "approval cancelled", "The automation was changed or disabled, so its planned changes were not applied.")
+		s.releaseParkedTasks(ctx, a, reason)
+		s.notifyApprovalOutcome(ao, a, "approval cancelled", reason+", so its planned changes were not applied.")
 	}
+}
+
+// editCancelReason names the edit that made the automation's parked plans
+// obsolete, and who made it.
+func editCancelReason(ao *model.AutoOptimize) (string, *uuid.UUID) {
+	switch {
+	case ao.Status == model.AutoOptimizeStatusDisabled:
+		return reasonCancelDisabled, nil
+	case ao.Status == model.AutoOptimizeStatusDryrun:
+		return reasonCancelDryRun, ao.UpdatedBy
+	case !ao.Attributes.RequireApproval:
+		return reasonCancelApprovalOff, ao.UpdatedBy
+	}
+	return reasonCancelEdited, ao.UpdatedBy
 }
 
 // releaseParkedTasks skips the tasks an undecided or rejected approval held.
@@ -197,7 +221,8 @@ func (s *optimizerService) DecideApproval(ctx context.Context, sc *security.Requ
 	}
 
 	if !ao.RequiresApproval() || ao.PlanFingerprint() != approval.Attributes.PlanFingerprint {
-		s.cancelPendingApprovals(ctx, ao)
+		reason, actorID := editCancelReason(ao)
+		s.cancelPendingApprovals(ctx, ao, actorID, reason)
 		return "", common.Error{Code: 409, Message: "The automation changed since this plan was made, so it was cancelled. Its next run plans afresh."}
 	}
 
@@ -218,10 +243,14 @@ func (s *optimizerService) DecideApproval(ctx context.Context, sc *security.Requ
 		return "", err
 	}
 	if !current.RequiresApproval() || current.PlanFingerprint() != approval.Attributes.PlanFingerprint {
-		if _, err := s.dao.DecideAutoOptimizeApproval(ctx, approval.ID, model.AutoOptimizeApprovalStatusApproved, model.AutoOptimizeApprovalStatusCancelled, &reviewerID, commentPtr, nil); err != nil {
+		// Record the edit as the cancel, not the approval that lost the race. The
+		// editor is left out: this write is not guarded against a principal that
+		// is not a user.
+		reason, _ := editCancelReason(current)
+		if _, err := s.dao.DecideAutoOptimizeApproval(ctx, approval.ID, model.AutoOptimizeApprovalStatusApproved, model.AutoOptimizeApprovalStatusCancelled, nil, &reason, nil); err != nil {
 			slog.Error("Failed to cancel approval after a concurrent edit", "approval_id", approval.ID, "error", err)
 		}
-		s.releaseParkedTasks(ctx, *approval, reasonApprovalCancelled)
+		s.releaseParkedTasks(ctx, *approval, reason)
 		return "", common.Error{Code: 409, Message: "The automation changed since this plan was made, so it was cancelled. Its next run plans afresh."}
 	}
 

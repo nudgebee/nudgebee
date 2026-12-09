@@ -324,6 +324,17 @@ export function hasReadAccess(accountId?: string, namespace?: string): boolean {
   return false;
 }
 
+/**
+ * Whether the user can read spend for at least one account. The gateway admits
+ * tenant and account admins to spend; namespace-scoped roles are refused, so
+ * they do not count here.
+ */
+export function canReadSpend(): boolean {
+  if (userData?.roles?.includes('tenant_admin') || userData?.roles?.includes('tenant_admin_readonly')) return true;
+  if (userData?.accountIds?.length || userData?.readOnlyAccountIds?.length) return true;
+  return hasPermission('spend', 'Read');
+}
+
 export function hasWriteAccess(accountId?: string, namespace?: string): boolean {
   if (userData?.roles?.includes('tenant_admin')) {
     return true;
@@ -624,6 +635,25 @@ export async function hasFeatureAccess(featureName: string): Promise<boolean> {
   }
 
   return false;
+}
+
+// For `default_on` features: on unless the tenant stores a tenant-wide 'disabled' row.
+// Rejects when the flags could not be loaded, so callers keep their pending state instead of reading "on".
+export async function hasDefaultOnFeatureAccess(featureName: string): Promise<boolean> {
+  const tenantKey = getTenantKey();
+  if (!tenantKey) {
+    throw new Error('Tenant not resolved yet');
+  }
+  let tenantFeatures: any[] | undefined = featureData[tenantKey];
+  if (!tenantFeatures) {
+    const loaded = await loadTenantFeatureFlags(tenantKey);
+    if (!Array.isArray(loaded)) {
+      throw new Error('Failed to load tenant feature flags');
+    }
+    tenantFeatures = loaded;
+    featureData[tenantKey] = tenantFeatures;
+  }
+  return !tenantFeatures.some((f) => f['feature_id'] === featureName && f['status'] === 'disabled');
 }
 
 /**

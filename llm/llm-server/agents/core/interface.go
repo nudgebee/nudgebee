@@ -207,6 +207,11 @@ type NBAgentRequest struct {
 	// Title, when set, names a new conversation instead of the query-derived or
 	// LLM-generated title. For automated runs whose title other code reads.
 	Title string `json:"title,omitempty"`
+	// Platform names the app this conversation is answered in (see
+	// PlatformSlack/PlatformMSTeams/PlatformGoogleChat/PlatformWeb). Empty means
+	// unknown — resolvePlatform() then falls back to guessing from SessionId's
+	// shape, same as before this field existed.
+	Platform string `json:"platform,omitempty"`
 }
 
 // DO not use for API calls
@@ -393,6 +398,10 @@ type NBAgentPlannerFinishAction struct {
 	Followup          FollowupRequest    `json:"followup"`
 	AdditionalDetails map[string]any     `json:"additional_details,omitempty"`
 	Invocations       []ToolInvocation   `json:"invocations,omitempty"`
+	// memoryUsed is the answer's <memory_used> positions, saved only when the
+	// planner returns this answer; nil when the turn had no memory index, empty
+	// when it had one and none was used.
+	memoryUsed []int
 }
 
 type ToolInvocation struct {
@@ -429,6 +438,9 @@ type MemoryFact struct {
 	IsUpdate   bool   `json:"is_update"`
 	Type       string `json:"type,omitempty"`
 	OldContent string `json:"old_content,omitempty"`
+	// UpdateID is the id of the Existing Knowledge team entry this fact
+	// replaces.
+	UpdateID string `json:"update_id,omitempty"`
 	// Description is the human-readable sentence the consolidator surfaces
 	// for inferred patterns ("you frequently investigate payments-api in
 	// prod"). The extractor prompt emits this for is_pattern records so the

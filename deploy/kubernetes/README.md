@@ -30,7 +30,7 @@ deploy/kubernetes/
 ├── k8s-collector/                  # K8s metrics collector
 ├── relay-server/                   # K8s relay gateway
 ├── benchmark-server/               # LLM benchmark harness
-├── migrations/                     # Database migration job (post-install/post-upgrade hook)
+├── migrations/                     # Database migration job (pre-install/pre-upgrade hook)
 │
 ├── nudgebee-qdrant-server/         # Qdrant vector DB (local chart over upstream image)
 ├── nudgebee-python-base-image/     # Shared Python base image
@@ -65,7 +65,6 @@ The bundled datastores' passwords are generated the same way — see [Datastore 
 | Value                                       | Purpose                                                                   |
 |---------------------------------------------|---------------------------------------------------------------------------|
 | `nudgebee_secret.NUDGEBEE_LICENSE`          | License JWT (commercial / EE). Leave empty for OSS — server short-circuits to `licenseType=free`. |
-| `nudgebee_secret.LICENSE_PUBLIC_KEY`        | RSA public key for verifying the license JWT. Empty for OSS.              |
 | `nudgebee_secret.EMAIL_*`                   | SMTP host / port / user / password / from-address for outbound email     |
 | `global.imagePullSecrets`                   | If pulling images from a private registry                                 |
 | `global.storageClass`                       | StorageClass for every PVC in the stack (postgresql, redis, rabbitmq, clickhouse, qdrant). Empty uses the cluster's default StorageClass; `"-"` binds pre-created PVs. When set it wins over per-component settings (bitnami precedence) — to give one store its own class, leave this empty and set e.g. `nudgebee-qdrant-server.persistence.storageClass` per component. Set it before the first install: a bound PVC's storage class can't be changed later. |
@@ -316,7 +315,7 @@ helm upgrade nudgebee oci://ghcr.io/nudgebee/charts/nudgebee \
   --wait --timeout 20m
 ```
 
-A post-install / post-upgrade Helm hook runs DB migrations via golang-migrate (see [`api-server/migrations/README.md`](../../api-server/migrations/README.md)). If the migration job fails, the Helm release is marked failed — fix the root cause and retry the upgrade. Pass `--atomic` if you want Helm to automatically roll back on failure.
+A post-install / pre-upgrade Helm hook runs DB migrations via Atlas (see [`api-server/migrations/README.md`](../../api-server/migrations/README.md)). If the migration job fails, the Helm release is marked failed — fix the root cause and retry the upgrade. Pass `--atomic` if you want Helm to automatically roll back on failure.
 
 Don't use `--reuse-values`: it keeps the previous chart's defaults, including the app image tags each release pins, so the release would keep running the old images. The chart stops such an upgrade with an error. Pass your values file (`-f`) as above, or `--reset-then-reuse-values`.
 

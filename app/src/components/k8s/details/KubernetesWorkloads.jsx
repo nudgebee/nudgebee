@@ -277,6 +277,7 @@ const KubernetesWorkloadsTable = ({ accountId, resource_ids = [] }) => {
             cloud_account_id: accountId,
             namespace: data.namespace,
             workload_name: data.name,
+            scope: 'workload',
           })
           .then((res) => {
             if (sloRequestKeyRef.current !== requestKey) return;

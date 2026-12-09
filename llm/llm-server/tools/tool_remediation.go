@@ -356,7 +356,8 @@ func (r RemediationExecuteTool) Call(nbRequestContext core.NbToolContext, input 
 		workspace.ENV_NB_TOOL_CONFIG_NAME: nbRequestContext.ToolConfig.Name,
 	}
 	if scmProxyEnabled() {
-		for k, v := range scmProxyEnvForCommand(nbRequestContext, nbRequestContext.AccountId) {
+		scmEnv, _, _ := scmProxyEnvForCommand(nbRequestContext, nbRequestContext.AccountId)
+		for k, v := range scmEnv {
 			env[k] = v
 		}
 	}

@@ -16,6 +16,56 @@ import (
 
 var slackIDRegex = regexp.MustCompile(`^[CUW][A-Z0-9]{8,}`)
 
+// Platform values a caller may send explicitly on NBAgentRequest.Platform —
+// see ConversationApiRequest.Platform. Mirrors the "slack"/"ms_teams"/
+// "google_chat" vocabulary notifications-server already uses for its own
+// messaging-platform rows.
+const (
+	PlatformSlack      = "slack"
+	PlatformMSTeams    = "ms_teams"
+	PlatformGoogleChat = "google_chat"
+	PlatformWeb        = "web"
+)
+
+// teamsSessionIdPrefixes and googleChatSessionIdPrefix are the SessionId
+// shapes watch/notifier.go's isRoutableChatSession already treats as Teams
+// (Bot Framework conversation ids) and Google Chat (space names).
+var teamsSessionIdPrefixes = []string{"a:", "19:"}
+
+const googleChatSessionIdPrefix = "spaces/"
+
+// resolvePlatform returns the app a conversation is answered in: the caller's
+// explicit NBAgentRequest.Platform when set, else a guess from SessionId's
+// shape (the only signal available before this field existed, and still the
+// fallback for older callers and in-flight conversations). Defaults to
+// PlatformWeb when nothing matches — the web app never has to send it, and
+// it's the one destination with no table/chart limits to write around.
+func resolvePlatform(request NBAgentRequest) string {
+	// request.Platform crosses an HTTP boundary (/v1/completions/chat), so a
+	// caller could send different casing or stray whitespace; normalize
+	// before comparing. Returning the normalized form, not request.Platform
+	// as-is, matters: every caller of resolvePlatform compares the result
+	// against the lowercase Platform* constants by equality.
+	switch normalized := strings.ToLower(strings.TrimSpace(request.Platform)); normalized {
+	case PlatformSlack, PlatformMSTeams, PlatformGoogleChat, PlatformWeb:
+		return normalized
+	}
+	if request.SessionId != "" {
+		if slackIDRegex.MatchString(request.SessionId) {
+			return PlatformSlack
+		}
+		for _, prefix := range teamsSessionIdPrefixes {
+			if strings.HasPrefix(request.SessionId, prefix) {
+				return PlatformMSTeams
+			}
+		}
+		if strings.HasPrefix(request.SessionId, googleChatSessionIdPrefix) {
+			return PlatformGoogleChat
+		}
+	}
+	return PlatformWeb
+}
+
 // fenceLanguageRegex matches a language token on a code fence's opening line
 // (e.g. "```markdown\n"), which Slack mrkdwn renders as a literal first line.
 var fenceLanguageRegex = regexp.MustCompile("^```[ \\t]*[A-Za-z][A-Za-z0-9_+#.-]*[ \\t]*\\r?\\n")
@@ -37,13 +87,10 @@ var (
 // citationLabelCleaner drops the characters that would break a Slack link label.
 var citationLabelCleaner = strings.NewReplacer("<", "", ">", "", "|", "")
 
-// isSlackRequest checks if the request originated from Slack by checking if the session ID
-// matches a common Slack ID pattern (e.g., starting with C, U, or W).
+// isSlackRequest checks if the request originated from Slack: request.Platform
+// when the caller set it, else resolvePlatform's SessionId-shape guess.
 func isSlackRequest(request NBAgentRequest) bool {
-	if request.SessionId == "" {
-		return false
-	}
-	return slackIDRegex.MatchString(request.SessionId)
+	return resolvePlatform(request) == PlatformSlack
 }
 
 // convertMarkdownToSlackMarkdown converts an answer to Slack mrkdwn. A step

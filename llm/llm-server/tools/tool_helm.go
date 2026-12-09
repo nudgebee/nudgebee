@@ -28,7 +28,8 @@ func (m HelmExecuteTool) ConfirmationKey(toolInput string) string {
 	req := core.ParseNBToolCallRequestFromInput(toolInput)
 	requested, err := RequestedHelmCluster(req.Command, req.Arguments)
 	if err != nil {
-		return m.Name() + "@" + toolInput
+		// Conflicting targets fail in Call; approvalKey's per-call digest prevents reuse.
+		return m.Name()
 	}
 	return targetConfirmationKey(m.Name(), requested)
 }

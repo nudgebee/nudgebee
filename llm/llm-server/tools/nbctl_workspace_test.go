@@ -20,5 +20,8 @@ func TestNbctlProviderPart(t *testing.T) {
 	assert.Equal(t, "`nbctl metrics` does not reach this account's metrics; use the metrics tool.", nbctlProviderPart("metrics", "aws", ""))
 	assert.Contains(t, nbctlProviderPart("logs", "aws_cloudwatch", ""), "CloudWatch Logs Insights")
 	assert.NotContains(t, nbctlProviderPart("metrics", "prometheus", ""), "--fields-only")
+	sl1 := nbctlProviderPart("metrics", "sciencelogic", "")
+	assert.True(t, strings.HasPrefix(sl1, "Its metrics are in sciencelogic; write `nbctl metrics` queries as ScienceLogic SL1 selectors"), sl1)
+	assert.Contains(t, sl1, "list-label-values --label device")
 	assert.Empty(t, nbctlProviderPart("logs", "", "x"))
 }

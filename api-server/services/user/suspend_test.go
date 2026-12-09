@@ -26,6 +26,7 @@ const suspendAdminWire = `{"TenantId":"` + suspendTenant + `","UserId":"` + susp
 const (
 	holdsTenantAdminQuery = `SELECT EXISTS`
 	tenantStatusUpdate    = `UPDATE users SET status = \$1 WHERE id = \$2 AND id IN`
+	sharedAccountQuery    = `SELECT u.status::text AS status`
 )
 
 type revocation struct {
@@ -83,6 +84,7 @@ func TestSuspendingAUserEndsTheirSessions(t *testing.T) {
 		revoked := recordRevocations(t, nil)
 		mock := mockMetastore(t)
 		expectHoldsTenantAdmin(mock, false)
+		expectSharedAccount(mock, "active", false)
 		mock.ExpectExec(tenantStatusUpdate).WithArgs("suspended", suspendTarget, suspendTenant).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -95,6 +97,7 @@ func TestSuspendingAUserEndsTheirSessions(t *testing.T) {
 	t.Run("by a tenant admin", func(t *testing.T) {
 		revoked := recordRevocations(t, nil)
 		mock := mockMetastore(t)
+		expectSharedAccount(mock, "active", false)
 		mock.ExpectExec(tenantStatusUpdate).WithArgs("suspended", suspendTarget, suspendTenant).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -108,6 +111,7 @@ func TestSuspendingAUserEndsTheirSessions(t *testing.T) {
 func TestActivatingAUserKeepsTheirSessions(t *testing.T) {
 	revoked := recordRevocations(t, nil)
 	mock := mockMetastore(t)
+	expectSharedAccount(mock, "suspended", false)
 	mock.ExpectExec(tenantStatusUpdate).WithArgs("active", suspendTarget, suspendTenant).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -122,6 +126,7 @@ func TestActivatingAUserKeepsTheirSessions(t *testing.T) {
 func TestASuspensionWhoseSessionsSurviveIsReported(t *testing.T) {
 	recordRevocations(t, errors.New("connection reset"))
 	mock := mockMetastore(t)
+	expectSharedAccount(mock, "active", false)
 	mock.ExpectExec(tenantStatusUpdate).WithArgs("suspended", suspendTarget, suspendTenant).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -159,10 +164,103 @@ func TestTheProfileEditorFollowsTheSameSuspensionRules(t *testing.T) {
 		revoked := recordRevocations(t, nil)
 		mock := mockMetastore(t)
 		expectTenantUserLookup(mock)
+		expectSharedAccount(mock, "active", false)
 		mock.ExpectExec(`UPDATE users SET display_name = \$1, status = \$2 WHERE id = \$3`).
 			WithArgs("T", "suspended", suspendTarget).WillReturnResult(sqlmock.NewResult(0, 1))
 
 		_, err := UpdateUserProfile(callerWith(t, suspendAdminWire), UserUpdateProfileRequest{Username: "target@example.com", DisplayName: "T", Status: "suspended"})
+		require.NoError(t, err)
+		assert.NoError(t, mock.ExpectationsWereMet())
+		requireRevokedLongTerm(t, *revoked, suspendTarget)
+	})
+}
+
+// current is the target's users.status; shared is whether they also belong to
+// an organisation other than suspendTenant.
+func expectSharedAccount(mock sqlmock.Sqlmock, current string, shared bool) {
+	mock.ExpectQuery(sharedAccountQuery).WithArgs(suspendTenant, suspendTarget).
+		WillReturnRows(sqlmock.NewRows([]string{"status", "shared"}).AddRow(current, shared))
+}
+
+const superAdminWire = `{"TenantId":"` + suspendTenant + `","UserId":"` + suspendCaller + `","Roles":["super_admin"]}`
+
+// #43888: users.status applies in every organisation, and adding an existing
+// account needs no acceptance, so an admin could add anyone and then lock them
+// out of every organisation. Until suspension is per organisation, an
+// organisation admin cannot change the status of someone who belongs to another.
+func TestAnOrganisationCannotChangeTheStatusOfSomeoneInAnotherOrganisation(t *testing.T) {
+	t.Run("suspending them is refused", func(t *testing.T) {
+		revoked := recordRevocations(t, nil)
+		mock := mockMetastore(t)
+		expectSharedAccount(mock, "active", true)
+
+		_, err := UpdateUserStatus(callerWith(t, suspendAdminWire), UserUpdateStatusRequest{UserId: suspendTarget, Status: "suspended"})
+		requireForbidden(t, err)
+		assert.NoError(t, mock.ExpectationsWereMet(), "the status is not written")
+		assert.Empty(t, *revoked)
+	})
+
+	t.Run("reinstating someone another organisation suspended is refused", func(t *testing.T) {
+		mock := mockMetastore(t)
+		expectSharedAccount(mock, "suspended", true)
+
+		_, err := UpdateUserStatus(callerWith(t, suspendAdminWire), UserUpdateStatusRequest{UserId: suspendTarget, Status: "active"})
+		requireForbidden(t, err)
+		assert.NoError(t, mock.ExpectationsWereMet(), "the status is not written")
+	})
+
+	t.Run("through the profile editor too", func(t *testing.T) {
+		revoked := recordRevocations(t, nil)
+		mock := mockMetastore(t)
+		expectTenantUserLookup(mock)
+		expectSharedAccount(mock, "active", true)
+
+		_, err := UpdateUserProfile(callerWith(t, suspendAdminWire), UserUpdateProfileRequest{Username: "target@example.com", DisplayName: "T", Status: "suspended"})
+		requireForbidden(t, err)
+		assert.NoError(t, mock.ExpectationsWereMet(), "the profile is not written")
+		assert.Empty(t, *revoked)
+	})
+
+	// The editor sends `status` on every save, so an unchanged status is not a change.
+	t.Run("editing their name without changing the status still saves", func(t *testing.T) {
+		revoked := recordRevocations(t, nil)
+		mock := mockMetastore(t)
+		expectTenantUserLookup(mock)
+		expectSharedAccount(mock, "active", true)
+		mock.ExpectExec(`UPDATE users SET display_name = \$1, status = \$2 WHERE id = \$3`).
+			WithArgs("T", "active", suspendTarget).WillReturnResult(sqlmock.NewResult(0, 1))
+
+		_, err := UpdateUserProfile(callerWith(t, suspendAdminWire), UserUpdateProfileRequest{Username: "target@example.com", DisplayName: "T", Status: "active"})
+		require.NoError(t, err)
+		assert.NoError(t, mock.ExpectationsWereMet())
+		assert.Empty(t, *revoked)
+	})
+
+	// The check answers only for members of the caller's organisation, so it is
+	// not a way to learn whether an id exists elsewhere.
+	t.Run("someone outside the organisation is still not found", func(t *testing.T) {
+		mock := mockMetastore(t)
+		mock.ExpectQuery(sharedAccountQuery).WithArgs(suspendTenant, suspendTarget).
+			WillReturnRows(sqlmock.NewRows([]string{"status", "shared"}))
+		mock.ExpectExec(tenantStatusUpdate).WithArgs("suspended", suspendTarget, suspendTenant).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+
+		_, err := UpdateUserStatus(callerWith(t, suspendAdminWire), UserUpdateStatusRequest{UserId: suspendTarget, Status: "suspended"})
+		var cerr common.Error
+		require.ErrorAs(t, err, &cerr)
+		assert.Equal(t, 400, cerr.Code)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	// Platform administration and the sign-in service (which activates an
+	// invited user on first sign-in) are not an organisation admin.
+	t.Run("a super admin is not limited", func(t *testing.T) {
+		revoked := recordRevocations(t, nil)
+		mock := mockMetastore(t)
+		mock.ExpectExec(`UPDATE users SET status = \$1 WHERE id = \$2$`).WithArgs("suspended", suspendTarget).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		_, err := UpdateUserStatus(callerWith(t, superAdminWire), UserUpdateStatusRequest{UserId: suspendTarget, Status: "suspended"})
 		require.NoError(t, err)
 		assert.NoError(t, mock.ExpectationsWereMet())
 		requireRevokedLongTerm(t, *revoked, suspendTarget)

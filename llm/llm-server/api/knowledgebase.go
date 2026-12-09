@@ -9,6 +9,7 @@ import (
 
 	agentcore "nudgebee/llm/agents/core"
 	"nudgebee/llm/common"
+	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 
 	"github.com/gin-gonic/gin"
@@ -242,6 +243,21 @@ func kbCreate(c *gin.Context, context *security.RequestContext, payload map[stri
 	}
 
 	c.JSON(200, BuildApiResponse(resp, nil))
+}
+
+type kbLimitsResponse struct {
+	MaxSizeBytes      int `json:"max_size_bytes"`
+	MaxSkillSizeBytes int `json:"max_skill_size_bytes"`
+	ReadBytes         int `json:"read_bytes"`
+}
+
+// kbLimits tells the UI the PDF and text save caps and how much one load_skills read returns.
+func kbLimits() kbLimitsResponse {
+	return kbLimitsResponse{
+		MaxSizeBytes:      config.Config.LlmServerMaxKBSizeBytes,
+		MaxSkillSizeBytes: config.Config.LlmServerMaxSkillSizeBytes,
+		ReadBytes:         config.Config.LlmServerKnowledgeReadBytes,
+	}
 }
 
 func kbGet(c *gin.Context, context *security.RequestContext, payload map[string]any) {
@@ -1094,6 +1110,9 @@ func handleKnowledgebaseApis(r *gin.Engine, tracer trace.Tracer, meter metric.Me
 		case "ai_get_kb":
 			common.MetricsApiRequestsTotal("kb_get")
 			kbGet(c, context, payload)
+		case "ai_get_kb_limits":
+			common.MetricsApiRequestsTotal("kb_get_limits")
+			c.JSON(200, BuildApiResponse(kbLimits(), nil))
 		case "ai_list_kb":
 			common.MetricsApiRequestsTotal("kb_list")
 			kbList(c, context, payload)

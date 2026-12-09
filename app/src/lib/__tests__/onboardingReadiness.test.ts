@@ -57,10 +57,9 @@ describe('evaluateOnboarding', () => {
     expect(panelOf(r, 'telemetry')?.state).toBe('blank');
     expect(panelOf(r, 'ai')?.state).toBe('blank');
     expect(r.essentialDone).toBe(1);
-    // Four scorable essentials: accounts, telemetry, AI, and "Make your AI
-    // agents smarter" — Skills is no longer planned, so that panel now has a
-    // scorable item too (Preferences and Rules still are, and stay excluded).
-    expect(r.essentialTotal).toBe(4);
+    // Three scorable essentials: accounts, telemetry and AI. "Make your AI
+    // agents smarter" is recommended, so it no longer counts toward the minimum.
+    expect(r.essentialTotal).toBe(3);
   });
 });
 
@@ -163,21 +162,53 @@ describe('panel state resolution', () => {
     });
 
     it('downgrades to partial once the lookup confirms nothing has arrived yet', () => {
-      const r = evaluateOnboarding({ integrations: [integration('datadog_webhook')], hasReceivedAlert: false });
+      const r = evaluateOnboarding({ integrations: [integration('datadog_webhook')], alertReceivedByType: { datadog_webhook: false } });
       expect(itemOf(r, 'triggers', 'alerts')?.state).toBe('partial');
       // Still shown connected — this is "waiting", not "broken" or "not set up".
       expect(itemOf(r, 'triggers', 'alerts')?.connectedBy).toEqual(['Datadog']);
     });
 
     it('reads done once the lookup confirms at least one event arrived', () => {
-      const r = evaluateOnboarding({ integrations: [integration('datadog_webhook')], hasReceivedAlert: true });
+      const r = evaluateOnboarding({ integrations: [integration('datadog_webhook')], alertReceivedByType: { datadog_webhook: true } });
       expect(itemOf(r, 'triggers', 'alerts')?.state).toBe('done');
     });
 
     it('never downgrades a state that was not already done — blank and error pass through unchanged', () => {
-      expect(itemOf(evaluateOnboarding({ hasReceivedAlert: false }), 'triggers', 'alerts')?.state).toBe('blank');
-      const r = evaluateOnboarding({ integrations: [integration('datadog_webhook', 'error')], hasReceivedAlert: false });
+      expect(itemOf(evaluateOnboarding({ alertReceivedByType: { datadog_webhook: false } }), 'triggers', 'alerts')?.state).toBe('blank');
+      const r = evaluateOnboarding({
+        integrations: [integration('datadog_webhook', 'error')],
+        alertReceivedByType: { datadog_webhook: false },
+      });
       expect(itemOf(r, 'triggers', 'alerts')?.state).toBe('error');
+    });
+
+    // #41114 follow-up (QA): the lookup used to be one tenant-wide boolean, so
+    // a healthy Alertmanager webhook could carry Zenduty's own chip to `done`
+    // even though nothing had ever actually hit Zenduty. Scoped per provider
+    // type now, so one provider's silence can't hide behind another's traffic.
+    it('does not let one provider receiving events mask a sibling provider that has received nothing', () => {
+      const r = evaluateOnboarding({
+        integrations: [integration('datadog_webhook'), integration('zenduty_webhook')],
+        alertReceivedByType: { datadog_webhook: true, zenduty_webhook: false },
+      });
+      const alerts = itemOf(r, 'triggers', 'alerts');
+      expect(alerts?.connectedByState?.Datadog).toBe('done');
+      expect(alerts?.connectedByState?.Zenduty).toBe('partial');
+      // Worst-wins at the item level, same as every other per-provider item.
+      expect(alerts?.state).toBe('partial');
+    });
+
+    it('leaves a provider alone when its own type is missing from the map — unknown, not a confirmed zero', () => {
+      const r = evaluateOnboarding({
+        integrations: [integration('datadog_webhook'), integration('zenduty_webhook')],
+        // Only Datadog's row was ever asked about (e.g. Zenduty's row wasn't
+        // in the batch) — Zenduty must stay `done`, not fall back to partial
+        // on an answer that was never actually checked.
+        alertReceivedByType: { datadog_webhook: false },
+      });
+      const alerts = itemOf(r, 'triggers', 'alerts');
+      expect(alerts?.connectedByState?.Datadog).toBe('partial');
+      expect(alerts?.connectedByState?.Zenduty).toBe('done');
     });
   });
 

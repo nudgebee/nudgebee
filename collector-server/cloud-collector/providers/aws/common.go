@@ -61,7 +61,7 @@ func isRegionUnreachable(err error) bool {
 // regional endpoint. It is the same condition as a failed dial — the region cannot
 // be reached — seen from a network path where a gateway answers on the region's
 // behalf, after the SDK has retried it (~30s per attempt). A 5xx from AWS itself
-// has a request id and still surfaces.
+// has a request id and is handled by isAWSServerError.
 func isGatewayFailureWithoutRequestID(err error) bool {
 	var respErr *awshttp.ResponseError
 	if !errors.As(err, &respErr) {
@@ -73,6 +73,16 @@ func isGatewayFailureWithoutRequestID(err error) bool {
 	// An AWS error code means AWS answered, whatever the headers say.
 	var apiErr smithy.APIError
 	return !errors.As(err, &apiErr) || apiErr.ErrorCode() == ""
+}
+
+// isAWSServerError reports whether err is a 5xx response, still failing after the
+// SDK's retries. It is AWS failing in that region — nothing the account owner or
+// the collector can fix — so the region is skipped this sync instead of failing the
+// whole feature. Direct Connect DescribeConnections in me-central-1 answers 500
+// DirectConnectServerException every day for accounts that use neither.
+func isAWSServerError(err error) bool {
+	var respErr *awshttp.ResponseError
+	return errors.As(err, &respErr) && respErr.HTTPStatusCode() >= 500
 }
 
 // isServiceUnavailableInRegion reports whether err is an API-level rejection that

@@ -36,7 +36,15 @@ import SafeIcon from '@shared/icons/SafeIcon';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import { useData } from '@context/DataContext';
 import { navSections } from '@lib/authHooks';
-import { canViewGatewayUserAccess, getSessionAccountIds, hasFeatureAccess, hasReadAccess, isTenantWideRole, isUiFeatureEnabled } from '@lib/auth';
+import {
+  canViewGatewayUserAccess,
+  getSessionAccountIds,
+  hasDefaultOnFeatureAccess,
+  hasFeatureAccess,
+  hasReadAccess,
+  isTenantWideRole,
+  isUiFeatureEnabled,
+} from '@lib/auth';
 import { trackProductEvent } from '@lib/productAnalytics';
 import { useTenantBranding } from '@hooks/useTenantBranding';
 import { isOSSDeploymentMode } from '@hooks/useBCortexEnabled';
@@ -500,7 +508,7 @@ const navSearchBCortexItems = bCortexSearchFragments.map((entry) => {
     bcortexMemoryOnly: entry.memoryOnly,
     bcortexRequiresFeedbackScope: entry.requiresFeedbackScope,
     acronym: pathAcronym(entry.slug),
-    searchText: `b-Cortex ${entry.slug} ${pathAcronym(entry.slug)}`,
+    searchText: `${entry.slug} ${pathAcronym(entry.slug)}`,
   };
 });
 
@@ -890,7 +898,7 @@ function GlobalPageSearch({ hasClusterDropdown = true }) {
   const { data } = useSession();
   const router = useRouter();
   const { selectedCluster, allCluster, setSelectedCluster, setAllCluster } = useData();
-  const { assistantName, nubiIconUrl } = useTenantBranding();
+  const { assistantName, bCortexName, nubiIconUrl } = useTenantBranding();
 
   // allCluster is deliberately NOT a dependency (or read in the guard) here —
   // this effect itself calls setAllCluster, and transformClusters returns a
@@ -1193,10 +1201,19 @@ function GlobalPageSearch({ hasClusterDropdown = true }) {
   // memoryOnly tab exactly (visible unless bcortexEnabled === false).
   const [memoryModuleEnabled, setMemoryModuleEnabled] = useState(null);
   useEffect(() => {
-    hasFeatureAccess('MEMORY_MODULE')
-      .then((v) => setMemoryModuleEnabled(Boolean(v)))
+    let active = true;
+    setMemoryModuleEnabled(null);
+    hasDefaultOnFeatureAccess('MEMORY_MODULE')
+      .then((v) => {
+        if (active) {
+          setMemoryModuleEnabled(Boolean(v));
+        }
+      })
       .catch(() => {});
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [data?.tenant?.id]);
 
   // Same gate the sidebar's own "Admin" nav item uses (layout/index.jsx) — a
   // user who can't see that nav entry shouldn't find its pages (Users,
@@ -1361,8 +1378,11 @@ function GlobalPageSearch({ hasClusterDropdown = true }) {
   // folding into "Suggested Pages" — kept out of navSearchItems above for
   // that reason.
   const bcortexSearchOptions = useMemo(
-    () => navSearchBCortexItems.filter(isNavSearchItemVisible).map((opt) => ({ ...opt, sectionLabel: 'b-Cortex' })),
-    [isNavSearchItemVisible]
+    () =>
+      navSearchBCortexItems
+        .filter(isNavSearchItemVisible)
+        .map((opt) => ({ ...opt, sectionLabel: bCortexName, searchText: `${bCortexName} ${opt.searchText}` })),
+    [isNavSearchItemVisible, bCortexName]
   );
 
   // Kept out of navSearchItems/Suggested Pages so Integrations gets its own

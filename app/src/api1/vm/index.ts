@@ -525,6 +525,9 @@ export const VM_METRIC_KEYS = [
   'vm_service_memory_usage',
   'vm_service_disk_used',
   'vm_service_git',
+  // Percent-only stores (ScienceLogic SL1); every other provider leaves them empty, silently.
+  'cpu_usage_percent',
+  'memory_usage_percent',
 ] as const;
 
 /** Fleet-wide keys behind the VM list's CPU and memory gauges (see prometheus_vm_queries.go). */
@@ -535,6 +538,9 @@ export const VM_FLEET_METRIC_KEYS = [
   'vm_fleet_mem_total',
   'vm_fleet_identity',
   'vm_fleet_hostname',
+  // Percent-only stores (ScienceLogic SL1); every other provider leaves them empty, silently.
+  'vm_fleet_cpu_pct',
+  'vm_fleet_mem_pct',
 ] as const;
 
 /** Current load of one VM, as a share of what it has. Undefined fields were not reported. */
@@ -679,7 +685,18 @@ const apiVm = {
       // Match the typed text literally — escape %, _ and \ so a search like "%" does
       // not become the ILIKE wildcard that matches every VM (#41436).
       const pattern = `%${escapeLikePattern(search)}%`;
-      where._and = [{ _or: [{ name: { _ilike: pattern } }, { resourse_id: { _ilike: pattern } }] }];
+      where._and = [
+        {
+          _or: [
+            { name: { _ilike: pattern } },
+            { resourse_id: { _ilike: pattern } },
+            { meta: { _contains: JSON.stringify({ PrivateIpAddress: search }) } },
+            { meta: { _contains: JSON.stringify({ private_ip: search }) } },
+            { meta: { _contains: JSON.stringify({ PublicIpAddress: search }) } },
+            { meta: { _contains: JSON.stringify({ public_ip: search }) } },
+          ],
+        },
+      ];
     }
     const response = await queryGraphQLCached(LIST_VMS.replaceAll('__WHERE__', gqlStringify(where)), 'ListVms', { limit, offset });
     const rows = response?.data?.data?.vms?.rows || [];

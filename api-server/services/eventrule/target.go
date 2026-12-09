@@ -33,6 +33,7 @@ const (
 	TargetPromCR      RuleTargetKind = "prom_cr"     // PrometheusRule CR through the k8s agent
 	TargetPromRuler   RuleTargetKind = "prom_ruler"  // account's own ruler (prometheus_user)
 	TargetExternal    RuleTargetKind = "external"    // rule Nudgebee created in a SaaS provider
+	TargetSolarWinds  RuleTargetKind = "solarwinds"  // SolarWinds Observability alert, switched on/off by its id
 	TargetUnsupported RuleTargetKind = "unsupported" // Nudgebee holds only a copy
 )
 
@@ -201,6 +202,8 @@ var muteEventSources = map[string][]string{
 	"pagerduty_webhook": promMuteSources,
 	// Orion events carry the alert name as aggregation_key, as the rule does.
 	"orion_webhook": {"orion_webhook"},
+	// ScienceLogic events carry the event policy name as aggregation_key.
+	"sciencelogic_webhook": {"sciencelogic_webhook"},
 }
 
 // MuteEventSources returns the event sources a mute of this rule source covers,
@@ -243,13 +246,19 @@ func targetKindForSource(source, alertType string) RuleTargetKind {
 		return TargetAzure
 	case isExternalProviderSource(source):
 		return TargetExternal
+	case source == "solarwinds_webhook":
+		// SolarWinds cannot be listed, so its rules only ever arrive through the
+		// webhook; the alert id each firing carries is what a write addresses.
+		return TargetSolarWinds
 	}
 	return TargetUnsupported
 }
 
-// CloudWriteRef returns the alertrule provider key of a cloud target and the
-// reference cloud-collector finds the rule by (ARN, policy name, ARM id, or the
-// Azure alert name until its id is synced). Both are empty for other targets.
+// CloudWriteRef returns the alertrule provider key and upstream reference of a
+// target whose rule is changed in place through alertrule.UpdateAlertRule with
+// SetEnabled/Restore: the cloud providers (ARN, policy name, ARM id, or the
+// Azure alert name until its id is synced) and SolarWinds (the alert's id).
+// Both are empty for other targets.
 func (t *RuleTarget) CloudWriteRef() (provider, ref string) {
 	switch t.Kind {
 	case TargetAWS:
@@ -258,11 +267,13 @@ func (t *RuleTarget) CloudWriteRef() (provider, ref string) {
 		return CloudProviderKey(t.Kind), t.Locator.GCPPolicy
 	case TargetAzure:
 		return CloudProviderKey(t.Kind), firstNonEmpty(t.Locator.AzureID, t.Locator.AzureName)
+	case TargetSolarWinds:
+		return CloudProviderKey(t.Kind), t.Locator.ExternalID
 	}
 	return "", ""
 }
 
-// CloudProviderKey is the alertrule provider key for a cloud target.
+// CloudProviderKey is the alertrule provider key for a target CloudWriteRef routes.
 func CloudProviderKey(kind RuleTargetKind) string {
 	switch kind {
 	case TargetAWS:
@@ -271,6 +282,8 @@ func CloudProviderKey(kind RuleTargetKind) string {
 		return "gcp_monitoring"
 	case TargetAzure:
 		return "azure_app_insights"
+	case TargetSolarWinds:
+		return "solarwinds"
 	}
 	return ""
 }
@@ -545,6 +558,23 @@ func computeOperations(t *RuleTarget, env capabilityEnv) RuleOperations {
 			write.Warning = "Nudgebee finds this Azure alert by name because its resource id is not synced yet"
 		}
 		ops.UpdateThreshold, ops.UpdateDuration, ops.DisableAtSource = write, write, write
+
+	case TargetSolarWinds:
+		// Only the alert's own on/off switch is written. Its condition is a node
+		// graph Nudgebee holds a flattened copy of, and SolarWinds' update replaces
+		// the whole definition, so nothing else can be changed without loss.
+		const conditionReason = "SolarWinds alert conditions are changed in SolarWinds; Nudgebee can only switch the alert on or off"
+		ops.PR = unavailable(conditionReason)
+		ops.EditDefinition = unavailable(conditionReason)
+		ops.UpdateThreshold = unavailable(conditionReason)
+		ops.UpdateDuration = unavailable(conditionReason)
+		// SolarWinds alerts are often managed by Terraform, which switches one back
+		// on at its next apply unless the change is made there too.
+		ops.DisableAtSource = Capability{Available: true,
+			Warning: "if this alert is managed by Terraform, change it there too, or the next terraform apply switches it back"}
+		if t.Locator.ExternalID == "" {
+			ops.DisableAtSource = unavailable("Nudgebee learns a SolarWinds alert's id the first time it fires; this one has not fired since that was recorded")
+		}
 
 	default:
 		reason := "Nudgebee only holds a copy of this rule; change it in the system that evaluates it"

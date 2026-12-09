@@ -39,6 +39,7 @@ import ToolDurationBars from '../components/ToolDurationBars';
 import ToolCallsModal, { type ToolCallCounts } from '../components/ToolCallsModal';
 import { makeSeverity, SeverityCell, type Severity } from '../components/severity';
 import { listToolUsage, TOOL_TYPE_LABEL, type ToolUsageRow, type ToolSortBy, type ToolStatusGroup } from '@api1/ai-cost';
+import { costDigits } from '../format';
 import type { CostFilters } from '../types';
 
 interface ToolsViewProps {
@@ -219,7 +220,7 @@ function toRow(
         r.downstream_cost_usd > 0 ? (
           <Box sx={{ display: 'inline-flex', justifyContent: 'flex-end', width: '100%' }}>
             <SeverityCell severity={costSev(r.downstream_cost_usd)} metric='cost'>
-              <CostCallout value={r.downstream_cost_usd} size='sm' tone='neutral' fractionDigits={3} />
+              <CostCallout value={r.downstream_cost_usd} size='sm' tone='neutral' fractionDigits={costDigits(r.downstream_cost_usd)} />
             </SeverityCell>
           </Box>
         ) : (

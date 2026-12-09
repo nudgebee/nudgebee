@@ -56,7 +56,7 @@ templates:
 
   - name: "aws_rds_free_storage_space_alarm_missing"
     alarm_type: "RELIABILITY"
-    metric_type: "NATIVE"
+    metric_type: "CONDITIONAL"
     category: "Configuration"
     severity: "High"
     description: "Running out of storage space can cause database outages and data loss"
@@ -72,6 +72,11 @@ templates:
     threshold_rules:
       default_percentage: 0.15   # Alert when < 15% free
       minimum_bytes: 5368709120   # Minimum 5 GB free
+    conditions:
+      # Aurora publishes no FreeStorageSpace, so the alarm would always breach
+      - field: "Meta.Engine"
+        operator: "not_contains"
+        value: "aurora"
 
   - name: "aws_rds_disk_queue_depth_alarm_missing"
     alarm_type: "PERFORMANCE"

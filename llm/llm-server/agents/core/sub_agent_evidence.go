@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -51,6 +52,8 @@ func buildSubAgentEvidence(steps []ToolInvocation, totalBudget int) string {
 
 	lines := make([]string, 0, len(steps))
 	used := 0
+	// dropped counts the older steps the budget left out.
+	dropped := 0
 	for i := len(steps) - 1; i >= 0; i-- { // newest-first
 		name := toolInvocationName(steps[i])
 		// Truncate the RAW strings to their caps BEFORE collapsing whitespace: a
@@ -82,10 +85,26 @@ func buildSubAgentEvidence(steps []ToolInvocation, totalBudget int) string {
 			line += " → " + output
 		}
 		if used+len(line)+1 > lineBudget {
+			dropped = countRenderableSteps(steps[:i+1])
 			break
 		}
 		lines = append(lines, line)
 		used += len(line) + 1
+	}
+	// Say how many older steps the budget left out (#40199). The note is paid
+	// for inside the budget: the oldest kept lines give way to it, so the block
+	// still never exceeds totalBudget. The newest line is never given up for
+	// it: evidence without a count beats a count without evidence.
+	if dropped > 0 {
+		for len(lines) > 1 && used+len(droppedStepsNote(dropped))+1 > lineBudget {
+			last := lines[len(lines)-1]
+			lines = lines[:len(lines)-1]
+			used -= len(last) + 1
+			dropped++
+		}
+		if used+len(droppedStepsNote(dropped))+1 <= lineBudget {
+			lines = append(lines, droppedStepsNote(dropped))
+		}
 	}
 	if len(lines) == 0 {
 		return ""
@@ -93,6 +112,24 @@ func buildSubAgentEvidence(steps []ToolInvocation, totalBudget int) string {
 	// Reverse back to chronological order for readability.
 	slices.Reverse(lines)
 	return subAgentEvidenceOpen + strings.Join(lines, "\n") + subAgentEvidenceClose
+}
+
+// countRenderableSteps counts the steps that would render a manifest line: the
+// ones with a tool name, an input or an output.
+func countRenderableSteps(steps []ToolInvocation) int {
+	n := 0
+	for _, st := range steps {
+		if toolInvocationName(st) != "" || strings.TrimSpace(toolInvocationInput(st)) != "" || strings.TrimSpace(st.Response.Content) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// droppedStepsNote is the manifest line that stands in for the older steps the
+// budget left out.
+func droppedStepsNote(n int) string {
+	return fmt.Sprintf("- … %d older step(s) not shown", n)
 }
 
 // BuildSubAgentEvidenceForTool builds the bounded evidence manifest from a

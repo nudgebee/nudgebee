@@ -3,56 +3,86 @@ import { Box, Stack } from '@mui/material';
 import { ListingLayout } from '@ui/ListingLayout';
 import { Chip } from '@ui/Chip';
 import { Label } from '@ui/Label';
+import { Button } from '@ui/Button';
+import Tooltip from '@ui/Tooltip';
+import { Modal } from '@ui/Modal';
+import SafeIcon from '@shared/icons/SafeIcon';
+import { EditIcon, DeleteIconRed, PlusIcon } from '@assets';
 import CustomTable from '@shared/tables/CustomTable';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from '@utils/colors';
 import apiIntegrations from '@api1/integrations';
-import apiAskNudgebee from '@api1/ask-nudgebee';
 import { parseIntegrationItem } from '@api1/integrations/helpers';
+import AddLLMConfigModal from '@components/llm/AddLLMConfigModal';
+import CustomProviderStepper from './CustomProviderStepper';
+import { buildProviderRows, credentialModels, hasProviderSecret, isTenantDefault } from './providerRows';
 
-// Display names for the llm_provider enum (api-server integrations/llm.go).
-const PROVIDER_LABELS = {
-  anthropic: 'Anthropic',
-  azure: 'Azure OpenAI',
-  bedrock: 'Amazon Bedrock',
-  googleai: 'Google AI',
-  huggingface: 'Hugging Face',
-  openai: 'OpenAI',
-  custom: 'Custom (OpenAI-compatible)',
-  sagemaker: 'Amazon SageMaker',
-  vertexai: 'Vertex AI',
+const MAIN_HEADERS = ['Provider', 'Credentials'];
+const CREDENTIAL_HEADERS = ['Credential', 'Accounts', 'Status', 'Actions'];
+const MODEL_HEADERS = ['Model', 'Role'];
+
+const EmptyDetail = ({ children }) => <Box sx={{ color: ds.gray[500], py: ds.space[2] }}>{children}</Box>;
+
+// Innermost level: the models a single credential serves — its primary model
+// first, then any fallbacks. Model-optional (Phase 1) means this can be empty.
+const CredentialModels = ({ credential }) => {
+  const models = credential ? credentialModels(credential) : [];
+  if (models.length === 0) {
+    return <EmptyDetail>No model set for this credential yet.</EmptyDetail>;
+  }
+  const rows = models.map((m) => [
+    { text: m.name },
+    { component: <Label text={m.role === 'primary' ? 'Primary' : 'Fallback'} tone={m.role === 'primary' ? 'info' : 'neutral'} /> },
+  ]);
+  // No onPageChange: CustomTable self-paginates client-side past its threshold
+  // and renders no footer below it — a controlled handler would show an inert
+  // Rows selector on the handful of models a credential has.
+  return <CustomTable id={`llm-cred-models-${credential.id}`} tableData={rows} headers={MODEL_HEADERS} />;
 };
 
-// Provider-level secret config keys. A configuration counts as "credential
-// configured" when any of these rows exist on it — per-tier / per-agent /
-// fallback secrets carry suffixes and belong to those slots, not here.
-const PROVIDER_SECRET_KEYS = ['llm_provider_api_key', 'llm_provider_access_key', 'llm_provider_secret_key', 'llm_oauth_client_secret'];
-
-const MAIN_HEADERS = ['Provider', 'Configurations', 'Credentials', 'Models'];
-const CONFIG_HEADERS = ['Name', 'Accounts', 'Credential', 'Status'];
-const MODEL_HEADERS = ['Model', 'Input $/1M', 'Output $/1M', 'Cached $/1M', 'Context', 'Max output', 'Vision', 'Source'];
-
-const configValue = (item, name) =>
-  (Array.isArray(item?.integration_config_values) ? item.integration_config_values : []).find((v) => v?.name === name)?.value;
-
-const hasProviderSecret = (item) =>
-  (Array.isArray(item?.integration_config_values) ? item.integration_config_values : []).some((v) => PROVIDER_SECRET_KEYS.includes(v?.name));
-
-const isTenantDefault = (item) => configValue(item, 'default_llm_provider') === 'true';
-
-const fmtRate = (v) => (v == null || v === '' ? '—' : `$${v}`);
-const fmtTokens = (v) => (v ? `${Math.round(Number(v) / 1000)}k` : '—');
-
-const SectionHeading = ({ children }) => (
-  <Box sx={{ fontWeight: ds.weight.semibold, color: ds.gray[600], mb: ds.space[2], mt: ds.space[3], textTransform: 'uppercase' }}>{children}</Box>
+// Edit / Delete for one credential. The cell stops click propagation so using
+// an action never toggles the row's Models drilldown (CustomTable's row toggle
+// otherwise fires on any click that bubbles up through the React tree, even
+// from a portaled surface — see customtable-row-click-backdrop-bubble).
+const CredentialActions = ({ credential, onEdit, onDelete }) => (
+  <Box onClick={(e) => e.stopPropagation()} sx={{ display: 'inline-flex', alignItems: 'center', gap: ds.space[1] }}>
+    <Tooltip title='Edit' placement='top'>
+      <span>
+        <Button
+          tone='ghost'
+          size='xs'
+          composition='icon-only'
+          icon={<SafeIcon src={EditIcon} alt='' width={16} height={16} />}
+          aria-label={`Edit ${credential.name || 'credential'}`}
+          onClick={() => onEdit(credential)}
+        />
+      </span>
+    </Tooltip>
+    <Tooltip title='Delete' placement='top'>
+      <span>
+        <Button
+          tone='ghost'
+          size='xs'
+          composition='icon-only'
+          icon={<SafeIcon src={DeleteIconRed} alt='' width={16} height={16} />}
+          aria-label={`Delete ${credential.name || 'credential'}`}
+          onClick={() => onDelete(credential)}
+        />
+      </span>
+    </Tooltip>
+  </Box>
 );
 
-const ExpandedProviderGroup = ({ group }) => {
-  if (!group) {
-    return null;
+// Middle level: the credentials under one provider. Each credential expands to
+// the models it serves, and carries Edit / Delete actions.
+const ProviderCredentials = ({ provider, onEdit, onDelete }) => {
+  const credentials = provider?.credentials || [];
+  if (credentials.length === 0) {
+    return <EmptyDetail>No credentials configured yet.</EmptyDetail>;
   }
 
-  const configRows = group.integrations.map((item) => [
+  const byId = new Map(credentials.map((c) => [c.id, c]));
+  const rows = credentials.map((item) => [
     {
       component: (
         <Stack direction='row' spacing={0.5} alignItems='center' useFlexGap flexWrap='wrap'>
@@ -64,6 +94,7 @@ const ExpandedProviderGroup = ({ group }) => {
           )}
         </Stack>
       ),
+      drilldownQuery: { data: { credentialId: item.id } },
     },
     {
       component: (
@@ -79,57 +110,39 @@ const ExpandedProviderGroup = ({ group }) => {
       ),
     },
     { component: <Label text={hasProviderSecret(item) ? 'Configured' : 'Not configured'} tone={hasProviderSecret(item) ? 'success' : 'warning'} /> },
-    { component: <Label text={item.status || '-'} /> },
+    { component: <CredentialActions credential={item} onEdit={onEdit} onDelete={onDelete} /> },
   ]);
 
-  const modelRows = group.models.map((m) => [
-    { text: m.model_name },
-    { text: fmtRate(m.cost_per_million_input_tokens) },
-    { text: fmtRate(m.cost_per_million_output_tokens) },
-    { text: fmtRate(m.cost_per_million_cached_input_tokens) },
-    { text: fmtTokens(m.max_context_tokens) },
-    { text: m.max_output_tokens ? String(m.max_output_tokens) : '—' },
-    { text: m.supports_image_input ? 'Yes' : '—' },
-    { text: m.is_built_in ? 'Built-in' : 'Custom' },
-  ]);
+  const expandable = {
+    tabs: [{ text: 'Models', componentFn: (_option, query) => <CredentialModels credential={byId.get(query?.data?.credentialId)} /> }],
+  };
 
-  return (
-    <Box>
-      <SectionHeading>Configurations on {group.label}</SectionHeading>
-      {/* No onPageChange/pageNumber: CustomTable self-paginates client-side when
-          rows exceed its threshold, and renders no footer when they don't — a
-          controlled handler here would show an inert Rows selector. */}
-      <CustomTable id={`llm-provider-configs-${group.type}`} tableData={configRows} headers={CONFIG_HEADERS} />
-      <SectionHeading>Models priced for {group.label}</SectionHeading>
-      {modelRows.length === 0 ? (
-        <Box sx={{ color: ds.gray[500], mb: ds.space[2] }}>No pricing entries for this provider yet. Rates can be added under Model Pricing.</Box>
-      ) : (
-        <CustomTable id={`llm-provider-models-${group.type}`} tableData={modelRows} headers={MODEL_HEADERS} />
-      )}
-    </Box>
-  );
+  return <CustomTable id={`llm-provider-creds-${provider.key}`} tableData={rows} headers={CREDENTIAL_HEADERS} expandable={expandable} />;
 };
 
 /**
- * Read-only, provider-type-grouped view of the tenant's LLM connections
- * (LLM_CONFIG_V2). One row per provider *type*; its configurations and the
- * models priced for that type expand below the row. Models are listed once
- * per type — llm_model_pricing is keyed by (model, provider name), not by
- * integration, so a per-configuration model list would imply ownership the
- * storage doesn't have.
+ * Read-only provider hierarchy for the v2 LLM configuration screen
+ * (LLM_CONFIG_V2): Provider -> Credentials -> Models. The eight natively
+ * supported providers are always listed (even with no credential yet); each
+ * custom connection is its own row. Each credential can be edited (via the
+ * existing AddLLMConfigModal) or deleted.
+ *
+ * Model pricing is not shown here — it lives on the dedicated Model Pricing
+ * tab; this screen is about which providers, credentials and models a tenant
+ * has, not their rates.
  */
 const ProvidersTable = ({ stickyTable = false }) => {
   const [integrations, setIntegrations] = useState([]);
-  const [prices, setPrices] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [editTarget, setEditTarget] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [intRes, priceRes] = await Promise.all([
-        apiIntegrations.listIntegrations({ type: 'llm', limit: 200 }),
-        apiAskNudgebee.listModelPricing().catch((err) => ({ errors: [err] })),
-      ]);
+      const intRes = await apiIntegrations.listIntegrations({ type: 'llm', limit: 200 });
 
       const gqlErrors = intRes?.data?.errors;
       if (Array.isArray(gqlErrors) && gqlErrors.length > 0) {
@@ -141,14 +154,6 @@ const ProvidersTable = ({ stickyTable = false }) => {
       const total = intRes?.data?.data?.integrations_aggregate?.rows?.[0]?.count || 0;
       if (total > rawRows.length) {
         snackbar.warning(`Showing ${rawRows.length} of ${total} LLM configurations.`);
-      }
-
-      if (priceRes?.errors?.length) {
-        // Pricing is supplementary here — the provider rows still render.
-        console.error('ProvidersTable: failed to load model pricing', priceRes.errors);
-        setPrices([]);
-      } else {
-        setPrices(priceRes?.data?.prices || []);
       }
     } catch (err) {
       console.error('ProvidersTable: fetch threw', err);
@@ -162,115 +167,143 @@ const ProvidersTable = ({ stickyTable = false }) => {
     fetchAll();
   }, [fetchAll]);
 
-  // A tenant rate replaces the built-in for the same (provider, model) — the
-  // same precedence the server bills by (mirrors ModelPricingTab).
-  const effectivePrices = useMemo(() => {
-    const byKey = new Map();
-    for (const p of prices) {
-      const key = `${p.provider_name} ${p.model_name}`;
-      const existing = byKey.get(key);
-      if (!existing || (existing.is_built_in && !p.is_built_in)) {
-        byKey.set(key, p);
-      }
-    }
-    return [...byKey.values()];
-  }, [prices]);
+  const onEdit = useCallback((credential) => setEditTarget(credential), []);
+  const onDelete = useCallback((credential) => setDeleteTarget(credential), []);
 
-  const groupsByType = useMemo(() => {
-    const byType = new Map();
-    for (const item of integrations) {
-      const type = configValue(item, 'llm_provider') || 'custom';
-      if (!byType.has(type)) {
-        byType.set(type, { type, label: PROVIDER_LABELS[type] || type, integrations: [], models: [] });
-      }
-      byType.get(type).integrations.push(item);
+  const handleDeleteConfirm = useCallback(() => {
+    if (!deleteTarget?.name) {
+      return;
     }
-    for (const group of byType.values()) {
-      group.models = effectivePrices.filter((p) => p.provider_name === group.type).sort((a, b) => a.model_name.localeCompare(b.model_name));
-    }
-    return byType;
-  }, [integrations, effectivePrices]);
+    setDeleting(true);
+    apiIntegrations
+      .deleteIntegrations({ integration_config_name: deleteTarget.name, integration_name: 'llm', source: 'user' })
+      .then((res) => {
+        if (res?.data?.data?.integrations_delete_config?.status === 'success') {
+          snackbar.success(`Deleted "${deleteTarget.name}"`);
+          setDeleteTarget(null);
+          fetchAll();
+        } else {
+          snackbar.error(res?.data?.errors?.[0]?.message || `Failed to delete "${deleteTarget.name}"`);
+        }
+      })
+      .catch(() => snackbar.error(`Failed to delete "${deleteTarget.name}"`))
+      .finally(() => setDeleting(false));
+  }, [deleteTarget, fetchAll]);
 
-  const groups = useMemo(() => [...groupsByType.values()].sort((a, b) => a.label.localeCompare(b.label)), [groupsByType]);
+  const providerRows = useMemo(() => buildProviderRows(integrations), [integrations]);
+  const byKey = useMemo(() => new Map(providerRows.map((p) => [p.key, p])), [providerRows]);
 
   const tableData = useMemo(
     () =>
-      groups.map((group) => {
-        const configured = group.integrations.filter(hasProviderSecret).length;
-        const total = group.integrations.length;
-        const credentialTone = configured === total ? 'success' : configured === 0 ? 'warning' : 'info';
-        const credentialText = configured === total ? 'Configured' : `${configured} of ${total} configured`;
-        // Show the connection names inline, as their own chips, so a provider's
-        // configurations are identifiable at a glance without expanding the row.
-        // Capped — a provider with many connections (e.g. Custom) would otherwise
-        // flood the cell; the full list is in the expanded detail.
-        // Keep the integration objects so chips key on the stable id — two
-        // configs can share a name across different accounts (the unique index
-        // is on name+account), so the name alone is not a safe React key.
-        const named = group.integrations.filter((i) => i.name);
-        const shownConns = named.slice(0, 3);
-        const extraCount = named.length - shownConns.length;
+      providerRows.map((group) => {
+        const total = group.credentials.length;
+        const configured = group.credentials.filter(hasProviderSecret).length;
+        let credentialCell;
+        if (total === 0) {
+          credentialCell = <Box sx={{ color: ds.gray[500] }}>No credentials yet</Box>;
+        } else {
+          const tone = configured === total ? 'success' : configured === 0 ? 'warning' : 'info';
+          const text = configured === total ? `${total} configured` : `${configured} of ${total} configured`;
+          credentialCell = <Label text={text} tone={tone} />;
+        }
         return [
           {
             component: (
-              <Stack direction='column' spacing={0.75}>
-                <Stack direction='row' spacing={0.5} alignItems='center' useFlexGap flexWrap='wrap'>
-                  <span>{group.label}</span>
-                  <Chip size='sm' variant='tag' tone='neutral'>
-                    {group.type}
-                  </Chip>
-                </Stack>
-                {shownConns.length > 0 && (
-                  <Stack direction='row' spacing={0.5} alignItems='center' useFlexGap flexWrap='wrap'>
-                    {shownConns.map((conn) => (
-                      <Chip key={conn.id} size='micro' variant='tag' tone='subtle'>
-                        {conn.name}
-                      </Chip>
-                    ))}
-                    {extraCount > 0 && <Box sx={{ color: ds.gray[500], fontSize: ds.text.caption }}>+{extraCount} more</Box>}
-                  </Stack>
-                )}
+              <Stack direction='row' spacing={0.5} alignItems='center' useFlexGap flexWrap='wrap'>
+                <span>{group.label}</span>
+                <Chip size='sm' variant='tag' tone={group.kind === 'custom' ? 'info' : 'neutral'}>
+                  {group.type}
+                </Chip>
               </Stack>
             ),
-            drilldownQuery: { data: { providerType: group.type } },
+            drilldownQuery: { data: { providerKey: group.key } },
           },
-          { text: String(group.integrations.length) },
-          { component: <Label text={credentialText} tone={credentialTone} /> },
-          { text: String(group.models.length) },
+          { component: credentialCell },
         ];
       }),
-    [groups]
+    [providerRows]
   );
 
   const expandable = useMemo(
     () => ({
       tabs: [
         {
-          text: 'Details',
-          componentFn: (_option, query) => <ExpandedProviderGroup group={groupsByType.get(query?.data?.providerType)} />,
+          text: 'Credentials',
+          componentFn: (_option, query) => <ProviderCredentials provider={byKey.get(query?.data?.providerKey)} onEdit={onEdit} onDelete={onDelete} />,
         },
       ],
     }),
-    [groupsByType]
+    [byKey, onEdit, onDelete]
   );
+
+  // AddLLMConfigModal takes an accountId as context for the per-agent tier
+  // options it loads; the account *mapping* it writes comes from editData
+  // itself (integrations_cloud_accounts), not this prop. Pass the credential's
+  // first mapped account so that agent list is scoped to a relevant account.
+  const editAccountId = editTarget?.integrations_cloud_accounts?.[0]?.cloud_account_id || '';
 
   return (
     <ListingLayout id='llm-providers-v2'>
       <ListingLayout.Body>
+        <Stack direction='row' justifyContent='flex-end' sx={{ mt: ds.space[3], mb: ds.space[3] }}>
+          <Button tone='primary' size='sm' icon={<SafeIcon src={PlusIcon} alt='' width={16} height={16} />} onClick={() => setAddOpen(true)}>
+            Add provider
+          </Button>
+        </Stack>
         <CustomTable
           id='llm-providers-by-type'
           loading={loading}
           tableData={tableData}
           headers={MAIN_HEADERS}
           expandable={expandable}
-          totalRows={groups.length}
-          rowsPerPage={Math.max(groups.length, 10)}
+          totalRows={providerRows.length}
+          rowsPerPage={Math.max(providerRows.length, 10)}
           pageNumber={1}
           onPageChange={() => {}}
           stickyHeader={stickyTable}
           sx={stickyTable ? { maxHeight: 'calc(90vh - 340px)', overflowY: 'auto' } : undefined}
         />
       </ListingLayout.Body>
+
+      {editTarget && (
+        <AddLLMConfigModal
+          open={!!editTarget}
+          onClose={() => setEditTarget(null)}
+          editData={editTarget}
+          onSaved={() => {
+            setEditTarget(null);
+            fetchAll();
+          }}
+          accountId={editAccountId}
+        />
+      )}
+
+      <Modal
+        open={!!deleteTarget}
+        handleClose={deleting ? () => {} : () => setDeleteTarget(null)}
+        title='Delete LLM credential'
+        width='md'
+        loader={deleting}
+        actionButtons={
+          <>
+            <Button tone='secondary' onClick={() => setDeleteTarget(null)} disabled={deleting}>
+              Cancel
+            </Button>
+            <Button tone='danger' loading={deleting} onClick={handleDeleteConfirm}>
+              Delete
+            </Button>
+          </>
+        }
+      >
+        {`Are you sure you want to delete "${deleteTarget?.name || ''}"? This action cannot be undone.`}
+        {deleteTarget && isTenantDefault(deleteTarget) && (
+          <Box sx={{ mt: ds.space[2], color: ds.gray[600] }}>
+            This credential is the tenant default — after deleting it, resolution falls back to the environment default until another is chosen.
+          </Box>
+        )}
+      </Modal>
+
+      <CustomProviderStepper open={addOpen} onClose={() => setAddOpen(false)} onCreated={fetchAll} />
     </ListingLayout>
   );
 };

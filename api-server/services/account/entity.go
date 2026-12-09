@@ -38,6 +38,7 @@ type AccountDeleteResponse struct {
 type AccountCreateRequest struct {
 	AccountAccess  string         `json:"account_access,omitempty" mapstructure:"account_access" omitempty:"true"`
 	SsmAccess      bool           `json:"ssm_access,omitempty" mapstructure:"ssm_access" omitempty:"true"`
+	SkipCostReport bool           `json:"skip_cost_report,omitempty" mapstructure:"skip_cost_report" omitempty:"true"`
 	AccountEmail   string         `json:"account_email,omitempty" mapstructure:"account_email" omitempty:"true"`
 	AccountEnv     string         `json:"account_env,omitempty" mapstructure:"account_env" omitempty:"true" validate:"omitempty,oneof=prod non_prod"`
 	AccountName    string         `json:"account_name" mapstructure:"account_name" validate:"required"`

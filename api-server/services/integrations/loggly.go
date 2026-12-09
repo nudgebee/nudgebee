@@ -74,7 +74,7 @@ func (m Loggly) ConfigSchema() core.IntegrationSchema {
 			},
 			LogglyApiToken: {
 				Type:        core.ToolSchemaTypeString,
-				Description: "Loggly API token with read access to events. Generate it in Loggly under Source Setup → Customer Tokens, or use an existing bearer token from Account Settings → API Tokens.",
+				Description: "Loggly API token with read access to events. Create one in Loggly under Account Settings → API Tokens. Customer tokens from Source Setup only send logs and will not work here.",
 				IsEncrypted: true,
 				Priority:    80,
 			},

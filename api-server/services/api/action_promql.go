@@ -26,7 +26,7 @@ func handlePromQL(actionPayload *ActionRequest, c *gin.Context, tracer *trace.Tr
 		var promQLRequest PromQLValidatorInput
 		err := common.UnmarshalMapToStruct(promQLValidatorRequest, &promQLRequest)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		result := true

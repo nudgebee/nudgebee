@@ -73,6 +73,14 @@ func (s *cosmosDBService) GetResources(ctx providers.CloudProviderContext, accou
 }
 
 func (s *cosmosDBService) ApplyRecommendation(ctx providers.CloudProviderContext, account providers.Account, recommendation providers.Recommendation) error {
+	// Alarm recommendations create the Azure Monitor metric alert
+	if _, ok := recommendation.Data["alarm_config"]; ok {
+		ctx.GetLogger().Info("azure: applying alarm recommendation for cosmosdb",
+			"rule_name", recommendation.RuleName,
+			"resource_id", recommendation.ResourceId)
+		return CreateAzureMetricAlertFromRecommendation(ctx, account, recommendation)
+	}
+
 	_, err := s.ApplyCommand(ctx, account, providers.ApplyCommandRequest{
 		ResourceId: recommendation.ResourceId,
 		Command:    recommendation.RuleName,
@@ -151,6 +159,14 @@ func (s *cosmosDBService) QueryMetrices(ctx providers.CloudProviderContext, acco
 
 func (s *cosmosDBService) GetRecommendations(ctx providers.CloudProviderContext, account providers.Account, filter providers.ListRecommendationsRequest, existingResources []providers.Resource) ([]providers.Recommendation, error) {
 	var allRecommendations []providers.Recommendation
+	// Advisor is read once per run, and only when an account gets as far as sizing.
+	var covered map[string]bool
+	advisorCovered := func() map[string]bool {
+		if covered == nil {
+			covered = cosmosAdvisorCoverage(ctx, account)
+		}
+		return covered
+	}
 	for _, resource := range existingResources {
 		meta := resource.Meta
 		if len(meta) == 0 {
@@ -217,6 +233,58 @@ func (s *cosmosDBService) GetRecommendations(ctx providers.CloudProviderContext,
 					ResourceRegion:      resource.Region,
 				})
 			}
+		}
+
+		// Size the throughput of the account's databases and containers
+		allRecommendations = append(allRecommendations, s.throughputRecommendations(ctx, account, filter, resource, advisorCovered)...)
+
+		// Check for missing Azure Monitor metric alerts
+		cosmosAlarmTemplates, loadErr := LoadAzureAlarmTemplates("cosmosdb")
+		if loadErr != nil {
+			ctx.GetLogger().Warn("Failed to load Cosmos DB alarm templates", "error", loadErr, "resourceId", resource.Id)
+			continue
+		}
+		for _, template := range cosmosAlarmTemplates {
+			if !ShouldRecommendAzureAlarm(resource, template) {
+				continue
+			}
+
+			if !IsAzureAlertMissing(resource, template) {
+				continue
+			}
+
+			threshold, threshErr := CalculateAzureThreshold(resource, template)
+			if threshErr != nil {
+				ctx.GetLogger().Warn("Error calculating Azure threshold", "error", threshErr, "template", template.Name, "resourceId", resource.Id)
+				continue
+			}
+
+			alarmConfig := buildAzureAlarmConfig(resource, template, threshold)
+
+			allRecommendations = append(allRecommendations, providers.Recommendation{
+				CategoryName: providers.RecommendationCategoryConfiguration,
+				RuleName:     template.Name,
+				Severity:     providers.RecommendationSeverityFromString(template.Severity),
+				Savings:      0,
+				Data: map[string]any{
+					"resource_id":     resource.Id,
+					"resource_name":   resource.Name,
+					"resource_type":   resource.Type,
+					"resource_region": resource.Region,
+					"service_name":    resource.ServiceName,
+					"metric_name":     template.Configuration.MetricName,
+					"threshold":       threshold,
+					"alarm_config":    alarmConfig,
+					"alarm_type":      template.AlarmType,
+					"reason":          template.Description,
+					"severity":        template.Severity,
+				},
+				Action:              providers.RecommendationActionModify,
+				ResourceServiceName: resource.ServiceName,
+				ResourceId:          resource.Id,
+				ResourceType:        resource.Type,
+				ResourceRegion:      resource.Region,
+			})
 		}
 	}
 	return allRecommendations, nil

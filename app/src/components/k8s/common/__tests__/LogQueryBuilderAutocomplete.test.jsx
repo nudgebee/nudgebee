@@ -217,3 +217,33 @@ describe('LogQueryBuilderAutocomplete — one KG chip per key (#42120)', () => {
     ]);
   });
 });
+
+describe('LogQueryBuilderAutocomplete — KG values tagged with their provider', () => {
+  beforeEach(() => {
+    apiKubernetes1.knowledgeGraphFilterOptionLabelValues.mockResolvedValue({
+      data: {
+        data: {
+          kg_get_filter_values: {
+            data: { values: ['us-east1', 'us-east-1'], value_providers: { 'us-east1': ['gcp'], 'us-east-1': ['aws'] } },
+          },
+        },
+      },
+    });
+  });
+
+  it('shows the provider beside each value and filters on the raw value', async () => {
+    const onQueryItemsChange = jest.fn();
+    render(<Harness heading='Attribute' onQueryItemsChange={onQueryItemsChange} />);
+    const input = screen.getByPlaceholderText('Type attribute name or select');
+
+    act(() => input.focus());
+    fireEvent.click(await screen.findByText('region'));
+    fireEvent.click(await screen.findByText('= (equals)'));
+    expect(await screen.findByText('us-east-1 · AWS')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('us-east1 · GCP'));
+
+    await waitFor(() =>
+      expect(onQueryItemsChange).toHaveBeenLastCalledWith([expect.objectContaining({ label: 'region', operator: '=', value: 'us-east1' })])
+    );
+  });
+});

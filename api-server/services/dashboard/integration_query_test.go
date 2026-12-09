@@ -138,6 +138,86 @@ func TestValidatePanelCommand_PostgresRejectsWrites(t *testing.T) {
 	}
 }
 
+func TestValidatePanelCommand_PostgresRejectsSideEffectFunctions(t *testing.T) {
+	// BEGIN READ ONLY blocks table, sequence and large-object writes, but not a
+	// function whose effect lands outside the transaction. Each of these is a
+	// single SELECT that the write-keyword filter alone lets through.
+	cases := []struct {
+		sql    string
+		reason string
+	}{
+		{"SELECT pg_terminate_backend(pid) FROM pg_stat_activity", "kills other sessions"},
+		{"SELECT pg_catalog.pg_cancel_backend(42)", "schema-qualified"},
+		{"SELECT pg_reload_conf()", "reloads server config"},
+		{"SELECT pg_advisory_lock(1)", "advisory lock"},
+		{"SELECT pg_try_advisory_xact_lock(1)", "advisory lock variant"},
+		{"SELECT pg_stat_reset()", "wipes statistics"},
+		{"SELECT pg_notify('ch', 'x')", "notifies listeners"},
+		{"SELECT pg_drop_replication_slot('s')", "drops a slot"},
+		{"SELECT * FROM pg_logical_slot_get_changes('s', NULL, NULL)", "consumes a slot"},
+		{"SELECT pg_read_file('/etc/passwd')", "reads a server file"},
+		{"SELECT * FROM pg_ls_dir('.')", "lists server files"},
+		{"SELECT lo_import('/etc/passwd')", "large object from file"},
+		{"SELECT dblink_exec('dbname=x', 'DROP TABLE t')", "second connection, not read-only"},
+		{"SELECT * FROM DBLINK('dbname=x', 'SELECT 1') AS t(a int)", "dblink, any case"},
+		{"SELECT set_config('role', 'postgres', true)", "changes session state"},
+		{"SELECT query_to_xml('select pg_te' || 'rminate_backend(1)', true, true, '')", "runs a query string"},
+		{"SELECT * FROM ts_stat('select 1')", "runs a query string"},
+		{"SELECT ts_rewrite('a'::tsquery, 'SELECT ' || 'x, y FROM t')", "runs a query string"},
+		{"SELECT * FROM crosstab('select 1') AS t(a int)", "runs a query string"},
+		{"SELECT * FROM crosstab3('select 1')", "crosstab variant"},
+		{"SELECT * FROM connectby('t', 'id', 'parent', '1', 0) AS t(a int)", "builds a query from strings"},
+	}
+	for _, tc := range cases {
+		if err := ValidatePanelCommand(DatasourcePostgres, tc.sql); err == nil {
+			t.Errorf("%q (%s): expected rejection, got nil", tc.sql, tc.reason)
+		}
+	}
+
+	// The read-only views that share a prefix with a denied function stay open.
+	for _, sql := range []string{
+		"SELECT * FROM pg_replication_slots",
+		"SELECT * FROM pg_stat_replication",
+		"SELECT * FROM pg_locks WHERE locktype = 'advisory'",
+		"SELECT * FROM pg_stat_database",
+	} {
+		if err := ValidatePanelCommand(DatasourcePostgres, sql); err != nil {
+			t.Errorf("%q: expected allowed, got %v", sql, err)
+		}
+	}
+}
+
+func TestValidatePanelCommand_RedisConfigGet(t *testing.T) {
+	// CONFIG GET returns any parameter it is asked for, and the full set holds
+	// requirepass and masterauth. Only named, harmless parameters pass.
+	cases := []struct {
+		command string
+		allowed bool
+	}{
+		{"CONFIG GET maxmemory", true},
+		{"config get maxmemory-policy", true},
+		{"CONFIG GET MAXCLIENTS", true}, // parameter names are case-insensitive
+		{"CONFIG GET maxmemory timeout databases", true},
+		{"CONFIG GET requirepass", false},
+		{"CONFIG GET masterauth", false},
+		{"CONFIG GET *", false},
+		{"CONFIG GET ma*", false},       // glob would match masterauth
+		{"CONFIG GET maxmemor?", false}, // single-character glob
+		{"CONFIG GET maxmemory requirepass", false},
+		{"CONFIG GET dir", false},
+		{"CONFIG GET", false},
+	}
+	for _, tc := range cases {
+		err := ValidatePanelCommand(DatasourceRedis, tc.command)
+		if tc.allowed && err != nil {
+			t.Errorf("%q: expected allowed, got %v", tc.command, err)
+		}
+		if !tc.allowed && err == nil {
+			t.Errorf("%q: expected rejection, got nil", tc.command)
+		}
+	}
+}
+
 func TestValidatePanelCommand_PostgresRejectsShellEscapes(t *testing.T) {
 	// The statement is embedded in psql's -c "…", so anything that could close
 	// that string or expand inside it has to go.
@@ -169,7 +249,9 @@ func TestBuildShellCommand(t *testing.T) {
 	// psql takes the statement as ONE argument, so it is quoted; the other two
 	// take ordinary words and must not be.
 	got := buildShellCommand(DatasourcePostgres, "SELECT 1")
-	if got != `psql -A -F '|' -c "SELECT 1"` {
+	// The statement runs inside a read-only transaction, so the server refuses a
+	// write the keyword filter missed.
+	if got != `psql -q -A -F '|' -c 'BEGIN READ ONLY' -c "SELECT 1" -c 'ROLLBACK'` {
 		t.Errorf("postgres command = %q", got)
 	}
 	if got := buildShellCommand(DatasourceRedis, "INFO memory"); !strings.HasSuffix(got, " INFO memory") {

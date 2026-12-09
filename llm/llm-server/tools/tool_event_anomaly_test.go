@@ -131,6 +131,25 @@ func TestEventEvidenceShape_OthersAndAlertSections(t *testing.T) {
 	assert.Contains(t, shape, "  [2] object with keys a, b\n")
 }
 
+// A CI failure's markdown_data is a markdown job-log excerpt, not JSON: told to
+// decode it, investigations json.load-ed it, failed and read the file again.
+// The shape labels it text and carries its start, which holds the error lines.
+func TestEventEvidenceShape_MarkdownIsTextWithItsStart(t *testing.T) {
+	ev := events.InvestigateData{
+		Markdowns: []events.InvestigateDataInsight{{Title: "markdown", AdditionalInfo: map[string]any{"title": "CI job log"},
+			Data: "Repository: nudgebee/app  |  Failed step: Run tests\n\n**Error lines**\n\n12: exit code 1"}},
+		PodData: events.InvestigateDataInsight{Data: `{"status":{"phase":"Running"}}`},
+	}
+
+	shape := EventEvidenceShape(ev)
+
+	assert.Contains(t, shape, "each entry's .data is markdown text, not JSON; the start of each is below)")
+	assert.Equal(t, 1, strings.Count(shape, "decode it a second time"), "only pod_data is JSON in a string")
+	assert.Contains(t, shape, "pod_data (30 bytes, each entry's .data is a JSON document stored as a string: decode it a second time)")
+	assert.NotContains(t, strings.SplitN(shape, "\n", 2)[0], "(start):", "get_event_by_id's description keeps line 0 only")
+	assert.Contains(t, shape, "markdown_data \"CI job log\" (start):\nRepository: nudgebee/app  |  Failed step: Run tests\n\n**Error lines**\n\n12: exit code 1\n")
+}
+
 func TestAnomalyCurrentLabel(t *testing.T) {
 	assert.Equal(t, "1.62", anomalyCurrentLabel(`{"anomaly_current":"1.62"}`))
 	assert.Equal(t, "1.62", anomalyCurrentLabel(map[string]any{"anomaly_current": "1.62"}))

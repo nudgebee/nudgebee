@@ -7,6 +7,7 @@ import (
 
 	"nudgebee/services/account"
 	"nudgebee/services/internal/database"
+	"nudgebee/services/relay"
 	"nudgebee/services/security"
 )
 
@@ -18,7 +19,8 @@ const initialScanMarkerName = "recommendations:initial_scan:triggered_at"
 // initialScanJobNames is the ordered set of server-side ("nb") recommendation
 // scans kicked off the first time an account's agent connects. Every entry must
 // map to provider "nb" in recommendationJobProviderMap, and every "nb" job
-// should appear here — both invariants are enforced by TestInitialScanJobNames.
+// should appear here except direct-API scanners, which the heartbeat runs on
+// first connect — enforced by TestInitialScanJobNames.
 var initialScanJobNames = []string{
 	"krr_scan",
 	"volume_analyzer",
@@ -80,6 +82,11 @@ func TriggerInitialScans(ctx *security.RequestContext, accountId, tenantId strin
 			"account_id", accountId, "status", a.Status)
 		return nil
 	}
+
+	// This runs because the agent just connected, but this process may still hold
+	// a "not connected" answer cached while it was down, and every scan below
+	// would fail on it without reaching the relay.
+	relay.ForgetAgentStatus(accountId)
 
 	ctx.GetLogger().Info("initial scan: triggering server-side scans",
 		"account_id", accountId, "tenant_id", tenantId, "jobs", len(initialScanJobNames))

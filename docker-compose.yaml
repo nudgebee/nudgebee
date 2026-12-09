@@ -177,7 +177,10 @@ services:
   # because local infra-only flows have no services-server to receive the
   # playbook-load curl; the cron registers itself on first services-server boot.
   migrations:
-    build: ./api-server/migrations
+    build:
+      context: ./api-server/migrations
+      additional_contexts:
+        repo: .
     networks: [nudgebee]
     restart: "no"
     depends_on:
@@ -204,6 +207,8 @@ services:
     image: ghcr.io/nudgebee/services-server:edge
     build:
       context: ./api-server/services
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     # Every service defaults its backend calls to http://services-server:8000
     # (the SaaS service name). This alias makes that default resolve to this
@@ -233,6 +238,8 @@ services:
     image: ghcr.io/nudgebee/ticket-server:edge
     build:
       context: ./ticket-server
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee]
     ports:
@@ -274,6 +281,8 @@ services:
     image: ghcr.io/nudgebee/relay-server:edge
     build:
       context: ./collector-server/k8s-collector/relay-server
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee, workspace]
     ports:
@@ -296,6 +305,8 @@ services:
     image: ghcr.io/nudgebee/llm-server:edge
     build:
       context: ./llm/llm-server
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee, workspace]
     ports:
@@ -333,6 +344,8 @@ services:
     image: ghcr.io/nudgebee/workflow-server:edge
     build:
       context: ./runbook-server
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee]
     ports:
@@ -360,6 +373,8 @@ services:
     image: ghcr.io/nudgebee/k8s-collector:edge
     build:
       context: ./collector-server/k8s-collector/app
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee]
     ports:
@@ -398,6 +413,8 @@ services:
     image: ghcr.io/nudgebee/rag-server:edge
     build:
       context: ./llm/rag-server
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee]
     ports:
@@ -418,6 +435,8 @@ services:
     image: ghcr.io/nudgebee/ml-k8s-server:edge
     build:
       context: ./ml-k8s-server
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee]
     ports:
@@ -435,6 +454,8 @@ services:
     image: ghcr.io/nudgebee/notifications:edge
     build:
       context: ./notifications-server
+      additional_contexts:
+        repo: .
     restart: unless-stopped
     networks: [nudgebee]
     ports:

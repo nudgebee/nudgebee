@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import AgentHealth, { buildDisconnectedServices, integrationServed } from '@pages/agentHealth';
+import AgentHealth, { buildDisconnectedServices, integrationServed, toScheduledJob } from '@pages/agentHealth';
 import k8sApi from '@api1/kubernetes';
 
 const mockHash = { current: 'agent' };
@@ -395,5 +395,24 @@ describe('buildDisconnectedServices', () => {
     expect(buildDisconnectedServices({ ...healthyAgent, clickhouseLogsConnection: false }, clickhouse)).toEqual(['Logs']);
     const down = { logs: { ...clickhouse.logs, error: 'not reachable right now' } };
     expect(buildDisconnectedServices({ ...healthyAgent, clickhouseLogsConnection: true }, down)).toEqual(['Logs']);
+  });
+});
+
+// The codes are api-server's (scan_orchestrator/schedule_jobs.go, pinned there by
+// TestScheduleJobStatusCodes): 2 is a finished run and 3 a failed one. Reading 2 as
+// "Running" and defaulting the rest to "Done" showed every success as running and
+// every failure as done.
+describe('toScheduledJob status', () => {
+  const statusOf = (code) => toScheduledJob({ state: { job_status: code } }).status;
+
+  it('reads the server codes', () => {
+    expect(statusOf(1)).toEqual({ text: 'New', tone: 'neutral' });
+    expect(statusOf(2)).toEqual({ text: 'Done', tone: 'success' });
+    expect(statusOf(3)).toEqual({ text: 'Failed', tone: 'critical' });
+  });
+
+  it('does not report an unknown code as Done', () => {
+    expect(statusOf(9).text).toBe('—');
+    expect(statusOf(undefined).text).toBe('—');
   });
 });

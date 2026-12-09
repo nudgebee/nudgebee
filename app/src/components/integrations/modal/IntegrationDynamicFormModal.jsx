@@ -25,6 +25,7 @@ import {
   buildProbeConfigValues as sharedBuildProbeConfigValues,
   hasSavedConfigValue,
   isKeptSecret,
+  autogenValue,
 } from '@components/integrations/form/schemaForm';
 import { ds } from 'src/utils/colors';
 import CopyButton from '@shared/buttons/CopyButton';
@@ -39,7 +40,7 @@ import cache from '@lib/cache';
 import VmAgentCredentialsDialog from './VmAgentCredentialsDialog';
 import k8sApi from '@api1/kubernetes';
 import { clustersCollectingClickHouseLogs, showsAgentProviderToggle } from './clickHouseLogsToggle';
-import { buildAlertmanagerReceiverSnippet, buildWebhookBaseUrl, buildWebhookUrl } from '@lib/webhookUrl';
+import { buildAlertmanagerReceiverSnippet, buildScienceLogicSnippet, buildWebhookBaseUrl, buildWebhookUrl } from '@lib/webhookUrl';
 import { docsUrl } from '@lib/externalUrls';
 import ModelAliasList from '@components/common/forms/ModelAliasList';
 import McpWriteToolsField from '@components/common/forms/McpWriteToolsField';
@@ -49,6 +50,7 @@ import useLogFieldOptions, { fieldOptionsKey, indexForAccount } from './useLogFi
 import DefaultFiltersCard, { emptyFilterCard, hasCardMissingAccount, parseDefaultFilters, serializeDefaultFilters } from './DefaultFiltersCard';
 import { TRACE_LABEL_ADVANCED_FIELDS, TRACE_LABEL_FIELDS } from '@components/common/settings/labelMapperFields';
 import { buildAgentProviderTogglePayload } from './agentProviderToggle';
+import ScienceLogicOrgAccess from './ScienceLogicOrgAccess';
 
 // Array-typed config fields travel as one comma-joined string in
 // integration_config_values; chips may be plain values or {label, value}.
@@ -58,6 +60,77 @@ import { buildAgentProviderTogglePayload } from './agentProviderToggle';
 // cloud_provider: K8S/AWS/Azure/GCP) to its provider icon. Same pattern as the
 // Account filter on the Troubleshoot/Events page.
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='16px' height='16px' />;
+
+// Lower-cased words with a plural "s" dropped, so "Traces" and "Trace" compare equal.
+const comparableWords = (text) =>
+  String(text || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .map((word) => (word.length > 3 && word.endsWith('s') ? word.slice(0, -1) : word));
+
+// Words that turn a description into guidance (an example, a condition, a
+// requirement). A description carrying one is always shown, however short.
+const HINT_WORDS = new Set([
+  'e',
+  'eg',
+  'example',
+  'leave',
+  'required',
+  'require',
+  'optional',
+  'must',
+  'only',
+  'if',
+  'when',
+  'unles',
+  'otherwise',
+  'or',
+]);
+// At most this many words beyond the label — a tool name, "Make … default" —
+// and a description is still just the label said again.
+const MAX_RESTATING_EXTRA_WORDS = 2;
+
+/**
+ * A schema field's description, shown only when it says more than the field's
+ * own label. Many schemas restate the label ("Datadog API Key" over "API Key",
+ * "Make Datadog default Trace Provider" over "Default Traces Provider"), and
+ * printing both gave every field two labels. A restatement holds every word of
+ * the label plus a few more and no guidance; anything longer — a warning, a
+ * format example, when a field may be left empty — is kept.
+ */
+export const fieldHelpText = (description, label) => {
+  const described = comparableWords(description);
+  if (described.length === 0) return undefined;
+  const labelled = comparableWords(label);
+  const extra = described.filter((word) => !labelled.includes(word));
+  const restates =
+    labelled.length > 0 &&
+    labelled.every((word) => described.includes(word)) &&
+    extra.length <= MAX_RESTATING_EXTRA_WORDS &&
+    // A bracket holds what the label leaves out: "(PEM format)", "(Password)".
+    !/[()[\]]/.test(String(description)) &&
+    !described.some((word) => HINT_WORDS.has(word));
+  return restates ? undefined : description;
+};
+
+// The "Make X the default … provider" switches. Grouped in their own section so
+// they read as one choice instead of three stacked look-alike rows.
+export const DEFAULT_SOURCE_KEYS = ['default_metrics_provider', 'default_log_provider', 'default_traces_provider'];
+// What a connection is called and which accounts it serves.
+const IDENTITY_KEYS = ['integration_config_name', 'account_id'];
+
+/**
+ * Splits the visible (non-advanced) fields into the form's sections, keeping
+ * the schema's own order inside each. A key belongs to exactly one section.
+ */
+export const groupFormFields = (keys, properties = {}) => {
+  const isDefaultSource = (key) => DEFAULT_SOURCE_KEYS.includes(key) && ['bool', 'boolean'].includes(properties[key]?.type);
+  const identity = keys.filter((key) => IDENTITY_KEYS.includes(key));
+  const defaults = keys.filter(isDefaultSource);
+  const connection = keys.filter((key) => !identity.includes(key) && !defaults.includes(key));
+  return { connection, identity, defaults };
+};
 
 // Drop the on-demand validation results the edit just invalidated. Cards are matched
 // by index, so any change in card count clears everything; otherwise only the cards
@@ -454,6 +527,9 @@ const IntegrationDynamicFormModal = ({
           'es',
           'chronosphere',
           'jaeger',
+          // One SL1 serves a service provider's customers, whose accounts are VMs
+          // and cloud accounts as often as clusters.
+          'sciencelogic',
         ];
         const isWebhook = configs.category === 'incident_webhook' || (integrationName || '').toLowerCase().includes('webhook');
         // The VM agent (forager) is the exception to the !isAgentSource rule above.
@@ -621,14 +697,7 @@ const IntegrationDynamicFormModal = ({
       let ready = true;
       for (const dep of field.depends_on) {
         const depField = config.properties[dep];
-        const raw = formValues[dep];
-        let val = raw == null ? '' : String(raw);
-        // Encrypted secrets are shown as a mask when editing an existing
-        // integration — the real plaintext never reaches the form. Never
-        // forward the mask as a value: the handler would use it verbatim as
-        // the password/token and fail auth upstream (e.g. Pinot HTTP 403).
-        // Blank it so the handler sees "no secret" and can prompt for re-entry.
-        if (depField?.is_encrypted && val === ENCRYPTED_MASK) val = '';
+        const val = autogenValue(depField, formValues[dep]);
         formContext[dep] = val;
         if (val === '') {
           // Empty dep — only blocks the fetch if the dep field is *currently*
@@ -855,6 +924,48 @@ const IntegrationDynamicFormModal = ({
   const isFieldRequired = (key, field) => sharedIsFieldRequired(config, formValues, key, field);
 
   const getSortedFieldKeys = () => sharedGetSortedFieldKeys(config, formValues);
+
+  // The label a person reads. `account_id` would title-case to "Account Id".
+  const visibleLabelOf = (key, field) => field.display_name || (key === 'account_id' ? 'Accounts' : snakeToTitleCase(key));
+  const fieldHelp = (key, field) => fieldHelpText(field.description, visibleLabelOf(key, field));
+  // A dropdown's own label sits inside its trigger, so a field built on one gets
+  // the same label above it that Input draws, keeping every field's label in
+  // one place. The asterisk is hidden from assistive tech, as Input's is.
+  const renderDropdownLabel = (key, field, isRequired) => (
+    <Typography
+      component='div'
+      sx={{
+        mb: ds.space[1],
+        fontFamily: 'var(--ds-font-display)',
+        fontSize: 'var(--ds-text-small)',
+        fontWeight: 'var(--ds-font-weight-medium)',
+        color: ds.gray[700],
+      }}
+    >
+      {visibleLabelOf(key, field)}
+      {isRequired && (
+        <Box component='span' aria-hidden='true' sx={{ color: ds.red[500], ml: ds.space[0] }}>
+          *
+        </Box>
+      )}
+    </Typography>
+  );
+  // Below a dropdown, which has no help slot of its own. An error replaces it,
+  // the way Input's own help text gives way to its error.
+  const renderFieldHelp = (key, field, errorText) => {
+    const help = fieldHelp(key, field);
+    if (!help || errorText) return null;
+    return <Typography sx={{ mt: ds.space[1], fontSize: 'var(--ds-text-caption)', color: ds.gray[500], lineHeight: 1.5 }}>{help}</Typography>;
+  };
+
+  const renderSectionTitle = (title, caption) => (
+    <Box sx={{ mb: ds.space[3] }}>
+      <Typography sx={{ fontFamily: 'var(--ds-font-display)', fontSize: 'var(--ds-text-body)', fontWeight: ds.weight.semibold, color: ds.gray[800] }}>
+        {title}
+      </Typography>
+      {caption && <Typography sx={{ mt: ds.space[1], fontSize: 'var(--ds-text-small)', color: ds.gray[500], lineHeight: 1.5 }}>{caption}</Typography>}
+    </Box>
+  );
 
   const renderAdvancedToggle = () => (
     <Box
@@ -1586,7 +1697,7 @@ const IntegrationDynamicFormModal = ({
       return;
     }
 
-    const { account_id, integration_config_name, account_mapping: _, ...restFormValues } = formValues;
+    const { account_id, integration_config_name, account_mapping: _, ...restFormValues } = formValues || {};
     const transformedValues = Object.entries(restFormValues).map(([key, value]) => {
       const field = config.properties?.[key];
       const fieldType = field?.type;
@@ -2009,6 +2120,15 @@ const IntegrationDynamicFormModal = ({
       templateMessage:
         'Paste this body into the alert\'s Trigger action. Add the same action under Reset Actions with "status": "resolved". Every value is an Orion variable, so the body is the same for every alert. A request with a missing field is rejected with the reason.',
     },
+    sciencelogic_webhook: {
+      endpoint: 'sciencelogic',
+      message: 'In ScienceLogic SL1, create two Run Book actions of type "Snippet" with the code below, and align each to an automation policy',
+      // SL1 posts from Python, so the token goes in the Authorization header rather
+      // than the URL.
+      buildTemplate: (token) => buildScienceLogicSnippet(buildWebhookBaseUrl('sciencelogic_webhook'), token),
+      templateMessage:
+        "Use this Snippet as is on an Active Events automation policy, and a copy with STATUS = \"resolved\" on a Cleared Events policy. Set the policies' minimum severity to the same level as this integration's. Every value is a run-book variable, so the Snippet is the same for every event. A request with a missing field is rejected with the reason, which appears in the action's output.",
+    },
     cubeapm_webhook: {
       endpoint: 'cubeapm',
       message:
@@ -2020,8 +2140,7 @@ const IntegrationDynamicFormModal = ({
     },
     signoz_webhook: {
       endpoint: 'signoz',
-      message:
-        'Add the following URL as a Webhook notification channel in SigNoz (Settings → Alert Channels → New Channel → Webhook). Alert rules Nudgebee creates in SigNoz notify the channels that use this URL',
+      message: `Add the following URL as a Webhook notification channel in SigNoz (Settings → Alert Channels → New Channel → Webhook). Alert rules ${getBrandTitle()} creates in SigNoz notify the channels that use this URL`,
       learnMore: {
         url: docsUrl('/docs/integrations/Webhooks/signoz_webhook/'),
         text: 'how to configure SigNoz Webhook',
@@ -2598,19 +2717,7 @@ const IntegrationDynamicFormModal = ({
                                     : null;
                                 inputComponent = (
                                   <Box key={`wrapper-${key}`} sx={{ mb: ds.space[1] }}>
-                                    <Typography
-                                      variant='body2'
-                                      sx={{
-                                        color: ds.gray[400],
-                                        fontSize: 'var(--ds-text-small)',
-                                        lineHeight: 1.5,
-                                        mb: ds.space[2],
-                                        pl: ds.space[1],
-                                      }}
-                                    >
-                                      {field.description}
-                                      {isRequired && <span style={{ color: ds.red[500] }}> *</span>}
-                                    </Typography>
+                                    {renderDropdownLabel(key, field, isRequired)}
                                     <Box>
                                       <FilterDropdown
                                         key={`auto-complete-${key}`}
@@ -2625,6 +2732,7 @@ const IntegrationDynamicFormModal = ({
                                         isOptionsLoading={loadingOptions[key]}
                                         sx={{ width: '100%' }}
                                       />
+                                      {renderFieldHelp(key, field, errorText)}
                                       {errorText && (
                                         <Typography variant='body2' color='error' sx={{ mt: 0.5, fontSize: 'var(--ds-text-small)' }}>
                                           {errorText}
@@ -2640,19 +2748,7 @@ const IntegrationDynamicFormModal = ({
                                     : null;
                                 inputComponent = (
                                   <Box key={`wrapper-${key}`} sx={{ mb: ds.space[1] }}>
-                                    <Typography
-                                      variant='body2'
-                                      sx={{
-                                        color: ds.gray[400],
-                                        fontSize: 'var(--ds-text-small)',
-                                        lineHeight: 1.5,
-                                        mb: ds.space[2],
-                                        pl: ds.space[1],
-                                      }}
-                                    >
-                                      {field.description}
-                                      {isRequired && <span style={{ color: ds.red[500] }}> *</span>}
-                                    </Typography>
+                                    {renderDropdownLabel(key, field, isRequired)}
                                     <Box>
                                       <FilterDropdown
                                         key={`auto-complete-${key}`}
@@ -2670,6 +2766,7 @@ const IntegrationDynamicFormModal = ({
                                         isOptionsLoading={loadingOptions[key]}
                                         sx={{ width: '100%' }}
                                       />
+                                      {renderFieldHelp(key, field, errorText)}
                                       {errorText && (
                                         <Typography variant='body2' color='error' sx={{ mt: 0.5, fontSize: 'var(--ds-text-small)' }}>
                                           {errorText}
@@ -2690,24 +2787,13 @@ const IntegrationDynamicFormModal = ({
                           case 'integer':
                             inputComponent = (
                               <Box key={`wrapper-${key}`} sx={{ mb: ds.space[1] }}>
-                                <Typography
-                                  variant='body2'
-                                  sx={{
-                                    color: ds.gray[400],
-                                    fontSize: 'var(--ds-text-small)',
-                                    lineHeight: 1.5,
-                                    mb: ds.space[2],
-                                    pl: ds.space[1],
-                                  }}
-                                >
-                                  {field.description}
-                                  {isRequired && <span style={{ color: ds.red[500] }}> *</span>}
-                                </Typography>
                                 <Box>
                                   <Input
                                     id={toKebabCase(field.display_name || key)}
                                     key={key}
                                     label={field.display_name || snakeToTitleCase(key)}
+                                    required={isRequired}
+                                    help={fieldHelp(key, field)}
                                     type='number'
                                     value={String(formValues[key] ?? '')}
                                     onChange={(value) => handleChange(key, parseInt(value, 10))}
@@ -2734,18 +2820,6 @@ const IntegrationDynamicFormModal = ({
                           case 'boolean':
                             inputComponent = (
                               <Box key={`wrapper-${key}`} sx={{ mb: ds.space[1] }}>
-                                <Typography
-                                  variant='body2'
-                                  sx={{
-                                    color: ds.gray[400],
-                                    fontSize: 'var(--ds-text-small)',
-                                    lineHeight: 1.5,
-                                    mb: ds.space[2],
-                                    pl: ds.space[1],
-                                  }}
-                                >
-                                  {field.description}
-                                </Typography>
                                 <Box>
                                   <Checkbox
                                     key={key}
@@ -2753,6 +2827,7 @@ const IntegrationDynamicFormModal = ({
                                     checked={!!formValues[key]}
                                     onChange={(next) => handleChange(key, next)}
                                     label={`${field.display_name || snakeToTitleCase(key)}${isRequired ? ' *' : ''}`}
+                                    description={fieldHelp(key, field)}
                                   />
                                   {errorText && (
                                     <Typography variant='body2' color='error' sx={{ mt: 0.5, fontSize: 'var(--ds-text-small)' }}>
@@ -2802,6 +2877,25 @@ const IntegrationDynamicFormModal = ({
                                   />
                                 </Box>
                               );
+                            } else if (field.widget === 'sl1_org_access') {
+                              inputComponent = (
+                                <Box key={`wrapper-${key}`} sx={{ mb: ds.space[1] }}>
+                                  <ScienceLogicOrgAccess
+                                    value={formValues[key] || ''}
+                                    onChange={(value) => handleChange(key, value)}
+                                    formValues={formValues}
+                                    config={config}
+                                    accountOptions={accountOptions}
+                                    unlocked={advancedSettingsUnlocked}
+                                    disabled={field.disabled || field.allow_edit === false}
+                                  />
+                                  {errorText && (
+                                    <Typography variant='body2' color='error' sx={{ mt: 0.5, fontSize: 'var(--ds-text-small)' }}>
+                                      {errorText}
+                                    </Typography>
+                                  )}
+                                </Box>
+                              );
                             } else if (field.widget === 'model_alias_list') {
                               inputComponent = (
                                 <Box key={`wrapper-${key}`} sx={{ mb: ds.space[1] }}>
@@ -2833,19 +2927,7 @@ const IntegrationDynamicFormModal = ({
                             } else if (field.possible_values?.length > 0) {
                               inputComponent = (
                                 <Box key={`wrapper-${key}`} sx={{ mb: ds.space[1] }}>
-                                  <Typography
-                                    variant='body2'
-                                    sx={{
-                                      color: ds.gray[400],
-                                      fontSize: 'var(--ds-text-small)',
-                                      lineHeight: 1.5,
-                                      mb: ds.space[2],
-                                      pl: ds.space[1],
-                                    }}
-                                  >
-                                    {field.description}
-                                    {isRequired && <span style={{ color: ds.red[500] }}> *</span>}
-                                  </Typography>
+                                  {renderDropdownLabel(key, field, isRequired)}
                                   <Box>
                                     <FilterDropdown
                                       key={key}
@@ -2856,8 +2938,9 @@ const IntegrationDynamicFormModal = ({
                                       isOptionsLoading={loadingOptions[key]}
                                       sx={{ width: '100%' }}
                                     />
+                                    {renderFieldHelp(key, field, errorText)}
                                     {errorText && (
-                                      <Typography variant='body2' color='error' sx={{ mt: 0.5, fontSize: 'var(--ds-text-small)' }}>
+                                      <Typography variant='body2' color='error' sx={{ mt: ds.space[1], fontSize: 'var(--ds-text-small)' }}>
                                         {errorText}
                                       </Typography>
                                     )}
@@ -2869,24 +2952,13 @@ const IntegrationDynamicFormModal = ({
                             } else {
                               inputComponent = (
                                 <Box key={`wrapper-${key}`} sx={{ mb: ds.space[1] }}>
-                                  <Typography
-                                    variant='body2'
-                                    sx={{
-                                      color: ds.gray[400],
-                                      fontSize: 'var(--ds-text-small)',
-                                      lineHeight: 1.5,
-                                      mb: ds.space[2],
-                                      pl: ds.space[1],
-                                    }}
-                                  >
-                                    {field.description}
-                                    {isRequired && <span style={{ color: ds.red[500] }}> *</span>}
-                                  </Typography>
                                   <Box>
                                     <Input
                                       key={key}
                                       id={toKebabCase(field.display_name || key)}
                                       label={field.display_name || snakeToTitleCase(key)}
+                                      required={isRequired}
+                                      help={fieldHelp(key, field)}
                                       type={
                                         // Password masking (with the eye toggle) applies to SINGLE-LINE secrets only —
                                         // a multiline encrypted field (e.g. a service-account JSON) can't be a password
@@ -2962,9 +3034,46 @@ const IntegrationDynamicFormModal = ({
                       // integration's "Advanced Settings" looks and behaves alike.
                       const sortedKeys = getSortedFieldKeys();
                       const advancedKeys = sortedKeys.filter((key) => config.properties[key]?.advanced);
+                      // Sections: what to connect to, what to call it and where it
+                      // applies, then which signals it is the default for. Only
+                      // sections with a field that actually renders are shown, and
+                      // titles only when there is more than one to tell apart.
+                      const groups = groupFormFields(
+                        sortedKeys.filter((key) => !config.properties[key]?.advanced),
+                        config.properties
+                      );
+                      const sections = [
+                        { id: 'connection', title: 'Connection', nodes: groups.connection.map(renderField).filter(Boolean) },
+                        { id: 'identity', title: 'Name and accounts', nodes: groups.identity.map(renderField).filter(Boolean) },
+                        {
+                          id: 'defaults',
+                          title: 'Use as the default source',
+                          caption: 'When an account has more than one source for a signal, investigations read the one marked default.',
+                          inline: true,
+                          nodes: groups.defaults.map(renderField).filter(Boolean),
+                        },
+                      ].filter((section) => section.nodes.length > 0);
+                      const titled = sections.length > 1;
                       return (
                         <>
-                          {sortedKeys.filter((key) => !config.properties[key]?.advanced).map(renderField)}
+                          {sections.map((section, index) => (
+                            <Box
+                              key={section.id}
+                              data-testid={`integration-form-section-${section.id}`}
+                              sx={index > 0 ? { mt: ds.space[4], pt: ds.space[4], borderTop: `1px solid ${ds.gray[200]}` } : undefined}
+                            >
+                              {titled && renderSectionTitle(section.title, section.caption)}
+                              <Box
+                                sx={
+                                  section.inline
+                                    ? { display: 'flex', flexWrap: 'wrap', columnGap: ds.space[6], rowGap: ds.space[2] }
+                                    : { display: 'flex', flexDirection: 'column', gap: ds.space[4] }
+                                }
+                              >
+                                {section.nodes}
+                              </Box>
+                            </Box>
+                          ))}
                           {advancedKeys.length > 0 && (
                             <Box sx={{ mt: ds.space[6] }}>
                               {renderAdvancedToggle()}

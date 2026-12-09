@@ -217,6 +217,7 @@ func (m ESMetricsQueryTool) Call(nbRequestContext core.NbToolContext, input core
 		startTime = t1
 		endTime = t2
 	}
+	requestedStart, requestedEnd := startTime, endTime
 	startTime, endTime = ExpandNarrowTimeWindow(nbRequestContext.Ctx.GetLogger(), startTime, endTime)
 
 	queryKey := uuid.New().String()
@@ -252,6 +253,9 @@ func (m ESMetricsQueryTool) Call(nbRequestContext core.NbToolContext, input core
 	}
 
 	summarized, refs, metadata := inlineESResponse(nbRequestContext, response, "es_metrics_query", "Elasticsearch")
+	if note := WidenedWindowNote(requestedStart, requestedEnd, startTime, endTime); note != "" {
+		summarized["window_note"] = note
+	}
 
 	data, err := common.MarshalJson(summarized)
 	if err != nil {

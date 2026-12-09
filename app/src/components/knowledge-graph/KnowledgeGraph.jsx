@@ -67,7 +67,7 @@ import {
 import { getAutoFitCenter } from './kgViewport';
 import { getFocusCenter } from './kgFocusView';
 import { humanizeType } from './ManualNodesTable';
-import { nodeRoleLabel } from './nodeRoleLabels';
+import { nodeRoleLabel, nodeRoleState } from './nodeRoleLabels';
 import { getCurrentTenant, isTenantAdmin } from '@lib/auth';
 import PropTypes from 'prop-types';
 
@@ -757,7 +757,7 @@ const useGraphBuilder = (rawData, onInfoClick, accMap, onFocusClick) => {
           login,
           borderColor: n.kind === 'Workload' ? 'var(--ds-blue-500)' : 'var(--ds-green-400)',
           subType: n.logo_id,
-          role: n.role, // datastore facet: 'database' | 'cache' | 'messagequeue' (in-cluster datastores)
+          role: n.role, // what the node acts as: a built-in or a user-typed role (the server fills it only for a role)
           location: n.location, // region/zone/AZ for cloud resources; disambiguates same-named nodes (e.g. "default" subnets)
           namespace: n.namespace, // K8s namespace; the k8s analogue of location, which k8s nodes leave blank
           id: n.id,
@@ -897,8 +897,8 @@ export const buildNodeOption = (uniqueKey, id, clusterMap, specificTypeMap, disp
     // cluster/location/hierarchy are case-sensitive identifiers (k8s cluster,
     // namespace, region, vpc/resource-group id) — keep casing verbatim, don't title-case.
     typeTextTransform: 'none',
-    // humanizeType also splits acronyms ("EC2 Instance"), which the badge doesn't, so the
-    // spelling the Node Type dropdown shows finds the row too.
+    // The humanized full type keeps the brand prefix the badge may drop, so
+    // "kubernetes config map" finds the row as well as "config map".
     searchText: [uniqueKey, cluster, displayName, specificType, badge, humanizeType(specificType || nodeType)].filter(Boolean).join(' '),
   };
   if (hasIcon) {
@@ -1136,7 +1136,7 @@ const ServiceMapContent = ({ cardElevation, height }) => {
       const patchCard = (node) =>
         setNodes((nds) =>
           nds.map((n) =>
-            n.id === node.id ? { ...n, data: { ...n.data, role: node.properties?.role, subType: node.logo_id ?? n.data?.subType } } : n
+            n.id === node.id ? { ...n, data: { ...n.data, role: nodeRoleState(node.properties).role, subType: node.logo_id ?? n.data?.subType } } : n
           )
         );
       patchCard(updated);
@@ -1237,15 +1237,27 @@ const ServiceMapContent = ({ cardElevation, height }) => {
       });
   }, []);
 
-  useEffect(() => {
+  const fetchFilterOptions = useCallback(() => {
     setIsFilterLoading(true);
+    setGraphLoadError(false);
+    setIsGraphLoading(true);
     apiKubernetes1
       .knowledgeGraphFilterOptions()
       .then((res) => {
+        const payload = res?.data?.data?.kg_get_filter_options?.data;
+        const errorMessage = res?.data?.errors?.[0]?.message;
+        if (errorMessage || !payload) {
+          console.error('Failed to fetch knowledge graph filter options:', errorMessage || `status ${res?.status ?? 'unknown'}`);
+          snackbar.error('Failed to load filter options.');
+          setGraphLoadError(true);
+          setIsFilterLoading(false);
+          setIsGraphLoading(false);
+          return;
+        }
         // The payload is columnar (v2); decode it back into the maps the UI consumes.
         // The ref also carries the label/attr key tuple coverage used by the offline
         // label/attribute cascade (kept on the ref only, not rendered).
-        const decoded = decodeFilterOptions(res?.data?.data?.kg_get_filter_options?.data);
+        const decoded = decodeFilterOptions(payload);
         const filterOptions = {
           ...decoded,
           nodeTypes: buildNodeTypeOptions(decoded.nodeTypeList, decoded.specificTypesByNodeType),
@@ -1265,9 +1277,15 @@ const ServiceMapContent = ({ cardElevation, height }) => {
       .catch((err) => {
         console.error('Failed to fetch knowledge graph filter options:', err);
         snackbar.error('Failed to load filter options.');
+        setGraphLoadError(true);
         setIsFilterLoading(false);
+        setIsGraphLoading(false);
       });
   }, []);
+
+  useEffect(() => {
+    fetchFilterOptions();
+  }, [fetchFilterOptions]);
 
   // Cascading filter effect: re-fetch filter options live as draft account/node type selections change
   // (only refreshes dropdown options, does not rebuild the graph)

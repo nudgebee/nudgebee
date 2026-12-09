@@ -198,6 +198,7 @@ def click(monkeypatch, *, access):
         _alert_of_thread=lambda team, channel, thread: ALERT_LOOP_OFF,
         _alert_account_user=lambda a, email: USER if access and email == "b@c.d" else None,
         _thread_sender=lambda entry, email: USER if access and email == "b@c.d" else None,
+        _slack_workspaces_of=lambda team_id: {TENANT},
         _submit_followup=lambda *a: submitted.append(a),
         _reply_error=lambda *a: errors.append(a),
     )

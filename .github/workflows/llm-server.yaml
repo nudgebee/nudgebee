@@ -52,7 +52,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.11.3
+          version: v2.15.0
           working-directory: llm/llm-server
           only-new-issues: true
           args: --timeout 20m
@@ -197,8 +197,10 @@ jobs:
         # but CascadePipeline, the one triage _DB test that needs a migrated database.
         # integrations/core: the ms_teams rename migration must not collide with
         # integrations' unique key, which would abort the post-upgrade hook.
+        # anomoly: which days a spend baseline counts, and when an anomaly goes
+        # stale or resolves, are decided in SQL over jsonb reference values.
         run: |
-          go test ./account/adapter/ ./observability/ ./event/ ./recommendation/ ./query/ ./reports/ ./insight/ ./user/ ./dashboard/ ./scan_orchestrator/ -run '_DB$' -v
+          go test ./account/adapter/ ./observability/ ./event/ ./recommendation/ ./query/ ./reports/ ./insight/ ./user/ ./dashboard/ ./scan_orchestrator/ ./anomoly/ -run '_DB$' -v
           go test ./triage/ ./eventrule/ -run '_DB$' -skip 'CascadePipeline' -v
           go test ./account/ -run 'NotificationRule.*_DB$' -v
           go test ./integrations/core/ -run 'MsTeams.*_DB$' -v

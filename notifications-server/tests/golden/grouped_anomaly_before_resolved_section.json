@@ -18,7 +18,7 @@
    ]
   },
   "google_chat": {
-   "text": "🚨 *11 Anomalies detected across 2 accounts*\n\n*Account:* <https://app.example.com/kubernetes/details/acc-1?tab=2&subtab=6#events/anomaly|prod-eu>\n• *CPU Anomaly detected for svc-0 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-1 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-2 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-3 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-4 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-5 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-6 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-7 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-8 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n*Account:* <https://app.example.com/kubernetes/details/acc-2?tab=2&subtab=6#events/anomaly|prod-aws>\n• *Cloud Spend Anomaly: service-9 in prod-aws increased by 38.0%*\n  - Namespace: ** | Type: *cloud_account*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *Cloud Spend Anomaly: service-10 in prod-aws increased by 38.0%*\n  - Namespace: ** | Type: *cloud_account*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n‼️ Review detected anomalies and investigate impacted workloads in your clusters."
+   "text": "🚨 *11 Anomalies detected across 2 accounts*\n\n*Account:* <https://app.example.com/kubernetes/details/acc-1?tab=2&subtab=6#events/anomaly|prod-eu>\n• *CPU Anomaly detected for svc-0 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-0&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-1 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-1&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-2 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-2&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-3 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-3&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-4 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-4&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-5 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-5&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-6 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-6&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-7 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-7&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-8 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-8&utm=gchat|Details>\n\n*Account:* <https://app.example.com/kubernetes/details/acc-2?tab=2&subtab=6#events/anomaly|prod-aws>\n• *Cloud Spend Anomaly: service-9 in prod-aws increased by 38.0%*\n  Daily spend of *$208.00* for service-9 in account prod-aws exceeds baseline average of *$14.00*\n  Z-score *4.20* · *+$194 (+38.0%)* · expected *$14*\n  - Namespace: ** | Type: *cloud_account*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-2&id=e-9&utm=gchat|Details>\n\n• *Cloud Spend Anomaly: service-10 in prod-aws increased by 38.0%*\n  Daily spend of *$208.00* for service-10 in account prod-aws exceeds baseline average of *$14.00*\n  Z-score *4.20* · *+$194 (+38.0%)* · expected *$14*\n  - Namespace: ** | Type: *cloud_account*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-2&id=e-10&utm=gchat|Details>\n\n‼️ Review detected an..."
   },
   "ms_teams": {
    "$schema": "https://adaptivecards.io/schemas/adaptive-card.json",
@@ -48,6 +48,11 @@
      "wrap": true
     },
     {
+     "text": "  Current **820m** vs baseline **140m**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
      "text": "  Namespace: *payments* | Type: *deployment*",
      "type": "TextBlock",
      "wrap": true
@@ -61,6 +66,17 @@
      "text": "  Started at: 14 Jul 2026 06:20 AM",
      "type": "TextBlock",
      "wrap": true
+    },
+    {
+     "actions": [
+      {
+       "title": "Details",
+       "type": "Action.OpenUrl",
+       "url": "https://app.example.com/investigate?accountId=acc-1&id=e-0&utm=teams"
+      }
+     ],
+     "id": "nb_item_e-0",
+     "type": "ActionSet"
     },
     {
      "text": "- **CPU Anomaly detected for svc-1 in namespace payments**",
@@ -68,6 +84,11 @@
      "wrap": true
     },
     {
+     "text": "  Current **820m** vs baseline **140m**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
      "text": "  Namespace: *payments* | Type: *deployment*",
      "type": "TextBlock",
      "wrap": true
@@ -81,6 +102,17 @@
      "text": "  Started at: 14 Jul 2026 06:20 AM",
      "type": "TextBlock",
      "wrap": true
+    },
+    {
+     "actions": [
+      {
+       "title": "Details",
+       "type": "Action.OpenUrl",
+       "url": "https://app.example.com/investigate?accountId=acc-1&id=e-1&utm=teams"
+      }
+     ],
+     "id": "nb_item_e-1",
+     "type": "ActionSet"
     },
     {
      "text": "- **CPU Anomaly detected for svc-2 in namespace payments**",
@@ -88,6 +120,11 @@
      "wrap": true
     },
     {
+     "text": "  Current **820m** vs baseline **140m**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
      "text": "  Namespace: *payments* | Type: *deployment*",
      "type": "TextBlock",
      "wrap": true
@@ -101,6 +138,17 @@
      "text": "  Started at: 14 Jul 2026 06:20 AM",
      "type": "TextBlock",
      "wrap": true
+    },
+    {
+     "actions": [
+      {
+       "title": "Details",
+       "type": "Action.OpenUrl",
+       "url": "https://app.example.com/investigate?accountId=acc-1&id=e-2&utm=teams"
+      }
+     ],
+     "id": "nb_item_e-2",
+     "type": "ActionSet"
     },
     {
      "text": "- **CPU Anomaly detected for svc-3 in namespace payments**",
@@ -108,6 +156,11 @@
      "wrap": true
     },
     {
+     "text": "  Current **820m** vs baseline **140m**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
      "text": "  Namespace: *payments* | Type: *deployment*",
      "type": "TextBlock",
      "wrap": true
@@ -121,6 +174,17 @@
      "text": "  Started at: 14 Jul 2026 06:20 AM",
      "type": "TextBlock",
      "wrap": true
+    },
+    {
+     "actions": [
+      {
+       "title": "Details",
+       "type": "Action.OpenUrl",
+       "url": "https://app.example.com/investigate?accountId=acc-1&id=e-3&utm=teams"
+      }
+     ],
+     "id": "nb_item_e-3",
+     "type": "ActionSet"
     },
     {
      "text": "- **CPU Anomaly detected for svc-4 in namespace payments**",
@@ -128,6 +192,11 @@
      "wrap": true
     },
     {
+     "text": "  Current **820m** vs baseline **140m**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
      "text": "  Namespace: *payments* | Type: *deployment*",
      "type": "TextBlock",
      "wrap": true
@@ -141,6 +210,17 @@
      "text": "  Started at: 14 Jul 2026 06:20 AM",
      "type": "TextBlock",
      "wrap": true
+    },
+    {
+     "actions": [
+      {
+       "title": "Details",
+       "type": "Action.OpenUrl",
+       "url": "https://app.example.com/investigate?accountId=acc-1&id=e-4&utm=teams"
+      }
+     ],
+     "id": "nb_item_e-4",
+     "type": "ActionSet"
     },
     {
      "text": "+4 more",
@@ -165,6 +245,16 @@
      "wrap": true
     },
     {
+     "text": "  Daily spend of **$208.00** for service-9 in account prod-aws exceeds baseline average of **$14.00**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
+     "text": "  Z-score **4.20** · **+$194 (+38.0%)** · expected **$14**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
      "text": "  Namespace: ** | Type: *cloud_account*",
      "type": "TextBlock",
      "wrap": true
@@ -178,6 +268,17 @@
      "text": "  Started at: 14 Jul 2026 06:20 AM",
      "type": "TextBlock",
      "wrap": true
+    },
+    {
+     "actions": [
+      {
+       "title": "Details",
+       "type": "Action.OpenUrl",
+       "url": "https://app.example.com/investigate?accountId=acc-2&id=e-9&utm=teams"
+      }
+     ],
+     "id": "nb_item_e-9",
+     "type": "ActionSet"
     },
     {
      "text": "- **Cloud Spend Anomaly: service-10 in prod-aws increased by 38.0%**",
@@ -185,6 +286,16 @@
      "wrap": true
     },
     {
+     "text": "  Daily spend of **$208.00** for service-10 in account prod-aws exceeds baseline average of **$14.00**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
+     "text": "  Z-score **4.20** · **+$194 (+38.0%)** · expected **$14**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
      "text": "  Namespace: ** | Type: *cloud_account*",
      "type": "TextBlock",
      "wrap": true
@@ -198,6 +309,17 @@
      "text": "  Started at: 14 Jul 2026 06:20 AM",
      "type": "TextBlock",
      "wrap": true
+    },
+    {
+     "actions": [
+      {
+       "title": "Details",
+       "type": "Action.OpenUrl",
+       "url": "https://app.example.com/investigate?accountId=acc-2&id=e-10&utm=teams"
+      }
+     ],
+     "id": "nb_item_e-10",
+     "type": "ActionSet"
     },
     {
      "separator": true,
@@ -351,7 +473,7 @@
    ]
   },
   "google_chat": {
-   "text": "🚨 *3 Anomalies detected across 1 accounts*\n\n*Account:* <https://app.example.com/kubernetes/details/acc-1?tab=2&subtab=6#events/anomaly|prod-eu>\n• *CPU Anomaly detected for svc-0 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-1 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *RESOLVED*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-2 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *closed*\n  - Started at: 14 Jul 2026 06:20 AM\n\n‼️ Review detected anomalies and investigate impacted workloads in your clusters."
+   "text": "🚨 *3 Anomalies detected across 1 accounts*\n\n*Account:* <https://app.example.com/kubernetes/details/acc-1?tab=2&subtab=6#events/anomaly|prod-eu>\n• *CPU Anomaly detected for svc-0 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-0&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-1 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *RESOLVED*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-1&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-2 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *closed*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-2&utm=gchat|Details>\n\n‼️ Review detected anomalies and investigate impacted workloads in your clusters."
   },
   "ms_teams": {
    "$schema": "https://adaptivecards.io/schemas/adaptive-card.json",
@@ -381,6 +503,11 @@
      "wrap": true
     },
     {
+     "text": "  Current **820m** vs baseline **140m**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
      "text": "  Namespace: *payments* | Type: *deployment*",
      "type": "TextBlock",
      "wrap": true
@@ -396,7 +523,23 @@
      "wrap": true
     },
     {
+     "actions": [
+      {
+       "title": "Details",
+       "type": "Action.OpenUrl",
+       "url": "https://app.example.com/investigate?accountId=acc-1&id=e-0&utm=teams"
+      }
+     ],
+     "id": "nb_item_e-0",
+     "type": "ActionSet"
+    },
+    {
      "text": "- **CPU Anomaly detected for svc-1 in namespace payments**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
+     "text": "  Current **820m** vs baseline **140m**",
      "type": "TextBlock",
      "wrap": true
     },
@@ -416,7 +559,23 @@
      "wrap": true
     },
     {
+     "actions": [
+      {
+       "title": "Details",
+       "type": "Action.OpenUrl",
+       "url": "https://app.example.com/investigate?accountId=acc-1&id=e-1&utm=teams"
+      }
+     ],
+     "id": "nb_item_e-1",
+     "type": "ActionSet"
+    },
+    {
      "text": "- **CPU Anomaly detected for svc-2 in namespace payments**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
+     "text": "  Current **820m** vs baseline **140m**",
      "type": "TextBlock",
      "wrap": true
     },
@@ -434,6 +593,17 @@
      "text": "  Started at: 14 Jul 2026 06:20 AM",
      "type": "TextBlock",
      "wrap": true
+    },
+    {
+     "actions": [
+      {
+       "title": "Details",
+       "type": "Action.OpenUrl",
+       "url": "https://app.example.com/investigate?accountId=acc-1&id=e-2&utm=teams"
+      }
+     ],
+     "id": "nb_item_e-2",
+     "type": "ActionSet"
     },
     {
      "separator": true,
@@ -525,7 +695,7 @@
  },
  "truncated": {
   "google_chat": {
-   "text": "🚨 *24 Anomalies detected across 3 accounts*\n\n*Account:* <https://app.example.com/kubernetes/details/acc-0?tab=2&subtab=6#events/anomaly|cluster-0>\n• *CPU Anomaly detected for svc-0 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-3 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-6 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-9 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-12 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-15 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-18 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-21 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n*Account:* <https://app.example.com/kubernetes/details/acc-1?tab=2&subtab=6#events/anomaly|cluster-1>\n• *CPU Anomaly detected for svc-1 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-4 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-7 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-10 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-13 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-16 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-19 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-22 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n*Account:* <https://app.example.com/kubernetes/details/acc-2?tab=2&subtab=6#events/anomaly|cluster-2>\n• *CPU Anomaly detected for svc-2 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-5 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n• *CPU Anomaly detected for svc-8 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 1..."
+   "text": "🚨 *24 Anomalies detected across 3 accounts*\n\n*Account:* <https://app.example.com/kubernetes/details/acc-0?tab=2&subtab=6#events/anomaly|cluster-0>\n• *CPU Anomaly detected for svc-0 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-0&id=e-0&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-3 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-0&id=e-3&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-6 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-0&id=e-6&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-9 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-0&id=e-9&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-12 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-0&id=e-12&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-15 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-0&id=e-15&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-18 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-0&id=e-18&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-21 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-0&id=e-21&utm=gchat|Details>\n\n*Account:* <https://app.example.com/kubernetes/details/acc-1?tab=2&subtab=6#events/anomaly|cluster-1>\n• *CPU Anomaly detected for svc-1 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-1&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-4 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-4&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-7 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-7&utm=gchat|Details>\n\n• *CPU Anomaly detected for svc-10 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/invest..."
   }
  },
  "under_caps": {
@@ -547,7 +717,7 @@
    ]
   },
   "google_chat": {
-   "text": "🚨 *2 Anomalies detected across 2 accounts*\n\n*Account:* <https://app.example.com/kubernetes/details/acc-1?tab=2&subtab=6#events/anomaly|prod-eu>\n• *CPU Anomaly detected for svc-0 in namespace payments*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n*Account:* <https://app.example.com/kubernetes/details/acc-2?tab=2&subtab=6#events/anomaly|prod-aws>\n• *Cloud Spend Anomaly: service-1 in prod-aws increased by 38.0%*\n  - Namespace: ** | Type: *cloud_account*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n\n‼️ Review detected anomalies and investigate impacted workloads in your clusters."
+   "text": "🚨 *2 Anomalies detected across 2 accounts*\n\n*Account:* <https://app.example.com/kubernetes/details/acc-1?tab=2&subtab=6#events/anomaly|prod-eu>\n• *CPU Anomaly detected for svc-0 in namespace payments*\n  Current *820m* vs baseline *140m*\n  - Namespace: *payments* | Type: *deployment*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-1&id=e-0&utm=gchat|Details>\n\n*Account:* <https://app.example.com/kubernetes/details/acc-2?tab=2&subtab=6#events/anomaly|prod-aws>\n• *Cloud Spend Anomaly: service-1 in prod-aws increased by 38.0%*\n  Daily spend of *$208.00* for service-1 in account prod-aws exceeds baseline average of *$14.00*\n  Z-score *4.20* · *+$194 (+38.0%)* · expected *$14*\n  - Namespace: ** | Type: *cloud_account*\n  - Priority: *HIGH* | Status: *FIRING*\n  - Started at: 14 Jul 2026 06:20 AM\n  <https://app.example.com/investigate?accountId=acc-2&id=e-1&utm=gchat|Details>\n\n‼️ Review detected anomalies and investigate impacted workloads in your clusters."
   },
   "ms_teams": {
    "$schema": "https://adaptivecards.io/schemas/adaptive-card.json",
@@ -577,6 +747,11 @@
      "wrap": true
     },
     {
+     "text": "  Current **820m** vs baseline **140m**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
      "text": "  Namespace: *payments* | Type: *deployment*",
      "type": "TextBlock",
      "wrap": true
@@ -590,6 +765,17 @@
      "text": "  Started at: 14 Jul 2026 06:20 AM",
      "type": "TextBlock",
      "wrap": true
+    },
+    {
+     "actions": [
+      {
+       "title": "Details",
+       "type": "Action.OpenUrl",
+       "url": "https://app.example.com/investigate?accountId=acc-1&id=e-0&utm=teams"
+      }
+     ],
+     "id": "nb_item_e-0",
+     "type": "ActionSet"
     },
     {
      "separator": true,
@@ -609,6 +795,16 @@
      "wrap": true
     },
     {
+     "text": "  Daily spend of **$208.00** for service-1 in account prod-aws exceeds baseline average of **$14.00**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
+     "text": "  Z-score **4.20** · **+$194 (+38.0%)** · expected **$14**",
+     "type": "TextBlock",
+     "wrap": true
+    },
+    {
      "text": "  Namespace: ** | Type: *cloud_account*",
      "type": "TextBlock",
      "wrap": true
@@ -622,6 +818,17 @@
      "text": "  Started at: 14 Jul 2026 06:20 AM",
      "type": "TextBlock",
      "wrap": true
+    },
+    {
+     "actions": [
+      {
+       "title": "Details",
+       "type": "Action.OpenUrl",
+       "url": "https://app.example.com/investigate?accountId=acc-2&id=e-1&utm=teams"
+      }
+     ],
+     "id": "nb_item_e-1",
+     "type": "ActionSet"
     },
     {
      "separator": true,

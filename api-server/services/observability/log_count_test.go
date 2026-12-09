@@ -2,7 +2,9 @@ package observability
 
 import (
 	"errors"
+	"fmt"
 	"nudgebee/services/common"
+	"nudgebee/services/observability/logql2ch"
 	"nudgebee/services/query"
 	"nudgebee/services/security"
 	"strings"
@@ -415,6 +417,19 @@ func TestFetchLogCount_ZeroIsDiagnosed(t *testing.T) {
 		}
 	})
 
+	// A count over level "err" can never match: the translator refuses it up front, and
+	// that refusal names the valid levels. It comes back as the diagnosis, not an error.
+	t.Run("a translator refusal is the suggestion", func(t *testing.T) {
+		src := &fakeCountSource{runErr: fmt.Errorf("otel_clickhouse: %w", translatorRefusal(t))}
+		res, err := fetchLogCount(newLogLabelCtx(), src, countTestRequest(LogCountRequest{}))
+		if err != nil {
+			t.Fatalf("err = %v, want the refusal as a suggestion", err)
+		}
+		if !strings.Contains(res.Suggestion, `level "err" is not one of critical, error`) {
+			t.Fatalf("suggestion = %q", res.Suggestion)
+		}
+	})
+
 	t.Run("backend error with nothing to blame is returned", func(t *testing.T) {
 		src := &fakeCountSource{runErr: errors.New("maximum of series (500) reached")}
 		if _, err := fetchLogCount(newLogLabelCtx(), src, countTestRequest(LogCountRequest{})); err == nil || !strings.Contains(err.Error(), "maximum of series") {
@@ -434,5 +449,42 @@ func TestPreviewLogCount(t *testing.T) {
 	}
 	if src.ran {
 		t.Error("the preview ran the count")
+	}
+}
+
+// translatorRefusal is the otel_clickhouse translator's own refusal of a level no row
+// can hold.
+func translatorRefusal(t *testing.T) error {
+	t.Helper()
+	_, err := logql2ch.Translate(`{namespace="a", level="err"}`, logql2ch.Options{Start: time.Unix(0, 0), End: time.Unix(60, 0), Limit: 10})
+	var refused *logql2ch.Error
+	if !errors.As(err, &refused) {
+		t.Fatalf("translator returned %v, want a refusal", err)
+	}
+	return err
+}
+
+// The diagnosis runs on an empty result and on a backend error. A translator refusal
+// is a diagnosis in itself; any other backend error still has nothing to blame.
+func TestDiagnoseEmptyLogQuery_TranslatorRefusal(t *testing.T) {
+	ctx := newLogLabelCtx()
+	refused := fmt.Errorf("otel_clickhouse: %w", translatorRefusal(t))
+	got := diagnoseEmptyLogQuery(ctx, &stubLogSource{}, FetchLogRequest{}, nil, nil, nil, refused, true)
+	if !strings.Contains(got, `level "err" is not one of critical, error, warning, info, debug, unknown`) || strings.Contains(got, "otel_clickhouse:") {
+		t.Errorf("diagnosis = %q, want the translator's own message", got)
+	}
+	if got := diagnoseEmptyLogQuery(ctx, &stubLogSource{}, FetchLogRequest{}, nil, nil, nil, errors.New("dial tcp: connection refused"), true); got != "" {
+		t.Errorf("an outage is not a diagnosis, got %q", got)
+	}
+	// Any other refusal is a defect in our query, not a value to correct: it stays an
+	// error, so the caller does not answer it from kubectl once the retries run out.
+	for _, q := range []string{`sum(count_over_time({namespace="a"} | logfmt [5m]))`, `{namespace="a"} |~ "(x"`, `{level=~"err.*"}`} {
+		_, err := logql2ch.Translate(q, logql2ch.Options{Start: time.Unix(0, 0), End: time.Unix(60, 0), Limit: 10})
+		if err == nil {
+			t.Fatalf("%s: translated, want a refusal", q)
+		}
+		if got := diagnoseEmptyLogQuery(ctx, &stubLogSource{}, FetchLogRequest{}, nil, nil, nil, fmt.Errorf("otel_clickhouse: %w", err), true); got != "" {
+			t.Errorf("%s: refusal %q became the diagnosis %q", q, err, got)
+		}
 	}
 }

@@ -227,9 +227,9 @@ func sourceMarkdown(source *PlanSource) string {
 	if source == nil {
 		return ""
 	}
-	document := oneLine(source.Document, optionLineChars)
+	document := firstLine(source.Document)
 	if source.Url != "" {
 		document = "[" + sourceLinkText.Replace(document) + "](" + sourceLinkUrl.Replace(source.Url) + ")"
 	}
-	return "From runbook " + document + ": " + oneLine(source.Step, optionLineChars)
+	return "From runbook " + document + ": " + firstLine(source.Step)
 }

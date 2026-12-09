@@ -123,3 +123,25 @@ func TestConvertAlertToEvent_ClosedIsDatedByClose(t *testing.T) {
 	assert.Equal(t, providers.EventStatusFiring, events[1].EventStatus)
 	assert.Equal(t, time.Date(2026, 10, 29, 10, 0, 0, 0, time.UTC), events[1].Date)
 }
+
+func TestClearedIncidentRecords(t *testing.T) {
+	alerts := []*Alert{
+		testIncident("open", AlertStateOpen, "2026-10-01T10:00:00Z", "", false),
+		testIncident("cleared", AlertStateClosed, "2026-10-01T10:01:00Z", "2026-10-01T10:05:00Z", false),
+		testIncident("no-close-time", AlertStateClosed, "2026-10-01T10:02:00Z", "", false),
+	}
+	events := convertIncidents(alerts)
+
+	records := clearedIncidentRecords(alerts, events)
+
+	require.Len(t, records, 1)
+	record := records[0]
+	assert.Equal(t, alerts[1].Name, record.FiringFindingID())
+	assert.Equal(t, providers.EventStatusClosed, record.EventStatus)
+	assert.Equal(t, "true", record.Labels[providers.RecordOnlyLabel])
+	assert.Equal(t, *parseRFC3339Time("2026-10-01T10:01:00Z"), record.Date)
+	require.NotNil(t, record.EndsAt)
+	assert.Equal(t, *parseRFC3339Time("2026-10-01T10:05:00Z"), *record.EndsAt)
+	assert.NotContains(t, record.Description, "currently firing")
+	assert.Equal(t, providers.EventStatusResolved, events[1].EventStatus, "the resolve stays as read")
+}

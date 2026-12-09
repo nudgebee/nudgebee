@@ -193,6 +193,12 @@ class TestTaskTitle:
     def test_thought_whitespace_collapsed(self):
         assert slack_progress._task_title("get_pod_logs", "checking\nlogs   for  crash") == "Checking logs for crash"
 
+    def test_trailing_full_stop_is_dropped(self):
+        assert slack_progress._task_title("get_pod_logs", "checking logs for crash.") == "Checking logs for crash"
+
+    def test_trailing_question_mark_is_dropped(self):
+        assert slack_progress._task_title("get_pod_logs", "is the pod healthy?") == "Is the pod healthy"
+
     def test_thought_truncated_with_ellipsis(self):
         title = slack_progress._task_title("get_pod_logs", "x" * 100)
         assert len(title) == slack_progress._TASK_TITLE_CHAR_LIMIT
@@ -731,6 +737,7 @@ class TestPollLifecycle:
         # own re-fetch from turn start once it decides to close the panel.
         self._run(common, cache, deltas=[delta, delta])
         common.slack_app.client.stop_stream.assert_called_once()
+        common.slack_app.client.chat_postMessage.assert_not_called()
         cache.remove_event_keys.assert_called_with("1000.1", ["stream_ts", "progress_since"])
         start_chunks = common.slack_app.client.start_stream.call_args.kwargs["chunks"]
         assert start_chunks == [
@@ -756,6 +763,69 @@ class TestPollLifecycle:
                 "status": "complete",
             }
         ]
+
+    def test_posts_notice_when_deadline_passes_with_panel_still_ours(self):
+        common = self._common()
+        cache = MagicMock()
+        cache.get_event_entry.side_effect = [{}, {"stream_ts": "pending-fixed"}] + [{"stream_ts": "3000.3"}] * 2
+        cache.update_event_entry.return_value = True
+        with patch.object(settings.slack, "thinking_steps_max_minutes", -1):
+            self._run(common, cache)
+        common.slack_app.client.stop_stream.assert_called_once()
+        common.slack_app.client.chat_postMessage.assert_called_once_with(
+            token="xoxb-test", channel="C222", thread_ts="1000.1", text=slack_progress._gave_up_notice()
+        )
+
+    def test_notice_is_posted_before_the_final_flush(self):
+        common = self._common()
+        cache = MagicMock()
+        cache.get_event_entry.side_effect = [{}, {"stream_ts": "pending-fixed"}] + [{"stream_ts": "3000.3"}] * 2
+        cache.update_event_entry.return_value = True
+        order = []
+        common.slack_app.client.chat_postMessage.side_effect = lambda **kw: order.append("notice")
+        with patch.object(settings.slack, "thinking_steps_max_minutes", -1):
+            with patch.object(slack_progress, "_flush_final_delta", side_effect=lambda *a: order.append("flush")):
+                self._run(common, cache)
+        assert order == ["notice", "flush"]
+
+    def test_notice_uses_the_branded_assistant_name(self):
+        common = self._common()
+        cache = MagicMock()
+        cache.get_event_entry.side_effect = [{}, {"stream_ts": "pending-fixed"}] + [{"stream_ts": "3000.3"}] * 2
+        cache.update_event_entry.return_value = True
+        with patch.object(settings.urls, "assistant_name", "Atlas"):
+            with patch.object(settings.slack, "thinking_steps_max_minutes", -1):
+                self._run(common, cache)
+        text = common.slack_app.client.chat_postMessage.call_args.kwargs["text"]
+        assert text.startswith("Atlas is still working") and "Nubi" not in text
+
+    def test_posts_notice_after_repeated_fetch_failures(self):
+        common = self._common()
+        cache = MagicMock()
+        cache.get_event_entry.side_effect = [{}, {"stream_ts": "pending-fixed"}] + [{"stream_ts": "3000.3"}] * 4
+        cache.update_event_entry.return_value = True
+        self._run(common, cache, deltas=[])
+        common.slack_app.client.chat_postMessage.assert_called_once()
+        assert common.slack_app.client.chat_postMessage.call_args.kwargs["thread_ts"] == "1000.1"
+
+    def test_no_notice_when_panel_ownership_moved_on(self):
+        common = self._common()
+        cache = MagicMock()
+        cache.get_event_entry.side_effect = [{}, {"stream_ts": "pending-fixed"}, {"stream_ts": "different"}] * 2
+        cache.update_event_entry.return_value = True
+        with patch.object(settings.slack, "thinking_steps_max_minutes", -1):
+            self._run(common, cache)
+        common.slack_app.client.chat_postMessage.assert_not_called()
+
+    def test_failing_notice_post_never_raises(self):
+        common = self._common()
+        common.slack_app.client.chat_postMessage.side_effect = RuntimeError("slack down")
+        cache = MagicMock()
+        cache.get_event_entry.side_effect = [{}, {"stream_ts": "pending-fixed"}] + [{"stream_ts": "3000.3"}] * 2
+        cache.update_event_entry.return_value = True
+        with patch.object(settings.slack, "thinking_steps_max_minutes", -1):
+            self._run(common, cache)
+        common.slack_app.client.chat_postMessage.assert_called_once()
 
     def test_appends_tool_chunks_from_delta(self):
         common = self._common()

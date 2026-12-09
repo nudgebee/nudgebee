@@ -40,7 +40,7 @@ const workspaceSpecAnnotationKey = "nudgebee.com/workspace-spec-version"
 // workspaceSpecVersion is bumped whenever an existing healthy workspace pod
 // must be recreated to pick up a pod-spec-only change. CreateWorkspace checks
 // it during recovery, while the leader sweep upgrades a bounded batch at a time.
-const workspaceSpecVersion = "workspace-proxy-ca-v5"
+const workspaceSpecVersion = "workspace-scm-forward-proxy-v1"
 
 const workspaceSpecUpgradeBatchSize = 5
 
@@ -64,6 +64,9 @@ type WorkspaceTokenClaims struct {
 	AccountId       string `json:"account_id"`
 	TenantId        string `json:"tenant_id"`
 	TargetAccountId string `json:"target_account_id,omitempty"`
+	// ConversationId is set only on execution tokens: the conversation whose
+	// command is running.
+	ConversationId string `json:"conversation_id,omitempty"`
 	// Grants is set only on execution tokens (audience AudienceWorkspaceExecute):
 	// the authority of the user whose command is running.
 	Grants *security.WorkspaceGrants `json:"grants,omitempty"`
@@ -1146,7 +1149,7 @@ func (w *workspaceManager) ExecuteCommand(ctx *security.RequestContext, accountI
 	}
 	logger.Info("workspace: executing command", "command_preview", cmdLog, "account_id", accountId, "conversation_id", conversationId)
 
-	env, err = w.commandEnv(ctx, accountId, env)
+	env, err = w.commandEnv(ctx, accountId, conversationId, env)
 	if err != nil {
 		return "", err
 	}

@@ -6,6 +6,7 @@ import (
 	"nudgebee/llm/common"
 	"nudgebee/llm/knowledge"
 	"nudgebee/llm/security"
+	"nudgebee/llm/security/egressfilter"
 	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
 	"slices"
@@ -99,6 +100,10 @@ func mergeToolResponseMetadata(metadata *toolcore.NBToolResponseMetadata, additi
 		}
 		if uErr := common.UnmarshalJson(b, &metaMap); uErr != nil {
 			return nil, fmt.Errorf("mergeToolResponseMetadata: unmarshal Metadata to map: %w", uErr)
+		}
+		// kubectl's stderr can echo what the command printed; it is stored, not shown to the model.
+		if stderr, ok := metaMap["stderr"].(string); ok {
+			metaMap["stderr"] = egressfilter.RedactForStorage(stderr)
 		}
 		maps.Copy(merged, metaMap)
 	}

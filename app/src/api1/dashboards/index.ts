@@ -9,6 +9,8 @@ import type {
   DashboardSummary,
   DashboardVersion,
   EntityQueryRequest,
+  PanelIntegrationOption,
+  PanelIntegrationsRequest,
   PanelQueryRequest,
   PanelQueryResult,
 } from './types';
@@ -119,6 +121,17 @@ mutation ExecutePanelQuery($request: DashboardExecuteQueryRequest!) {
   }
 }`;
 
+export const LIST_PANEL_INTEGRATIONS = `
+query ListPanelIntegrations($request: DashboardListIntegrationsRequest!) {
+  dashboards_list_integrations(request: $request) {
+    id
+    name
+    source
+    connection_mode
+    automatic
+  }
+}`;
+
 export const EXECUTE_ENTITY_QUERY = `
 mutation ExecuteEntityQuery($request: DashboardEntityQueryRequest!) {
   dashboards_execute_entity_query(request: $request) {
@@ -205,6 +218,15 @@ const apiDashboards = {
     const response = await queryGraphQL(EXECUTE_PANEL_QUERY, 'ExecutePanelQuery', { request }, undefined, signal);
     return {
       data: response?.data?.data?.dashboards_execute_query ?? null,
+      errors: response?.data?.errors,
+    };
+  },
+
+  /** The integrations a redis / rabbitmq / postgresql panel on one account can run against. */
+  async listPanelIntegrations(request: PanelIntegrationsRequest): Promise<Result<PanelIntegrationOption[]>> {
+    const response = await queryGraphQL(LIST_PANEL_INTEGRATIONS, 'ListPanelIntegrations', { request });
+    return {
+      data: response?.data?.data?.dashboards_list_integrations ?? null,
       errors: response?.data?.errors,
     };
   },

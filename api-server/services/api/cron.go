@@ -72,7 +72,7 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 		err := c.ShouldBindJSON(&actionPayload)
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "rpc_cron", "invalid_json")
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx := buildContextFromCronPayload(c, &actionPayload, tracer, meter, logger)
@@ -138,7 +138,7 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 			err := common.UnmarshalMapToStruct(actionPayload.Payload, &reportRequest)
 			if err != nil {
 				common.MetricsApiRequestsFailedTotal(c.Request.Context(), "rpc_cron", "unmarshal_payload_failed")
-				c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+				RespondError(c, err)
 				return
 			}
 
@@ -417,7 +417,7 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				ctx.GetLogger().Info("cron: syncing opencost spends from central opencost")
 				// Detached cron context never cancels on its own; bound the run so a
 				// hung relay/opencost call can't leak this goroutine indefinitely.
-				tctx, cancel := context.WithTimeout(ctx.GetContext(), 30*time.Minute)
+				tctx, cancel := context.WithTimeout(ctx.GetContext(), spend.OpenCostSyncDeadline)
 				defer cancel()
 				runCtx := security.NewRequestContext(tctx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
 				err := spend.SyncOpenCostSpends(runCtx, accountId)
@@ -910,6 +910,12 @@ func triggerVerticalRightsizing(ctx *security.RequestContext, accountIds []strin
 					"account_id", acc.AccountId, "tenant_id", acc.TenantId, "error", esErr)
 				continue
 			}
+		}
+
+		if refuseErr := observability.RightsizingUnsupported(metricsProvider); refuseErr != nil {
+			tenantCtx.GetLogger().Info("vertical rightsizing skipped",
+				"account_id", acc.AccountId, "tenant_id", acc.TenantId, "reason", refuseErr.Error())
+			continue
 		}
 
 		_, err := ml.TriggerVerticalRightsizing(tenantCtx, request)

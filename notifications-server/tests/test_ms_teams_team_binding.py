@@ -504,7 +504,9 @@ def test_a_channel_belongs_to_its_teams_owner_and_a_chat_to_every_eligible_works
         assert tb.workspaces_for(session, _activity("channel", T1)) == {str(W1)}
         assert tb.workspaces_for(session, _activity("channel", T2)) == {str(W2)}
         assert tb.workspaces_for(session, _activity("channel", "group-3")) == set(), "released is unbound"
-        assert tb.workspaces_for(session, _activity("personal")) == {str(W1), str(W2)}
+        assert (
+            tb.workspaces_for(session, _activity("personal")) == set()
+        ), "two workspaces share the tenant: none, never another's accounts"
         assert tb.workspaces_for(session, _activity("groupChat", aad=OTHER_AAD)) == {str(W3)}
         assert tb.workspaces_for(session, _activity("personal", aad="")) == set()
 
@@ -526,7 +528,7 @@ def test_team_data_decides_a_team_conversation_whatever_its_type_says(engine):
         assert tb.workspaces_for(session, activity("personal", {"id": "19:x@thread.tacv2"})) == set()
         assert tb.workspaces_for(session, activity("channel")) == set()
         assert tb.workspaces_for(session, activity(None)) == set()
-        assert tb.workspaces_for(session, activity("groupChat")) == {str(W1), str(W2)}
+        assert tb.workspaces_for(session, activity("groupChat")) == set(), "two workspaces share the tenant: none"
 
 
 def test_a_card_click_in_a_channel_belongs_to_its_teams_owner_by_thread_id(engine):

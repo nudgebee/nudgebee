@@ -2,14 +2,17 @@ from collections import defaultdict
 from typing import List, Dict, Any
 from datetime import datetime
 
-from notifications_server.configs.settings import public_ip
+from notifications_server.configs.settings import URLRoutes, public_ip, settings
 from notifications_server.message_templates.base import Emojis
 from notifications_server.message_templates.slack.grouped_anomaly_notification import (
     MAX_RESOLVED_ITEMS,
     AnomalyAlertParams,
+    anomaly_stats_line,
+    anomaly_value_line,
     counts_phrase,
     resolved_line,
     returned_label,
+    spend_facts_lines,
     split_resolved,
 )
 
@@ -18,6 +21,11 @@ MAX_TEXT_LENGTH = 3800
 
 def truncate_text(text: str, max_len: int = MAX_TEXT_LENGTH) -> str:
     return text if len(text) <= max_len else text[: max_len - 3] + "..."
+
+
+def gchat_escape(text: str) -> str:
+    """Characters in a resource's name that Chat would read as a link or bold."""
+    return text.replace("<", "‹").replace(">", "›").replace("*", "∗")
 
 
 def get_grouped_anomaly_alerts_gchat_template(input_data: Any) -> Dict[str, Any]:
@@ -62,9 +70,20 @@ def get_grouped_anomaly_alerts_gchat_template(input_data: Any) -> Dict[str, Any]
             title = alert.title or f"{alert.subject_name} anomaly"
 
             lines.append(f"• *{title}*{returned_label(alert, '*')}")
+            # The numbers and first-day facts the producer stamps on labels, as
+            # the Slack digest shows them.
+            evidence = [anomaly_value_line(alert), anomaly_stats_line(alert)] + spend_facts_lines(
+                alert, "*", gchat_escape
+            )
+            lines.extend(f"  {line}" for line in evidence if line)
             lines.append(f"  - Namespace: *{alert.subject_namespace}* | Type: *{alert.subject_type or 'N/A'}*")
             lines.append(f"  - Priority: *{alert.priority}* | Status: *{alert.status}*")
             lines.append(f"  - Started at: {human}")
+            if alert.id and alert.cloud_account_id:
+                details = settings.urls.investigate_url(
+                    alert.cloud_account_id, alert.id, utm_source=URLRoutes.UTMSource.GCHAT
+                )
+                lines.append(f"  <{details}|Details>")
             lines.append("")
 
     if not resolved_only:

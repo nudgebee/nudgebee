@@ -11,6 +11,8 @@ import (
 	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
 	"strings"
+	"sync"
+	"time"
 )
 
 const AgentVMOrchestratorName = "vm_orchestrator"
@@ -53,6 +55,11 @@ func (a VMOrchestratorAgent) GetSupportedTools(ctx *security.RequestContext) []t
 		AgentCodeAnalyzer:                true,
 		tools.ToolIMMessageSend:          true,
 	}
+	// A VM account whose metrics provider is ScienceLogic SL1 can read its
+	// devices' history; every other VM account keeps exactly this tool list.
+	if vmMetricsFromSL1(a.accountID) {
+		allowed[MetricsAgentName] = true
+	}
 	var out []toolcore.NBTool
 	for _, tool := range toolcore.GetEnabledNBTools(ctx, a.accountID) {
 		if allowed[tool.Name()] {
@@ -68,7 +75,59 @@ func (a VMOrchestratorAgent) GetSystemPrompt(ctx *security.RequestContext, query
 		ctx.GetLogger().Error("vm orchestrator: prompt load failed", "error", err)
 		return core.NBAgentPrompt{}
 	}
-	return core.ParsePromptToNBAgentPrompt(content + linkedServicesBlock(ctx, query.AccountId))
+	return core.ParsePromptToNBAgentPrompt(content + linkedServicesBlock(ctx, query.AccountId) + sl1MetricsBlock(query.AccountId))
+}
+
+// sl1MetricsBlock tells the agent its metrics come from ScienceLogic SL1, when they
+// do. Empty otherwise, so other accounts' prompts are unchanged.
+func sl1MetricsBlock(accountID string) string {
+	if !vmMetricsFromSL1(accountID) {
+		return ""
+	}
+	return "\n\n## Metrics history (ScienceLogic SL1)\n" +
+		"This account's metrics provider is ScienceLogic SL1, which polls these machines about every 5 minutes and keeps about a day of samples. " +
+		"For CPU, memory, load, disk or network over time, ask the `" + MetricsAgentName + "` tool, naming the machine as SL1 knows it " +
+		"(its SL1 device name, often the hostname). Use SSH for the live state of a machine; use SL1 for how it got there.\n"
+}
+
+const vmMetricsProviderTTL = time.Minute
+
+type vmMetricsProviderEntry struct {
+	provider string
+	at       time.Time
+}
+
+var (
+	vmMetricsProviderCache sync.Map // account id -> vmMetricsProviderEntry
+	// vmMetricsProviderLookup resolves the account's metrics provider; a variable so
+	// tests need no services-server.
+	vmMetricsProviderLookup = func(accountID string) (string, error) {
+		p, err := tools.GetMetricsProvider(accountID)
+		return p.Provider, err
+	}
+	vmMetricsNow = time.Now
+)
+
+// vmMetricsFromSL1 reports whether the account reads metrics from ScienceLogic
+// SL1. Cached a minute per account: the tool list and the prompt both ask, on
+// every planner step. A failed lookup counts as no and is not cached.
+func vmMetricsFromSL1(accountID string) bool {
+	if accountID == "" {
+		return false
+	}
+	now := vmMetricsNow()
+	if v, ok := vmMetricsProviderCache.Load(accountID); ok {
+		if e := v.(vmMetricsProviderEntry); now.Sub(e.at) < vmMetricsProviderTTL {
+			return e.provider == "sciencelogic"
+		}
+	}
+	provider, err := vmMetricsProviderLookup(accountID)
+	if err != nil {
+		return false
+	}
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	vmMetricsProviderCache.Store(accountID, vmMetricsProviderEntry{provider: provider, at: now})
+	return provider == "sciencelogic"
 }
 
 // linkedServicesBlock tells the agent which repository and branch each service of the

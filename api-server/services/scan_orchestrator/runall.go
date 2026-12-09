@@ -1,6 +1,7 @@
 package scan_orchestrator
 
 import (
+	"errors"
 	"sync"
 
 	"nudgebee/services/security"
@@ -87,56 +88,52 @@ func RunAllForAccount(ctx *security.RequestContext, account ScanAccount) {
 
 	// Direct-K8s-API scanners aren't Job-based (Robusta ran them in-process
 	// via the Python K8s client). Each fetches via the agent's get_resource
-	// primitive, parses, persists. Errors don't block the others — just
-	// logged. Each call has its own recover so a panic in one direct-API
-	// scanner doesn't stop the other from running.
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				logger.Error("scan_orchestrator: certificate_scanner panicked", "panic", r)
+	// primitive, parses, persists. They go through runDirectAPIScanner so the
+	// cron takes the same claim as the heartbeat and UI routes. Errors don't
+	// block the others — just logged. Each call has its own recover so a panic
+	// in one direct-API scanner doesn't stop the others from running.
+	for scanner := range DirectAPIScanners {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					logger.Error("scan_orchestrator: direct-API scanner panicked", "scanner", scanner, "panic", r)
+				}
+			}()
+			if err := runDirectAPIScanner(ctx, account, scanner); err != nil && !errors.Is(err, ErrScanInProgress) {
+				logger.Error("scan_orchestrator: direct-API scanner failed", "scanner", scanner, "error", err)
 			}
 		}()
-		if err := RunCertificateScan(ctx, account); err != nil {
-			logger.Error("scan_orchestrator: certificate_scanner failed", "error", err)
-		}
-	}()
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				logger.Error("scan_orchestrator: k8s_version_upgrade panicked", "panic", r)
-			}
-		}()
-		if err := RunK8sVersionUpgrade(ctx, account); err != nil {
-			logger.Error("scan_orchestrator: k8s_version_upgrade failed", "error", err)
-		}
-	}()
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				logger.Error("scan_orchestrator: unused_pvc panicked", "panic", r)
-			}
-		}()
-		if err := RunUnusedPVCScan(ctx, account); err != nil {
-			logger.Error("scan_orchestrator: unused_pvc failed", "error", err)
-		}
-	}()
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				logger.Error("scan_orchestrator: secret_env_exposure panicked", "panic", r)
-			}
-		}()
-		if err := RunSecretEnvExposureScan(ctx, account); err != nil {
-			logger.Error("scan_orchestrator: secret_env_exposure failed", "error", err)
-		}
-	}()
+	}
 	logger.Info("scan_orchestrator: RunAllForAccount complete")
 }
 
 // RunOne runs + persists a single scanner for one account. Used by the
 // UI-triggered CreateRecommendationJob path (one button click = one scanner).
-// Errors are returned so the caller can surface them in the API response.
+// Errors are returned so the caller can surface them in the API response;
+// ErrScanInProgress means another run holds the scanner's claim.
+// Direct-API scanners take no params.
 func RunOne(ctx *security.RequestContext, account ScanAccount, scannerName string, params map[string]any) error {
+	if _, ok := DirectAPIScanners[scannerName]; ok {
+		return runDirectAPIScanner(ctx, account, scannerName)
+	}
+	// image_scanner runs per image, so its claim is per image: two routes asking
+	// for the same image (a double-clicked "Scan image", a click during the cron
+	// pass) start one trivy Job, while different images still run side by side.
+	if scannerName == "image_scanner" {
+		if account.TargetImage == "" {
+			return errors.New("scan_orchestrator: image_scanner needs a TargetImage")
+		}
+		return withScanClaim(ctx, account, imageClaimKey(account.TargetImage), func(c heldClaim) error {
+			return runOneAndPersist(ctx, account, scannerName, params, c)
+		})
+	}
+	return withScanClaim(ctx, account, scannerName, func(c heldClaim) error {
+		return runOneAndPersist(ctx, account, scannerName, params, c)
+	})
+}
+
+// runOneAndPersist is RunOne's body. A non-nil claim is checked before writing.
+func runOneAndPersist(ctx *security.RequestContext, account ScanAccount, scannerName string, params map[string]any, claim heldClaim) error {
 	logger := ctx.GetLogger().With("scanner", scannerName, "account_id", account.AccountID, "tenant_id", account.TenantID)
 	recs, err := RunScan(ctx, account, scannerName, params)
 	if err != nil {
@@ -156,6 +153,10 @@ func RunOne(ctx *security.RequestContext, account ScanAccount, scannerName strin
 			}
 		}
 		return err
+	}
+	if claim != nil && !claim.stillHeld() {
+		logger.Warn("scan_orchestrator: claim taken over while scanning, discarding this run's results")
+		return nil
 	}
 	if err := Persist(ctx, account, scannerName, recs); err != nil {
 		return err
@@ -183,13 +184,23 @@ func RunOne(ctx *security.RequestContext, account ScanAccount, scannerName strin
 // itself succeeded, so the next heartbeat should retry the (cheap) persist.
 func runOne(ctx *security.RequestContext, account ScanAccount, scannerName string) {
 	logger := ctx.GetLogger().With("scanner", scannerName, "account_id", account.AccountID, "tenant_id", account.TenantID)
-	recs, err := RunScan(ctx, account, scannerName, nil)
-	if err != nil {
-		logger.Error("scan_orchestrator: RunScan failed", "error", err)
-		UpsertScheduleJobFailure(ctx, account, scannerName)
-		return
-	}
-	if err := Persist(ctx, account, scannerName, recs); err != nil {
-		logger.Error("scan_orchestrator: Persist failed", "error", err)
+	err := withScanClaim(ctx, account, scannerName, func(c heldClaim) error {
+		recs, err := RunScan(ctx, account, scannerName, nil)
+		if err != nil {
+			logger.Error("scan_orchestrator: RunScan failed", "error", err)
+			UpsertScheduleJobFailure(ctx, account, scannerName)
+			return nil
+		}
+		if !c.stillHeld() {
+			logger.Warn("scan_orchestrator: claim taken over while scanning, discarding this run's results")
+			return nil
+		}
+		if err := Persist(ctx, account, scannerName, recs); err != nil {
+			logger.Error("scan_orchestrator: Persist failed", "error", err)
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, ErrScanInProgress) {
+		logger.Error("scan_orchestrator: scan not run", "error", err)
 	}
 }

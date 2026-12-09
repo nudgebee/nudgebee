@@ -110,7 +110,7 @@ const PRIORITY_OPTIONS = [
 
 const EVENT_FILTER_EXAMPLE = '{{ event.event_type == "KubePodCrashLooping" and event.cluster == "prod-us-east-1" }}';
 
-const EVENT_PAYLOAD_DOCS_URL = docsUrl('/docs/features/workflow-builder/#event-payload-schema');
+const EVENT_PAYLOAD_DOCS_URL = docsUrl('/docs/features/workflow-builder/triggers/#event-payload-schema');
 const DOCS_HOSTNAME = (() => {
   try {
     return new URL(DOCS_BASE_URL).hostname;
@@ -161,12 +161,6 @@ const validateCatchupWindow = (window: string, setError: (msg: string) => void):
 const validateIntegrationName = (name: string, setError: (msg: string) => void): boolean => {
   if (!name.trim()) {
     setError('Integration name is required for webhook triggers');
-    return false;
-  }
-
-  const nameRegex = /^[a-zA-Z0-9._-]+$/;
-  if (!nameRegex.test(name.trim())) {
-    setError('Integration name should contain only letters, numbers, dots, hyphens, and underscores');
     return false;
   }
 

@@ -6,10 +6,15 @@
  * `CloudAccountSummary.tsx` so the cloud-account Summary surface looks
  * consistent across the parent page and the per-service pages.
  *
- * Renders Monthly forecast / Current Month (MTD) / Credits-and-Net-spend in
- * one DSCard, and a green-tinted Savings card that is always rendered — when
- * there are no estimated savings, it shows a "No savings available" placeholder
+ * Renders Monthly forecast / Current Month (MTD) / the month's breakdown in one
+ * DSCard, and a green-tinted Savings card that is always rendered — when there
+ * are no estimated savings, it shows a "No savings available" placeholder
  * instead of the figure (mirrors CloudAccountSummary's parity behaviour).
+ *
+ * Spend figures come from `spend_window` (spend_windows_v2), the same month,
+ * comparison and projection every other spend screen shows. Spend is charges
+ * plus adjustments (discounts, Savings Plan negations), before credits; credits
+ * are listed, never subtracted.
  */
 import React from 'react';
 import { Box, Stack, Typography, useMediaQuery } from '@mui/material';
@@ -21,16 +26,23 @@ import { Trend } from '@ui/Trend';
 import Currency from '@shared/format/Currency';
 import DoughnutChart from '@shared/charts/DoughnutChart';
 import { formatNumber } from '@lib/formatter';
-import { getBudgetExpectedMonthlyExpense, getExpectedYearlyExpense } from '@lib/budget';
+import { currencySymbolFor, formatDataThrough, monthNames, type SpendWindow } from '@api1/spend-windows';
 import { ds, resolveColor, withAlpha } from '@utils/colors';
 
 interface CloudCostSummaryProps {
   clusterSummary?: any;
   currencySymbol?: string;
+  /**
+   * Prefix for the forecast / month-to-date stat ids (`<prefix>-monthly-forecast`,
+   * `<prefix>-current-month`). Only the account Summary tab sets it — they are
+   * anchors for the "Explore Cloud" guide, and the EC2/RDS/S3/ECS tabs reuse this
+   * component, so a fixed id could appear twice.
+   */
+  idPrefix?: string;
 }
 
 const MONTHLY_FORECAST_TOOLTIP =
-  'Projected end-of-month cost based on current month-to-date gross spend (excludes credits). Percentage compares to last month gross usage.';
+  'Projected month-end spend: this month so far, plus the median day of the last 7 for each day left. Spend is charges plus discounts and adjustments, before credits. Percentage compares to last month.';
 const SAVINGS_TOOLTIP =
   "Savings are estimated by the cloud provider based on the account's full usage. On newly connected accounts they may appear higher than visible spend until cost reports accumulate enough history.";
 
@@ -64,110 +76,106 @@ const SubCaption = ({ label, currency, value }: { label: string; currency: strin
     </Typography>
   );
 
-export function CloudCostSummary({ clusterSummary = {}, currencySymbol = '$' }: CloudCostSummaryProps) {
+export function CloudCostSummary({ clusterSummary = {}, currencySymbol: accountSymbol = '$', idPrefix }: CloudCostSummaryProps) {
   const smallScreen = useMediaQuery('(max-width:1440px)');
 
-  // Prefer gross-spend aggregates; fall back to net-spend aggregates for accounts
-  // without the gross-spend column.
-  const currentGrossSpend =
-    clusterSummary?.gross_spends_aggregate?.aggregate?.sum?.amount || clusterSummary?.spends_aggregate?.aggregate?.sum?.amount || 0;
-  const lastMonthGrossSpend =
-    clusterSummary?.lm_gross_spends_aggregate?.aggregate?.sum?.amount || clusterSummary?.lm_spends_aggregate?.aggregate?.sum?.amount || 0;
-  const lastMonthCredits = Math.abs(clusterSummary?.lm_credits_aggregate?.aggregate?.sum?.amount || 0);
-  const currentCredits = Math.abs(clusterSummary?.credits_aggregate?.aggregate?.sum?.amount || 0);
-  // Net is derived from the two figures shown above it, so the card's own
-  // arithmetic holds. It used to read spends_aggregate, which sums the
-  // exclude_aggregate = false rows — the credits are exactly the rows flagged
-  // true, so the number labelled "Net spend" did not have them taken off and
-  // could sit under a "Credits / Discounts" line it visibly failed to subtract.
-  const currentNetSpend = Math.max(currentGrossSpend - currentCredits, 0);
+  const spendWindow: SpendWindow | null = clusterSummary?.spend_window ?? null;
+  // The figures are in the row's own currency; the account-level symbol is only
+  // the fallback for when no row came back.
+  const currencySymbol = spendWindow?.currency ? currencySymbolFor(spendWindow.currency, accountSymbol) : accountSymbol;
+  const unavailable = Boolean(clusterSummary?.spend_unavailable);
+  const hasMonthData = Boolean(spendWindow?.dataThrough);
+  const months = monthNames();
 
-  const monthlyForecast = getBudgetExpectedMonthlyExpense(currentGrossSpend);
-  const dailyAvgCost = currentGrossSpend / (new Date().getDate() || 1);
-
-  const hasValidPercentage = lastMonthGrossSpend > 0;
-  const percentageChange = hasValidPercentage ? ((monthlyForecast - lastMonthGrossSpend) * 100) / lastMonthGrossSpend : 0;
+  const projected = spendWindow?.projectedMonthEnd ?? null;
+  const lastMonth = spendWindow?.lmFullSpend ?? 0;
+  const percentageChange = projected !== null && lastMonth !== 0 ? ((projected - lastMonth) * 100) / Math.abs(lastMonth) : null;
 
   // Savings are USD from every producer; only spend is in the billing currency.
   const savingsYearly = (clusterSummary?.recommendation_aggregate?.aggregate?.sum?.estimated_savings || 0) * 12;
-  const yearlyGrossSpend =
-    clusterSummary?.yearly_gross_spends_aggregate?.aggregate?.sum?.amount || clusterSummary?.yearly_spends_aggregate?.aggregate?.sum?.amount || 0;
-  const yearlyExpense = getExpectedYearlyExpense(currentGrossSpend, yearlyGrossSpend);
+  // Both sides are annual run rates: monthly savings × 12 against the projected month × 12.
+  const yearlySpendRunRate = projected !== null ? projected * 12 : 0;
   // A USD saving over a non-USD spend is not a percentage, so the doughnut hides.
   const savingsPercentage =
-    currencySymbol === '$' && savingsYearly > 0 && yearlyExpense > 1 ? Math.min(Math.round((savingsYearly * 100) / yearlyExpense), 100) : 0;
+    currencySymbol === '$' && savingsYearly > 0 && yearlySpendRunRate > 1 ? Math.min(Math.round((savingsYearly * 100) / yearlySpendRunRate), 100) : 0;
+
+  const unavailableInline = <Typography sx={{ color: ds.gray[500], fontSize: ds.text.caption }}>Couldn&apos;t load spend</Typography>;
 
   const renderForecastValue = () => {
-    if (currentGrossSpend <= 0) return <NoDataInline />;
+    if (unavailable) return unavailableInline;
+    if (projected === null) return <NoDataInline />;
     return (
       <Box display='flex' alignItems='center' gap={ds.space[1]}>
-        <Currency prefix={currencySymbol} value={monthlyForecast} />
-        {hasValidPercentage && Math.abs(percentageChange) < 1000 && (
+        <Currency prefix={currencySymbol} value={projected} />
+        {percentageChange !== null && Math.abs(percentageChange) < 1000 && (
           <Trend sign={percentageChange > 0 ? -1 : 1} value={Math.abs(percentageChange)} width='auto' />
         )}
       </Box>
     );
   };
 
+  const renderMonthValue = () => {
+    if (unavailable) return unavailableInline;
+    if (!spendWindow) return <NoDataInline />;
+    if (!hasMonthData) return <Typography sx={{ color: ds.gray[500], fontSize: ds.text.caption }}>No {months.current} data yet</Typography>;
+    return <Currency prefix={currencySymbol} value={spendWindow.mtdSpend} />;
+  };
+
+  const monthSub =
+    spendWindow?.dataThrough && spendWindow.runRateDaily !== null ? (
+      <Box sx={{ display: 'inline-flex', alignItems: 'baseline', gap: ds.space[1] }}>
+        <Typography component='span' sx={{ fontSize: ds.text.caption, color: ds.gray[500] }}>
+          Through {formatDataThrough(spendWindow.dataThrough)} · run rate:
+        </Typography>
+        <Currency prefix={currencySymbol} value={spendWindow.runRateDaily} suffix='/day' />
+      </Box>
+    ) : undefined;
+
+  // The breakdown explains the headline; with no adjustments or credits it would
+  // only repeat it.
+  const showBreakdown = hasMonthData && spendWindow !== null && (spendWindow.mtdAdjustments !== 0 || spendWindow.mtdCredits !== 0);
+  const BreakdownLine = ({ label, value, tone }: { label: string; value: number; tone?: 'savings' }) => (
+    <Typography component='span' sx={{ fontSize: ds.text.small, color: tone === 'savings' ? ds.green[600] : ds.gray[700] }}>
+      {label}: {value < 0 ? '-' : ''}
+      {currencySymbol}
+      {formatNumber(Math.abs(value))}
+    </Typography>
+  );
+
   return (
     <Stack gap={ds.space[2]}>
       <DSCard size='md' elevation='flat' header={<SectionTitle>Cost Summary</SectionTitle>}>
         <Stack direction='column' gap={ds.space[4]}>
           <Stat
+            id={idPrefix ? `${idPrefix}-monthly-forecast` : undefined}
             size='md'
             label='Monthly forecast'
             sx={STAT_LABEL_BOLD_SX}
             info={{ tooltip: MONTHLY_FORECAST_TOOLTIP }}
             value={renderForecastValue()}
-            sub={<SubCaption label='Prev mo (gross)' currency={currencySymbol} value={lastMonthGrossSpend > 0 ? lastMonthGrossSpend : null} />}
+            sub={unavailable ? undefined : <SubCaption label='Last month' currency={currencySymbol} value={lastMonth > 0 ? lastMonth : null} />}
           />
           <Stat
+            id={idPrefix ? `${idPrefix}-current-month` : undefined}
             size='md'
             label='Current Month (MTD)'
             sx={STAT_LABEL_BOLD_SX}
-            value={currentGrossSpend > 0 ? <Currency prefix={currencySymbol} value={currentGrossSpend} /> : <NoDataInline />}
-            sub={<SubCaption label='Avg daily cost' currency={currencySymbol} value={currentGrossSpend > 0 ? dailyAvgCost : null} />}
+            value={renderMonthValue()}
+            sub={monthSub}
           />
-          {(currentCredits > 0 || lastMonthCredits > 0) && (
+          {showBreakdown && spendWindow && (
             <Stat
               size='md'
-              label='Credits / Discounts'
+              label='This month, before credits'
               sx={STAT_LABEL_BOLD_SX}
               value={
                 <Box sx={{ display: 'inline-flex', flexDirection: 'column', gap: ds.space[1] }}>
-                  {currentCredits > 0 && (
-                    <Typography component='span' sx={{ fontSize: ds.text.small, color: ds.green[600] }}>
-                      This mo: -{currencySymbol}
-                      {formatNumber(currentCredits)}
-                    </Typography>
+                  <BreakdownLine label='Charges' value={spendWindow.mtdCharges} />
+                  {spendWindow.mtdAdjustments !== 0 && (
+                    <BreakdownLine label='Discounts and adjustments' value={spendWindow.mtdAdjustments} tone='savings' />
                   )}
-                  {lastMonthCredits > 0 && (
-                    <Typography component='span' sx={{ fontSize: ds.text.small, color: ds.green[600] }}>
-                      Prev mo: -{currencySymbol}
-                      {formatNumber(lastMonthCredits)}
-                    </Typography>
-                  )}
+                  {spendWindow.mtdCredits !== 0 && <BreakdownLine label='Credits (not deducted)' value={spendWindow.mtdCredits} tone='savings' />}
                 </Box>
-              }
-              sub={
-                // Net is a derived, always-known figure once this-month credits exist, so it must
-                // never read "No data" (SubCaption's zero→absent rule is wrong here). Currency renders
-                // a sub-$1 positive as "< $1"; an exact $0 (credits fully cover the bill) it renders as
-                // "-", so that case gets the explicit "< $1" the acceptance criteria ask for.
-                currentCredits > 0 ? (
-                  <Box sx={{ display: 'inline-flex', alignItems: 'baseline', gap: ds.space[1] }}>
-                    <Typography component='span' sx={{ fontSize: ds.text.caption, color: ds.gray[500] }}>
-                      Net spend (MTD):
-                    </Typography>
-                    {currentNetSpend > 0 ? (
-                      <Currency prefix={currencySymbol} value={currentNetSpend} />
-                    ) : (
-                      <Typography component='span' sx={{ fontSize: ds.text.caption, color: ds.gray[500] }}>
-                        {`< ${currencySymbol}1`}
-                      </Typography>
-                    )}
-                  </Box>
-                ) : undefined
               }
             />
           )}

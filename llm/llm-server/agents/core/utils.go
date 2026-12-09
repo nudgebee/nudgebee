@@ -733,6 +733,62 @@ func renderChannelContextBlock(channelContext string) string {
 		"\n</channel_transcript>"
 }
 
+// platformConstraints holds each destination app's verified formatting
+// limits, worded as guidance for the model to write to directly rather than
+// as a code-side guard that reformats the answer after the fact.
+var platformConstraints = map[string]string{
+	// Slack renders GFM tables as a native grid and nb-chart as a native
+	// chart, but both are capped: notifications-server's markdown_table.py
+	// caps a table at 20 columns and ~200 characters per cell (longer cells
+	// are truncated with a note); nb_chart.py caps a chart at 20 data points
+	// and 12 series (extra points are thinned, extra series dropped, both
+	// with a note).
+	PlatformSlack: "You are answering in Slack.\n" +
+		"Tables render as a native grid but are truncated at 20 columns, 100 rows, and ~200 " +
+		"characters per cell (10000 per table) — keep tables to a handful of columns, a " +
+		"manageable row count, and short cell values.\n" +
+		"A data chart (nb-chart) renders natively too but is capped at 20 data points and 12 " +
+		"series — pick a coarser resolution or grouping instead of a dense chart that gets " +
+		"thinned to fit (with a note). A Mermaid pie/line/bar chart renders the same way, so " +
+		"the same limit applies to it too.\n" +
+		"A Mermaid flowchart, architecture, or timeline diagram is not a data chart and is " +
+		"unaffected by this limit.",
+	// Teams renders a markdown table as a native Adaptive Card Table element
+	// (fine as-is), but has no chart element at all: answer_card.py replaces
+	// an nb-chart block with a text note naming the chart, not the chart
+	// itself.
+	PlatformMSTeams: "You are answering in Microsoft Teams.\n" +
+		"Tables render natively — no special handling needed.\n" +
+		"A data chart (nb-chart) shows only as its title here, never the chart itself — always " +
+		"also give the key numbers or trend in the table or prose.\n" +
+		"If the user asked for a chart or graph, still include the nb-chart block when a tool " +
+		"offers one; never drop a chart the user explicitly asked for.\n" +
+		"This is about the nb-chart block only — a Mermaid diagram is unaffected.",
+	// Google Chat's live-chat reply path posts plain text with no table or
+	// chart rendering at all (notifications-server posts the raw text via the
+	// Google Chat API, unlike Slack's Block Kit grid or Teams' Adaptive Card
+	// table).
+	PlatformGoogleChat: "You are answering in Google Chat.\n" +
+		"It renders plain text with basic markdown (bold, italics) only.\n" +
+		"Avoid markdown pipe tables — they show as broken literal text; use a short list instead.\n" +
+		"Never put a data chart (nb-chart) in your answer here, even if asked for one — it would " +
+		"show as a raw, broken block. Give the key numbers or trend directly in prose instead.\n" +
+		"This is about the nb-chart block only — a Mermaid diagram is unaffected.",
+}
+
+// renderPlatformContextBlock tells the model which app it is answering in and
+// that destination's concrete formatting limits, so it can write within them
+// from the start instead of writing one answer and having it squeezed or
+// truncated afterward. Empty for web and for an unrecognized/unknown platform
+// — the full-featured surface needs no destination-specific guidance.
+func renderPlatformContextBlock(platform string) string {
+	constraints, ok := platformConstraints[platform]
+	if !ok {
+		return ""
+	}
+	return "<destination_platform>\n" + constraints + "\n</destination_platform>"
+}
+
 // mergeAccountPrompts composes account-scoped prompt fragments into a single
 // AccountPrompt string. Order matters: the first non-empty fragment is placed
 // first. Empty fragments are skipped. Exact-match duplicates (after trimming)

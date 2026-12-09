@@ -121,7 +121,7 @@ func handleKgListManualDependencies(actionPayload *ActionRequest, c *gin.Context
 
 	ctx, repo, tenantID, err := manualDepHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -152,7 +152,7 @@ func handleKgCreateManualDependency(actionPayload *ActionRequest, c *gin.Context
 
 	ctx, repo, tenantID, err := manualDepHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	dep.TenantID = tenantID
@@ -192,7 +192,7 @@ func handleKgUpdateManualDependency(actionPayload *ActionRequest, c *gin.Context
 
 	ctx, repo, tenantID, err := manualDepHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -230,7 +230,7 @@ func handleKgDeleteManualDependency(actionPayload *ActionRequest, c *gin.Context
 
 	ctx, repo, tenantID, err := manualDepHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -273,7 +273,7 @@ func handleKgResolveManualDependency(actionPayload *ActionRequest, c *gin.Contex
 
 	ctx, repo, tenantID, err := manualDepHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -316,7 +316,7 @@ func handleKgReresolveManualDependency(actionPayload *ActionRequest, c *gin.Cont
 
 	ctx, repo, tenantID, err := manualDepHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -354,7 +354,7 @@ func handleKgReresolveManualDependencies(actionPayload *ActionRequest, c *gin.Co
 
 	ctx, repo, tenantID, err := manualDepHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -393,7 +393,7 @@ func handleKgReresolveManualDependencies(actionPayload *ActionRequest, c *gin.Co
 func handleKgDeleteAllManualDependencies(actionPayload *ActionRequest, c *gin.Context, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) {
 	ctx, repo, tenantID, err := manualDepHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -386,6 +387,11 @@ func TestRemediationEvidencePlansFromACompletedInvestigationAlone(t *testing.T) 
 // An investigation that has not completed is refused as input, before the model is asked anything,
 // even when the other stages are done.
 func TestGenerateRefusesAnIncompleteInvestigation(t *testing.T) {
+	prev := investigatedFiring
+	t.Cleanup(func() { investigatedFiring = prev })
+	investigatedFiring = func(context.Context, *sqlx.DB, string, string) (string, *time.Time, bool, error) {
+		return "", nil, false, nil
+	}
 	for _, status := range []string{"IN_PROGRESS", "FAILED", ""} {
 		mock := useMetastore(t)
 		expectEvent(mock)
@@ -403,6 +409,57 @@ func TestGenerateRefusesAnIncompleteInvestigation(t *testing.T) {
 		var input errRemediationInput
 		require.ErrorAs(t, err, &input, status)
 	}
+}
+
+// A main event whose own investigation is not complete plans from the incident's investigated firing, the
+// evidence its planning turn was given: otherwise that turn's propose_fix is refused with "investigation
+// context is required" and the Remediation tab stays empty.
+func TestRemediationEvidenceFallsBackToTheIncidentsInvestigatedFiring(t *testing.T) {
+	prev := investigatedFiring
+	t.Cleanup(func() { investigatedFiring = prev })
+	investigatedFiring = func(_ context.Context, _ *sqlx.DB, accountId, eventId string) (string, *time.Time, bool, error) {
+		require.Equal(t, "evt", eventId)
+		return "dup", nil, true, nil
+	}
+	mock := useMetastore(t)
+	expectEvent(mock)
+	expectStage(mock, events.AnalysisTypeInvestigation, "IN_PROGRESS", "half an investigation")
+	mock.ExpectQuery(`FROM events WHERE id = \$1`).WithArgs("dup", "acc").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "fingerprint", "aggregation_key", "created_at"}).AddRow("dup", "fp", "agg", time.Now()))
+	mock.ExpectQuery(`FROM event_analysis_mapping`).WithArgs("dup", events.AnalysisTypeInvestigation).
+		WillReturnRows(sqlmock.NewRows([]string{"analysis_id"}).AddRow("inv-dup"))
+	mock.ExpectQuery(`FROM event_log_analysis WHERE id = \$1`).WithArgs("inv-dup", "acc").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "analysis", "status", "event_id", "summary", "status_reason", "updated_at"}).
+			AddRow("inv-dup", "{}", "COMPLETED", "dup", "INV: LISTEN_PORT is 8081, probes hit 8080", "", time.Now()))
+	for _, stage := range []events.EventAnalysisType{events.AnalysisTypeLog, events.AnalysisTypeSummary, events.AnalysisTypeDetailedResponse} {
+		mock.ExpectQuery(`FROM event_analysis_mapping`).WithArgs("dup", stage).WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`FROM event_log_analysis WHERE event_fingerprint`).WithArgs("fp", "acc", "agg", stage).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "analysis", "status", "event_id", "summary", "status_reason", "updated_at"}))
+	}
+
+	evidence, _, err := remediationEvidence(security.NewRequestContextForSuperAdmin(), "acc", "evt", "")
+	require.NoError(t, err)
+	require.Contains(t, evidence, "INV: LISTEN_PORT is 8081")
+	require.NotContains(t, evidence, "half an investigation")
+
+	// The hop is taken once: a firing that is not investigated either gives no evidence, not another hop
+	// (firings created in the same instant can each name the other).
+	investigatedFiring = func(_ context.Context, _ *sqlx.DB, _, eventId string) (string, *time.Time, bool, error) {
+		if eventId == "dup" {
+			return "evt", nil, true, nil
+		}
+		return "dup", nil, true, nil
+	}
+	expectEvent(mock)
+	expectStage(mock, events.AnalysisTypeInvestigation, "IN_PROGRESS", "half an investigation")
+	mock.ExpectQuery(`FROM events WHERE id = \$1`).WithArgs("dup", "acc").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "fingerprint", "aggregation_key", "created_at"}).AddRow("dup", "fp", "agg", time.Now()))
+	mock.ExpectQuery(`FROM event_analysis_mapping`).WithArgs("dup", events.AnalysisTypeInvestigation).WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(`FROM event_log_analysis WHERE event_fingerprint`).WithArgs("fp", "acc", "agg", events.AnalysisTypeInvestigation).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "analysis", "status", "event_id", "summary", "status_reason", "updated_at"}))
+	evidence, _, err = remediationEvidence(security.NewRequestContextForSuperAdmin(), "acc", "evt", "")
+	require.NoError(t, err)
+	require.Empty(t, evidence)
 }
 
 // A plan that is not stored cannot be run (Run checks the stored plan), so it must not be returned.

@@ -41,9 +41,12 @@ var privilegedTenantAttributes = map[string]bool{
 //	CUSTOM_ROLES  — the on/off switch for dynamic RBAC itself
 //	                (security.CustomRolesEnabled). A grant holder able to toggle
 //	                this could disable the mechanism that is checking them.
+//	CROSS_ACCOUNT_ACCESS — decides whether work on one account may reach the
+//	                tenant's other accounts (tenant/cross_account.go).
 var privilegedFeatureFlags = map[string]bool{
-	FEATURE_RBACK_K8S_ACCESS: true,
-	"CUSTOM_ROLES":           true,
+	FEATURE_RBACK_K8S_ACCESS:     true,
+	"CUSTOM_ROLES":               true,
+	FEATURE_CROSS_ACCOUNT_ACCESS: true,
 }
 
 // isPrivilegedTenantAttribute reports whether writing `name` requires a real

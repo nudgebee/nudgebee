@@ -266,7 +266,7 @@ func createAgentExtension(c *gin.Context, context *security.RequestContext, payl
 
 	resp, err := core.CreateAgentExtension(context, request.AccountId, request.Agent, createdBy)
 	if err != nil {
-		c.JSON(400, BuildApiResponse(nil, []error{err}))
+		respondError(c, err, "agents: request failed")
 		return
 	}
 
@@ -320,7 +320,7 @@ func updateAgentExtension(c *gin.Context, context *security.RequestContext, payl
 
 	resp, err := core.UpdateAgentExtension(context, request.AccountId, request.Agent, updatedBy)
 	if err != nil {
-		c.JSON(400, BuildApiResponse(nil, []error{err}))
+		respondError(c, err, "agents: request failed")
 		return
 	}
 
@@ -372,7 +372,7 @@ func deleteAgentExtension(c *gin.Context, context *security.RequestContext, payl
 
 	err = core.DeleteAgentExtension(context, request.AccountId, request.AgentName)
 	if err != nil {
-		c.JSON(400, BuildApiResponse(nil, []error{err}))
+		respondError(c, err, "agents: request failed")
 		return
 	}
 
@@ -455,6 +455,10 @@ func handleAgentsApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter) {
 			common.MetricsApiRequestsTotal("agents_account_override_update")
 			agentUpdateAccountOverride(c, context, payload)
 			return
+		case "ai_get_agent_defaults":
+			common.MetricsApiRequestsTotal("agents_defaults_get")
+			c.JSON(200, BuildApiResponse(core.GetCustomAgentDefaults(), nil))
+			return
 		case "ai_list_agent_account_overrides":
 			common.MetricsApiRequestsTotal("agents_account_overrides_list")
 			agentListAccountOverrides(c, context, payload)
@@ -490,7 +494,7 @@ func agentUpdateVisibility(c *gin.Context, context *security.RequestContext, pay
 		return
 	}
 	if err := core.SetCustomAgentVisibility(context, request.Id, request.Visibility, request.AccountIds, request.TargetAccountId); err != nil {
-		c.JSON(400, BuildApiResponse(nil, []error{err}))
+		respondError(c, err, "agents: request failed")
 		return
 	}
 	c.JSON(200, BuildApiResponse(map[string]any{"status": "ok"}, nil))
@@ -503,7 +507,7 @@ func agentUpdateAccountOverride(c *gin.Context, context *security.RequestContext
 		return
 	}
 	if err := core.SetCustomAgentAccountSwitch(context, request.Id, request.AccountId, request.Enabled); err != nil {
-		c.JSON(400, BuildApiResponse(nil, []error{err}))
+		respondError(c, err, "agents: request failed")
 		return
 	}
 	c.JSON(200, BuildApiResponse(map[string]any{"status": "ok"}, nil))
@@ -517,7 +521,7 @@ func agentListAccountOverrides(c *gin.Context, context *security.RequestContext,
 	}
 	resp, err := core.ListCustomAgentAccountSwitches(context, id)
 	if err != nil {
-		c.JSON(400, BuildApiResponse(nil, []error{err}))
+		respondError(c, err, "agents: request failed")
 		return
 	}
 	c.JSON(200, BuildApiResponse(resp, nil))

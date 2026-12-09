@@ -22,6 +22,20 @@ const errMsgAgentNotConnected = "agent not connected"
 // not registered.
 var ErrAgentNotConnected = errors.New(errMsgAgentNotConnected)
 
+// ErrResponseTooLarge is Execute's error for a reply longer than
+// MaxResponseBytes. The body is not read past the limit, so a command that
+// printed hundreds of MB can no longer OOM-kill this server (#42521).
+var ErrResponseTooLarge = errors.New("relay: reply too large")
+
+// MaxResponseBytes is the longest relay reply Execute reads, or 0 for no
+// limit. It is four times the output cap because the agent's stdout reaches
+// here JSON-escaped three levels deep, which for quote-heavy output such as a
+// Prometheus API response roughly doubles or triples it. Callers check the
+// output itself against llm_server_relay_max_output_bytes.
+func MaxResponseBytes() int64 {
+	return 4 * config.Config.LlmServerRelayMaxOutputBytes
+}
+
 func Execute(ctx context.Context, body ActionExecuteBody) (map[string]any, error) {
 
 	relayRequest := RelayExecuteRequest{
@@ -95,9 +109,18 @@ func Execute(ctx context.Context, body ActionExecuteBody) (map[string]any, error
 			slog.Error("relay: failed to close response body", "error", err)
 		}
 	}()
-	jsonBody, err := io.ReadAll(resp.Body)
+	var reader io.Reader = resp.Body
+	limit := MaxResponseBytes()
+	if limit > 0 {
+		reader = io.LimitReader(resp.Body, limit+1)
+	}
+	jsonBody, err := io.ReadAll(reader)
 	if err != nil {
 		return data, err
+	}
+	if limit > 0 && int64(len(jsonBody)) > limit {
+		logFailure("relay: reply over the size limit, discarded", "action", body.ActionName, "limit_bytes", limit)
+		return data, fmt.Errorf("%w: over %.1f MB, so it was discarded; ask for less data (a narrower query, a filter or a limit)", ErrResponseTooLarge, float64(limit)/(1<<20))
 	}
 
 	if resp.StatusCode != 200 {

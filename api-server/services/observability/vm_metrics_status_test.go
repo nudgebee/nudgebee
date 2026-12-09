@@ -254,3 +254,6 @@ func TestVMAgentQueries_AreValidPromQL(t *testing.T) {
 		require.NoError(t, err, name)
 	}
 }
+
+// SL1 cannot run the node-agent queries, so the status says its VM utilisation
+// is not available yet instead of querying it or reporting it connected.

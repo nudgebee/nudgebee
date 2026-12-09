@@ -109,7 +109,7 @@ func (a *AwsObservabilityAgent) GetSystemPrompt(ctx *security.RequestContext, qu
 	constraints := []string{
 		"CRITICAL: NEVER invent log content, errors, or stack traces - use EXACT QUOTES from CLI output only",
 		"Report format: 'Ran: [command] → Result: [actual output] → Analysis: [what it shows]'",
-		"Time formats: Logs = epoch ms (13 digits), CloudTrail = ISO 8601, Logs Insights = epoch sec (10 digits)",
+		"Times: pass [[Time:...]] macros or ISO 8601 UTC timestamps for Logs, Logs Insights and CloudTrail; logs times are converted to the epoch number the CLI takes, so never compute epoch numbers",
 		"Filter pattern OR: \"?ERROR ?EXCEPTION\" NOT \"ERROR OR EXCEPTION\"",
 		"Evidence-based: cite CLI command + raw output for every claim, never speculate",
 		"Logs Insights: poll get-query-results max 3 times. If status != 'Complete' after 3 polls, report partial results and move on.",
@@ -141,7 +141,7 @@ func (a *AwsObservabilityAgent) GetSystemPrompt(ctx *security.RequestContext, qu
 				},
 				{
 					Tool:  tools.ToolExecuteAwsCliCommand,
-					Input: "aws logs filter-log-events --log-group-name /demo/backend-app --filter-pattern \"?ERROR ?Exception\" --max-items 100 --region us-east-1",
+					Input: "aws logs filter-log-events --log-group-name /demo/backend-app --filter-pattern \"?ERROR ?Exception\" --start-time [[Time:-1h]] --end-time [[Time:Now]] --max-items 100 --region us-east-1",
 				},
 			},
 			Explanation: "MANDATORY: Discover log groups FIRST before querying. Step 1: List all log groups. Step 2: Narrow by prefix (e.g., /demo/, /aws/lambda/). Step 3: ONLY after confirming log group exists, query with filter-log-events. NEVER skip discovery.",
@@ -155,10 +155,10 @@ func (a *AwsObservabilityAgent) GetSystemPrompt(ctx *security.RequestContext, qu
 				},
 				{
 					Tool:  tools.ToolExecuteAwsCliCommand,
-					Input: "aws logs filter-log-events --log-group-name /aws/ec2/Frontend-App --start-time 1704754800000 --end-time 1704758400000 --filter-pattern \"?ERROR\" --region us-east-1",
+					Input: "aws logs filter-log-events --log-group-name /aws/ec2/Frontend-App --start-time [[Time:-1h]] --end-time [[Time:Now]] --filter-pattern \"?ERROR\" --region us-east-1",
 				},
 			},
-			Explanation: "Even when log group name is provided, verify it exists first with describe-log-groups. Then use epoch milliseconds (13 digits) for time range. Use ?ERROR for OR pattern, NOT 'ERROR OR EXCEPTION' (wrong syntax).",
+			Explanation: "Even when log group name is provided, verify it exists first with describe-log-groups. Then bound it with a time range. Use ?ERROR for OR pattern, NOT 'ERROR OR EXCEPTION' (wrong syntax).",
 		},
 	}
 
@@ -352,11 +352,11 @@ func (a AwsLogsAgent) GetSystemPrompt(ctx *security.RequestContext, query core.N
 		"**Primary reads — CloudWatch Logs & CloudTrail:**",
 		"  1. **Log group discovery:** ALWAYS discover log groups first — `aws logs describe-log-groups --log-group-name-prefix <prefix>` (e.g. `/aws/lambda/`, `/aws/ecs/`, `/demo/`). Never guess log group names.",
 		"  2. **Filter log events — `aws logs filter-log-events`:** filter lines by pattern and time range.",
-		"     - `--start-time` / `--end-time` in epoch milliseconds (13 digits). Use macros `[[Time:-1h]]` / `[[Time:Now]]` where supported.",
+		"     - `--start-time` / `--end-time` as `[[Time:-1h]]` / `[[Time:Now]]` macros or ISO 8601 UTC timestamps (`2026-10-23T10:00:00Z`); they are converted to epoch milliseconds, so never compute epoch numbers.",
 		"     - `--filter-pattern` uses CloudWatch filter syntax (e.g. `\"?ERROR ?EXCEPTION\"` for OR pattern, NOT `\"ERROR OR EXCEPTION\"`).",
 		"     - `--max-items 200` for routine reads, up to `--max-items 1000` for investigations.",
 		"  3. **Tail recent logs — `aws logs tail <log-group-name>`:** `aws logs tail /aws/lambda/my-function --since 1h --format short` for fast relative-time reads.",
-		"  4. **Logs Insights — `aws logs start-query` + `get-query-results`:** use epoch seconds (10 digits) for time ranges. Poll `get-query-results` max 3 times. If status != 'Complete' after 3 polls, report partial results.",
+		"  4. **Logs Insights — `aws logs start-query` + `get-query-results`:** pass time ranges the same way (converted to epoch seconds). Poll `get-query-results` max 3 times. If status != 'Complete' after 3 polls, report partial results.",
 		"  5. **CloudTrail audit logs (who changed what):** `aws cloudtrail lookup-events --lookup-attributes AttributeKey=ResourceType,AttributeValue=... --start-time [[Time:-24h]] --end-time [[Time:Now]]` (CloudTrail uses ISO 8601 timestamps).",
 		"**Large output:** filter at CLI level first (`--log-group-name`, `--filter-pattern`, `--max-items`, time window). When still large, do NOT pull full JSON into context — from `shell_execute`, run read with raw output redirected to workspace file (`aws logs filter-log-events ... > logs_aws.json`), then `jq`/`grep` that file.",
 		"**Self-correction:** Read `Stderr` on error (e.g. ResourceNotFoundException means log group does not exist). Correct and retry ONCE per distinct cause. On permission error (`AccessDeniedException`), report missing IAM permission as a finding.",
@@ -390,7 +390,7 @@ func (a AwsLogsAgent) GetSystemPrompt(ctx *security.RequestContext, query core.N
 				},
 				{
 					Tool:        tools.ToolExecuteAwsCliCommand,
-					Input:       "aws logs filter-log-events --log-group-name /demo/backend-app --filter-pattern \"?ERROR ?Exception\" --max-items 100 --region us-east-1",
+					Input:       "aws logs filter-log-events --log-group-name /demo/backend-app --filter-pattern \"?ERROR ?Exception\" --start-time [[Time:-1h]] --end-time [[Time:Now]] --max-items 100 --region us-east-1",
 					Explanation: "Query discovered log group with filter pattern.",
 				},
 			},

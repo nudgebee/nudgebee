@@ -34,7 +34,7 @@ func TestAbandonChUnknownCorrIDIsClosedNotNil(t *testing.T) {
 
 func TestAbandonChTracksPendingCallLifecycle(t *testing.T) {
 	c := &ClientImpl{}
-	call := &pendingCall{resp: make(chan []byte, 1), abandon: make(chan struct{})}
+	call := &pendingCall{resp: make(chan []byte, 1), abandon: make(chan struct{}), err: make(chan error, 1)}
 	c.pending.Store("corr-1", call)
 
 	ch := c.AbandonCh("corr-1")
@@ -52,7 +52,7 @@ func TestAbandonChTracksPendingCallLifecycle(t *testing.T) {
 // side never sees a successful request as abandoned.
 func TestDeliverDoesNotSignalAbandon(t *testing.T) {
 	c := &ClientImpl{}
-	call := &pendingCall{resp: make(chan []byte, 1), abandon: make(chan struct{})}
+	call := &pendingCall{resp: make(chan []byte, 1), abandon: make(chan struct{}), err: make(chan error, 1)}
 	c.pending.Store("corr-1", call)
 	abandon := c.AbandonCh("corr-1")
 
@@ -63,6 +63,36 @@ func TestDeliverDoesNotSignalAbandon(t *testing.T) {
 
 	// The entry is retired, so a second delivery finds no caller.
 	assert.False(t, c.deliver("corr-1", []byte(`{}`)))
+}
+
+func TestDispatchReturnsRetiresCallWithError(t *testing.T) {
+	c := &ClientImpl{}
+	call := &pendingCall{resp: make(chan []byte, 1), abandon: make(chan struct{}), err: make(chan error, 1)}
+	c.pending.Store("corr-1", call)
+
+	retCh := make(chan amqp.Return, 2)
+	retCh <- amqp.Return{
+		ReplyCode:     312,
+		ReplyText:     "NO_ROUTE",
+		RoutingKey:    "test-rk",
+		CorrelationId: "corr-1",
+	}
+	retCh <- amqp.Return{
+		ReplyCode:     312,
+		ReplyText:     "NO_ROUTE",
+		RoutingKey:    "unknown-rk",
+		CorrelationId: "corr-unknown",
+	}
+	close(retCh)
+
+	c.dispatchReturns(retCh)
+
+	err, ok := <-call.err
+	require.True(t, ok, "expected error on call.err")
+	assert.ErrorIs(t, err, ErrUnroutable)
+
+	assert.False(t, c.deliver("corr-1", []byte(`{}`)), "deliver after unroutable return must return false")
+	assert.False(t, c.DeliverLocal("corr-1", []byte(`{}`)), "DeliverLocal after unroutable return must return false")
 }
 
 func TestDeadlineFromHeaders(t *testing.T) {

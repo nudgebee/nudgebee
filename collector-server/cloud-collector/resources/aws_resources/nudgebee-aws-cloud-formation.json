@@ -11,7 +11,7 @@
             "Type": "String"
         },
         "BucketName": {
-            "Description": "The name of the bucket where the cost and usage reports will be stored.",
+            "Description": "The name of the bucket where the cost and usage reports will be stored. When NudgebeeCostReport is 'disabled' no bucket is created; set this to an existing Cost and Usage Report bucket to let Nudgebee read it.",
             "MinLength": "1",
             "Type": "String"
         },
@@ -78,6 +78,15 @@
                 "enabled",
                 "disabled"
             ]
+        },
+        "NudgebeeCostReport": {
+            "Description": "Create a Cost and Usage Report for cost data. Set to 'disabled' when this account is not allowed to create one (for example, when billing is managed by a partner); the account then connects without cost data.",
+            "Type": "String",
+            "Default": "enabled",
+            "AllowedValues": [
+                "enabled",
+                "disabled"
+            ]
         }
     },
     "Conditions": {
@@ -107,6 +116,14 @@
                     "Ref": "NudgebeeSsmAccess"
                 },
                 "disabled"
+            ]
+        },
+        "IsCostReportEnabled": {
+            "Fn::Equals": [
+                {
+                    "Ref": "NudgebeeCostReport"
+                },
+                "enabled"
             ]
         }
     },
@@ -335,6 +352,9 @@
         },
         "CostandUsageReportBucket": {
             "Type": "AWS::S3::Bucket",
+            "Condition": "IsCostReportEnabled",
+            "DeletionPolicy": "Retain",
+            "UpdateReplacePolicy": "Retain",
             "Properties": {
                 "AccessControl": "Private",
                 "PublicAccessBlockConfiguration": {
@@ -360,6 +380,7 @@
         },
         "CostandUsageReportBucketPolicy": {
             "Type": "AWS::S3::BucketPolicy",
+            "Condition": "IsCostReportEnabled",
             "DependsOn": "CostandUsageReportBucket",
             "Properties": {
                 "Bucket": {
@@ -435,6 +456,7 @@
         },
         "CostandUsageReport": {
             "Type": "AWS::CUR::ReportDefinition",
+            "Condition": "IsCostReportEnabled",
             "DependsOn": "CostandUsageReportBucketPolicy",
             "Properties": {
                 "AdditionalArtifacts": [],
@@ -460,6 +482,7 @@
         },
         "ObjectGetIAMPolicy": {
             "Type": "AWS::IAM::Policy",
+            "Condition": "IsCostReportEnabled",
             "DependsOn": "CostandUsageReportBucket",
             "Properties": {
                 "PolicyName": "ObjectGetCostandUsageReports",
@@ -675,9 +698,7 @@
             "Type": "Custom::NudgebeeRegistration",
             "Condition": "HasPingbackArn",
             "DependsOn": [
-                "CrossAccountRole",
-                "CostandUsageReportBucket",
-                "CostandUsageReport"
+                "CrossAccountRole"
             ],
             "Properties": {
                 "ServiceToken": {
@@ -708,26 +729,80 @@
                     "Ref": "NudgebeeUserId"
                 },
                 "CurBucketName": {
-                    "Ref": "CostandUsageReportBucket"
+                    "Fn::If": [
+                        "IsCostReportEnabled",
+                        {
+                            "Ref": "CostandUsageReportBucket"
+                        },
+                        ""
+                    ]
                 },
                 "CurBucketArn": {
-                    "Fn::GetAtt": [
-                        "CostandUsageReportBucket",
-                        "Arn"
+                    "Fn::If": [
+                        "IsCostReportEnabled",
+                        {
+                            "Fn::GetAtt": [
+                                "CostandUsageReportBucket",
+                                "Arn"
+                            ]
+                        },
+                        ""
                     ]
                 },
                 "CurReportName": {
-                    "Ref": "ReportName"
+                    "Fn::If": [
+                        "IsCostReportEnabled",
+                        {
+                            "Ref": "CostandUsageReport"
+                        },
+                        ""
+                    ]
                 },
-                "CurS3Prefix": "daily-v1",
+                "CurS3Prefix": {
+                    "Fn::If": [
+                        "IsCostReportEnabled",
+                        "daily-v1",
+                        ""
+                    ]
+                },
                 "CurS3Region": {
-                    "Ref": "AWS::Region"
+                    "Fn::If": [
+                        "IsCostReportEnabled",
+                        {
+                            "Ref": "AWS::Region"
+                        },
+                        ""
+                    ]
                 },
-                "CurCompression": "GZIP",
-                "CurTimeUnit": "DAILY",
-                "CurReportVersioning": "OVERWRITE_REPORT",
-                "CurFormat": "textORcsv",
-                "TemplateVersion": "4"
+                "CurCompression": {
+                    "Fn::If": [
+                        "IsCostReportEnabled",
+                        "GZIP",
+                        ""
+                    ]
+                },
+                "CurTimeUnit": {
+                    "Fn::If": [
+                        "IsCostReportEnabled",
+                        "DAILY",
+                        ""
+                    ]
+                },
+                "CurReportVersioning": {
+                    "Fn::If": [
+                        "IsCostReportEnabled",
+                        "OVERWRITE_REPORT",
+                        ""
+                    ]
+                },
+                "CurFormat": {
+                    "Fn::If": [
+                        "IsCostReportEnabled",
+                        "textORcsv",
+                        ""
+                    ]
+                },
+                "TemplateVersion": "5"
             }
         }
     },
@@ -758,7 +833,7 @@
             "Description": "External ID for EventBridge token-based account lookup (automatically handled by Nudgebee UI)"
         },
         "NudgebeeTemplateVersion": {
-            "Value": "4",
+            "Value": "5",
             "Description": "Nudgebee CloudFormation template version"
         }
     }

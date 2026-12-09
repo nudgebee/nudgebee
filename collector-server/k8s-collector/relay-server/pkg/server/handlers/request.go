@@ -199,6 +199,11 @@ func NewRequestHandler(
 		logger.Info("publishing RPC", "corr", requestID, "rk", rk)
 		resp, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, rk, payload, requestID)
 		if err != nil {
+			if errors.Is(err, mq.ErrUnroutable) {
+				logger.Info("agent not connected", "account", accountID, "corr", requestID, "err", err)
+				c.JSON(http.StatusServiceUnavailable, utils.BuildError(http.StatusServiceUnavailable, "agent not connected"))
+				return
+			}
 			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
 				// llm-server records an MCP timeout as that integration's health and
 				// logs once when the health changes (#40994), so one line per retry

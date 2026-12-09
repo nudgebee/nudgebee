@@ -52,6 +52,12 @@ const getDisplayName = (name) => {
   if (name === 'llm_gateway') {
     return 'AI Gateway';
   }
+  if (name === 'sciencelogic_webhook') {
+    return 'ScienceLogic SL1 Webhook';
+  }
+  if (name === 'sciencelogic') {
+    return 'ScienceLogic SL1';
+  }
   return snakeToTitleCase(name);
 };
 
@@ -91,6 +97,7 @@ const integrationConnectionKey = {
   grafana_tempo: 'tempo_url',
   chronosphere: 'chronosphere_url',
   orion: 'orion_url',
+  sciencelogic: 'sl1_url',
   signoz: 'signoz_url',
   loki: 'loki_url',
   prometheus: 'prometheus_url',
@@ -159,6 +166,7 @@ const ListIntegrations = ({ integrationName }) => {
     'openobserve_webhook',
     'event_webhook',
     'orion_webhook',
+    'sciencelogic_webhook',
   ];
   const integrationWebhooks = [
     'pagerduty_webhook',
@@ -177,6 +185,7 @@ const ListIntegrations = ({ integrationName }) => {
     'openobserve_webhook',
     'event_webhook',
     'orion_webhook',
+    'sciencelogic_webhook',
   ];
   const agentManagedIntegrations = ['ES', 'loki', 'prometheus', 'otel_clickhouse', 'jaeger'];
   const hideConnectionInfo =

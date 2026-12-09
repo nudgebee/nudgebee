@@ -92,6 +92,7 @@ func TestIsRunToolMatchesEveryRunTool(t *testing.T) {
 	}
 	assert.True(t, IsRunTool(ToolWorkflowTrigger))
 	assert.True(t, IsRunTool(ToolWorkflowExecutionRetrigger))
+	assert.True(t, IsRunTool(ToolWorkflowDryRun), "a dry run executes the automation's steps")
 
 	built := buildAutomationTools("acct", []automationCandidate{
 		{ID: "wf-1", Name: "Restart Pods", LLMDescription: "Use when pods crashloop."},

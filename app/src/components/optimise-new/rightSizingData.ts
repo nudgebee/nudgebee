@@ -306,3 +306,30 @@ export function summarizeCloudRightSizing(recData: any): CloudRightSizingSummary
 export function formatCloudTargetSpec(s: CloudRightSizingSummary): string {
   return [s.vcpu != null ? `${s.vcpu} vCPU` : '', s.memMiB != null ? formatMemShort(s.memMiB) : ''].filter(Boolean).join(' · ');
 }
+
+// ─── PV right-sizing ───
+//
+// Both producers nest the sizing under `recommendation`: capacity and usage in
+// bytes, recommend_size in GiB. The direction matches the api-server's
+// classifyPVRightsize: grow only when the proposed size is strictly larger.
+
+export interface PVRightSizingSummary {
+  capacityBytes: number;
+  usageBytes: number | null;
+  recommendedBytes: number;
+  direction: 'shrink' | 'grow';
+}
+
+export function summarizePVRightSizing(recData: any): PVRightSizingSummary | null {
+  const sizing = recData?.recommendation;
+  const capacityBytes = numOf(sizing?.capacity);
+  const recommendedGiB = numOf(sizing?.recommend_size);
+  if (capacityBytes == null || capacityBytes <= 0 || recommendedGiB == null || recommendedGiB <= 0) return null;
+  const recommendedBytes = recommendedGiB * 1024 ** 3;
+  return {
+    capacityBytes,
+    usageBytes: numOf(sizing?.usage?.current),
+    recommendedBytes,
+    direction: recommendedBytes > capacityBytes ? 'grow' : 'shrink',
+  };
+}

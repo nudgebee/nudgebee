@@ -94,20 +94,22 @@ func newK8sCreationContext(logger *slog.Logger, accountID string) *k8sCreationCo
 	return cc
 }
 
-// inventoryOwnedWorkloadTypes are the node types k8s_source actually EMITS
-// from k8s_workloads. A flow source may create one only when that table has
-// nothing for the account (see k8sCreationContext.inventoryAuthoritative).
+// inventoryOwnedWorkloadTypes are the node types whose existence k8s_workloads
+// decides. A flow source may create one only when that table has nothing for
+// the account (see k8sCreationContext.inventoryAuthoritative).
 //
-// Workload is the only member, and the distinction is not cosmetic. NodeTypeJob
-// and NodeTypeCronJob look like they belong here — k8s_workloads has rows for
-// both kinds — but sources/k8s/workload.go registers Job and CronJob with
-// `NodeType: core.NodeTypeWorkload`, so a Job inventory row becomes a Workload
-// node and nothing static ever emits NodeTypeJob or NodeTypeCronJob. The test
-// database confirms it: of 33,429 Workload nodes 33,429 are k8s-sourced across
-// 145 accounts, while all 77 Job and all 10 CronJob nodes are flow-sourced and
-// not one is k8s-sourced. Gating them would therefore have deleted every Job
-// and CronJob in every graph rather than just the stale ones. They are declared
-// in flowProducedInfraTypes instead.
+// Job and CronJob are members although k8s_source never emits those two node
+// types: sources/k8s/workload.go registers both inventory kinds with
+// `NodeType: core.NodeTypeWorkload` (specific_type KubernetesJob /
+// KubernetesCronJob). Gating them is only safe because nodeTypesToTryFor
+// probes Workload first for a job/cronjob observation, so a running Job or
+// CronJob resolves to the collector's node and only an observation with no
+// inventory twin is refused. Without that probe the gate would delete every
+// Job and CronJob in the graph — #41619's first attempt did exactly that.
+// What it refuses on test (#42923): all 47 active Job nodes were eBPF-made
+// names no inventory row carries — 34 agent-synthesised `<namespace>-ephemeral`
+// groupings and 13 `temporal` collapsed from hash-suffixed run names — while
+// 5 of the 6 CronJob nodes were duplicates of a live Workload twin.
 //
 // Distinct from isK8sAuthoritativeType, which is unconditional: Node /
 // Namespace / Cluster are never created by a flow source whatever the
@@ -115,6 +117,21 @@ func newK8sCreationContext(logger *slog.Logger, accountID string) *k8sCreationCo
 // mislabelled pod names rather than a cluster the collector missed.
 var inventoryOwnedWorkloadTypes = map[core.NodeType]bool{
 	core.NodeTypeWorkload: true,
+	core.NodeTypeJob:      true,
+	core.NodeTypeCronJob:  true,
+}
+
+// flowAuthoritativeOnCreate reports whether a node a flow source creates must
+// carry flowAuthoritativeProperty, exempting it from the sync-version sweep.
+//
+// Workload only, deliberately narrower than inventoryOwnedWorkloadTypes. A
+// long-running workload that goes quiet is still there, so in an account with
+// no inventory silence cannot retire it. A Job runs to completion: silence is
+// the expected end of its life, and the sweep retiring it is what has always
+// happened to flow-created Jobs. Marking them would make every finished Job in
+// an eBPF-only account permanent.
+func flowAuthoritativeOnCreate(t core.NodeType, inventoryAuthoritative bool) bool {
+	return t == core.NodeTypeWorkload && !inventoryAuthoritative
 }
 
 // flowMayCreate reports whether a flow source may materialise nodeType for an

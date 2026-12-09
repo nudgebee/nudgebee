@@ -33,7 +33,7 @@ import { useRouter } from 'next/router';
 import { Button as DSButton } from '@ui/Button';
 import { getInsightRoute } from './common/insightRoutes';
 import Link from 'next/link';
-import { isBreachedForecastSlo } from '@components/k8s/common/cpuForecast';
+import { isBreachedForecastSlo, isPVCScopedSloName } from '@components/k8s/common/cpuForecast';
 
 export const SummaryBlock = ({ title, children, greenColor, redColor, sx, hideTitle = false, height = '' }) => {
   const getBorderColor = (greenColor, redColor) => {
@@ -220,10 +220,12 @@ const ClusterSummary = ({ clusterSummary = {}, accountId }) => {
         }
 
         const configuredSLOs = configResponse?.data?.data?.slo_config || [];
+        // A claim's disk SLO is stored under the claim's name: key it apart, so a claim and
+        // a same-named workload count as two SLO targets.
+        const sloTargetKey = (config) => `${isPVCScopedSloName(config.name) ? 'pvc:' : ''}${config.workload_namespace}/${config.workload_name}`;
         const configuredWorkloads = new Set();
         configuredSLOs.forEach((config) => {
-          const key = `${config.workload_namespace}/${config.workload_name}`;
-          configuredWorkloads.add(key);
+          configuredWorkloads.add(sloTargetKey(config));
         });
         const totalConfiguredCount = configuredWorkloads.size;
         setTotalSlo(totalConfiguredCount);
@@ -241,7 +243,7 @@ const ClusterSummary = ({ clusterSummary = {}, accountId }) => {
         // CPU SLOs write no report rows; their breach is in their latest forecast.
         configuredSLOs.forEach((config) => {
           if (isBreachedForecastSlo(config)) {
-            statusMap[`${config.workload_namespace}/${config.workload_name}`] = 'FIRING';
+            statusMap[sloTargetKey(config)] = 'FIRING';
           }
         });
 
@@ -862,7 +864,7 @@ const CostSummary = ({ clusterSummary = {}, accountId }) => {
     {
       links: [
         {
-          name: 'Query Metrices',
+          name: 'Query Metrics',
           fragment: 'monitoring/query', // Tab 4, Subtab 2
           icon: MatricsIcon,
         },

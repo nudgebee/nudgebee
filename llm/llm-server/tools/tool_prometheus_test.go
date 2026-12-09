@@ -1179,3 +1179,88 @@ func TestBackendAcceptsDottedNames(t *testing.T) {
 func TestMetricsBackendAcceptsDottedNamesWithoutAccount(t *testing.T) {
 	assert.False(t, metricsBackendAcceptsDottedNames(""))
 }
+
+func TestSearchMetricsHeader(t *testing.T) {
+	assert.Equal(t, "Found 3 matching metrics:\n\n", searchMetricsHeader(3))
+
+	full := searchMetricsHeader(searchMetricsLimit)
+	assert.Contains(t, full, fmt.Sprintf("showing the top %d matching metrics; more may exist", searchMetricsLimit))
+	assert.Contains(t, full, "metrics_list", "points to the keyword tool for the full list")
+}
+
+func TestPrometheusCall_InstantSetsBothFlags(t *testing.T) {
+	f := newPromCallFixture(t, 1, 1)
+	args := promWindowArgs(time.Hour)
+	args["instant"] = true
+	callPrometheus(t, args)
+	assert.True(t, f.request.Instant, "top-level flag: CubeAPM, SigNoz, OpenObserve and the rest read this one")
+	assert.Equal(t, map[string]any{"instant": true}, f.request.Request, "request.instant: Prometheus and Chronosphere read this one")
+}
+
+func TestPrometheusCall_RangeLeavesInstantUnset(t *testing.T) {
+	f := newPromCallFixture(t, 1, 5)
+	callPrometheus(t, promWindowArgs(time.Hour))
+	assert.False(t, f.request.Instant)
+	assert.Nil(t, f.request.Request)
+}
+
+// A range query's points sit on its step, so its last point can be a step old.
+// The stats name that point and when it was taken, so a "current value" answer
+// can say how old it is.
+func TestPrometheusCall_StatsCarryLastPoint(t *testing.T) {
+	newPromCallFixture(t, 2, 20)
+	_, out := callPrometheus(t, promWindowArgs(24*time.Hour))
+
+	inline, _ := out[`container_memory_working_set_bytes{pod="p"}`].(string)
+	var series []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(inline), &series), inline)
+	require.NotEmpty(t, series)
+	for _, s := range series {
+		stats, _ := s["stats"].(map[string]any)
+		values, _ := s["values"].([]any)
+		timestamps, _ := s["timestamps"].([]any)
+		require.NotEmpty(t, values)
+		assert.Equal(t, values[len(values)-1], stats["last"], "last is the final point, not the max")
+		assert.Equal(t, timestamps[len(timestamps)-1], stats["last_timestamp"])
+	}
+}
+
+// An instant query has no step and returns one point per series: a long window
+// must not save a "long window" file or raise a step it never uses.
+func TestPrometheusCall_InstantSkipsWindowNotes(t *testing.T) {
+	f := newPromCallFixture(t, 1, 1)
+	args := promWindowArgs(7 * 24 * time.Hour)
+	args["instant"] = true
+	args["step"] = "1s"
+	resp, out := callPrometheus(t, args)
+	assert.Empty(t, fileRefs(resp.References))
+	assert.Empty(t, f.saved.path)
+	assert.NotContains(t, out, "__data_note")
+	assert.Zero(t, f.request.StepInterval)
+}
+
+// The source link keeps Prometheus's and Datadog's names, reads "Query Metrics" for
+// every other store, and is left out where the Query Metrics tab cannot run what it
+// would carry: an SL1 selector, or the search word Elasticsearch / Splunk Enterprise
+// discovery passes in.
+func TestMetricsQueryReferences(t *testing.T) {
+	ctx := core.NbToolContext{AccountId: "acct"}
+	cases := []struct {
+		provider, label string
+	}{
+		{"", "Query Prometheus"},
+		{"prometheus", "Query Prometheus"},
+		{"Datadog", "Query Datadog Metrics"},
+		{"cubeapm", "Query Metrics"},
+		{" openobserve ", "Query Metrics"},
+	}
+	for _, c := range cases {
+		refs := metricsQueryReferences(ctx, c.provider, "up")
+		require.Len(t, refs, 1, c.provider)
+		assert.Equal(t, c.label, refs[0].Text, c.provider)
+		assert.Contains(t, refs[0].Url, "/kubernetes/details/acct", c.provider)
+	}
+	for _, p := range []string{"sciencelogic", " ScienceLogic ", "ES", "elasticsearch", "opensearch", "splunk_enterprise"} {
+		assert.Empty(t, metricsQueryReferences(ctx, p, "cpu"), p)
+	}
+}

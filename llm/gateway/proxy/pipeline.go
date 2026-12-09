@@ -8,6 +8,7 @@ import (
 
 	"nudgebee/llm-gateway/auth"
 	"nudgebee/llm-gateway/edgeerr"
+	"nudgebee/llm-gateway/ratelimit"
 	"nudgebee/llm-gateway/routing"
 )
 
@@ -75,6 +76,12 @@ type RequestContext struct {
 
 	// RefusalSuppressed marks a key-policy refusal over its key's cap: answered, not recorded.
 	RefusalSuppressed bool
+
+	// quotaHold is what the ratelimit stage held against tokens/cost limits; meter settles
+	// it, and releaseHold refunds it on any path that never meters.
+	quotaHold *ratelimit.Hold
+	// QuotaHeld marks a 429 caused only by in-flight holds (recorded as derived.quota_held).
+	QuotaHeld bool
 
 	// DLP is set by the egress-filter stage when a secret is detected: the mode taken
 	// and the rule ids that fired. Recorded on the usage row and signalled to the client.

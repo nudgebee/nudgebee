@@ -18,6 +18,9 @@ const (
 	KindUnknownLabel
 	// KindBadRequest: the query is fine but the options are not (window, limit, step).
 	KindBadRequest
+	// KindUnknownValue: a value its column never holds, such as level "err". The
+	// caller fixes it by picking one of the values the message lists.
+	KindUnknownValue
 )
 
 // Error is returned for every query the translator rejects.
@@ -38,6 +41,10 @@ func unsupported(feature string) error {
 
 func badRequestf(format string, args ...any) error {
 	return &Error{Kind: KindBadRequest, msg: fmt.Sprintf(format, args...)}
+}
+
+func unknownValuef(format string, args ...any) error {
+	return &Error{Kind: KindUnknownValue, msg: fmt.Sprintf(format, args...)}
 }
 
 // AST. Only the shapes the grammar below accepts exist; everything else is

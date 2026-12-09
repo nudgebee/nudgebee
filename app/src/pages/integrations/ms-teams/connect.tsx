@@ -7,6 +7,7 @@ import { Button } from '@ui/Button';
 import { Card } from '@ui/Card';
 import { Skeleton } from '@ui/Skeleton';
 import { toAssistantLabel, useBrandingConfig } from '@hooks/useTenantBranding';
+import { fetchSetupCompleted } from '@lib/onboarding/setupCompleted';
 import { ds } from '@utils/colors';
 
 // Opened from a connect link on a Microsoft Teams bot card. Not under withAuth: its
@@ -16,6 +17,9 @@ type Outcome = { code: string };
 type LinkDetails = { team: string };
 type SessionTenant = { id?: string; name?: string };
 const INTEGRATIONS_PATH = '/user-management#integrations';
+// A tenant still in Setup can only use /setup (the gate sends Integrations
+// there anyway), so its way back is named for where it really lands.
+const SETUP_PATH = '/setup';
 
 // For display only; notifications-server verifies the link.
 function readLink(token: string): LinkDetails | null {
@@ -73,6 +77,27 @@ export default function MsTeamsConnectPage(): JSX.Element {
 
   const tenant = (session as { tenant?: SessionTenant } | null)?.tenant;
   const details = token ? readLink(token) : null;
+  const setupCenterEnabled = Boolean((session as { uiFeatures?: { setupCenter?: boolean } } | null)?.uiFeatures?.setupCenter);
+
+  // Whether this tenant is still in Setup, which decides where the way out of
+  // this page goes. Read only once the fragment is out of the address bar: a
+  // failed query reports window.location.href. Unknown reads as "not in Setup";
+  // the gate still sends a tenant in Setup from Integrations to /setup.
+  const [inSetup, setInSetup] = useState(false);
+  useEffect(() => {
+    if (token === null || status !== 'authenticated' || !setupCenterEnabled) {
+      setInSetup(false);
+      return undefined;
+    }
+    let cancelled = false;
+    fetchSetupCompleted().then((completed) => {
+      if (!cancelled) setInSetup(completed === false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, status, setupCenterEnabled, tenant?.id]);
+  const nextPath = inSetup ? SETUP_PATH : INTEGRATIONS_PATH;
 
   const connect = async () => {
     setSubmitting(true);
@@ -94,8 +119,8 @@ export default function MsTeamsConnectPage(): JSX.Element {
 
   const goToIntegrations = (
     <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
-      <Button href={INTEGRATIONS_PATH} data-testid='ms-teams-connect-integrations-btn'>
-        Go to Integrations
+      <Button href={nextPath} data-testid='ms-teams-connect-integrations-btn'>
+        {inSetup ? 'Back to Setup' : 'Go to Integrations'}
       </Button>
     </Box>
   );
@@ -117,6 +142,7 @@ export default function MsTeamsConnectPage(): JSX.Element {
           message={
             <>
               Team <b>{details.team}</b> is connected to <b>{tenant?.name}</b>.
+              {inSetup && ' If Setup is open in another tab, it picks the team up when you go back to it, so you can close this one.'}
             </>
           }
         />
@@ -180,7 +206,7 @@ export default function MsTeamsConnectPage(): JSX.Element {
           Wrong workspace? Switch workspace in {brand}, then open the link from Teams again.
         </Typography>
         <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: ds.space[2] }}>
-          <Button tone='secondary' href={INTEGRATIONS_PATH} data-testid='ms-teams-connect-cancel-btn'>
+          <Button tone='secondary' href={nextPath} data-testid='ms-teams-connect-cancel-btn'>
             Cancel
           </Button>
           <Button

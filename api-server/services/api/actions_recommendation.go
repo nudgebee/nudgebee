@@ -33,13 +33,13 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -67,7 +67,7 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 			}
 		}()
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			auditEvent.EventStatus = audit.EventStatusFailure
 			return
 		}
@@ -84,13 +84,13 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -118,7 +118,7 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 			}
 		}()
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			auditEvent.EventStatus = audit.EventStatusFailure
 			return
 		}
@@ -135,13 +135,13 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -169,7 +169,7 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 			}
 		}()
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			auditEvent.EventStatus = audit.EventStatusFailure
 			return
 		}
@@ -192,18 +192,18 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 			err = common.ValidateStruct(request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		if err := vmpackage.UpdateVMActive(ctx, request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -219,13 +219,13 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -253,7 +253,7 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 			}
 		}()
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			auditEvent.EventStatus = audit.EventStatusFailure
 			return
 		}
@@ -272,13 +272,13 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 			return
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		respondVMScanStatuses(c, ctx, request.AccountId)
@@ -295,13 +295,13 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 			return
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		respondVMScanDatasources(c, ctx, request.AccountId)
@@ -316,13 +316,13 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -350,7 +350,7 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 			}
 		}()
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			auditEvent.EventStatus = audit.EventStatusFailure
 			return
 		}
@@ -578,7 +578,7 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 			err = common.UnmarshalMapToStruct(mlRequest["object"].(map[string]interface{}), &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -648,7 +648,7 @@ func handleRecommendationAction(actionPayload *ActionRequest, c *gin.Context, tr
 			err = common.UnmarshalMapToStruct(mlRequest["object"].(map[string]interface{}), &request)
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if request.AccountId == "" || request.TenantId == "" {
@@ -679,7 +679,7 @@ func respondVMScanStatuses(c *gin.Context, ctx *security.RequestContext, account
 
 	rows, err := vmpackage.ListScanStatusesForAccount(accountID)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	data := make([]map[string]any, 0, len(rows))
@@ -709,7 +709,7 @@ func respondVMScanDatasources(c *gin.Context, ctx *security.RequestContext, acco
 
 	options, err := vmpackage.ListScanDatasources(accountID, ctx.GetSecurityContext().GetTenantId())
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	data := make([]map[string]any, 0, len(options))

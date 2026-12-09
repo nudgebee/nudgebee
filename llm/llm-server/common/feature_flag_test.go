@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -198,4 +199,124 @@ func TestIsFeatureEnabled_ReadsOnlyTenantWideRow(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, enabled)
 	assert.NoError(t, pkgMockDB.ExpectationsWereMet())
+}
+
+func TestIsFeatureEnabledByDefault(t *testing.T) {
+	cases := []struct {
+		name string
+		rows *sqlmock.Rows
+		want bool
+	}{
+		{"no row is on", sqlmock.NewRows([]string{"status"}), true},
+		{"enabled row is on", sqlmock.NewRows([]string{"status"}).AddRow("enabled"), true},
+		{"disabled row is off", sqlmock.NewRows([]string{"status"}).AddRow("disabled"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pkgMockDB.ExpectQuery(tenantQuery).WithArgs(testFeature, testTenant).WillReturnRows(tc.rows)
+			enabled, err := IsFeatureEnabledByDefault(testFeature, testTenant)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, enabled)
+			assert.NoError(t, pkgMockDB.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestIsFeatureEnabledByDefault_DBErrorReturnsError(t *testing.T) {
+	pkgMockDB.ExpectQuery(tenantQuery).WithArgs(testFeature, testTenant).
+		WillReturnError(errors.New("connection reset by peer"))
+
+	enabled, err := IsFeatureEnabledByDefault(testFeature, testTenant)
+	assert.False(t, enabled)
+	assert.Error(t, err)
+	assert.NoError(t, pkgMockDB.ExpectationsWereMet())
+}
+
+func TestIsFeatureEnabledByDefault_EmptyTenantFailsClosed(t *testing.T) {
+	enabled, err := IsFeatureEnabledByDefault(testFeature, "")
+	assert.False(t, enabled)
+	assert.Error(t, err)
+	assert.NoError(t, pkgMockDB.ExpectationsWereMet())
+}
+
+func TestCrossAccountAllowed_CachesAndKeepsLastValueOnError(t *testing.T) {
+	calls := 0
+	var answer error
+	restore := StubCrossAccountReader(func(string) (bool, error) {
+		calls++
+		return false, answer
+	})
+	defer restore()
+	now := time.Now()
+	crossAccountNow = func() time.Time { return now }
+	defer func() { crossAccountNow = time.Now }()
+
+	allowed, err := CrossAccountAllowed(testTenant)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+	_, _ = CrossAccountAllowed(testTenant)
+	assert.Equal(t, 1, calls, "a second read within the TTL is served from cache")
+
+	now = now.Add(2 * crossAccountCacheTTL)
+	answer = errors.New("db down")
+	allowed, err = CrossAccountAllowed(testTenant)
+	require.NoError(t, err, "a failed lookup falls back to the last value read")
+	assert.False(t, allowed)
+}
+
+func TestCrossAccountAllowed_RefusesWhenNothingKnown(t *testing.T) {
+	restore := StubCrossAccountReader(func(string) (bool, error) { return true, errors.New("db down") })
+	defer restore()
+	allowed, err := CrossAccountAllowed(testTenant)
+	require.Error(t, err)
+	assert.False(t, allowed)
+	_, err = CrossAccountAllowed("")
+	require.Error(t, err)
+}
+
+func TestCheckCrossAccount(t *testing.T) {
+	restore := StubCrossAccountReader(func(string) (bool, error) { return false, nil })
+	assert.NoError(t, CheckCrossAccount(testTenant, testAccount, testAccount), "the origin account is always allowed")
+	assert.ErrorIs(t, CheckCrossAccount(testTenant, testAccount, "other"), ErrCrossAccountDisabled)
+	restore()
+	restore = StubCrossAccountReader(func(string) (bool, error) { return true, nil })
+	defer restore()
+	assert.NoError(t, CheckCrossAccount(testTenant, testAccount, "other"))
+}
+
+func TestCrossAccountAllowed_DefaultOnReader(t *testing.T) {
+	crossAccountCache.Clear()
+	defer crossAccountCache.Clear()
+	pkgMockDB.ExpectQuery(tenantQuery).WithArgs(FeatureCrossAccountAccess, testTenant).
+		WillReturnRows(sqlmock.NewRows([]string{"status"}))
+	allowed, err := CrossAccountAllowed(testTenant)
+	require.NoError(t, err)
+	assert.True(t, allowed, "no row means cross-account access stays on")
+
+	crossAccountCache.Clear()
+	pkgMockDB.ExpectQuery(tenantQuery).WithArgs(FeatureCrossAccountAccess, testTenant).
+		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow("disabled"))
+	allowed, err = CrossAccountAllowed(testTenant)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+	require.NoError(t, pkgMockDB.ExpectationsWereMet())
+}
+
+func TestCrossAccountAllowedFor_ResolvesTenantFromAccount(t *testing.T) {
+	restore := StubCrossAccountReader(func(tenant string) (bool, error) { return tenant != testTenant, nil })
+	defer restore()
+	prev := accountTenantReader
+	reads := 0
+	accountTenantReader = func(string) (string, error) { reads++; return testTenant, nil }
+	defer func() { accountTenantReader = prev; accountTenantCache.Clear() }()
+
+	allowed, err := CrossAccountAllowedFor("", testAccount)
+	require.NoError(t, err)
+	assert.False(t, allowed, "the account's own tenant decides")
+	_, _ = CrossAccountAllowedFor("", testAccount)
+	assert.Equal(t, 1, reads, "the account's tenant is cached")
+
+	accountTenantReader = func(string) (string, error) { return "", errors.New("no row") }
+	_, err = CrossAccountAllowedFor("", "unknown-account")
+	require.ErrorContains(t, err, "no row", "refuses when the tenant cannot be found, keeping the lookup error")
 }

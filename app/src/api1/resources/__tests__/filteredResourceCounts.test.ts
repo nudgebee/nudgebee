@@ -1,6 +1,9 @@
-import { buildFilteredResourceCountsWhere } from '../index';
+import apiResources, { buildFilteredResourceCountsWhere } from '../index';
+import { queryGraphQL } from '@lib/HttpService';
 
-jest.mock('@lib/HttpService', () => ({ queryGraphQL: jest.fn(), gqlStringify: jest.fn() }));
+// Real gqlStringify: the assertion below reads the query text the app actually sends
+// (GraphQL object literal, unquoted keys), not a stand-in serializer's format.
+jest.mock('@lib/HttpService', () => ({ ...jest.requireActual('@lib/HttpService'), queryGraphQL: jest.fn() }));
 jest.mock('@lib/contexts', () => ({ getGlobalStartDate: jest.fn(), getGlobalEndDate: jest.fn() }));
 jest.mock('@lib/budget', () => ({ getBudgetExpectedMonthlyExpense: jest.fn() }));
 
@@ -65,6 +68,27 @@ it('keeps unmapped services on the deny-list, without snapshots or IOPS charges'
   expect(countFor(rows, 'AWSLambda')).toBe(5);
 });
 
-it('never counts inactive rows', () => {
+it('never counts deleted rows', () => {
   expect(countFor([{ service: 'AmazonEC2', type: 'compute-instance', status: 'Deleted', rows: 3 }], 'AmazonEC2')).toBe(0);
+});
+
+// #40580: the tile said 17 Compute Instances while the Compute Engine tab said 21
+// (Running 17, Stopped 4). A stopped instance is Inactive, not Deleted, so it has to
+// be counted — otherwise the tile disagrees with the list it navigates to.
+it('counts stopped instances, so the tile matches the Compute Engine tab', () => {
+  const rows: Row[] = [
+    { service: 'Compute Engine', type: 'compute.googleapis.com/Instance', status: 'Active', rows: 17 },
+    { service: 'Compute Engine', type: 'compute.googleapis.com/Instance', status: 'Inactive', rows: 4 },
+    { service: 'Compute Engine', type: 'compute.googleapis.com/Instance', status: 'Deleted', rows: 9 },
+  ];
+  expect(countFor(rows, 'Compute Engine')).toBe(21);
+});
+
+// The Services tab 'Resources' column reads the same view through a different
+// entry point, so its default status scope has to be the live-inventory one too.
+it('scopes the Services tab resource count to Active + Inactive by default', async () => {
+  (queryGraphQL as jest.Mock).mockResolvedValue({ data: { data: {} } });
+  await apiResources.getResourceGroupings(10, 0, { account_id: 'acct' });
+  const sentQuery = (queryGraphQL as jest.Mock).mock.calls[0][0];
+  expect(sentQuery).toContain('resource_status:{_in:["Active","Inactive"]}');
 });

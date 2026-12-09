@@ -1,4 +1,4 @@
-import { useRef, useState, type ElementType } from 'react';
+import React, { useRef, useState, type ElementType } from 'react';
 import { Box, Typography } from '@mui/material';
 import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalanceWalletOutlined';
 import StorageOutlinedIcon from '@mui/icons-material/StorageOutlined';
@@ -10,25 +10,34 @@ import { Trend } from '@ui/Trend';
 import { Chip } from '@ui/Chip';
 import { Skeleton } from '@ui/Skeleton';
 import { Stat } from '@ui/Stat';
+import { formatDataThrough, monthNames, samePeriodCaption } from '@api1/spend-windows';
 import { type AccountSummary, type MainCategory } from './insights';
 
 // ─── Cost data types ──────────────────────────────────────────────────────
 
 export interface CurrencyCostSummary {
+  /** ISO code ("USD"); blocks are per currency, never per symbol. */
+  currency: string;
   currencySymbol: string;
   accountNames: string[];
+  /** Latest final billing day among the block's accounts; null before any day of this month is final. */
+  dataThrough: string | null;
+  /** Earliest final billing day among them; differs from dataThrough when accounts lag each other. */
+  firstDataThrough: string | null;
   mtd: number;
-  prevMonth: number;
-  projected: number;
+  lastMonth: number;
+  projected: number | null;
   ytd: number;
-  mtdChange: number;
-  projectedChange: number;
+  /** vs the same days of last month; null when there is nothing to compare. */
+  mtdChange: number | null;
+  /** Projected month end vs last month's close. */
+  projectedChange: number | null;
 }
 
 export interface AccountCost {
   mtd: number;
-  change: number;
-  projected: number;
+  change: number | null;
+  projected: number | null;
   currencySymbol: string;
 }
 
@@ -91,6 +100,17 @@ const OverviewHeader = (
   </Box>
 );
 
+// ─── Rail figure styles ─────────────────────────────────────────────────────
+
+const VALUE_SX = { fontSize: ds.text.title, fontWeight: ds.weight.semibold, color: ds.gray[700] };
+const MUTED_VALUE_SX = { fontSize: ds.text.body, fontWeight: ds.weight.medium, color: ds.gray[500] };
+
+const Caption = ({ children }: { children: React.ReactNode }) => (
+  <Typography component='span' sx={{ fontSize: ds.text.caption, color: ds.gray[500] }}>
+    {children}
+  </Typography>
+);
+
 const PaneHeader = ({ costByCurrency, costLoading }: { costByCurrency?: CurrencyCostSummary[]; costLoading?: boolean }) => {
   if (costLoading) {
     return (
@@ -111,13 +131,13 @@ const PaneHeader = ({ costByCurrency, costLoading }: { costByCurrency?: Currency
 
   if (!costByCurrency || costByCurrency.length === 0) return null;
 
-  const SYMBOL_TO_NAME: Record<string, string> = { '₹': 'INR', $: 'USD' };
+  const months = monthNames();
 
   return (
     <Box sx={{ mb: ds.space[4] }}>
       <Card size='md' elevation='flat' header={OverviewHeader}>
         {costByCurrency.map((summary, idx) => (
-          <Box key={summary.currencySymbol}>
+          <Box key={summary.currency}>
             {idx > 0 && <Divider sx={{ my: ds.space[4] }} />}
             {costByCurrency.length > 1 && (
               <CustomTooltip title={summary.accountNames.join(', ')} placement='top'>
@@ -132,54 +152,87 @@ const PaneHeader = ({ costByCurrency, costLoading }: { costByCurrency?: Currency
                     display: 'inline-block',
                   }}
                 >
-                  {SYMBOL_TO_NAME[summary.currencySymbol] || summary.currencySymbol} &middot; {summary.accountNames.length} account
+                  {summary.currency} &middot; {summary.accountNames.length} account
                   {summary.accountNames.length !== 1 ? 's' : ''}
                 </Typography>
               </CustomTooltip>
             )}
             <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', columnGap: ds.space[5], rowGap: ds.space[3] }}>
               <Stat
-                label='Month to Date'
+                label='Month to date'
                 size='sm'
                 value={
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[1] }}>
-                    <Box component='span' sx={{ fontSize: ds.text.title, fontWeight: ds.weight.semibold, color: ds.gray[700] }}>
-                      {formatCurrency(summary.mtd, summary.currencySymbol)}
+                  summary.dataThrough ? (
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[1] }}>
+                      <Box component='span' sx={VALUE_SX}>
+                        {formatCurrency(summary.mtd, summary.currencySymbol)}
+                      </Box>
+                      {summary.mtdChange !== null && summary.mtdChange !== 0 && (
+                        <Trend value={Math.abs(summary.mtdChange)} sign={summary.mtdChange > 0 ? -1 : 1} size='sm' />
+                      )}
                     </Box>
-                    {summary.mtdChange !== 0 && <Trend value={Math.abs(summary.mtdChange)} sign={summary.mtdChange > 0 ? -1 : 1} size='sm' />}
-                  </Box>
+                  ) : (
+                    <Box component='span' sx={MUTED_VALUE_SX}>
+                      No {months.current} data yet
+                    </Box>
+                  )
+                }
+                sub={
+                  <Caption>
+                    {summary.dataThrough
+                      ? samePeriodCaption(summary.dataThrough, summary.firstDataThrough || summary.dataThrough)
+                      : 'its first day counts once billing is final'}
+                  </Caption>
                 }
               />
               <Stat
-                label='Prev. Month'
+                label='Last month'
                 size='sm'
                 value={
-                  <Box component='span' sx={{ fontSize: ds.text.title, fontWeight: ds.weight.semibold, color: ds.gray[700] }}>
-                    {formatCurrency(summary.prevMonth, summary.currencySymbol)}
+                  <Box component='span' sx={VALUE_SX}>
+                    {formatCurrency(summary.lastMonth, summary.currencySymbol)}
                   </Box>
                 }
+                sub={<Caption>{months.last}, closed</Caption>}
               />
               <Stat
                 label='Projected'
                 size='sm'
                 value={
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[1] }}>
-                    <Box component='span' sx={{ fontSize: ds.text.title, fontWeight: ds.weight.semibold, color: ds.gray[700] }}>
-                      {formatCurrency(summary.projected, summary.currencySymbol)}
+                  summary.projected !== null ? (
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[1] }}>
+                      <Box component='span' sx={VALUE_SX}>
+                        {formatCurrency(summary.projected, summary.currencySymbol)}
+                      </Box>
+                      {summary.projectedChange !== null && summary.projectedChange !== 0 && (
+                        <Trend value={Math.abs(summary.projectedChange)} sign={summary.projectedChange > 0 ? -1 : 1} size='sm' />
+                      )}
                     </Box>
-                    {summary.projectedChange !== 0 && (
-                      <Trend value={Math.abs(summary.projectedChange)} sign={summary.projectedChange > 0 ? -1 : 1} size='sm' />
-                    )}
-                  </Box>
+                  ) : (
+                    <Box component='span' sx={MUTED_VALUE_SX}>
+                      —
+                    </Box>
+                  )
                 }
+                sub={<Caption>{summary.projected !== null ? `vs ${months.last}'s close` : 'needs one complete day'}</Caption>}
               />
               <Stat
-                label='Year to Date'
+                label='Year to date'
                 size='sm'
                 value={
-                  <Box component='span' sx={{ fontSize: ds.text.title, fontWeight: ds.weight.semibold, color: ds.gray[700] }}>
+                  <Box component='span' sx={VALUE_SX}>
                     {formatCurrency(summary.ytd, summary.currencySymbol)}
                   </Box>
+                }
+                sub={
+                  summary.dataThrough ? (
+                    <Caption>
+                      through{' '}
+                      {summary.firstDataThrough && summary.firstDataThrough !== summary.dataThrough
+                        ? `${formatDataThrough(summary.firstDataThrough)}–${formatDataThrough(summary.dataThrough)}`
+                        : formatDataThrough(summary.dataThrough)}
+                    </Caption>
+                  ) : undefined
                 }
               />
             </Box>

@@ -45,10 +45,11 @@ func TestBuildImageScanSpec_FsScanShape(t *testing.T) {
 	if len(spec.Command) != 1 || !strings.HasSuffix(spec.Command[0], "/trivy") {
 		t.Errorf("Command = %v; want the staged trivy binary run directly (no shell)", spec.Command)
 	}
-	// The trivy subcommand must be `fs`, never `image` (which would pull from the registry).
+	// The trivy subcommand must be `rootfs` (analyses compiled binaries such as
+	// Go; `fs` skips them), never `image` (which would pull from the registry).
 	cmd := strings.Join(spec.Command, " ") + " " + strings.Join(spec.Args, " ")
-	if !strings.Contains(cmd, "trivy fs") {
-		t.Errorf("Command/Args = %q; want a `trivy fs` rootfs scan", cmd)
+	if len(spec.Args) == 0 || spec.Args[0] != "rootfs" {
+		t.Errorf("Command/Args = %q; want a `trivy rootfs` scan", cmd)
 	}
 	if strings.Contains(cmd, "trivy image") || (len(spec.Args) > 0 && spec.Args[0] == "image") {
 		t.Errorf("Command/Args = %q; must not pull from the registry via `trivy image`", cmd)
@@ -66,6 +67,15 @@ func TestBuildImageScanSpec_FsScanShape(t *testing.T) {
 	for _, dir := range []string{imageScanVolumePath, "/tmp", "/proc", "/sys", "/dev", "/run"} {
 		if !argPairPresent(spec.Args, "--skip-dirs", dir) {
 			t.Errorf("Args = %v; want `--skip-dirs %s`", spec.Args, dir)
+		}
+	}
+
+	// `rootfs` reads JARs and then needs the Java DB, which the empty-cache Job
+	// can't fetch (--skip-java-db-update), so trivy exits 1. JAR/WAR/EAR must be
+	// skipped, as `fs` never read them.
+	for _, glob := range []string{"**/*.jar", "**/*.war", "**/*.ear"} {
+		if !argPairPresent(spec.Args, "--skip-files", glob) {
+			t.Errorf("Args = %v; want `--skip-files %s`", spec.Args, glob)
 		}
 	}
 

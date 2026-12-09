@@ -85,7 +85,11 @@ const renderPanel = (remediation, { resolutions = [], nbStatus = 'OPEN', ...rest
   return props;
 };
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  // A pick in flight is kept in sessionStorage per event: no test sees another's.
+  window.sessionStorage.clear();
+});
 
 const pending = () => new Promise(() => {});
 const sentOk = { data: { data: { ai_execute_investigation: { data: { query: 'q', status: 'QUEUED' } } } } };
@@ -270,6 +274,56 @@ describe('A. Where it stands', () => {
     );
     expect(headline()).toHaveTextContent('Couldn’t confirm the fix — the alert’s state could not be read');
     expect(headline()).not.toHaveTextContent('alert_state_unread');
+  });
+
+  it('refused for permission: the reason, the command to run, I ran it and Run again (#40734)', async () => {
+    apiKubernetes.executeRemediationCommand.mockResolvedValue({ status: 'Success' });
+    apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
+    const cmd = 'aws events disable-rule --name r1 --region us-east-1';
+    const reason =
+      'An error occurred (AccessDeniedException) when calling the DisableRule operation: User: arn:aws:sts::1:assumed-role/r is not authorized to perform: events:DisableRule';
+    const remediation = {
+      ...v6,
+      actions: [v6.actions[0], { ...v6.actions[1], execute_command: cmd, delivery: 'operator', delivery_retry: true }],
+      loop: ready,
+    };
+    const refused = {
+      ...run,
+      status: 'Failed',
+      type_reference_id: cmd,
+      data: {
+        ...run.data,
+        command: cmd,
+        tool: 'aws',
+        exit_code: 254,
+        refused: true,
+        refused_reason: reason,
+        error: `[account: prod-east]\n\n${reason}`,
+        followup: { verdict: 'not_fixed', verdict_reason: 'change_failed', verdict_at: '2026-10-22T20:15:00Z' },
+      },
+    };
+    render(<RemediationLoopPanel {...baseProps()} remediation={remediation} resolutions={[refused]} />);
+    expect(headline()).toHaveTextContent('Needs you — Nubi isn’t allowed to make this change');
+    expect(screen.getByTestId('remediation-loop-refused-reason')).toHaveTextContent('is not authorized to perform: events:DisableRule');
+    expect(where()).toHaveTextContent(cmd);
+
+    fireEvent.click(screen.getByTestId('remediation-loop-refused-mark-done'));
+    await waitFor(() =>
+      expect(apiKubernetes.executeRemediationCommand).toHaveBeenCalledWith(
+        'acc-1',
+        cmd,
+        'ev-1',
+        undefined,
+        'manual',
+        undefined,
+        'Live patch the Deployment',
+        {
+          planVersion: 'pv1',
+        }
+      )
+    );
+    fireEvent.click(screen.getByTestId('remediation-loop-refused-run-again'));
+    await waitFor(() => expect(apiAskNudgebee.aiGenerateInvestigate).toHaveBeenCalled());
   });
 
   it('Nubi ran nothing: "didn’t run it — see the reply in chat" with Try again, until the next action', async () => {
@@ -645,6 +699,38 @@ describe('C. Timeline (vertical stepper)', () => {
       .getAllByText(/./)
       .map((n) => n.textContent);
     expect(chips).toEqual(expect.arrayContaining(['+ Scale to 0 replicas', '+ Update image', '− Restore image']));
+  });
+
+  it('a step renamed in a re-check reads as reworded, not as one removed and one added', () => {
+    renderPanel(
+      {
+        ...v6,
+        version: 3,
+        generated_at: '2026-10-22T20:30:00Z',
+        actions: [
+          { action: 'implement-publisher-validation', title: 'Implement publishing validation in relay-server', kind: 'fix' },
+          { action: 'configure-alternate-exchange', title: 'Configure an alternate exchange', kind: 'fix' },
+        ],
+        revision: {
+          kind: 'recheck',
+          changes: [
+            'Reworded: implement-publisher-validation',
+            'Reworded: configure-alternate-exchange',
+            'Removed: configure-alternate-exchange-policy',
+          ],
+        },
+        loop: ready,
+      },
+      { resolutions: [{ ...run, created_at: '2026-10-22T20:13:00Z' }] }
+    );
+    const chips = within(screen.getByTestId('remediation-loop-timeline-plan-changes'))
+      .getAllByText(/./)
+      .map((n) => n.textContent);
+    // The marker leads: a chip is cut to its width, and the word "reworded" must survive the cut.
+    expect(chips[0]).toMatch(/^~ Reworded: Implement publishing/);
+    expect(chips[1]).toMatch(/^~ Reworded: Configure an alternate/);
+    expect(chips[2]).toBe('− Configure alternate exchange policy');
+    expect(chips).toHaveLength(3);
   });
 
   it('the attempt header names the option, else a short command summary', () => {
@@ -1892,6 +1978,47 @@ describe('Round 17: a PR attempt follows pr_lifecycle_state', () => {
     expect(screen.getByTestId('remediation-loop-pr-mark-fixed')).toBeInTheDocument();
   });
 
+  describe('merged: the alert’s firings since the merge, against how often it fired before', () => {
+    // Every 40 min from 08:00, 5 min each; the PR merged at 11:40.
+    const every40 = ['08:00', '08:40', '09:20', '10:00', '10:40', '11:20'].map((t, i) => ({
+      event_id: `f${i}`,
+      starts_at: Z(t),
+      ends_at: new Date(new Date(Z(t)).getTime() + 5 * 60000).toISOString(),
+    }));
+    const merged = pr({ pr_lifecycle_state: 'merged', status: 'Success', last_pr_check_at: Z('11:40') });
+    const at = (hhmm) => jest.spyOn(Date, 'now').mockReturnValue(new Date(Z(hhmm)).getTime());
+    const show = (firings) => renderPanel({ ...plan, loop: { ...ready, firings } }, { resolutions: [merged] });
+    afterEach(() => jest.restoreAllMocks());
+
+    it('quiet for three of its usual gaps: likely fixed, mark it fixed', () => {
+      at('16:40');
+      show(every40);
+      expect(headline()).toHaveTextContent('Likely fixed — quiet 5 h since the PR merged');
+      expect(where()).toHaveTextContent('Before the merge it fired about every 40 min.');
+      expect(where()).not.toHaveTextContent('already stopped');
+      expect(screen.getByTestId('remediation-loop-pr-mark-fixed')).toBeInTheDocument();
+    });
+    it('quiet, but not yet long enough to tell', () => {
+      at('12:10');
+      show(every40);
+      expect(headline()).toHaveTextContent('PR merged — quiet 30 min so far');
+    });
+    it('fired again after the merge: re-check, not mark fixed', () => {
+      at('13:00');
+      show([...every40, { event_id: 'f9', starts_at: Z('12:10'), ends_at: null }]);
+      expect(headline()).toHaveTextContent('PR merged, but the alert fired again 30 min later');
+      expect(where()).toHaveTextContent('The change may not be deployed yet, or it did not fix the cause.');
+      expect(screen.getByTestId('remediation-loop-pr-merged-recheck')).toBeInTheDocument();
+      expect(screen.queryByTestId('remediation-loop-pr-mark-fixed')).not.toBeInTheDocument();
+    });
+    it('already quiet long before the merge: says the quiet may not be the PR’s', () => {
+      at('20:00');
+      show(every40.slice(0, 3));
+      expect(headline()).toHaveTextContent('PR merged — quiet 8 h, but it had stopped before the merge');
+      expect(where()).toHaveTextContent('It had already stopped 2 h before the merge');
+    });
+  });
+
   it('with no state, the row status decides: in progress is open, Success merged, Failed closed', () => {
     const { unmount } = render(<RemediationLoopPanel {...baseProps()} remediation={plan} resolutions={[pr({})]} />);
     expect(step()).toHaveTextContent('· open');
@@ -2165,5 +2292,236 @@ describe("an option that runs the account's own automation (#42459)", () => {
       'Runs automation "Restart VM service" with host=vm-1, service=nginx'
     );
     expect(where()).not.toHaveTextContent('automation:wf-restart');
+  });
+});
+
+describe('the card across tab switches and its layout', () => {
+  it('a pick in flight survives the panel unmounting (switching tabs and back)', async () => {
+    apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
+    const props = baseProps();
+    const busy = { ...v6, loop: { ...ready, conversation_busy: true } };
+    const first = render(<RemediationLoopPanel {...props} remediation={{ ...v6, loop: ready }} />);
+    fireEvent.click(screen.getByTestId('remediation-loop-ask-option-2'));
+    await screen.findByTestId('remediation-loop-preparing-change');
+    first.unmount();
+    render(<RemediationLoopPanel {...props} remediation={busy} />);
+    expect(headline()).toHaveTextContent('Fixing: Live patch the Deployment');
+    expect(screen.queryByTestId('remediation-loop-ask-option-2')).not.toBeInTheDocument();
+  });
+
+  it('a pick whose send was still under way is not kept, and a kept one expires 30 minutes after it was made', async () => {
+    let resolveSend;
+    apiAskNudgebee.aiGenerateInvestigate.mockReturnValue(new Promise((r) => (resolveSend = r)));
+    const props = baseProps();
+    const first = render(<RemediationLoopPanel {...props} remediation={{ ...v6, loop: ready }} />);
+    fireEvent.click(screen.getByTestId('remediation-loop-ask-option-2'));
+    first.unmount();
+    resolveSend(sentOk);
+    render(<RemediationLoopPanel {...props} remediation={{ ...v6, loop: ready }} />);
+    expect(screen.getByTestId('remediation-loop-ask-option-2')).not.toBeDisabled();
+    const key = 'remediation-loop:ev-1:picked';
+    const old = Date.now() - 31 * 60 * 1000;
+    window.sessionStorage.setItem(key, JSON.stringify({ savedAt: old, value: { option: 2, planVersion: 'pv1', sending: false, at: old } }));
+    render(<RemediationLoopPanel {...props} remediation={{ ...v6, loop: { ...ready, conversation_busy: true } }} />);
+    expect(screen.getAllByTestId('remediation-loop-status').pop()).not.toHaveTextContent('Fixing');
+  });
+
+  it('a stored pick belongs to its event: another event shows its own options', async () => {
+    apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
+    const props = baseProps();
+    const busy = { ...v6, loop: { ...ready, conversation_busy: true } };
+    const first = render(<RemediationLoopPanel {...props} remediation={{ ...v6, loop: ready }} />);
+    fireEvent.click(screen.getByTestId('remediation-loop-ask-option-2'));
+    await screen.findByTestId('remediation-loop-preparing-change');
+    first.unmount();
+    render(<RemediationLoopPanel {...props} eventId='ev-2' remediation={busy} />);
+    expect(screen.getByTestId('remediation-loop-ask-option-2')).toBeInTheDocument();
+  });
+
+  it('opening another event in place shows that event’s card, and coming back shows the pick again', async () => {
+    apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
+    const props = baseProps();
+    const busy = { ...v6, loop: { ...ready, conversation_busy: true } };
+    const { rerender } = render(<RemediationLoopPanel {...props} remediation={{ ...v6, loop: ready }} />);
+    fireEvent.click(screen.getByTestId('remediation-loop-ask-option-2'));
+    await screen.findByTestId('remediation-loop-preparing-change');
+    rerender(<RemediationLoopPanel {...props} eventId='ev-2' remediation={busy} />);
+    expect(screen.queryByTestId('remediation-loop-preparing-change')).not.toBeInTheDocument();
+    rerender(<RemediationLoopPanel {...props} remediation={busy} />);
+    expect(headline()).toHaveTextContent('Fixing: Live patch the Deployment');
+  });
+
+  it('the spinner sits on the line saying what is under way, not before the headline', async () => {
+    apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
+    renderPanel({ ...v6, loop: ready });
+    fireEvent.click(screen.getByTestId('remediation-loop-ask-option-2'));
+    await screen.findByTestId('remediation-loop-preparing-change');
+    expect(within(screen.getByTestId('remediation-loop-where-detail')).getByTestId('remediation-loop-spinner')).toBeInTheDocument();
+    expect(headline().querySelector('.MuiCircularProgress-root')).toBeNull();
+  });
+});
+
+describe('a fix option checked against its repository', () => {
+  const change = (target) => ({
+    action: `change-${target}`,
+    kind: 'fix',
+    required_change: { where: 'code', target, change: 'x', repo: 'example-org/shop' },
+  });
+
+  it('says a path is not in the repository, and which other environments a one-environment change leaves out', () => {
+    renderPanel({
+      ...v6,
+      actions: [change('pkg/relay/publisher'), change('deploy/cart/values-dev.yaml'), change('pkg/queue')],
+      loop: {
+        ...ready,
+        option_repos: [
+          { option: 1, repo: 'https://github.com/example-org/shop', known: 'workload', target_found: false, target_ref: 'main' },
+          { option: 2, repo: 'https://github.com/example-org/shop', known: 'workload', other_envs: ['deploy/cart/values-prod.yaml'] },
+          { option: 3, repo: 'https://github.com/example-org/shop', known: 'workload' },
+        ],
+      },
+    });
+    expect(screen.getByTestId('remediation-loop-option-target-missing-1')).toHaveTextContent(
+      'Path not found in https://github.com/example-org/shop on main'
+    );
+    expect(screen.getByTestId('remediation-loop-raise-pr-1')).toBeInTheDocument();
+    expect(screen.getByTestId('remediation-loop-option-other-envs-2')).toHaveTextContent(
+      'Changes one environment only: deploy/cart/values-prod.yaml is not changed.'
+    );
+    expect(screen.queryByTestId('remediation-loop-option-target-missing-2')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('remediation-loop-option-target-missing-3')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('remediation-loop-option-other-envs-3')).not.toBeInTheDocument();
+  });
+});
+
+describe('steps in order (after)', () => {
+  // The dev AWS plan: six steps, each after the one before; step 1 was refused by the account's permissions.
+  const ids = ['instance-state', 'asg-term', 'rebalance', 'scheduled', 'spot-term', 'decommission'];
+  const awsPlan = {
+    root_cause: 'Legacy EventBridge rules still feed an orphaned queue',
+    plan_version: 'pv-aws',
+    version: 2,
+    generated_at: '2026-10-27T23:22:00Z',
+    actions: ids.map((id, i) => ({
+      action: id,
+      kind: 'fix',
+      title: `Disable rule ${id}`,
+      execute_command: `aws events disable-rule --name ${id}`,
+      ...(i ? { after: ids[i - 1] } : {}),
+    })),
+  };
+  const step1Failed = {
+    id: 'run-aws-1',
+    type: 'CommandExecution',
+    status: 'Failed',
+    created_at: '2026-10-27T23:26:00Z',
+    data: {
+      option: 1,
+      plan_version: 'pv-aws',
+      slot: 'execute',
+      command: 'aws events disable-rule --name instance-state',
+      followup: { verdict: 'not_fixed' },
+    },
+  };
+
+  it('a chain reads as numbered steps; only step 1 is offered while picking', () => {
+    renderPanel({ ...awsPlan, loop: ready });
+    expect(where()).toHaveTextContent('6 steps below, in order');
+    expect(screen.getByTestId('remediation-loop-option-1')).toHaveTextContent('Step 1 of 6 · Disable rule instance-state');
+    expect(screen.getByTestId('remediation-loop-option-2')).toHaveTextContent('Step 2 of 6 · Disable rule asg-term');
+    expect(screen.getByTestId('remediation-loop-option-note-2')).toHaveTextContent('after step 1');
+    expect(screen.getByTestId('remediation-loop-ask-option-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('remediation-loop-ask-option-2')).not.toBeInTheDocument();
+  });
+
+  it('step 1 not fixed: the card offers step 2 next, attempt 1 is step 1, the rest wait their turn', async () => {
+    apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
+    renderPanel({ ...awsPlan, loop: ready }, { resolutions: [step1Failed] });
+    expect(headline()).toHaveTextContent('Not fixed');
+    const next = screen.getByTestId('remediation-loop-next-step');
+    expect(next).toHaveTextContent('Next: step 2 of 6 — Disable rule asg-term');
+    expect(next).toHaveTextContent('aws events disable-rule --name asg-term');
+    expect(screen.getAllByTestId('remediation-loop-attempt-title')[0]).toHaveTextContent('Step 1 of 6 · Disable rule instance-state');
+    fireEvent.click(screen.getByTestId('remediation-loop-plan-toggle'));
+    expect(screen.getByTestId('remediation-loop-chosen')).toHaveTextContent('Step 1 of 6 · Disable rule instance-state');
+    expect(screen.getAllByTestId('remediation-loop-step').map((e) => e.textContent.split(' · ').pop())).toEqual([
+      'next',
+      'after step 2',
+      'after step 3',
+      'after step 4',
+      'after step 5',
+    ]);
+    expect(screen.queryByTestId('remediation-loop-not-chosen')).not.toBeInTheDocument();
+    fireEvent.click(within(next).getByTestId('remediation-loop-ask-option-2'));
+    await waitFor(() => expect(apiAskNudgebee.aiGenerateInvestigate).toHaveBeenCalled());
+    expect(apiAskNudgebee.aiGenerateInvestigate.mock.calls[0][0].remediation_pick).toMatchObject({ option: 2, plan_version: 'pv-aws', kind: 'run' });
+  });
+
+  it('once the next step is picked the card says it is being fixed, and the step cannot be sent twice', async () => {
+    apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
+    renderPanel({ ...awsPlan, loop: ready }, { resolutions: [step1Failed] });
+    fireEvent.click(within(screen.getByTestId('remediation-loop-next-step')).getByTestId('remediation-loop-ask-option-2'));
+    await waitFor(() => expect(headline()).toHaveTextContent('Fixing: Disable rule asg-term'));
+    expect(screen.queryByTestId('remediation-loop-next-step')).not.toBeInTheDocument();
+    expect(apiAskNudgebee.aiGenerateInvestigate).toHaveBeenCalledTimes(1);
+  });
+
+  it('a step refused for lack of permission is the person’s to run first: no next step until it is done', () => {
+    const refused = { ...step1Failed, data: { ...step1Failed.data, refused: true, refused_reason: 'not authorized to perform events:DisableRule' } };
+    renderPanel({ ...awsPlan, loop: ready }, { resolutions: [refused] });
+    expect(where().querySelector('[data-state]')).toHaveAttribute('data-state', 'refused');
+    expect(screen.queryByTestId('remediation-loop-next-step')).not.toBeInTheDocument();
+  });
+
+  it('no next step while the step is still being verified, nor once it fixed the alert', () => {
+    const props = baseProps();
+    const verifying = { ...step1Failed, status: 'Success', data: { ...step1Failed.data, followup: { hold_until: '2026-10-28T00:00:00Z' } } };
+    const { rerender } = render(<RemediationLoopPanel {...props} remediation={{ ...awsPlan, loop: ready }} resolutions={[verifying]} />);
+    expect(screen.queryByTestId('remediation-loop-next-step')).not.toBeInTheDocument();
+    const fixed = { ...verifying, data: { ...verifying.data, followup: { verdict: 'fixed' } } };
+    rerender(<RemediationLoopPanel {...props} remediation={{ ...awsPlan, loop: ready }} resolutions={[fixed]} />);
+    expect(headline()).toHaveTextContent('Likely fixed');
+    expect(screen.queryByTestId('remediation-loop-next-step')).not.toBeInTheDocument();
+  });
+
+  // The dev LLM churn plan: a silence (mitigation), then the code fix after it.
+  const churnPlan = {
+    root_cause: 'The cache key ignores the toolset',
+    plan_version: 'pv-churn',
+    version: 3,
+    generated_at: '2026-10-27T10:34:00Z',
+    actions: [
+      {
+        action: 'silence_alert',
+        kind: 'mitigation',
+        title: 'Silence the churn alert for 24 hours',
+        execute_command: 'amtool silence add alertname=Churn',
+      },
+      { action: 'fix_cache_key', kind: 'fix', title: 'Incorporate toolset fingerprint', after: 'silence_alert', execute_command: 'echo fix' },
+    ],
+  };
+
+  it('a silence leading a chain is labelled as buying time; the fix after it can be picked first', () => {
+    renderPanel({ ...churnPlan, loop: ready });
+    const first = screen.getByTestId('remediation-loop-option-1');
+    expect(first).toHaveTextContent('Step 1 of 2 · Silence the churn alert for 24 hours');
+    expect(first).toHaveTextContent('Buys time');
+    expect(screen.getByTestId('remediation-loop-option-2')).toHaveTextContent('Step 2 of 2 · Incorporate toolset fingerprint');
+    expect(screen.getByTestId('remediation-loop-option-2')).toHaveTextContent('Fix');
+    expect(screen.getByTestId('remediation-loop-ask-option-2')).toBeInTheDocument();
+  });
+
+  it('a silence that held bought time: the card offers the fix next, Resolve is secondary', () => {
+    const silenced = {
+      id: 'run-churn-1',
+      type: 'CommandExecution',
+      status: 'Success',
+      created_at: '2026-10-27T10:40:00Z',
+      data: { option: 1, plan_version: 'pv-churn', slot: 'execute', command: 'amtool silence add alertname=Churn', followup: { verdict: 'fixed' } },
+    };
+    renderPanel({ ...churnPlan, loop: ready }, { resolutions: [silenced] });
+    expect(headline()).toHaveTextContent('Bought time: Silence the churn alert for 24 hours');
+    expect(where()).toHaveTextContent('the cause is still there until the next step');
+    expect(screen.getByTestId('remediation-loop-next-step')).toHaveTextContent('Next: step 2 of 2 — Incorporate toolset fingerprint');
   });
 });

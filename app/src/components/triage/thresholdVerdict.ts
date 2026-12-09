@@ -126,6 +126,40 @@ export const appliedIsCurrent = (item?: ApplyStateCarrier | null): boolean => {
   return computedAt <= appliedAt;
 };
 
+interface PRStateCarrier {
+  apply_status?: string | null;
+  pr_url?: string | null;
+  resolution_status?: string | null;
+  resolution_message?: string | null;
+}
+
+export interface PROutcome {
+  prURL?: string;
+  status: string;
+  statusMessage?: string;
+}
+
+/** The PR resolution states that have a display of their own in PRLink. */
+const KNOWN_PR_STATUSES = ['Failed', 'InProgress', 'Success'];
+
+/**
+ * What became of a raised PR, for every place that shows it. apply_status stays "pending" after
+ * Raise PR whatever happens to the PR, so the outcome comes from its resolution. A pending row
+ * with no resolution left, or one we can't name, is "Unknown": nothing says what happened to it.
+ */
+export const prOutcomeOf = (item?: PRStateCarrier | null): PROutcome | null => {
+  if (item?.apply_status !== 'pending') {
+    return null;
+  }
+  const prURL = item.pr_url || undefined;
+  const status = item.resolution_status || '';
+  return {
+    prURL,
+    status: prURL || KNOWN_PR_STATUSES.includes(status) ? status : 'Unknown',
+    statusMessage: item.resolution_message || undefined,
+  };
+};
+
 /** Whether a recommendation changes how long the rule waits before it fires. */
 export const changesWait = (recType?: string | null): boolean => recType === 'increase_duration' || recType === 'tune_both';
 

@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"nudgebee/llm/audit"
+	"nudgebee/llm/cloud"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
@@ -259,6 +260,9 @@ func authorizeWorkspaceRequest(c *gin.Context, requestedAccountId string, tracer
 	if claims.TargetAccountId != "" {
 		c.Set("workspace_allowed_target", claims.TargetAccountId)
 	}
+	if claims.ConversationId != "" {
+		c.Set("workspace_conversation_id", claims.ConversationId)
+	}
 	return ctx, nil
 }
 
@@ -493,6 +497,11 @@ func handleWorkspaceExecute(c *gin.Context, tracer trace.Tracer, meter metric.Me
 			c.JSON(http.StatusForbidden, gin.H{"error": "workspace token does not permit the selected target"})
 			return
 		}
+		if err := recordWorkspaceTarget(c, tools.ConversationTargetAccount, plan.TargetAccountID); err != nil {
+			writeWorkspaceHandlerAudit(ctx, plan.Request, toolName, plan.TargetAccountID, false)
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": errWorkspaceTargetNotRecorded})
+			return
+		}
 		result, executeErr := handler.Execute(ctx, toolCtx, plan)
 		writeWorkspaceHandlerAudit(ctx, plan.Request, toolName, plan.TargetAccountID, executeErr == nil)
 		c.JSON(workspaceExecuteReply(result, executeErr))
@@ -523,10 +532,33 @@ func handleWorkspaceExecute(c *gin.Context, tracer trace.Tracer, meter metric.Me
 		c.JSON(http.StatusForbidden, gin.H{"error": "workspace token does not permit the selected target"})
 		return
 	}
+	recordErr := recordWorkspaceTarget(c, tools.ConversationTargetAccount, targetAccountId)
+	if recordErr == nil && workspaceIntegrationJobs[relayJob] {
+		recordErr = recordWorkspaceTarget(c, tools.ConversationTargetIntegration, toolCtx.ToolConfig.Id)
+	}
+	if recordErr != nil {
+		writeWorkspaceExecuteAudit(ctx, req, toolName, targetAccountId, false)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errWorkspaceTargetNotRecorded})
+		return
+	}
 	result, err := tools.ExecuteContainerJob(toolCtx, relayJob, req.Command, targetAccountId, req.Arguments, true)
 	writeWorkspaceExecuteAudit(ctx, req, toolName, targetAccountId, err == nil)
 	c.JSON(workspaceExecuteReply(result, err))
 }
+
+// errWorkspaceTargetNotRecorded is returned instead of running a command whose
+// target could not be recorded on its conversation.
+const errWorkspaceTargetNotRecorded = "Nudgebee could not record which account or integration this command uses, so it was not run; try again"
+
+// recordWorkspaceTarget records that the conversation running this command
+// used a target, before the command is sent; the command must not run when it
+// fails. Tokens issued without a conversation (code analysis) record nothing.
+func recordWorkspaceTarget(c *gin.Context, kind, targetID string) error {
+	return recordConversationTarget(c.GetString("workspace_conversation_id"), kind, targetID, tools.ConversationTargetViaWorkspace)
+}
+
+// recordConversationTarget is replaced in tests, which have no database.
+var recordConversationTarget = tools.RecordConversationTarget
 
 func writeWorkspaceHandlerAudit(ctx *security.RequestContext, req WorkspaceExecuteRequest, toolName, targetAccountId string, success bool) {
 	// Cloud-collector owns cloud-command outcome auditing. Retain the existing
@@ -915,20 +947,62 @@ const workspaceAgentNotConnectedReply = "agent not connected: the Nudgebee agent
 // reads as an infrastructure fault; the agent's own reason (a read-only
 // allowlist, an unregistered action) is what it needs to see.
 //
+// So is output over the size limit (#42521), but with no result: the shim
+// prints a result to stdout, into the command's pipe or file, and the error to
+// stderr. Its message says how to get the answer with a command that prints less.
+//
 // A cluster whose agent is not connected is answered the same way. Read as an
 // infrastructure fault, the bare relay error led investigations to retry on
 // every other cluster the workspace could reach (#37223).
 func workspaceExecuteReply(result any, err error) (int, gin.H) {
 	var exitErr *tools.RelayCommandExitError
 	if errors.As(err, &exitErr) {
-		return http.StatusOK, gin.H{"result": result, "error": exitErr.Error()}
+		code := exitErr.ExitCode
+		if code == 0 {
+			code = 1
+		}
+		return http.StatusOK, gin.H{
+			"status":    "failed",
+			"exit_code": code,
+			"error":     exitErr.Error(),
+			"result":    result,
+		}
 	}
 	var refusedErr *tools.RelayCommandRefusedError
 	if errors.As(err, &refusedErr) {
-		return http.StatusOK, gin.H{"result": result, "error": refusedErr.Error()}
+		return http.StatusOK, gin.H{
+			"status":    "failed",
+			"exit_code": 1,
+			"error":     refusedErr.Error(),
+			"result":    result,
+		}
+	}
+	// Commands llm-server's policy blocks and cloud commands cloud-collector
+	// refuses (for example credentials it cannot assume) fail the command with
+	// the reason as output, not the shim's "Server returned 500" wrapper. A
+	// gateway status (502 and up) means cloud-collector was unreachable and
+	// stays a server error. No result: the shim prints one to stdout, into
+	// the command's pipe; it prints error to stderr and exits 1.
+	var blockedErr *tools.CommandBlockedError
+	var cloudRefusedErr *cloud.ExecutorRefusedError
+	if errors.As(err, &blockedErr) || (errors.As(err, &cloudRefusedErr) && cloudRefusedErr.StatusCode < http.StatusBadGateway) {
+		return http.StatusOK, gin.H{
+			"status":    "failed",
+			"exit_code": 1,
+			"error":     err.Error(),
+		}
+	}
+	var tooLargeErr *tools.RelayOutputTooLargeError
+	if errors.As(err, &tooLargeErr) {
+		return http.StatusOK, gin.H{"error": tooLargeErr.Error()}
 	}
 	if err != nil && strings.Contains(err.Error(), "agent not connected") {
-		return http.StatusOK, gin.H{"result": workspaceAgentNotConnectedReply, "error": err.Error()}
+		return http.StatusOK, gin.H{
+			"status":    "failed",
+			"exit_code": 1,
+			"result":    workspaceAgentNotConnectedReply,
+			"error":     err.Error(),
+		}
 	}
 	if err != nil {
 		return http.StatusInternalServerError, gin.H{"error": err.Error(), "result": result}

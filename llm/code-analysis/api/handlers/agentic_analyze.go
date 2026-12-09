@@ -348,15 +348,20 @@ type AnalysisResult struct {
 	// Additive & backward-compatible in the same way as FollowupUnresolved: an
 	// older cron ignores it, and an older agent that never emits it makes the
 	// merge a no-op. Only set on the PR-followup path.
-	AddressedComments  []agents.AddressedComment `json:"addressed_comments,omitempty"`
-	FilesModified      any                       `json:"files_modified,omitempty"`      // List of files the fixer changed
-	VerificationPassed any                       `json:"verification_passed,omitempty"` // Whether lint/build passed
-	PRCreationStatus   string                    `json:"pr_creation_status,omitempty"`  // success, skipped, failed
-	PRCreationReason   string                    `json:"pr_creation_reason,omitempty"`  // Why PR was skipped/failed
-	Review             map[string]any            `json:"review,omitempty"`              // Review agent feedback, issues, syntax errors
-	BuildVerification  map[string]any            `json:"build_verification,omitempty"`  // Lint/build command results
-	Verification       map[string]any            `json:"verification,omitempty"`        // Harness-run tri-state verdict (verified|unverified|failed) with verbatim evidence
-	FailureSummary     string                    `json:"failure_summary,omitempty"`     // Human-readable summary when pipeline fails
+	AddressedComments []agents.AddressedComment `json:"addressed_comments,omitempty"`
+	// FollowupInputOutcomes and FollowupStopReason feed the per-input outcome
+	// metric and tag the run outcome metric. Additive: an api-server that does
+	// not read them ignores them.
+	FollowupInputOutcomes []agents.InputOutcome `json:"followup_input_outcomes,omitempty"`
+	FollowupStopReason    string                `json:"followup_stop_reason,omitempty"`
+	FilesModified         any                   `json:"files_modified,omitempty"`      // List of files the fixer changed
+	VerificationPassed    any                   `json:"verification_passed,omitempty"` // Whether lint/build passed
+	PRCreationStatus      string                `json:"pr_creation_status,omitempty"`  // success, skipped, failed
+	PRCreationReason      string                `json:"pr_creation_reason,omitempty"`  // Why PR was skipped/failed
+	Review                map[string]any        `json:"review,omitempty"`              // Review agent feedback, issues, syntax errors
+	BuildVerification     map[string]any        `json:"build_verification,omitempty"`  // Lint/build command results
+	Verification          map[string]any        `json:"verification,omitempty"`        // Harness-run tri-state verdict (verified|unverified|failed) with verbatim evidence
+	FailureSummary        string                `json:"failure_summary,omitempty"`     // Human-readable summary when pipeline fails
 }
 
 type AgenticAnalyzeResponse struct {
@@ -1548,6 +1553,12 @@ func (ah *AgenticAnalyzeHandler) createQueryConfigWithPath(req AgenticAnalyzeReq
 		config["repository_type"] = "remote"
 	}
 
+	// The caller knows which integration owns the repo; guessing from the URL
+	// only recognises gitlab.com, so a self-hosted GitLab would be driven with gh.
+	if req.GitRepository.Provider != "" {
+		config["git_provider"] = req.GitRepository.Provider
+	}
+
 	// Add recommendation metadata if provided
 	if req.RecommendationId != "" {
 		config["recommendation_id"] = req.RecommendationId
@@ -2108,6 +2119,8 @@ func followupAnalysisResult(req AgenticAnalyzeRequest, result *agents.PRFollowup
 	// no_op (every reply skipped as unverified), and that record is worth
 	// keeping either way.
 	agentResponse.AddressedComments = result.AddressedComments
+	agentResponse.FollowupInputOutcomes = result.InputOutcomes
+	agentResponse.FollowupStopReason = result.StopReason
 	if result.CommitHash != "" {
 		agentResponse.ExecutionSummary = fmt.Sprintf("Committed and pushed: %s", result.CommitHash)
 	}
@@ -2134,6 +2147,11 @@ func (ah *AgenticAnalyzeHandler) performFollowupAnalysis(ctx context.Context, cf
 	}
 
 	provider := req.GitRepository.Provider
+	if (provider == "" || provider == "github") && req.PRURL != "" {
+		if detected := string(gitprovider.DetectProvider(req.PRURL)); detected == "gitlab" {
+			provider = detected
+		}
+	}
 	if provider == "" {
 		provider = string(gitprovider.DetectProvider(req.PRURL))
 	}
@@ -2169,11 +2187,11 @@ func (ah *AgenticAnalyzeHandler) performFollowupAnalysis(ctx context.Context, cf
 		// git clone requires the target to not exist, so use a subdir of the temp dir
 		workspaceDir = fmt.Sprintf("%s/repo", tempDir)
 
-		// Clone the repository. InjectTokenIntoURL embeds the token (and picks the
+		// Clone the repository. InjectTokenIntoURLForProvider embeds the token (and picks the
 		// provider-appropriate username) so origin carries auth for the followup
 		// agent's subsequent pushes — the same shared primitive the orchestrator push
 		// path uses, so both PR flows authenticate identically.
-		cloneURL, urlErr := git.InjectTokenIntoURL(req.GitRepository.URL, gitToken)
+		cloneURL, urlErr := git.InjectTokenIntoURLForProvider(req.GitRepository.URL, gitToken, provider)
 		if urlErr != nil {
 			return nil, fmt.Errorf("refusing to clone an invalid repository URL for followup: %w", urlErr)
 		}
@@ -2186,10 +2204,14 @@ func (ah *AgenticAnalyzeHandler) performFollowupAnalysis(ctx context.Context, cf
 		cloneCmd := exec.CommandContext(ctx, "git", "clone", "--depth", "50", "--branch", branch, cloneURL, workspaceDir)
 		cloneOutput, cloneErr := cloneCmd.CombinedOutput()
 		if cloneErr != nil {
+			redactedOut := strings.TrimSpace(git.RedactURLCredentials(string(cloneOutput)))
 			// git echoes the clone URL back, which carries the token.
 			logger.Error(common.EventAnalysisFailure, "Failed to clone repo for followup", cloneErr, map[string]any{
-				"output": git.RedactURLCredentials(string(cloneOutput)),
+				"output": redactedOut,
 			})
+			if redactedOut != "" {
+				return nil, fmt.Errorf("failed to clone repo for followup: %w: %s", cloneErr, redactedOut)
+			}
 			return nil, fmt.Errorf("failed to clone repo for followup: %w", cloneErr)
 		}
 		logger.Log(common.EventStepComplete, "Cloned repo for followup", map[string]any{

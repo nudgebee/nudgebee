@@ -244,3 +244,51 @@ func TestNotifyProviderTransitions_FailedRecoveryPublishIsRetriedNextRun(t *test
 		t.Fatalf("want the recovery retried on the next run, got %v", recovered)
 	}
 }
+
+func sl1Failing(failingFor time.Duration) (map[string]ProviderConnectionStatus, []ProviderConnectionStatus) {
+	since := alertNow.Add(-failingFor).UTC().Format(time.RFC3339)
+	prev := map[string]ProviderConnectionStatus{"metrics": {ProviderType: "metrics", Provider: "sciencelogic", IntegrationId: "sl1-1", FailingSince: since}}
+	statuses := []ProviderConnectionStatus{{ProviderType: "metrics", Provider: "sciencelogic", IntegrationId: "sl1-1", IntegrationName: "Shared SL1", Error: "SL1 rejected the credentials (401)."}}
+	return prev, statuses
+}
+
+// One SL1 serves a service provider's customers: a failure seen on a customer's
+// cluster is told to the service provider's account, naming the cluster, and the
+// customer is never paged.
+func TestNotifyProviderTransitions_ScienceLogicGoesToTheServiceProvider(t *testing.T) {
+	prev, statuses := sl1Failing(10 * time.Minute)
+	published := stubAlertSeams(t, prev, nil)
+	origOwner := providerAlertOwner
+	providerAlertOwner = func(*security.RequestContext, string) (string, error) { return "owner-acct", nil }
+	t.Cleanup(func() { providerAlertOwner = origOwner })
+
+	acc := providerStatusAccount{AccountId: "customer-cluster", TenantId: "tenant-1", AccountName: "customer-eks"}
+	notifyProviderTransitions(security.NewRequestContextForSuperAdmin(nil, nil, nil), acc, statuses)
+
+	if len(*published) != 1 {
+		t.Fatalf("want one message, got %d", len(*published))
+	}
+	params := (*published)[0]["parameters"].(map[string]any)
+	if params["account_id"] != "owner-acct" {
+		t.Fatalf("SL1 notice must go to the service provider account, got %v", params["account_id"])
+	}
+	if body := params["message"].(string); !strings.Contains(body, "customer-eks") || !strings.Contains(body, "Shared SL1 (sciencelogic)") {
+		t.Fatalf("the notice must name the cluster and the integration:\n%s", body)
+	}
+}
+
+// With no service provider account set, nobody is told: the customer is never the
+// fallback recipient.
+func TestNotifyProviderTransitions_ScienceLogicWithoutOwnerTellsNobody(t *testing.T) {
+	prev, statuses := sl1Failing(10 * time.Minute)
+	published := stubAlertSeams(t, prev, nil)
+	origOwner := providerAlertOwner
+	providerAlertOwner = func(*security.RequestContext, string) (string, error) { return "", nil }
+	t.Cleanup(func() { providerAlertOwner = origOwner })
+
+	notifyProviderTransitions(security.NewRequestContextForSuperAdmin(nil, nil, nil),
+		providerStatusAccount{AccountId: "customer-cluster", TenantId: "tenant-1"}, statuses)
+	if len(*published) != 0 {
+		t.Fatalf("want no message, got %v", *published)
+	}
+}

@@ -69,6 +69,7 @@ type Recommendation struct {
 // scheduled, polled, fetched, persisted) without blocking on schema reverse
 // engineering. Each Phase 2b PR replaces one stub with the real parser using
 // fixtures captured from a real run against the dev cluster.
+
 var ScannerCatalog = map[string]Scanner{
 	"popeye_scan": {
 		Name: "popeye_scan",
@@ -153,22 +154,35 @@ var ScannerCatalog = map[string]Scanner{
 			// Nova "find" lists installed Helm releases and reports upgrade
 			// candidates. Mirrors playbooks/nudgebee_playbooks/helm_chart_upgrade.py.
 			//
+			// Secrets first; labels only when Secrets are forbidden. nova's
+			// default source is Helm's release Secrets, which needs list on
+			// secrets; the runner SA only has that when the agent opts in
+			// (runner.helmReleaseDiscovery, off by default), so on a default
+			// install that run fails with "secrets is forbidden". Only then
+			// does the script re-run with --release-source labels, which reads
+			// the helm.sh/chart label and meta.helm.sh/release-* annotations on
+			// workloads, services and configmaps and misses CRD-only and
+			// umbrella charts. Any other failure is NOT retried with labels: a
+			// smaller labels result would make Persist archive the charts only
+			// Secrets can see, and they would reopen on the next good run.
+			// Instead nova's error goes to stdout, the parse fails, and the
+			// previous recommendations stay as they were.
+			//
+			// The first run's stderr is captured (fd 3 carries its stdout
+			// through) so it never reaches the pod log on success.
+			//
 			// Nova has no --force-exit-zero (unlike popeye above): it calls
-			// klog.Exit on ANY error, including transient K8s
-			// "list: failed to list: stream error ... closed connection"
-			// failures while listing helm-release Secrets across all namespaces.
-			// With the agent-enforced BackoffLimit=0, that non-zero exit marks
-			// the Job Failed, which fires a customer-facing job_failure event for
-			// what is a retryable, internal scan (each run gets a fresh random
-			// name, so the events never dedup). Wrap in a shell that always exits
-			// 0 so a transient nova failure surfaces as an empty-stdout "no
-			// output" scan (logged, no recommendations) instead of a Failed Job.
-			// Successful runs still print the JSON report to stdout unchanged.
+			// klog.Exit on ANY error. With the agent-enforced BackoffLimit=0,
+			// that non-zero exit marks the Job Failed, which fires a
+			// customer-facing job_failure event for an internal scan (each run
+			// gets a fresh random name, so the events never dedup). The script
+			// always exits 0; a failed run leaves nova's klog line in the
+			// output, which ParseHelmChartUpgrade reports as the error.
 			return JobSpec{
 				NamePrefix:         "helm-chart-upgrade",
 				Image:              NovaImage(),
 				Command:            []string{"/bin/sh", "-c"},
-				Args:               []string{"./nova find; exit 0"},
+				Args:               []string{helmChartUpgradeScript},
 				ServiceAccount:     "{{SCANNER_SA}}",
 				TimeoutHintSeconds: 3000, // Robusta uses 50 minutes
 			}
@@ -203,7 +217,7 @@ const imageScanVolumePath = "/var/trivy-operator"
 //     ErrImagePull as terminal and RunScan deletes the Job and records the image
 //     unscannable;
 //   - an init container copies the trivy binary into a shared emptyDir, and the
-//     main container overrides its entrypoint to run `trivy fs /` against its own
+//     main container overrides its entrypoint to run `trivy rootfs /` against its own
 //     root filesystem. The target image's real entrypoint never executes.
 //
 // This needs zero registry credentials and works for any private registry, which
@@ -238,7 +252,10 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 		// ghcr) went from backoff-limit failures to ~5s exit-0 scans (154 / 357
 		// CVEs) under a 2Gi ceiling with this scoping.
 		Args: []string{
-			"fs",
+			// `rootfs`, not `fs`: `fs` reads package databases and lockfiles but
+			// never analyses compiled binaries, so Go (gobinary), Rust and similar
+			// findings were silently missing. `rootfs` analyses them too.
+			"rootfs",
 			"--scanners", "vuln",
 			// trivy >= 0.6x lists every installed package in the JSON by
 			// default; the parser only reads vulnerabilities, so keep the
@@ -252,6 +269,14 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 			"--skip-dirs", "/sys",
 			"--skip-dirs", "/dev",
 			"--skip-dirs", "/run",
+			// `rootfs` (unlike `fs`) analyses JAR/WAR/EAR files and then needs the
+			// Java DB, but the Job starts with an empty cache and passes
+			// --skip-java-db-update, so trivy exits 1 on any image containing a
+			// JAR ("Unable to initialize the Java DB"). `fs` never read these
+			// files, so skipping them keeps the previous coverage.
+			"--skip-files", "**/*.jar",
+			"--skip-files", "**/*.war",
+			"--skip-files", "**/*.ear",
 			"/",
 		},
 		// Root so trivy can read every file in the scanned rootfs. Pointer literal
@@ -346,3 +371,11 @@ func kubeBenchVolumeMounts() []map[string]any {
 	}
 	return out
 }
+
+// helmChartUpgradeScript runs nova against Helm's release Secrets and falls
+// back to label discovery only when that read is forbidden. See the
+// helm_chart_upgrade BuildSpec for why.
+const helmChartUpgradeScript = `{ err=$(./nova find 2>&1 1>&3); rc=$?; } 3>&1; ` +
+	`if [ "$rc" -ne 0 ]; then case "$err" in ` +
+	`*forbidden*) ./nova find --release-source labels ;; ` +
+	`*) printf '%s\n' "$err" ;; esac; fi; exit 0`

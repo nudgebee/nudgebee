@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"nudgebee/llm/common"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
@@ -391,8 +392,10 @@ func CloudReadRejection(ctx *security.RequestContext, accountId, provider, comma
 	if command == "" {
 		return "", errors.New("pass one cloud CLI command")
 	}
-	if hasUnquotedShellSyntax(command) || hasFileRedirection(command) {
-		return "", errors.New("run one command, without pipes, redirection or other shell syntax")
+	// hasShellExpansion: a variable expands inside double quotes too, so --query "'$NAME'" would print the
+	// workspace's environment.
+	if hasUnquotedShellSyntax(command) || hasFileRedirection(command) || hasShellExpansion(command) {
+		return "", errors.New("run one command, without pipes, redirection, variables or other shell syntax")
 	}
 	if why := cloudReadDenied(command); why != "" {
 		return "", errors.New(why)
@@ -412,8 +415,9 @@ func CloudReadRejection(ctx *security.RequestContext, accountId, provider, comma
 	return substrate.CloudCliTool, nil
 }
 
-// cloudReadDeniedFlags point the CLI at another identity, profile, endpoint or configuration, or read a local file.
-var cloudReadDeniedFlags = []string{"--endpoint-url", "--profile", "--impersonate-service-account", "--account", "--configuration", "--with-decryption", "--cli-input-json", "--cli-input-yaml"}
+// cloudReadDeniedFlags point the CLI at another identity, profile, endpoint or configuration, read a local file,
+// or print the signed request with its session token (aws --debug).
+var cloudReadDeniedFlags = []string{"--endpoint-url", "--profile", "--impersonate-service-account", "--account", "--configuration", "--with-decryption", "--cli-input-json", "--cli-input-yaml", "--debug"}
 
 // cloudReadDeniedCalls return credentials, secrets or tokens to the caller, change the CLI's identity or
 // configuration (a kubeconfig), or write local files. The CLIs' static rules class several of them as reads.
@@ -432,22 +436,60 @@ var cloudReadDeniedCalls = [][]string{
 	{"blob", "download"}, {"s3api", "get-object"}, {"s3", "cp"}, {"s3", "sync"},
 }
 
-// cloudReadDenied is why command is not sent although it may read, or "".
+// cloudReadDenied is why command is not sent although it may read, or "". It reads the command's words as the
+// shell passes them (quotes removed), so a quoted flag is still the flag.
 func cloudReadDenied(command string) string {
+	all, ok := splitShellWords(strings.TrimSpace(command))
+	if !ok {
+		return "the command could not be read word by word; it is not sent"
+	}
 	var words []string // the command's words that are not flags; a flag's value stays among them
-	for i, w := range strings.Fields(strings.ToLower(command)) {
-		name, _, _ := strings.Cut(w, "=")
-		if slices.Contains(cloudReadDeniedFlags, name) {
-			return fmt.Sprintf("%s points the CLI at another identity, endpoint or configuration, or decrypts a secret; it is not sent", name)
+	for i, w := range all {
+		if flag := deniedFlagIn(w, cloudReadDeniedFlags); flag != "" {
+			return fmt.Sprintf("%s points the CLI at another identity, endpoint or configuration, decrypts a secret or prints credentials; it is not sent", flag)
+		}
+		if why := localOrRemoteValue(all, i); why != "" {
+			return why
 		}
 		if i > 0 && !strings.HasPrefix(w, "-") {
-			words = append(words, w)
+			words = append(words, strings.ToLower(w))
 		}
 	}
 	for _, call := range cloudReadDeniedCalls {
 		if inOrder(words, call) {
 			return fmt.Sprintf("%q returns credentials or secrets, or changes the CLI's identity or configuration; it is not sent", strings.Join(call, " "))
 		}
+	}
+	return ""
+}
+
+// deniedFlagIn is the flag of denied that word names, exactly or abbreviated as the CLIs' parsers accept it
+// (aws takes --endpo for --endpoint-url), or "".
+func deniedFlagIn(word string, denied []string) string {
+	name, _, _ := strings.Cut(strings.ToLower(word), "=")
+	if !strings.HasPrefix(name, "--") || len(name) < 3 {
+		return ""
+	}
+	for _, flag := range denied {
+		if strings.HasPrefix(flag, name) {
+			return flag
+		}
+	}
+	return ""
+}
+
+// localOrRemoteValue is why words[i] makes the CLI read a value from somewhere else, or "": a local file (aws
+// file:// and fileb://, az @file), or for aws a URL it may fetch (cli_follow_urlparam), except an SQS queue's URL.
+func localOrRemoteValue(words []string, i int) string {
+	w, binary := strings.ToLower(words[i]), strings.ToLower(words[0])
+	switch {
+	case strings.Contains(w, "file://") || strings.Contains(w, "fileb://"),
+		binary == "az" && (strings.HasPrefix(w, "@") || strings.Contains(w, "=@") ||
+			len(w) > 2 && w[0] == '-' && w[1] != '-' && strings.Contains(w, "@")): // -n@file
+		return fmt.Sprintf("%q reads a local file; it is not sent", words[i])
+	case binary == "aws" && (strings.Contains(w, "http://") || strings.Contains(w, "https://")) &&
+		!strings.HasPrefix(w, "--queue-url=") && (i == 0 || strings.ToLower(words[i-1]) != "--queue-url"):
+		return fmt.Sprintf("%q is a URL the CLI may fetch; it is not sent", words[i])
 	}
 	return ""
 }
@@ -464,20 +506,261 @@ func inOrder(words, call []string) bool {
 	return next == len(call)
 }
 
+// strictCloudRead is one cloud CLI's strict read rule (ValidateCloudReadOnly).
+type strictCloudRead struct {
+	binary string
+	// reads are the commands it may run, each the exact words after the binary. They read what an alert is about
+	// and return no credentials, secrets, environment variables or user data. Exact commands, no prefixes:
+	// describe-*, show and list commands include ones that return a task's or function's environment (ecs
+	// describe-task-definition, lambda list-functions, gcloud run services list) or a VM's user data or startup
+	// script (ec2 describe-instance-attribute, gcloud compute instances describe, az vmss show). Nor a read whose scope
+	// a value cannot be held to (az monitor log-analytics query: any workspace id, cross-resource KQL).
+	reads []string
+	// flags, when set, are the flags each read may take besides commonFlags; any other flag is refused, so an
+	// option that changes what a command returns (az vm show --include-user-data) or where it reads (az --ids,
+	// gcloud --folder) is not sent. aws has none: its operations take no such option, and its global ones are
+	// cloudReadDeniedFlags.
+	flags       map[string][]string
+	commonFlags []string
+	// foreignValue is why a value names another subscription or project, or "".
+	foreignValue func(read, value string) string
+}
+
+// azGroupNameFlags name a resource in the account's own subscription.
+var azGroupNameFlags = []string{"-g", "--resource-group", "-n", "--name"}
+
+// gcpLocationFlags place a command in a region or zone.
+var gcpLocationFlags = []string{"--region", "--zone", "--location", "--global", "--regions", "--zones"}
+
+// strictCloudReads are the strict read rules, by tool.
+var strictCloudReads = map[string]strictCloudRead{
+	ToolExecuteAwsCliCommand: {binary: "aws", reads: []string{
+		"cloudwatch describe-alarms", "cloudwatch describe-alarm-history", "cloudwatch describe-alarms-for-metric",
+		"cloudwatch get-metric-data", "cloudwatch get-metric-statistics", "cloudwatch list-metrics",
+		"logs describe-log-groups", "logs describe-log-streams", "logs describe-metric-filters", "logs filter-log-events",
+		"logs get-log-events", "logs start-query", "logs get-query-results",
+		"ec2 describe-instances", "ec2 describe-instance-status", "ec2 describe-volumes", "ec2 describe-volume-status",
+		"ec2 describe-security-groups", "ec2 describe-network-interfaces", "ec2 describe-subnets", "ec2 describe-route-tables",
+		"ec2 describe-nat-gateways", "ec2 describe-vpcs", "ec2 describe-addresses",
+		"autoscaling describe-auto-scaling-groups", "autoscaling describe-scaling-activities", "autoscaling describe-policies",
+		"application-autoscaling describe-scalable-targets", "application-autoscaling describe-scaling-activities",
+		"application-autoscaling describe-scaling-policies",
+		"elbv2 describe-load-balancers", "elbv2 describe-target-groups", "elbv2 describe-target-health", "elbv2 describe-listeners",
+		"rds describe-db-instances", "rds describe-db-clusters", "rds describe-events", "rds describe-pending-maintenance-actions",
+		"ecs describe-clusters", "ecs describe-services", "ecs list-services", "ecs list-tasks",
+		"eks describe-cluster", "eks describe-nodegroup", "eks list-nodegroups",
+		"lambda get-function-concurrency", "lambda list-event-source-mappings", "lambda get-event-source-mapping",
+		"sqs get-queue-attributes", "sqs list-queues", "dynamodb describe-table",
+		"elasticache describe-cache-clusters", "elasticache describe-replication-groups",
+		"cloudtrail lookup-events", "health describe-events",
+	}},
+	ToolExecuteAzureCliCommand: azStrictReads(),
+	ToolExecuteGcpCliCommand:   gcpStrictReads(),
+}
+
+func azStrictReads() strictCloudRead {
+	flags := map[string][]string{
+		"monitor metrics list": {"-g", "--resource-group", "--resource", "--resource-type", "--resource-namespace", "--resource-parent",
+			"--metric", "--metrics", "--namespace", "--interval", "--start-time", "--end-time", "--offset", "--aggregation", "--filter",
+			"--dimension", "--top", "--orderby"},
+		"monitor metrics list-definitions": {"-g", "--resource-group", "--resource", "--resource-type", "--resource-namespace", "--namespace"},
+		"monitor metrics alert list":       {"-g", "--resource-group"},
+		"monitor metrics alert show":       azGroupNameFlags,
+		"monitor activity-log list": {"-g", "--resource-group", "--offset", "--start-time", "--end-time", "--max-events", "--status",
+			"--caller", "--correlation-id", "--namespace"},
+		"vm show":                          append([]string{"-d", "--show-details"}, azGroupNameFlags...),
+		"vm list":                          {"-g", "--resource-group", "-d", "--show-details"},
+		"vm get-instance-view":             azGroupNameFlags,
+		"vmss get-instance-view":           append([]string{"--instance-id"}, azGroupNameFlags...),
+		"aks show":                         azGroupNameFlags,
+		"aks list":                         {"-g", "--resource-group"},
+		"aks nodepool show":                append([]string{"--cluster-name"}, azGroupNameFlags...),
+		"aks nodepool list":                {"-g", "--resource-group", "--cluster-name"},
+		"webapp show":                      append([]string{"-s", "--slot"}, azGroupNameFlags...),
+		"webapp list":                      {"-g", "--resource-group"},
+		"functionapp show":                 append([]string{"-s", "--slot"}, azGroupNameFlags...),
+		"functionapp list":                 {"-g", "--resource-group"},
+		"appservice plan show":             azGroupNameFlags,
+		"sql server show":                  azGroupNameFlags,
+		"sql db show":                      append([]string{"-s", "--server"}, azGroupNameFlags...),
+		"sql db list":                      {"-g", "--resource-group", "-s", "--server"},
+		"postgres flexible-server show":    azGroupNameFlags,
+		"mysql flexible-server show":       azGroupNameFlags,
+		"cosmosdb show":                    azGroupNameFlags,
+		"redis show":                       azGroupNameFlags,
+		"storage account show":             azGroupNameFlags,
+		"servicebus queue show":            append([]string{"--namespace-name"}, azGroupNameFlags...),
+		"network lb show":                  azGroupNameFlags,
+		"network application-gateway show": azGroupNameFlags,
+		"network application-gateway show-backend-health": azGroupNameFlags,
+		"network nsg show":       azGroupNameFlags,
+		"network nic show":       azGroupNameFlags,
+		"network public-ip show": azGroupNameFlags,
+		"network vnet show":      azGroupNameFlags,
+	}
+	return strictCloudRead{binary: "az", reads: slices.Sorted(maps.Keys(flags)), flags: flags,
+		commonFlags: []string{"--query", "-o", "--output", "--only-show-errors"},
+		foreignValue: func(read, value string) string {
+			if strings.Contains(strings.ToLower(value), "/subscriptions/") {
+				return "a full resource id names its subscription; name the resource with -g and -n (az monitor metrics list: --resource <name> -g <group> --resource-type <type>)"
+			}
+			return ""
+		}}
+}
+
+func gcpStrictReads() strictCloudRead {
+	flags := map[string][]string{
+		"logging read":                                   {"--freshness", "--order"},
+		"monitoring policies list":                       nil,
+		"monitoring policies describe":                   nil,
+		"compute instance-groups managed list":           gcpLocationFlags,
+		"compute instance-groups managed describe":       gcpLocationFlags,
+		"compute instance-groups managed list-instances": gcpLocationFlags,
+		"compute backend-services list":                  gcpLocationFlags,
+		"compute backend-services describe":              gcpLocationFlags,
+		"compute backend-services get-health":            gcpLocationFlags,
+		"compute forwarding-rules list":                  gcpLocationFlags,
+		"compute forwarding-rules describe":              gcpLocationFlags,
+		"compute disks list":                             gcpLocationFlags,
+		"compute disks describe":                         gcpLocationFlags,
+		"compute operations list":                        gcpLocationFlags,
+		"container clusters list":                        gcpLocationFlags,
+		"container node-pools list":                      append([]string{"--cluster"}, gcpLocationFlags...),
+		"container operations list":                      gcpLocationFlags,
+		"sql instances list":                             nil,
+		"sql instances describe":                         nil,
+		"sql operations list":                            {"--instance"},
+		"redis instances list":                           gcpLocationFlags,
+		"redis instances describe":                       gcpLocationFlags,
+		"pubsub topics describe":                         nil,
+		"pubsub subscriptions list":                      nil,
+		"pubsub subscriptions describe":                  nil,
+	}
+	return strictCloudRead{binary: "gcloud", reads: slices.Sorted(maps.Keys(flags)), flags: flags,
+		commonFlags: []string{"--format", "--filter", "--limit", "--page-size", "--sort-by"},
+		foreignValue: func(read, value string) string {
+			if read != "logging read" && strings.Contains(strings.ToLower(value), "projects/") ||
+				strings.HasPrefix(read, "sql ") && strings.Contains(value, ":") { // project:instance
+				return "a resource path names its project; name the resource alone"
+			}
+			return ""
+		}}
+}
+
+// ValidateCloudReadOnly reports why command is not a strict read for the cloud CLI tool named: one command of
+// that CLI, one of its strictCloudReads first, only that read's flags where the CLI has a flag list, with no
+// shell syntax or variables, no local file read, no value naming another subscription or project, and no flag
+// that changes the CLI's identity or endpoint or prints credentials. NudgeBee runs a cloud CLI command with no
+// one to confirm it (the follow-up check, a re-check condition) only when this returns nil.
+func ValidateCloudReadOnly(tool, command string) error {
+	rule, ok := strictCloudReads[tool]
+	if !ok {
+		return fmt.Errorf("%s has no strict reads", tool)
+	}
+	command = strings.TrimSpace(command)
+	if hasUnquotedShellSyntax(command) || hasFileRedirection(command) || hasShellExpansion(command) {
+		return fmt.Errorf("%s: run one %s command, without pipes, redirection, variables or other shell syntax", rule.binary, rule.binary)
+	}
+	if why := cloudReadDenied(command); why != "" {
+		return fmt.Errorf("%s: %s", rule.binary, why)
+	}
+	words, ok := splitShellWords(command)
+	if !ok || len(words) < 2 || words[0] != rule.binary {
+		return fmt.Errorf("%s: not a single %s command", rule.binary, rule.binary)
+	}
+	if strings.HasPrefix(words[1], "-") {
+		return fmt.Errorf("%s: put the command first (%s %s ..., then its flags)", rule.binary, rule.binary, rule.reads[0])
+	}
+	if helpOnly(words) {
+		return nil // prints the command's usage, so a plan's command can be written right; calls no API
+	}
+	var group []string // the allowed commands in the command's first word's group
+	for _, read := range rule.reads {
+		path := strings.Fields(read)
+		if len(words) > len(path) && slices.Equal(words[1:1+len(path)], path) {
+			return rule.checkArgs(read, words[1+len(path):])
+		}
+		if path[0] == words[1] {
+			group = append(group, read)
+		}
+	}
+	if len(group) == 0 {
+		var groups []string
+		for _, read := range rule.reads {
+			if g, _, _ := strings.Cut(read, " "); !slices.Contains(groups, g) {
+				groups = append(groups, g)
+			}
+		}
+		slices.Sort(groups)
+		return fmt.Errorf("%s: %q is not one this check reads; it reads %s", rule.binary, words[1], strings.Join(groups, ", "))
+	}
+	return fmt.Errorf("%s: this is not a read this check runs; for %s it runs %s", rule.binary, words[1], strings.Join(group, ", "))
+}
+
+// checkArgs is why read's arguments are refused, or nil: a flag not on its list (where the CLI has one), or a
+// value naming another subscription or project. A flag's value is any word that is not a flag.
+func (rule strictCloudRead) checkArgs(read string, args []string) error {
+	for _, arg := range args {
+		if rule.flags != nil && strings.HasPrefix(arg, "-") {
+			name, _, _ := strings.Cut(arg, "=")
+			if !slices.Contains(rule.commonFlags, name) && !slices.Contains(rule.flags[read], name) {
+				allowed := append(slices.Clone(rule.flags[read]), rule.commonFlags...)
+				return fmt.Errorf("%s: %s is not a flag this check allows on %s %s; it allows %s", rule.binary, name, rule.binary, read, strings.Join(allowed, ", "))
+			}
+		}
+		if rule.foreignValue != nil {
+			if why := rule.foreignValue(read, arg); why != "" {
+				return fmt.Errorf("%s: %q: %s; this check reads only the alert's own account", rule.binary, arg, why)
+			}
+		}
+	}
+	return nil
+}
+
+// helpOnly reports whether words ask only for a command's usage: az or gcloud, the command's words, then --help or
+// -h, and no other flag. Not aws: its help is a positional word, which a command such as configure set takes as a
+// value.
+func helpOnly(words []string) bool {
+	last := words[len(words)-1]
+	if words[0] == "aws" || last != "--help" && last != "-h" {
+		return false
+	}
+	for _, w := range words[1 : len(words)-1] {
+		if strings.HasPrefix(w, "-") {
+			return false
+		}
+	}
+	return true
+}
+
+// strictKubectlRule tells the model how to get the same evidence within the follow-up check's rule, so a refused
+// call is rewritten rather than retried.
+const strictKubectlRule = "This check runs one kubectl read of the alert's own cluster per call (get, describe, logs, events, top, " +
+	"rollout status or history), with no pipes, chains or redirection. Filter with kubectl itself: -l or --field-selector to " +
+	"choose objects, -o jsonpath='{.items[0:10].metadata.name}' or -o custom-columns=... to shape and limit the output, " +
+	"--sort-by, --no-headers, and --tail for logs. Make several reads as separate calls in the same turn. kubectl exec and " +
+	"writes are not run here"
+
 // readOnlyCheckRefusal is why kubectl_execute or a cloud CLI tool refuses a call in the follow-up check
 // (NBQueryConfig.StrictReadOnly), or nil: nobody can approve there, so only strict kubectl reads of the
-// account's own cluster run. Cloud CLIs fail closed: no deny-list covers every call that returns a secret.
+// account's own cluster and strict cloud reads of its own cloud account (ValidateCloudReadOnly) run.
 func readOnlyCheckRefusal(ctx core.NbToolContext, tool string, input core.NBToolCallRequest) error {
 	if !ctx.QueryConfig.StrictReadOnly {
 		return nil
 	}
-	if tool != ToolExecuteKubectlCommand {
-		return errors.New("read-only check: the cloud CLI is not available here; use the metrics and event tools")
+	if tool == ToolExecuteKubectlCommand {
+		if v, _ := input.Arguments["cluster"].(string); strings.TrimSpace(v) != "" {
+			return errors.New(`read-only check: omit "cluster"; this check reads only the alert's own cluster`)
+		}
+		if err := ValidateKubectlReadOnly(strings.TrimSpace(input.Command)); err != nil {
+			return fmt.Errorf("read-only check: %w. %s", err, strictKubectlRule)
+		}
+		return nil
 	}
-	if v, _ := input.Arguments["cluster"].(string); strings.TrimSpace(v) != "" {
-		return errors.New(`read-only check: omit "cluster"; this check reads only the alert's own cluster`)
+	if RequestedCloudAccount(input.Arguments) != "" {
+		return errors.New(`read-only check: omit "account"; this check reads only the alert's own cloud account`)
 	}
-	if err := ValidateKubectlReadOnly(strings.TrimSpace(input.Command)); err != nil {
+	if err := ValidateCloudReadOnly(tool, input.Command); err != nil {
 		return fmt.Errorf("read-only check: %w", err)
 	}
 	return nil

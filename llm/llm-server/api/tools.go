@@ -507,7 +507,7 @@ func toolUpdateVisibility(c *gin.Context, context *security.RequestContext, payl
 		return
 	}
 	if err := core.SetCustomToolVisibility(context, request.Id, request.Visibility, request.AccountIds, request.TargetAccountId); err != nil {
-		c.JSON(400, BuildApiResponse(nil, []error{err}))
+		respondError(c, err, "tools: request failed")
 		return
 	}
 	c.JSON(200, BuildApiResponse(map[string]any{"status": "ok"}, nil))
@@ -520,7 +520,7 @@ func toolUpdateAccountOverride(c *gin.Context, context *security.RequestContext,
 		return
 	}
 	if err := core.SetCustomToolAccountSwitch(context, request.Id, request.AccountId, request.Enabled); err != nil {
-		c.JSON(400, BuildApiResponse(nil, []error{err}))
+		respondError(c, err, "tools: request failed")
 		return
 	}
 	c.JSON(200, BuildApiResponse(map[string]any{"status": "ok"}, nil))
@@ -534,7 +534,7 @@ func toolListAccountOverrides(c *gin.Context, context *security.RequestContext, 
 	}
 	resp, err := core.ListCustomToolAccountSwitches(context, id)
 	if err != nil {
-		c.JSON(400, BuildApiResponse(nil, []error{err}))
+		respondError(c, err, "tools: request failed")
 		return
 	}
 	c.JSON(200, BuildApiResponse(resp, nil))

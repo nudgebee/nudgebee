@@ -1487,10 +1487,10 @@ func processTaskLoop(
 							applyCalleeRunTags(childSearchAttrs, childMemo, calleeWfID, calleeVersion)
 
 							cwo := workflow.ChildWorkflowOptions{
-								WorkflowID:       fmt.Sprintf("%s-%s-%s", wf.ID, task.ID, uuid.New().String()), // Unique Run ID
-								TaskQueue:        config.Config.RunbookServerTemporalQueue,
-								Memo:             childMemo,
-								SearchAttributes: childSearchAttrs,
+								WorkflowID:            fmt.Sprintf("%s-%s-%s", wf.ID, task.ID, uuid.New().String()), // Unique Run ID
+								TaskQueue:             config.Config.RunbookServerTemporalQueue,
+								Memo:                  childMemo,
+								TypedSearchAttributes: model.ToTypedSearchAttributes(childSearchAttrs),
 							}
 
 							ctxWithCWO := workflow.WithChildOptions(ctx, cwo)

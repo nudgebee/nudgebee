@@ -14,10 +14,12 @@ import (
 	"nudgebee/services/integrations"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/ml"
+	"nudgebee/services/observability/alertrule"
 	"nudgebee/services/security"
 	"nudgebee/services/tenant"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -65,15 +67,100 @@ func (a *prometheusAction) CanAutoExecute(ctx playbooks.PlaybookActionContext) b
 		return false
 	}
 
+	query, err := a.resolveAlertQuery(ctx)
+	return err == nil && query.expr != ""
+}
+
+// alertQuery is the PromQL an alert's rule evaluates, and the Prometheus it
+// must run on when that is not the account's own metrics source.
+type alertQuery struct {
+	expr    string
+	promCfg *integrations.PrometheusUserConfig
+}
+
+// resolveAlertQuery finds the alert's rule query. A Grafana-managed alert's rule
+// is read back from Grafana and run on the rule's own datasource; every other
+// alert, and a Grafana alert whose rule cannot be read, uses event_rules.
+func (a *prometheusAction) resolveAlertQuery(ctx playbooks.PlaybookActionContext) (alertQuery, error) {
+	if ruleUID := alertrule.GrafanaRuleUIDFromURL(ctx.GetEvent().Labels["generatorURL"]); ruleUID != "" {
+		rule, err := cachedGrafanaRuleQuery(ctx, ruleUID)
+		if err == nil {
+			_, err = promQLParser.ParseExpr(rule.Expr)
+		}
+		if err == nil {
+			return alertQuery{expr: rule.Expr, promCfg: &integrations.PrometheusUserConfig{
+				URL:         rule.ProxyURL,
+				AuthType:    integrations.PrometheusAuthBearerToken,
+				BearerToken: rule.Token,
+			}}, nil
+		}
+		ctx.GetLogger().Info("prometheus auto action: could not use the Grafana rule's query",
+			"alert", ctx.GetEvent().Name, "rule_uid", ruleUID, "error", err)
+	}
 	expr, err := a.getValidPrometheusExpressionFromEventRules(ctx)
-	return err == nil && expr != ""
+	if err != nil {
+		return alertQuery{}, err
+	}
+	return alertQuery{expr: expr}, nil
+}
+
+// grafanaRuleQueryCacheTTL bounds how long a rule read from Grafana is reused.
+// CanAutoExecute and AutoExecute each resolve the query, and an alert storm
+// fires one rule many times; neither should cost a Grafana round trip each.
+// A failure is cached for less time, so an unreachable Grafana is not retried
+// per event, yet a fixed token or a transient error recovers quickly.
+const (
+	grafanaRuleQueryCacheTTL        = 2 * time.Minute
+	grafanaRuleQueryFailureCacheTTL = 30 * time.Second
+)
+
+type grafanaRuleQueryCacheEntry struct {
+	rule    *alertrule.GrafanaRuleQuery
+	err     error
+	expires time.Time
+}
+
+var (
+	grafanaRuleQueryCacheMu sync.Mutex
+	grafanaRuleQueryCache   = map[string]grafanaRuleQueryCacheEntry{}
+	// getGrafanaRuleQuery is a seam for tests.
+	getGrafanaRuleQuery = alertrule.GetGrafanaRuleQuery
+)
+
+func cachedGrafanaRuleQuery(ctx playbooks.PlaybookActionContext, ruleUID string) (*alertrule.GrafanaRuleQuery, error) {
+	key := ctx.GetTenantId() + "|" + ctx.GetAccountId() + "|" + ruleUID
+	now := time.Now()
+	grafanaRuleQueryCacheMu.Lock()
+	entry, ok := grafanaRuleQueryCache[key]
+	grafanaRuleQueryCacheMu.Unlock()
+	if ok && now.Before(entry.expires) {
+		return entry.rule, entry.err
+	}
+
+	requestCtx := security.NewRequestContextForTenantAdmin(ctx.GetTenantId(), ctx.GetLogger(), nil, nil)
+	rule, err := getGrafanaRuleQuery(requestCtx, ctx.GetAccountId(), ruleUID)
+
+	grafanaRuleQueryCacheMu.Lock()
+	defer grafanaRuleQueryCacheMu.Unlock()
+	for k, e := range grafanaRuleQueryCache {
+		if now.After(e.expires) {
+			delete(grafanaRuleQueryCache, k)
+		}
+	}
+	ttl := grafanaRuleQueryCacheTTL
+	if err != nil {
+		ttl = grafanaRuleQueryFailureCacheTTL
+	}
+	grafanaRuleQueryCache[key] = grafanaRuleQueryCacheEntry{rule: rule, err: err, expires: now.Add(ttl)}
+	return rule, err
 }
 
 func (a *prometheusAction) AutoExecute(ctx playbooks.PlaybookActionContext) (playbooks.PlaybookActionResponse, error) {
-	expr, err := a.getValidPrometheusExpressionFromEventRules(ctx)
+	query, err := a.resolveAlertQuery(ctx)
 	if err != nil {
 		return nil, err
 	}
+	expr := query.expr
 
 	params := map[string]any{
 		"promql_query": expr,
@@ -83,10 +170,14 @@ func (a *prometheusAction) AutoExecute(ctx playbooks.PlaybookActionContext) (pla
 		},
 	}
 
-	ctx.GetLogger().Info("prometheus auto action: executing with query from event_rules",
-		"alert", ctx.GetEvent().Name, "query", expr)
+	querySource := "event_rules"
+	if query.promCfg != nil {
+		querySource = "grafana_rule"
+	}
+	ctx.GetLogger().Info("prometheus auto action: executing the alert rule's query",
+		"alert", ctx.GetEvent().Name, "query", expr, "query_source", querySource)
 
-	resp, err := a.Execute(ctx, params)
+	resp, err := a.execute(ctx, params, query.promCfg)
 	if err != nil {
 		return resp, err
 	}
@@ -162,6 +253,12 @@ func (a *prometheusAction) getValidPrometheusExpressionFromEventRules(ctx playbo
 }
 
 func (a *prometheusAction) Execute(ctx playbooks.PlaybookActionContext, rawParams map[string]any) (playbooks.PlaybookActionResponse, error) {
+	return a.execute(ctx, rawParams, nil)
+}
+
+// execute runs the queries on the account's metrics source, or on promCfg when
+// the alert's rule names its own Prometheus.
+func (a *prometheusAction) execute(ctx playbooks.PlaybookActionContext, rawParams map[string]any, promCfg *integrations.PrometheusUserConfig) (playbooks.PlaybookActionResponse, error) {
 	var params prometheusEnricherParams
 	err := common.UnmarshalMapToStruct(rawParams, &params)
 	if err != nil {
@@ -215,7 +312,7 @@ func (a *prometheusAction) Execute(ctx playbooks.PlaybookActionContext, rawParam
 	// The metrics layer resolves where PromQL runs for this account — the
 	// connection the user configured, or the cluster agent's Prometheus.
 	requestCtx := security.NewRequestContextForTenantAdmin(ctx.GetTenantId(), ctx.GetLogger(), nil, nil)
-	output, err := FetchMetricsQuery(requestCtx, FetchMetricsRequest{
+	fetchReq := FetchMetricsRequest{
 		AccountId:      ctx.GetAccountId(),
 		MetricProvider: integrationPrometheus,
 		Queries:        queries,
@@ -223,7 +320,14 @@ func (a *prometheusAction) Execute(ctx playbooks.PlaybookActionContext, rawParam
 		EndTime:        endTime.UnixMilli(),
 		StepInterval:   promQLStepSeconds(params.Step),
 		Instant:        params.Instant,
-	})
+	}
+	var output OutputMetricQuery
+	if promCfg != nil {
+		output, err = (&PrometheusSaasMetricSource{}).fetchMetricsQueryWithConfig(requestCtx, *promCfg, fetchReq)
+		noteFailedKeys(&output)
+	} else {
+		output, err = FetchMetricsQuery(requestCtx, fetchReq)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -554,7 +658,9 @@ func (a *observabilityMetricsAction) AutoExecute(ctx playbooks.PlaybookActionCon
 }
 
 // autoExecuteByWorkload fetches workload CPU utilisation for the event's K8s
-// workload. It delegates to FetchMetricUtilisation, which builds the correct
+// workload. It has no VM path, which is why vm_host_snapshot runs on every VM
+// alert; adding one means gating that action on it
+// (TestVMSnapshotRunsBecauseMetricsHasNoVMPath). It delegates to FetchMetricUtilisation, which builds the correct
 // query AND provider-specific options (label filters, groupBy, etc.) for every
 // supported metrics provider — prometheus, chronosphere, victoria_metrics,
 // datadog, newrelic, dynatrace, solarwinds, and Elasticsearch. CloudWatch is not

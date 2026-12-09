@@ -227,6 +227,10 @@ func fetchIntegrationWithConfigValues(dbManager *database.DatabaseManager, integ
 			config.Password = value
 		case "auth_type":
 			config.AuthType = value
+		case "app_id":
+			config.AppID = value
+		case "private_key":
+			config.PrivateKey = value
 		case "projects":
 			if value != "" {
 				if err := json.Unmarshal([]byte(value), &config.Projects); err != nil {

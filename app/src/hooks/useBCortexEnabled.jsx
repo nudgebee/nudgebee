@@ -1,13 +1,13 @@
 /**
  * useBCortexEnabled — resolve whether the tenant has the new memory layer
- * (backend feature flag `MEMORY_MODULE`) enabled. Tri-state result so
+ * (backend feature flag `MEMORY_MODULE`, on unless disabled) on. Tri-state result so
  * consumers can render optimistically while the async flag lookup resolves:
  *
  *   null  → still resolving (render as if enabled — matches the majority
  *           case on prod today and avoids a "disabled" flash before the
  *           result arrives)
- *   true  → tenant has MEMORY_MODULE enabled → render b-Cortex tabs
- *   false → tenant does NOT have MEMORY_MODULE → tabs should render the
+ *   true  → MEMORY_MODULE is not disabled for the tenant → render b-Cortex tabs
+ *   false → tenant disabled MEMORY_MODULE → tabs should render the
  *           BCortexDisabled placeholder + legacy memory link
  *
  * The underlying feature flag stays `MEMORY_MODULE` on the backend (same
@@ -15,7 +15,7 @@
  * user-facing surface uses "b-Cortex" naming.
  */
 import { createContext, useContext, useEffect, useState } from 'react';
-import { hasFeatureAccess } from '@lib/auth';
+import { hasDefaultOnFeatureAccess } from '@lib/auth';
 
 export const BCORTEX_FEATURE_FLAG = 'MEMORY_MODULE';
 
@@ -52,13 +52,14 @@ export function useBCortexEnabled(retryKey) {
     // the user opens the surface again.
     if (!retryKey) return undefined;
     let active = true;
-    hasFeatureAccess(BCORTEX_FEATURE_FLAG)
+    hasDefaultOnFeatureAccess(BCORTEX_FEATURE_FLAG)
       .then((v) => {
         if (active) {
           setEnabled(Boolean(v));
         }
       })
-      .catch(() => {
+      .catch((error) => {
+        console.warn('b-Cortex: MEMORY_MODULE flag lookup failed; will retry on next open', error);
         // Do not downgrade to `false` on a transient fetch error — that
         // would swap a working b-Cortex to the placeholder on a flaky
         // network. Leave the tri-state at whatever it currently is; the

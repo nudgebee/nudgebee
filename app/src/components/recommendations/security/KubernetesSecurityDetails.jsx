@@ -82,10 +82,16 @@ const KubernetesSecurityDetails = (props) => {
   // accordion; a single finding now opens the side panel instead.
   const [panelFinding, setPanelFinding] = useState(null);
   const { assistantName } = useTenantBranding();
-  const dismissal = useRecommendationDismissal(() => {
-    setPanelFinding(null);
-    getSecurityDetails();
-  });
+  // Embedded inside an Apps/Images/CVE row's expandable "Details" tab: that
+  // screen's own Status filter has no Dismissed option, so point the user at
+  // the standalone Details tab. Not needed when this component IS that tab.
+  const dismissal = useRecommendationDismissal(
+    () => {
+      setPanelFinding(null);
+      getSecurityDetails();
+    },
+    props?.embeddedInAggregateView ? 'You can see the findings in Details view.' : undefined
+  );
   const askNubi = useAskNubiAboutSecurityFinding();
   const askAboutFinding = (item) =>
     askNubi({
@@ -719,6 +725,7 @@ KubernetesSecurityDetails.propTypes = {
   accountsById: PropTypes.object,
   kubernetes: PropTypes.object,
   disableInfographic: PropTypes.bool,
+  embeddedInAggregateView: PropTypes.bool,
   query: PropTypes.object,
   tableId: PropTypes.string,
   llmTableData: PropTypes.array,

@@ -27,6 +27,12 @@ func TestInjectTokenIntoURL(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+
+	t.Run("self-hosted gitlab uses oauth2 when provider is gitlab", func(t *testing.T) {
+		got, err := InjectTokenIntoURLForProvider("https://136-116-194-129.sslip.io/acme/widgets", "glpat-tok", "gitlab")
+		require.NoError(t, err)
+		require.Equal(t, "https://oauth2:glpat-tok@136-116-194-129.sslip.io/acme/widgets", got)
+	})
 }
 
 // InjectTokenIntoURL must fail closed. Returning the input unchanged is how a

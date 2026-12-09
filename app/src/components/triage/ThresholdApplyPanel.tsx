@@ -8,7 +8,8 @@ import { Input } from '@ui/Input';
 import { Select } from '@ui/Select';
 import Modal from '@ui/Modal';
 import apiTriage, { type ThresholdSuggestionItem, type ThresholdApplyOptions, type ThresholdApplyResult } from '@api1/triage';
-import { appliedIsCurrent, changesWait, formatWait, recommendationTypeOf } from './thresholdVerdict';
+import { appliedIsCurrent, changesWait, formatWait, prOutcomeOf, recommendationTypeOf } from './thresholdVerdict';
+import PRLink from '@shared/links/PRLink';
 import apiTickets from '@api1/tickets';
 import { buildAuditLogUrl } from '@components/audits/common';
 import { snackbar } from '@shared/snackbarService';
@@ -54,8 +55,6 @@ const statusTone = (status?: string): 'success' | 'warning' | 'critical' | 'neut
   switch (status) {
     case 'applied':
       return 'success';
-    case 'pending':
-      return 'warning';
     case 'failed':
       return 'critical';
     case 'reverted':
@@ -69,8 +68,6 @@ const statusLabel = (status?: string): string => {
   switch (status) {
     case 'applied':
       return 'Applied';
-    case 'pending':
-      return 'PR pending';
     case 'failed':
       return 'Apply failed';
     case 'reverted':
@@ -406,6 +403,8 @@ const ThresholdApplyPanel: React.FC<ThresholdApplyPanelProps> = ({ data, onAppli
   const confirmDisabled =
     applying || !selectedAvailable || !inputsValid || overrideMissing || (requiresOverride && !overrideRisk) || !prInputsValid || noIntegration;
 
+  // A PR raised from this panel is in progress until the refetched row carries its resolution.
+  const prOutcome = result?.status === 'pending' ? { status: 'InProgress' } : prOutcomeOf({ ...data, apply_status: applyStatus });
   const alreadyApplied = applyStatus === 'applied';
   // Advice recomputed after the apply is new advice: the earlier change stays revertible, and no
   // longer blocks applying what the row says now.
@@ -419,6 +418,11 @@ const ThresholdApplyPanel: React.FC<ThresholdApplyPanelProps> = ({ data, onAppli
     target: data.alert_rule_key,
     at: acted && acted.rowAppliedAt === data.applied_at ? acted.at : data.applied_at,
   });
+
+  // A PR changes the rule only once merged, so until then its value is a proposal; a PR that
+  // failed, or that nothing can be said about, changed nothing.
+  const prOpen = !!prOutcome?.prURL || prOutcome?.status === 'InProgress';
+  const changeVerb = prOutcome ? (prOpen ? 'Proposed' : '') : 'Applied';
 
   return (
     <Box
@@ -435,10 +439,14 @@ const ThresholdApplyPanel: React.FC<ThresholdApplyPanelProps> = ({ data, onAppli
     >
       <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2], flexWrap: 'wrap' }}>
         <Text value='Apply this suggestion' sx={{ fontSize: ds.text.small, fontWeight: ds.weight.semibold }} />
-        {applyStatus && (
-          <Chip variant='tag' size='xs' tone={alreadyApplied && !applyBlocked ? 'neutral' : statusTone(applyStatus)}>
-            {alreadyApplied && !applyBlocked ? 'Changed earlier' : statusLabel(applyStatus)}
-          </Chip>
+        {prOutcome ? (
+          <PRLink {...prOutcome} />
+        ) : (
+          applyStatus && (
+            <Chip variant='tag' size='xs' tone={alreadyApplied && !applyBlocked ? 'neutral' : statusTone(applyStatus)}>
+              {alreadyApplied && !applyBlocked ? 'Changed earlier' : statusLabel(applyStatus)}
+            </Chip>
+          )
         )}
         {isDangerous && (
           <Chip variant='tag' size='xs' tone='critical'>
@@ -451,13 +459,14 @@ const ThresholdApplyPanel: React.FC<ThresholdApplyPanelProps> = ({ data, onAppli
         <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2], flexWrap: 'wrap' }}>
           {applyStatus === 'reverted'
             ? revertedTo != null && <Text value={`Reverted to ${operator} ${revertedTo}`} sx={{ fontSize: ds.text.caption, color: ds.gray[600] }} />
-            : appliedThreshold != null && (
+            : appliedThreshold != null &&
+              changeVerb && (
                 <Text
                   value={
                     // A wait-only change leaves the threshold as it was; "Applied > 10 (was > 10)" says nothing.
                     appliedPrevious != null && appliedThreshold === appliedPrevious && !thresholdEditable
-                      ? 'Applied a longer wait before firing'
-                      : `Applied ${operator} ${appliedThreshold}${appliedPrevious != null ? ` (was ${operator} ${appliedPrevious})` : ''}`
+                      ? `${changeVerb} a longer wait before firing`
+                      : `${changeVerb} ${operator} ${appliedThreshold}${appliedPrevious != null ? ` (was ${operator} ${appliedPrevious})` : ''}`
                   }
                   sx={{ fontSize: ds.text.caption, color: ds.gray[600] }}
                 />
@@ -466,6 +475,16 @@ const ThresholdApplyPanel: React.FC<ThresholdApplyPanelProps> = ({ data, onAppli
             View in audit log
           </Button>
         </Box>
+      )}
+
+      {prOutcome?.status === 'Failed' && (
+        <Text
+          value={prOutcome.statusMessage ? `PR failed: ${prOutcome.statusMessage}` : 'PR failed.'}
+          sx={{ fontSize: ds.text.caption, color: ds.red[700] }}
+        />
+      )}
+      {prOutcome?.status === 'Unknown' && (
+        <Text value='No record of this PR is left. Check the repository.' sx={{ fontSize: ds.text.caption, color: ds.gray[600] }} />
       )}
 
       {loadingOptions ? (
@@ -633,7 +652,14 @@ const ThresholdApplyPanel: React.FC<ThresholdApplyPanelProps> = ({ data, onAppli
                     </>
                   )}
                   <Input value={gitBranch} onChange={setGitBranch} label='Base branch' placeholder='main' />
-                  <Input value={gitFilePath} onChange={setGitFilePath} label='Rule file path' placeholder='prometheus/rules/app.yaml' />
+                  <Input
+                    value={gitFilePath}
+                    onChange={setGitFilePath}
+                    label='Rule file path'
+                    placeholder='prometheus/rules/app.yaml'
+                    required
+                    error={!gitFilePath.trim() ? 'Rule file path is required.' : undefined}
+                  />
                 </>
               )}
             </Box>

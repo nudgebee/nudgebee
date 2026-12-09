@@ -355,6 +355,12 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [surface, setSurface] = useState<{ placement: 'left' | 'top-end' | 'bottom-end'; maxHeight: number } | null>(null);
+  // The trigger's tooltip is held open/closed here rather than hidden by
+  // emptying its title: an empty title makes Tooltip render the trigger bare,
+  // which swaps the element type and remounts the trigger. The Popper anchored
+  // to it would then hold a detached node, measure it as 0x0 at the document
+  // origin and open in the top-left corner instead of beside the button.
+  const [tooltipOpen, setTooltipOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement | null>(null);
   // 'blanket' stages one model for every call, 'tier' one per task, and
   // 'config' hands the whole config over so its own per-task models apply. The
@@ -592,7 +598,13 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
 
   return (
     <>
-      <Tooltip placement='top' title={open || disabled ? '' : 'Model this chat uses'}>
+      <Tooltip
+        placement='top'
+        title='Model this chat uses'
+        open={tooltipOpen && !open && !disabled}
+        onOpen={() => setTooltipOpen(true)}
+        onClose={() => setTooltipOpen(false)}
+      >
         <Box
           ref={anchorRef}
           data-testid='model-picker-trigger'

@@ -18,7 +18,7 @@ import { getTicketProjectFieldLabel } from '@components/tickets/ticketProjectLab
 import { useOptionsSource } from './hooks/data-fetchers/useOptionsSource';
 import { useDmUserOptions } from './hooks/data-fetchers/useDmUserOptions';
 import { useSelectedNodeConfig } from './hooks/useSelectedNodeConfig';
-import { validateTaskData } from './hooks/useTaskValidation';
+import { validateTaskData, TCP_PORT_ERROR } from './hooks/useTaskValidation';
 import TemplateTextField, { TemplateSuggestion } from './components/TemplateTextField';
 import PlatformFieldItem from './components/PlatformFieldItem';
 import HybridField from './components/HybridField';
@@ -106,10 +106,10 @@ const TASKS_WITHOUT_INDIVIDUAL_RUN = new Set([
   'core.switch',
   'core.foreach',
   'core.call-workflow',
-  'ai.router',
+  'llm.router',
   'core.approval',
   'core.wait',
-  'ai.llm_event_investigate',
+  'llm.event_investigate',
 ]);
 
 // Tasks that don't support dry run (these skip execution during dry run)
@@ -332,6 +332,9 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
     if (!schema?.input_schema) return committedValidationErrors;
     return validateTaskData(selectedActionType, localData, taskDefinitions).errors;
   }, [selectedActionType, localData, taskDefinitions, committedValidationErrors]);
+  // A malformed TCP port can only fail the run, so block Run Task. Empty required
+  // fields still reach the server on purpose: its message is the one users see.
+  const hasInvalidPort = selectedActionType === 'network.tcp' && validationErrors.port === TCP_PORT_ERROR;
   // Non-blocking date-format lint warnings (e.g. mixing strftime %-codes with the Go
   // reference layout). Surfaced as an advisory banner, not per-field errors.
   const validationWarnings = useMemo(() => {
@@ -571,26 +574,22 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
   }, [localData, onTaskDataChange]);
 
   // Auto-populated changes (schema defaults, normalization, derived fields) are
-  // not user edits — they should persist to parent silently and not flag the
-  // form as dirty. Updates localData, pushes to parent, and resyncs the
-  // committed snapshot so isDirty stays false on first load.
+  // not user edits — they update local state without immediately pushing
+  // to parent, preventing the node from becoming dirty on mount/unmount.
+  // Changes are committed to parent on explicit user save.
   // Also sync-writes localDataRef so sibling auto-default effects in the same
   // render tick build on the freshly merged object instead of clobbering each
   // other from the stale render-time ref value.
-  const applyAutoDefault = useCallback(
-    (updated: any) => {
-      const prevLocalStr = JSON.stringify(localDataRef.current);
-      localDataRef.current = updated;
-      setLocalData(updated);
-      // Only refresh the committed baseline when the form was clean — otherwise
-      // a derived auto-default (ticket_tool mirror, provider backfill, etc.)
-      // firing AFTER the user has typed would absorb the in-flight edits into
-      // the baseline and silently hide the Save button.
-      setCommittedSnapshot((prev) => (prevLocalStr === prev ? JSON.stringify(updated) : prev));
-      onTaskDataChange(updated);
-    },
-    [onTaskDataChange]
-  );
+  const applyAutoDefault = useCallback((updated: any) => {
+    const prevLocalStr = JSON.stringify(localDataRef.current);
+    localDataRef.current = updated;
+    setLocalData(updated);
+    // Only refresh the committed baseline when the form was clean — otherwise
+    // a derived auto-default (ticket_tool mirror, provider backfill, etc.)
+    // firing AFTER the user has typed would absorb the in-flight edits into
+    // the baseline and silently hide the Save button.
+    setCommittedSnapshot((prev) => (prevLocalStr === prev ? JSON.stringify(updated) : prev));
+  }, []);
 
   const requestClose = useCallback(() => {
     if (viewOnlyMode || !isDirty) {
@@ -1937,7 +1936,7 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
               fullWidth
               icon={<PlayArrow sx={{ fontSize: ds.text.title }} />}
               loading={runTaskLoading}
-              disabled={runTaskLoading || currentDryRunLoading || viewOnlyMode || !onRunTask || !supportsIndividualRun}
+              disabled={runTaskLoading || currentDryRunLoading || viewOnlyMode || !onRunTask || !supportsIndividualRun || hasInvalidPort}
               onClick={handleRunTask}
             >
               {runTaskLoading ? 'Executing...' : 'Run Task'}
@@ -1945,12 +1944,16 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
             <Typography
               sx={{
                 fontSize: 'var(--ds-text-caption)',
-                color: !supportsIndividualRun ? ds.red[500] : ds.gray[400],
+                color: !supportsIndividualRun || hasInvalidPort ? ds.red[500] : ds.gray[400],
                 mt: ds.space[1],
                 textAlign: 'center',
               }}
             >
-              {!supportsIndividualRun ? 'Individual task execution is not supported for this task type' : 'Executes only this task in isolation'}
+              {!supportsIndividualRun
+                ? 'Individual task execution is not supported for this task type'
+                : hasInvalidPort
+                ? 'Fix the port to run this task'
+                : 'Executes only this task in isolation'}
             </Typography>
           </Box>
         </Box>
@@ -2388,12 +2391,10 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                 {isRequired && <span style={{ color: ds.red[500] }}> *</span>}
               </Typography>
               <Box sx={{ flex: '1 1 300px', minWidth: '200px' }}>
-                <FormField
-                  {...DEFAULT_FORM_FIELD_PROPS}
-                  description={fieldSchema.description || ''}
+                <HybridField
+                  fieldName={fieldName}
                   value={fieldValue}
-                  onChange={(e: any) => {
-                    const newProvider = e.target.value;
+                  onChange={(newProvider: string) => {
                     // Batch update: clear team_id, channel and set provider in single state update
 
                     const updatedData = { ...localDataRef.current, team_id: '', channel: '', [fieldName]: newProvider };
@@ -2404,12 +2405,21 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                   placeholder={`Select ${fieldName.replace(/_/g, ' ')}`}
                   disabled={isReadOnly || viewOnlyMode}
                   error={validationErrors[fieldName] || ''}
-                  fieldType='select'
-                  options={options as any}
                   required={isRequired}
-                  minWidth='100%'
-                  maxLength={0}
+                  options={options as any}
+                  previousTasks={previousTasks}
+                  workflowInputs={workflowInputs}
+                  workflowConfigs={workflowConfigs}
+                  onDrop={viewOnlyMode ? undefined : (e) => handleDrop(e, fieldName, fieldValue)}
+                  onDragOver={viewOnlyMode ? undefined : (e) => handleDragOver(e, fieldName)}
+                  onDragLeave={viewOnlyMode ? undefined : handleDragLeave}
+                  isDropTarget={isDraggingOver === fieldName}
                 />
+                {fieldSchema.description && (
+                  <Typography variant='caption' color='text.secondary' sx={{ mt: ds.space[1], display: 'block' }}>
+                    {fieldSchema.description}
+                  </Typography>
+                )}
               </Box>
             </Box>
           );
@@ -2520,12 +2530,10 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                 {isRequired && <span style={{ color: ds.red[500] }}> *</span>}
               </Typography>
               <Box sx={{ flex: '1 1 300px', minWidth: '200px' }}>
-                <FormField
-                  {...DEFAULT_FORM_FIELD_PROPS}
-                  description={fieldSchema.description || ''}
+                <HybridField
+                  fieldName={fieldName}
                   value={fieldValue}
-                  onChange={(e: any) => {
-                    const newProvider = e.target.value;
+                  onChange={(newProvider: string) => {
                     // Batch update: clear user_id and set provider
 
                     const updatedData = { ...localDataRef.current, user_id: '', [fieldName]: newProvider };
@@ -2534,12 +2542,21 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                   placeholder={`Select ${fieldName.replace(/_/g, ' ')}`}
                   disabled={isReadOnly || viewOnlyMode}
                   error={validationErrors[fieldName] || ''}
-                  fieldType='select'
-                  options={options as any}
                   required={isRequired}
-                  minWidth='100%'
-                  maxLength={0}
+                  options={options as any}
+                  previousTasks={previousTasks}
+                  workflowInputs={workflowInputs}
+                  workflowConfigs={workflowConfigs}
+                  onDrop={viewOnlyMode ? undefined : (e) => handleDrop(e, fieldName, fieldValue)}
+                  onDragOver={viewOnlyMode ? undefined : (e) => handleDragOver(e, fieldName)}
+                  onDragLeave={viewOnlyMode ? undefined : handleDragLeave}
+                  isDropTarget={isDraggingOver === fieldName}
                 />
+                {fieldSchema.description && (
+                  <Typography variant='caption' color='text.secondary' sx={{ mt: ds.space[1], display: 'block' }}>
+                    {fieldSchema.description}
+                  </Typography>
+                )}
               </Box>
             </Box>
           );
@@ -2719,12 +2736,10 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                 {isRequired && <span style={{ color: ds.red[500] }}> *</span>}
               </Typography>
               <Box sx={{ flex: '1 1 300px', minWidth: '200px' }}>
-                <FormField
-                  {...DEFAULT_FORM_FIELD_PROPS}
-                  description={fieldSchema.description || ''}
+                <HybridField
+                  fieldName={fieldName}
                   value={fieldValue}
-                  onChange={(e: any) => {
-                    const newProvider = e.target.value;
+                  onChange={(newProvider: string) => {
                     // Batch update: clear im_channel and im_team_id when provider changes
 
                     const updatedData = { ...localDataRef.current, im_channel: '', im_team_id: '', [fieldName]: newProvider };
@@ -2733,12 +2748,21 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                   placeholder={`Select ${fieldName.replace(/_/g, ' ')}`}
                   disabled={isReadOnly || viewOnlyMode}
                   error={validationErrors[fieldName] || ''}
-                  fieldType='select'
-                  options={options as any}
                   required={isRequired}
-                  minWidth='100%'
-                  maxLength={0}
+                  options={options as any}
+                  previousTasks={previousTasks}
+                  workflowInputs={workflowInputs}
+                  workflowConfigs={workflowConfigs}
+                  onDrop={viewOnlyMode ? undefined : (e) => handleDrop(e, fieldName, fieldValue)}
+                  onDragOver={viewOnlyMode ? undefined : (e) => handleDragOver(e, fieldName)}
+                  onDragLeave={viewOnlyMode ? undefined : handleDragLeave}
+                  isDropTarget={isDraggingOver === fieldName}
                 />
+                {fieldSchema.description && (
+                  <Typography variant='caption' color='text.secondary' sx={{ mt: ds.space[1], display: 'block' }}>
+                    {fieldSchema.description}
+                  </Typography>
+                )}
               </Box>
             </Box>
           );
@@ -3678,19 +3702,30 @@ const ActionDetailsSidebar: React.FC<ActionDetailsSidebarProps> = ({
                     }}
                   />
                 ) : (
-                  <FormField
-                    {...DEFAULT_FORM_FIELD_PROPS}
-                    description={fieldSchema.description || ''}
-                    value={renderedValue}
-                    onChange={(e: any) => handleDataChange(fieldName, e.target.value)}
-                    placeholder={`Select ${fieldName.replace(/_/g, ' ')}`}
-                    disabled={isReadOnly || viewOnlyMode}
-                    error={validationErrors[fieldName] || ''}
-                    fieldType='select'
-                    options={options as any}
-                    required={isRequired}
-                    minWidth='100%'
-                  />
+                  <>
+                    <HybridField
+                      fieldName={fieldName}
+                      value={fieldValue}
+                      onChange={(newValue: string) => handleDataChange(fieldName, newValue)}
+                      placeholder={`Select ${fieldName.replace(/_/g, ' ')}`}
+                      disabled={isReadOnly || viewOnlyMode}
+                      error={validationErrors[fieldName] || ''}
+                      required={isRequired}
+                      options={options as any}
+                      previousTasks={previousTasks}
+                      workflowInputs={workflowInputs}
+                      workflowConfigs={workflowConfigs}
+                      onDrop={viewOnlyMode ? undefined : (e) => handleDrop(e, fieldName, fieldValue)}
+                      onDragOver={viewOnlyMode ? undefined : (e) => handleDragOver(e, fieldName)}
+                      onDragLeave={viewOnlyMode ? undefined : handleDragLeave}
+                      isDropTarget={isDraggingOver === fieldName}
+                    />
+                    {fieldSchema.description && (
+                      <Typography variant='caption' color='text.secondary' sx={{ mt: ds.space[1], display: 'block' }}>
+                        {fieldSchema.description}
+                      </Typography>
+                    )}
+                  </>
                 )}
                 {!isAccountField && (options as any[]).some((o) => o?.icon) && validationErrors[fieldName] && (
                   <Typography sx={{ mt: ds.space[1], fontSize: 'var(--ds-text-small)', color: ds.red[500] }}>

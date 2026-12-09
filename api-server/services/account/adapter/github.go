@@ -755,6 +755,64 @@ type gitDetailFromDeployment struct {
 	FilePath    string
 	Annotations map[string]string
 	Sha1        string
+	// RepoURL is set only for a GitHub Enterprise Server repo; empty means github.com.
+	RepoURL string
+}
+
+// agentRepoURL checks that githubRepo is on the server of the integration it
+// was picked for, and returns the URL the code agent clones: empty for
+// github.com, so dispatchCodeAgentPR keeps building its public URL, or the repo
+// on the Enterprise integration's own server.
+func agentRepoURL(integrationURL, githubRepo, org, repo string) (string, error) {
+	repoHost, _, _, err := common.GithubRepoFromURL(githubRepo)
+	if err != nil {
+		return "", common.ErrorNotFound("error: invalid github repo url - " + githubRepo)
+	}
+	endpoints := common.GithubEndpointsFor(integrationURL)
+	if repoHost != endpoints.Host {
+		return "", common.ErrorBadRequest(fmt.Sprintf("error: repository %s is on %s, but the selected GitHub integration is for %s", githubRepo, repoHost, endpoints.Host))
+	}
+	return enterpriseRepoURL(endpoints, org, repo), nil
+}
+
+// eventRepoURL is the URL the code agent clones for an event's git_repo: empty
+// for github.com or a bare org/repo, otherwise org/repo on the enabled GitHub
+// integration whose server is the repo's host.
+func eventRepoURL(ctx AccountAdapterContext, gitRepo, org, repo string) (string, error) {
+	gitRepo = strings.TrimSpace(gitRepo)
+	if !strings.Contains(gitRepo, "://") && !strings.Contains(strings.SplitN(gitRepo, "/", 2)[0], ".") {
+		return "", nil // bare org/repo
+	}
+	host, _, _, err := common.GithubRepoFromURL(gitRepo)
+	if err != nil || host == "github.com" {
+		return "", nil
+	}
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return "", err
+	}
+	integrations, err := loadGitIntegrationConfigs(ctx.GetLogger(), dbms, ctx.GetSecurityContext().GetTenantId(), "github", "")
+	if err != nil {
+		return "", err
+	}
+	return enterpriseRepoURLForHost(integrations, host, org, repo)
+}
+
+func enterpriseRepoURLForHost(integrations []gitIntegrationConfig, host, org, repo string) (string, error) {
+	for _, integration := range integrations {
+		if endpoints := common.GithubEndpointsFor(integration.Values["url"]); endpoints.Host == host {
+			return enterpriseRepoURL(endpoints, org, repo), nil
+		}
+	}
+	return "", common.ErrorBadRequest(fmt.Sprintf("no enabled GitHub integration for %s; cannot raise a code fix PR there", host))
+}
+
+// enterpriseRepoURL is org/repo on an Enterprise server, or "" for github.com.
+func enterpriseRepoURL(endpoints common.GithubEndpoints, org, repo string) string {
+	if endpoints.IsPublic() {
+		return ""
+	}
+	return endpoints.Web + org + "/" + repo
 }
 
 func getGitCredentials(ctx AccountAdapterContext, ticketProvider string) (string, string, string, string, error) {
@@ -1108,7 +1166,7 @@ func getGitDetailsFromRecommendation(ctx AccountAdapterContext, request ApplyRec
 	if len(request.ProviderConfig) == 0 || request.ProviderConfig["name"] == nil || request.ProviderConfig["name"].(string) == "" {
 		return gitDetailFromDeployment{}, common.ErrorNotFound("error: provider config not found")
 	}
-	_, _, username, password, err := getGitCredentials(ctx, request.ProviderConfig["name"].(string))
+	gitUrl, _, username, password, err := getGitCredentials(ctx, request.ProviderConfig["name"].(string))
 	if err != nil {
 		return gitDetailFromDeployment{}, fmt.Errorf("getGitCredentials: %w", err)
 	}
@@ -1276,6 +1334,10 @@ func getGitDetailsFromRecommendation(ctx AccountAdapterContext, request ApplyRec
 	if len(orgRepo) != 5 {
 		return gitDetailFromDeployment{}, common.ErrorNotFound("error: invalid github repo url - " + githubRepo)
 	}
+	repoURL, err := agentRepoURL(gitUrl, githubRepo, orgRepo[3], orgRepo[4])
+	if err != nil {
+		return gitDetailFromDeployment{}, err
+	}
 
 	// Set defaults
 	if orgBranch == "" {
@@ -1291,6 +1353,7 @@ func getGitDetailsFromRecommendation(ctx AccountAdapterContext, request ApplyRec
 	return gitDetailFromDeployment{
 		Token:       password,
 		Username:    username,
+		RepoURL:     repoURL,
 		Org:         orgRepo[3],
 		Repo:        orgRepo[4],
 		BaseBranch:  orgBranch,
@@ -1313,7 +1376,7 @@ func getGitDetailsFromSecurityRecommendation(ctx AccountAdapterContext, request 
 		return gitDetailFromDeployment{}, common.ErrorNotFound("error: provider config not found")
 	}
 
-	_, _, username, password, err := getGitCredentials(ctx, request.ProviderConfig["name"].(string))
+	gitUrl, _, username, password, err := getGitCredentials(ctx, request.ProviderConfig["name"].(string))
 	if err != nil {
 		return gitDetailFromDeployment{}, err
 	}
@@ -1474,6 +1537,10 @@ func getGitDetailsFromSecurityRecommendation(ctx AccountAdapterContext, request 
 	if len(orgRepo) != 5 {
 		return gitDetailFromDeployment{}, common.ErrorNotFound("error: invalid github repo url - " + githubRepo)
 	}
+	repoURL, err := agentRepoURL(gitUrl, githubRepo, orgRepo[3], orgRepo[4])
+	if err != nil {
+		return gitDetailFromDeployment{}, err
+	}
 
 	// Set defaults
 	if orgBranch == "" {
@@ -1484,6 +1551,7 @@ func getGitDetailsFromSecurityRecommendation(ctx AccountAdapterContext, request 
 	return gitDetailFromDeployment{
 		Token:       password,
 		Username:    username,
+		RepoURL:     repoURL,
 		Org:         orgRepo[3],
 		Repo:        orgRepo[4],
 		BaseBranch:  orgBranch,
@@ -1574,9 +1642,14 @@ func (k *githubAdapter) ApplyRecommendation(ctx AccountAdapterContext, request A
 		// re-derives the fix against the current code, and raises the PR (resolving
 		// git credentials itself). No git operations happen in the adapter.
 		recMap, _ := request.Recommendation.Recommendation.Object().(map[string]any)
-		org, repo := parseGitHubOrgRepo(recMapString(recMap, "git_repo"))
+		gitRepo := recMapString(recMap, "git_repo")
+		org, repo := parseGitHubOrgRepo(gitRepo)
 		if org == "" || repo == "" {
 			return ApplyRecommendationResponse{}, common.ErrorBadRequest("no source code repository is mapped for this event; cannot raise a code fix PR")
+		}
+		repoURL, err := eventRepoURL(ctx, gitRepo, org, repo)
+		if err != nil {
+			return ApplyRecommendationResponse{}, err
 		}
 
 		referenceLink := fmt.Sprintf("%s/investigate?id=%s&accountId=%s", os.Getenv("BASE_URL"), request.Recommendation.Id, request.Recommendation.CloudAccountId)
@@ -1591,6 +1664,7 @@ func (k *githubAdapter) ApplyRecommendation(ctx AccountAdapterContext, request A
 			IsEventResolution: true,
 			Org:               org,
 			Repo:              repo,
+			RepoURL:           repoURL,
 			Label:             "event code fix",
 			SuccessMessage:    "PR raised successfully",
 		}, func() (string, error) {
@@ -1806,7 +1880,7 @@ func lookupGitHubPR(ctx AccountAdapterContext, cfg map[string]string, org, repo,
 	if err != nil {
 		return 0, nil, fmt.Errorf("GitHub authentication failed: %w", err)
 	}
-	resp, err := common.HttpGet(fmt.Sprintf("%s/repos/%s/%s/pulls/%s", githubAPIBase, org, repo, prID), common.HttpWithHeaders(map[string]string{
+	resp, err := common.HttpGet(fmt.Sprintf("%s/repos/%s/%s/pulls/%s", githubAPIRoot(cfg), org, repo, prID), common.HttpWithHeaders(map[string]string{
 		"Authorization": fmt.Sprintf("Bearer %s", token),
 	}))
 	if err != nil {
@@ -1933,6 +2007,7 @@ func ApplyRightsizingRecommendationUsingCodeAgent(ctx AccountAdapterContext, req
 		Org:               gitDetail.Org,
 		Repo:              gitDetail.Repo,
 		Branch:            gitDetail.BaseBranch,
+		RepoURL:           gitDetail.RepoURL,
 		Namespace:         workloadNamespace,
 		Workload:          workloadName,
 		Label:             "code agent",
@@ -2015,6 +2090,7 @@ func ApplySecurityRecommendationUsingCodeAgent(ctx AccountAdapterContext, reques
 		Org:               gitDetail.Org,
 		Repo:              gitDetail.Repo,
 		Branch:            gitDetail.BaseBranch,
+		RepoURL:           gitDetail.RepoURL,
 		Label:             "security code agent",
 		SuccessMessage:    "Security fix PR raised successfully by code agent",
 	}, func() (string, error) {

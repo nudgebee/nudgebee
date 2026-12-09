@@ -254,3 +254,37 @@ func TestAwsWorkspaceHandlerProfileWinsOverConfigName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "demo123-id", plan.TargetAccountID)
 }
+
+// aws logs takes epoch numbers, but [[Time:…]] macros expand to ISO 8601 (#42167).
+func TestAwsWorkspaceHandlerConvertsLogsTimeRange(t *testing.T) {
+	ctx := security.NewRequestContextForTenantAccountAdmin("tenant", "user", []string{"workspace"})
+	stubAwsWorkspaceTargets(t, []core.ToolConfig{awsTarget("development", "workspace", "111111111111", "us-east-1")})
+
+	tests := []struct{ command, want string }{
+		{
+			"aws --region us-east-1 logs filter-log-events --log-group-name app --start-time 2026-10-23T10:00:00Z --end-time=2026-10-23T11:00:00+01:00",
+			"aws '--region' 'us-east-1' 'logs' 'filter-log-events' '--log-group-name' 'app' '--start-time' '1792749600000' '--end-time=1792749600000'",
+		},
+		{
+			"aws logs start-query --log-group-name app --start-time 2026-10-23T10:00:00Z --end-time 1792753200 --query-string q",
+			"aws 'logs' 'start-query' '--log-group-name' 'app' '--start-time' '1792749600' '--end-time' '1792753200' '--query-string' 'q'",
+		},
+		{
+			"aws logs filter-log-events --start-time 0001-01-01T00:00:00Z",
+			"aws 'logs' 'filter-log-events' '--start-time' '-62135596800000'",
+		},
+		{
+			"aws logs filter-log-events --log-group-name app",
+			"aws 'logs' 'filter-log-events' '--log-group-name' 'app'",
+		},
+		{
+			"aws cloudtrail lookup-events --start-time 2026-10-23T10:00:00Z",
+			"aws 'cloudtrail' 'lookup-events' '--start-time' '2026-10-23T10:00:00Z'",
+		},
+	}
+	for _, tt := range tests {
+		plan, err := (awsWorkspaceCommandHandler{}).Prepare(ctx, core.NbToolContext{}, WorkspaceExecuteRequest{AccountId: "workspace", Command: tt.command})
+		require.NoError(t, err, tt.command)
+		assert.Equal(t, tt.want, plan.Request.Command)
+	}
+}

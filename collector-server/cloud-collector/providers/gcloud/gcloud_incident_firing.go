@@ -72,6 +72,23 @@ func openIncidentSnapshot(project string, listedAt time.Time, alerts []*Alert, e
 	}
 }
 
+// clearedIncidentRecords are the records of the closed incidents in one project's
+// listing, in case no earlier poll stored them. Polling only: the webhook is told
+// about an incident when it opens. events pairs with alerts by position.
+func clearedIncidentRecords(alerts []*Alert, events []providers.Event) []providers.Event {
+	var records []providers.Event
+	for i, alert := range alerts {
+		openedAt := parseRFC3339Time(alert.OpenTime)
+		if alert.State != AlertStateClosed || openedAt == nil {
+			continue
+		}
+		if record, ok := events[i].ClearedFiring(*openedAt); ok {
+			records = append(records, record)
+		}
+	}
+	return records
+}
+
 // unlistedIncidentSnapshot is returned when the project's incidents could not be
 // listed: it lists no scope, so no stored firing is ended, and it keeps the
 // batch-wide close away from the open firings stored before.

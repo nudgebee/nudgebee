@@ -26,11 +26,16 @@ var generateForecastFn = services_server.GenerateForecast
 // forecastMetrics mirrors api-server's forecast.Presets, which is the source of truth:
 // api-server rejects a name it does not know and lists the valid ones.
 var (
-	forecastKinds   = []string{"deployment", "statefulset", "daemonset"}
-	forecastMetrics = []string{"cpu_throttling", "cpu_saturation", "memory_saturation"}
+	forecastKinds   = []string{"deployment", "statefulset", "daemonset", pvcKind}
+	forecastMetrics = []string{"cpu_throttling", "cpu_saturation", "memory_saturation", "disk_saturation"}
 	// containerMetrics measure one container, which the call must name.
 	containerMetrics = []string{"memory_saturation"}
+	// pvcMetrics measure one PersistentVolumeClaim, named as the workload_name.
+	pvcMetrics = []string{"disk_saturation"}
 )
+
+// pvcKind is the kind of a forecast on one PersistentVolumeClaim.
+const pvcKind = "persistentvolumeclaim"
 
 // MetricForecastTool forecasts whether and when one workload metric will cross a
 // threshold, through api-server's forecast_generate action: the same engine as the
@@ -46,8 +51,10 @@ func (t MetricForecastTool) Description() string {
 	return "Forecasts whether and when one Kubernetes workload's metric will reach a threshold, from its trend over " +
 		"the last 3 days with the daily cycle taken out. metric: cpu_throttling (% of throttled CFS periods, default " +
 		"threshold 25), cpu_saturation (CPU usage as % of the limit, default 90) or memory_saturation (one " +
-		"container's RSS as % of its memory limit, per pod and the highest pod, default 90; needs container). Use " +
-		"for 'will <service> hit CPU throttling / breach its CPU SLO / run out of CPU / run out of memory?'. Returns an " +
+		"container's RSS as % of its memory limit, per pod and the highest pod, default 90; needs container) or " +
+		"disk_saturation (one PersistentVolumeClaim's used bytes as % of its capacity, default 85; workload_name is " +
+		"the claim's name). Use for 'will <service> hit CPU throttling / breach its CPU SLO / run out of CPU / run out " +
+		"of memory?' and 'will <volume> fill up?'. Returns an " +
 		"explicit status: projected, not_projected, breached, insufficient_history (under 48h of data since the " +
 		"workload's last limit change), no_limit, provider_unsupported or error. In the answer quote eta_hours, " +
 		"current_pct, threshold_pct and suggested_limit (in limit_unit), with the daily table as evidence; for memory " +
@@ -60,14 +67,14 @@ func (t MetricForecastTool) InputSchema() core.ToolSchema {
 		Type: core.ToolSchemaTypeObject,
 		Properties: map[string]core.ToolSchemaProperty{
 			"workload_namespace": {Type: core.ToolSchemaTypeString, Description: "Namespace of the workload."},
-			"workload_name":      {Type: core.ToolSchemaTypeString, Description: "Name of the Deployment, StatefulSet or DaemonSet (not a pod name)."},
+			"workload_name":      {Type: core.ToolSchemaTypeString, Description: "Name of the Deployment, StatefulSet or DaemonSet (not a pod name); for disk_saturation, the PersistentVolumeClaim's name."},
 			"kind": {
-				Type: core.ToolSchemaTypeString, Enum: []any{"deployment", "statefulset", "daemonset"},
-				Description: "Workload kind. Omit it when unknown; it is looked up from the cluster inventory.",
+				Type: core.ToolSchemaTypeString, Enum: []any{"deployment", "statefulset", "daemonset", pvcKind},
+				Description: "Workload kind. Omit it when unknown; it is looked up from the cluster inventory. disk_saturation is always persistentvolumeclaim.",
 			},
 			"metric": {
-				Type: core.ToolSchemaTypeString, Enum: []any{"cpu_throttling", "cpu_saturation", "memory_saturation"},
-				Description: "What to forecast: cpu_throttling, cpu_saturation or memory_saturation.",
+				Type: core.ToolSchemaTypeString, Enum: []any{"cpu_throttling", "cpu_saturation", "memory_saturation", "disk_saturation"},
+				Description: "What to forecast: cpu_throttling, cpu_saturation, memory_saturation or disk_saturation.",
 			},
 			"container": {
 				Type:        core.ToolSchemaTypeString,
@@ -75,7 +82,7 @@ func (t MetricForecastTool) InputSchema() core.ToolSchema {
 			},
 			"threshold": {
 				Type:        core.ToolSchemaTypeNumber,
-				Description: "Threshold in percent. Default 25 for cpu_throttling, 90 for the saturations.",
+				Description: "Threshold in percent. Default 25 for cpu_throttling, 85 for disk_saturation, 90 for the other saturations.",
 			},
 			"end_time": {
 				Type:        core.ToolSchemaTypeInteger,
@@ -121,6 +128,11 @@ func parseMetricForecastInput(input core.NBToolCallRequest) (services_server.For
 	}
 	if !slices.Contains(forecastMetrics, req.Metric) {
 		return req, fmt.Errorf("metric must be one of %s, got %q", strings.Join(forecastMetrics, ", "), req.Metric)
+	}
+	if slices.Contains(pvcMetrics, req.Metric) {
+		req.Kind = pvcKind
+	} else if req.Kind == pvcKind {
+		return req, fmt.Errorf("%s measures a workload; a PersistentVolumeClaim takes %s", req.Metric, strings.Join(pvcMetrics, ", "))
 	}
 	if slices.Contains(containerMetrics, req.Metric) && req.Container == "" {
 		return req, fmt.Errorf("%s needs a container", req.Metric)

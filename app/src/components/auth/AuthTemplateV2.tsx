@@ -272,18 +272,21 @@ export const AuthTemplateV2: React.FC<AuthTemplateV2Props> = ({ children }) => {
         sx={{
           display: 'flex',
           flexDirection: 'column',
-          justifyContent: { xs: 'flex-start', md: 'center' },
           alignItems: 'center',
-          padding: { xs: ds.space[5], md: `${ds.space.mul(0, 30)} ${ds.space.mul(0, 40)}` },
+          padding: { xs: ds.space[5], md: `${ds.space[5]} ${ds.space.mul(0, 40)}` },
           backgroundColor: 'var(--ds-background-100)',
           height: '100vh',
           overflowY: 'auto',
         }}
       >
+        {/* Centred with auto margins rather than justifyContent: once the form
+            is taller than the window, justifyContent pushes its top out of
+            reach of the scrollbar, while auto margins fall back to top-aligned. */}
         <Box
           sx={{
             width: '100%',
             maxWidth: '400px',
+            my: { md: 'auto' },
           }}
         >
           {children}

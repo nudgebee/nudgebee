@@ -100,6 +100,47 @@ func TestListResourcesSetAsideOnlyRegionIsNotAnEmptyResult(t *testing.T) {
 	assert.Equal(t, []string{backoffTestDeadRegion}, resp.SkippedRegions)
 }
 
+// serverErrorLister answers like Direct Connect in me-central-1: AWS returns 500 in
+// the failing regions, and one resource everywhere else.
+type serverErrorLister struct {
+	fakeAwsService
+	failIn func(region string) bool
+}
+
+func (f *serverErrorLister) GetResources(ctx providers.CloudProviderContext, account providers.Account, region string) ([]providers.Resource, error) {
+	if f.failIn(region) {
+		return nil, testDirectConnectServerError
+	}
+	return []providers.Resource{{Id: "r-" + region, Region: region}}, nil
+}
+
+// A region where AWS keeps answering 500 is skipped, not reported: the other regions
+// still list, the failing one is left out of archival, and it is not set aside like
+// an unreachable region, so the next sync tries it again.
+func TestListResourcesSkipsRegionWithAWSServerError(t *testing.T) {
+	freshResourceListBackoff(t)
+
+	resp, err := listInRegions(t, "zzserver", &serverErrorLister{failIn: func(r string) bool { return r == "me-central-1" }}, "me-central-1", backoffTestLiveRegion)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"me-central-1"}, resp.SkippedRegions)
+	require.Len(t, resp.Items, 1)
+	assert.Equal(t, backoffTestLiveRegion, resp.Items[0].Region)
+	assert.False(t, resourceListBackoff.shouldSkip(fakeAwsAccount, "me-central-1"))
+}
+
+// When AWS answers 500 in every region, the empty listing must still surface as an
+// error, or StoreResources would archive everything stored for the service.
+func TestListResourcesAllRegionsServerErrorIsNotAnEmptyResult(t *testing.T) {
+	freshResourceListBackoff(t)
+
+	resp, err := listInRegions(t, "zzallserver", &serverErrorLister{failIn: func(string) bool { return true }}, "me-central-1", backoffTestLiveRegion)
+
+	assert.ErrorContains(t, err, "2 server error")
+	assert.ElementsMatch(t, []string{"me-central-1", backoffTestLiveRegion}, resp.SkippedRegions)
+	assert.Empty(t, resp.Items)
+}
+
 // A region where one service fails to connect but the next one answers is not dead
 // for the account (some services are blocked in a region, others are not), so the
 // answer clears the earlier failure and a later failure starts the count again.

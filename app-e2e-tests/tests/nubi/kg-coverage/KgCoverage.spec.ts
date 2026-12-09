@@ -9,6 +9,7 @@ import {
   captureOperationExchange,
   closeSettings,
   expectCheckboxesMirrorSavedFilter,
+  expectedFlowSourcesChecked,
   expectedMatchCount,
   openCoverage,
   openCoverageWithAccounts,
@@ -24,8 +25,8 @@ import {
 
 test.describe("Nubi KG Coverage", () => {
   test(
-    "Nubi KG Coverage sanity - open b-Cortex, select Knowledge Graph, open Settings, verify Coverage is the selected tab and shows its guidance, the Cloud accounts and Flow sources columns, the four flow sources, and enabled Cancel and Save",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    "Nubi KG Coverage sanity - open b-Cortex, select Knowledge Graph, open Settings, verify Coverage is the selected tab and shows its guidance, the Cloud accounts and Flow sources columns, the five flow sources, and enabled Cancel and Save",
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(240000);
       const locators = await openKnowledgeGraph(page);
@@ -60,7 +61,7 @@ test.describe("Nubi KG Coverage", () => {
 
   test(
     "Nubi KG Coverage sanity - open Settings, verify every account and flow source checkbox mirrors the saved Knowledge Graph filter, with an empty saved list shown as everything checked",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(240000);
       const locators = await openKnowledgeGraph(page);
@@ -72,7 +73,7 @@ test.describe("Nubi KG Coverage", () => {
 
   test(
     "Nubi KG Coverage - search accounts by an account's name, verify only the accounts matching that name are listed and that account is among them, clear the search, verify every account is listed again",
-    { tag: ["@dev", "@regression", "@search"] },
+    { tag: ["@dev", "@test", "@regression", "@search"] },
     async ({ page }) => {
       test.setTimeout(240000);
       const locators = await openKnowledgeGraph(page);
@@ -94,7 +95,7 @@ test.describe("Nubi KG Coverage", () => {
 
   test(
     "Nubi KG Coverage - search accounts by a cloud provider typed in upper case, verify the match is case-insensitive and lists every account for that provider, clear with the search X, verify every account is listed and the box is empty",
-    { tag: ["@dev", "@regression", "@search"] },
+    { tag: ["@dev", "@test", "@regression", "@search"] },
     async ({ page }) => {
       test.setTimeout(240000);
       const locators = await openKnowledgeGraph(page);
@@ -118,8 +119,8 @@ test.describe("Nubi KG Coverage", () => {
   );
 
   test(
-    "Nubi KG Coverage - search accounts for a term no account carries, verify the no-match message names the term, no account row is listed and the four flow sources are untouched",
-    { tag: ["@dev", "@regression", "@negative", "@search"] },
+    "Nubi KG Coverage - search accounts for a term no account carries, verify the no-match message names the term, no account row is listed and the five flow sources are untouched",
+    { tag: ["@dev", "@test", "@regression", "@negative", "@search"] },
     async ({ page }) => {
       test.setTimeout(240000);
       const locators = await openKnowledgeGraph(page);
@@ -138,7 +139,7 @@ test.describe("Nubi KG Coverage", () => {
 
   test(
     "Nubi KG Coverage - toggle a flow source and an account, verify both checkboxes flip, press Cancel, verify Settings closes with no save sent, reopen Settings, verify both are back to their saved state",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(240000);
       const counts = trackOperations(page, [OP_UPSERT_FILTER]);
@@ -167,7 +168,7 @@ test.describe("Nubi KG Coverage", () => {
 
   test(
     "Nubi KG Coverage - toggle a flow source, switch to Manual Declarations and back to Coverage, verify the tab reloads with the flow source back to its saved state and no save is sent",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(240000);
       const counts = trackOperations(page, [OP_UPSERT_FILTER]);
@@ -193,7 +194,7 @@ test.describe("Nubi KG Coverage", () => {
 
   test(
     "Nubi KG Coverage - enter an account search and toggle a flow source, close Settings with the X, reopen Settings, verify the search box is empty, every account is listed and the flow source is back to its saved state",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(240000);
       const counts = trackOperations(page, [OP_UPSERT_FILTER]);
@@ -218,7 +219,7 @@ test.describe("Nubi KG Coverage", () => {
 
   test(
     "Nubi KG Coverage - open Settings on the saved filter, press Save without changes, verify one save is sent that removes no account or flow source, the saved toast shows and Settings closes, reopen Settings, verify every checkbox still matches the saved filter",
-    { tag: ["@dev", "@regression", "@crud", "@snackbar"] },
+    { tag: ["@dev", "@test", "@regression", "@crud", "@snackbar"] },
     async ({ page }) => {
       test.setTimeout(240000);
       const counts = trackOperations(page, [OP_UPSERT_FILTER]);
@@ -263,6 +264,76 @@ test.describe("Nubi KG Coverage", () => {
       const reloaded = await openCoverage(page, locators);
       await expectCheckboxesMirrorSavedFilter(locators, reloaded);
       expect(await snapshotCoverage(locators)).toEqual(before);
+    }
+  );
+
+  test(
+    "Nubi KG Coverage - untick a flow source, verify the removal warning banner names it, press Save, verify the confirm dialog names it too, cancel the confirm dialog, verify no save is sent and the saved state survives a reopen",
+    { tag: ["@dev", "@test", "@regression", "@negative"] },
+    async ({ page }) => {
+      test.setTimeout(240000);
+      const counts = trackOperations(page, [OP_UPSERT_FILTER]);
+      const locators = await openKnowledgeGraph(page);
+      const load = await openCoverage(page, locators);
+      // A flow source already off is "add back", not a removal; pick one that is currently on so unticking it is a removal.
+      const flow = expectedFlowSourcesChecked(load);
+      const removable = FLOW_SOURCE_LABELS.find((label) => flow[label]);
+      expect(removable, "every flow source is already off, so no untick here is a removal").toBeTruthy();
+
+      await expect(locators.removalWarningBanner).toHaveCount(0);
+      await locators.flowSourceCheckbox(removable!).setChecked(false);
+      await expect(locators.flowSourceCheckbox(removable!)).not.toBeChecked();
+      await expect(locators.removalWarningBanner).toBeVisible({ timeout: 10000 });
+      await expect(locators.removalWarningBanner).toContainText(removable!);
+
+      await locators.coverageSaveBtn.click();
+      await expect(locators.confirmRemoveDialog).toBeVisible({ timeout: 10000 });
+      await expect(locators.confirmRemoveDialog).toContainText(removable!);
+      await expect(locators.confirmRemoveBtn).toBeVisible();
+
+      await locators.confirmRemoveCancelBtn.click();
+      await locators.confirmRemoveDialog.waitFor({ state: "detached", timeout: 10000 });
+      expect(counts[OP_UPSERT_FILTER]).toBe(0);
+
+      // Closing the confirm dialog only closes it — the untick itself is still on screen, unsaved.
+      await expect(locators.flowSourceCheckbox(removable!)).not.toBeChecked();
+      await locators.coverageCancelBtn.click();
+      await locators.settingsDialog.waitFor({ state: "detached", timeout: 20000 });
+      expect(counts[OP_UPSERT_FILTER]).toBe(0);
+
+      const reopened = await openCoverage(page, locators);
+      await expectCheckboxesMirrorSavedFilter(locators, reopened);
+    }
+  );
+
+  test(
+    "Nubi KG Coverage - untick every flow source, verify the empty-selection banner warns it saves as all rather than none, press Cancel, verify no save is sent and the saved state survives a reopen",
+    { tag: ["@dev", "@test", "@regression", "@negative"] },
+    async ({ page }) => {
+      test.setTimeout(240000);
+      const counts = trackOperations(page, [OP_UPSERT_FILTER]);
+      const locators = await openKnowledgeGraph(page);
+      await openCoverage(page, locators);
+
+      await expect(locators.emptySelectionBanner).toHaveCount(0);
+      for (const label of FLOW_SOURCE_LABELS) {
+        await locators.flowSourceCheckbox(label).setChecked(false);
+      }
+      for (const label of FLOW_SOURCE_LABELS) {
+        await expect(locators.flowSourceCheckbox(label)).not.toBeChecked();
+      }
+      await expect(locators.emptySelectionBanner).toBeVisible({ timeout: 10000 });
+      await expect(locators.emptySelectionBanner).toContainText("flow sources");
+      await expect(locators.emptySelectionBanner).toContainText(/saves as .all./);
+      // Unticking every box in a section is not a removal — the empty-selection banner stands alone.
+      await expect(locators.removalWarningBanner).toHaveCount(0);
+
+      await locators.coverageCancelBtn.click();
+      await locators.settingsDialog.waitFor({ state: "detached", timeout: 20000 });
+      expect(counts[OP_UPSERT_FILTER]).toBe(0);
+
+      const reopened = await openCoverage(page, locators);
+      await expectCheckboxesMirrorSavedFilter(locators, reopened);
     }
   );
 });

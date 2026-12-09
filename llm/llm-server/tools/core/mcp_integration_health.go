@@ -140,6 +140,11 @@ func classifyMCPOutcome(err error, discovery bool) mcpOutcome {
 		return mcpOutcome{kind: mcpOutcomeIgnore}
 	}
 
+	if errors.Is(err, relay.ErrResponseTooLarge) && !discovery {
+		// The server answered; the call asked for more than the relay reads (#42521).
+		return mcpOutcome{kind: mcpOutcomeIgnore}
+	}
+
 	var relayErr *relay.StatusError
 	if errors.As(err, &relayErr) {
 		switch relayErr.Code {

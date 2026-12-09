@@ -53,7 +53,7 @@ func AddTicketConfiguration(ctx *gin.Context) {
 	// and never sends auth_type. Rehydrate whatever the request left blank from
 	// the stored integration so auth validation runs against the real config —
 	// auth_type in particular selects the GitHub App vs user-token branch.
-	if services.ShouldRehydrateCredentials(configuration.ID, configuration.Password, configuration.AuthType) {
+	if services.ShouldRehydrateCredentials(configuration.ID, configuration.Password, configuration.AuthType, configuration.PrivateKey) {
 		existing, err := services.LoadExistingConfig(configuration.ID, configuration.Tenant, configuration.Name, configuration.Tool)
 		if err != nil {
 			slog.Error("Failed to load existing integration", "tool", configuration.Tool, "name", configuration.Name, "error", err)
@@ -67,7 +67,12 @@ func AddTicketConfiguration(ctx *gin.Context) {
 			if configuration.AuthType == "" {
 				configuration.AuthType = existing.AuthType
 			}
+			rehydrateGithubApp(&configuration, existing)
 		}
+	}
+	if err := services.ResolveGithubAppInstallation(ctx, &configuration); err != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return
 	}
 
 	// Quick credential-only validation (fast, no full repo/project enumeration)
@@ -698,7 +703,7 @@ func TestConnectionByConfig(ctx *gin.Context) {
 	// sends auth_type. Rehydrate both from the stored integration so the test
 	// validates the real config — without auth_type a GitHub App integration is
 	// checked as a user token (its installation ID sent as a PAT) and 401s.
-	if services.ShouldRehydrateCredentials(configuration.ID, configuration.Password, configuration.AuthType) {
+	if services.ShouldRehydrateCredentials(configuration.ID, configuration.Password, configuration.AuthType, configuration.PrivateKey) {
 		existing, err := services.LoadExistingConfig(configuration.ID, configuration.Tenant, configuration.Name, configuration.Tool)
 		if err != nil {
 			slog.Error("TestConnectionByConfig: failed to load existing integration", "tool", configuration.Tool, "name", configuration.Name, "error", err)
@@ -716,7 +721,12 @@ func TestConnectionByConfig(ctx *gin.Context) {
 			if configuration.AuthType == "" {
 				configuration.AuthType = existing.AuthType
 			}
+			rehydrateGithubApp(&configuration, existing)
 		}
+	}
+	if err := services.ResolveGithubAppInstallation(ctx, &configuration); err != nil {
+		ctx.JSON(http.StatusOK, models.TestConnectionResponse{Success: false, Tool: configuration.Tool, Error: err.Error()})
+		return
 	}
 
 	if err := services.QuickValidateCredentials(ctx, configuration); err != nil {
@@ -842,4 +852,15 @@ func bindAndAuthoriseTicketRequest(ctx *gin.Context, permission string) (models.
 	}
 
 	return ticket, true
+}
+
+// rehydrateGithubApp keeps a stored GitHub App id and private key the edit form
+// left blank; the key is never sent back to the browser, so it is always blank there.
+func rehydrateGithubApp(configuration *models.TicketConfigurations, existing services.ExistingConfig) {
+	if configuration.AppID == "" {
+		configuration.AppID = existing.AppID
+	}
+	if configuration.PrivateKey == "" {
+		configuration.PrivateKey = existing.PrivateKey
+	}
 }

@@ -2227,11 +2227,8 @@ func (e *plannerExecutor) recordRefusedCall(step NBAgentPlannerToolActionStep) {
 	})
 }
 
-// confirmationKeyForAction returns the key a write-confirmation is recorded and
-// checked under. Default is the tool name — one approval covers every later
-// call to that tool in the conversation. Tools implementing
-// toolcore.ToolConfirmationScope get a per-action key (varying with the
-// input), so each distinct invocation pauses for its own approval.
+// confirmationKeyForAction is the tool part of a write's approval key: the tool name, or its
+// toolcore.ToolConfirmationScope key. approvalKey adds the account & the exact call.
 func confirmationKeyForAction(tool toolcore.NBTool, action NBAgentPlannerToolAction) string {
 	if scoped, ok := tool.(toolcore.ToolConfirmationScope); ok {
 		if key := scoped.ConfirmationKey(action.ToolInput); key != "" {
@@ -2289,12 +2286,16 @@ func lookupToolForPlanner(nameToTool map[string]toolcore.NBTool, accountId, tool
 // confirmationQuestionForAction returns the tool's approval text ("" for the
 // default card), built from the repaired input that Call() will receive. The
 // confirmation key stays on the original input; see the coercion in doAction.
-func confirmationQuestionForAction(tool toolcore.NBTool, action NBAgentPlannerToolAction) string {
+func confirmationQuestionForAction(tool toolcore.NBTool, action NBAgentPlannerToolAction, accountId, userId string) string {
+	prompterFor, okFor := tool.(toolcore.ToolConfirmationPromptFor)
 	prompter, ok := tool.(toolcore.ToolConfirmationPrompt)
-	if !ok {
+	if !okFor && !ok {
 		return ""
 	}
 	input, _ := toolcore.CoerceScalarArrays(tool, action.ToolInput)
+	if okFor {
+		return strings.TrimSpace(prompterFor.ConfirmationQuestionFor(accountId, userId, input))
+	}
 	return strings.TrimSpace(prompter.ConfirmationQuestion(input))
 }
 
@@ -2399,6 +2400,8 @@ func ensureToolConfigs(m map[string]string) map[string]string {
 func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action NBAgentPlannerToolAction, queryContext string) (NBAgentPlannerToolActionStep, *NBAgentPlannerFinishAction, error) {
 	// Normalize tool name: trim whitespace that XML parsing may leave
 	action.Tool = strings.TrimSpace(action.Tool)
+	// Approval key uses the call as planned (pre macro/rewrite) -> same key resume looks up.
+	planned := action
 	// [[Time:…]] macros are what the shared time-handling rule tells every model
 	// to write. react_3 expanded them in its own planner; react_4 handed them to
 	// tools verbatim (events_execute then failed on a literal "[[Time:-24h]]").
@@ -2810,12 +2813,16 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 			// A write on another account is approved for that account; every
 			// write's card says where it lands.
 			target := e.writeTargetOf(tool, action)
-			confirmationKey := e.approvalKey(tool, action, target)
+			keyAction, keyErr := prepareDelegatedActionInput(tool, e.agentRequest.QueryConfig.DelegatedTarget, e.agentRequest.AccountId, planned)
+			if keyErr != nil {
+				keyAction = planned
+			}
+			confirmationKey := e.approvalKey(tool, keyAction, target)
 			// Operator-readable card text, when the tool can provide it — the
 			// default rendering shows the raw tool input, which for id-driven
 			// tools describes nothing the approver can judge.
 			destination := e.destinationOf(tool, action, target)
-			question := confirmationQuestionForAction(tool, action)
+			question := confirmationQuestionForAction(tool, action, e.agentRequest.AccountId, e.agentRequest.UserId)
 			if question == "" && runsSkillCode(e.agentRequest.AccountId, e.agentRequest.ConversationId, action.Tool, action.ToolInput) {
 				// Asked only because the conversation holds a skill's scripts:
 				// "update resources on cluster X" would mislead.
@@ -2883,8 +2890,19 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 				e.recordRefusedCall(step)
 				return step, nil, nil
 			}
+			if agent := readOnlyAgentOf(e.ctx); !isFollowupFound && agent != "" {
+				e.ctx.GetLogger().Info("plannerexecutor: write refused by read-only agent", "tool", action.Tool, "toolId", action.ToolID, logRequestType, requestType, "read_only_agent", agent)
+				common.MetricsToolOperationsTotal(toolcore.ImplTypeFor(tool), tool.Name(), "read_only_refused", e.agentRequest.AccountId)
+				step := NBAgentPlannerToolActionStep{
+					Action:      action,
+					Observation: readOnlyAgentRefusal(*requestType, agent),
+					Status:      ToolStatusFailure,
+				}
+				e.recordRefusedCall(step)
+				return step, nil, nil
+			}
 
-			// Read-only runs refuse writes above, before any rule is consulted:
+			// Read-only runs and agents refuse writes above, before any rule is consulted:
 			// a rule only removes the prompt, it never permits a write in a run
 			// that must not change anything.
 			if !isFollowupFound && config.Config.LlmServerToolApprovalPolicyEnabled {
@@ -3759,7 +3777,13 @@ func (e *plannerExecutor) followupForMultipleToolConfigs(tool toolcore.NBTool, a
 					targetNames = append(targetNames, t.Name)
 				}
 				slices.Sort(targetNames)
-				errMsg := fmt.Sprintf("Tool %s is not reachable from this conversation's account. Specify an account to target; available accounts: %s.", tool.Name(), strings.Join(targetNames, ", "))
+				noun, howTo := tools.ShellTargetHint(tool.Name())
+				errMsg := fmt.Sprintf("No %s is set for this conversation, so name one: %s. Available %ss: %s.", noun, howTo, noun, strings.Join(targetNames, ", "))
+				if _, _, err := tools.RequestedShellTargetFromInput(action.ToolInput); errors.Is(err, tools.ErrAmbiguousShellTarget) {
+					// The script did name targets, but not in a form one approval
+					// can cover (several values, a shell variable, inside $(...)).
+					errMsg = fmt.Sprintf("No %s is set for this conversation, and this script names its %ss in a way that can't be tied to one (several values, a shell variable, or inside another command). Run each of those commands as its own call and %s. Available %ss: %s.", noun, noun, howTo, noun, strings.Join(targetNames, ", "))
+				}
 				return []NBAgentPlannerToolActionStep{
 					{
 						Action:      action,
@@ -4147,16 +4171,16 @@ func (e *plannerExecutor) followupForTargetIntegration(tool toolcore.NBTool, act
 		return nil, nil, err
 	}
 	return []NBAgentPlannerToolActionStep{{
-			Action:      action,
-			Observation: followupRequest.Question,
-			Status:      ToolStatusWaiting,
-			Followup:    &followupRequest,
-		}}, &NBAgentPlannerFinishAction{
-			Data:              followupRequest.Question,
-			Status:            ConversationStatusWaiting,
-			Followup:          followupRequest,
-			AdditionalDetails: map[string]any{"followupId": followupId},
-		}, nil
+		Action:      action,
+		Observation: followupRequest.Question,
+		Status:      ToolStatusWaiting,
+		Followup:    &followupRequest,
+	}}, &NBAgentPlannerFinishAction{
+		Data:              followupRequest.Question,
+		Status:            ConversationStatusWaiting,
+		Followup:          followupRequest,
+		AdditionalDetails: map[string]any{"followupId": followupId},
+	}, nil
 }
 
 // isToolConfigResolved checks whether any tool config or project selection was just
@@ -4682,12 +4706,15 @@ func (e *plannerExecutor) Unmarshal(previousState []byte) error {
 		for _, s := range e.steps {
 			if s.Status == ToolStatusWaiting || s.Status == ToolStatusWaitingForClient {
 				droppedWaitingIDs[s.Action.ToolID] = struct{}{}
-				if s.Followup != nil {
-					if e.pausedOn == nil {
-						e.pausedOn = map[string]FollowupRequest{}
-					}
-					e.pausedOn[s.Action.ToolID] = *s.Followup
+				if e.pausedOn == nil {
+					e.pausedOn = map[string]FollowupRequest{}
 				}
+				// A client-tool wait has no follow-up but did pause: only a call with no step never started.
+				var followup FollowupRequest
+				if s.Followup != nil {
+					followup = *s.Followup
+				}
+				e.pausedOn[s.Action.ToolID] = followup
 				continue
 			}
 			filteredSteps = append(filteredSteps, s)
@@ -5253,6 +5280,8 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 					continue
 				}
 				toolId := action.ToolID
+				// No pausedOn entry -> never started (an earlier call in its batch paused); it runs now.
+				pausedOn, paused := executor.pausedOn[toolId]
 				response, status, err := GetConversationDao().GetConversationToolResponse(toolId, request.MessageId, request.ConversationId, request.AccountId)
 				ctx.GetLogger().Info("plannerexecutor: resumption check", "toolId", toolId, "status", status, "err", err)
 				if stepStatus, terminal := terminalClientToolStepStatus(status, err); terminal {
@@ -5264,7 +5293,7 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 					executor.steps = append(executor.steps, step)
 					executor.stepKeys[action.ToolID] = true
 					ctx.GetLogger().Info("plannerexecutor: recovered terminal client tool result from DB", "toolId", toolId, "status", status)
-				} else if errors.Is(err, sql.ErrNoRows) && !isToolConfigResolved(executor.agentRequest.QueryConfig.ToolConfigs, action.Tool) && !isToolConfirmationApproved(executor.agentRequest.QueryConfig.ToolConfirmations, executor.confirmationKeyOf(resumeNameToTool, action)) {
+				} else if errors.Is(err, sql.ErrNoRows) && paused && !isToolConfigResolved(executor.agentRequest.QueryConfig.ToolConfigs, action.Tool) && !isToolConfirmationApproved(executor.agentRequest.QueryConfig.ToolConfirmations, executor.confirmationKeyOf(resumeNameToTool, action)) {
 					// No row found in DB for this tool AND neither a config nor a write-confirmation
 					// was resolved. This means the tool was waiting for a config selection that never
 					// arrived. A confirmation-gated tool whose confirmation was just approved is NOT
@@ -5324,7 +5353,7 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 					}
 					ctx.GetLogger().Info("plannerexecutor: using completed child agent response for WAITING parent tool_call",
 						"toolId", toolId, "tool", action.Tool, "childStatus", childOut.status)
-				} else if request.Query != "" && (strings.EqualFold(string(status), string(toolcore.NBToolResponseStatusWaiting)) || (errors.Is(err, sql.ErrNoRows) && (isToolConfigResolved(executor.agentRequest.QueryConfig.ToolConfigs, action.Tool) || isToolConfirmationApproved(executor.agentRequest.QueryConfig.ToolConfirmations, executor.confirmationKeyOf(resumeNameToTool, action))))) {
+				} else if (request.Query != "" || !paused) && (strings.EqualFold(string(status), string(toolcore.NBToolResponseStatusWaiting)) || (errors.Is(err, sql.ErrNoRows) && (!paused || isToolConfigResolved(executor.agentRequest.QueryConfig.ToolConfigs, action.Tool) || isToolConfirmationApproved(executor.agentRequest.QueryConfig.ToolConfirmations, executor.confirmationKeyOf(resumeNameToTool, action))))) {
 					// [Changed for TicketV2] Tool is still waiting — execute it IMMEDIATELY so the planner starts with the result.
 					// Previously, the user's response always replaced tool input. But for tool_config followups
 					// (e.g., user selecting a Jira integration), the user's response is the config choice, not
@@ -5348,7 +5377,6 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 					// Replacing the input there broke tools whose input is a JSON
 					// envelope. Only this case changes; every other resume is as before,
 					// including one where this agent's own id cannot be read.
-					pausedOn, paused := executor.pausedOn[toolId]
 					ownAgentId, ownIdErr := uuid.Parse(executor.agentRequest.AgentId)
 					pausedOnSubAgent := paused && ownIdErr == nil && pausedOn.AgentId != uuid.Nil && pausedOn.AgentId != ownAgentId
 					if isConfigResolved || isConfirmationApproved {
@@ -5360,6 +5388,10 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 						// configs propagated to it; the tool re-runs with its own input.
 						ctx.GetLogger().Info("plannerexecutor: resuming tool after its sub-agent's approval or config choice, keeping original input",
 							"tool", action.Tool, "toolId", toolId, "followupType", pausedOn.FollowupType, "subAgentId", pausedOn.AgentId.String())
+					} else if !paused || (!pausedOnSubAgent && pausedOn.FollowupType == FollowupTypeToolConfirmation) {
+						// Never started, or its own card is unanswered -> the reply isn't its input; the gate asks for it.
+						ctx.GetLogger().Info("plannerexecutor: resuming tool that never started or whose own approval is unanswered, keeping original input",
+							"tool", action.Tool, "toolId", toolId, "paused", paused)
 					} else if pausedOnSubAgent {
 						ctx.GetLogger().Info("plannerexecutor: resuming tool with the answer to its sub-agent's question",
 							"tool", action.Tool, "toolId", toolId, "subAgentId", pausedOn.AgentId.String())
@@ -5537,7 +5569,9 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 	// Single-shot internal classifiers (e.g. webhook_subject_name_extractor) run
 	// on a throwaway conversation and produce a bare label, not an investigation
 	// worth remembering — skip the memory_extractor / session-memory LLM calls.
-	if status == AgentExecutionStatusSuccess && len(response) > 0 && agent.GetName() != llmruntime.ToolLlm && !isSingleShotClassifier(agent) {
+	// Memory reads the turn the user sees, not each sub-agent's brief.
+	topLevel := request.ParentAgentId == "" || request.ParentAgentId == request.AgentId
+	if topLevel && status == AgentExecutionStatusSuccess && len(response) > 0 && agent.GetName() != llmruntime.ToolLlm && !isSingleShotClassifier(agent) {
 		bgCtx := security.NewRequestContext(
 			context.Background(),
 			ctx.GetSecurityContext(),
@@ -5560,11 +5594,8 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 		// any turn that built a notebook was a real multi-step task, so it still
 		// extracts even if the keyword classifier reads the query as retrieval.
 		//
-		// Classify on the top-level user intent (OriginalQuery), not the delegated
-		// sub-query: this block also runs for sub-agents, whose request.Query is a
-		// mechanical brief ("list pods") that would misclassify an investigation as
-		// trivial and drop its memory. OriginalQuery holds the user's verbatim
-		// question and falls back to Query for top-level turns (executor.go sets it).
+		// Classify on the user's question (OriginalQuery): on a resumed follow-up,
+		// Query is only the reply. It falls back to Query when unset.
 		queryForClassification := request.OriginalQuery
 		if queryForClassification == "" {
 			queryForClassification = request.Query
@@ -5600,17 +5631,15 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 			ctx.GetLogger().Error("agentexecutor: failed to submit session-extractor task", "error", serr)
 		}
 
-		// The saver reads the turn the user sees, not each sub-agent's.
-		if request.ParentAgentId == "" || request.ParentAgentId == request.AgentId {
-			invocations, wroteMemory := toolInvocations, memoryWriteSucceeded(toolInvocations)
-			if serr := conversationAsyncTaskWorkerPool.Submit(submissionCtx, func() {
-				SaveMemoriesFn(bgCtx, request, response, invocations, wroteMemory)
-			}); serr != nil {
-				ctx.GetLogger().Error("agentexecutor: failed to submit memory saver task", "error", serr)
-			}
+		invocations, wroteMemory := toolInvocations, memoryWriteSucceeded(toolInvocations)
+		if serr := conversationAsyncTaskWorkerPool.Submit(submissionCtx, func() {
+			SaveMemoriesFn(bgCtx, request, response, invocations, wroteMemory)
+		}); serr != nil {
+			ctx.GetLogger().Error("agentexecutor: failed to submit memory saver task", "error", serr)
 		}
 	} else {
 		ctx.GetLogger().Info("agentexecutor: skipping memory extraction - conditions not met",
+			"top_level", topLevel,
 			"status", status,
 			"is_success", status == AgentExecutionStatusSuccess,
 			"response_len", len(response))

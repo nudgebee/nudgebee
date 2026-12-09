@@ -26,6 +26,51 @@ func isForecastConfig(c DBSLOConfig) bool { return c.Method == forecastMethod }
 
 func isForecastType(name string) bool { return forecast.IsSLOCondition(strings.ToLower(name)) }
 
+// SLO list scopes, and the subject kinds a list item reports.
+const (
+	ScopeWorkload = "workload"
+	ScopePVC      = "pvc"
+	ScopeAll      = "all"
+)
+
+// isPVCScoped reports whether the SLO type watches one PersistentVolumeClaim. Such a
+// row stores the claim in workload_name; the name is what tells the two apart.
+func isPVCScoped(name string) bool { return forecast.IsPVCScoped(strings.ToLower(name)) }
+
+// subjectKindOf is ScopePVC for a PVC-scoped SLO type and ScopeWorkload otherwise.
+func subjectKindOf(name string) string {
+	if isPVCScoped(name) {
+		return ScopePVC
+	}
+	return ScopeWorkload
+}
+
+// forecastKind is the kind a forecast SLO is evaluated and closed under: a claim for a
+// PVC-scoped type, never looked up as a workload; otherwise the workload's kind.
+func forecastKind(tenantId, accountId, name, workload, namespace string) string {
+	if isPVCScoped(name) {
+		return forecast.KindPVC
+	}
+	return workloadKindOf(tenantId, accountId, workload, namespace)
+}
+
+// checkOneSubjectKind refuses a save that mixes PVC-scoped and workload SLO types: the
+// request names one subject, which is either a claim or a workload.
+func checkOneSubjectKind(configs []SLOConfigRequest) error {
+	pvc, workload := 0, 0
+	for _, c := range configs {
+		if isPVCScoped(c.Name) {
+			pvc++
+		} else {
+			workload++
+		}
+	}
+	if pvc > 0 && workload > 0 {
+		return fmt.Errorf("a disk SLO targets a volume, not a workload; save it from the volume's own SLO dialog")
+	}
+	return nil
+}
+
 // isContainerScoped reports whether the forecast SLO type watches one container.
 func isContainerScoped(name string) bool {
 	p, ok := forecast.PresetFor(forecast.Condition(strings.ToLower(name)))
@@ -50,7 +95,7 @@ func executeForecastConfig(config DBSLOConfig, accountId string, dbms *database.
 		AccountId:    accountId,
 		Namespace:    config.Namespace,
 		Name:         config.WorkloadName,
-		Kind:         workloadKindOf(config.TenantId, accountId, config.WorkloadName, config.Namespace),
+		Kind:         forecastKind(config.TenantId, accountId, config.Name, config.WorkloadName, config.Namespace),
 		Container:    common.StrVal(config.Container),
 		Condition:    forecast.Condition(strings.ToLower(config.Name)),
 		ThresholdPct: config.ThresholdBucket,
@@ -87,7 +132,7 @@ func validateForecastConfig(ctx *security.RequestContext, req SLORequest, c SLOC
 	if isContainerScoped(c.Name) && strings.TrimSpace(c.Container) == "" {
 		return fmt.Errorf("a %s SLO needs a container", c.Name)
 	}
-	kind := workloadKindOf(ctx.GetSecurityContext().GetTenantId(), req.AccountId, req.WorkloadName, req.Namespace)
+	kind := forecastKind(ctx.GetSecurityContext().GetTenantId(), req.AccountId, c.Name, req.WorkloadName, req.Namespace)
 	res, _ := evaluateForecast(ctx, forecast.Request{
 		AccountId: req.AccountId, Namespace: req.Namespace, Name: req.WorkloadName, Kind: kind,
 		Container: strings.TrimSpace(c.Container),
@@ -105,7 +150,7 @@ func validateForecastConfig(ctx *security.RequestContext, req SLORequest, c SLOC
 // a forecast has one fingerprint per urgency level, and its close must also set
 // nb_status and the close reason the re-fire cooldown reads.
 func closeForecastEvents(tenantId, accountId, name, workload, namespace, container string) {
-	kind := workloadKindOf(tenantId, accountId, workload, namespace)
+	kind := forecastKind(tenantId, accountId, name, workload, namespace)
 	err := closeForecastAll(forecast.Target{TenantId: tenantId, AccountId: accountId}, namespace, kind, workload, container, forecast.Condition(strings.ToLower(name)))
 	if err != nil {
 		slog.Error("slo: failed to close forecast events", "error", err, "workload", workload, "namespace", namespace, "name", name, "container", container)

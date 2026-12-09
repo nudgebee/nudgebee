@@ -247,7 +247,7 @@ func (m ShellTool) ConfirmationQuestion(toolInput string) string {
 	if name == "" {
 		return ""
 	}
-	return "Run this command on skill folder **" + name + "** in the workspace" + inWorkDir(workDir) +
+	return "Run this command on skill folder " + name + " in the workspace" + inWorkDir(workDir) +
 		"? Skill files may come from a repository rather than from Nudgebee, so each command that can run code there needs approval.\nCommand - " +
 		strings.TrimSpace(extractCommandFromToolInput(toolInput))
 }

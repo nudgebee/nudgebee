@@ -526,9 +526,15 @@ func metricAlarmEvent(ctx providers.CloudProviderContext, alarm types.MetricAlar
 		Region:           region,
 		AccountNumber:    account.AccountNumber,
 		AlarmArn:         aws.ToString(alarm.AlarmArn),
+		AlarmDescription: aws.ToString(alarm.AlarmDescription),
 		StateValue:       string(alarm.StateValue),
 		Dimensions:       dims,
 	}, cfg != nil, cfg, mfCache)
+
+	severity := providers.EventSeverityHigh
+	if enrichment.ScalingAlarm {
+		severity = providers.EventSeverityInfo
+	}
 
 	stateReason := aws.ToString(alarm.StateReason)
 	return providers.Event{
@@ -537,7 +543,7 @@ func metricAlarmEvent(ctx providers.CloudProviderContext, alarm types.MetricAlar
 		Description:         stateReason,
 		EventSource:         "AWS_CloudWatch_Alarm",
 		EventStatus:         providers.EventStatusFiring,
-		EventSeverity:       providers.EventSeverityHigh,
+		EventSeverity:       severity,
 		ResourceType:        enrichment.ResourceType,
 		ResourceId:          enrichment.ResourceId,
 		ResourceRegion:      region,
@@ -708,6 +714,9 @@ type CloudWatchAlarmInfo struct {
 	Region           string
 	AccountNumber    string
 	AlarmArn         string
+	// AlarmDescription is the alarm's description, used to recognise alarms AWS
+	// creates to drive auto scaling (isAWSScalingAlarm).
+	AlarmDescription string
 	StateValue       string
 	// StateChangedAt is when the alarm entered StateValue, read from a pushed
 	// event. Zero when the event carries no readable time.
@@ -733,6 +742,11 @@ type CloudWatchAlarmEnrichment struct {
 	// they differ from ResourceId (see providers.Event.ResourceLookupIds).
 	ResourceLookupIds []string
 
+	// ScalingAlarm is true for an alarm AWS created to drive auto scaling
+	// (isAWSScalingAlarm). Its Labels then carry providers.RecordOnlyLabel, and
+	// the caller stores the event as INFO.
+	ScalingAlarm bool
+
 	// Labels to set on the event
 	Labels map[string]string
 }
@@ -749,6 +763,13 @@ type MetricFilterCache map[string]metricFilterInfo
 func EnrichCloudWatchAlarm(ctx context.Context, info CloudWatchAlarmInfo, resolveMetricFilter bool, awsCfg *aws.Config, mfCache MetricFilterCache) CloudWatchAlarmEnrichment {
 	result := CloudWatchAlarmEnrichment{
 		Labels: map[string]string{},
+	}
+
+	// An AWS scaling alarm drives auto scaling and notifies no one; it is
+	// stored and counted, but not investigated, enriched or notified.
+	if isAWSScalingAlarm(info.AlarmName, info.AlarmDescription) {
+		result.ScalingAlarm = true
+		result.Labels[providers.RecordOnlyLabel] = "true"
 	}
 
 	// 1. Determine namespace info from shared map
@@ -1259,12 +1280,13 @@ func extractCloudWatchAlarmInfoFromEB(ebEvent EventBridgeEvent) (CloudWatchAlarm
 	stateTimestamp, _ := stateMap["timestamp"].(string)
 	stateChangedAt, _ := parseAlarmStateTime(stateTimestamp)
 
-	var metricName, metricNamespace, statistic, threshold string
+	var metricName, metricNamespace, statistic, threshold, description string
 	var isExpression bool
 	var dims []AlarmDimension
 
 	config, _ := detail["configuration"].(map[string]any)
 	if config != nil {
+		description, _ = config["description"].(string)
 		if t, ok := config["threshold"]; ok {
 			threshold = fmt.Sprintf("%v", t)
 		}
@@ -1323,6 +1345,7 @@ func extractCloudWatchAlarmInfoFromEB(ebEvent EventBridgeEvent) (CloudWatchAlarm
 		Region:           ebEvent.Region,
 		AccountNumber:    ebEvent.Account,
 		AlarmArn:         alarmArn,
+		AlarmDescription: description,
 		StateValue:       stateValue,
 		StateChangedAt:   stateChangedAt,
 		Dimensions:       dims,

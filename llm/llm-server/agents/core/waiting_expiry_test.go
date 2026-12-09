@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -34,6 +35,22 @@ func (f *fakeWaitingExpirer) ExpireWaitingConversation(_ *security.RequestContex
 	}
 	f.notes[conversationId] = note
 	return true, nil
+}
+
+type fakeLapsedCloser struct {
+	closed  map[string]time.Duration // conversation id -> idle time it was closed with
+	failIDs map[string]bool
+}
+
+func (f *fakeLapsedCloser) CloseLapsedRows(_ context.Context, _, conversationId string, idleFor time.Duration) (int, error) {
+	if f.failIDs[conversationId] {
+		return 0, errors.New("boom")
+	}
+	if f.closed == nil {
+		f.closed = map[string]time.Duration{}
+	}
+	f.closed[conversationId] = idleFor
+	return 1, nil
 }
 
 var unattendedSources = []string{"Investigation", "InstantNotification", "Automation"}
@@ -170,4 +187,38 @@ func TestExpireWaitingConversation_LeavesAnsweredConversationAlone(t *testing.T)
 	require.NoError(t, err)
 	assert.False(t, ended)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func expectLapsedSelect(mock sqlmock.Sqlmock, sourceClause string, sources []string, idle time.Duration, ids ...string) {
+	rows := sqlmock.NewRows([]string{"id", "account_id"})
+	for _, id := range ids {
+		rows.AddRow(id, "account-1")
+	}
+	mock.ExpectQuery(`FROM llm_conversations c\s+WHERE c.status IN \('COMPLETED', 'FAILED', 'TERMINATED'\) AND `+sourceClause).
+		WithArgs(pq.Array(sources), idle.Seconds(), waitingExpiryBatchSize).
+		WillReturnRows(rows)
+}
+
+func TestCloseLapsedRows_EachRuleUsesItsIdleTime(t *testing.T) {
+	db, mock := newSelecter(t)
+	expectLapsedSelect(mock, `c.source = ANY\(\$1\)`, unattendedSources, 12*time.Hour, "broken", "alert-1")
+	expectLapsedSelect(mock, `COALESCE\(c.source, ''\) <> ALL\(\$1\)`, unattendedSources, 14*24*time.Hour, "chat-1")
+	dao := &fakeLapsedCloser{failIDs: map[string]bool{"broken": true}}
+
+	closeLapsedRows(context.Background(), db, dao, 14, 12)
+
+	require.NoError(t, mock.ExpectationsWereMet())
+	assert.Equal(t, map[string]time.Duration{"alert-1": 12 * time.Hour, "chat-1": 14 * 24 * time.Hour}, dao.closed,
+		"a failure does not stop the batch; each rule closes after its own idle time")
+}
+
+func TestCloseLapsedRows_UnattendedOffLeavesAllSourcesToDaysRule(t *testing.T) {
+	db, mock := newSelecter(t)
+	expectLapsedSelect(mock, `COALESCE\(c.source, ''\) <> ALL\(\$1\)`, []string{}, 14*24*time.Hour, "alert-1")
+	dao := &fakeLapsedCloser{}
+
+	closeLapsedRows(context.Background(), db, dao, 14, 0)
+
+	require.NoError(t, mock.ExpectationsWereMet())
+	assert.Equal(t, map[string]time.Duration{"alert-1": 14 * 24 * time.Hour}, dao.closed)
 }

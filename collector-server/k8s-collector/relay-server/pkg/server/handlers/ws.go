@@ -4,6 +4,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -17,6 +18,7 @@ import (
 	"nudgebee/relay-server/pkg/models"
 	rabbitmq "nudgebee/relay-server/pkg/mq"
 	"nudgebee/relay-server/pkg/server/middleware"
+	"nudgebee/relay-server/pkg/signing"
 	"nudgebee/relay-server/pkg/utils"
 )
 
@@ -24,6 +26,7 @@ func WSHandler(
 	store db.AgentStore,
 	rpcClient rabbitmq.RPCClient,
 	cfg *config.Config,
+	signer *signing.Signer,
 	roottracer *trace.Tracer,
 	rootmeter *metric.Meter,
 	rootLogger *slog.Logger,
@@ -84,6 +87,9 @@ func WSHandler(
 		}
 
 		payload, _ := json.Marshal(req)
+		if agentType == "k8s" && cfg.Signing.SignK8sEnabled {
+			payload = signK8sMessage(payload, signing.KindTerminal, signer, logger)
+		}
 		routingKey := rabbitmq.RelayQueueName(acct, agentType)
 
 		// 6) RPC call with timeout
@@ -91,6 +97,11 @@ func WSHandler(
 		defer cancel()
 		respBytes, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, routingKey, payload, reqID)
 		if err != nil {
+			if errors.Is(err, rabbitmq.ErrUnroutable) {
+				logger.Info("agent not connected", "account", acct, "request_id", reqID, "err", err)
+				c.JSON(http.StatusServiceUnavailable, utils.BuildError(http.StatusServiceUnavailable, "agent not connected"))
+				return
+			}
 			logger.Error("failed to call agent HTTP for interactive shell", "request_id", reqID, "error", err)
 			c.JSON(http.StatusGatewayTimeout, utils.BuildError(504, "timeout waiting for agent"))
 			return

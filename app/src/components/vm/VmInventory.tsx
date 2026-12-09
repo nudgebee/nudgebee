@@ -304,6 +304,18 @@ const VmInventory = ({ accountId, vulnId, scopeLabel, onClearScope }: VmInventor
     ];
   });
 
+  const emptyHeading = vulnId
+    ? 'No virtual machines affected by this vulnerability'
+    : appliedSearch
+    ? 'No virtual machines match these filters'
+    : 'No virtual machines yet';
+
+  const emptySubHeading = vulnId
+    ? 'Clear the Vulnerability chip to view all virtual machines in this account.'
+    : appliedSearch
+    ? 'Try adjusting or clearing the search.'
+    : 'VMs appear here once a proxy agent has reported them for this account.';
+
   return (
     <Box sx={{ px: ds.space[5], pb: ds.space[5] }}>
       <ListingLayout id='vm-inventory'>
@@ -328,7 +340,7 @@ const VmInventory = ({ accountId, vulnId, scopeLabel, onClearScope }: VmInventor
           ) : (
             <SearchInput
               id='vm-inventory-search'
-              label='Search By Name Or Resource ID'
+              label='Search By Name, IP Or Resource ID'
               value={searchInput}
               onChange={(next: string) => {
                 if (searchInput !== '' && next === '') {
@@ -355,8 +367,8 @@ const VmInventory = ({ accountId, vulnId, scopeLabel, onClearScope }: VmInventor
             onPageChange={changePage}
             showExpandable={true}
             expandAllInitially={Boolean(vulnId)}
-            emptyHeading='No virtual machines yet'
-            emptySubHeading='VMs appear here once a proxy agent has reported them for this account.'
+            emptyHeading={emptyHeading}
+            emptySubHeading={emptySubHeading}
             showUpdatedEmptyData={true}
             expandable={{
               tabs: [

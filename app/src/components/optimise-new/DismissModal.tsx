@@ -30,6 +30,8 @@ interface DismissModalProps {
   recs?: any[];
   /** What to name in the copy when it is not one resource, e.g. a CIS rule. */
   subject?: string;
+  /** Appended to the success toast, telling the user where a dismissed row can still be found. */
+  foundAtHint?: string;
   onClose: () => void;
   // Called with the recommendation id after the backend applied the change,
   // so the caller can drop/refresh the row.
@@ -42,7 +44,7 @@ interface DismissModalProps {
  * automatically when the period lapses. Both forms suppress the recommendation
  * from the default list, nudges, digest, and the finops score.
  */
-const DismissModal = ({ rec, recs, subject, onClose, onSuccess }: DismissModalProps) => {
+const DismissModal = ({ rec, recs, subject, foundAtHint, onClose, onSuccess }: DismissModalProps) => {
   const [snoozeDays, setSnoozeDays] = useState(0);
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -73,7 +75,9 @@ const DismissModal = ({ rec, recs, subject, onClose, onSuccess }: DismissModalPr
         if (applied < rows.length) snackbar.warning(`Dismissed ${applied} of ${rows.length} findings`);
         else
           snackbar.success(
-            snoozeDays > 0 ? `Snoozed ${applied} findings for ${snoozeDays} days — they will return automatically.` : `Dismissed ${applied} findings`
+            (snoozeDays > 0
+              ? `Snoozed ${applied} findings for ${snoozeDays} days — they will return automatically.`
+              : `Dismissed ${applied} findings.`) + (foundAtHint ? ` ${foundAtHint}` : '')
           );
         onSuccess(rec.id);
         return;
@@ -88,7 +92,10 @@ const DismissModal = ({ rec, recs, subject, onClose, onSuccess }: DismissModalPr
         snackbar.error(res?.data?.message || 'Recommendation could not be dismissed');
         return;
       }
-      snackbar.success(snoozeDays > 0 ? `Snoozed for ${snoozeDays} days — it will return automatically.` : 'Recommendation dismissed');
+      snackbar.success(
+        (snoozeDays > 0 ? `Snoozed for ${snoozeDays} days — it will return automatically.` : 'Recommendation dismissed.') +
+          (foundAtHint ? ` ${foundAtHint}` : '')
+      );
       onSuccess(rec.id);
     } catch {
       snackbar.error('Failed to dismiss recommendation');

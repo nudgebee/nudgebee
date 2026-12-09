@@ -152,6 +152,21 @@ func splitEventEvidences(evidences []any) (legacy []any, authored []service.Auth
 	return legacy, authored, nil
 }
 
+// ValidateStoreEvidences runs the run-time evidence checks at save time. A card
+// holding a template is left to the run, which sees the resolved values.
+func ValidateStoreEvidences(params map[string]any) error {
+	event, _ := params["event"].(map[string]any)
+	items, _ := event["evidences"].([]any)
+	checked := make([]any, len(items))
+	for i, item := range items {
+		if !hasTemplate(item) {
+			checked[i] = item
+		}
+	}
+	_, _, err := splitEventEvidences(checked)
+	return err
+}
+
 // isLegacyEvidence reports a pre-built evidence object. One carrying none of the
 // authored fields also counts, so an older half-filled item is forwarded as before
 // instead of failing a step that used to run.

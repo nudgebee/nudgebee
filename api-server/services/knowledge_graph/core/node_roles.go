@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -19,7 +20,13 @@ import (
 // detected_role / detected_engine, so the UI can show what was detected and
 // removing the user role restores it at once.
 
-// The roles a node may act as. Values are stored and compared as written.
+// The built-in roles. A user may also type a role of their own (a custom
+// role, e.g. "etl-worker"): any lowercase slug NormalizeNodeRole accepts.
+// A role is what the node does; the technology it runs is its engine.
+// Built-ins differ from custom roles in two ways only: a built-in may be
+// detected by a classifier, and a search for one also returns the node types
+// that are that role by type (NodeRoleTypeEquivalents). Values are stored and
+// compared as normalized.
 const (
 	NodeRoleDatabase      = "database"
 	NodeRoleCache         = "cache"
@@ -63,7 +70,7 @@ type NodeRoleDef struct {
 	Label string `json:"label"`
 }
 
-// NodeRoles is the closed vocabulary, in the order the UI offers it.
+// NodeRoles are the built-in roles, in the order the UI offers them.
 var NodeRoles = []NodeRoleDef{
 	{NodeRoleDatabase, "Database"},
 	{NodeRoleCache, "Cache"},
@@ -78,7 +85,7 @@ var NodeRoles = []NodeRoleDef{
 	{NodeRoleAuth, "Auth"},
 }
 
-// IsKnownNodeRole reports whether role is in the vocabulary.
+// IsKnownNodeRole reports whether role is a built-in role.
 func IsKnownNodeRole(role string) bool {
 	for _, r := range NodeRoles {
 		if r.Value == role {
@@ -86,6 +93,29 @@ func IsKnownNodeRole(role string) bool {
 		}
 	}
 	return false
+}
+
+// BuiltInNodeRoleValues lists the built-in role values.
+func BuiltInNodeRoleValues() []string {
+	out := make([]string, len(NodeRoles))
+	for i, r := range NodeRoles {
+		out[i] = r.Value
+	}
+	return out
+}
+
+// NormalizeNodeRoles normalizes roles a caller searches by, dropping empty and
+// repeated ones.
+func NormalizeNodeRoles(raw []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range raw {
+		if n := NormalizeNodeRole(r); n != "" && !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // NodeRoleTypeEquivalents maps a role to the node types that already are that
@@ -117,13 +147,26 @@ func NodeTypesForRoles(roles []string) []NodeType {
 	return out
 }
 
-// EffectiveRole is the role a node acts as: the role property when it is one
-// of the vocabulary, else the role its type implies, else "". Every reader that
-// asks "is this a database?" goes through here, so a tagged workload and an RDS
-// node answer the same way. A free "role" a custom kind describes itself with
-// ("core-switch") is not a vocabulary role and does not count.
+// NodeRoleOf returns the role a node's properties carry, and whether it is a
+// role at all: a built-in, or anything a user set (role_source "user"). A free
+// "role" a custom kind describes itself with ("core-switch", no role_source)
+// is an ordinary property, not a role. Every reader that shows or matches a
+// role answers "is this a role?" here; llm-server and the UI apply the same
+// two-clause rule.
+func NodeRoleOf(properties map[string]interface{}) (role, engine string, ok bool) {
+	role = getNodeProp(properties, PropRole)
+	if role == "" || (!IsKnownNodeRole(role) && getNodeProp(properties, PropRoleSource) != RoleSourceUser) {
+		return "", "", false
+	}
+	return role, getNodeProp(properties, PropEngine), true
+}
+
+// EffectiveRole is the role a node acts as: its role (NodeRoleOf), else the
+// built-in role its type implies, else "". Every reader that asks "is this a
+// database?" goes through here, so a tagged workload and an RDS node answer
+// the same way.
 func EffectiveRole(nodeType NodeType, properties map[string]interface{}) string {
-	if r := getNodeProp(properties, PropRole); IsKnownNodeRole(r) {
+	if r, _, ok := NodeRoleOf(properties); ok {
 		return r
 	}
 	for role, types := range NodeRoleTypeEquivalents {
@@ -185,13 +228,53 @@ func NormalizeEngine(engine string) (string, error) {
 	return e, nil
 }
 
-// ValidateNodeRole checks a role and engine a user sent and returns the
-// engine normalized.
-func ValidateNodeRole(role, engine string) (string, error) {
-	if !IsKnownNodeRole(role) {
-		return "", fmt.Errorf("unknown role %q", role)
+// MaxCustomNodeRoleLen caps a custom role's length.
+const MaxCustomNodeRoleLen = 40
+
+// customRoleRe is a custom role: lowercase words of letters and digits joined
+// by single hyphens, starting with a letter. Kept to a slug because the value
+// is shown in the UI and handed to the LLM as-is.
+var customRoleRe = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
+
+var roleSeparatorRe = regexp.MustCompile(`[\s_]+`)
+
+// NormalizeNodeRole turns what a user or the LLM typed into the stored form:
+// trimmed, lower-cased, spaces and underscores as single hyphens. A value that
+// is a built-in key once its hyphens are dropped is that built-in
+// ("Message Queue" and "api-gateway" → "messagequeue", "apigateway"). It is
+// the only normalizer: the UI and llm-server send raw text and take the stored
+// value back. The result may still be invalid; ValidateNodeRole says so.
+func NormalizeNodeRole(raw string) string {
+	r := roleSeparatorRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(raw)), "-")
+	if customRoleRe.MatchString(r) {
+		if folded := strings.ReplaceAll(r, "-", ""); IsKnownNodeRole(folded) {
+			return folded
+		}
 	}
-	return NormalizeEngine(engine)
+	return r
+}
+
+// IsValidNodeRole reports whether a normalized role may be stored: a built-in,
+// or a custom slug of at most MaxCustomNodeRoleLen characters.
+func IsValidNodeRole(role string) bool {
+	return IsKnownNodeRole(role) || (len(role) <= MaxCustomNodeRoleLen && customRoleRe.MatchString(role))
+}
+
+// ValidateNodeRole checks a role and engine a user sent and returns both
+// normalized.
+func ValidateNodeRole(role, engine string) (string, string, error) {
+	r := NormalizeNodeRole(role)
+	if r == "" {
+		return "", "", errors.New("a role is required")
+	}
+	if !IsValidNodeRole(r) {
+		return "", "", fmt.Errorf("role %q must be a built-in role or up to %d lowercase letters, digits and single hyphens, starting with a letter", role, MaxCustomNodeRoleLen)
+	}
+	e, err := NormalizeEngine(engine)
+	if err != nil {
+		return "", "", err
+	}
+	return r, e, nil
 }
 
 // NodeRole is one kg_node_roles row.
@@ -266,6 +349,12 @@ func ClearUserRole(props, qa map[string]interface{}) (map[string]interface{}, ma
 	delete(props, PropDetectedRole)
 	delete(props, PropDetectedEngine)
 	mirrorRole(props, qa)
+	// The restored value may be a custom kind's own free "role"
+	// ("core-switch"), which is not a role: keep it as a property but out of
+	// query_attributes, so a roles search does not match it.
+	if _, _, ok := NodeRoleOf(props); !ok {
+		delete(qa, PropRole)
+	}
 	return props, qa
 }
 

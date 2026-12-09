@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -34,6 +35,24 @@ import (
 
 var upgrader = websocket.Upgrader{
 	CheckOrigin: func(_ *http.Request) bool { return true },
+}
+
+// errWSClosed ends a register session when the agent's websocket closes.
+//
+// It has to be an error, not nil. errgroup cancels the session's context only
+// when a goroutine returns an error, and nothing else stops the writer, the
+// pinger and the queue consumers. A reader that returned nil on close left them
+// running against a dead socket whenever the agent dropped without a close frame
+// (code 1006, which SetCloseHandler never sees): the session — still consuming
+// the agent's request queue, and still CONNECTED — lived until some later write
+// happened to fail, anywhere from seconds to 20+ minutes.
+var errWSClosed = errors.New("ws closed")
+
+// sessionEndedCleanly reports whether eg.Wait's result is a normal end of
+// session — the agent closing its websocket, or the session being cancelled —
+// rather than a failure worth logging as one.
+func sessionEndedCleanly(err error) bool {
+	return err == nil || errors.Is(err, context.Canceled) || errors.Is(err, errWSClosed)
 }
 
 // sessionQueueNames lists the request queues a register session consumes, the
@@ -322,7 +341,7 @@ func RegisterHandler(
 					if err != nil {
 						if ce, ok := err.(*websocket.CloseError); ok {
 							logger.Info("ws write closed", "code", ce.Code)
-							return nil
+							return fmt.Errorf("%w: code %d", errWSClosed, ce.Code)
 						}
 						return fmt.Errorf("ws write error: %w", err)
 					}
@@ -388,7 +407,7 @@ func RegisterHandler(
 				if err != nil {
 					if ce, ok := err.(*websocket.CloseError); ok {
 						logger.Info("ws read closed", "code", ce.Code)
-						return nil
+						return fmt.Errorf("%w: code %d", errWSClosed, ce.Code)
 					}
 					return fmt.Errorf("ws read error: %w", err)
 				}
@@ -414,7 +433,21 @@ func RegisterHandler(
 				}
 				if msg.Action == "datasource_metadata" {
 					dispatch.metadata(egCtx, func() {
-						handleDatasourceMetadata(egCtx, store, cacheInvalidator, accountID, agentType, raw, logger)
+						if handleDatasourceMetadata(egCtx, store, cacheInvalidator, accountID, agentType, raw, logger) && connTenant != "" {
+							go auditClient.Emit(logger, audit.Event{
+								TenantId:      connTenant,
+								AccountId:     accountID,
+								EventTime:     time.Now().UTC(),
+								EventCategory: audit.CategoryK8sRelay,
+								EventType:     audit.TypeK8sRelayProxyDatasourcesReported,
+								EventState:    map[string]any{"account_id": accountID, "agent_type": agentType},
+								EventActor:    audit.ActorK8sCollectorService,
+								EventTarget:   accountID,
+								EventAction:   audit.ActionUpdate,
+								EventStatus:   audit.StatusSuccess,
+								EventAttr:     map[string]any{"agent_type": agentType},
+							})
+						}
 					})
 					continue
 				}
@@ -688,7 +721,7 @@ func RegisterHandler(
 		waitErr := eg.Wait()
 		// Every delivery goroutine is in eg, so nothing publishes any more.
 		replyCh.close()
-		if err := waitErr; err != nil && !errors.Is(err, context.Canceled) {
+		if err := waitErr; !sessionEndedCleanly(err) {
 			logger.Error("register session ended with error", "err", err, "account", accountID)
 		} else {
 			logger.Info("register session ended cleanly", "account", accountID)
@@ -839,7 +872,12 @@ var metadataRetryDelays = []time.Duration{500 * time.Millisecond, 1 * time.Secon
 // When any integration's labels actually changed, llm-server's caches for the
 // account are invalidated: labels carry what Nubi reads to resolve a target
 // (e.g. an ssh datasource's allowed_hosts).
-func handleDatasourceMetadata(ctx context.Context, store db.AgentStore, invalidator mq.LLMCacheInvalidator, accountID, agentType string, raw []byte, logger *slog.Logger) {
+//
+// It reports whether a discovery datasource's metadata was persisted. The agent
+// sends metadata once per session, so this is the point a new, reconnected or
+// restarted agent's discovery scope is known to the server, and the caller asks
+// the server to sweep it.
+func handleDatasourceMetadata(ctx context.Context, store db.AgentStore, invalidator mq.LLMCacheInvalidator, accountID, agentType string, raw []byte, logger *slog.Logger) (discoveryReported bool) {
 	var msg struct {
 		Action   string                    `json:"action"`
 		Metadata map[string]map[string]any `json:"metadata"`
@@ -893,4 +931,23 @@ func handleDatasourceMetadata(ctx context.Context, store db.AgentStore, invalida
 	}
 
 	logger.Info("datasource metadata updated", "account_id", accountID, "datasource_count", len(msg.Metadata)-len(notFound))
+
+	for dsID, meta := range msg.Metadata {
+		if !slices.Contains(notFound, dsID) && advertisesDiscoverySweep(meta) {
+			return true
+		}
+	}
+	return false
+}
+
+// advertisesDiscoverySweep reports whether a datasource's metadata lists the
+// discovery_sweep action, i.e. it is a discovery datasource that can sweep.
+func advertisesDiscoverySweep(meta map[string]any) bool {
+	actions, _ := meta["actions"].([]any)
+	for _, a := range actions {
+		if s, ok := a.(string); ok && s == "discovery_sweep" {
+			return true
+		}
+	}
+	return false
 }

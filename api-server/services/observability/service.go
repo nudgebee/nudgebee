@@ -15,6 +15,7 @@ import (
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/observability/alertrule"
+	"nudgebee/services/observability/logql2ch"
 	"nudgebee/services/query"
 	"nudgebee/services/security"
 	"regexp"
@@ -537,6 +538,8 @@ func getMetricsSource(provider, integrationSource string) (MetricSource, error) 
 		return &OpenObserveMetricSource{}, nil
 	case provider == "signoz" && integrationSource == "user":
 		return &SignozMetricSource{}, nil
+	case provider == "sciencelogic" && integrationSource == "user":
+		return &SL1MetricSource{}, nil
 	default:
 		return nil, fmt.Errorf(
 			"unsupported metric provider/source combination: provider=%s, integrationSource=%s",
@@ -551,8 +554,12 @@ func getMetricsSource(provider, integrationSource string) (MetricSource, error) 
 // nothing about where an account's metrics live: picking it by elimination would
 // move charts and new alert rules onto it for every account whose own Prometheus
 // is down or absent.
+//
+// ScienceLogic SL1 is linked to every customer account of a service provider that
+// opts in, and answers only sl1{…} selectors: picked by elimination it would move
+// an account's pages onto a source that cannot run their queries.
 var explicitDefaultOnly = map[string]map[string]bool{
-	"metrics": {"signoz": true},
+	"metrics": {"signoz": true, "sciencelogic": true},
 }
 
 // servesOnlyAsExplicitDefault reports whether provider must be the marked default
@@ -1287,6 +1294,17 @@ func diagnoseEmptyLogQuery(ctx *security.RequestContext, source LogSource, req F
 	if verr := validateReferencedLabels(ctx, source, req, referencedLabels, filteringMap); verr != nil {
 		outcome = "unknown_label_name"
 		return verr.Error()
+	}
+	// The otel_clickhouse translator refuses a value its column never holds before the
+	// query runs (a level outside the six its level expression produces, such as "err"),
+	// and its message already names the valid values. That is the diagnosis: pass it on
+	// instead of the bare error, so the caller can fix the query. Only that kind: other
+	// refusals (unsupported or invalid LogQL, an operator a label lacks) are our own
+	// query's defect and stay errors, which the caller never replaces with kubectl.
+	var refused *logql2ch.Error
+	if errors.As(backendErr, &refused) && refused.Kind == logql2ch.KindUnknownValue {
+		outcome = "translator_refused"
+		return refused.Error()
 	}
 	// Value suggestions only apply to a query that ran cleanly but matched nothing.
 	// On a backend error the empty result isn't a "wrong value" signal — the value-set
@@ -2491,6 +2509,14 @@ var allProviderCaps = map[string]providerStaticCaps{
 	// the self-hosted product, and no service map or heatmap to draw from SWQL.
 	// Raw query is on: SWQL is a language a person can write in the Code tab.
 	"orion": {
+		SupportsServiceMap:    false,
+		SupportsRawQuery:      true,
+		SupportsTraceGrouping: false,
+		SupportsHeatmap:       false,
+	},
+	// ScienceLogic SL1: metrics only. Raw query is on: an sl1{…} selector is what a
+	// person writes in the Code tab.
+	"sciencelogic": {
 		SupportsServiceMap:    false,
 		SupportsRawQuery:      true,
 		SupportsTraceGrouping: false,
@@ -3904,7 +3930,7 @@ func FetchMetricSeries(ctx *security.RequestContext, fetchMetricSeriesRequest Fe
 }
 
 func FetchMetricLabelValues(ctx *security.RequestContext, fetchMetricsLabelValueRequest FetchMetricsLabelValueRequest) ([]OutputMetricsLabelValues, error) {
-	source, err := getMetricsSourceForAccount(ctx, fetchMetricsLabelValueRequest.AccountId, fetchMetricsLabelValueRequest.MetricProvider, fetchMetricsLabelValueRequest.MetricProviderSource)
+	source, err := metricsSourceForAccount(ctx, fetchMetricsLabelValueRequest.AccountId, fetchMetricsLabelValueRequest.MetricProvider, fetchMetricsLabelValueRequest.MetricProviderSource)
 	if err != nil {
 		return []OutputMetricsLabelValues{}, err
 	}
@@ -3999,18 +4025,9 @@ func FetchMetricUtilisation(ctx *security.RequestContext, req GetUtilisationTren
 		instant = v
 	}
 
-	// Cluster utilisation aggregations follow the picker range instead of a hardcoded
-	// 24h window. Harmless for other providers/kinds, which ignore these fields.
-	meta.RangeWindow, meta.Step, meta.RateWindow = resolveAggWindows(req.StartTime, req.EndTime, req.Step)
-	meta.EndMs = req.EndTime
-
-	// Validated once, at the door, so no builder has to interpret the string or guess
-	// what an unknown value means.
-	meta.Aggregate, err = parseAggregate(req.Aggregate)
-	if err != nil {
+	if err := resolveRequestScope(&meta, req); err != nil {
 		return OutputMetricQuery{}, err
 	}
-	meta.PodNames, meta.PodNamesSupplied = req.PodNames, req.PodNames != nil
 
 	// A collapse answers with one point per series, so the range/instant distinction
 	// does not apply — and it cannot be honoured uniformly anyway: Elasticsearch's
@@ -4100,6 +4117,12 @@ func FetchMetricUtilisation(ctx *security.RequestContext, req GetUtilisationTren
 		case "vm_fleet":
 			queries = buildOrionVMFleetQueries(meta.RequestedMetrics)
 		}
+
+	// ScienceLogic SL1 answers the Kubernetes keys from the devices its Kubernetes
+	// PowerPack creates (sciencelogic_queries.go); no PromQL builder ever runs
+	// against it. Its VM keys are a later change.
+	case "sciencelogic":
+		return fetchSL1Utilisation(ctx, req, meta, instant), nil
 
 	case "newrelic":
 		if meta.Kind == "node" {
@@ -4360,6 +4383,41 @@ func computePercentileFromSeries(series []Result, percentile float64) Result {
 	}
 
 	return result
+}
+
+// resolveRequestScope fills in what meta takes from the request itself rather than
+// its map: the aggregation windows, the aggregate and the exact pod list.
+func resolveRequestScope(meta *RequestMetadata, req GetUtilisationTrendRequest) error {
+	// Cluster utilisation aggregations follow the picker range instead of a hardcoded
+	// 24h window. Harmless for other providers/kinds, which ignore these fields.
+	meta.RangeWindow, meta.Step, meta.RateWindow = resolveAggWindows(req.StartTime, req.EndTime, req.Step)
+	meta.EndMs = req.EndTime
+
+	// Validated once, at the door, so no builder has to interpret the string or guess
+	// what an unknown value means.
+	var err error
+	meta.Aggregate, err = parseAggregate(req.Aggregate)
+	if err != nil {
+		return err
+	}
+	meta.PodNames, meta.PodNamesSupplied = req.PodNames, req.PodNames != nil
+	return nil
+}
+
+// PrometheusWorkloadQueries is the PromQL FetchMetricUtilisation runs for a workload
+// request on a Prometheus-compatible provider, keyed by utilisation key, with the
+// __CLUSTER__ placeholder still in place. It is for tools that must query exactly
+// what production does without an account behind them (the forecast backtest
+// exporter); node and VM kinds are not covered.
+func PrometheusWorkloadQueries(req GetUtilisationTrendRequest) (map[string]string, error) {
+	meta, err := parseRequestMetadata(req.Request)
+	if err != nil {
+		return nil, err
+	}
+	if err := resolveRequestScope(&meta, req); err != nil {
+		return nil, err
+	}
+	return buildPrometheusWorkloadQueries(meta, meta.RequestedMetrics), nil
 }
 
 // --- Helper Structs & Parsing ---

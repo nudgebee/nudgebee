@@ -7,6 +7,9 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"nudgebee/llm/security"
+	toolcore "nudgebee/llm/tools/core"
 )
 
 func TestValidateOrgAgentTools(t *testing.T) {
@@ -71,4 +74,27 @@ func TestValidateOrgAgentTools(t *testing.T) {
 func TestValidateOrgAgentToolsRefusesItself(t *testing.T) {
 	_, err := validateOrgAgentTools(nil, "t", "", "Triage", []string{"triage"})
 	assert.ErrorContains(t, err, "cannot contain name of agent itself")
+}
+
+// The config a create request sends (the wizard's max steps, model, thinking
+// level) is stored with the agent, not replaced by an empty one.
+func TestCreateCustomAgentStoresConfig(t *testing.T) {
+	mock := agentGrantMockDB(t)
+	mock.ExpectBegin()
+	mock.ExpectExec(`pg_advisory_xact_lock`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`SELECT t.visibility`).WillReturnRows(sqlmock.NewRows([]string{"visibility", "account_name"}))
+	mock.ExpectExec(`insert into llm_agents`).
+		WithArgs(sqlmock.AnyArg(), "deploy_checker", "checks a deploy", `{"max_turns":5}`,
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	caller := agentGrantCaller(t, []string{security.AUTH_TENANT_ADMIN_ROLE}, nil, nil, nil)
+	_, err := CreateCustomAgent(caller, "", AgentDto{
+		Name: "deploy_checker", Description: "checks a deploy", SystemPrompt: "check it",
+		Visibility: toolcore.VisibilityOrganisation, Config: map[string]any{"max_turns": 5},
+	}, nil, false)
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

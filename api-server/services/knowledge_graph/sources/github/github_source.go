@@ -59,6 +59,8 @@ type integrationConfig struct {
 	Username string
 	Password string
 	AuthType string
+	URL      string           // the integration's server; empty is github.com
+	App      common.GithubApp // the integration's own App, if it has one
 }
 
 // ListInstances discovers the tenant's configured GitHub integrations — there can be
@@ -145,6 +147,11 @@ func (s *GitHubSource) loadIntegrationConfig(integrationID string) (*integration
 		Username: values[integrations.GithubConfigUsername],
 		Password: values[integrations.GithubConfigPassword],
 		AuthType: values[integrations.GithubConfigAuthType],
+		URL:      values[integrations.GithubConfigUrl],
+		App: common.GithubApp{
+			ID:            values[integrations.GithubConfigAppID],
+			PrivateKeyPEM: values[integrations.GithubConfigPrivateKey],
+		},
 	}
 	if cfg.AuthType == "" {
 		cfg.AuthType = "token"
@@ -158,6 +165,7 @@ func (s *GitHubSource) loadIntegrationConfig(integrationID string) (*integration
 // buildClient resolves a *github.Client for the given config. PAT (token) and GitHub
 // App (application) auth both collapse to a single bearer token — WithAuthToken
 // applies identically to either — so there is exactly one client-construction path.
+// The client talks only to the integration's own server.
 func buildClient(ctx context.Context, cfg *integrationConfig) (*gogithub.Client, error) {
 	token := cfg.Password
 	if cfg.AuthType == "application" {
@@ -165,12 +173,17 @@ func buildClient(ctx context.Context, cfg *integrationConfig) (*gogithub.Client,
 		if err != nil {
 			return nil, fmt.Errorf("github: invalid installation ID: %w", err)
 		}
-		token, err = common.GetGithubAppInstallationToken(ctx, installationID)
+		token, err = common.GithubAppInstallationToken(ctx, cfg.URL, cfg.App, installationID)
 		if err != nil {
 			return nil, fmt.Errorf("github: failed to exchange installation token: %w", err)
 		}
 	}
-	return gogithub.NewClient(nil).WithAuthToken(token), nil
+	client := gogithub.NewClient(nil).WithAuthToken(token)
+	if endpoints := common.GithubEndpointsFor(cfg.URL); !endpoints.IsPublic() {
+		api := endpoints.API + "/"
+		return client.WithEnterpriseURLs(api, api)
+	}
+	return client, nil
 }
 
 // BuildGraph fetches one configured GitHub org/account's organization, repositories,

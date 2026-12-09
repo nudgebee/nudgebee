@@ -13,11 +13,13 @@ import {
   refireLabel,
   resolutionSummary,
   runPhase,
+  cameBackOf,
   winningRun,
   isPlanStepRun,
   confirmedByName,
   answerText,
   timelineOf,
+  clockOnly,
   prRequestText,
   PR_REPLY_ASK,
   optionMode,
@@ -26,7 +28,14 @@ import {
   automationOf,
   automationHref,
   optionOfCommand,
+  planSteps,
+  nextStepOf,
+  nextStepOffer,
+  stepNote,
+  pickableStep,
+  triedOptions,
 } from '../remediationLoop';
+import { decisionsByStep } from '../resolutionStatus';
 
 // Fixtures shaped exactly like the contracts: the C7 read (plan fields top level + loop), C1 run rows, C3 pull
 // request rows, the C4 verdict on a run row, and the C5 / C6 event labels.
@@ -140,7 +149,7 @@ describe('how an option is carried out (llm-server pickMode and optionRepos)', (
     expect(optionMode(change('code'), optionRepoOf(loop, 3))).toBe('pr_pick');
     expect(optionMode(change('process'), optionRepoOf(loop, 3))).toBe('manual');
     expect(optionMode({ action: 'x', execute_command: 'kubectl get pods' })).toBe('run');
-    expect(optionRepoOf({}, 1)).toEqual({ repo: '', known: '' });
+    expect(optionRepoOf({}, 1)).toEqual({ repo: '', known: '', targetMissing: false, targetRef: '', otherEnvs: [] });
   });
 });
 
@@ -165,6 +174,17 @@ describe('options, runs and attempts', () => {
       key: 'not_fixed',
       reason: 'the alert fired again after the change',
     });
+  });
+
+  it('a failed run changed nothing: the alert cannot come back after it', () => {
+    const loop = {
+      firings: [
+        { event_id: 'a', starts_at: '2026-10-22T20:00:00Z', ends_at: '2026-10-22T20:30:00Z' },
+        { event_id: 'b', starts_at: '2026-10-22T21:00:00Z', ends_at: null },
+      ],
+    };
+    expect(cameBackOf({ ...c1(), status: 'Failed' }, loop)).toBeNull();
+    expect(cameBackOf(c1(), loop)).toMatchObject({ firedAt: '2026-10-22T21:00:00Z' });
   });
 
   it('writes reasons as sentences, never as codes', () => {
@@ -332,6 +352,70 @@ describe('timelineOf: an approved run says what was recorded with its approval',
   it('a change a person made carries no approval note', () => {
     expect(approvedText({ manual: true, approval_note: 'x' })).toBe('Made by Asha');
   });
+  it('a step marked done with no command is titled by its option and shows no "change:" key as a command', () => {
+    const marked = { ...row({ manual: true, command: '', option: undefined, step: '0:apply' }), type_reference_id: 'change:restart_the_api' };
+    const [attempt] = attemptsOf(res, [marked]);
+    expect(attempt.title).toBe('Restart the API');
+    expect(attempt.command).toBe('');
+    const ran = timelineOf({ res, rows: [marked], loop: {} })
+      .flatMap((it) => it.steps || [])
+      .find((st) => st.key === 'ran');
+    expect(ran.text).toBe('Marked done');
+  });
+  it('a rollback step is told as "Rollback", not as the fix it undoes', () => {
+    const rollback = row({ slot: 'rollback', step: '0:rollback', option: undefined, command: 'kubectl rollout undo deploy/api -n shop' });
+    expect(attemptsOf(res, [rollback])[0].title).toBe('Rollback');
+  });
+  it('a change a person made reads "Marked done", with its command when it has one: NudgeBee did not run it', () => {
+    const ranText = (data) =>
+      timelineOf({ res, rows: [row(data)], loop: {} })
+        .flatMap((it) => it.steps || [])
+        .find((st) => st.key === 'ran')?.text;
+    expect(ranText({ manual: true })).toMatch(/^Marked done · /);
+    expect(ranText({ manual: true, command: '' })).toBe('Marked done');
+    expect(ranText({ exit_code: 0, exit_code_reported: true })).toMatch(/^Ran /);
+  });
+});
+
+describe('a run the executor refused for permission (#40734)', () => {
+  const reason =
+    'An error occurred (AccessDeniedException) when calling the DisableRule operation: User: r is not authorized to perform: events:DisableRule';
+  const res = { plan_version: 'pv1', actions: [{ action: 'Disable the rule', execute_command: 'aws events disable-rule --name r1' }] };
+  const row = (data) => ({
+    id: 'r1',
+    type: 'CommandExecution',
+    status: 'Failed',
+    created_at: '2026-10-28T04:56:00Z',
+    data: {
+      command: 'aws events disable-rule --name r1',
+      option: 1,
+      plan_version: 'pv1',
+      step: '0:apply',
+      exit_code: 254,
+      exit_code_reported: true,
+      error: `[account: prod]\n\n${reason}\nError from tool: command exited with status 254`,
+      followup: { verdict: 'not_fixed', verdict_reason: 'change_failed', verdict_at: '2026-10-28T04:57:00Z' },
+      ...data,
+    },
+  });
+  const steps = (data) => timelineOf({ res, rows: [row(data)], loop: {}, assistant: 'Nubi' }).flatMap((it) => it.steps || []);
+  it('is the person’s step, whatever the re-check said', () => {
+    expect(runPhase(row({ refused: true, refused_reason: reason }))).toMatchObject({ key: 'refused', reason });
+    expect(runPhase(row({}))).toMatchObject({ key: 'not_fixed' });
+  });
+  it('the timeline says why it failed', () => {
+    const ran = steps({ refused: true, refused_reason: reason }).find((st) => st.key === 'ran');
+    expect(ran.text).toMatch(/^Refused /);
+    expect(ran.detail).toBe(reason);
+    expect(steps({ refused: true, refused_reason: reason }).find((st) => st.key === 'recheck').text).toBe(
+      'Re-check: Nubi wasn’t allowed to make the change'
+    );
+    // Any other failure: the first line of its error that says something.
+    expect(steps({}).find((st) => st.key === 'ran').detail).toBe(reason);
+  });
+  it('decides nothing, like a run that was never sent (llm-server decisionRow.decides)', () => {
+    expect(decisionsByStep([row({ refused: true })])).toEqual({});
+  });
 });
 
 describe("an option that runs the account's own automation (#42459)", () => {
@@ -384,5 +468,119 @@ describe("an option that runs the account's own automation (#42459)", () => {
     expect(ran('InProgress')).toMatchObject({ text: 'Running: automation Restart VM service', href: 'https://example.com/run', live: true });
     expect(ran('Success')).toMatchObject({ text: 'Completed: automation Restart VM service', detail: '' });
     expect(ran('Failed')).toMatchObject({ tone: 'critical', detail: 'Automation "Restart VM service" ended failed, stopped at step 2 of 3.' });
+  });
+});
+
+describe('steps in order (after)', () => {
+  // Shaped like the dev plans: six rule changes each after the one before; a silence then the fix; two alternatives.
+  const aws = ['instance-state', 'asg-term', 'rebalance', 'scheduled', 'spot-term', 'decommission'].map((id, i, all) => ({
+    action: id,
+    kind: 'fix',
+    title: `Step ${id}`,
+    ...(i ? { after: all[i - 1] } : {}),
+  }));
+  const churn = [
+    { action: 'silence_alert', kind: 'mitigation', title: 'Silence the alert' },
+    { action: 'fix_cache_key', kind: 'fix', title: 'Fix the cache key', after: 'silence_alert' },
+  ];
+  const alternatives = [
+    { action: 'raise-memory', kind: 'fix' },
+    { action: 'patch-live', kind: 'mitigation' },
+  ];
+
+  it('a chain is numbered in order; each step names the one before it', () => {
+    expect(planSteps(aws).map((s) => `${s.step}/${s.of} after ${s.prev}`)).toEqual([
+      '1/6 after 0',
+      '2/6 after 1',
+      '3/6 after 2',
+      '4/6 after 3',
+      '5/6 after 4',
+      '6/6 after 5',
+    ]);
+    expect(nextStepOf(aws, 1)).toBe(2);
+    expect(nextStepOf(aws, 6)).toBe(0);
+  });
+
+  it('alternatives are no steps; an after naming no option, itself, or a loop is none either', () => {
+    expect(planSteps(alternatives)).toEqual([null, null]);
+    expect(
+      planSteps([
+        { action: 'a', after: 'missing' },
+        { action: 'b', after: 'b' },
+      ])
+    ).toEqual([null, null]);
+    expect(
+      planSteps([
+        { action: 'a', after: 'b' },
+        { action: 'b', after: 'a' },
+      ])
+    ).toEqual([null, null]);
+  });
+
+  it('two options after the same one are alternatives sharing a prerequisite, and an after naming a shared id links nothing', () => {
+    const tree = [{ action: 'a' }, { action: 'b', after: 'a' }, { action: 'c', after: 'a' }];
+    expect(planSteps(tree)).toEqual([null, null, null]);
+    expect(nextStepOf(tree, 1)).toBe(0);
+    expect(pickableStep(tree, 3)).toBe(true);
+    expect(planSteps([{ action: 'a' }, { action: 'a' }, { action: 'b', after: 'a' }])).toEqual([null, null, null]);
+  });
+
+  it('a mix: a chain beside an alternative, listed out of order', () => {
+    const mix = [{ action: 'restart', after: 'config' }, { action: 'scale' }, { action: 'config' }];
+    expect(planSteps(mix)).toEqual([{ step: 2, of: 2, prev: 3, chain: 3 }, null, { step: 1, of: 2, prev: 0, chain: 3 }]);
+    expect(pickableStep(mix, 1)).toBe(false);
+    expect(pickableStep(mix, 2)).toBe(true);
+    expect(pickableStep(mix, 3)).toBe(true);
+  });
+
+  it('the next step is offered once the attempt settled unfixed; a fixed one ends the chain; a mitigation never does', () => {
+    expect(nextStepOffer(aws, 1, 'not_fixed')).toBe(2);
+    expect(nextStepOffer(aws, 1, 'unclear')).toBe(2);
+    expect(nextStepOffer(aws, 1, 'verifying')).toBe(0);
+    expect(nextStepOffer(aws, 1, 'fixed')).toBe(0);
+    expect(nextStepOffer(aws, 6, 'not_fixed')).toBe(0);
+    expect(nextStepOffer(churn, 1, 'fixed')).toBe(2);
+    expect(nextStepOffer(churn, 1, 'running')).toBe(0);
+    expect(nextStepOffer(alternatives, 1, 'not_fixed')).toBe(0);
+    // A fix after a silence can be picked first.
+    expect(pickableStep(churn, 2)).toBe(true);
+    expect(pickableStep(aws, 2)).toBe(false);
+  });
+
+  it('beside the attempted step: next, tried, not run, after step k; an alternative is not chosen', () => {
+    const tried = triedOptions({ plan_version: 'pv', actions: aws }, [
+      { type: 'CommandExecution', status: 'Failed', created_at: '2026-10-27T23:26:00Z', data: { option: 1, plan_version: 'pv' } },
+      { type: 'CommandExecution', status: 'Success', created_at: '2026-10-27T23:30:00Z', data: { option: 1, plan_version: 'pv', slot: 'rollback' } },
+    ]);
+    expect(tried).toEqual([1]);
+    expect([2, 3].map((n) => stepNote({ options: aws, n, chosen: 1, next: 2, tried }))).toEqual(['next', 'after step 2']);
+    expect(stepNote({ options: churn, n: 1, chosen: 2 })).toBe('not run');
+    expect(stepNote({ options: alternatives, n: 2, chosen: 1 })).toBe('not chosen');
+  });
+
+  it('an attempt on a step says which step it was', () => {
+    const res = { plan_version: 'pv', actions: aws };
+    const row = { id: 'r1', type: 'CommandExecution', status: 'Failed', created_at: '2026-10-27T23:26:00Z', data: { option: 1, plan_version: 'pv' } };
+    expect(attemptsOf(res, [row])[0].title).toBe('Step 1 of 6 · Step instance-state');
+  });
+});
+
+describe('an alert re-sent while it keeps firing (#44095)', () => {
+  // Alertmanager re-sends a still-firing alert every few hours; each arrives as a new event with the alert's start.
+  const firings = Array.from({ length: 10 }, (_, i) => ({
+    event_id: `f${i}`,
+    starts_at: '2026-11-08T00:54:00Z',
+    ends_at: null,
+    status: 'FIRING',
+    nb_status: i ? 'DUPLICATE' : 'OPEN',
+  }));
+  it('says how many times it was sent, not a range of one minute', () => {
+    const fired = timelineOf({ res: {}, rows: [], loop: { firings } }).find((t) => t.type === 'alert' && t.kind === 'fired');
+    expect(fired.text).toBe('Alert fired · still firing, sent 10 times');
+  });
+  it('keeps the range when the firings started at different times', () => {
+    const spread = firings.map((f, i) => ({ ...f, starts_at: new Date(Date.parse(f.starts_at) + i * 600000).toISOString() }));
+    const fired = timelineOf({ res: {}, rows: [], loop: { firings: spread } }).find((t) => t.type === 'alert' && t.kind === 'fired');
+    expect(fired.text).toBe(`Alert fired · still firing, 10 alerts ${clockOnly(spread[0].starts_at)}–${clockOnly(spread[9].starts_at)}`);
   });
 });

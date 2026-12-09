@@ -25,6 +25,7 @@ import AlertStatusBadge from '@shared/widgets/AlertStatusBadge';
 import { toast as snackbar } from '@ui/Toast';
 import TriageScore from '@shared/widgets/TriageScore';
 import Chip from '@ui/Chip';
+import RecordOnlyChip from '@components/events/RecordOnlyChip';
 import CustomDateTimeRangePicker from '@shared/widgets/CustomDateTimeRangePicker';
 import { isRollingShortcut } from '@shared/widgets/dateRangeShortcuts';
 
@@ -45,6 +46,7 @@ import { Link } from '@ui/Link';
 import SafeIcon from '@shared/icons/SafeIcon';
 import Tooltip from '@ui/Tooltip';
 import EventClassifyModal from './EventClassifyModal';
+import ResourceTagFilter from './ResourceTagFilter';
 
 // API & Utils
 import k8sApi from '@api1/kubernetes';
@@ -62,6 +64,7 @@ import {
   deriveGroupAlertStatus,
 } from 'src/utils/common';
 import { applyFiltersOnRouter } from '@lib/router';
+import { parseLabelFilter } from '@lib/eventSearch';
 import { action } from 'src/utils/actionStyles';
 import { ds } from 'src/utils/colors';
 
@@ -186,32 +189,6 @@ const getValidParam = (param, defaultValue = null) => {
   }
   return param;
 };
-
-function parseKeyValueStringToJSON(str) {
-  const obj = {};
-  if (!str || typeof str !== 'string') {
-    return JSON.stringify(obj);
-  }
-
-  const pairs = str
-    .split(',')
-    .map((pair) => pair.trim())
-    .filter((pair) => pair.length > 0);
-
-  for (const pair of pairs) {
-    const parts = pair.split(':');
-
-    if (parts.length !== 2 || !parts[0].trim() || !parts[1].trim()) {
-      snackbar.error('Expected format at labels search is key:value. Examples of valid input: status:401, method:POST');
-      continue;
-    }
-    const key = parts[0].trim();
-    const rawValue = parts[1].trim();
-    const value = isNaN(rawValue) ? rawValue : Number(rawValue);
-    obj[key] = value;
-  }
-  return JSON.stringify(obj);
-}
 
 // Ensures the selected value from URL is included in dropdown options even if not returned by API
 const normalizeOptionValue = (entry) => {
@@ -390,6 +367,7 @@ const KubernetesEventsTable = ({
     { value: 'P1', label: 'P1' },
     { value: 'P2', label: 'P2' },
     { value: 'P3', label: 'P3' },
+    { value: 'P0,P1', label: 'P0–P1 (urgent)' },
   ];
   const sortByOptions = [
     { value: 'created_at', label: 'Time' },
@@ -1206,7 +1184,7 @@ const KubernetesEventsTable = ({
       query.resource_ids = resource_ids;
     }
     if (appliedSearchByLabel) {
-      query.searchByLabel = parseKeyValueStringToJSON(appliedSearchByLabel);
+      query.labelFilter = appliedSearchByLabel;
     } else if (defaultQuery?.searchByLabel) {
       // Support searchByLabel from defaultQuery (e.g., from drilldown queries)
       query.searchByLabel = defaultQuery.searchByLabel;
@@ -1344,6 +1322,7 @@ const KubernetesEventsTable = ({
                       </span>
                     </Tooltip>
                   )}
+                  <RecordOnlyChip event={item} />
                   {item.incident_member_count > 0 && (
                     <Tooltip
                       title={`${item.incident_member_count} related alert${
@@ -1979,31 +1958,52 @@ const KubernetesEventsTable = ({
                 />
               )}
 
+              {!disabledFilters.includes('search_labels') && (
+                // Cloud alerts carry their resource's tags as labels, so this
+                // filter is for every account, not only Kubernetes (#41158).
+                <SearchInput
+                  id='filter-search-labels'
+                  label='Filter by label or tag (key=value)'
+                  value={searchByLabel}
+                  onChange={(next) => {
+                    setSearchByLabel((prev) => {
+                      if (prev.trim() !== '' && next.trim() === '') {
+                        setAppliedSearchByLabel('');
+                        setCurrentPage(0);
+                      }
+                      return next;
+                    });
+                  }}
+                  onEnterPress={() => {
+                    const { invalid } = parseLabelFilter(searchByLabel);
+                    if (invalid.length) {
+                      snackbar.error(`Use key=value, e.g. application-name=Citrix. Could not read: ${invalid.join(', ')}`);
+                    }
+                    setAppliedSearchByLabel(searchByLabel);
+                    setCurrentPage(0);
+                  }}
+                  onClear={() => {
+                    handleClearFilters();
+                  }}
+                />
+              )}
+              {!disabledFilters.includes('search_labels') && (
+                <ResourceTagFilter
+                  idPrefix='filter-events'
+                  accountIds={selectedAccountId}
+                  accounts={accounts}
+                  startDate={selectedDateRange.startDate}
+                  endDate={selectedDateRange.endDate}
+                  labelFilter={appliedSearchByLabel}
+                  onChange={(text) => {
+                    setSearchByLabel(text);
+                    setAppliedSearchByLabel(text);
+                    setCurrentPage(0);
+                  }}
+                />
+              )}
               {isK8sFilterVisible ? (
                 <>
-                  {!isTroubleshootPage && !disabledFilters.includes('search_labels') && (
-                    <SearchInput
-                      id='filter-search-labels'
-                      label='Search by alert labels'
-                      value={searchByLabel}
-                      onChange={(next) => {
-                        setSearchByLabel((prev) => {
-                          if (prev.trim() !== '' && next.trim() === '') {
-                            setAppliedSearchByLabel('');
-                            setCurrentPage(0);
-                          }
-                          return next;
-                        });
-                      }}
-                      onEnterPress={() => {
-                        setAppliedSearchByLabel(searchByLabel);
-                        setCurrentPage(0);
-                      }}
-                      onClear={() => {
-                        handleClearFilters();
-                      }}
-                    />
-                  )}
                   {!disabledFilters.includes('namespace') && (
                     <FilterDropdown
                       id='filter-namespace'

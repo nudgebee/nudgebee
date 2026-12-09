@@ -13,6 +13,7 @@ import (
 	"nudgebee/llm/memory"
 	"nudgebee/llm/prompts"
 	"nudgebee/llm/security"
+	toolcore "nudgebee/llm/tools/core"
 
 	"github.com/lithammer/fuzzysearch/fuzzy"
 	"github.com/tmc/langchaingo/llms"
@@ -29,9 +30,8 @@ import (
 //
 // Per-tenant gating is preserved: IsMemoryV2ActiveFn calls through to
 // memory.ComposeEnabledFor(tenantID) in EE, which reads the MEMORY_MODULE
-// feature-flag row for the tenant. Tenants not enrolled in MEMORY_MODULE
-// still take the legacy path even on EE binaries — unchanged from before
-// the seam was introduced.
+// feature-flag row for the tenant. Tenants with MEMORY_MODULE disabled
+// still take the legacy path even on EE binaries.
 // MemoryPromptParts is what ComposeMemoryV2BlockFn hands the executor. The
 // two halves land in different places in the human message: Memory becomes
 // the <user_memory> reference block; Style is the user's <user_style> answer
@@ -46,10 +46,14 @@ var (
 	// tenant. OSS default: always false.
 	IsMemoryV2ActiveFn = func(tenantID string) bool { return false }
 
-	// SaverKeepsMemoriesFn reports whether the memory saver keeps this
-	// conversation's memories, so the extractor has nothing to do. OSS
+	// SaverKeepsMemoriesFn reports whether the memory saver is this tenant's
+	// memory writer, so the extractor has nothing to do for any source. OSS
 	// default: always false.
 	SaverKeepsMemoriesFn = func(tenantID string, request NBAgentRequest) bool { return false }
+
+	// RecordMemoryUseFn marks each memory an answer cited, by its [mN]
+	// position, as just used. OSS default: no-op.
+	RecordMemoryUseFn = func(messageID, agentID string, positions []int) error { return nil }
 
 	// RecordExtractedFactViaMemoryV2Fn writes a single extracted fact to
 	// the memory-v2 typed stores. OSS default: returns an error so the
@@ -251,6 +255,24 @@ func IsAcceptableMemoryContent(content, memType, subject string) (bool, string) 
 	return isAcceptableMemoryFact(MemoryFact{Content: content, Type: memType, Subject: subject})
 }
 
+// recurrenceTypesInstruction tells the extractor, for tenants with the memory
+// module, to leave recurrence types to the patterns job.
+const recurrenceTypesInstruction = "\n\nDo NOT emit pattern, workflow or troubleshooting_guide facts: one investigation " +
+	"cannot show that something recurs, and a separate job finds those across conversations. " +
+	"Emit only investigation_result, architectural_fact, dependency_mapping, configuration_insight or user_preference."
+
+// isRecurrenceMemoryType reports whether a memory type is defined by
+// recurrence. One investigation can't show that, so with the memory module on
+// the per-turn extractor doesn't save these; the patterns job finds them
+// across conversations. Without the module there is no such job, so they stay.
+func isRecurrenceMemoryType(t memory.MemoryType) bool {
+	switch memory.MemoryType(strings.ToLower(strings.TrimSpace(string(t)))) {
+	case memory.MemoryTypePattern, memory.MemoryTypeWorkflow, memory.MemoryTypeTroubleshooting, "troubleshooting":
+		return true
+	}
+	return false
+}
+
 // isAcceptableMemoryFact decides whether an extracted fact is worth saving
 // to the long-term memory store. The second return value is a short reason
 // for observability and unit-test readability.
@@ -349,11 +371,12 @@ type MemoryExtractionStats struct {
 }
 
 // memoryWriteSucceeded reports whether this turn saved something through the
-// memory_write tool. A refused call (Failed) does not count, so the extractor
-// still acts as the fallback for it.
+// memory_write tool. A refused call (Failed) or one that only returned related
+// memories does not count, so the fallback still runs for it.
 func memoryWriteSucceeded(invocations []ToolInvocation) bool {
 	for _, inv := range invocations {
-		if !inv.Failed && inv.Call.FunctionCall != nil && inv.Call.FunctionCall.Name == "memory_write" {
+		if !inv.Failed && inv.Call.FunctionCall != nil && inv.Call.FunctionCall.Name == "memory_write" &&
+			toolcore.MemoryWriteSaved(inv.Response.Content) {
 			return true
 		}
 	}
@@ -374,7 +397,7 @@ func extractLongTermMemory(ctx *security.RequestContext, agent NBAgent, request 
 	// legacy llm_conversation_memory table and its RAG index are not written.
 	tenantID := ctx.GetSecurityContext().GetTenantId()
 	if SaverKeepsMemoriesFn(tenantID, request) {
-		ctx.GetLogger().Info("agentexecutor: skipping long-term memory extraction, the saver keeps this conversation's memories")
+		ctx.GetLogger().Info("agentexecutor: skipping long-term memory extraction, the saver keeps this tenant's memories")
 		return stats
 	}
 	memoryModuleActive := IsMemoryV2ActiveFn(tenantID)
@@ -412,6 +435,11 @@ func extractLongTermMemory(ctx *security.RequestContext, agent NBAgent, request 
 	// Create the dynamic human message
 	humanPrompt := fmt.Sprintf("Original Question: %s\nFinal Resolution: %s\nInvestigation Notes (Notebook): %s\n\nExisting Knowledge (Facts already learned):\n%s",
 		request.Query, response, notebook, existingMemoriesStr)
+	if memoryModuleActive {
+		// Appended to the user message, not the system prompt, so the shared
+		// prompt cache and tenants without the memory module are unaffected.
+		humanPrompt += recurrenceTypesInstruction
+	}
 
 	messages := []llms.MessageContent{
 		{
@@ -470,6 +498,14 @@ func extractLongTermMemory(ctx *security.RequestContext, agent NBAgent, request 
 					memType = memory.MemoryTypePattern
 				} else if fact.IsWorkflow {
 					memType = memory.MemoryTypeWorkflow
+				}
+
+				// The raw type is checked too: Validate maps unknown spellings such
+				// as "troubleshooting" to investigation_result.
+				if memoryModuleActive && (isRecurrenceMemoryType(memType) || isRecurrenceMemoryType(memory.MemoryType(fact.Type))) {
+					ctx.GetLogger().Debug("agentexecutor: skipping recurrence-type fact from a single investigation", "type", memType, "raw_type", fact.Type)
+					stats.Skipped++
+					continue
 				}
 
 				if preferenceOnly && memType != memory.MemoryTypeUserPreference {

@@ -9,6 +9,13 @@ import { toast as snackbar } from '@ui/Toast';
 import apiUserManagement from '@api1/user';
 import apiKnowledgeBase from '@api1/knowledge-base';
 import { ds } from '@utils/colors';
+import CloudProviderIcon from '@shared/icons/CloudIcon';
+
+// 'Other' is the bucket for an account with no cloud_provider, and
+// CloudProviderIcon falls through to a generic cloud glyph for it, so that one
+// group shows no icon rather than a misleading one.
+const renderAccountGroupIcon = (provider) =>
+  provider === 'Other' ? null : <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
 
 const SCOPE_ACCOUNT = 'account';
 const SCOPE_ORGANISATION = 'organisation';
@@ -170,6 +177,7 @@ const KnowledgeBaseSharingModal = ({
               disabled={loading}
               multiple
               grouped
+              groupIcon={renderAccountGroupIcon}
               searchable
               options={accountOptions}
               value={accountIds}

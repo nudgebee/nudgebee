@@ -47,6 +47,15 @@ type Limit struct {
 	Enabled  bool    `db:"enabled"`
 }
 
+// id identifies the limit row a hold was taken for (window excluded: a hold keeps its key).
+func (l Limit) id() string {
+	return l.TenantID + "|" + l.UserID + "|" + l.APIKeyID + "|" + l.Model + "|" + string(l.Metric) + "|" + string(l.Period)
+}
+
+// HeldKey is the counter of key's amount held by requests in flight; it tells a
+// refusal caused by holds from one caused by settled spend.
+func HeldKey(key string) string { return key + ":held" }
+
 // intCap returns the limit value in the counter's integer unit.
 func (l Limit) intCap() int64 {
 	if l.Metric == MetricCost {
@@ -100,6 +109,7 @@ type Exceeded struct {
 	Period Period
 	Limit  float64
 	Scope  string // "tenant" | "user"
+	Held   bool   // at cap only because of holds by requests in flight (they free as those settle)
 }
 
 // bucket returns the calendar-aligned bucket token for a period at t (UTC).

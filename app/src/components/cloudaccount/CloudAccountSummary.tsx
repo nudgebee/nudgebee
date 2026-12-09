@@ -819,7 +819,7 @@ const CloudAccountSummary = ({ accountId = '', clusterSummary = {}, loading = fa
             <UtilizationAndHealth accountId={accountId} clusterSummary={clusterSummary} />
             {!isCF && (
               <Stack gap={ds.space[2]}>
-                <CloudCostSummary clusterSummary={clusterSummary} currencySymbol={currencySymbol} />
+                <CloudCostSummary clusterSummary={clusterSummary} currencySymbol={currencySymbol} idPrefix='cloud-summary' />
                 {accountId ? <AccountOwner accountId={accountId} accountName={(clusterSummary as any)?.account_name} /> : null}
               </Stack>
             )}

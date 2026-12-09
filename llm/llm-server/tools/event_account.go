@@ -63,6 +63,9 @@ func onEventAccount(nbCtx core.NbToolContext, eventID string, call func(core.NbT
 	if owner == "" || owner == nbCtx.AccountId {
 		return call(nbCtx)
 	}
+	if err := CheckCrossAccount(nbCtx.Ctx, nbCtx.AccountId, owner); err != nil {
+		return call(nbCtx)
+	}
 	sc := nbCtx.Ctx.GetSecurityContext()
 	if sc == nil || !security.ToolPathAccountAccess(nbCtx.Ctx, owner, "events", security.SecurityAccessTypeRead) {
 		return call(nbCtx)

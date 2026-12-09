@@ -41,6 +41,31 @@ func TestSplitFinalAnswer(t *testing.T) {
 			notes:  "real notes",
 		},
 		{
+			// A live reply quoted the answer instructions in its thought; the answer began with them (#41809).
+			name:   "thought that quotes the content tag",
+			in:     "<final_answer>\n<thought>I need a <thought> tag and a <content> tag. The text inside the <content> tag MUST follow this specific format: one line.</thought>\n<content>\n" + summary + "\n</content>\n</final_answer>",
+			answer: summary,
+			notes:  "I need a <thought> tag and a <content> tag. The text inside the <content> tag MUST follow this specific format: one line.",
+		},
+		{
+			name:   "thought that quotes the content tag, with no content tag after it",
+			in:     "<final_answer><thought>I need a <content> tag.</thought>" + summary + "</final_answer>",
+			answer: summary,
+			notes:  "I need a <content> tag.",
+		},
+		{
+			name:   "thought block inside the content is kept",
+			in:     "<final_answer><thought>t</thought><content>Wrap reasoning in a <thought>x</thought> block.</content></final_answer>",
+			answer: "Wrap reasoning in a <thought>x</thought> block.",
+			notes:  "t",
+		},
+		{
+			name:   "unclosed thought tag inside the content is kept",
+			in:     "<final_answer><thought>t</thought><content>Use a <thought> tag.</content></final_answer>",
+			answer: "Use a <thought> tag.",
+			notes:  "t",
+		},
+		{
 			name:   "wrapper without a content tag",
 			in:     "<final_answer><thought>notes</thought>" + summary + "</final_answer>",
 			answer: summary,
@@ -89,5 +114,15 @@ func TestSplitFinalAnswer(t *testing.T) {
 			assert.Equal(t, tt.answer, answer)
 			assert.Equal(t, tt.notes, notes)
 		})
+	}
+}
+
+// react_3 reads the same wrapper: a thought that quotes the content tag is not the answer (#41809).
+func TestReAct3FinalAnswerSkipsContentTagQuotedInThought(t *testing.T) {
+	out := "<final_answer><thought>The text inside the <content> tag MUST follow this specific format: one line.</thought><content>Scaled the worker to 2 replicas.</content></final_answer>"
+	action := (&NBReActPlanner3{}).processFinalAnswer(out)
+	if assert.NotNil(t, action) {
+		assert.Equal(t, "Scaled the worker to 2 replicas.", action.Data)
+		assert.Contains(t, action.Log, "MUST follow this specific format")
 	}
 }

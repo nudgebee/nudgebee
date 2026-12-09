@@ -401,7 +401,7 @@ All config is read by Viper from environment variables (and an optional `.env` f
 | `runbook_server_task_scripting_mode` | `agent` | How scripting tasks are dispatched when the step's account doesn't decide it: `agent` or `kubernetes`. Scripts never run inside runbook-server itself. |
 | `runbook_server_relay_command_execution_timeout_seconds` | `120` | |
 | `runbook_server_relay_pod_execution_timeout_seconds` | `120` | |
-| `runbook_server_llm_retry_attempts` | `180` | |
+| `runbook_server_llm_retry_attempts` | `180` | Max polls of the agent when the task has no `timeout`; with a `timeout`, the task waits until it expires and then stops the conversation. |
 | `runbook_server_llm_initial_backoff_seconds` | `5` | |
 | `server_heartbeat_frequency_second` | `15` | Worker heartbeat frequency. |
 | `server_heartbeat_timeout_second` | `30` | |

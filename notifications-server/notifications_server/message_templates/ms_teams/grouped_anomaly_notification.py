@@ -3,25 +3,45 @@ from collections import defaultdict
 from typing import List, Dict, Any, Optional
 from datetime import datetime
 
-from notifications_server.configs.settings import public_ip
+from notifications_server.configs.settings import URLRoutes, public_ip, settings
 from notifications_server.message_templates.base import Emojis
 from notifications_server.message_templates.slack.grouped_anomaly_notification import (
+    LABEL_ANOMALY_ID,
     MAX_ANOMALY_ITEMS,
     MAX_RESOLVED_ITEMS,
     AnomalyAlertParams,
+    anomaly_stats_line,
+    anomaly_value_line,
     counts_phrase,
     resolved_line,
     returned_label,
+    spend_facts_lines,
     split_resolved,
 )
 
 LOG = logging.getLogger(__name__)
 
 MAX_CARD_TEXT_LENGTH = 3800
+# An item's buttons; the bot adds Mark expected to a spend anomaly's
+# (card_actions.with_mark_expected), keyed by its anomaly id.
+ITEM_ACTIONS_ID = "nb_item_"
 
 
 def truncate_text(text: str, max_len: int = MAX_CARD_TEXT_LENGTH) -> str:
     return text if len(text) <= max_len else text[: max_len - 3] + "..."
+
+
+def teams_escape(text: str) -> str:
+    """Markdown control characters in a resource's name."""
+    for ch in ("\\", "*", "_", "[", "]", "`"):
+        text = text.replace(ch, "\\" + ch)
+    return text
+
+
+def item_key(alert: AnomalyAlertParams) -> str:
+    """What an item's buttons are keyed by: the anomaly, else the event."""
+    labels = alert.labels if isinstance(alert.labels, dict) else {}
+    return str(labels.get(LABEL_ANOMALY_ID) or alert.id or "")
 
 
 def get_grouped_anomaly_alerts_ms_teams_template(input_data: Any) -> Dict[str, Any]:
@@ -88,6 +108,10 @@ def get_grouped_anomaly_alerts_ms_teams_template(input_data: Any) -> Dict[str, A
 
             title = alert.title or f"{alert.subject_name} anomaly"
 
+            # The numbers and first-day facts the producer stamps on labels,
+            # as the Slack digest shows them.
+            evidence = [anomaly_value_line(alert, "**"), anomaly_stats_line(alert, "**")]
+            evidence += spend_facts_lines(alert, "**", teams_escape)
             section.extend(
                 [
                     {
@@ -95,6 +119,7 @@ def get_grouped_anomaly_alerts_ms_teams_template(input_data: Any) -> Dict[str, A
                         "text": f"- **{title}**{returned_label(alert, '**')}",
                         "wrap": True,
                     },
+                    *[{"type": "TextBlock", "text": f"  {line}", "wrap": True} for line in evidence if line],
                     {
                         "type": "TextBlock",
                         "text": f"  Namespace: *{alert.subject_namespace}* | Type: *{alert.subject_type or 'N/A'}*",
@@ -112,6 +137,17 @@ def get_grouped_anomaly_alerts_ms_teams_template(input_data: Any) -> Dict[str, A
                     },
                 ]
             )
+            if alert.id and alert.cloud_account_id:
+                details = settings.urls.investigate_url(
+                    alert.cloud_account_id, alert.id, utm_source=URLRoutes.UTMSource.TEAMS
+                )
+                section.append(
+                    {
+                        "type": "ActionSet",
+                        "id": f"{ITEM_ACTIONS_ID}{item_key(alert)}",
+                        "actions": [{"type": "Action.OpenUrl", "title": "Details", "url": details}],
+                    }
+                )
         if len(acct_alerts) > MAX_ANOMALY_ITEMS:
             section.append({"type": "TextBlock", "text": f"+{len(acct_alerts) - MAX_ANOMALY_ITEMS} more", "wrap": True})
         section.append({"type": "TextBlock", "text": " ", "separator": True})

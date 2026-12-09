@@ -82,8 +82,24 @@ func resolveTargets(logger *slog.Logger, dbms *database.DatabaseManager, targetA
 		return resolved
 	}
 
+	// The MAC and IP tiers only look for the target account's own provider's
+	// VMs. Running every provider's lookups against every account cost minutes
+	// per sweep on large tenants (the Azure joins scan the tenant), for
+	// accounts that cannot hold such VMs at all.
+	provider, err := targetAccountProvider(dbms, targetAccountID, tenantID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		logger.Warn("vmpackage: target account not found, matching against every provider", "target_account_id", targetAccountID)
+		provider = ""
+	case err != nil:
+		// The database is failing; every per-host lookup would fail the same
+		// way. Leave the hosts unresolved, as a per-host failure would.
+		logger.Error("vmpackage: read target account provider failed, skipping resource matching", "error", err)
+		return resolved
+	}
+
 	for _, host := range hosts {
-		res, err := resolveOneHost(dbms, targetAccountID, ownAccountID, tenantID, host)
+		res, err := resolveOneHost(dbms, provider, targetAccountID, ownAccountID, tenantID, host)
 		if err != nil {
 			logger.Error("vmpackage: resolve host against cloud_resourses failed", "host", host.IP, "error", err)
 			continue
@@ -97,7 +113,7 @@ func resolveTargets(logger *slog.Logger, dbms *database.DatabaseManager, targetA
 
 // resolveOneHost runs tiers 0-2 in priority order for one swept host,
 // stopping at the first that produces a resource id.
-func resolveOneHost(dbms *database.DatabaseManager, targetAccountID, ownAccountID, tenantID string, host SweepHost) (resolvedTarget, error) {
+func resolveOneHost(dbms *database.DatabaseManager, provider, targetAccountID, ownAccountID, tenantID string, host SweepHost) (resolvedTarget, error) {
 	if identity, ok := parseCloudInstanceIdentity(host.CloudIdentity); ok {
 		res, err := resolveByIdentity(dbms, targetAccountID, ownAccountID, tenantID, identity, host.IP)
 		if err != nil {
@@ -109,7 +125,7 @@ func resolveOneHost(dbms *database.DatabaseManager, targetAccountID, ownAccountI
 	}
 
 	if host.MAC != "" {
-		id, ok, err := findExistingResourceByMAC(dbms, targetAccountID, tenantID, host.MAC)
+		id, ok, err := findExistingResourceByMAC(dbms, provider, targetAccountID, tenantID, host.MAC)
 		if err != nil {
 			return resolvedTarget{}, fmt.Errorf("MAC lookup: %w", err)
 		}
@@ -121,7 +137,7 @@ func resolveOneHost(dbms *database.DatabaseManager, targetAccountID, ownAccountI
 		}
 	}
 
-	id, ok, err := findExistingResourceByIP(dbms, targetAccountID, tenantID, host.IP)
+	id, ok, err := findExistingResourceByIP(dbms, provider, targetAccountID, tenantID, host.IP)
 	if err != nil {
 		return resolvedTarget{}, fmt.Errorf("IP lookup: %w", err)
 	}
@@ -405,21 +421,80 @@ const (
 		LIMIT 1`
 )
 
-func findExistingResourceByMAC(dbms *database.DatabaseManager, accountID, tenantID, mac string) (string, bool, error) {
-	if id, ok, err := queryOneString(dbms, awsMACQuery, accountID, tenantID, mac); err != nil || ok {
-		return id, ok, err
+// targetAccountProvider returns the target account's cloud provider,
+// lower-cased ("aws", "gcp", "azure", "selfhosted", ...).
+func targetAccountProvider(dbms *database.DatabaseManager, accountID, tenantID string) (string, error) {
+	var provider string
+	err := dbms.Db.Get(&provider,
+		`SELECT COALESCE(cloud_provider, '') FROM cloud_accounts WHERE id = $1 AND tenant = $2`,
+		accountID, tenantID)
+	if err != nil {
+		return "", fmt.Errorf("vmpackage: read target account provider: %w", err)
 	}
-	return queryOneString(dbms, azureMACQuery, accountID, tenantID, mac)
+	return strings.ToLower(strings.TrimSpace(provider)), nil
 }
 
-func findExistingResourceByIP(dbms *database.DatabaseManager, accountID, tenantID, ip string) (string, bool, error) {
-	if id, ok, err := queryOneString(dbms, awsIPQuery, accountID, tenantID, ip); err != nil || ok {
-		return id, ok, err
+// Read-only lookup lists, shared by every call.
+var (
+	awsMACLookups     = []string{awsMACQuery}
+	azureMACLookups   = []string{azureMACQuery}
+	defaultMACLookups = []string{awsMACQuery, azureMACQuery}
+
+	awsIPLookups     = []string{awsIPQuery}
+	gcpIPLookups     = []string{gcpIPQuery}
+	azureIPLookups   = []string{azureIPQuery}
+	defaultIPLookups = []string{awsIPQuery, gcpIPQuery, azureIPQuery}
+)
+
+// macLookups and ipLookups are the MAC and IP lookups worth running for a
+// target account's provider. An empty provider (unknown) runs all of them, as
+// before; any other provider (self-hosted, Kubernetes) holds no cloud VMs to
+// match, so none run.
+func macLookups(provider string) []string {
+	switch provider {
+	case "aws":
+		return awsMACLookups
+	case "azure":
+		return azureMACLookups
+	case "gcp":
+		return nil // GCP has no MAC tier.
+	case "":
+		return defaultMACLookups
+	default:
+		return nil
 	}
-	if id, ok, err := queryOneString(dbms, gcpIPQuery, accountID, tenantID, ip); err != nil || ok {
-		return id, ok, err
+}
+
+func ipLookups(provider string) []string {
+	switch provider {
+	case "aws":
+		return awsIPLookups
+	case "gcp":
+		return gcpIPLookups
+	case "azure":
+		return azureIPLookups
+	case "":
+		return defaultIPLookups
+	default:
+		return nil
 	}
-	return queryOneString(dbms, azureIPQuery, accountID, tenantID, ip)
+}
+
+func findExistingResourceByMAC(dbms *database.DatabaseManager, provider, accountID, tenantID, mac string) (string, bool, error) {
+	return firstMatch(dbms, macLookups(provider), accountID, tenantID, mac)
+}
+
+func findExistingResourceByIP(dbms *database.DatabaseManager, provider, accountID, tenantID, ip string) (string, bool, error) {
+	return firstMatch(dbms, ipLookups(provider), accountID, tenantID, ip)
+}
+
+func firstMatch(dbms *database.DatabaseManager, queries []string, accountID, tenantID, value string) (string, bool, error) {
+	for _, q := range queries {
+		if id, ok, err := queryOneString(dbms, q, accountID, tenantID, value); err != nil || ok {
+			return id, ok, err
+		}
+	}
+	return "", false, nil
 }
 
 // queryOneString runs a query expected to return zero or one id::text column,

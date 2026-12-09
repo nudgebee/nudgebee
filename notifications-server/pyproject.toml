@@ -32,7 +32,7 @@ dependencies = [
     "redis>=8.0.0,<9",
     "botbuilder-core>=4.17.1,<5",
     "aiohttp>=3.14.0,<4",
-    "python-dateutil>=2.9.0.post0,<3",
+    "python-dateutil>=2.9.0.post0,<4",
     "nh3>=0.3.4,<0.4",
     # Direct dep: security/secrets.py uses AES-256-GCM (AESGCM) to encrypt integration
     # secrets at rest, byte-compatible with api-server. Pinned explicitly (it is otherwise
@@ -46,7 +46,7 @@ dependencies = [
     "opentelemetry-instrumentation-aiohttp-client>=0.66b1,<0.67",
     "reportlab>=5.0.0,<6",
     # mermaid_graph.py's flowchart Image tier: a thin binding over the local
-    # `dot` CLI (installed via the Dockerfile's `apk add graphviz`) - no
+    # `dot` CLI (installed via the Dockerfile's `dnf install graphviz`) - no
     # browser, no network call. See notifications_server/utils/mermaid_graph.py.
     "graphviz>=0.21,<0.22",
 ]
@@ -57,7 +57,7 @@ dev = [
     "black>=26.3.1,<27",
     "mypy==2.4.0",
     "flake8==7.4.1",
-    "sqlglot==30.23.0",
+    "sqlglot==30.24.0",
     "pytest>=8.3,<10.0",
     "pypdf>=6.15.0,<7",
     "aiosqlite>=0.22.1,<0.23",

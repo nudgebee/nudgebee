@@ -152,6 +152,11 @@ var webhookLabelHelpProducers = map[string]func(t *testing.T) map[string]string{
 			"result": {"host": "web-1", "source": "/var/log/checkout.log", "index": "main", "sourcetype": "checkout"}
 		}`)
 	},
+	IntegrationScienceLogicWebhook: func(t *testing.T) map[string]string {
+		return mapScienceLogicEventToEvent("integration-1", "acct", mustParseSL1(t, sl1Body(map[string]string{
+			"sub_entity_id": "17", "sub_entity_name": "malicious_process_2",
+		}))).Investigation.Labels
+	},
 	IntegrationOrionWebhook: func(t *testing.T) map[string]string {
 		labels := mapOrionAlertToEvent("integration-1", "acct", mustParseOrion(t, orionBody(nil))).Investigation.Labels
 		// orion_identity is only set when object_url carries no NetObject.

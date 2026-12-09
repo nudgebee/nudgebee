@@ -17,6 +17,11 @@ import (
 // Registering the feature does not enable it — see IsFeatureEnabledForAccount.
 const FeatureAIWorkflowTools = "AI_WORKFLOW_TOOLS"
 
+// FeatureAIWorkflowDryRun lets the AI assistant dry-run automations (#42752). A
+// dry run executes most steps for real, so it is opt-in per tenant: only the
+// tenant-wide row counts. Registered by the V1079 migration.
+const FeatureAIWorkflowDryRun = "AI_WORKFLOW_DRY_RUN"
+
 // IsFeatureEnabledForAccount reports whether `feature` is enabled for an
 // account, falling back to its tenant.
 //

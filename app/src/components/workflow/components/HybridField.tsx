@@ -58,7 +58,8 @@ const detectMode = (value: string, options: OptionLike[], optionsLoading: boolea
   // be in the cached option list, so don't auto-flip to expression mode.
   if (isAsync) return 'select';
   if (optionsLoading) return 'select';
-  if (options.some((opt) => opt.value === trimmed)) return 'select';
+  // Exact, untrimmed match: `mx` or ` A ` shows as typed, since most tasks compare exactly (#41340).
+  if (options.some((opt) => opt.value === value)) return 'select';
   return 'expression';
 };
 

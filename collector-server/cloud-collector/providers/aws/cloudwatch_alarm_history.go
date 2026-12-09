@@ -11,12 +11,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
 )
 
-// RecordOnlyLabel marks an event that is stored and counted but not acted on:
-// the event service runs triage on it (repeat counts, grouping, alert tuning
-// see it) and sends no notification, starts no investigation and runs no
-// workflow. The event service reads the same label name.
-const RecordOnlyLabel = "nb_record_only"
-
 // clearedFiringLookback is how far back alarm history is read on every poll,
 // at least. The poll lists only alarms in ALARM at that moment, so a firing that
 // starts and clears between two polls is seen only in the alarm's history.
@@ -206,11 +200,11 @@ func listClearedAlarmFirings(ctx providers.CloudProviderContext, client alarmHis
 		event.Raw["stateTransitionedTimestamp"] = f.start.Format(time.RFC3339)
 		delete(event.Raw, "stateReasonData")
 		delete(event.Raw, "stateUpdatedTimestamp")
-		labels := make(map[string]string, len(event.Labels)+1)
+		labels := make(map[string]string, len(event.Labels))
 		for k, v := range event.Labels {
 			labels[k] = v
 		}
-		labels[RecordOnlyLabel] = "true"
+		labels[providers.RecordOnlyLabel] = "true"
 		event.Labels = labels
 		events = append(events, event)
 	}

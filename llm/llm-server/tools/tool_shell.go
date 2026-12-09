@@ -71,11 +71,11 @@ var shellToolDescription = `Executes a shell command in an Alpine Linux workspac
 
 	**Stateless shell:** Each call is a fresh ` + "`sh -c`" + `, so ` + "`cd`" + ` and environment variables do NOT persist. Files do (they live on disk). Put environment setup and the command that consumes it in the same call (` + "`export FOO=bar && command`" + `), or pass the value through the CLI's explicit flags. Shell profile files are not sourced automatically.
 
-	**Credentials handled automatically:** Infrastructure CLIs receive credentials through their configured execution boundary; ` + "`GITHUB_TOKEN`" + ` and ` + "`GITLAB_TOKEN`" + ` are injected when their CLIs are invoked. You do NOT need to plan an ` + "`aws configure`, `gcloud auth`, `gh auth login`, or `glab auth login`" + ` step. Always pass ` + "`--repo owner/repo`" + ` to ` + "`gh`" + `: it cannot infer the repository from a local clone.
+	**Credentials handled automatically:** Infrastructure CLIs receive credentials through their configured execution boundary, and ` + "`gh`, `glab` and `git`" + ` are already signed in to the account's GitHub/GitLab integration: do not put a token in a command or a URL. You do NOT need to plan an ` + "`aws configure`, `gcloud auth`, `gh auth login`, or `glab auth login`" + ` step. Pass ` + "`--repo owner/repo`" + ` to ` + "`gh`" + ` unless you are inside a clone. To change code, push a branch or open a pull request, use the code agent (` + "`code_analyzer`" + `) when you have it rather than ` + "`git push`" + ` here; a push from this shell needs an approved change.
 
 	**Large Data Redirection:** Identify large output by command intent (log dumps, metric time-series, multi-resource JSON, or queries expecting >50 records). Redirect stdout to a relative workspace file (` + "`command > data.json`" + `). Then inspect using ` + "`jq`, `grep`, `awk`, or `head` (`jq .key data.json | head -n 50`)" + ` to keep context usage bounded.
 
-	**Collection and analysis:** Invoke infrastructure CLIs directly in shell commands; use local tools to analyze the saved output. Prefer jq for JSON selection and aggregation, and grep/head for bounded text inspection. Use Python when the analysis needs more complex parsing or joins; keep it focused on local files, with standard-library modules. Reuse existing captures when they cover the requested scope and time range.
+	**Collection and analysis:** Invoke infrastructure CLIs directly in shell commands; use local tools to analyze the saved output. Prefer jq for JSON selection and aggregation, and grep/head for bounded text inspection. Use Python when the analysis needs more complex parsing or joins; keep it focused on local files. Its python3 has the standard library plus yaml and requests, and no other packages and no cloud or database credentials: fetch cloud and database data with the CLIs above (` + "`aws`, `psql`" + `, ...) and parse their output, never with an SDK such as boto3. Reuse existing captures when they cover the requested scope and time range.
 
 	**Fetch once, analyze the file:** When you will look at a remote resource more than once or in more than one way (a CI or job log, an API response, a listing, a file from a remote repository), save it to a workspace file in one call (` + "`<fetch command> > run.log`" + `) and run every later grep/sed/jq/python against that file. Do not re-run the fetch with a different filter: each re-run downloads the whole resource again and costs a call. Put several extractions from the same file into one call (` + "`grep -n ERROR run.log | head -n 20; echo ---; sed -n 120,160p run.log`" + `). When you need more than a couple of files from one remote source, bring the source into the workspace once (a shallow clone or an archive) and search it locally instead of fetching one file per call. For questions about code, use ` + "`code_analyzer`" + ` when it is available.
 
@@ -87,7 +87,7 @@ var shellToolDescription = `Executes a shell command in an Alpine Linux workspac
 
 	**Empty-match is success.** When grep-family searchers (` + "`grep` / `egrep` / `fgrep` / `rg` / `ack` / `ag`" + `) find no matches, the observation comes back as ` + "`{\"stdout\":\"\",\"no_matches\":true}`" + ` with a Success status — the command ran fine and there is nothing to find. Do NOT retry the same command — either widen the pattern or conclude that no match exists. This semantic also applies when the searcher is the last segment of a pipeline (` + "`kubectl get pods | grep ready`" + `). It does NOT apply to ` + "`find`" + ` (whose exit 1 is a real path / permission error) or plain ` + "`jq`" + ` (which exits 0 and returns ` + "`null`" + ` on missing keys).
 
-	**Error responses.** A real failure comes back as a JSON envelope: ` + "`{\"error_hint\":\"<actionable advice>\",\"original_error\":\"<raw stderr verbatim>\"}`" + `. Three well-known stderr patterns are wrapped: unbalanced quotes, no-such-file on file/text readers (` + "`cat`/`grep`/`jq`" + `), and command-not-found. Read the ` + "`error_hint`" + ` first — it tells you what to fix — then ` + "`original_error`" + ` for the underlying signal. For any other failure mode the response is the raw stderr unchanged.
+	**Error responses.** A real failure comes back as a JSON envelope: ` + "`{\"error_hint\":\"<actionable advice>\",\"original_error\":\"<raw stderr verbatim>\"}`" + `. Four well-known stderr patterns are wrapped: unbalanced quotes, no-such-file on file/text readers (` + "`cat`/`grep`/`jq`" + `), command-not-found, and a missing Python module. Read the ` + "`error_hint`" + ` first — it tells you what to fix — then ` + "`original_error`" + ` for the underlying signal. For any other failure mode the response is the raw stderr unchanged.
 
 	**Cleanup:** Only delete files you yourself wrote during this conversation. Never delete tool-saved artifacts (` + "`logs_*`, `metrics_*`, `traces_*`" + `) — they are part of the evidence chain a later step may need.
 
@@ -310,14 +310,19 @@ func (m ShellTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCa
 			}
 		}
 	}
+	// With the proxy on, every command is bound to the account's github.com /
+	// gitlab.com integrations, so gh and glab work from scripts too; only the
+	// command's execution token enters the pod (#41077). A self-hosted
+	// integration, or the flag off, keeps the old path below.
+	githubBound, gitlabBound := false, false
 	if scmProxyEnabled() {
-		// Every command is bound to the account's GitHub/GitLab integrations,
-		// so gh and glab work from scripts too; only the command's execution
-		// token enters the pod (#41077).
-		for k, v := range scmProxyEnvForCommand(nbRequestContext, m.AccountId) {
+		var scmEnv map[string]string
+		scmEnv, githubBound, gitlabBound = scmProxyEnvForCommand(nbRequestContext, m.AccountId)
+		for k, v := range scmEnv {
 			env[k] = v
 		}
-	} else {
+	}
+	if !githubBound {
 		// Inject GITHUB_TOKEN when the command invokes `gh`. Same shape as the
 		// cloud cross-account path: hint via QueryConfig.ToolConfigs first, then
 		// fall back to the sole active github integration in the tenant.
@@ -329,6 +334,8 @@ func (m ShellTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCa
 			}
 		}
 
+	}
+	if !gitlabBound {
 		// Same shape for `glab`: GITLAB_TOKEN, plus GITLAB_HOST when the tenant
 		// runs a self-hosted GitLab.
 		if glAuth, err := m.buildGitlabAuthEnv(nbRequestContext, command); err != nil {
@@ -364,7 +371,7 @@ func (m ShellTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCa
 		// found error as a benign no-match. Route that case to the error path
 		// below instead, so the dynamic-file hint in shellErrorHint actually
 		// fires (this is the dominant real-world shape of the fetch_logs
-		// file_ref race — Call A/Call B are piped by design, see agent_log.go).
+		// file_ref race — Call A/Call B are piped by design, see agent_logs.go).
 		if isNoMatchExit(err, originalCommand) && !looksLikeMissingDynamicFile(response) {
 			nbRequestContext.Ctx.GetLogger().Info("shell: reclassifying exit 1 as no-matches",
 				"command_preview", cmdLog, "first_token", firstShellToken(strings.ToLower(originalCommand)))
@@ -623,6 +630,8 @@ func shellErrorHint(rawError, originalCommand string) string {
 		// used for the harder classification job in looksLikeMissingDynamicFile,
 		// where combined stdout+stderr is genuinely ambiguous.)
 		return "File not found. Run `ls -la` first to see what is actually in the workspace before grepping/catting — do NOT guess or reconstruct filenames. Files written by tools or the system (fetch_logs/metrics/traces output, or offloaded evidence/query/label files) are named at write time; if you requested a producing tool in this SAME batch, wait for it to finish and use its file_ref in a later iteration. The workspace is per-account and persists across turns in this conversation, but files created in a different conversation will NOT exist here."
+	case strings.Contains(lower, "no module named"):
+		return "Python module not found. The workspace python3 has only the standard library plus yaml and requests, and no cloud or database credentials: for cloud or database data, run the matching CLI (aws, gcloud, az, kubectl, psql, mysql) and parse its output with python3 or jq instead of an SDK such as boto3 or psycopg2; use the statistics module instead of numpy."
 	case strings.Contains(lower, "command not found"),
 		looksLikeShellNotFound(rawError):
 		return "Command not found in the workspace pod. Available CLIs include kubectl, aws, gcloud, az, gh, glab, helm, jq, curl, python3. If a specialized *_execute tool exists for this CLI (kubectl_execute, aws_execute, gcloud_execute, azure_execute, github_execute, gitlab_execute), prefer that tool."

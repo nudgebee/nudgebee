@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"log/slog"
 	"nudgebee/llm/common"
+	"nudgebee/llm/config"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
 	toolcore "nudgebee/llm/tools/core"
+	"regexp"
 	"strings"
 	"sync"
-	"text/template"
 	"time"
+
+	"github.com/samber/lo"
 )
 
 // customAgentToolsCache is a module-level TTL cache for resolved tool lists, keyed by
@@ -100,6 +103,7 @@ var _ NBAgentAccountContextProvider = (*nbCustomAgent)(nil)
 var _ NBAgentMemoryProvider = (*nbCustomAgent)(nil)
 var _ NBAgentThinkingLevelProvider = (*nbCustomAgent)(nil)
 var _ NBAgentReActPlannerCritiqueSupport = (*nbCustomAgent)(nil)
+var _ NBAgentIterationProvider = (*nbCustomAgent)(nil)
 
 // OptOutDefaultTools implements DefaultToolsOptOut. Custom agents are user-curated:
 // the operator picks the operational tool list explicitly via the UI/API. If the
@@ -124,10 +128,18 @@ func (a *nbCustomAgent) GetAccountContextEnabled() bool {
 }
 
 // GetMemoryEnabled keeps database-backed custom agents isolated from account
-// and conversation memory. Their stored prompt and explicitly selected tools
-// define the context available to the agent.
+// and conversation memory unless the agent opts in with config memory: true.
+// Otherwise their stored prompt and selected tools define the context
+// available to the agent. Extension-managed agents (bees) never opt in.
 func (a *nbCustomAgent) GetMemoryEnabled() bool {
-	return false
+	enabled, _ := a.agent.Config["memory"].(bool)
+	return enabled && !extensionManaged(a.agent.Config)
+}
+
+// ReadOnly reports config read_only: true, an agent that refuses changes.
+func (a *nbCustomAgent) ReadOnly() bool {
+	readOnly, _ := a.agent.Config["read_only"].(bool)
+	return readOnly
 }
 
 // CritiqueEnabled keeps the shared ReAct critiquer opt-in for database-backed
@@ -136,6 +148,40 @@ func (a *nbCustomAgent) GetMemoryEnabled() bool {
 func (a *nbCustomAgent) CritiqueEnabled() bool {
 	enabled, _ := a.agent.Config["enable_shared_critiquer"].(bool)
 	return enabled
+}
+
+// GetMaxIterations reads the optional step cap (config max_turns). It can only
+// lower the server's limit (resolveMaxIterations), and an agent that sets one
+// is not adjusted by investigation depth. Agents managed by an extension (bees)
+// return 0: their max_turns is a budget for their own runs, applied there by
+// the run policy.
+func (a *nbCustomAgent) GetMaxIterations() int {
+	if extensionManaged(a.agent.Config) {
+		return 0
+	}
+	switch v := a.agent.Config["max_turns"].(type) {
+	case float64:
+		return max(int(v), 0)
+	case int:
+		return max(v, 0)
+	}
+	return 0
+}
+
+// CustomAgentDefaults are the server limits a custom agent's max_turns can
+// lower, shown in the agent form. Investigation depth may adjust them per run.
+type CustomAgentDefaults struct {
+	MaxTurns         int `json:"max_turns"`
+	SubAgentMaxTurns int `json:"sub_agent_max_turns"`
+}
+
+// GetCustomAgentDefaults returns the server's step limits for an agent run
+// directly and for one called by another agent.
+func GetCustomAgentDefaults() CustomAgentDefaults {
+	return CustomAgentDefaults{
+		MaxTurns:         config.Config.LLMServerAgentReActMaxIterations,
+		SubAgentMaxTurns: config.Config.LLMServerAgentReActSubAgentMaxIterations,
+	}
 }
 
 // GetThinkingLevel reads the optional custom-agent planner preference. Custom
@@ -172,7 +218,14 @@ func (a *nbCustomAgent) GetPlannerType() AgentPlannerType {
 	return a.agent.ExecutorType
 }
 
+// GetModelCategory reads the optional custom-agent model tier (config
+// model_tier). Custom agents default to the reasoning tier.
 func (a *nbCustomAgent) GetModelCategory() llmruntime.ModelTier {
+	tier, _ := a.agent.Config["model_tier"].(string)
+	switch t := llmruntime.ModelTier(strings.ToLower(strings.TrimSpace(tier))); t {
+	case llmruntime.ModelTierReasoning, llmruntime.ModelTierRetrieval, llmruntime.ModelTierSummary:
+		return t
+	}
 	return llmruntime.ModelTierReasoning
 }
 
@@ -242,38 +295,6 @@ func (a *nbCustomAgent) configuredTools(ctx *security.RequestContext) []toolcore
 
 func (a *nbCustomAgent) GetSystemPrompt(ctx *security.RequestContext, query NBAgentRequest) NBAgentPrompt {
 	promptText := a.agent.SystemPrompt
-
-	// Apply Go template rendering when the prompt contains template syntax.
-	// Standard request fields (account_id, user_id, query, conversation_id) are always
-	// available. SystemPromptVariables declares additional keys the user expects; they
-	// default to "" so templates never fail on missing keys.
-	if strings.Contains(promptText, "{{") {
-		tmplData := map[string]any{
-			"account_id":      query.AccountId,
-			"user_id":         query.UserId,
-			"query":           query.Query,
-			"conversation_id": query.ConversationId,
-		}
-		for _, v := range a.agent.SystemPromptVariables {
-			if _, exists := tmplData[v]; !exists {
-				tmplData[v] = ""
-			}
-		}
-		t, tmplErr := template.New("custom_agent").Option("missingkey=zero").Parse(promptText)
-		if tmplErr != nil {
-			slog.ErrorContext(ctx.GetContext(), "custom_agent: failed to parse system prompt template",
-				"agent", a.agent.Name, "error", tmplErr)
-		} else {
-			var buf strings.Builder
-			if tmplErr = t.Execute(&buf, tmplData); tmplErr != nil {
-				slog.WarnContext(ctx.GetContext(), "custom_agent: failed to execute system prompt template",
-					"agent", a.agent.Name, "error", tmplErr)
-			} else {
-				promptText = buf.String()
-			}
-		}
-	}
-
 	prompt := NBAgentPrompt{}
 	err := common.UnmarshalJson([]byte(promptText), &prompt)
 	if err != nil {
@@ -282,10 +303,8 @@ func (a *nbCustomAgent) GetSystemPrompt(ctx *security.RequestContext, query NBAg
 		promptMap := make(map[string]any)
 		err = common.UnmarshalJson([]byte(promptText), &promptMap)
 		if err != nil {
-			slog.Error("agent: failed to parse system prompt", "error", err)
-			prompt.Instructions = []string{
-				promptText,
-			}
+			// Not JSON: the open agent format, Markdown with optional headings.
+			prompt = ParsePromptToNBAgentPrompt(promptText)
 		} else {
 			if prompt.Role == "" {
 				if role, ok := promptMap["role"]; ok {
@@ -411,6 +430,13 @@ func (a *nbCustomAgent) GetSystemPrompt(ctx *security.RequestContext, query NBAg
 		}
 	}
 
+	substituteCustomPromptVariables(&prompt, a.customPromptVariables(query))
+
+	// The wizard used to save an empty field as [""], which renders as a blank bullet.
+	isBlank := func(s string, _ int) bool { return strings.TrimSpace(s) == "" }
+	prompt.Instructions = lo.Reject(prompt.Instructions, isBlank)
+	prompt.Constraints = lo.Reject(prompt.Constraints, isBlank)
+
 	// Clean up legacy phantom toolUsage key if present in prompt.ToolUsage
 	if tu, ok := prompt.ToolUsage["toolUsage"]; ok {
 		delete(prompt.ToolUsage, "toolUsage")
@@ -421,6 +447,13 @@ func (a *nbCustomAgent) GetSystemPrompt(ctx *security.RequestContext, query NBAg
 		}
 	}
 
+	// A custom agent's answer format lives in its prompt (## Output Format).
+	// Without one it answers in Markdown, not the planner's investigation
+	// template; agents managed by an extension keep the planner default.
+	if strings.TrimSpace(prompt.OutputFormat) == "" && !extensionManaged(a.agent.Config) {
+		prompt.OutputFormat = "Markdown"
+	}
+
 	// Answer instructions from the run policy. Added before the escaping
 	// below, which also covers them.
 	if format := policyFor(ctx).AnswerInstructions(ctx, a); format != "" {
@@ -428,7 +461,7 @@ func (a *nbCustomAgent) GetSystemPrompt(ctx *security.RequestContext, query NBAg
 	}
 
 	// The prompt is later rendered as a Go template (GetPromptTemplate), and a
-	// render failure leaves the agent with an empty system prompt. Declared
+	// render failure leaves the agent with an empty system prompt. Known
 	// variables were already substituted above, so any "{{" left is literal
 	// user text — e.g. `${{ secrets.X }}` or a Helm value in an example.
 	escapeCustomPromptTemplateSyntax(&prompt)
@@ -493,28 +526,77 @@ func (a *nbCustomAgent) GetSystemPrompt(ctx *security.RequestContext, query NBAg
 // template action, so it is the only thing rewritten — to {{"{{"}}, which renders
 // back as exactly "{{". Text without "{{" (the common case) is left untouched.
 func escapeCustomPromptTemplateSyntax(p *NBAgentPrompt) {
-	escape := func(s string) string { return strings.ReplaceAll(s, "{{", `{{"{{"}}`) }
-	p.Role = escape(p.Role)
-	p.OutputFormat = escape(p.OutputFormat)
+	mapCustomPromptText(p, func(s string) string { return strings.ReplaceAll(s, "{{", `{{"{{"}}`) })
+}
+
+// customPromptVariableRe matches {{.name}} / {{ .name }}, the only template
+// syntax a custom prompt is given values for.
+var customPromptVariableRe = regexp.MustCompile(`\{\{-?\s*\.([A-Za-z_][A-Za-z0-9_]*)\s*-?\}\}`)
+
+// customPromptBuiltinVariables are the variables every custom prompt can use;
+// the wizard lists the same four.
+var customPromptBuiltinVariables = []string{"account_id", "user_id", "query", "conversation_id"}
+
+// customPromptVariables are the values a custom prompt may reference: the
+// request's account, user, query and conversation, plus each declared
+// SystemPromptVariable, which has no value source and stays "".
+func (a *nbCustomAgent) customPromptVariables(query NBAgentRequest) map[string]string {
+	vars := map[string]string{
+		"account_id":      query.AccountId,
+		"user_id":         query.UserId,
+		"query":           query.Query,
+		"conversation_id": query.ConversationId,
+	}
+	for _, v := range a.agent.SystemPromptVariables {
+		if _, exists := vars[v]; !exists {
+			vars[v] = ""
+		}
+	}
+	return vars
+}
+
+// substituteCustomPromptVariables fills in the known variables and leaves any
+// other "{{ … }}" exactly as written. The prompt used to go through
+// text/template as a whole, so one Helm or GitHub Actions snippet anywhere in
+// it made the template fail and no variable was filled in, and an unknown
+// {{ .x }} became "<no value>".
+func substituteCustomPromptVariables(p *NBAgentPrompt, vars map[string]string) {
+	mapCustomPromptText(p, func(s string) string {
+		if !strings.Contains(s, "{{") {
+			return s
+		}
+		return customPromptVariableRe.ReplaceAllStringFunc(s, func(m string) string {
+			if v, ok := vars[customPromptVariableRe.FindStringSubmatch(m)[1]]; ok {
+				return v
+			}
+			return m
+		})
+	})
+}
+
+// mapCustomPromptText applies f to every user-authored text field of p.
+func mapCustomPromptText(p *NBAgentPrompt, f func(string) string) {
+	p.Role = f(p.Role)
+	p.OutputFormat = f(p.OutputFormat)
 	for _, list := range [][]string{p.Instructions, p.Constraints, p.Schema} {
 		for i := range list {
-			list[i] = escape(list[i])
+			list[i] = f(list[i])
 		}
 	}
 	for tool, usages := range p.ToolUsage {
 		for i := range usages {
-			usages[i] = escape(usages[i])
+			usages[i] = f(usages[i])
 		}
 		p.ToolUsage[tool] = usages
 	}
 	for i := range p.Examples {
 		ex := &p.Examples[i]
-		ex.Question = escape(ex.Question)
-		ex.Answer = escape(ex.Answer)
-		ex.Explanation = escape(ex.Explanation)
+		ex.Question = f(ex.Question)
+		ex.Answer = f(ex.Answer)
+		ex.Explanation = f(ex.Explanation)
 		for j := range ex.AnswerSteps {
-			ex.AnswerSteps[j].Input = escape(ex.AnswerSteps[j].Input)
-			ex.AnswerSteps[j].Explanation = escape(ex.AnswerSteps[j].Explanation)
+			ex.AnswerSteps[j].Input = f(ex.AnswerSteps[j].Input)
+			ex.AnswerSteps[j].Explanation = f(ex.AnswerSteps[j].Explanation)
 		}
 	}
 }

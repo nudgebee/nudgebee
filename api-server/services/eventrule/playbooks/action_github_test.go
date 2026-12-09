@@ -2,11 +2,17 @@ package playbooks
 
 import (
 	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"nudgebee/services/common"
 	"nudgebee/services/internal/testenv"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGitHubPRHistoryAction(t *testing.T) {
@@ -175,6 +181,7 @@ func TestParseRepoURL(t *testing.T) {
 	tests := []struct {
 		name     string
 		repoURL  string
+		wantHost string
 		wantOrg  string
 		wantRepo string
 		wantErr  bool
@@ -208,9 +215,12 @@ func TestParseRepoURL(t *testing.T) {
 			wantErr:  false,
 		},
 		{
-			name:    "Invalid URL - not GitHub",
-			repoURL: "https://gitlab.com/xyz/equipment-identifier-service",
-			wantErr: true,
+			name:     "GitHub Enterprise Server host",
+			repoURL:  "https://github.example.com/xyz/equipment-identifier-service.git",
+			wantHost: "github.example.com",
+			wantOrg:  "xyz",
+			wantRepo: "equipment-identifier-service",
+			wantErr:  false,
 		},
 		{
 			name:    "Invalid URL - missing parts",
@@ -226,16 +236,117 @@ func TestParseRepoURL(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			org, repo, err := parseRepoURL(tt.repoURL)
+			host, org, repo, err := parseRepoURL(tt.repoURL)
 			if tt.wantErr {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
+				wantHost := tt.wantHost
+				if wantHost == "" {
+					wantHost = "github.com"
+				}
+				assert.Equal(t, wantHost, host)
 				assert.Equal(t, tt.wantOrg, org)
 				assert.Equal(t, tt.wantRepo, repo)
 			}
 		})
 	}
+}
+
+func TestPickGitHubIntegration(t *testing.T) {
+	public := githubIntegrationRow{Name: "public", URL: "api.github.com"}
+	enterprise := githubIntegrationRow{Name: "enterprise", URL: "https://github.example.com"}
+
+	t.Run("a tenant with both servers gets the one the repo lives on", func(t *testing.T) {
+		for _, rows := range [][]githubIntegrationRow{{public, enterprise}, {enterprise, public}} {
+			got, err := pickGitHubIntegration(rows, "github.example.com", "", "")
+			require.NoError(t, err)
+			assert.Equal(t, "enterprise", got.Name)
+
+			got, err = pickGitHubIntegration(rows, "github.com", "", "")
+			require.NoError(t, err)
+			assert.Equal(t, "public", got.Name)
+		}
+	})
+
+	t.Run("two integrations on one server: the one that lists the repo answers", func(t *testing.T) {
+		app := githubIntegrationRow{Name: "a-app", URL: "https://github.example.com", Projects: `[{"key":"acme/widgets"}]`}
+		token := githubIntegrationRow{Name: "b-token", URL: "https://github.example.com", Projects: `[{"key":"octo/tools"}]`}
+		got, err := pickGitHubIntegration([]githubIntegrationRow{app, token}, "github.example.com", "octo/tools", "")
+		require.NoError(t, err)
+		assert.Equal(t, "b-token", got.Name)
+		got, err = pickGitHubIntegration([]githubIntegrationRow{app, token}, "github.example.com", "nobody/else", "")
+		require.NoError(t, err)
+		assert.Equal(t, "a-app", got.Name, "no project match falls back to the first on that server")
+	})
+
+	t.Run("an integration without a url is github.com", func(t *testing.T) {
+		got, err := pickGitHubIntegration([]githubIntegrationRow{{Name: "legacy"}}, "github.com", "", "")
+		require.NoError(t, err)
+		assert.Equal(t, "legacy", got.Name)
+	})
+
+	t.Run("no integration for the repo's host is an error, not another server's token", func(t *testing.T) {
+		_, err := pickGitHubIntegration([]githubIntegrationRow{public}, "github.example.com", "", "")
+		assert.ErrorContains(t, err, "no enabled GitHub integration for github.example.com")
+
+		_, err = pickGitHubIntegration([]githubIntegrationRow{public}, "github.example.com", "", "public")
+		assert.ErrorContains(t, err, `GitHub integration "public" is for github.com, not github.example.com`)
+
+		_, err = pickGitHubIntegration(nil, "github.com", "", "")
+		assert.Error(t, err)
+
+		_, err = pickGitHubIntegration(nil, "github.com", "", "missing")
+		assert.ErrorContains(t, err, `integration "missing" does not exist or is not enabled`)
+	})
+}
+
+// Every lookup goes to the integration's own server under /api/v3: a path
+// still hard-coded to api.github.com would never reach the fake.
+func TestGitHubLookupsCallTheIntegrationServer(t *testing.T) {
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.URL.Path)
+		assert.Equal(t, "Bearer tok", r.Header.Get("Authorization"))
+		merged := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+		switch r.URL.Path {
+		case "/api/v3/repos/acme/widgets/commits/abc123/pulls", "/api/v3/repos/acme/widgets/pulls":
+			_ = json.NewEncoder(w).Encode([]githubPRItem{{Number: 7, MergedAt: &merged}})
+		case "/api/v3/repos/acme/widgets/actions/runs":
+			assert.Equal(t, "abc123", r.URL.Query().Get("head_sha"))
+			_ = json.NewEncoder(w).Encode(githubWorkflowRunsResponse{WorkflowRuns: []githubWorkflowRun{{ID: 9}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	apiBase := common.GithubEndpointsFor(server.URL).API
+
+	prs, err := fetchPRsForCommit(apiBase, "acme", "widgets", "tok", "abc123")
+	require.NoError(t, err)
+	assert.Len(t, prs, 1)
+
+	prs, err = fetchMergedPRs(apiBase, "acme", "widgets", "tok", 3)
+	require.NoError(t, err)
+	assert.Len(t, prs, 1)
+
+	runs := fetchWorkflowRunsForCommit(slog.Default(), apiBase, "acme", "widgets", "tok", "abc123", "https://github.example.com/acme/widgets")
+	assert.Len(t, runs, 1)
+
+	assert.Equal(t, []string{
+		"/api/v3/repos/acme/widgets/commits/abc123/pulls",
+		"/api/v3/repos/acme/widgets/pulls",
+		"/api/v3/repos/acme/widgets/actions/runs",
+	}, seen)
+}
+
+// GitHub Actions is optional on Enterprise Server: a 404 for workflow runs
+// must leave the PR answer standing, not fail the action.
+func TestWorkflowRunsNotFoundIsEmpty(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	runs := fetchWorkflowRunsForCommit(slog.Default(), common.GithubEndpointsFor(server.URL).API, "acme", "widgets", "tok", "abc123", "")
+	assert.Empty(t, runs)
 }
 
 func TestParseGitHubPRParams(t *testing.T) {

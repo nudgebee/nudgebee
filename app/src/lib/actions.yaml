@@ -1356,6 +1356,20 @@ actions:
       - role: account_admin_readonly
       - role: tenant_admin
     comment: List all knowledge bases mapped to an agent
+  - name: ai_get_kb_limits
+    definition:
+      kind: "synchronous"
+      handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: account_admin_readonly
+      - role: account_admin
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+    comment: Get the knowledge base save limits (text and PDF) and the size of one knowledge read
   - name: ai_get_model_config
     definition:
       kind: "synchronous"
@@ -1509,6 +1523,22 @@ actions:
     comment: List all knowledge bases for an agent
   - name: ai_list_agents
     comment: List available AI agents
+    definition:
+      kind: "synchronous"
+      handler: '{{LLM_SERVER_URL}}/v1/agents'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+      - role: k8s_namespace_admin_readonly
+      - role: k8s_namespace_admin
+      - role: account_admin_readonly
+      - role: account_admin
+  - name: ai_get_agent_defaults
+    comment: Get the server's step limits a custom agent's max steps can lower
     definition:
       kind: "synchronous"
       handler: '{{LLM_SERVER_URL}}/v1/agents'
@@ -1800,6 +1830,19 @@ actions:
       - role: tenant_admin
       - role: account_admin
     comment: Keep an inferred preference — makes it explicit so agents inject it, while retaining its evidence and inferred origin so it stays reviewable and reversible. Preferences layer, user scope only.
+  - name: ai_memory_delete_saved
+    definition:
+      kind: "synchronous"
+      handler: '{{LLM_SERVER_URL}}/v1/memory_v2'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: tenant_usage
+      - role: tenant_admin
+      - role: account_admin
+    comment: Undo on the "Saved to memory" line under an answer — removes the memory that answer saved, for the calling user only, and only if the answer created it.
   - name: ai_memory_unconfirm
     definition:
       kind: "synchronous"
@@ -2182,7 +2225,7 @@ actions:
           value_from_env: LLM_SERVER_TOKEN
     permissions:
       - role: tenant_admin
-    comment: Change which accounts use the skills of a skill source
+    comment: Change which accounts use the skills of a skill source, or its Auto sync
   - name: ai_sync_kb_skill_source
     definition:
       kind: synchronous
@@ -3135,6 +3178,23 @@ actions:
       # Spawns a short-lived pod in the target cluster via the relay, so it is
       # slower than the observability reads next to it.
       timeout: 120
+    permissions:
+      - role: k8s_namespace_admin_readonly
+      - role: k8s_namespace_admin
+      - role: tenant_usage
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+      - role: account_admin_readonly
+      - role: account_admin
+  - name: dashboards_list_integrations
+    comment: List the integrations a redis/rabbitmq/postgresql dashboard panel can run against on one account (names and connection mode only; server enforces account read access)
+    definition:
+      kind: synchronous
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/dashboard'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
     permissions:
       - role: k8s_namespace_admin_readonly
       - role: k8s_namespace_admin
@@ -4586,7 +4646,7 @@ actions:
       - role: account_admin_readonly
       - role: account_admin
       - role: tenant_admin
-    comment: the roles a Knowledge Graph node can act as (database, cache, ...) and the node types that can carry one. Static vocabulary, no tenant data.
+    comment: the roles a Knowledge Graph node can act as - the built-ins (database, cache, ...) and the custom roles users typed in the tenant, with how many live nodes carry each - and the node types that can carry one. Tenant-wide; same permissions as kg_get_node, which already shows a node's role.
   - name: kg_upsert_node_role
     definition:
       kind: synchronous
@@ -5614,6 +5674,76 @@ actions:
       - role: account_admin
       - role: tenant_admin_readonly
       - role: tenant_admin
+  - name: spend_windows_v2
+    comment: This-month, same-days-last-month, last-month and year-to-date spend with the projected month end, per account and billing currency, or per service
+    definition:
+      kind: "synchronous"
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/query'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: account_admin_readonly
+      - role: account_admin
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+  - name: anomaly_spend_markers_v2
+    comment: Spend anomalies the Spend tab marks per account and service — open, or marked expected in the last 14 days — with each one's event
+    definition:
+      kind: "synchronous"
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/query'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: account_admin_readonly
+      - role: account_admin
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+  - name: spend_tag_keys_v2
+    comment: This month's cloud bill that carries each tag key, per account and billing currency, with the key's value count
+    definition:
+      kind: "synchronous"
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/query'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: account_admin_readonly
+      - role: account_admin
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+  - name: spend_tag_values_v2
+    comment: This month's cloud bill split by one tag key's values, against the same days last month, with the spend without the key by service
+    definition:
+      kind: "synchronous"
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/query'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: account_admin_readonly
+      - role: account_admin
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+  - name: spend_tag_resources_v2
+    comment: The resources of one service whose bill this month lacks a tag key, largest first
+    definition:
+      kind: "synchronous"
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/query'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: account_admin_readonly
+      - role: account_admin
+      - role: tenant_admin_readonly
+      - role: tenant_admin
   - name: tenant_attribute_delete
     definition:
       kind: synchronous
@@ -6190,6 +6320,18 @@ actions:
       - role: account_admin
   - name: anomaly_execute
     comment: Manually trigger an anomaly-detection run for an account
+    definition:
+      kind: synchronous
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/anomaly'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: tenant_admin
+      - role: account_admin
+  - name: anomaly_update_spend_status
+    comment: Mark an open spend anomaly expected, with a reason; it resolves and its baseline restarts
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/anomaly'

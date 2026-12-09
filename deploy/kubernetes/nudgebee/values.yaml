@@ -90,10 +90,6 @@ nudgebee_secret:
   # these when running an OSS fork or a single-tenant on-prem deployment.
   # ------------------------------------------------------------------
 
-  # RSA public key for verifying NUDGEBEE_LICENSE JWTs (commercial / on-prem).
-  # Leave empty for OSS — getLicenseDetails() short-circuits to licenseType='free'.
-  LICENSE_PUBLIC_KEY: ''
-
   # Azure AD application (client) ID for /.well-known/microsoft-identity-association.json.
   # Leave empty for OSS / dev — the endpoint will return an empty associations array.
   MICROSOFT_IDENTITY_APPLICATION_ID: ''
@@ -586,7 +582,7 @@ services-server:
   # Carries ADMIN_EMAIL and the bundled agent's credential when either is in use.
   extraEnvFromSecret: 'nudgebee-bootstrap'
   env:
-    NOVA_IMAGE: 'ghcr.io/nudgebee/nova:2026-11-01T06-52-28_672e9c0c399afd5b92709ce34a52434e6f05d603'
+    NOVA_IMAGE: 'ghcr.io/nudgebee/nova:2026-11-18T11-12-50_61d38c02d15ce03f7c09d22891e7fc2193a8b139'
     TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb2'
     POPEYE_IMAGE: 'ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.2'
     KUBE_BENCH_IMAGE: 'ghcr.io/nudgebee/kube-bench:v0.16.0-nb2'

@@ -19,7 +19,7 @@ func handleAccountProviderAction(
 ) {
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -32,11 +32,11 @@ func handleAccountProviderAction(
 		)
 		if err != nil {
 			logger.Error("observability_list_provider_capabilities: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if err := common.ValidateStruct(request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := observability.ListProviderCapabilities(ctx, request.AccountId)
@@ -55,11 +55,11 @@ func handleAccountProviderAction(
 		)
 		if err != nil {
 			logger.Error("observability_get_label_mapping: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if err := common.ValidateStruct(request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := observability.GetLabelMapping(ctx, request)
@@ -67,7 +67,7 @@ func handleAccountProviderAction(
 			// 400, not 500: every failure here is a bad provider/provider_type in the
 			// request or an account with nothing configured yet, none of which is a
 			// server fault.
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -81,11 +81,11 @@ func handleAccountProviderAction(
 		)
 		if err != nil {
 			logger.Error("get_default_provider: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if err := common.ValidateStruct(request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := observability.GetDefaultProvider(
@@ -96,7 +96,7 @@ func handleAccountProviderAction(
 			request.Provider,
 		)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -119,7 +119,7 @@ func handleAccountUserHistoryAction(
 ) {
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -136,18 +136,18 @@ func handleAccountUserHistoryAction(
 		)
 		if err != nil {
 			logger.Error("users_create_history: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		if err := common.ValidateStruct(request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		resp, err := observability.SaveUserHistory(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 

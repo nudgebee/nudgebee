@@ -25,6 +25,11 @@ func getStepDuration(stepInterval int, startTime, endTime *time.Time) time.Durat
 		if step < 60 {
 			step = 60
 		}
+		// Round up to a whole minute: CloudWatch rejects a Period that is not a
+		// multiple of 60, and calendar ranges rarely divide evenly (#42350).
+		if rem := step % 60; rem != 0 {
+			step += 60 - rem
+		}
 		return time.Duration(step) * time.Second
 	}
 	return 60 * time.Second

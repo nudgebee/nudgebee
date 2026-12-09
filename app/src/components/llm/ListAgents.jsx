@@ -2,7 +2,7 @@ import React from 'react';
 import PropTypes from 'prop-types';
 import apiAskNudgebee from '@api1/ask-nudgebee';
 import OwnerTypeBadge from './common/OwnerTypeBadge';
-import apiKnowledgeBase, { KB_AGENT_WILDCARD, ALWAYS_LOAD_MAX_CHARS } from '@api1/knowledge-base';
+import apiKnowledgeBase, { KB_AGENT_WILDCARD } from '@api1/knowledge-base';
 import ListingLayout from '@ui/ListingLayout';
 import FilterDropdown from '@ui/FilterDropdown';
 import SearchInput from '@ui/SearchInput';
@@ -12,6 +12,7 @@ import CustomTable from '@shared/tables/CustomTable';
 import { Label } from '@ui/Label';
 import { Modal } from '@ui/Modal';
 import CreateAgentNew from './CreateAgentNew';
+import { AgentKnowledgeList, alwaysLoadDisabledReason, useAgentKnowledgePriorities } from './AgentKnowledgePriorities';
 import CreateAgentExtension from './CreateAgentExtension';
 import ThreeDotsMenu from '@ui/ThreeDotsMenu';
 import Text from '@shared/format/Text';
@@ -20,48 +21,24 @@ import { toast as snackbar } from '@ui/Toast';
 import { hasWriteAccess, isTenantAdmin } from '@lib/auth';
 import { useTenantBranding } from '@hooks/useTenantBranding';
 import { Avatar, Box, Typography } from '@mui/material';
-import { Checkbox } from '@ui/Checkbox';
 import PeopleOutlineIcon from '@mui/icons-material/PeopleOutline';
 import KnowledgeBaseSharingModal from '@components/llm/KnowledgeBaseSharingModal';
 import OrgAccountSwitch from '@components/llm/OrgAccountSwitch';
 import { getScopeOptions, isOrgItem, ORG_SCOPE_DESCRIPTIONS } from '@components/llm/OrgScopeField';
 import { PlusIcon, EditIcon, DeleteIconRed as deleteIcon, DataBaseDark, PlusIconSecondary, infoIcon } from '@assets';
 import { getIcon } from '@components/llm/common/AgentIcon';
-import Loader from '@shared/Loader';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { HybridScopeChips } from '@components/llm/ScopeChip';
 import Tooltip from '@ui/Tooltip';
 import { getAgentUsageGuidance } from '@components/llm/common/agentUsageGuidance';
 import { parseHttpResponseBodyMessage } from 'src/utils/common';
 
+export { alwaysLoadDisabledReason };
+
 // "Usage" column cell — hover surface for the static when-to-use guidance in
 // agentUsageGuidance.ts. Agents with no catalog entry (and every user-created
 // agent) render an em dash instead of the icon, so the column never claims
 // guidance it does not have.
-// Agents that only delegate: the text marked on them reaches the provider agent
-// that writes the query (#40899), so the dialog says where it applies.
-const QUERY_DELEGATING_AGENTS = ['metrics', 'metrics_query', 'traces'];
-
-// Why a linked knowledge base cannot be marked "Always load", or '' when it can.
-// Mirrors the llm-server rules (#40899): only user-written text skills within
-// the size cap. The mark is always set on this agent's own link; a skill linked
-// to All agents gets that link added on save, the All-agents link stays as is.
-export const alwaysLoadDisabledReason = (kb, { isSelected }) => {
-  if (kb.kb_type !== 'manual') {
-    return 'Only user-written skills can be always loaded. Connected sources are search only.';
-  }
-  if (kb.format === 'pdf') {
-    return 'PDF skills cannot be always loaded. Use a text skill.';
-  }
-  if ((kb.content?.length || 0) > ALWAYS_LOAD_MAX_CHARS) {
-    return `This skill is longer than ${ALWAYS_LOAD_MAX_CHARS.toLocaleString()} characters. Shorten it to always load it.`;
-  }
-  if (!isSelected) {
-    return 'Prioritize this skill for the agent first.';
-  }
-  return '';
-};
-
 const USAGE_COLUMN_INFO = 'Hover the info icon on a row to see when to use that agent, an example question, why it helps, and its advantages';
 
 const AgentUsageCell = ({ agentName }) => {
@@ -274,21 +251,8 @@ const ListAgents = ({ accountId, refreshAgentListing, allAgents, loadingAgents, 
   const [extensionsMap, setExtensionsMap] = React.useState({}); // { agentId: extension[] }
 
   const [isKbSelectionModalOpen, setIsKbSelectionModalOpen] = React.useState(false);
-  const [availableKbs, setAvailableKbs] = React.useState([]);
-  const [selectedKbIds, setSelectedKbIds] = React.useState([]);
-  const [isLoadingKbs, setIsLoadingKbs] = React.useState(false);
-  const [isSavingKb, setIsSavingKb] = React.useState(false);
-  const [kbSearchTerm, setKbSearchTerm] = React.useState('');
-  const [alreadyMappedKbIds, setAlreadyMappedKbIds] = React.useState([]);
-  // KBs mapped to every agent via the wildcard row. They reach this agent too,
-  // so they are shown ticked but locked: "all agents" is a KB-level setting and
-  // unticking it here would strip the KB from every other agent.
-  const [allAgentsKbIds, setAllAgentsKbIds] = React.useState([]);
+  const kbPriorities = useAgentKnowledgePriorities();
   const [wildcardKbCount, setWildcardKbCount] = React.useState(0);
-  // "Always load" is a flag on this agent's link: the ids marked when the
-  // dialog opened, and the ids marked now.
-  const [alwaysLoadKbIds, setAlwaysLoadKbIds] = React.useState([]);
-  const [selectedAlwaysLoadKbIds, setSelectedAlwaysLoadKbIds] = React.useState([]);
 
   const [triggerSubmit, setTriggerSubmit] = React.useState(false);
   // Drives the loading state on the modal's Create/Update button while the
@@ -317,221 +281,30 @@ const ListAgents = ({ accountId, refreshAgentListing, allAgents, loadingAgents, 
     }
   };
 
-  const fetchAvailableKbs = async (agent) => {
-    setIsLoadingKbs(true);
-    try {
-      const response = await apiKnowledgeBase.getKnowledgeBases(agentKbAccountId(agent));
-      if (response?.errors?.length > 0) {
-        snackbar.error('Failed to fetch knowledge bases');
-        setAvailableKbs([]);
-      } else {
-        setAvailableKbs(response.data || []);
-      }
-    } catch (error) {
-      console.error('Error fetching KBs:', error);
-      snackbar.error('Failed to fetch knowledge bases');
-      setAvailableKbs([]);
-    } finally {
-      setIsLoadingKbs(false);
-    }
-  };
-
-  const fetchAlreadyMappedKbs = async (agent) => {
-    try {
-      // The wildcard list is fetched alongside the agent's own mappings: those KBs
-      // reach this agent as well, and rendering them unticked would read as "not
-      // mapped" right after someone chose "All agents" in the KB form.
-      const [response, wildcardResponse] = await Promise.all([
-        apiKnowledgeBase.getAgentKnowledgeBases(agentKbAccountId(agent), agent.name),
-        apiKnowledgeBase.getAgentKnowledgeBases(agentKbAccountId(agent), KB_AGENT_WILDCARD),
-      ]);
-      if (!response?.errors?.length) {
-        const mappedIds = (response.data || []).map((kb) => kb.id);
-        const alwaysLoadIds = (response.data || []).filter((kb) => kb.always_load).map((kb) => kb.id);
-        setAlreadyMappedKbIds(mappedIds);
-        setSelectedKbIds(mappedIds);
-        setAlwaysLoadKbIds(alwaysLoadIds);
-        setSelectedAlwaysLoadKbIds(alwaysLoadIds);
-      } else {
-        snackbar.error('Failed to fetch mapped knowledge bases for agent');
-      }
-      setAllAgentsKbIds(wildcardResponse?.errors?.length ? [] : (wildcardResponse.data || []).map((kb) => kb.id));
-    } catch (error) {
-      console.error('Error fetching already mapped KBs:', error);
-      snackbar.error('Failed to fetch mapped knowledge bases for agent');
-    }
-  };
-
   const handleOpenKbSelectionModal = (agent) => {
     setSelectedAgent(agent);
-    setSelectedKbIds([]);
-    setKbSearchTerm('');
-    setAlreadyMappedKbIds([]);
-    setAllAgentsKbIds([]);
-    setAlwaysLoadKbIds([]);
-    setSelectedAlwaysLoadKbIds([]);
     setIsKbSelectionModalOpen(true);
-    fetchAvailableKbs(agent);
-    fetchAlreadyMappedKbs(agent);
+    kbPriorities.load(agentKbAccountId(agent), agent.name);
   };
 
   const handleCloseKbSelectionModal = () => {
     setIsKbSelectionModalOpen(false);
     setSelectedAgent(null);
-    setSelectedKbIds([]);
-    setKbSearchTerm('');
-    setAvailableKbs([]);
-    setAlreadyMappedKbIds([]);
-    setAllAgentsKbIds([]);
-    setAlwaysLoadKbIds([]);
-    setSelectedAlwaysLoadKbIds([]);
-  };
-
-  const handleToggleKbSelection = (kbId) => {
-    // All-agents KBs are locked here — they are managed from the KB form.
-    if (allAgentsKbIds.includes(kbId)) {
-      return;
-    }
-    setSelectedKbIds((prev) => {
-      if (prev.includes(kbId)) {
-        return prev.filter((id) => id !== kbId);
-      }
-      return [...prev, kbId];
-    });
-    // Unlinking a skill drops its "Always load" mark with it.
-    if (selectedKbIds.includes(kbId)) {
-      setSelectedAlwaysLoadKbIds((prev) => prev.filter((id) => id !== kbId));
-    }
-  };
-
-  const handleToggleAlwaysLoad = (kbId) => {
-    setSelectedAlwaysLoadKbIds((prev) => (prev.includes(kbId) ? prev.filter((id) => id !== kbId) : [...prev, kbId]));
+    kbPriorities.reset();
   };
 
   const handleSaveKbChanges = async () => {
     if (!selectedAgent) {
       return;
     }
-
-    // A skill linked to All agents has no link for this agent yet; marking it
-    // adds one (the All-agents link itself can't carry the mark).
-    const toMap = [
-      ...selectedKbIds.filter((id) => !alreadyMappedKbIds.includes(id)),
-      ...selectedAlwaysLoadKbIds.filter((id) => allAgentsKbIds.includes(id) && !alreadyMappedKbIds.includes(id) && !selectedKbIds.includes(id)),
-    ];
-    const toUnmap = alreadyMappedKbIds.filter((id) => !selectedKbIds.includes(id));
-    // Links that stay but whose "Always load" mark changed — the map call is an
-    // upsert, so calling it again with the new value flips the flag.
-    const toRemark = alreadyMappedKbIds.filter(
-      (id) => selectedKbIds.includes(id) && alwaysLoadKbIds.includes(id) !== selectedAlwaysLoadKbIds.includes(id)
-    );
-
-    if (toMap.length === 0 && toUnmap.length === 0 && toRemark.length === 0) {
+    if (!(await kbPriorities.save(agentKbAccountId(selectedAgent), selectedAgent.name))) {
       return;
     }
-
-    setIsSavingKb(true);
-    try {
-      let mapSuccess = 0;
-      let mapError = 0;
-      let unmapSuccess = 0;
-      let unmapError = 0;
-      let remarkSuccess = 0;
-      let remarkError = 0;
-      // The backend says why it refused a mark (too long, not a text skill, …);
-      // surface the first reason rather than only a count.
-      let firstErrorMessage = '';
-
-      for (const kbId of toMap) {
-        try {
-          // New links start unmarked, so the flag is only sent when it is set.
-          const response = selectedAlwaysLoadKbIds.includes(kbId)
-            ? await apiKnowledgeBase.mapKnowledgeBaseToAgent(agentKbAccountId(selectedAgent), kbId, selectedAgent.name, true)
-            : await apiKnowledgeBase.mapKnowledgeBaseToAgent(agentKbAccountId(selectedAgent), kbId, selectedAgent.name);
-          if (response?.errors?.length > 0) {
-            mapError++;
-            firstErrorMessage = firstErrorMessage || response.errors[0]?.message || '';
-          } else {
-            mapSuccess++;
-          }
-        } catch (error) {
-          console.error('Error mapping KB:', kbId, error);
-          mapError++;
-        }
-      }
-
-      for (const kbId of toRemark) {
-        try {
-          const response = await apiKnowledgeBase.mapKnowledgeBaseToAgent(
-            agentKbAccountId(selectedAgent),
-            kbId,
-            selectedAgent.name,
-            selectedAlwaysLoadKbIds.includes(kbId)
-          );
-          if (response?.errors?.length > 0) {
-            remarkError++;
-            firstErrorMessage = firstErrorMessage || response.errors[0]?.message || '';
-          } else {
-            remarkSuccess++;
-          }
-        } catch (error) {
-          console.error('Error updating always load for KB:', kbId, error);
-          remarkError++;
-        }
-      }
-
-      for (const kbId of toUnmap) {
-        try {
-          const response = await apiKnowledgeBase.unmapKnowledgeBaseFromAgent(agentKbAccountId(selectedAgent), kbId, selectedAgent.name);
-          if (response?.errors?.length > 0) {
-            unmapError++;
-          } else {
-            unmapSuccess++;
-          }
-        } catch (error) {
-          console.error('Error unmapping KB:', kbId, error);
-          unmapError++;
-        }
-      }
-
-      const successParts = [];
-      if (mapSuccess > 0) {
-        successParts.push(`${mapSuccess} added`);
-      }
-      if (unmapSuccess > 0) {
-        successParts.push(`${unmapSuccess} removed`);
-      }
-      if (remarkSuccess > 0) {
-        successParts.push(`${remarkSuccess} always-load updated`);
-      }
-      if (successParts.length > 0) {
-        snackbar.success(`Knowledge bases updated: ${successParts.join(', ')}`);
-      }
-
-      const errorTotal = mapError + unmapError + remarkError;
-      if (errorTotal > 0) {
-        snackbar.error(`Failed to update ${errorTotal} knowledge base(s)`, firstErrorMessage ? { description: firstErrorMessage } : undefined);
-      }
-
-      handleCloseKbSelectionModal();
-      // KB counts are per-account and not shown in tenant-wide mode.
-      if (!isTenantWide) {
-        fetchKBCounts();
-      }
-    } catch (error) {
-      console.error('Error saving KB changes:', error);
-      snackbar.error('Failed to save knowledge base changes');
-    } finally {
-      setIsSavingKb(false);
+    handleCloseKbSelectionModal();
+    // KB counts are per-account and not shown in tenant-wide mode.
+    if (!isTenantWide) {
+      fetchKBCounts();
     }
-  };
-
-  const getFilteredKbs = () => {
-    if (!kbSearchTerm.trim()) {
-      return availableKbs;
-    }
-    const searchLower = kbSearchTerm.toLowerCase();
-    return availableKbs.filter((kb) => kb.name?.toLowerCase().includes(searchLower) || kb.description?.toLowerCase().includes(searchLower));
   };
 
   const fetchAgentExtensions = async () => {
@@ -966,12 +739,12 @@ const ListAgents = ({ accountId, refreshAgentListing, allAgents, loadingAgents, 
     }
   };
 
-  const kbToAddCount = selectedKbIds.filter((id) => !alreadyMappedKbIds.includes(id)).length;
-  const kbToRemoveCount = alreadyMappedKbIds.filter((id) => !selectedKbIds.includes(id)).length;
-  const kbAlwaysLoadChangeCount =
-    alreadyMappedKbIds.filter((id) => selectedKbIds.includes(id) && alwaysLoadKbIds.includes(id) !== selectedAlwaysLoadKbIds.includes(id)).length +
-    selectedAlwaysLoadKbIds.filter((id) => allAgentsKbIds.includes(id) && !alreadyMappedKbIds.includes(id) && !selectedKbIds.includes(id)).length;
-  const kbNoChanges = kbToAddCount === 0 && kbToRemoveCount === 0 && kbAlwaysLoadChangeCount === 0;
+  const {
+    toAddCount: kbToAddCount,
+    toRemoveCount: kbToRemoveCount,
+    alwaysLoadChangeCount: kbAlwaysLoadChangeCount,
+    noChanges: kbNoChanges,
+  } = kbPriorities;
 
   return (
     <>
@@ -998,157 +771,15 @@ const ListAgents = ({ accountId, refreshAgentListing, allAgents, loadingAgents, 
               <Button tone='secondary' size='md' onClick={handleCloseKbSelectionModal}>
                 Cancel
               </Button>
-              <Button tone='primary' size='md' onClick={handleSaveKbChanges} disabled={isSavingKb || kbNoChanges}>
-                {isSavingKb ? 'Saving...' : 'Save Changes'}
+              <Button tone='primary' size='md' onClick={handleSaveKbChanges} disabled={kbPriorities.isSavingKb || kbNoChanges}>
+                {kbPriorities.isSavingKb ? 'Saving...' : 'Save Changes'}
               </Button>
             </Box>
           </Box>
         }
       >
         <Box sx={{ minHeight: '400px' }}>
-          {isLoadingKbs ? (
-            <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '350px' }}>
-              <Loader style={{ position: 'static', height: '100%', width: '100%' }} />
-            </Box>
-          ) : availableKbs.length === 0 ? (
-            <Box
-              sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', minHeight: '350px', gap: ds.space[4] }}
-            >
-              <SafeIcon src={DataBaseDark} alt='database' width={48} height={48} style={{ opacity: 0.5 }} />
-              <Typography sx={{ textAlign: 'center', color: ds.gray[600], fontSize: ds.text.bodyLg }}>No knowledge bases found.</Typography>
-              <Typography sx={{ textAlign: 'center', color: ds.gray[500], fontSize: ds.text.small }}>
-                Create a knowledge base in Settings → Knowledge Base first.
-              </Typography>
-            </Box>
-          ) : (
-            <Box sx={{ pt: 2 }}>
-              {/* A mapping is a priority boost, not access (#39919): every agent
-                  searches all of the account's active knowledge bases, and the ones
-                  mapped here get reserved space in this agent's results. */}
-              <Typography sx={{ fontSize: ds.text.small, color: ds.gray[600], mb: ds.space[3] }}>
-                Every agent can use all of this account's knowledge bases. Prioritized ones get reserved space in this agent's search results, so a
-                specialist runbook is not crowded out by larger knowledge bases.
-              </Typography>
-              <Typography sx={{ fontSize: ds.text.small, color: ds.gray[600], mb: ds.space[3] }}>
-                <strong>Always load</strong> puts a skill&apos;s full text into this agent&apos;s prompt on every run, instead of leaving it to
-                search.
-                {QUERY_DELEGATING_AGENTS.includes(selectedAgent?.name) && ' For this agent it applies to the agent that writes the query.'}
-              </Typography>
-              <ListingLayout id='kb-selection-list'>
-                <ListingLayout.Toolbar>
-                  <SearchInput
-                    id='kb-selection-search'
-                    label='Search Knowledge Base'
-                    value={kbSearchTerm}
-                    onChange={(value) => setKbSearchTerm(value)}
-                  />
-                </ListingLayout.Toolbar>
-                <ListingLayout.Body>
-                  <CustomTable
-                    headers={[
-                      { name: '', width: '5%' },
-                      { name: 'Name', width: '25%' },
-                      { name: 'Description', width: '30%' },
-                      { name: 'Always load', width: '12%' },
-                      { name: 'Status', width: '12%' },
-                      { name: 'Created By', width: '16%' },
-                    ]}
-                    tableData={getFilteredKbs().map((kb) => {
-                      const isAlreadyMapped = alreadyMappedKbIds.includes(kb.id);
-                      const isMappedToAllAgents = allAgentsKbIds.includes(kb.id);
-                      const isSelected = isMappedToAllAgents || selectedKbIds.includes(kb.id);
-                      // A mark already set on this agent's own link stays visible
-                      // and can always be cleared, whatever else applies now.
-                      const isMarked = selectedAlwaysLoadKbIds.includes(kb.id);
-                      const alwaysLoadReason = isMarked ? '' : alwaysLoadDisabledReason(kb, { isMappedToAllAgents, isSelected });
-                      const alwaysLoadCheckbox = (
-                        <Checkbox
-                          size='sm'
-                          checked={isMarked}
-                          disabled={!!alwaysLoadReason}
-                          onChange={() => handleToggleAlwaysLoad(kb.id)}
-                          aria-label={`Always load ${kb.name || 'knowledge base'}`}
-                          data-testid={`kb-always-load-${kb.id}`}
-                        />
-                      );
-                      return [
-                        {
-                          component: (
-                            <Box onClick={(e) => e.stopPropagation()} sx={{ display: 'inline-flex' }}>
-                              <Checkbox
-                                size='sm'
-                                checked={isSelected}
-                                disabled={isMappedToAllAgents}
-                                onChange={() => handleToggleKbSelection(kb.id)}
-                                aria-label={`Select ${kb.name || 'knowledge base'}`}
-                              />
-                            </Box>
-                          ),
-                        },
-                        {
-                          component: (
-                            <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2] }}>
-                              <Text value={kb.name} sx={{ fontWeight: ds.weight.medium }} />
-                              {isMappedToAllAgents && <Label text='All agents' tone='info' />}
-                              {isAlreadyMapped && !isMappedToAllAgents && <Label text='Prioritized' tone='success' />}
-                            </Box>
-                          ),
-                        },
-                        {
-                          component: (
-                            <Text
-                              value={kb.description || '-'}
-                              sx={{
-                                display: '-webkit-box',
-                                WebkitLineClamp: 2,
-                                WebkitBoxOrient: 'vertical',
-                                overflow: 'hidden',
-                              }}
-                            />
-                          ),
-                        },
-                        {
-                          component: (
-                            <Box onClick={(e) => e.stopPropagation()} sx={{ display: 'inline-flex' }}>
-                              {alwaysLoadReason ? (
-                                <Tooltip title={alwaysLoadReason} placement='top'>
-                                  <Box component='span' sx={{ display: 'inline-flex' }}>
-                                    {alwaysLoadCheckbox}
-                                  </Box>
-                                </Tooltip>
-                              ) : (
-                                alwaysLoadCheckbox
-                              )}
-                            </Box>
-                          ),
-                        },
-                        {
-                          // A disabled KB can still be mapped — the mapping is just
-                          // dormant until it is switched back on. Say so here, or the
-                          // row reads as "active" and the agent silently ignores it.
-                          component: kb.enabled === false ? <Label text='disabled' tone='warning' /> : <Label text={kb.status || 'active'} />,
-                        },
-                        {
-                          component: <Text value={kb.created_by?.display_name || '-'} />,
-                        },
-                      ];
-                    })}
-                    rowsPerPage={10}
-                    totalRows={getFilteredKbs().length}
-                    loading={false}
-                    id='kb-selection-table'
-                    onRowClick={(rowData, rowIndex) => {
-                      const kb = getFilteredKbs()[rowIndex];
-                      if (!kb) {
-                        return;
-                      }
-                      handleToggleKbSelection(kb.id);
-                    }}
-                  />
-                </ListingLayout.Body>
-              </ListingLayout>
-            </Box>
-          )}
+          <AgentKnowledgeList priorities={kbPriorities} agentName={selectedAgent?.name} />
         </Box>
       </Modal>
       {/* Create Agent Modal */}

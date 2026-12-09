@@ -194,9 +194,29 @@ func (s *Signer) Sign(msg []byte) ([]byte, error) {
 	return json.Marshal(raw)
 }
 
+// V2 signature kinds: what the signed payload is. The kind is part of the
+// signed bytes, so a signature over one kind of message never verifies as
+// another.
+const (
+	// KindBody: the raw `body` field of an action request.
+	KindBody = "body"
+	// KindTerminal: a pod-shell (interactive terminal) request.
+	KindTerminal = "terminal"
+	// KindHTTP: a Grafana, API-proxy or Prometheus HTTP request.
+	KindHTTP = "http"
+)
+
+// V2Message is the byte string a relay_signature_v2 signs. Unlike the v1
+// signature (body bytes only), it binds relay_signed_at and relay_nonce, so a
+// captured message cannot be replayed with a fresh timestamp and nonce.
+func V2Message(kind, signedAt, nonce string, payload []byte) []byte {
+	return append([]byte("nb-relay-sig-v2\n"+kind+"\n"+signedAt+"\n"+nonce+"\n"), payload...)
+}
+
 // SignK8sBody signs the raw bytes of the payload's `body` field and attaches the
-// additive relay_* envelope (relay_signature, relay_signed_at, relay_nonce,
-// relay_key_id). It is the native-k8s-agent counterpart to Sign.
+// additive relay_* envelope (relay_signature, relay_signature_v2,
+// relay_signed_at, relay_nonce, relay_key_id). It is the native-k8s-agent
+// counterpart to Sign.
 //
 // Unlike Sign — which extracts named top-level fields (action/datasource_id/
 // params) for proxy datasource actions — the k8s request envelope nests
@@ -205,10 +225,12 @@ func (s *Signer) Sign(msg []byte) ([]byte, error) {
 // verifies the identical bytes it executes (no field-substitution gap, no
 // canonicalisation needed; transport is byte-transparent).
 //
-// It deliberately writes NEW top-level fields and never touches `signature`/
-// `partial_auth_*` (the agent's HMAC/RSA fields), so old agents ignore it and
-// reads never regress. Call this AFTER all `body` mutations so the signed bytes
-// equal the forwarded bytes. sjson inserts the new keys without reformatting the
+// relay_signature covers the body only (agents that predate v2 check it);
+// relay_signature_v2 also covers relay_signed_at and relay_nonce.
+//
+// It writes only relay_* top-level fields, so agents that don't verify ignore
+// them. Call this AFTER all `body` mutations so the signed bytes equal the
+// forwarded bytes. sjson inserts the new keys without reformatting the
 // untouched `body`, preserving the signed byte string (asserted in tests).
 func (s *Signer) SignK8sBody(payload []byte) ([]byte, error) {
 	body := gjson.GetBytes(payload, "body")
@@ -223,22 +245,53 @@ func (s *Signer) SignK8sBody(payload []byte) ([]byte, error) {
 	if body.Index > 0 && body.Index+len(body.Raw) <= len(payload) {
 		bodyBytes = payload[body.Index : body.Index+len(body.Raw)]
 	}
+	signedAt, nonce := time.Now().UTC().Format(time.RFC3339), uuid.NewString()
 	sig := ed25519.Sign(s.privateKey, bodyBytes)
+	sigV2 := ed25519.Sign(s.privateKey, V2Message(KindBody, signedAt, nonce, bodyBytes))
 
-	out := payload
-	var err error
-	if out, err = sjson.SetBytes(out, "relay_signature", base64.StdEncoding.EncodeToString(sig)); err != nil {
-		return nil, fmt.Errorf("sign k8s: set relay_signature: %w", err)
+	return s.setEnvelope(payload, map[string]string{
+		"relay_signature":    base64.StdEncoding.EncodeToString(sig),
+		"relay_signature_v2": base64.StdEncoding.EncodeToString(sigV2),
+		"relay_signed_at":    signedAt,
+		"relay_nonce":        nonce,
+	})
+}
+
+// SignK8sMessage signs a pod-shell or HTTP-proxy message for a native k8s
+// agent. These messages have no `body` field, and re-marshalling would not
+// reproduce their bytes, so the exact payload is carried as a string in
+// relay_signed_payload and relay_signature_v2 signs it. The agent runs the
+// request decoded from relay_signed_payload, not the outer fields. Agents that
+// don't verify ignore the relay_* fields and read the outer message as before.
+func (s *Signer) SignK8sMessage(kind string, payload []byte) ([]byte, error) {
+	if !gjson.ValidBytes(payload) {
+		return nil, fmt.Errorf("sign k8s %s: invalid JSON payload", kind)
 	}
-	if out, err = sjson.SetBytes(out, "relay_signed_at", time.Now().UTC().Format(time.RFC3339)); err != nil {
-		return nil, fmt.Errorf("sign k8s: set relay_signed_at: %w", err)
-	}
-	if out, err = sjson.SetBytes(out, "relay_nonce", uuid.NewString()); err != nil {
-		return nil, fmt.Errorf("sign k8s: set relay_nonce: %w", err)
-	}
+	signedAt, nonce := time.Now().UTC().Format(time.RFC3339), uuid.NewString()
+	sigV2 := ed25519.Sign(s.privateKey, V2Message(kind, signedAt, nonce, payload))
+	return s.setEnvelope(payload, map[string]string{
+		"relay_signed_payload": string(payload),
+		"relay_signature_v2":   base64.StdEncoding.EncodeToString(sigV2),
+		"relay_signed_at":      signedAt,
+		"relay_nonce":          nonce,
+	})
+}
+
+// setEnvelope adds the relay_* fields (and relay_key_id when set) to payload,
+// in a fixed order.
+func (s *Signer) setEnvelope(payload []byte, fields map[string]string) ([]byte, error) {
 	if s.keyID != "" {
-		if out, err = sjson.SetBytes(out, "relay_key_id", s.keyID); err != nil {
-			return nil, fmt.Errorf("sign k8s: set relay_key_id: %w", err)
+		fields["relay_key_id"] = s.keyID
+	}
+	out := payload
+	for _, k := range []string{"relay_signed_payload", "relay_signature", "relay_signature_v2", "relay_signed_at", "relay_nonce", "relay_key_id"} {
+		v, ok := fields[k]
+		if !ok {
+			continue
+		}
+		var err error
+		if out, err = sjson.SetBytes(out, k, v); err != nil {
+			return nil, fmt.Errorf("sign k8s: set %s: %w", k, err)
 		}
 	}
 	return out, nil

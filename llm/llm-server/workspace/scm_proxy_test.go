@@ -33,26 +33,27 @@ func TestCommandEnvBindsScmCommandsToTheProxy(t *testing.T) {
 		"GITHUB_TOKEN":           "real-token-must-not-survive",
 	}
 
-	env, err := w.commandEnv(ctx, "ws-acct", caller)
+	env, err := w.commandEnv(ctx, "ws-acct", "", caller)
 	require.NoError(t, err)
 
-	for _, k := range []string{ENV_NB_SCM_GITHUB_TOOL, ENV_NB_SCM_GITHUB_CONFIG, ENV_NB_SCM_WRITE, "GITHUB_TOKEN", "GH_TOKEN", "GITLAB_HOST", "GITLAB_TOKEN"} {
+	for _, k := range []string{ENV_NB_SCM_GITHUB_TOOL, ENV_NB_SCM_GITHUB_CONFIG, ENV_NB_SCM_WRITE, "GITHUB_TOKEN", "GH_TOKEN", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GITLAB_HOST", "GITLAB_TOKEN"} {
 		_, present := env[k]
 		assert.False(t, present, "%s must not reach the pod", k)
 	}
-	assert.Equal(t, "llm-server:8443", env["GH_HOST"])
-	assert.Equal(t, env[ENV_NB_WORKSPACE_TOKEN], env["GH_ENTERPRISE_TOKEN"], "gh authenticates with the command's own token")
-	assert.Equal(t, "/etc/ssl/certs:"+workspaceProxyCADir, env["SSL_CERT_DIR"])
+	token := env[ENV_NB_WORKSPACE_TOKEN]
+	assert.Equal(t, "https://nb:"+token+"@llm-server:8443", env[ENV_NB_SCM_PROXY_URL])
+	assert.Equal(t, workspaceProxyCADir+"/"+workspaceProxyCAKey, env[ENV_NB_SCM_CA])
+	assert.Equal(t, "github.com", env[ENV_NB_SCM_GIT_HOSTS])
 
-	claims := parseExecutionToken(t, env["GH_ENTERPRISE_TOKEN"])
+	claims := parseExecutionToken(t, token)
 	require.NotNil(t, claims.Scm)
 	assert.Equal(t, ScmClaims{Github: &ScmBinding{Tool: "github_execute", Config: "acme-github"}, Write: true}, *claims.Scm)
 
-	plain, err := w.commandEnv(ctx, "ws-acct", map[string]string{})
+	plain, err := w.commandEnv(ctx, "ws-acct", "", map[string]string{})
 	require.NoError(t, err)
 	assert.Nil(t, parseExecutionToken(t, plain[ENV_NB_WORKSPACE_TOKEN]).Scm, "other commands' tokens are not bound to an integration")
-	_, hasHost := plain["GH_HOST"]
-	assert.False(t, hasHost)
+	_, hasProxy := plain[ENV_NB_SCM_PROXY_URL]
+	assert.False(t, hasProxy, "other commands are not sent through the proxy")
 }
 
 func TestCommandEnvBindsBothProvidersAndRejectsHalfBindings(t *testing.T) {
@@ -60,7 +61,7 @@ func TestCommandEnvBindsBothProvidersAndRejectsHalfBindings(t *testing.T) {
 	w := &workspaceManager{httpClient: &http.Client{Timeout: 60 * time.Second}}
 	ctx := security.NewRequestContextForTenantAccountAdmin("t1", "u1", []string{"ws-acct"})
 
-	env, err := w.commandEnv(ctx, "ws-acct", map[string]string{
+	env, err := w.commandEnv(ctx, "ws-acct", "", map[string]string{
 		ENV_NB_SCM_GITHUB_TOOL:   "github_execute",
 		ENV_NB_SCM_GITHUB_CONFIG: "acme-github",
 		ENV_NB_SCM_GITLAB_TOOL:   "gitlab_execute",
@@ -70,17 +71,19 @@ func TestCommandEnvBindsBothProvidersAndRejectsHalfBindings(t *testing.T) {
 	})
 	require.NoError(t, err)
 	token := env[ENV_NB_WORKSPACE_TOKEN]
-	assert.Equal(t, token, env["GH_ENTERPRISE_TOKEN"], "gh and glab share the command's one token")
-	assert.Equal(t, token, env["GITLAB_TOKEN"])
-	assert.Equal(t, WorkspaceProxyTLSHost(), env["GITLAB_HOST"])
-	assert.Equal(t, WorkspaceProxyTLSHost(), env["GH_HOST"])
+	assert.Equal(t, "https://nb:"+token+"@"+WorkspaceProxyTLSHost(), env[ENV_NB_SCM_PROXY_URL], "gh and glab share the command's one token")
+	assert.Equal(t, "github.com gitlab.com", env[ENV_NB_SCM_GIT_HOSTS])
+	for _, k := range []string{"GH_HOST", "GITLAB_HOST", "GH_TOKEN", "GITLAB_TOKEN"} {
+		_, present := env[k]
+		assert.False(t, present, "%s: the CLIs talk to the real hosts; the wrapper sets the tokens", k)
+	}
 	claims := parseExecutionToken(t, token).Scm
 	require.NotNil(t, claims)
 	assert.Equal(t, "acme-github", claims.Github.Config)
 	assert.Equal(t, "acme-gitlab", claims.Gitlab.Config)
 	assert.False(t, claims.Write)
 
-	_, err = w.commandEnv(ctx, "ws-acct", map[string]string{ENV_NB_SCM_GITHUB_TOOL: "github_execute"})
+	_, err = w.commandEnv(ctx, "ws-acct", "", map[string]string{ENV_NB_SCM_GITHUB_TOOL: "github_execute"})
 	assert.ErrorContains(t, err, "incomplete scm proxy binding", "a half-marked command fails instead of running unbound")
 }
 
@@ -165,23 +168,28 @@ func TestWorkspaceProxyCAIsNameConstrained(t *testing.T) {
 	t.Cleanup(func() { config.Config.LlmServerCodeAgentNamespace = prevNs })
 	config.Config.LlmServerCodeAgentNamespace = "nudgebee"
 	now := time.Now()
-	caPEM, keyPEM, err := newWorkspaceProxyCA(now, workspaceProxyNames("llm-server"))
+	caPEM, keyPEM, err := newWorkspaceProxyCA(now, workspaceProxyCANames(workspaceProxyNames("llm-server")))
 	require.NoError(t, err)
 	ca, caKey, err := parseWorkspaceProxyCA(caPEM, keyPEM)
 	require.NoError(t, err)
 
-	// A certificate the CA's key signs for another host does not verify.
-	forged, err := signWorkspaceProxyLeaf(ca, caKey, []string{"api.github.com"}, now)
-	require.NoError(t, err)
-	assert.Error(t, verifyWorkspaceProxyLeaf(ca, forged, "api.github.com"), "a leaked CA key cannot impersonate GitHub")
-
+	// It signs the proxy's own names and the intercepted GitHub/GitLab hosts.
 	own, err := signWorkspaceProxyLeaf(ca, caKey, workspaceProxyNames("llm-server"), now)
 	require.NoError(t, err)
 	assert.NoError(t, verifyWorkspaceProxyLeaf(ca, own, "llm-server.nudgebee.svc"))
+	src := &workspaceProxyCertSource{ca: ca, caKey: caKey, names: workspaceProxyNames("llm-server")}
+	for host := range ScmInterceptedHosts {
+		cert, err := src.forHost(host, now)
+		require.NoError(t, err)
+		assert.NoError(t, verifyWorkspaceProxyLeaf(ca, cert, host), host)
+	}
 
-	other, err := signWorkspaceProxyLeaf(ca, caKey, []string{"host.docker.internal"}, now)
-	require.NoError(t, err)
-	assert.Error(t, verifyWorkspaceProxyLeaf(ca, other, "host.docker.internal"), "a CA made for one host never vouches for another")
+	// A certificate its key signs for any other host does not verify.
+	for _, host := range []string{"example.com", "github.com.evil.example", "evilgithub.com", "host.docker.internal"} {
+		forged, err := signWorkspaceProxyLeaf(ca, caKey, []string{host}, now)
+		require.NoError(t, err)
+		assert.Error(t, verifyWorkspaceProxyLeaf(ca, forged, host), "a leaked CA key cannot impersonate %s", host)
+	}
 }
 
 func TestWorkspaceProxySecretNameFollowsTheProxyHost(t *testing.T) {
@@ -196,8 +204,14 @@ func TestWorkspaceProxySecretNameFollowsTheProxyHost(t *testing.T) {
 	assert.Regexp(t, `^llm-server-workspace-proxy-[0-9a-f]{10}$`, workspaceProxySecretName())
 }
 
-func TestAddScmEnvKeepsACallersCertDirs(t *testing.T) {
-	env := map[string]string{"SSL_CERT_DIR": "/opt/certs"}
-	addScmEnv(env, &ScmClaims{Github: &ScmBinding{Tool: "github_execute", Config: "acme"}}, "token")
-	assert.Equal(t, "/opt/certs:"+workspaceProxyCADir, env["SSL_CERT_DIR"])
+func TestAddScmEnvKeepsAnUnboundProvidersEnv(t *testing.T) {
+	// GitHub goes through the proxy; a self-hosted GitLab keeps the token the
+	// caller set for it.
+	env := map[string]string{"GITHUB_TOKEN": "stray", "GITLAB_TOKEN": "self-hosted-token", "GITLAB_HOST": "gitlab.example.com"}
+	addScmEnv(env, &ScmClaims{Github: &ScmBinding{Tool: "github_execute", Config: "acme"}}, "jwt")
+	assert.NotContains(t, env, "GH_TOKEN", "the wrapper sets it, so a pod without one never sends it to GitHub")
+	assert.NotContains(t, env, "GITHUB_TOKEN")
+	assert.Equal(t, "self-hosted-token", env["GITLAB_TOKEN"])
+	assert.Equal(t, "gitlab.example.com", env["GITLAB_HOST"])
+	assert.Equal(t, "github.com", env[ENV_NB_SCM_GIT_HOSTS], "glab is not routed through the proxy")
 }

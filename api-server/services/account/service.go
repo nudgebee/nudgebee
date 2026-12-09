@@ -194,11 +194,10 @@ func GcpBulkOnboard(context *security.RequestContext, query GcpBulkOnboardReques
 	query.BillingTableID = strings.TrimSpace(query.BillingTableID)
 
 	// Validate credentials once via collector using the SA's home project. Pass
-	// the billing fields through so the collector also verifies the SA can query
-	// the BigQuery billing export — billing access is shared across every project
-	// in the batch and is the sole arbiter of an account's connected status, so a
-	// billing-permission gap must block the whole onboard rather than silently
-	// create accounts that sit permanently NOT_CONNECTED.
+	// the billing fields through so the collector also checks the SA can query
+	// the BigQuery billing export. Billing is optional: a billing-permission gap
+	// is reported as a warning, not a failure, and the spends sync keeps such an
+	// account connected without cost data.
 	validationResult := validateGCPCredentialsInternal(context.GetContext(), query.CredentialsJSON, gcpCredentials.ProjectID, query.BillingProjectID, query.BillingDatasetID, query.BillingTableID)
 	if !validationResult.Success {
 		return GcpBulkOnboardResponse{}, fmt.Errorf("invalid GCP credentials: %s", validationResult.ErrorMessage)
@@ -1458,6 +1457,12 @@ func AwsOnBoardUrl(context *security.RequestContext, query AccountCreateRequest)
 			fragmentParams.Set("param_NudgebeeSsmAccess", "enabled")
 		}
 
+		// Without a Cost & Usage Report the stack creates no report or bucket, so an
+		// account that may not create one still connects, without cost data.
+		if query.SkipCostReport {
+			fragmentParams.Set("param_NudgebeeCostReport", "disabled")
+		}
+
 		cloudFormationURL := fmt.Sprintf("%s?%s#/stacks/quickcreate?%s",
 			baseURL,
 			params.Encode(),
@@ -1522,7 +1527,7 @@ func AwsOnboardStatus(ctx *security.RequestContext, req AwsOnboardStatusRequest)
 	}, nil
 }
 
-const latestTemplateVersion = "4"
+const latestTemplateVersion = "5"
 
 func CloudUpdateCloudformationPermissions(context *security.RequestContext, req CloudUpdateCloudformationPermissionsRequest) (CloudUpdateCloudformationPermissionsResponse, error) {
 	err := common.ValidateStruct(req)

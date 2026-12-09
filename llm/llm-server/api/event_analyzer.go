@@ -448,14 +448,14 @@ func handleAnalysisApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter) 
 
 		isDefault := false
 		if format == "" {
-			format = agents.DefaultRCAFormat
+			format = agents.DefaultPostmortemFormat
 			isDefault = true
 		}
 
 		c.JSON(200, BuildApiResponse(RCAFormatResponse{
 			Format:        format,
 			IsDefault:     isDefault,
-			DefaultFormat: agents.DefaultRCAFormat,
+			DefaultFormat: agents.DefaultPostmortemFormat,
 		}, nil))
 	})
 
@@ -507,14 +507,14 @@ func handleAnalysisApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter) 
 		responseFormat := request.Format
 		isDefault := false
 		if responseFormat == "" {
-			responseFormat = agents.DefaultRCAFormat
+			responseFormat = agents.DefaultPostmortemFormat
 			isDefault = true
 		}
 
 		c.JSON(200, BuildApiResponse(RCAFormatResponse{
 			Format:        responseFormat,
 			IsDefault:     isDefault,
-			DefaultFormat: agents.DefaultRCAFormat,
+			DefaultFormat: agents.DefaultPostmortemFormat,
 		}, nil))
 	})
 
@@ -1749,12 +1749,27 @@ func analyzeEventRCAUsingAgentsAndUpdateDb(ctx *security.RequestContext, request
 			dataBuilder.WriteString("\n\n")
 		}
 
-		rcaPrompt := "Generate a detailed Root Cause Analysis (RCA) report based on the provided event summary, investigation findings, and log analysis."
-		if customRCAFormat != "" {
-			rcaPrompt += "\n\nUse the following report format:\n" + customRCAFormat
-		} else {
-			rcaPrompt += "\n\nUse the following report format:\n" + agents.DefaultRCAFormat
+		// The postmortem's timeline, fix and the alert's other runs are stored rows, not the model's recall (#42462).
+		investigationEventId := ""
+		if investigation != nil {
+			investigationEventId = investigation.RelatedEventId
 		}
+		if facts := buildPostmortemFacts(ctx, request.AccountId, request.EventId, investigationEventId); facts != "" {
+			dataBuilder.WriteString("## Incident Facts (from NudgeBee's records)\n")
+			dataBuilder.WriteString(facts)
+			dataBuilder.WriteString("\n\n")
+		}
+
+		rcaPrompt := "Write the incident report based on the provided event summary, investigation findings, log analysis and incident facts. " +
+			"Take the timeline, the fix, who acted and the alert's other runs only from the incident facts, and write \"not recorded\" where they are silent. " +
+			"State the root cause as the investigation findings give it; do not re-derive it. " +
+			"Keep the findings' citations, links of the form [label](#task-<id>), unchanged next to each statement you take from them. " +
+			"Do not write a Supporting Information section; it is added after the report."
+		reportFormat := customRCAFormat
+		if reportFormat == "" {
+			reportFormat = agents.DefaultPostmortemFormat
+		}
+		rcaPrompt += "\n\nUse the following report format:\n" + reportFormat
 
 		resp, err := core.HandleConversationSessionRequest(core.WithReadOnlyRun(ctx), rcaAgent, eventRequest.UserId, eventRequest.AccountId, parentSessionId, rcaPrompt, core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithEnableCritique(true), core.ConversationSessionRequestWithQueryContext(dataBuilder.String()), core.ConversationSessionRequestWithoutConversationHistory())
 		if err != nil {
@@ -1789,6 +1804,8 @@ func analyzeEventRCAUsingAgentsAndUpdateDb(ctx *security.RequestContext, request
 
 	if hasResponse {
 		rcaResponse = stripRCAFormatScaffolding(rcaResponse)
+		report, steps := referenceStepCitations(rcaResponse, request.EventId, request.AccountId)
+		rcaResponse = withLinkDefinitions(withSupportingInfo(report, postmortemSupportingInfo(ctx, request.AccountId, request.EventId, steps)), steps)
 		ctx.GetLogger().Debug("analyzer: saving RCA report to database")
 		// Save the response to the database
 		if request.AttemptID != "" {
@@ -2489,8 +2506,11 @@ func forecastTrendGuidance(source, condition string) string {
 	if source != "forecast" {
 		return ""
 	}
-	if condition == "memory_saturation" {
+	switch condition {
+	case "memory_saturation":
 		return memoryForecastTrendGuidance
+	case "disk_saturation":
+		return diskForecastTrendGuidance
 	}
 	return "\n\n## CPU SLO Forecast Alert\n" +
 		"This alert was raised by Nudgebee's CPU SLO forecast on a gradual climb over days, not on a single spike. " +
@@ -2522,6 +2542,23 @@ const memoryForecastTrendGuidance = "\n\n## Memory SLO Forecast Alert\n" +
 	"say that the container's OOMKilled alert (if one was raised) covers the kills; never present that count as a " +
 	"number of OOM kills. Then explain what is driving the climb (a leak, a growing cache or working data, more " +
 	"load), naming the container."
+
+// diskForecastTrendGuidance is forecastTrendGuidance for a disk SLO: one
+// PersistentVolumeClaim's used bytes against its capacity. The fix is a resize, not a
+// limit, and it is only possible when the StorageClass allows volume expansion.
+const diskForecastTrendGuidance = "\n\n## Disk SLO Forecast Alert\n" +
+	"This alert was raised by Nudgebee's disk SLO forecast on a gradual climb over days of ONE PersistentVolumeClaim's " +
+	"used bytes (the claim named in the title and the persistentvolumeclaim label) as a share of its capacity. In " +
+	"Quick Investigation, before the cause, state the trend from the Collected Evidence insights: the value on each " +
+	"day (\"by day (daily mean)\"), the current value, the rate of increase, and the used GiB against the capacity. " +
+	"Show the daily values as a small markdown table (day | value | disk used) inside Quick Investigation, not under " +
+	"a heading of its own. When the forecast insight lists a \"projected daily mean\", continue the same table with " +
+	"one row per projected day after the observed days, marking each day \"(projected)\" and leaving its used GiB as " +
+	"\"-\"; never invent rows the insights do not give. For a projection, lead with when the volume is expected to " +
+	"reach the threshold, and give the suggested capacity from the forecast insight. A volume can only be resized " +
+	"when its StorageClass has allowVolumeExpansion: true, and a resize cannot be undone. Then explain what is " +
+	"filling it (data growth, logs or WAL that are not rotated or compacted, a retention setting), and whether " +
+	"removing data is an alternative to a resize."
 
 // capNamespace / capWorkload are the event's resolved workload
 // (resolveEventWorkload); the caller resolves them once and reuses them.
@@ -2663,13 +2700,33 @@ func generateEventAnalysisPrompt(ctx *security.RequestContext, event events.Even
 		// curated steps never reaching the LLM. Fetch is bounded and fails
 		// open: on any error we fall through to the runbook annotation / DB
 		// knowledge_base below.
+		var labelFailure *tools.RunbookRef
 		if rbURL, ok := parsedLabels["runbook_url"].(string); ok && strings.TrimSpace(rbURL) != "" {
 			if ref, rbErr := tools.ResolveRunbook(request.AccountId, rbURL); rbErr != nil {
 				ctx.GetLogger().Debug("analyzer: unable to resolve runbook_url", "error", rbErr, "runbook_url", rbURL)
+				labelFailure = tools.RunbookFailure(rbURL, rbErr)
 			} else {
 				runbookRef = &ref
 				userPrompt = "Refer to the following runbook while analyzing the event:\n" + ref.Text
 			}
+		}
+		// Some teams write the runbook link into the alert description
+		// ("runbook: https://confluence…/display/OPS/Page") instead of setting
+		// the label. The label wins when it resolved.
+		if runbookRef == nil {
+			if ref := tools.ResolveRunbookFromText(request.AccountId, event.Description); ref != nil {
+				runbookRef = ref
+				if ref.Err != "" {
+					ctx.GetLogger().Warn("analyzer: unable to resolve runbook link in description", "error", ref.Err, "runbook_url", ref.URL)
+				} else {
+					userPrompt = "Refer to the following runbook while analyzing the event:\n" + ref.Text
+				}
+			}
+		}
+		// A label that failed to read is reported in the RCA unless the
+		// description supplied a runbook that did.
+		if labelFailure != nil && (runbookRef == nil || runbookRef.Err != "") {
+			runbookRef = labelFailure
 		}
 		if userPrompt == "" && annotations != nil && annotations["runbook"] != nil {
 			if r, ok := annotations["runbook"].(string); ok {
@@ -2700,7 +2757,7 @@ func generateEventAnalysisPrompt(ctx *security.RequestContext, event events.Even
 // regenerate writes its own row and a re-served analysis writes none.
 // Best-effort: a failed insert must not fail the analysis.
 func saveEventRunbookReference(ctx *security.RequestContext, accountId string, resp core.NBAgentResponse, ref *tools.RunbookRef) {
-	if ref == nil || resp.ConversationId == "" {
+	if ref == nil || ref.Err != "" || resp.ConversationId == "" {
 		return
 	}
 	url := strings.TrimSpace(ref.URL)
@@ -2743,6 +2800,9 @@ func saveEventRunbookReference(ctx *security.RequestContext, accountId string, r
 func appendRunbookReference(detailed string, ref *tools.RunbookRef) string {
 	if ref == nil || strings.TrimSpace(ref.URL) == "" {
 		return detailed
+	}
+	if ref.Err != "" {
+		return strings.TrimRight(detailed, "\n") + "\n\n---\n\n**📖 Runbook not read:** the alert links to " + ref.URL + " but it could not be read (" + ref.Err + "). This analysis did not follow that runbook.\n"
 	}
 	label := strings.TrimSpace(ref.Title)
 	if label == "" {

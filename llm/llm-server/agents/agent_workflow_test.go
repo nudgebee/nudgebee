@@ -6,6 +6,7 @@ import (
 
 	"nudgebee/llm/agents/core"
 	"nudgebee/llm/security"
+	"nudgebee/llm/tools"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -75,4 +76,60 @@ func TestWorkflowAgent_SystemPromptRendersWithoutTemplateError(t *testing.T) {
 		FormatMessages(map[string]any{})
 	require.Error(t, errOld, "guardrail: pre-fix path must still fail so we notice if behaviour drifts")
 	assert.Contains(t, errOld.Error(), `function "Configs" not defined`)
+}
+
+// withAIDryRun sets the tenant's AI_WORKFLOW_DRY_RUN flag for the test. Tests using it
+// must not be parallel: they swap a package var.
+func withAIDryRun(t *testing.T, on bool) {
+	t.Helper()
+	prev := tools.AIDryRunEnabled
+	tools.AIDryRunEnabled = func(*security.RequestContext) bool { return on }
+	t.Cleanup(func() { tools.AIDryRunEnabled = prev })
+}
+
+// #42752: with the tenant flag off, the agent's prompt neither describes nor offers a
+// dry run, and points the next step at publishing. The tool itself is removed for
+// every agent by core.applyAIDryRunPolicy.
+func TestWorkflowAgent_DryRunFollowsTenantFlag(t *testing.T) {
+	agent := newWorkflowAgent("test_account")
+	ctx := security.NewRequestContextForTenantAccountAdmin("t", "u", []string{"test_account"})
+	request := core.NBAgentRequest{AccountId: "test_account"}
+
+	withAIDryRun(t, false)
+	assert.NotContains(t, workflowAgentToolNames(agent, ctx), tools.ToolWorkflowDryRun)
+	off := agent.GetSystemPrompt(ctx, request)
+	offText := strings.Join(off.Instructions, "\n")
+	assert.NotContains(t, offText, "workflow_dry_run")
+	assert.NotRegexp(t, `(?i)dry[-_]run`, offText)
+	assert.Contains(t, offText, "use them only when the user explicitly asks for a real run")
+	assert.NotContains(t, off.ToolUsage, tools.ToolWorkflowDryRun)
+	assert.Contains(t, offText, "offer to publish a version")
+	assert.Contains(t, offText, "`workflow_trigger`", "the rest of the prompt stays")
+
+	withAIDryRun(t, true)
+	assert.Contains(t, workflowAgentToolNames(agent, ctx), tools.ToolWorkflowDryRun)
+	on := agent.GetSystemPrompt(ctx, request)
+	assert.Contains(t, strings.Join(on.Instructions, "\n"), "workflow_dry_run")
+	assert.Contains(t, on.ToolUsage, tools.ToolWorkflowDryRun)
+}
+
+// The user's own automation is kept whole when the flag is off, even if it mentions dry_run.
+func TestWorkflowAgent_DryRunFlagOffKeepsTheAutomationContext(t *testing.T) {
+	withAIDryRun(t, false)
+	agent := newWorkflowAgent("test_account")
+	ctx := security.NewRequestContextForTenantAccountAdmin("t", "u", []string{"test_account"})
+	request := core.NBAgentRequest{AccountId: "test_account"}
+	request.QueryConfig.WorkflowDefinition = map[string]any{"inputs": []any{map[string]any{"id": "dry_run", "type": "boolean"}}}
+
+	prompt := strings.Join(agent.GetSystemPrompt(ctx, request).Instructions, "\n")
+	assert.Contains(t, prompt, "Current Automation Context (unsaved)")
+	assert.Contains(t, prompt, `"id":"dry_run"`)
+}
+
+func workflowAgentToolNames(agent WorkflowAgent, ctx *security.RequestContext) []string {
+	var names []string
+	for _, tool := range agent.GetSupportedTools(ctx) {
+		names = append(names, tool.Name())
+	}
+	return names
 }

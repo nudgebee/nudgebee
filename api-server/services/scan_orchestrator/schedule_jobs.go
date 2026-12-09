@@ -13,9 +13,10 @@ import (
 	"nudgebee/services/security"
 )
 
-// scheduleJobRecord mirrors the legacy Robusta wire shape stored under
-// agent.connection_status -> 'schedule_jobs'. Keys are kept verbatim so the UI
-// parser, which has read this shape since the Robusta era, continues to work.
+// scheduleJobRecord is the shape stored under agent.connection_status ->
+// 'schedule_jobs'. The key names date from the Robusta agent and are kept so the
+// Agent Health page keeps parsing them; the job_status codes are this package's
+// own (see scheduleJobStatus*).
 type scheduleJobRecord struct {
 	JobID            string                 `json:"job_id"`
 	RunnableName     string                 `json:"runnable_name"`
@@ -31,8 +32,12 @@ type scheduleJobRecordState struct {
 }
 
 const (
-	// scheduleJobStatus* mirror the legacy Robusta JobStatus int enum. We stamp
-	// DONE after a run finishes successfully and FAILED after a run errors — in
+	// scheduleJobStatus* are the job_status codes this package writes, and the
+	// contract the Agent Health page reads them by (JOB_STATUS in
+	// app/src/pages/agentHealth.jsx) — change one side and you must change the
+	// other. They are our own codes, not Robusta's: Robusta's 2 meant RUNNING, and
+	// claiming parity with it is how the page came to show every finished scan as
+	// running. We stamp DONE after a successful run and FAILED after an error; in
 	// both cases last_exec_time_sec is set to "now" so the heartbeat's missed-scan
 	// detector treats the scanner as attempted and waits for the next cron tick,
 	// rather than re-dispatching it on every heartbeat.

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,109 @@ func TestReadFirings(t *testing.T) {
 	}
 }
 
+// dailyAt is one firing at hour:minute UTC on each October day.
+func dailyAt(hour, minute int, days ...int) []time.Time {
+	out := make([]time.Time, len(days))
+	for i, d := range days {
+		out[i] = time.Date(2026, 10, d, hour, minute, 0, 0, time.UTC)
+	}
+	return out
+}
+
+func sortedFirings(groups ...[]time.Time) []time.Time {
+	var out []time.Time
+	for _, g := range groups {
+		out = append(out, g...)
+	}
+	slices.SortFunc(out, func(a, b time.Time) int { return a.Compare(b) })
+	return out
+}
+
+func octoberAt(day, hour, minute int) time.Time {
+	return time.Date(2026, 10, day, hour, minute, 0, 0, time.UTC)
+}
+
+func TestReadFiringsClock(t *testing.T) {
+	// October 2026: the 2nd is a Friday, the 3rd and 4th a weekend.
+	weekdayHits := dailyAt(17, 41, 2, 6, 12, 13, 14, 16, 19, 20, 22, 23, 26, 27, 28, 29)
+	strays := dailyAt(4, 10, 3, 4, 13, 24)
+	tests := []struct {
+		name     string
+		times    []time.Time
+		now      time.Time
+		pattern  firingPattern
+		weekdays bool
+		days, of int
+		next     time.Time
+		missed   int
+		overdue  bool
+	}{
+		{
+			name: "weekdays with strays and skipped days", times: sortedFirings(weekdayHits, strays), now: octoberAt(29, 18, 0),
+			pattern: firingClock, weekdays: true, days: 14, of: 20, next: octoberAt(30, 17, 41),
+		},
+		{
+			name: "weekdays: the gaps of a Friday look daily, and the next is Monday", times: dailyAt(17, 41, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23),
+			now: octoberAt(23, 18, 0), pattern: firingClock, weekdays: true, days: 15, of: 15, next: octoberAt(26, 17, 41),
+		},
+		{
+			name: "under 8 days is not called weekdays, however they fall", times: dailyAt(9, 0, 14, 16, 19, 21, 23),
+			now: octoberAt(23, 9, 30), pattern: firingClock, weekdays: false, days: 5, of: 10, next: octoberAt(24, 9, 0),
+		},
+		{
+			name: "a day it skipped is not a miss that ends it", times: dailyAt(17, 41, 19, 20, 21, 22, 23, 26, 27, 28),
+			now: octoberAt(29, 19, 0), pattern: firingClock, weekdays: true, days: 8, of: 8, next: octoberAt(30, 17, 41), missed: 1,
+		},
+		{
+			name: "three expected times missed", times: dailyAt(17, 41, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23),
+			now: octoberAt(28, 19, 0), pattern: firingClock, weekdays: true, days: 10, of: 10, next: octoberAt(29, 17, 41), missed: 3, overdue: true,
+		},
+		{
+			name: "across midnight", times: sortedFirings(dailyAt(23, 55, 12, 14, 16), dailyAt(0, 5, 18, 20, 23)),
+			now: octoberAt(23, 1, 0), pattern: firingClock, days: 6, of: 12, next: octoberAt(24, 0, 5),
+		},
+		{
+			name: "a firing just before a usual time past midnight is that day's firing", times: sortedFirings(dailyAt(0, 5, 14, 16, 19, 21, 22), dailyAt(23, 55, 23)),
+			now: octoberAt(24, 0, 30), pattern: firingClock, days: 6, of: 10, next: octoberAt(25, 0, 5),
+		},
+		{
+			name: "a firing before the usual time does not expect a second one that day", times: sortedFirings(dailyAt(17, 46, 14, 16, 19, 21, 22), dailyAt(17, 41, 23)),
+			now: octoberAt(23, 18, 0), pattern: firingClock, days: 6, of: 10, next: octoberAt(24, 17, 46),
+		},
+		{name: "a daily alert stays regular", times: dailyAt(8, 0, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20), now: octoberAt(20, 9, 0), pattern: firingRegular},
+		{name: "a weekday run of under 8 days stays regular", times: dailyAt(8, 0, 19, 20, 21, 22, 23), now: octoberAt(23, 9, 0), pattern: firingRegular},
+		{
+			name: "the latest firing is a stray", times: sortedFirings(weekdayHits, dailyAt(3, 12, 30)),
+			now: octoberAt(30, 3, 30), pattern: firingIrregular,
+		},
+		{
+			name: "two times a day keep neither", times: sortedFirings(dailyAt(8, 0, 12, 14, 15, 19, 20, 22), dailyAt(20, 0, 12, 14, 15, 19, 20, 22)),
+			now: octoberAt(22, 21, 0), pattern: firingIrregular,
+		},
+		{
+			name: "a 1-hour shift falls back to irregular until the new time dominates", times: sortedFirings(dailyAt(18, 41, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 19, 20), dailyAt(17, 41, 21, 22, 23, 26, 27, 28)),
+			now: octoberAt(28, 18, 0), pattern: firingIrregular,
+		},
+		{name: "too few days", times: dailyAt(17, 41, 12, 15, 21, 29), now: octoberAt(29, 18, 0), pattern: firingIrregular},
+		{name: "too few of the days since it began", times: dailyAt(17, 41, 1, 8, 10, 21, 29), now: octoberAt(29, 18, 0), pattern: firingIrregular},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := readFirings(tt.times, tt.now)
+			assert.Equal(t, tt.pattern, h.pattern)
+			if tt.pattern != firingClock {
+				return
+			}
+			assert.Equal(t, tt.weekdays, h.clock.weekdays)
+			assert.Equal(t, tt.days, h.clock.days)
+			assert.Equal(t, tt.of, h.clock.of)
+			assert.Equal(t, tt.next, h.next)
+			assert.Equal(t, tt.missed, h.missed)
+			assert.Equal(t, tt.overdue, h.overdue)
+		})
+	}
+}
+
 func TestOutlookLine(t *testing.T) {
 	now := time.Date(2026, 10, 26, 14, 0, 0, 0, time.UTC)
 	eta := time.Date(2026, 10, 28, 6, 0, 0, 0, time.UTC)
@@ -112,6 +216,30 @@ func TestOutlookLine(t *testing.T) {
 			h:    first,
 			want: []string{"Not known.", "first firing on this workload in 30 days"},
 			not:  []string{"Likely", "Yes"},
+		},
+		{
+			// #44095: Alertmanager re-sent a still-firing alert; every re-send is an event with the alert's start.
+			name: "one firing re-sent is not called the first of its re-sends",
+			h:    readFirings(firingsAt(10, 10, 10), now),
+			want: []string{"Not known.", "This is the only firing on this workload in 30 days: it started Oct 20 10:00 UTC and has been sent 3 times."},
+			not:  []string{"first firing"},
+		},
+		{
+			name: "clock on weekdays gives the time and the rate",
+			h:    readFirings(sortedFirings(dailyAt(17, 41, 2, 6, 12, 13, 14, 16, 19, 20, 22, 23, 26, 27, 28, 29), dailyAt(4, 10, 3, 4)), octoberAt(29, 18, 0)),
+			want: []string{"Likely.", "It fires around 17:41 UTC on weekdays (on 14 of the last 20 weekdays, 16 firings in 30 days in all); next around Oct 30 17:41 UTC."},
+			not:  []string{"irregular", "stopped"},
+		},
+		{
+			name: "clock on every day",
+			h:    readFirings(dailyAt(9, 0, 14, 16, 19, 21, 23), octoberAt(23, 9, 30)),
+			want: []string{"Likely.", "It fires around 09:00 UTC (on 5 of the last 10 days, 5 firings in 30 days in all); next around Oct 24 09:00 UTC."},
+		},
+		{
+			name: "clock that stopped",
+			h:    readFirings(dailyAt(17, 41, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23), octoberAt(28, 19, 0)),
+			want: []string{"Not known.", "The last 3 expected times passed without a firing, so it may have stopped."},
+			not:  []string{"Likely"},
 		},
 		{
 			name: "first firing near the limit is a yes",

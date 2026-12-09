@@ -128,7 +128,7 @@ func TestNormaliseGeneratedMetricsQueryRejectsUnusableAnswers(t *testing.T) {
 
 // The router picks the query writer whose language the account's editor speaks. It
 // also proves the registry lookups resolve: promql_query and datadog_metrics_query
-// register via RegisterNBAgentFactoryAsTool, and a rename there would otherwise only
+// register as agents-as-tools, and a rename there would otherwise only
 // surface as a runtime "not registered" error on a user's click.
 func TestNewMetricsQueryAgentSelectsWriterByProvider(t *testing.T) {
 	ctx := security.NewRequestContextForSuperAdmin()
@@ -297,4 +297,19 @@ func TestWithUserSuppliedQuery(t *testing.T) {
 	obj := withUserSuppliedQuery("q", map[string]any{"query": map[string]any{"size": 0}})
 	assert.True(t, strings.HasSuffix(obj, `{"size":0}`), obj)
 
+}
+
+// The metrics step records the configured integration that answered, for the app's
+// step logo. The agent-backed default is left out: it reads "prometheus" even on an
+// account with no Prometheus.
+func TestWithMetricsProvider(t *testing.T) {
+	in := map[string]any{"iterations_used": 3}
+	out := withMetricsProvider(in, services_server.ObservabilityProvider{Provider: "sciencelogic", IntegrationSource: "user"})
+	assert.Equal(t, "sciencelogic", out["metrics_provider"])
+	assert.Equal(t, 3, out["iterations_used"])
+	assert.NotContains(t, in, "metrics_provider", "the caller's map is not mutated")
+
+	assert.Equal(t, "metrics_provider", MetricsProviderMetadataKey, "the app reads this literal")
+	assert.Nil(t, withMetricsProvider(nil, services_server.ObservabilityProvider{Provider: "prometheus", IntegrationSource: "agent"}))
+	assert.Equal(t, in, withMetricsProvider(in, services_server.ObservabilityProvider{IntegrationSource: "user"}))
 }

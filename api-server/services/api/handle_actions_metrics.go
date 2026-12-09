@@ -21,7 +21,7 @@ import (
 func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) {
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -31,13 +31,13 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		err := common.UnmarshalMapToStruct(actionPayload.Input["request"].(map[string]interface{}), &request)
 		if err != nil {
 			slog.Error("metrics_list: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.ValidateStruct(request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -63,7 +63,7 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 			}
 		}
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -74,13 +74,13 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		err := common.UnmarshalMapToStruct(actionPayload.Input["request"].(map[string]interface{}), &request)
 		if err != nil {
 			slog.Error("metrics_list_names: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.ValidateStruct(request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -97,7 +97,7 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 			return observability.FetchMetricsList(ctx, request)
 		})
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -108,13 +108,13 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		err := common.UnmarshalMapToStruct(actionPayload.Input["request"].(map[string]interface{}), &request)
 		if err != nil {
 			slog.Error("metrics_list_labels: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.ValidateStruct(request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -131,7 +131,7 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 			return observability.FetchMetricLabelsList(ctx, request)
 		})
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -142,12 +142,12 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		err := common.UnmarshalMapToStruct(actionPayload.Input["request"].(map[string]interface{}), &request)
 		if err != nil {
 			slog.Error("metrics_list_label_values: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		err = common.ValidateStruct(request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -164,7 +164,7 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 			return observability.FetchMetricLabelValues(ctx, request)
 		})
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -175,7 +175,7 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		err := common.UnmarshalMapToStruct(actionPayload.Input["request"].(map[string]interface{}), &request)
 		if err != nil {
 			slog.Error("metrics_aggregate_utilisation: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if request.MetricProviderSource == "" {
@@ -184,7 +184,7 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 
 		err = common.ValidateStruct(request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -201,7 +201,7 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 			return observability.FetchMetricUtilisation(ctx, request)
 		})
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -217,7 +217,7 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 			return
 		}
 		if err := common.UnmarshalMapToStruct(input, &request); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if request.AccountId == "" {
@@ -233,7 +233,7 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 			return observability.CheckVMMetricsStatus(ctx, request.AccountId)
 		})
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -249,13 +249,13 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		err := common.UnmarshalMapToStruct(requestInput, &request)
 		if err != nil {
 			slog.Error("metrics_list_series: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		err = common.ValidateStruct(request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -276,7 +276,7 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 			return observability.FetchMetricSeries(ctx, request)
 		})
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -291,7 +291,7 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		}
 		if err := common.UnmarshalMapToStruct(requestInput, &request); err != nil {
 			slog.Error("metrics_get_query: failed to decode request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		// Only default the source to "agent" when no provider override was sent;
@@ -302,7 +302,7 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		}
 		err = common.ValidateStruct(request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if request.AccountId == "" {
@@ -317,7 +317,7 @@ func handleMetricsAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 			return observability.GetMetricsQuery(ctx, request)
 		})
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)

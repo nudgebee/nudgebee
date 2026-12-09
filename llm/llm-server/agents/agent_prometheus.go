@@ -127,6 +127,17 @@ func (l PrometheusAgent) GetSystemPrompt(ctx *security.RequestContext, query cor
 		" - For a named NON-workload resource (most often a node), the failure is almost always that you filtered on a label the metric does not carry, or on a value spelled differently than the human name. Do NOT guess a second label name. Call `metrics_label_values` for the label you are filtering on (pass `filter` to narrow it) and filter on a value you can actually see. Node example: node_* series are commonly labelled by `instance` holding an IP:port, so `instance=~\"<node-name>.*\"` and `kubernetes_node=\"<node-name>\"` both return empty even though the node is fully instrumented.",
 		" - Discovery is a catalog/series lookup: run it once, then build the query from the result. Don't re-run the same scan or retry many fixed variants — your ReAct iteration budget is bounded.",
 	)
+	// The delegating agent's paraphrase can drop what the user meant: asked about
+	// "registry proxy requests", it delegated "HTTP requests for ecr-proxy-server" and
+	// this agent answered from the eBPF template instead of the proxy's own counter
+	// (#42990). As in the logs agent, the user's own words go last so the text above
+	// stays cacheable. Only a person's question: for an event investigation
+	// OriginalQuery is the whole generated alert payload.
+	if orig := strings.TrimSpace(query.OriginalQuery); query.OriginalQueryFromUser && orig != "" && orig != strings.TrimSpace(query.Query) {
+		instructions = append(instructions,
+			fmt.Sprintf("**Original user question:** %q", orig),
+		)
+	}
 
 	toolUsage := map[string][]string{
 		PromqlAgentName: {
@@ -316,7 +327,7 @@ func (p PrometheusAgent) GetSupportedTools(ctx *security.RequestContext) []toolc
 	metricsProvider := tools.MetricsDiscoveryProvider(p.accountId)
 
 	toolList := []toolcore.NBTool{
-		tools.PrometheusExecuteTool{},
+		tools.PrometheusExecuteTool{Provider: metricsProvider},
 		tools.SearchMetricsTool{},
 		tools.MetricsListTool{Provider: metricsProvider},
 		tools.ListMetricsLabelsTool{Provider: metricsProvider},

@@ -352,10 +352,10 @@ func (t *BackgroundExecTool) start(ctx context.Context, params backgroundExecInp
 
 	var extraEnv []string
 	if isGitHubCommand(command) && t.githubToken != "" {
-		extraEnv = append(extraEnv, fmt.Sprintf("GITHUB_TOKEN=%s", t.githubToken))
+		extraEnv = append(extraEnv, GHTokenEnv(workingDir, t.githubToken)...)
 	}
 	if commandInvokesGit(command) {
-		extraEnv = append(extraEnv, gitHTTPSAuthEnv(t.githubToken)...)
+		extraEnv = append(extraEnv, gitHTTPSAuthEnv(workingDir, t.githubToken)...)
 	}
 	// Tools the repository's setup script installed (see repo_setup.go).
 	if toolsPath := repoToolsPathEnv(workingDir); toolsPath != "" {

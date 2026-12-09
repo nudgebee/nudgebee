@@ -30,6 +30,7 @@ import Tooltip from '@ui/Tooltip';
 import HeaderLabel from './HeaderLabel';
 import {
   avgLatencyMs,
+  costDigits,
   fmtCost,
   fmtDuration,
   fmtTokens,
@@ -261,7 +262,7 @@ function TaskTable({ run }: { run: Run }) {
         </Box>
       ),
     },
-    { component: <CostCallout value={step.stepCost} size='sm' tone='neutral' fractionDigits={2} /> },
+    { component: <CostCallout value={step.stepCost} size='sm' tone='neutral' fractionDigits={costDigits(step.stepCost)} /> },
     { component: <Box sx={{ ...numCell, color: 'var(--ds-gray-500)' }}>{Math.round((step.stepCost / runCost) * 100)}%</Box> },
   ]);
 
@@ -347,6 +348,13 @@ export function ConversationsTable({
     return sort.order === 'desc' ? sorted.reverse() : sorted;
   }, [viewRuns, sort, defaultSort.key, isServerPaged]);
 
+  // Hooks stay above the empty-state return below: a table that goes from rows to
+  // none must render the same hooks, or React throws and the section shows the
+  // error boundary instead of the empty state.
+  // Relative outlier highlighting: rank cost / avg-latency within the rows shown.
+  const costSev = React.useMemo(() => makeSeverity(sortedRuns.map((r) => r.totalCost)), [sortedRuns]);
+  const latSev = React.useMemo(() => makeSeverity(sortedRuns.map((r) => avgLatencyMs(r))), [sortedRuns]);
+
   // While loading, fall through to the table so it can render its own skeleton
   // rows; only show the empty state once a load has finished with no rows.
   if (!runs.length && !loading) {
@@ -404,10 +412,6 @@ export function ConversationsTable({
         { name: 'Status', width: '8%', component: H.status },
         { name: 'Actions', width: '15%' },
       ];
-
-  // Relative outlier highlighting: rank cost / avg-latency within the rows shown.
-  const costSev = React.useMemo(() => makeSeverity(sortedRuns.map((r) => r.totalCost)), [sortedRuns]);
-  const latSev = React.useMemo(() => makeSeverity(sortedRuns.map((r) => avgLatencyMs(r))), [sortedRuns]);
 
   const tableData = sortedRuns.map((run) => {
     const models = runModelBreakdown(run);

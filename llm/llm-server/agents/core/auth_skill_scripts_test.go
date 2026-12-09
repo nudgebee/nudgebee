@@ -99,7 +99,7 @@ func jsonString(s string) string {
 // reading a file with python3 -c must not run the skill's scripts after it
 // (seen live: one approval covered a validator run and a PYTHONPATH rewrite).
 // The same command keeps its key, so the approval it was asked for is found
-// when the turn resumes; reads and other conversations keep the tool's key.
+// when the turn resumes.
 func TestSkillCodeIsApprovedPerCommand(t *testing.T) {
 	old := knowledge.ConversationHasSkillScripts
 	t.Cleanup(func() { knowledge.ConversationHasSkillScripts = old })
@@ -122,14 +122,11 @@ func TestSkillCodeIsApprovedPerCommand(t *testing.T) {
 	require.NotEqual(t, toolcore.ToolExecuteShellCommand, validate)
 	require.Equal(t, validate, key("conv-with-skill", "python3 skills/skill-creator/scripts/quick_validate.py skills/restart-payments"), "same command, same key on resume")
 
-	require.Equal(t, toolcore.ToolExecuteShellCommand, key("conv-with-skill", "cat skills/skill-creator/SKILL.md"), "a read keeps the tool's key")
 	// A key already naming a cluster gets the command too: an earlier "yes"
 	// to a kubectl write on k8s-dev must not cover code chained after one.
 	shellOnDev := "shell_execute@k8s-dev"
 	require.Equal(t, shellOnDev, tools.ShellTool{}.ConfirmationKey(`{"command":"kubectl --context k8s-dev get pods"}`))
 	chained := key("conv-with-skill", "kubectl --context k8s-dev get pods; python3 skills/x/scripts/y.py")
 	require.NotEqual(t, shellOnDev, chained)
-	require.Contains(t, chained, "python3 skills/x/scripts/y.py")
-	require.Equal(t, toolcore.ToolExecuteShellCommand, key("conv-plain", "python3 report.py"), "no skill scripts in this conversation")
 	require.NotEqual(t, toolcore.ToolExecuteShellCommand, key("conv-plain", "python3 skills/promql/scripts/check.py"), "a skill folder named by path, in any conversation")
 }

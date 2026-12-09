@@ -8,6 +8,7 @@ jest.mock('@api1/knowledge-base', () => ({
   default: {
     createSkillSource: jest.fn(),
     updateSkillSource: jest.fn(),
+    setSkillSourceAutoSync: jest.fn(),
     syncSkillSource: jest.fn(),
     deleteSkillSource: jest.fn(),
   },
@@ -115,9 +116,40 @@ describe('SkillSourcesSection', () => {
 
     fireEvent.click(screen.getByText('menu:Sync now'));
 
-    await waitFor(() => expect(apiKnowledgeBase.syncSkillSource).toHaveBeenCalledWith('src-1'));
+    await waitFor(() => expect(apiKnowledgeBase.syncSkillSource).toHaveBeenCalledWith('src-1', null));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(toast.success).toHaveBeenCalledWith('Synced acme/skills at fedcba9: 3 found, 1 added, 2 updated, 0 archived');
+  });
+
+  it('with Auto sync off, shows a waiting update with its GitHub diff and applies that commit', async () => {
+    apiKnowledgeBase.syncSkillSource.mockResolvedValue(ok({ commit: '9876543210abc', found: 3, added: 0, updated: 1, archived: 0 }));
+    render(<SkillSourcesSection sources={[{ ...source, auto_sync: false, available_commit: '9876543210abc' }]} onChanged={jest.fn()} />);
+    const update = screen.getByTestId('skill-source-update');
+
+    expect(within(update).getByText('Update available: abcdef1 → 9876543')).toBeInTheDocument();
+    expect(within(update).getByRole('link', { name: /View changes/ })).toHaveAttribute(
+      'href',
+      'https://github.com/acme/skills/compare/abcdef1234567...9876543210abc'
+    );
+    fireEvent.click(within(update).getByRole('button', { name: 'Apply' }));
+
+    await waitFor(() => expect(apiKnowledgeBase.syncSkillSource).toHaveBeenCalledWith('src-1', '9876543210abc'));
+  });
+
+  it('shows no waiting update while Auto sync is on', () => {
+    render(<SkillSourcesSection sources={[{ ...source, auto_sync: true, available_commit: '9876543210abc' }]} />);
+    expect(screen.queryByTestId('skill-source-update')).not.toBeInTheDocument();
+  });
+
+  it('turns Auto sync on and refreshes', async () => {
+    apiKnowledgeBase.setSkillSourceAutoSync.mockResolvedValue(ok({ ...source, auto_sync: true }));
+    const onChanged = jest.fn();
+    render(<SkillSourcesSection sources={[{ ...source, auto_sync: false }]} onChanged={onChanged} />);
+
+    fireEvent.click(screen.getByLabelText('Auto sync acme/skills'));
+
+    await waitFor(() => expect(apiKnowledgeBase.setSkillSourceAutoSync).toHaveBeenCalledWith('src-1', true));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });
 
   it('confirms before deleting a source and its skills', async () => {

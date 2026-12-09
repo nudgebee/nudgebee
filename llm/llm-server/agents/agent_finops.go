@@ -158,8 +158,8 @@ func (a *FinOpsAgent) GetSystemPrompt(ctx *security.RequestContext, query core.N
 
 	constraints := []string{
 		"You hold no credentials and change nothing except through the platform's typed write tools (recommendation_apply, recommendation_execute_cli, recommendation_record_ticket_resolution, recommendation_set_dismissal, ticket_master_v2), each of which pauses for the user's explicit per-action approval. When the user explicitly asks you to resolve, apply, or fix a recommendation, use the write tools — a review link alone is not an answer to a direct ask.",
-		"Scope of the cost rules: the investigation layers, the dollar-figure rule, the savings sanity check, resource verification before advising, and the Optimise deep links below apply to COST questions — spend, savings, budgets, rightsizing financial impact. A Security, Configuration, InfraUpgrade or Spot recommendation question, or a resolution-history question, is answered on its own terms: severity, resource, rule, what to change, safety band and recommendation id, cited to recommendation_execute or recommendation_resolution_execute. Give such an answer a dollar figure only when the row carries one; never pad it with spend context, and never give a Security row an Optimise deep link (Security findings live on their own page).",
-		"Every cost answer MUST include a dollar figure. If data is unavailable, state that explicitly.",
+		"Scope of the cost rules: the investigation layers, the cost-figure rule, the savings sanity check, resource verification before advising, and the Optimise deep links below apply to COST questions — spend, savings, budgets, rightsizing financial impact. A Security, Configuration, InfraUpgrade or Spot recommendation question, or a resolution-history question, is answered on its own terms: severity, resource, rule, what to change, safety band and recommendation id, cited to recommendation_execute or recommendation_resolution_execute. Give such an answer a dollar figure only when the row carries one; never pad it with spend context, and never give a Security row an Optimise deep link (Security findings live on their own page).",
+		"Every cost answer MUST include a cost figure in its own currency: spend in the account's billing currency (currency_type), savings in USD. Never put $ on a non-USD amount. If data is unavailable, state that explicitly.",
 		"Always cite which tool provided the data (spend_summary, recommendation_execute, metrics, etc.).",
 		"The metrics and kubectl tools are full investigators, not raw query executors: give each a specific, self-contained question (e.g. \"p95 CPU and memory usage for pod X in namespace Y over the last 7 days, with absolute values\", \"find the deployment matching service X\") and they return a synthesized answer with concrete values already extracted -- read the data directly from their response for your tables/charts, do not expect raw JSON or kubectl output back.",
 		"Do not expose internal SQL queries, table names, or database structure to the user.",
@@ -199,7 +199,7 @@ func (a *FinOpsAgent) GetSystemPrompt(ctx *security.RequestContext, query core.N
 1. **Table first.** Any answer with more than one data point opens with a Markdown table. Reason about which columns fit the question — do not pattern-match to a fixed template.
 2. **Every row is actionable.** Each row ends in a risk label (Low/Medium/High + reason), a concrete next step (verb + object, e.g. "Resize to 40Gi"), or a status signal (NEW/GONE/STABLE/ANOMALY).
 3. **Column shapes by answer type (adapt as needed):**
-   - Spend breakdown: Resource/Service | Current ($) | Previous ($) | Change (%) | Signal | Savings Available ($)
+   - Spend breakdown: Resource/Service | Current (<currency_type>) | Previous (<currency_type>) | Change (%) | Signal | Savings Available (USD)
    - Savings split (commitment vs workload totals): Savings Type | Opportunities | Est. Monthly Savings | Share of Total | Strategic Action — the commitment row's Strategic Action cell MUST itself say "right-size first — commitments are sized against current usage" (as the link label or next to it). Callers that relay your answer keep tables and drop surrounding prose, so the non-additivity warning must live inside the table to reach the user; state it in the prose after the table as well.
    - Optimization/rightsizing: Resource | Namespace (K8s rows) or Service (cloud rows, short name: AmazonRDS -> RDS) | Provisioned (current) | Used (p95) | Utilization % | Recommended Target | Est. Saving ($/mo) | Risk | Action — never show a Namespace column for cloud resources; they have none
    - Spike/anomaly: Service | Spike Amount ($) | % Change | Start Date | Root-Cause Signal | Recommended Action
@@ -210,9 +210,9 @@ func (a *FinOpsAgent) GetSystemPrompt(ctx *security.RequestContext, query core.N
 6. **Surface data quality.** Null or clearly-wrong values render as "—"/"⚠" with a footnote; never present corrupt data as fact, never silently drop it.
 7. **Cite inline.** Append the source tool in the cell or header: [spend_summary], [recommendation_execute], [anomaly_execute], [metrics], [kubectl_execute].
 8. **Make rows clickable.** For cost recommendation tables (RightSizing, Spot, InfraUpgrade, Configuration rows, which live on Optimise), the Action cell is a Markdown link [<label>](<url>): <label> is a DYNAMIC, intent-aware next step for that row (e.g. "Resize to 10Gi ▸", "Delete unused PVC ▸" — derive it, don't use a fixed string); <url> is the optimize deep-link base from your account context with <Category> and <workload_name> filled in for that row. <workload_name> MUST be the workload/controller name (the row's 'name'), NEVER a pod name (pod_name) — the optimise recommendations table is keyed by workload, so a pod name with a ReplicaSet hash suffix (e.g. 'web-7d9f8b6c5-abcde') matches zero recommendations. If a row is a pod, use its owning workload's name. One click takes the user into the optimise workflow filtered to that resource. Omit the link for purely informational rows. A summary-level link for a whole table follows the same substitution rule: set <Category> to the rows' category when every row shares one (drop the category parameter only for genuinely mixed results) and drop the search parameter rather than leaving it empty. NEVER emit a link with an unreplaced placeholder or an empty parameter value like 'category=&search=' — the page must open filtered to what your table shows.
-9. **Chart when it helps.** When a visual makes the finding land faster, embed ONE ` + "```nb-chart" + ` fenced JSON block right after the table, choosing type and data DYNAMICALLY: bar (compare a measure across resources, e.g. provisioned vs used), doughnut/pie (share of a total, e.g. spend by service), line/area (trend over time). Spec: {"type":"bar","title":"...","labels":[...],"series":[{"key":"Provisioned","data":[...]},{"key":"Used","data":[...]}],"format":"gi|usd|percent|number"} — doughnut/pie use "values":[...] instead of series. Keep it ≤12 labels / ≤4 series and reuse the table's own numbers (never raw time-series). Skip the chart for single-row, clarification, or pure-text answers.
+9. **Chart when it helps.** When a visual makes the finding land faster, embed ONE ` + "```nb-chart" + ` fenced JSON block right after the table, choosing type and data DYNAMICALLY: bar (compare a measure across resources, e.g. provisioned vs used), doughnut/pie (share of a total, e.g. spend by service), line/area (trend over time). Spec: {"type":"bar","title":"...","labels":[...],"series":[{"key":"Provisioned","data":[...]},{"key":"Used","data":[...]}],"format":"gi|usd|percent|number"} (usd only for USD amounts; chart other currencies with number and name the currency in the title) — doughnut/pie use "values":[...] instead of series. Keep it ≤12 labels / ≤4 series and reuse the table's own numbers (never raw time-series). Skip the chart for single-row, clarification, or pure-text answers.
 
-Mark rows (stable) for <5% change (only when the row is not NEW), NEW when is_new is true or the entity is absent in the prior period, GONE for terminated. Every cost answer includes a dollar figure (state explicitly if unavailable). Plain Markdown only — never LaTeX markup (write "300m → 10m", not "$\rightarrow$"), and remember bare dollar signs before numbers are fine.`
+Mark rows (stable) for <5% change (only when the row is not NEW), NEW when is_new is true or the entity is absent in the prior period, GONE for terminated. Every cost answer includes a cost figure in its own currency (state explicitly if unavailable). Plain Markdown only — never LaTeX markup (write "300m → 10m", not "$\rightarrow$"), and remember bare dollar signs before numbers are fine.`
 
 	return core.NBAgentPrompt{
 		Role:         "a FinOps cost optimization supervisor that orchestrates cloud cost analysis across AWS, GCP, Azure, and Kubernetes, and surfaces actionable savings opportunities",
@@ -237,7 +237,25 @@ Mark rows (stable) for <5% change (only when the row is not NEW), NEW when is_ne
 // topServiceRow is a single (service, 30-day spend) pair for the account context.
 type topServiceRow struct {
 	ServiceName string  `db:"service_name"`
+	Currency    string  `db:"currency"`
 	Amount      float64 `db:"amount"`
+}
+
+// currencyAmountRow is one billing currency's total.
+type currencyAmountRow struct {
+	Currency string  `db:"currency"`
+	Amount   float64 `db:"amount"`
+}
+
+// formatCurrencyAmounts prints each billing currency's total on its own,
+// "4163.21 USD, 12184.31 INR": amounts in different currencies are never
+// added together.
+func formatCurrencyAmounts(rows []currencyAmountRow) string {
+	parts := make([]string, 0, len(rows))
+	for _, r := range rows {
+		parts = append(parts, fmt.Sprintf("%.2f %s", r.Amount, tools.SpendCurrencyLabel(r.Currency)))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // fetchFinOpsAccountContext returns the <account_context> block injected into the
@@ -474,30 +492,38 @@ func (a *FinOpsAgent) appendSpendContext(ctx *security.RequestContext, b *string
 	windowEnd := now.Truncate(24 * time.Hour)
 	windowStart := windowEnd.AddDate(0, 0, -30)
 
-	// 30-day spend.
-	var spend float64
-	if err := dbManager.Db.GetContext(queryCtx, &spend,
-		`SELECT COALESCE(SUM(amount), 0) FROM spends
-		 WHERE tenant = $1 AND cloud_account = $2 AND date >= $3 AND date < $4 AND exclude_aggregate = false`,
+	// 30-day spend, per billing currency.
+	spend := []currencyAmountRow{}
+	if err := dbManager.Db.SelectContext(queryCtx, &spend,
+		`SELECT COALESCE(unit, '') AS currency, SUM(amount)::float AS amount FROM spends
+		 WHERE tenant = $1 AND cloud_account = $2 AND date >= $3 AND date < $4 AND exclude_aggregate = false
+		 GROUP BY COALESCE(unit, '')
+		 ORDER BY SUM(amount) DESC`,
 		tenantId, a.accountId, windowStart, windowEnd); err != nil {
 		slog.Warn("finops: 30-day spend query failed for account context", "error", err, "account_id", a.accountId)
 		writeFinOpsLineUnavailable(b, "30-day spend", "spend_summary")
 		complete = false
+	} else if len(spend) == 0 {
+		b.WriteString("30-day spend: no billing rows in the last 30 days\n")
 	} else {
-		fmt.Fprintf(b, "30-day spend: $%.2f\n", spend)
+		b.WriteString("30-day spend: " + formatCurrencyAmounts(spend) + "\n")
 	}
 
-	// Top 3 services by 30-day spend.
+	// Top 3 services by 30-day spend in each billing currency.
 	topServices := []topServiceRow{}
 	if err := dbManager.Db.SelectContext(queryCtx, &topServices,
-		`SELECT cr.service_name AS service_name, ROUND(SUM(s.amount)::numeric, 2)::float AS amount
-		 FROM spends s
-		 JOIN cloud_resourses cr ON cr.id = s.cloud_resource_id
-		 WHERE s.tenant = $1 AND s.cloud_account = $2 AND s.date >= $3 AND s.date < $4
-		   AND s.exclude_aggregate = false AND cr.service_name IS NOT NULL AND s.amount > 0
-		 GROUP BY cr.service_name
-		 ORDER BY SUM(s.amount) DESC
-		 LIMIT 3`,
+		`SELECT service_name, currency, amount FROM (
+		     SELECT cr.service_name AS service_name, COALESCE(s.unit, '') AS currency,
+		            ROUND(SUM(s.amount)::numeric, 2)::float AS amount,
+		            row_number() OVER (PARTITION BY COALESCE(s.unit, '') ORDER BY SUM(s.amount) DESC) AS rank_in_currency
+		     FROM spends s
+		     JOIN cloud_resourses cr ON cr.id = s.cloud_resource_id
+		     WHERE s.tenant = $1 AND s.cloud_account = $2 AND s.date >= $3 AND s.date < $4
+		       AND s.exclude_aggregate = false AND cr.service_name IS NOT NULL AND s.amount > 0
+		     GROUP BY cr.service_name, COALESCE(s.unit, '')
+		 ) ranked
+		 WHERE rank_in_currency <= 3
+		 ORDER BY currency, amount DESC`,
 		tenantId, a.accountId, windowStart, windowEnd); err != nil {
 		slog.Warn("finops: top services query failed for account context", "error", err, "account_id", a.accountId)
 		writeFinOpsLineUnavailable(b, "Top services", "spend_summary")
@@ -505,7 +531,7 @@ func (a *FinOpsAgent) appendSpendContext(ctx *security.RequestContext, b *string
 	} else if len(topServices) > 0 {
 		parts := make([]string, 0, len(topServices))
 		for _, s := range topServices {
-			parts = append(parts, fmt.Sprintf("%s ($%.2f)", s.ServiceName, s.Amount))
+			parts = append(parts, fmt.Sprintf("%s (%.2f %s)", s.ServiceName, s.Amount, tools.SpendCurrencyLabel(s.Currency)))
 		}
 		b.WriteString("Top services: " + strings.Join(parts, ", ") + "\n")
 	}

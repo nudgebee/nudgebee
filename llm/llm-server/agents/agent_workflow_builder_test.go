@@ -2251,7 +2251,7 @@ func TestWorkflowSchema_DocumentsTriggerStructure(t *testing.T) {
 	planning := getWorkflowPlanningContext()
 	assert.Contains(t, planning, `belongs INSIDE "params"`, "planning context must state the nesting rule")
 
-	tools := getWorkflowToolDescriptions()
+	tools := getWorkflowToolDescriptions(true)
 	assert.NotContains(t, tools, `"triggers": [{"type": "manual"}]`,
 		"init_workflow's example must not be the one trigger type that needs no params")
 }

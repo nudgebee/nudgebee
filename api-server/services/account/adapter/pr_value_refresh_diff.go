@@ -17,9 +17,18 @@ import (
 // refresh can confirm its numbers are on the branch instead of trusting the
 // agent's report (#34959).
 
-// githubAPIBase is the GitHub REST root. A variable so tests can serve the API
-// from a fake; the PR-status lookups use the same public host.
+// githubAPIBase is public GitHub's REST root. A variable so tests can serve the
+// API from a fake.
 var githubAPIBase = "https://api.github.com"
+
+// githubAPIRoot is the REST root of the GitHub integration cfg describes: its
+// Enterprise Server's /api/v3, or public GitHub.
+func githubAPIRoot(cfg map[string]string) string {
+	if endpoints := common.GithubEndpointsFor(cfg["url"]); !endpoints.IsPublic() {
+		return endpoints.API
+	}
+	return githubAPIBase
+}
 
 // prDiffMaxPages bounds pagination. 30 pages of 100 is GitHub's own ceiling for
 // the pull request files endpoint.
@@ -80,7 +89,7 @@ func fetchGitHubPRAddedLines(ctx *security.RequestContext, meta prMetadata, cfg 
 	var added []string
 	for page := 1; page <= prDiffMaxPages; page++ {
 		var files []githubPRFile
-		url := fmt.Sprintf("%s/repos/%s/%s/pulls/%s/files?per_page=100&page=%d", githubAPIBase, org, repo, number, page)
+		url := fmt.Sprintf("%s/repos/%s/%s/pulls/%s/files?per_page=100&page=%d", githubAPIRoot(cfg), org, repo, number, page)
 		if err := getJSONInto(url, headers, &files); err != nil {
 			return nil, err
 		}
@@ -168,7 +177,8 @@ func githubAPIToken(ctx context.Context, cfg map[string]string) (string, error) 
 	}
 	tokCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	appToken, err := common.GetGithubAppInstallationToken(tokCtx, token)
+	app := common.GithubApp{ID: cfg["app_id"], PrivateKeyPEM: cfg["private_key"]}
+	appToken, err := common.GithubAppInstallationToken(tokCtx, cfg["url"], app, token)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errAppTokenFailed, err)
 	}

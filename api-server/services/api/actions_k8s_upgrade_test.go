@@ -3,14 +3,17 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"nudgebee/services/k8s_upgrade"
 	"nudgebee/services/security"
 
 	"github.com/gin-gonic/gin"
+	"github.com/lib/pq"
 )
 
 func TestAuthorizeUpgradeAccountDeniesForeignAccount(t *testing.T) {
@@ -62,5 +65,15 @@ func TestUpgradeErrorMapsNotFoundTo404(t *testing.T) {
 	upgradeError(c, errors.New("boom"))
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", w.Code)
+	}
+
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	upgradeError(c, fmt.Errorf("load plan: %w", &pq.Error{Code: "57014"}))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", w.Code)
+	}
+	if body := w.Body.String(); strings.Contains(body, "57014") || !strings.Contains(body, "upgrade plan request failed") {
+		t.Fatalf("body = %s, want the generic message only", body)
 	}
 }

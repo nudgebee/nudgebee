@@ -232,12 +232,12 @@ func (t *CallWorkflowTask) Execute(taskCtx types.TaskContext, params map[string]
 		ID:                       runWfID,
 		TaskQueue:                config.Config.RunbookServerTemporalQueue,
 		WorkflowExecutionTimeout: workflowTimeout,
-		SearchAttributes: map[string]any{
+		TypedSearchAttributes: model.ToTypedSearchAttributes(map[string]any{
 			model.SearchAttrTenantID:         tenantID,
 			model.SearchAttrAccountID:        accountID,
 			model.SearchAttrWorkflowID:       targetWf.ID,
 			model.SearchAttrParentWorkflowID: taskCtx.GetWorkflowID(),
-		},
+		}),
 		Memo: memo,
 	}
 

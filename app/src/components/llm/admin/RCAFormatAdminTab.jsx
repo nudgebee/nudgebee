@@ -38,7 +38,7 @@ const RCAFormatAdminTab = () => {
           size='section'
           illustration='no-results'
           title='Select an account'
-          description='RCA Format is configured per account — pick one above to view or edit its template.'
+          description='Postmortem Format is configured per account — pick one above to view or edit its template.'
         />
       )}
     </Box>

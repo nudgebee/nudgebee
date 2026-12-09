@@ -1,0 +1,70 @@
+# Azure Cosmos DB Metric Alert Recommendations
+# Based on Azure best practices for Cosmos DB monitoring
+service_name: "cosmosdb"
+
+templates:
+  - name: "azure_cosmosdb_normalized_ru_consumption_alarm_missing"
+    alarm_type: "PERFORMANCE"
+    metric_type: "CONDITIONAL"
+    category: "Configuration"
+    severity: "Medium"
+    description: "Sustained high normalized RU consumption means the account is close to its provisioned (or autoscale max) throughput. Requests beyond the limit are rate-limited with 429s, so this is the early warning to scale throughput or fix hot partitions."
+    configuration:
+      namespace: "Microsoft.DocumentDB/databaseAccounts"
+      metric_name: "NormalizedRUConsumption"
+      # Azure only supports Maximum aggregation for this metric
+      statistic: "Maximum"
+      period: 300
+      evaluation_periods: 3
+      datapoints_to_alarm: 3
+      comparison_operator: "GreaterThanThreshold"
+      treat_missing_data: "notBreaching"
+    threshold_rules:
+      default: 90.0
+    conditions:
+      # Serverless accounts have no provisioned RU/s, so this metric never
+      # reports and the alert could never fire
+      - field: "Meta.properties.capabilities"
+        operator: "not_contains"
+        value: "EnableServerless"
+
+  - name: "azure_cosmosdb_throttled_requests_alarm_missing"
+    alarm_type: "RELIABILITY"
+    metric_type: "NATIVE"
+    category: "Configuration"
+    severity: "High"
+    description: "Requests rejected with HTTP 429 (rate limited) mean the account ran out of request units. Clients retry and see higher latency or failures until throughput is raised or the workload is spread across partitions."
+    configuration:
+      namespace: "Microsoft.DocumentDB/databaseAccounts"
+      metric_name: "TotalRequests"
+      statistic: "Count"
+      metric_label_filters:
+        StatusCode: "429"
+      # A few 429s are healthy (SDKs retry them), so alert only on real
+      # throttling: more than 100 in a 15-minute window, checked every 5 minutes
+      period: 300
+      evaluation_periods: 3
+      datapoints_to_alarm: 3
+      comparison_operator: "GreaterThanThreshold"
+      treat_missing_data: "notBreaching"
+    threshold_rules:
+      default: 100.0
+
+  - name: "azure_cosmosdb_service_availability_alarm_missing"
+    alarm_type: "RELIABILITY"
+    metric_type: "NATIVE"
+    category: "Configuration"
+    severity: "High"
+    description: "Service availability below the 99.9% SLA means a share of requests to the account are failing on the service side. An alert lets the team fail over or open a support case before users report it."
+    configuration:
+      namespace: "Microsoft.DocumentDB/databaseAccounts"
+      metric_name: "ServiceAvailability"
+      statistic: "Average"
+      # ServiceAvailability is only emitted at a 1-hour grain
+      period: 3600
+      evaluation_periods: 1
+      datapoints_to_alarm: 1
+      comparison_operator: "LessThanThreshold"
+      treat_missing_data: "notBreaching"
+    threshold_rules:
+      default: 99.9

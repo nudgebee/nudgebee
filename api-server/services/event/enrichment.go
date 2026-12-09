@@ -110,6 +110,7 @@ func eventForEnrichment(eventObj models.Event) (Event, error) {
 		AccountId:        accountId,
 		Tenant:           deref(eventObj.Tenant),
 		Source:           deref(eventObj.Source),
+		Status:           EventStatus(deref(eventObj.Status)),
 		AggregationKey:   deref(eventObj.AggregationKey),
 		FindingType:      deref(eventObj.FindingType),
 		SubjectType:      deref(eventObj.SubjectType),
@@ -221,6 +222,10 @@ func applyEnrichment(sc *security.RequestContext, eventId string, webhookEvent *
 	}
 	if affected, aerr := res.RowsAffected(); aerr == nil && affected == 0 {
 		return fmt.Errorf("event %s not found", eventId)
+	}
+	// Enrichment can link the event to its resource for the first time.
+	if err := syncResourceTagLabels(dbms.Db, eventId); err != nil {
+		sc.GetLogger().Error("event: failed to copy resource tags onto the event", "error", err, "event_id", eventId)
 	}
 
 	sc.GetLogger().Info("event: applied enrichment",

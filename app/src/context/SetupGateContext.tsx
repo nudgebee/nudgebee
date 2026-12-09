@@ -3,40 +3,47 @@ import { useRouter } from 'next/router';
 import { useSession } from 'next-auth/react';
 import apiAccount from '@api1/account';
 import apiKubernetes1 from '@api1/kubernetes1';
+import { fetchSetupCompleted } from '@lib/onboarding/setupCompleted';
 import { AGENT_CONNECTED } from '@components/integrations/pendingAgentInstall';
 import { accountRowState, type OnboardingAccount } from '@lib/onboardingReadiness';
 
 /**
- * Holds a tenant with no *actually connecting-or-connected* account on the
- * Setup Center, and lets everyone else straight through. Mounted once in
+ * Holds a tenant that has not explicitly finished onboarding on the Setup
+ * Center, and lets everyone else straight through. Mounted once in
  * `_app.tsx`, above `PageLayout`, so the lookup runs once per session
  * rather than once per page.
  *
- * **The rule: locked while every real account row is still `partial`
- * (actively connecting), open the moment any row isn't.** `partial` is
- * `accountRowState`'s own answer — the exact same per-row check
- * `accountEvaluator` uses for the Setup Center card and `Go to dashboard`'s
- * own enabled state, so there is exactly one definition of "still
- * connecting" across the whole feature. A K8s or self-hosted row whose
- * agent has not checked in is `partial` (#41115 added self-hosted to what
- * used to be a K8s-only check); a `done` row obviously isn't; neither is a
- * `blank` one (never connected, or deliberately deactivated — an
- * established tenant who paused their only cluster is not back in
- * first-run) or an `error` one (a connection attempt that is over, not one
- * still in flight). Nothing is stored — no finished flag, no cutoff date.
+ * **The rule: locked until the tenant attribute `setup_completed` reads
+ * `'true'`, open forever after.** That attribute is set exactly once, by
+ * `SetupCenter`'s "Go to dashboard" button, via the same
+ * `tenant_attribute_upsert` RPC action `TenantSettings` already uses for
+ * every other tenant-scoped setting — read back here through
+ * `tenant_attributes_v2`, tenant-scoped automatically by the query engine
+ * (no `tenant_id` passed from the client). Persisted server-side (not
+ * component state, not the session) so the lock survives a reload, a new
+ * tab, or the admin coming back three days later having connected one
+ * account and nothing else — see #9.
  *
- * **Update — this used to be existence alone** ("a K8s row exists before
- * the install command runs, so gating on agent health would leave a failed
- * install trapping the user here indefinitely"). Reversed deliberately,
- * from watching it live: a newly-added, still-`partial` account unlocked
- * the entire nav, which reads as far more "done" than it is. The
- * `partial`-only lock (not "must be exactly `done`") is what keeps the
- * original concern from coming back — a K8s install that fails outright
- * lands on `error`, which still opens the gate; only a genuinely stuck,
- * still-in-progress row holds it. What this still doesn't close: an agent
- * that hangs at "connecting" forever, rather than ever reaching `error`,
- * still holds the gate indefinitely — a real, accepted trade-off, not an
- * oversight.
+ * **Update — this used to unlock the moment any account stopped being
+ * `partial` (actively connecting).** `hasConnectedAccount`/`blocksGate`
+ * below still compute exactly that signal — `accountRowState`'s own
+ * per-row check, the same one `accountEvaluator` uses for the Setup Center
+ * card and `Go to dashboard`'s own enabled state — but `locked` no longer
+ * reads it. Reversed deliberately, from watching it live: connecting a
+ * single account (e.g. one K8s cluster) unlocked the entire nav and sent
+ * people wandering off before Telemetry, Notifications, or Alerts were
+ * ever touched, then back-navigating into a half-finished `/setup` threw
+ * "No integration selected" (`router.query` not yet hydrated). Locking on
+ * an explicit, persisted "done" instead of a live, bouncing account count
+ * closes both at once. `hasConnectedAccount` stays exposed and still feeds
+ * `canGoToDashboard`-style "is there anything real to look at" checks —
+ * only what unlocks the *nav* changed.
+ *
+ * **A pre-existing tenant is never retroactively locked by this.** The
+ * migration that shipped alongside this change backfills `setup_completed
+ * = 'true'` for every tenant that existed before it ran (see
+ * `api-server/migrations/migrations/app/*_backfill_setup_completed_attr.up.sql`).
+ * Only a tenant created after that backfill starts out genuinely locked.
  *
  * Two properties still matter most when editing this file:
  *
@@ -83,12 +90,32 @@ import { accountRowState, type OnboardingAccount } from '@lib/onboardingReadines
 /** The one route a gated tenant may open. */
 export const SETUP_ROUTE = '/setup';
 
+/**
+ * Where to send a gated tenant who opened `pathname` + `search`. Always
+ * `/setup`, except for Google Chat's Connect card link
+ * (`/accounts/account-form?cloudProvider=google_chat&space_id=…`, built by
+ * notifications-server's `create_gchat_connect_card`): bouncing that to bare
+ * `/setup` would drop the space id, and the bind with it. Its query rides
+ * along instead, and Setup Center finishes the bind in place.
+ */
+export const setupRedirectTarget = (pathname: string, search: string): string => {
+  if (pathname !== '/accounts/account-form') return SETUP_ROUTE;
+  const params = new URLSearchParams(search);
+  const spaceId = params.get('space_id');
+  if (params.get('cloudProvider') !== 'google_chat' || !spaceId) return SETUP_ROUTE;
+  const carried = new URLSearchParams({ cloudProvider: 'google_chat', space_id: spaceId });
+  const displayName = params.get('display_name');
+  if (displayName) carried.set('display_name', displayName);
+  return `${SETUP_ROUTE}?${carried.toString()}`;
+};
+
 interface SetupGateValue {
   /** True until the account lookup (and, when there is a K8s row to ask
-   * about, the agent-health lookup too) and the session have both
-   * resolved. `locked` stays false meanwhile, so a returning user never
-   * sees a flash of locked nav before the far more common unlocked case
-   * confirms itself. */
+   * about, the agent-health lookup too), the `setup_completed` tenant
+   * attribute lookup, and the session have all resolved. `locked` stays
+   * false meanwhile on every page but /setup, so a returning user never sees
+   * a flash of locked nav before the far more common unlocked case confirms
+   * itself. On /setup it reads true meanwhile — see `locked` below. */
   loading: boolean;
   locked: boolean;
   /** Whether this user may connect accounts and integrations. Read from the
@@ -96,10 +123,11 @@ interface SetupGateValue {
    * global only `withAuth` populates — and `withAuth` wraps neither `/setup`
    * nor `/home`, so on the gated page it answers "not an admin" for everyone. */
   canManageSetup: boolean;
-  /** `null` while unknown (never a confident zero). The same signal `locked`
-   * is built from — exposed so `/setup` can tell a genuinely unconfigured
-   * tenant apart from a non-admin just read-only browsing one that already
-   * has an account, without computing that a second way. */
+  /** `null` while unknown (never a confident zero). No longer what `locked`
+   * is built from (see the file doc comment) — exposed so `/setup` can tell
+   * a genuinely unconfigured tenant apart from a non-admin just read-only
+   * browsing one that already has an account, without computing that a
+   * second way. */
   hasConnectedAccount: boolean | null;
   /** The `UI_ENABLE_SETUP_CENTER` deployment flag — see the file doc comment.
    * Exposed so `/setup` and the Home progress banner can stay inert too, not
@@ -108,6 +136,10 @@ interface SetupGateValue {
   /** Re-reads accounts (and agent health). Call it after connecting one, or
    * after an agent checks in, so the gate lifts without a page reload. */
   refresh: () => void;
+  /** Opens the lock for this tenant right away, once "Go to dashboard" has
+   * saved `setup_completed`. Without it the lock keeps its earlier "not
+   * completed" read until a reload, so leaving /setup bounced straight back. */
+  markSetupCompleted: () => void;
 }
 
 const SetupGateContext = React.createContext<SetupGateValue>({
@@ -117,6 +149,7 @@ const SetupGateContext = React.createContext<SetupGateValue>({
   hasConnectedAccount: null,
   setupCenterEnabled: false,
   refresh: () => {},
+  markSetupCompleted: () => {},
 });
 
 type GateResult =
@@ -203,7 +236,16 @@ export const SetupGateProvider = ({ children }: { children: React.ReactNode }): 
   const [accountsLoading, setAccountsLoading] = React.useState(true);
   /** `null` means "we do not know" — a failed lookup, never a confident zero. */
   const [hasConnectedAccount, setHasConnectedAccount] = React.useState<boolean | null>(null);
+  /** `null` means "we do not know" (same contract as `hasConnectedAccount`) —
+   * this is what `locked` is actually built from now, see the file doc
+   * comment. Resolved in the same effect/request wave as the account lookup
+   * below, under the same `accountsLoading` flag, rather than its own. */
+  const [setupCompleted, setSetupCompleted] = React.useState<boolean | null>(null);
   const [reloadToken, setReloadToken] = React.useState(0);
+  /** The tenant "Go to dashboard" was pressed for in this session, so a
+   * lookup already in flight when it was pressed can't read the old value
+   * back and re-lock. */
+  const completedHereFor = React.useRef<string | undefined>(undefined);
 
   const tenantId = (session as { tenant?: { id?: string } } | null)?.tenant?.id;
   const canManageSetup = Boolean((session as { roles?: string[] } | null)?.roles?.includes('tenant_admin'));
@@ -218,12 +260,14 @@ export const SetupGateProvider = ({ children }: { children: React.ReactNode }): 
     // that is about to be re-fetched anyway.
     if (sessionStatus === 'loading') return undefined;
 
-    // Off: `locked` (below) ignores `hasConnectedAccount` entirely, so there is
-    // nothing to spend a request finding out. Every page load for every user
-    // would otherwise cost a real account (and possibly agent-health) lookup
-    // for an answer nothing reads.
+    // Off: `locked` (below) ignores both `hasConnectedAccount` and
+    // `setupCompleted` entirely, so there is nothing to spend a request
+    // finding out. Every page load for every user would otherwise cost a
+    // real account (and possibly agent-health) lookup, plus the
+    // setup-completed lookup, for an answer nothing reads.
     if (!setupCenterEnabled) {
       setHasConnectedAccount(null);
+      setSetupCompleted(null);
       setAccountsLoading(false);
       return undefined;
     }
@@ -234,6 +278,7 @@ export const SetupGateProvider = ({ children }: { children: React.ReactNode }): 
     // `locked` is already false, so nobody is held anywhere.
     if (sessionStatus === 'unauthenticated') {
       setHasConnectedAccount(null);
+      setSetupCompleted(null);
       setAccountsLoading(false);
       return undefined;
     }
@@ -241,8 +286,10 @@ export const SetupGateProvider = ({ children }: { children: React.ReactNode }): 
     setAccountsLoading(true);
 
     const evaluate = async () => {
-      const raw = (await apiAccount.getAllAccount().catch((err: unknown) => err)) as GateResult;
+      const [raw, saved] = await Promise.all([apiAccount.getAllAccount().catch((err: unknown) => err) as Promise<GateResult>, fetchSetupCompleted()]);
       if (cancelled) return;
+
+      setSetupCompleted(saved === null ? null : saved || (tenantId !== undefined && completedHereFor.current === tenantId));
 
       // `getAllAccount` returns its error rather than rejecting, so `.catch`
       // alone would never fire. An unanswered query is unknown, not empty.
@@ -284,6 +331,7 @@ export const SetupGateProvider = ({ children }: { children: React.ReactNode }): 
     evaluate().catch(() => {
       if (cancelled) return;
       setHasConnectedAccount(null);
+      setSetupCompleted(null);
       setAccountsLoading(false);
     });
 
@@ -293,14 +341,28 @@ export const SetupGateProvider = ({ children }: { children: React.ReactNode }): 
   }, [sessionStatus, tenantId, reloadToken, setupCenterEnabled]);
 
   const refresh = React.useCallback(() => setReloadToken((n) => n + 1), []);
+  const markSetupCompleted = React.useCallback(() => {
+    completedHereFor.current = tenantId;
+    setSetupCompleted(true);
+  }, [tenantId]);
 
+  const { pathname } = router;
   const loading = accountsLoading || sessionStatus === 'loading';
-  // `hasConnectedAccount === false` and not merely falsy: `null` is the
-  // unknown case, and unknown must never lock. No `&& canManageSetup` here
-  // any more — a non-admin is locked too now, see the file doc comment above
-  // for why that stopped being the trap it used to be. `setupCenterEnabled`
-  // short-circuits everything else when the deployment flag is off.
-  const locked = setupCenterEnabled && !loading && hasConnectedAccount === false;
+  // `setupCompleted === false` and not merely falsy: `null` is the unknown
+  // case, and unknown must never lock. No longer keyed off
+  // `hasConnectedAccount` — see the file doc comment's "Update" entry. No
+  // `&& canManageSetup` here any more — a non-admin is locked too now, see
+  // the file doc comment above for why that stopped being the trap it used
+  // to be. `setupCenterEnabled` short-circuits everything else when the
+  // deployment flag is off.
+  //
+  // While the lookups run, every page assumes unlocked except /setup itself:
+  // arriving there means the tenant almost certainly is locked, and assuming
+  // otherwise showed the whole nav and header as usable for the seconds the
+  // lookups take — on every refresh, and again on every `refresh()` after an
+  // account connects. Nothing redirects on it: the effect below waits for
+  // `loading` to clear, and never redirects away from /setup anyway.
+  const locked = loading ? pathname === SETUP_ROUTE && sessionStatus !== 'unauthenticated' : setupCenterEnabled && setupCompleted === false;
 
   // Dimming the nav rail stops the rail and nothing else: a typed URL, a
   // bookmark or browser Back all reach the page regardless. This redirect is the
@@ -319,17 +381,19 @@ export const SetupGateProvider = ({ children }: { children: React.ReactNode }): 
   // the method in a ref is safe and keeps the dependency list honest.
   const replaceRef = React.useRef(router.replace);
   replaceRef.current = router.replace;
-  const { pathname } = router;
 
   React.useEffect(() => {
     if (loading || !locked) return;
     if (pathname === SETUP_ROUTE) return;
-    replaceRef.current(SETUP_ROUTE);
+    // Read from `window.location`, not `router.query`: the query of a
+    // statically-optimised page is empty until hydration finishes, which this
+    // effect doesn't wait for.
+    replaceRef.current(setupRedirectTarget(pathname, window.location.search));
   }, [loading, locked, pathname]);
 
   const value = React.useMemo(
-    () => ({ loading, locked, canManageSetup, hasConnectedAccount, setupCenterEnabled, refresh }),
-    [loading, locked, canManageSetup, hasConnectedAccount, setupCenterEnabled, refresh]
+    () => ({ loading, locked, canManageSetup, hasConnectedAccount, setupCenterEnabled, refresh, markSetupCompleted }),
+    [loading, locked, canManageSetup, hasConnectedAccount, setupCenterEnabled, refresh, markSetupCompleted]
   );
 
   return <SetupGateContext.Provider value={value}>{children}</SetupGateContext.Provider>;

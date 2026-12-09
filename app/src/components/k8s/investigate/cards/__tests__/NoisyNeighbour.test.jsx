@@ -131,6 +131,22 @@ describe('NoisyNeighbour card', () => {
     expect(screen.getByText((_, el) => el?.textContent === '6 GiB of 12 GiB (50%) — no pressure')).toBeInTheDocument();
   });
 
+  // No pod on the node reported usage, so the enricher omits memory_used. An empty
+  // bar would say the node was idle; it was at 87% (#40163).
+  it('draws no memory bar when node usage was not reported', () => {
+    render(
+      <NoisyNeighbour
+        row={eventWith({
+          memory_used: undefined,
+          co_killed: [{ pod_name: 'vmsingle-victoria', namespace: 'victoria', offset_seconds: -2 }],
+        })}
+      />
+    );
+
+    expect(screen.getByTestId('noisy-neighbour-row-vmsingle-victoria')).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+  });
+
   it('renders nothing when the event carries no noisy-neighbours card', () => {
     const { container } = render(<NoisyNeighbour row={{ evidences: [] }} />);
     expect(container).toBeEmptyDOMElement();

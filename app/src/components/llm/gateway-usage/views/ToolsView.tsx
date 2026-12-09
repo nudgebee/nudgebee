@@ -37,8 +37,27 @@ function failureRate(failures: number, calls: number): string {
   return `${pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(1)}%`;
 }
 
+const TOOLS_EXPLAINER_DISMISSED_KEY = 'gateway-usage:tools-explainer-dismissed';
+
+function readExplainerDismissed(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(TOOLS_EXPLAINER_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function ToolsView({ metrics, loading, error, onSelectTool }: ToolsViewProps) {
   const tools = metrics?.tools ?? [];
+  const [explainerDismissed, setExplainerDismissed] = React.useState<boolean>(readExplainerDismissed);
+  const dismissExplainer = React.useCallback(() => {
+    setExplainerDismissed(true);
+    try {
+      window.localStorage.setItem(TOOLS_EXPLAINER_DISMISSED_KEY, '1');
+    } catch {
+      // Storage unavailable (private mode) — the banner stays hidden for this mount only.
+    }
+  }, []);
 
   if (error) return <Banner tone='critical' title='Could not load gateway tools' message={error} />;
   if (loading) {
@@ -129,20 +148,19 @@ export function ToolsView({ metrics, loading, error, onSelectTool }: ToolsViewPr
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-4)' }}>
-      <Box
-        sx={{
-          p: 'var(--ds-space-3)',
-          backgroundColor: 'var(--ds-gray-100)',
-          border: '1px solid var(--ds-gray-200)',
-          borderRadius: 'var(--ds-radius-md)',
-          fontSize: 'var(--ds-text-body)',
-          color: 'var(--ds-gray-600)',
-          lineHeight: 1.5,
-        }}
-      >
-        Per tool: how often it was <b>offered</b> to the model, how often it was actually <b>called</b>, and how many calls <b>failed</b>. Failures
-        are Anthropic-only (its tool result carries an error flag); on OpenAI/Gemini a 0 means not measured, not never-failed.
-      </Box>
+      {!explainerDismissed && (
+        <Banner
+          tone='info'
+          message={
+            <>
+              Per tool: how often it was <b>offered</b> to the model, how often it was actually <b>called</b>, and how many calls <b>failed</b>.
+              Failures are Anthropic-only (its tool result carries an error flag); on OpenAI/Gemini a 0 means not measured, not never-failed.
+            </>
+          }
+          dismissible
+          onDismiss={dismissExplainer}
+        />
+      )}
 
       {tools.length === 0 ? (
         <EmptyState

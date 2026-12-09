@@ -151,12 +151,25 @@ export const hasSavedConfigValue = (editData, key) => {
 export const isKeptSecret = (field, editData, key, value) =>
   !!(field?.is_encrypted && value === ENCRYPTED_MASK && hasSavedConfigValue(editData, key));
 
+// autogenValue is a form value as an autogen handler receives it: a string. An
+// encrypted secret on the edit form holds a mask, never the plaintext; it is sent
+// blank, so the handler sees "no secret" (and can ask for it again) instead of
+// using the mask as the password and failing auth upstream (e.g. Pinot HTTP 403).
+export const autogenValue = (field, raw) => {
+  const val = raw == null ? '' : String(raw);
+  return field?.is_encrypted && val === ENCRYPTED_MASK ? '' : val;
+};
+
+// autogenFormValues is the listed fields as autogen handlers receive them.
+export const autogenFormValues = (config, formValues, keys) =>
+  Object.fromEntries(keys.map((key) => [key, autogenValue(config?.properties?.[key], formValues?.[key])]));
+
 // Build the config-values payload for connectivity / index probes: booleans and
 // integers stringified; an untouched saved secret sent as value '' with
 // is_encrypted=true, which the server resolves to the stored value by field name
 // (core.ResolveKeptSecrets). Shared by Test Connection and the ES index fetch.
 export const buildProbeConfigValues = (config, formValues, editData) => {
-  const { account_id: _a, integration_config_name: _n, account_mapping: _m, ...restFormValues } = formValues;
+  const { account_id: _a, integration_config_name: _n, account_mapping: _m, ...restFormValues } = formValues || {};
   return Object.entries(restFormValues).map(([key, value]) => {
     const field = config.properties?.[key];
     const fieldType = field?.type;

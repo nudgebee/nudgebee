@@ -29,6 +29,7 @@ import { buildNubiOptimizePrompt } from 'src/utils/nubiPromptBuilder';
 import { getNubiIconUrl, useTenantBranding } from '@hooks/useTenantBranding';
 import CustomTooltip from '@ui/Tooltip';
 import SafeIcon from '@shared/icons/SafeIcon';
+import { abandonedObservationDays } from '@components/recommendations/abandonedObservationDays';
 
 // DS V2 primitives — phased in alongside the legacy components. Visual swap only;
 // API calls, handlers, and modal forms untouched.
@@ -383,7 +384,7 @@ const KubernetesAbandonedWorkloads = ({ enabledSummary = true, enabledFilters = 
       data: item?.recommendation?.traffic,
     });
     data.push({
-      component: <Text value={(item?.recommendation?.duration || '7') + ' D'} />,
+      component: <Text value={abandonedObservationDays(item?.recommendation) + ' D'} />,
     });
     data.push({
       component: <Currency value={item?.estimated_savings} precison={1} />,
@@ -430,7 +431,7 @@ const KubernetesAbandonedWorkloads = ({ enabledSummary = true, enabledFilters = 
                     estimatedSavings: item.estimated_savings || undefined,
                     brief: `Workload ${workloadName} has low network traffic (current: ${item?.recommendation?.traffic}, threshold: ${
                       item?.recommendation?.threshold
-                    }). Observation duration: ${item?.recommendation?.duration || '7'} days.`,
+                    }). Observation duration: ${abandonedObservationDays(item?.recommendation)} days.`,
                   });
                   openNubiChat({
                     accountId: item.account_id || selectedAccountId,

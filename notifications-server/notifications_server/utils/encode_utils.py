@@ -1,4 +1,3 @@
-from concurrent.futures.thread import ThreadPoolExecutor
 from datetime import datetime
 from decimal import Decimal
 import enum
@@ -13,7 +12,6 @@ from sqlalchemy import inspect
 from notifications_server.exceptions.exceptions import Err
 
 LOG = logging.getLogger(__name__)
-tp_executor = ThreadPoolExecutor(15)
 
 MIN_PORT = 1
 MAX_PORT = 65535

@@ -321,8 +321,10 @@ func (sc *SecurityContext) HasAccountAccess(accountId string, access SecurityAcc
 	if sc.IsTenantAdmin() {
 		return true
 	}
-	if sc.IsTenantReadAdmin() {
-		return access == SecurityAccessTypeRead
+	// A read-only tenant admin reads every account; writes fall through to the
+	// account-scoped roles, so one who is also Account Admin here can write.
+	if sc.IsTenantReadAdmin() && access == SecurityAccessTypeRead {
+		return true
 	}
 	if sc.HasScopedRole(AUTH_ACCOUNT_ADMIN_ROLE, accountId) {
 		return true

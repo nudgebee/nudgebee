@@ -27,13 +27,24 @@ const (
 	// ConditionMemorySaturation is one container's RSS as a share of its memory limit,
 	// in percent, per pod and the highest pod. See docs/ee/memory-forecast-plan.md.
 	ConditionMemorySaturation Condition = "memory_saturation"
+	// ConditionDiskSaturation is one PersistentVolumeClaim's used bytes as a share of its
+	// capacity, in percent. See docs/ee/disk-forecast-plan.md.
+	ConditionDiskSaturation Condition = "disk_saturation"
 )
+
+// KindPVC is the kind of a forecast on one PersistentVolumeClaim, lowercased as the
+// Alertmanager webhook sets it for KubePersistentVolumeFillingUp, so both alerts name
+// the same subject.
+const KindPVC = "persistentvolumeclaim"
 
 // UnitCores is the unit of the CPU presets' limit and usage series.
 const UnitCores = "cores"
 
 // UnitMiB is the unit of the memory preset's limit and usage series.
 const UnitMiB = "MiB"
+
+// UnitGiB is the unit of the disk preset's capacity and used series.
+const UnitGiB = "GiB"
 
 // LimitShape says what a preset's Limit and Usage keys return.
 type LimitShape string
@@ -80,6 +91,23 @@ type Preset struct {
 	// HourlyPeak says the Value and Usage queries return each hour's peak rather than
 	// the instant value, so the evidence calls the daily values means of hourly peaks.
 	HourlyPeak bool
+	// PVCScoped says the preset measures one PersistentVolumeClaim, not a workload: the
+	// request names the claim, there are no pods, and the kind is KindPVC.
+	PVCScoped bool
+	// LimitNoun names what the threshold is a share of in titles and reasons; empty is
+	// "limit".
+	LimitNoun string
+	// SuggestFloor is the least multiple of the current limit a suggestion may be; zero
+	// is defaultSuggestFloor. See suggestLimit.
+	SuggestFloor float64
+}
+
+// limitNoun is p's LimitNoun, or "limit".
+func (p Preset) limitNoun() string {
+	if p.LimitNoun != "" {
+		return p.LimitNoun
+	}
+	return "limit"
 }
 
 // Presets are the metrics the engine can forecast. 25% throttling is the
@@ -111,6 +139,17 @@ var Presets = map[Condition]Preset{
 		LimitShape:    LimitPerPod, ContainerScoped: true,
 		OOMRestarts: observability.KeyContainerRestartsLastOOM6h, HourlyPeak: true,
 	},
+	// One claim's volume. The suggested size has no margin over the capacity: unlike a
+	// throttled container, a volume's use is not capped below what it needs, and a PVC
+	// resize cannot be undone.
+	ConditionDiskSaturation: {
+		Condition: ConditionDiskSaturation, Noun: "Disk usage", Resource: "disk", OfLimit: true,
+		Value: observability.KeyPVCUsedCapacityRatio,
+		Limit: observability.KeyPVCCapacityGiB, Usage: observability.KeyPVCUsedGiB,
+		Unit: UnitGiB, RoundStep: 1, DefaultThreshold: 85, SLO: true,
+		NoLimitReason: "no volume stats for this claim: it is not mounted, or kubelet does not report this volume type",
+		LimitShape:    LimitPerPod, PVCScoped: true, LimitNoun: "capacity", SuggestFloor: 1,
+	},
 }
 
 // PresetFor returns the preset of c, if there is one.
@@ -123,6 +162,24 @@ func PresetFor(c Condition) (Preset, bool) {
 func IsCondition(name string) bool {
 	_, ok := Presets[Condition(name)]
 	return ok
+}
+
+// IsPVCScoped reports whether name is a preset that measures one PersistentVolumeClaim.
+func IsPVCScoped(name string) bool {
+	p, ok := Presets[Condition(name)]
+	return ok && p.PVCScoped
+}
+
+// PVCScopedNames lists the PVC-scoped presets, sorted.
+func PVCScopedNames() []string {
+	var names []string
+	for c, p := range Presets {
+		if p.PVCScoped {
+			names = append(names, string(c))
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // IsSLOCondition reports whether name is a preset that is also an SLO type.

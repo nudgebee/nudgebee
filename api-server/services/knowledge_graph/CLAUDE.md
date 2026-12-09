@@ -50,7 +50,7 @@ knowledge_graph/
 - [api-server/services/api/cron.go](../api/cron.go) — hourly cron (`30 * * * *`), fans out via queue
 - [api-server/services/traces/knowledge_graph_service.go](../traces/knowledge_graph_service.go) — trace→KG bridge
 - [collector-server/cloud-collector/account/kg_update.go](../../../collector-server/cloud-collector/account/kg_update.go) — publishes update on cloud-resource change
-- [llm/llm-server/agents/agent_service_dependency_V2.go](../../../llm/llm-server/agents/agent_service_dependency_V2.go) — KG-only SDG V2 agent
+- [llm/llm-server/agents/agent_service_dependency.go](../../../llm/llm-server/agents/agent_service_dependency.go) — KG-only service dependency agent
 - [llm/llm-server/tools/tool_kg_search.go](../../../llm/llm-server/tools/tool_kg_search.go), [tool_kg_traverse.go](../../../llm/llm-server/tools/tool_kg_traverse.go), [tool_kg_get_node.go](../../../llm/llm-server/tools/tool_kg_get_node.go)
 
 ---
@@ -253,14 +253,16 @@ A declaration outside any account may carry a kind of the tenant's own (`Network
 
 ## Node Roles — what a node acts as
 
-A node's type says what it is (`Workload`, `ComputeInstance`); its **role** says what it does: `database`, `cache`, `messagequeue`, `search`, `objectstorage`, `loadbalancer`, `proxy`, `apigateway`, `scheduler`, `monitoring`, `auth` ([core/node_roles.go](core/node_roles.go), closed list), plus an optional free-text `engine`. One role per node. Decision record: [docs/architecture-decisions.md](../../../docs/architecture-decisions.md) ("KG node roles").
+A node's type says what it is (`Workload`, `ComputeInstance`); its **role** says what it does: one of eleven built-ins, `database`, `cache`, `messagequeue`, `search`, `objectstorage`, `loadbalancer`, `proxy`, `apigateway`, `scheduler`, `monitoring`, `auth` ([core/node_roles.go](core/node_roles.go)), or a **custom role** a user types when no built-in fits (`etl-worker`, `session-store`; the technology stays in `engine`), plus an optional free-text `engine`. One role per node. Decision record: [docs/architecture-decisions.md](../../../docs/architecture-decisions.md) ("KG node roles").
 
 - **Two writers of one key.** The Kubernetes classifier (`sources/k8s/db_classifier.go`) sets `properties.role/engine` on Workloads from the runtime framework signal. A user sets a role through `kg_upsert_node_role` / `kg_delete_node_role` ([api/actions_kg_node_roles.go](../api/actions_kg_node_roles.go)) or when declaring a manual node (`ManualNodeCreate.Role/Engine`). **A user role wins**: the classifier's value is kept as `detected_role` / `detected_engine` and the node gets `role_source = "user"`; removing the user role restores the detected one.
 - **Storage: `kg_node_roles` (V1070), keyed by `(tenant_id, kg_node_id)`, no FK.** Node ids derive from the unique key, so one row applies to collected, VM and declared nodes and keeps applying across rebuilds, tombstone and recreate, and adoption. A rename, namespace move or VM re-IP mints a new node: the role must be set again. Rows are never swept; an orphan is inert.
 - **Every writer applies it.** `core.ApplyStoredUserRoles` runs in `SaveNodes` just before its transaction (builds, resource patches, manual-node writes) and in the legacy `traces` node writer. `TestEveryNodeWriterAppliesUserRoles` fails on any file that writes `knowledge_graph_node` properties without it. The readers tolerate a missing table (pods start before the post-upgrade migration).
+- **Custom roles.** `core.NormalizeNodeRole` is the only normalizer (trim, lowercase, spaces/underscores to `-`; a value that is a built-in key once hyphens are dropped is that built-in, so "Message Queue" is `messagequeue`). A custom role is a slug `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` of at most 40 characters. The UI and llm-server send raw text and take the stored value back. There is no catalog: `kg_list_node_roles` suggests the custom roles in use in the tenant, counted on live nodes (`ListCustomNodeRoles`, `kg_node_roles` joined to active nodes). A custom role differs from a built-in only in that no classifier detects it and no node type implies it.
+- **"Is this a role?" has one answer: `core.NodeRoleOf`.** A built-in, or anything a user set (`role_source = "user"`). A custom kind's own free `role` property ("core-switch") is not one, though the Workload schema hoists it into `query_attributes`. Every reader goes through this rule: `EffectiveRole`, the slim builder, the evidence card, the `SearchNodes` roles SQL, `ClearUserRole` (a restored free value is not mirrored into `query_attributes`), llm-server `kgRoleOf`, UI `nodeRoleState`.
 - **Readers use the keys they already had**: `KgNodeSlim.Role/Engine`, `ComputeLogoID` (icon from `engine`), the evidence card, the map subtitle. `role`/`engine` are mirrored into `query_attributes`, so the Attribute filter works on every type. "Is this a database?" goes through `core.EffectiveRole`, which also answers by type (an RDS `Database` is a database); `SearchNodesParams.Roles` is inclusive the same way, and is ANDed with `NodeTypes`.
 - **Who may set one.** Only `core.IsNodeRoleTarget` types (workloads, VMs, services and every declarable type; never Namespace, Pod, Subnet, images, users). Access follows the manual-node rule: the node's account, or tenant-wide access for a node outside any account. A role also goes to the node's active `SAME_AS` compute twins (a VM host and its EC2 instance); a twin the caller may not write is skipped and reported. The RPC patches the live row (the table's update trigger bumps `updated_at`, so "Last Seen" moves to the time of the edit), drops the filter-options cache, audits each node, and reports `build_in_progress` when a running build may overwrite it until the next one.
-- **Manual nodes.** `role` and `engine` stay ordinary properties: a custom kind may describe itself with a free `role` ("core-switch"), which `EffectiveRole` ignores. Only `role_source` / `detected_*` are refused at write time and dropped by `MaterializeManualNode`. A declaration's later role change goes through the role RPCs; Merge hands the role to the collected node.
+- **Manual nodes.** `role` and `engine` stay ordinary properties: a custom kind may describe itself with a free `role` ("core-switch"), which `NodeRoleOf` ignores. Only `role_source` / `detected_*` are refused at write time and dropped by `MaterializeManualNode`. A declaration's later role change goes through the role RPCs; Merge hands the role to the collected node.
 - **Not yet**: blast radius (`core/impact.go`) and the Node Type filter still key on `NodeType` alone.
 
 ---
@@ -288,13 +290,13 @@ Exposed via RPC actions in [actions_knowledge_graph.go](../api/actions_knowledge
 
 **Event investigation** — [core/action_service_map.go](core/action_service_map.go) auto-fetches a KG neighbourhood when an event has namespace+owner.
 
-**LLM-server (SDG V2 agent)** — flag `llm_server_service_dependency_graph_v2_enabled` flips the `service_dependency_graph` agent from V1 (runtime-metric tool) to V2 (KG-only). V2 exposes:
-- `kg_list_nodes` — discovery
-- `kg_list_path` — directional BFS, returns `truncated`
+**LLM-server (service dependency agent)** — the `service_dependency_graph` agent is KG-only. It exposes:
+- `kg_search_nodes` — discovery
+- `kg_traverse` — directional BFS, returns `truncated`
 - `kg_get_node` — drill-down (gated separately by `KGGetNodeEnabled` flag for payload control)
-- `resource_search` — fuzzy name resolver
+- `resource_search_execute` — fuzzy name resolver
 
-V2 declares the **ReAct** planner type (runs the ReAct3 engine). V1 and V2 are **mutually exclusive at init time** — when the flag is on, V1's metric-based runtime SDG tool is not registered.
+It declares the **ReAct** planner type (runs the ReAct3 engine).
 
 ---
 
@@ -323,7 +325,7 @@ V2 declares the **ReAct** planner type (runs the ReAct3 engine). V1 and V2 are *
 | Record a near-miss classification from a new source | [core/classification_review.go](core/classification_review.go) (recorder + candidate shape) → copy the producer→carrier→flush wiring in [traces/helpers.go](../traces/helpers.go) `detectApplicationType` and [flow_sources/traces_flow_source.go](flow_sources/traces_flow_source.go) `recordUncertainClassificationIfAny` → give each new guard its own `ReasonCode` |
 | Debug a missing edge | confirm both endpoint nodes exist with correct unique_key → check source priority in [flow_sources/edge_priority.go](flow_sources/edge_priority.go) → check tombstone state (`is_active`) |
 | Debug a stuck/slow build | [queue/consumer.go](queue/consumer.go) (lock state) → BuildGraphs phase logs in [core/service.go:570](core/service.go#L570) → batch sizes in SaveNodes/SaveEdges |
-| Work on the LLM SDG V2 agent | [llm/llm-server/agents/agent_service_dependency_V2.go](../../../llm/llm-server/agents/agent_service_dependency_V2.go) → [tool_kg_traverse.go](../../../llm/llm-server/tools/tool_kg_traverse.go) → [TraverseDirectional:3463](core/service.go#L3463) |
+| Work on the LLM service dependency agent | [llm/llm-server/agents/agent_service_dependency.go](../../../llm/llm-server/agents/agent_service_dependency.go) → [tool_kg_traverse.go](../../../llm/llm-server/tools/tool_kg_traverse.go) → [TraverseDirectional:3463](core/service.go#L3463) |
 
 ---
 

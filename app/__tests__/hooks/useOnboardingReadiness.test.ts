@@ -125,9 +125,11 @@ describe('useOnboardingReadiness', () => {
     });
   });
 
-  // #41114: a webhook URL existing (even one GCP creates with zero user
-  // action) is not the same as anything having actually arrived on it.
-  describe('hasReceivedAlert — #41114', () => {
+  // #41114, scoped per provider as a follow-up (confirmed by QA): a webhook
+  // URL existing (even one GCP creates with zero user action) is not the
+  // same as anything having actually arrived on it — and one provider
+  // receiving events must not hide a sibling that has received nothing.
+  describe('alertReceivedByType — #41114', () => {
     const alertIntegration = { id: 'int-1', type: 'datadog_webhook', status: 'enabled', source: 'user' };
 
     it('is null when no alert-webhook integration is connected, without calling the lookup', async () => {
@@ -140,21 +142,21 @@ describe('useOnboardingReadiness', () => {
       await act(async () => {
         input = await result.current.refresh();
       });
-      expect(input?.hasReceivedAlert).toBeNull();
+      expect(input?.alertReceivedByType).toBeNull();
       expect(mockHasReceivedWebhookEvents).not.toHaveBeenCalled();
     });
 
     it('asks only for the connected alert-webhook rows, by id', async () => {
       mockGetAllAccount.mockResolvedValue(payload([awsAccount('acc-1')], [alertIntegration, { id: 'int-2', type: 'jira', status: 'enabled' }]));
       mockGetKnowledgeBases.mockResolvedValue({ data: [] });
-      mockHasReceivedWebhookEvents.mockResolvedValue(true);
+      mockHasReceivedWebhookEvents.mockResolvedValue(new Set(['int-1']));
       const { result } = renderHook(() => useOnboardingReadiness());
       await waitFor(() => expect(result.current.loading).toBe(false));
 
       expect(mockHasReceivedWebhookEvents).toHaveBeenCalledWith(['int-1']);
     });
 
-    it('is null when the lookup fails, not false — a connected signal must not read as unreceived on a flaky query', async () => {
+    it('is null when the lookup fails, not an empty map — a connected signal must not read as unreceived on a flaky query', async () => {
       mockGetAllAccount.mockResolvedValue(payload([awsAccount('acc-1')], [alertIntegration]));
       mockGetKnowledgeBases.mockResolvedValue({ data: [] });
       mockHasReceivedWebhookEvents.mockResolvedValue(undefined);
@@ -165,13 +167,13 @@ describe('useOnboardingReadiness', () => {
       await act(async () => {
         input = await result.current.refresh();
       });
-      expect(input?.hasReceivedAlert).toBeNull();
+      expect(input?.alertReceivedByType).toBeNull();
     });
 
-    it('is false when the lookup succeeds and finds nothing yet', async () => {
+    it("is false for a type whose rows the lookup's result set does not include", async () => {
       mockGetAllAccount.mockResolvedValue(payload([awsAccount('acc-1')], [alertIntegration]));
       mockGetKnowledgeBases.mockResolvedValue({ data: [] });
-      mockHasReceivedWebhookEvents.mockResolvedValue(false);
+      mockHasReceivedWebhookEvents.mockResolvedValue(new Set());
       const { result } = renderHook(() => useOnboardingReadiness());
       await waitFor(() => expect(result.current.loading).toBe(false));
 
@@ -179,13 +181,13 @@ describe('useOnboardingReadiness', () => {
       await act(async () => {
         input = await result.current.refresh();
       });
-      expect(input?.hasReceivedAlert).toBe(false);
+      expect(input?.alertReceivedByType).toEqual({ datadog_webhook: false });
     });
 
-    it('is true when the lookup finds at least one event', async () => {
+    it('is true for a type whose row id is in the result set', async () => {
       mockGetAllAccount.mockResolvedValue(payload([awsAccount('acc-1')], [alertIntegration]));
       mockGetKnowledgeBases.mockResolvedValue({ data: [] });
-      mockHasReceivedWebhookEvents.mockResolvedValue(true);
+      mockHasReceivedWebhookEvents.mockResolvedValue(new Set(['int-1']));
       const { result } = renderHook(() => useOnboardingReadiness());
       await waitFor(() => expect(result.current.loading).toBe(false));
 
@@ -193,7 +195,23 @@ describe('useOnboardingReadiness', () => {
       await act(async () => {
         input = await result.current.refresh();
       });
-      expect(input?.hasReceivedAlert).toBe(true);
+      expect(input?.alertReceivedByType).toEqual({ datadog_webhook: true });
+    });
+
+    it('keeps two different alert providers independent — one receiving events does not mask a silent sibling', async () => {
+      const zendutyIntegration = { id: 'int-2', type: 'zenduty_webhook', status: 'enabled', source: 'user' };
+      mockGetAllAccount.mockResolvedValue(payload([awsAccount('acc-1')], [alertIntegration, zendutyIntegration]));
+      mockGetKnowledgeBases.mockResolvedValue({ data: [] });
+      // Only Datadog's row id comes back as having received anything.
+      mockHasReceivedWebhookEvents.mockResolvedValue(new Set(['int-1']));
+      const { result } = renderHook(() => useOnboardingReadiness());
+      await waitFor(() => expect(result.current.loading).toBe(false));
+
+      let input: Awaited<ReturnType<typeof result.current.refresh>>;
+      await act(async () => {
+        input = await result.current.refresh();
+      });
+      expect(input?.alertReceivedByType).toEqual({ datadog_webhook: true, zenduty_webhook: false });
     });
   });
 

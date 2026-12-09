@@ -100,9 +100,12 @@ const transformIntegrationToLegacyFormat = (integration) => {
     url: getConfigValue('url'),
     username: getConfigValue('username'),
     auth_type: getConfigValue('auth_type'),
+    app_id: getConfigValue('app_id'),
     projects: getConfigValue('projects') ? JSON.parse(getConfigValue('projects')) : null,
     priorities: getConfigValue('priorities') ? JSON.parse(getConfigValue('priorities')) : null,
     users: getConfigValue('users') ? JSON.parse(getConfigValue('users')) : null,
+    // GitLab: optional group that scopes user sync (required on gitlab.com).
+    group: getConfigValue('group'),
     sync_knowledge_base: getConfigValue('sync_knowledge_base') === 'true',
     rca_writeback_enabled: getConfigValue('rca_writeback_enabled') === 'true',
     last_connected: getConfigValue('last_connected') || integration.updated_at,
@@ -335,20 +338,25 @@ const apiIntegrations = {
     }
   },
 
-  // Tenant-wide "has anything ever arrived" check for the Setup Center's
-  // alerts item — whether ANY of the given alert-webhook integrations has
-  // received at least one event. One aggregate call across every id, not a
-  // per-row Activity Log fetch. Unlike listWebhookEvents, a failed lookup
-  // must stay distinguishable from a real zero (`undefined` vs `false`), so
-  // Setup never downgrades a connected signal to "waiting" on a query that
-  // simply errored.
+  // Per-integration "has anything ever arrived" check for the Setup Center's
+  // alerts item — which of the given alert-webhook integrations has received
+  // at least one event, not just whether any one of them has. One aggregate
+  // call across every id, grouped by integration_id, not a per-row Activity
+  // Log fetch and not a single tenant-wide count: a flat tenant-wide count
+  // let any other working alert webhook (Alertmanager, Datadog, …) hide a
+  // provider — Zenduty included — that had never itself received anything
+  // (#41114 follow-up, confirmed by QA). Unlike listWebhookEvents, a failed
+  // lookup must stay distinguishable from a real zero (`undefined` vs an
+  // empty-of-this-id `Set`), so Setup never downgrades a connected signal to
+  // "waiting" on a query that simply errored.
   hasReceivedWebhookEvents: async function (integrationIds) {
     if (!Array.isArray(integrationIds) || integrationIds.length === 0) return undefined;
     const where = gqlStringify({ integration_id: { _in: integrationIds } });
     const HAS_RECEIVED_WEBHOOK_EVENTS = `
     query HasReceivedWebhookEvents {
-      total: integrations_aggregate_webhook_events(where: ${where}) {
+      byIntegration: integrations_aggregate_webhook_events(where: ${where}, group_by: ["integration_id"], columns: ["integration_id", "count"]) {
         rows {
+          integration_id
           count
         }
       }
@@ -357,8 +365,9 @@ const apiIntegrations = {
     try {
       const response = await queryGraphQL(HAS_RECEIVED_WEBHOOK_EVENTS, 'HasReceivedWebhookEvents', {});
       if (response?.data?.errors?.length) return undefined;
-      const count = response?.data?.data?.total?.rows?.[0]?.count;
-      return typeof count === 'number' ? count > 0 : undefined;
+      const rows = response?.data?.data?.byIntegration?.rows;
+      if (!Array.isArray(rows)) return undefined;
+      return new Set(rows.filter((r) => typeof r?.count === 'number' && r.count > 0).map((r) => r.integration_id));
     } catch (err) {
       console.log('failed to check webhook events-', err);
       return undefined;
@@ -479,6 +488,7 @@ const apiIntegrations = {
         options {
           label
           value
+          group
         }
         message
       }

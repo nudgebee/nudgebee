@@ -100,7 +100,7 @@ func TestDoApiServerActionRequestResponseJSON(t *testing.T) {
 			})
 			defer cleanup()
 
-			body, err := doApiServerActionRequest(newTriageToolContext("acc-7"), "/rpc/recommendation", "recommendations_apply", map[string]any{"object": map[string]any{}}, "recommendation_apply")
+			body, err := doApiServerActionRequest(newTriageToolContext("acc-7"), "/rpc/recommendation", "recommendations_apply", recommendationsExecuteKey, map[string]any{"object": map[string]any{}}, "recommendation_apply")
 			if tc.wantErr {
 				assert.Error(t, err)
 				assert.Empty(t, body)

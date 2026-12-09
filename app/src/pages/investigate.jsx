@@ -1,4 +1,4 @@
-import { Box, Typography, Tabs, Tab, Avatar, CircularProgress } from '@mui/material';
+import { Box, Typography, Tabs, Tab, CircularProgress } from '@mui/material';
 import { useRouter } from 'next/router';
 import { withAccountGuard } from '@shared/AccountGuard';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -18,7 +18,7 @@ import RunAutomationMenu from '@components/workflow/components/RunAutomationMenu
 import { finishEventPageBuild, findWorkflowSavedBySession, parseConversationPollResult } from '@components/workflow/aiBuildSession';
 import EventAutomationRunsList from '@components/workflow/components/EventAutomationRunsList';
 import apiWorkflow from '@api1/workflow';
-import { EditIcon, SparklesIconBG } from '@assets';
+import { EditIcon } from '@assets';
 import { getNubiIconUrl, useTenantBranding, getBrandTitle, toAssistantLabel, DEFAULT_TITLE } from '@hooks/useTenantBranding';
 import { useNubiGlobalChat } from '@context/NubiGlobalChatContext';
 import { Label } from '@ui/Label';
@@ -92,7 +92,6 @@ import apiAskNudgebee from '@api1/ask-nudgebee';
 import SignozDatadogLogCard from '@components/k8s/investigate/cards/SignozDatadogLogCard';
 import apiKubernetes1 from '@api1/kubernetes1';
 import { SUBJECT_STATUS, SUBJECT_TYPE, RESOLVABLE_ALERT_KEYS, RCA_STATUS } from '@data/investigateConstants';
-import { List } from '@ui/List';
 import ExecutePrometheus from '@components/k8s/investigate/cards/ExecutePrometheus';
 import GithubReview from '@components/k8s/investigate/cards/GithubReview';
 import GithubPRHistoryCard from '@components/k8s/investigate/cards/GithubPRHistoryCard';
@@ -123,7 +122,6 @@ import { describeAnalysisStage } from '@components/k8s/investigate/analysisStage
 import useRemediationRead, { remediationPanelsFor, remediationReadKeyFor, useStickyLoop } from '@components/k8s/investigate/useRemediationRead';
 import { useFeatureAccess } from '@hooks/useFeatureAccess';
 import { podDetailsFromEvidence } from '@components/k8s/investigate/podFacts';
-import { uniqueInsightLines } from '@components/k8s/investigate/insightLines';
 import { placeByFinding } from '@components/k8s/investigate/cardOrder';
 import { showsStoredRuleGraph } from '@components/k8s/investigate/storedRuleGraph';
 import EventAlertControlsSection from '@components/k8s/investigate/EventAlertControlsSection';
@@ -132,6 +130,7 @@ import CloudTrailEventCard from '@components/cloudaccount/investigate/cards/Clou
 import EventBridgeEventCard from '@components/cloudaccount/investigate/cards/EventBridgeEventCard';
 import SpendTrendChartCard from '@components/k8s/investigate/cards/SpendTrendChartCard';
 import SpendBreakdownChartCard from '@components/k8s/investigate/cards/SpendBreakdownChartCard';
+import SpendAnomalyFactsCard from '@components/cloudaccount/investigate/cards/SpendAnomalyFactsCard';
 import KnowledgeBaseCard from '@components/k8s/investigate/cards/KnowledgeBaseCard';
 import CloudWatchAlarmEventCard from '@components/cloudaccount/investigate/cards/CloudWatchAlarmEventCard';
 import CloudWatchLogCard from '@components/cloudaccount/investigate/cards/CloudWatchLogCard';
@@ -349,7 +348,6 @@ const Investigate = () => {
   const { id, autoInvestigate: k8sAutoInvestigate = 'false' } = router.query;
   const { startGeneration, cancelGeneration } = useCardGeneration();
   const isMountedRef = useRef(true);
-  const pendingTimeoutsRef = useRef([]);
   // Latest-ref so card callbacks wired once (at card generation) always invoke
   // the current handleGenerateRCA closure instead of a stale render's row/state.
   // Assigned below, right after handleGenerateRCA is defined.
@@ -358,20 +356,11 @@ const Investigate = () => {
   const { assistantName, baseTitle } = useTenantBranding();
   const { openWithContext: openNubiChat } = useNubiGlobalChat();
 
-  // Track timeouts for cleanup
-  const trackTimeout = useCallback((fn, delay) => {
-    const id = setTimeout(fn, delay);
-    pendingTimeoutsRef.current.push(id);
-    return id;
-  }, []);
-
-  // Cleanup all tracked timeouts and mark unmounted
+  // Mark unmounted
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      pendingTimeoutsRef.current.forEach((id) => clearTimeout(id));
-      pendingTimeoutsRef.current = [];
     };
   }, []);
 
@@ -393,8 +382,8 @@ const Investigate = () => {
           format_source: response.format_source,
           generated_at: response.generated_at,
         };
-        card.insightData = card.insightData.filter((i) => i.message !== 'RCA is underway — check back shortly for results');
-        card.insightData.push({ message: 'RCA report is ready', severity: 'Info' });
+        card.insightData = card.insightData.filter((i) => i.message !== 'Postmortem is underway — check back shortly for results');
+        card.insightData.push({ message: 'Postmortem is ready', severity: 'Info' });
       } else if (status === RCA_STATUS.FAILED) {
         card.rcaData = {
           ...response,
@@ -403,9 +392,9 @@ const Investigate = () => {
           analysis: response.analysis,
           generated_at: response.generated_at,
         };
-        card.insightData = card.insightData.filter((i) => i.message !== 'RCA is underway — check back shortly for results');
+        card.insightData = card.insightData.filter((i) => i.message !== 'Postmortem is underway — check back shortly for results');
         card.insightData.push({
-          message: response.status_reason || 'RCA hit a snag — try re-triggering or check back later',
+          message: response.status_reason || 'Postmortem hit a snag — try re-triggering or check back later',
           severity: 'Error',
         });
       }
@@ -415,9 +404,9 @@ const Investigate = () => {
     });
 
     if (status === RCA_STATUS.COMPLETED) {
-      snackbar.success('Root cause analysis is ready.');
+      snackbar.success('Postmortem is ready.');
     } else if (status === RCA_STATUS.FAILED) {
-      snackbar.error('Root cause analysis failed. Try re-triggering it.');
+      snackbar.error('Postmortem failed. Try re-triggering it.');
     }
   }, []);
   const {
@@ -491,7 +480,6 @@ const Investigate = () => {
     start_at: '',
   });
   const [othersData, setOthersData] = useState([]);
-  const [insightData, setInsightData] = useState([]);
   const [podDetails, setPodDetails] = useState({});
   const [isTicketCreateFormOpen, setIsTicketCreateFormOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -907,21 +895,12 @@ const Investigate = () => {
     };
 
     // Process all evidences
-    const processedInsights = [];
     for (const e of data.evidences ?? []) {
       if (isCloud && data.labels) {
         // Cloud: skip processAlertLabels if data.labels already set
       } else {
         processAlertLabels(e);
       }
-      // Cloud: extract insights during load
-      if (isCloud && e.insight && e.insight.length > 0) {
-        processedInsights.push(...e.insight);
-      }
-    }
-
-    if (isCloud && processedInsights.length > 0) {
-      setInsightData(processedInsights);
     }
 
     setRow(data);
@@ -1217,9 +1196,13 @@ const Investigate = () => {
 
       // The incident card leads: it answers "what is this and what caused it", which is
       // the question the page is opened to answer. The timeline is supporting evidence.
-      const impactCard = new ImpactCard(row);
-      if (await impactCard.canRenderContent()) {
-        dynamicCards.push(impactCard);
+      // A whole cloud account (a spend anomaly) is never on the service map, so there the
+      // card could only ever say the impact is unknown.
+      if (row.subject_type !== SUBJECT_TYPE.CLOUD_ACCOUNT) {
+        const impactCard = new ImpactCard(row);
+        if (await impactCard.canRenderContent()) {
+          dynamicCards.push(impactCard);
+        }
       }
 
       const card = new TimelineCard(row);
@@ -1459,6 +1442,14 @@ const Investigate = () => {
           }
         }
 
+        // A cloud spend anomaly's facts: drawn first, ahead of its tables. The
+        // detector stores them last, where chat notifications (which show the
+        // first few evidences) leave them out.
+        if (isCloud && d?.type === 'spend_anomaly_facts') {
+          const card = new SpendAnomalyFactsCard(d, row, i);
+          if (await card.canRenderContent()) dynamicCards.unshift(card);
+        }
+
         // Table name handling
         const tableName = d?.data?.table_name || '';
         const tableNames = isK8s ? K8S_TABLE_NAMES : CLOUD_TABLE_NAMES;
@@ -1594,14 +1585,6 @@ const Investigate = () => {
         setOthersData(othersData);
         const details = podDetailsFromEvidence(row?.evidences);
         if (details) setPodDetails(details);
-        const insights = (row?.evidences || [])?.reduce((allInsights, evidence) => {
-          const messages = evidence.insight?.filter((insight) => insight.severity === 'Critical').map((insight) => insight.message);
-          if (messages) {
-            allInsights.push(messages);
-          }
-          return allInsights;
-        }, []);
-        setInsightData(uniqueInsightLines(insights.flat()));
       } catch (error) {
         if (!abortController?.signal?.aborted) console.error(error);
       }
@@ -1647,25 +1630,6 @@ const Investigate = () => {
     setOpenResolveComponentId(null);
     refetchEventResolutions();
   }, [refetchEventResolutions]);
-
-  const handleInsightClick = (text) => {
-    const tasksCards = matchedOptions.filter((option) => option?.id !== 'AskAiCard' && option?.id !== 'RCACard');
-    const filteredIndex = tasksCards.findIndex((item) => {
-      const criticalMessage = (item?.highlightsData || item?.insightData || []).find((entry) => entry.message === text);
-      return criticalMessage !== undefined;
-    });
-
-    if (filteredIndex !== -1) {
-      setTabValue(1);
-      handleCardClick(getCardKey(tasksCards[filteredIndex]));
-      trackTimeout(() => {
-        const cardElement = document.querySelector(`[data-card-index="${filteredIndex}"]`);
-        if (cardElement) {
-          cardElement.scrollIntoView({ behavior: 'smooth', block: 'start', inline: 'nearest' });
-        }
-      }, 200);
-    }
-  };
 
   const handlePodClick = async () => {
     const accountId = row?.cloud_account_id || router.query.accountId;
@@ -1729,7 +1693,6 @@ const Investigate = () => {
     stopRcaPolling();
     setRow({});
     setIsRenderInvestigationCard(!showDemoMessage);
-    setInsightData([]);
     setPodDetails({});
     setOthersData([]);
     setLoading(false);
@@ -1813,7 +1776,7 @@ const Investigate = () => {
               format_source: response.format_source,
               generated_at: response.generated_at,
             };
-            rcaCard.insightData = [{ message: 'RCA report is ready', severity: 'Info' }];
+            rcaCard.insightData = [{ message: 'Postmortem is ready', severity: 'Info' }];
           } else if (responseStatus === RCA_STATUS.FAILED) {
             rcaCard.rcaData = {
               ...response,
@@ -1823,12 +1786,12 @@ const Investigate = () => {
               generated_at: response.generated_at,
             };
             rcaCard.insightData = [
-              { message: response.status_reason || 'RCA hit a snag — try re-triggering or check back later', severity: 'Error' },
+              { message: response.status_reason || 'Postmortem hit a snag — try re-triggering or check back later', severity: 'Error' },
             ];
           } else {
             // IN_PROGRESS — start polling
             rcaCard.rcaData = { ...response, status: RCA_STATUS.IN_PROGRESS };
-            rcaCard.insightData = [{ message: 'RCA is underway — check back shortly for results', severity: 'Info' }];
+            rcaCard.insightData = [{ message: 'Postmortem is underway — check back shortly for results', severity: 'Info' }];
             startRcaPolling();
           }
 
@@ -1849,8 +1812,8 @@ const Investigate = () => {
         }
       })
       .catch((err) => {
-        console.error('Failed to generate RCA', { id, accountId: router.query.accountId, err });
-        snackbar.error('Failed to generate RCA. Try again.');
+        console.error('Failed to generate postmortem', { id, accountId: router.query.accountId, err });
+        snackbar.error('Failed to generate the postmortem. Try again.');
       });
   };
   handleGenerateRCARef.current = handleGenerateRCA;
@@ -1876,14 +1839,15 @@ const Investigate = () => {
   // bar is now a signpost to this tab, so excluding it only hid the most direct fix from the one
   // place that claims to list them all — and undercounted the badge with it. It still renders under
   // its diff too; both open the same modal.
-  const shouldShowResolveButton = (option) => cardOffersAction(option) && hasWriteAccess(router.query.accountId);
-
-  const remediationRows = matchedOptions.filter(shouldShowResolveButton);
+  const remediationRows = useMemo(
+    () => matchedOptions.filter((option) => cardOffersAction(option) && hasWriteAccess(router.query.accountId)),
+    [matchedOptions, router.query.accountId]
+  );
 
   // The assistant's saved plan, held here so the tab can count its actions before the tab is opened.
   // The page is its one owner: it reads the saved plan when the analysis completes or is refreshed
   // (a read never generates one), and the panel reports a plan it generates through onPlanChange.
-  const askAiCard = matchedOptions.find((option) => option?.id === 'AskAiCard');
+  const askAiCard = useMemo(() => matchedOptions.find((option) => option?.id === 'AskAiCard'), [matchedOptions]);
   const remediationEventId = row?.id || router.query.id;
   const remediationAccountId = row?.cloud_account_id || router.query.accountId;
   // Names the analysis the plan belongs to; '' until that analysis is complete, which is also when
@@ -2176,12 +2140,11 @@ const Investigate = () => {
   }, [eventResolutions, matchedOptions]);
 
   const aiAnalysisFeedback = () => {
-    const askAiCardObject = matchedOptions.find((option) => option?.id === 'AskAiCard');
     return (
       <>
-        {row?.id && matchedOptions.some((option) => option?.id === 'AskAiCard') && (
+        {row?.id && askAiCard && (
           <Box sx={{ display: 'flex', gap: 'var(--ds-space-6)', justifyContent: 'space-between' }}>
-            {askAiCardObject?.isCompleted() && (
+            {askAiCard?.isCompleted() && (
               <Box
                 sx={{
                   display: 'flex',
@@ -2241,14 +2204,17 @@ const Investigate = () => {
     };
   }, [showTrendChart]);
 
-  const showReferenceLinks = () => {
+  const referenceLinks = useMemo(() => {
     const evidences = row?.evidences || [];
-    const referenceLinks = evidences
+    return evidences
       ?.map((e, i) => ({
         title: e?.additional_info?.title || e?.additional_info?.action_name || `Reference ${i}`,
         url: e?.additional_info?.reference_url,
       }))
       .filter((f) => f.url);
+  }, [row?.evidences]);
+
+  const showReferenceLinks = () => {
     if (referenceLinks.length) {
       return (
         <Box sx={{ mt: ds.space[4] }}>
@@ -2557,7 +2523,7 @@ const Investigate = () => {
                               value={1}
                             />
                             {!isGeneratingCards && matchedOptions.some((option) => option?.id === 'RCACard') && (
-                              <Tab label='RCA Report' {...a11yProps(2)} value={2} />
+                              <Tab label='Postmortem' {...a11yProps(2)} value={2} />
                             )}
                             {/* One home for acting on the event. Every way of fixing it lives here —
                                 known fixes, the generated plan, automations — instead of being spread
@@ -2655,7 +2621,7 @@ const Investigate = () => {
                               </Box>
                             ) : null}
                           </Box>
-                          {/* Generate RCA */}
+                          {/* Postmortem */}
                           {hasWriteAccess(router.query.accountId) && generateRcaVisible ? (
                             <Box sx={{ mr: 'var(--ds-space-2)' }}>
                               <Button
@@ -2665,7 +2631,7 @@ const Investigate = () => {
                                 disabled={!generateRcaVisible || isRcaPolling}
                                 data-testid='generate-rca-btn'
                               >
-                                {isRcaPolling ? 'Generating RCA...' : 'Generate RCA'}
+                                {isRcaPolling ? 'Generating postmortem...' : 'Postmortem'}
                               </Button>
                             </Box>
                           ) : null}
@@ -2851,50 +2817,7 @@ const Investigate = () => {
                                 </Box>
                               );
                             })()}
-                          {loading ? (
-                            <ConversationLoader label='Loading the alert' />
-                          ) : (
-                            insightData.length > 0 && (
-                              <Box>
-                                <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-1)', mb: 'var(--ds-space-1)' }}>
-                                  <Avatar
-                                    sx={{
-                                      width: ds.space.mul(1, 5),
-                                      borderRadius: 0,
-                                      height: ds.space.mul(1, 5),
-                                      flexShrink: 0,
-                                      bgcolor: 'transparent',
-                                    }}
-                                  >
-                                    <SafeIcon src={SparklesIconBG} alt='start-icon' width={20} height={20} priority={true} />
-                                  </Avatar>
-                                  <Typography
-                                    sx={{
-                                      color: ds.gray[700],
-                                      fontSize: 'var(--ds-text-title)',
-                                      fontWeight: 'var(--ds-font-weight-semibold)',
-                                      lineHeight: 'normal',
-                                    }}
-                                  >
-                                    Insights
-                                  </Typography>
-                                </Box>
-                                <List
-                                  items={
-                                    isCloud
-                                      ? insightData.map((item) => (typeof item === 'string' ? item : item?.message)).filter(Boolean)
-                                      : insightData
-                                  }
-                                  bordered={false}
-                                  divider='none'
-                                  bullet
-                                  lineClamp={1}
-                                  truncate={{ show: 3, label: 'Show more ({n})', collapseLabel: 'Show less' }}
-                                  onItemClick={handleInsightClick}
-                                />
-                              </Box>
-                            )
-                          )}
+                          {loading && <ConversationLoader label='Loading the alert' />}
                           {matchedOptions
                             .filter((option) => option?.id === 'AskAiCard')
                             .map((option) => (
@@ -2954,7 +2877,7 @@ const Investigate = () => {
                                     ...(draft ? { draft } : {}),
                                   })
                                 }
-                                // The page's own re-run of this event's investigation (the refresh button by Generate RCA).
+                                // The page's own re-run of this event's investigation (the refresh button by Postmortem).
                                 onReinvestigate={
                                   hasWriteAccess(router.query.accountId) && askAiCard?.refreshInvestigation
                                     ? () => askAiCard.refreshInvestigation()

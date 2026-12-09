@@ -298,6 +298,11 @@ func CreateCustomAgent(context *security.RequestContext, accountId string, agent
 	if agent.SystemPrompt == "" {
 		return AgentDto{}, errors.New("agent.system_prompt is required")
 	}
+	if !extensionManaged(agent.Config) {
+		if err := validateCustomAgentPrompt(agent.SystemPrompt, "", agentToolNames(accountId, agent.Tools), agent.SystemPromptVariables); err != nil {
+			return AgentDto{}, err
+		}
+	}
 
 	agent.Id = uuid.NewString()
 	agent.Type = AgentTypeCustom
@@ -328,6 +333,13 @@ func CreateCustomAgent(context *security.RequestContext, accountId string, agent
 	}
 
 	agentConfigJson := []byte("{}")
+	if len(agent.Config) > 0 {
+		agentConfigJson, err = common.MarshalJson(agent.Config)
+		if err != nil {
+			getLogger(context).Error("agent: failed to marshal agent config", "error", err)
+			return AgentDto{}, err
+		}
+	}
 	systemPromptVariablesJson := []byte("[]")
 	if len(agent.SystemPromptVariables) > 0 {
 		systemPromptVariablesJson, err = common.MarshalJson(agent.SystemPromptVariables)
@@ -813,6 +825,22 @@ func UpdateCustomAgent(context *security.RequestContext, accountId string, agent
 				"agent_id", originalAgent.Id,
 				"name", originalAgent.Name,
 				"status", originalAgent.Status)
+		}
+
+		if agent.SystemPrompt != nil && errOriginal == nil && !extensionManaged(originalAgent.Config) && !extensionManaged(agent.Config) {
+			// The tool_usage check needs the tool list; a request that leaves
+			// tools unchanged is checked against the stored ones.
+			tools := agent.Tools
+			if tools == nil {
+				tools = originalAgent.Tools
+			}
+			variables := agent.SystemPromptVariables
+			if len(variables) == 0 { // an empty list leaves the stored one unchanged
+				variables = originalAgent.SystemPromptVariables
+			}
+			if err := validateCustomAgentPrompt(*agent.SystemPrompt, originalAgent.SystemPrompt, agentToolNames(accountId, tools), variables); err != nil {
+				return AgentUpdateDto{}, err
+			}
 		}
 
 		// Build the update query and arguments

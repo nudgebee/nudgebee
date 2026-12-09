@@ -9,6 +9,7 @@ import (
 	"nudgebee/llm/events"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // buildEvidencesRow marshals evidence blocks into the row shape
@@ -315,4 +316,48 @@ func TestProcessRowWithMessages_LogCoverageNote(t *testing.T) {
 		ev := processedEvidence(t, EventsExecuteTool{FullEvidence: true}.processRowWithMessages(row, 0, 1, nil))
 		assert.Empty(t, ev.LogCoverageNote)
 	})
+}
+
+// sl1DeviceMetricsBlock is api-server's sl1_device_metrics card as stored: a json
+// card whose data string holds {"data": OutputMetricQuery}, labelled for the
+// metrics chart, with one insight line per metric. Device names are synthetic.
+func sl1DeviceMetricsBlock(t *testing.T) map[string]any {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{"data": map[string]any{"results": []any{map[string]any{
+		"query_key": "CPU Overall Usage %",
+		"query":     "sl1 device 1294 · Linux: CPU Performance / CPU Overall Usage %",
+		"payload": []any{map[string]any{
+			"metric":     map[string]any{"__name__": "CPU Overall Usage %", "app": "Linux: CPU Performance", "device": "web-01", "sl1_device_id": "1294", "index": "0", "unit": "%"},
+			"timestamps": []int64{1793641200, 1793641500, 1793641800},
+			"values":     []float64{40, 92, 81},
+		}},
+	}}}})
+	require.NoError(t, err)
+	return map[string]any{
+		"type":   "json",
+		"format": "json",
+		"data":   string(data),
+		"additional_info": map[string]any{
+			"title": "SL1 device metrics", "action_name": "sl1_device_metrics", "actual_action_name": "metrics",
+		},
+		"insight": []any{map[string]any{
+			"message":  "SL1 CPU Overall Usage % on web-01: latest 81.0%, avg 71.0%, max 92.0% (17:40–17:50 UTC)",
+			"severity": "Info",
+		}},
+		"metadata": map[string]any{"query-result-version": "1.0", "query": map[string]any{"provider": "sciencelogic", "sl1_device_id": "1294"}},
+	}
+}
+
+// The SL1 device-metrics card must survive into the investigation evidence with
+// its insight line and series; api-server writes it, llm-server reads it.
+func TestProcessRowWithMessages_SL1DeviceMetricsCardReachesOthers(t *testing.T) {
+	ev := processedEvidence(t, EventsExecuteTool{}.processRowWithMessages(buildEvidencesRow(t, []map[string]any{sl1DeviceMetricsBlock(t)}), 0, 1, nil))
+	require.Len(t, ev.Others, 1)
+	other := ev.Others[0]
+	require.Len(t, other.Insight, 1)
+	assert.Contains(t, other.Insight[0].Message, "latest 81.0%")
+	raw, err := json.Marshal(other.Data)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"values":[40,92,81]`)
+	assert.Contains(t, string(raw), `"sl1_device_id":"1294"`)
 }

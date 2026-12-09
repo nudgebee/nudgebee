@@ -51,7 +51,9 @@ class ThresholdSuggestionCard {
         message = 'This alert appears broken — consider investigating or disabling it.';
         severity = 'Warning';
       } else if (recType === 'review_alert') {
-        message = 'This alert fires on normal behavior — the alert definition itself needs review, not just the threshold.';
+        // Review covers a rule stuck at a failure bound and one judged from firing history alone, not only one
+        // that fires on normal behaviour, so the headline does not say which (#44095); the reason below does.
+        message = "This alert's rule needs review — changing its threshold alone would not fix it.";
         severity = 'Warning';
       } else if (recType === 'not_eligible') {
         message = result.suggestion?.reason || 'This alert has no threshold to tune.';

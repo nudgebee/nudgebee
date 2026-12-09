@@ -53,6 +53,9 @@ func workflowCallAccount(ctx core.NbToolContext, input core.NBToolCallRequest) (
 	if id == "" {
 		return ctx.AccountId, nil
 	}
+	if err := CheckCrossAccount(ctx.Ctx, ctx.AccountId, id); err != nil {
+		return "", fmt.Errorf("account_id %q: %w", id, err)
+	}
 	if ctx.Ctx == nil || ctx.Ctx.GetSecurityContext() == nil ||
 		!ctx.Ctx.GetSecurityContext().CanReadAccountData(id, workflowsModule) {
 		return "", fmt.Errorf("account_id %q is not an account whose automations you can access; "+
@@ -117,6 +120,14 @@ const otherAccountsNote = "Automations under other_accounts belong to another ac
 // row shaped by project for its own account. It never fails the listing: a
 // problem comes back as a note, since the conversation's own account answered.
 func otherWorkflowAccounts(ctx core.NbToolContext, path string, project func(raw []byte, accountID string) []byte) (groups []workflowAccountGroup, total int, problem string) {
+	allowed, err := crossAccountAllowed(ctx.Ctx, ctx.AccountId)
+	if err != nil {
+		ctx.Ctx.GetLogger().Warn("workflow: cross-account setting unreadable; other accounts not searched", "error", err)
+		return nil, 0, "Other accounts could not be searched; only this conversation's account is shown."
+	}
+	if !allowed {
+		return nil, 0, ""
+	}
 	sc := ctx.Ctx.GetSecurityContext()
 	if userID := sc.GetUserId(); userID == "" || userID == uuid.Nil.String() {
 		// Whose accounts would be searched is the user's question; with no

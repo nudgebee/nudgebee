@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
@@ -153,6 +154,27 @@ const (
 // would hang the agent turn. Most automations dry-run in seconds; a workflow that
 // exceeds this is reported as "still running" rather than blocking indefinitely.
 const dryRunTimeout = 3 * time.Minute
+
+// AIWorkflowDryRunFeature is the tenant flag that lets the AI assistant dry-run an
+// automation (#42752). runbook-server enforces it; llm-server only uses it to
+// stop offering the dry-run tools where they would be refused.
+const AIWorkflowDryRunFeature = "AI_WORKFLOW_DRY_RUN"
+
+// AIDryRunEnabled reports whether the request's tenant lets the AI assistant dry-run.
+// Fails closed. A var so tests can stub it.
+var AIDryRunEnabled = func(ctx *security.RequestContext) bool {
+	tenantId := ctx.GetSecurityContext().GetTenantId()
+	if tenantId == "" {
+		return false
+	}
+	on, err := common.IsFeatureEnabled(AIWorkflowDryRunFeature, tenantId)
+	if err != nil {
+		ctx.GetLogger().Warn("workflow: unable to read the AI dry-run feature flag, treating as off",
+			"feature", AIWorkflowDryRunFeature, "tenant_id", tenantId, "error", err)
+		return false
+	}
+	return on
+}
 
 func getRunbookServerURL(path string) string {
 	url := strings.TrimSpace(config.Config.WorkflowServerEndpoint)
@@ -1805,11 +1827,11 @@ func (t WorkflowConfigSaveTool) Call(ctx core.NbToolContext, input core.NBToolCa
 
 // --- Workflow Dry-Run Tool ---
 
-// WorkflowDryRunTool executes an automation against the runbook engine WITHOUT
-// persisting external side effects, so the agent can prove a workflow works and
-// ground failure diagnosis in real task-level errors. It is classified `create`
-// so the executor gates it behind explicit user approval — dry-run is not assumed
-// to be free of side effects.
+// WorkflowDryRunTool executes an automation against the runbook engine so the
+// agent can prove a workflow works and ground failure diagnosis in real
+// task-level errors. Most tasks do not honour dry-run and reach external
+// systems as in a real run. It is classified `create` so the executor gates it
+// behind explicit user approval.
 type WorkflowDryRunTool struct {
 	// accountId is the conversation's account; Call dry-runs on the one a call
 	// names (account_id), else this one.
@@ -1825,7 +1847,7 @@ func (t WorkflowDryRunTool) RequestedAccountID(toolInput string) string {
 func (t WorkflowDryRunTool) Name() string             { return ToolWorkflowDryRun }
 func (t WorkflowDryRunTool) GetType() core.NBToolType { return core.NBToolTypeTool }
 func (t WorkflowDryRunTool) Description() string {
-	return "Dry-runs an automation: executes its tasks against the engine without persisting external side effects, returning per-task status and errors. Use it to verify an automation works and to diagnose why a run failed. Provide either an automation `id` or a raw `definition`; pass account_id for an automation listed under other_accounts."
+	return "Dry-runs an automation: runs its tasks and returns per-task status and errors; most tasks still change external systems, as in a real run. Use it to verify an automation works and to diagnose why a run failed. To read an automation's steps, use workflow_get. Provide either an automation `id` or a raw `definition`; pass account_id for an automation listed under other_accounts."
 }
 
 // InferToolRequestType classifies dry-run as create so it is gated behind user
@@ -1861,9 +1883,12 @@ func (t WorkflowDryRunTool) dryRun(ctx core.NbToolContext, input core.NBToolCall
 	userId := ctx.Ctx.GetSecurityContext().GetUserId()
 
 	definition := input.Arguments["definition"]
+	// id is the saved automation the dry run is of, sent with any definition.
+	// runbook-server gates a dry run of a saved automation as it does a real
+	// run, and needs the id to do so.
+	id, _ := input.Arguments["id"].(string)
 	if definition == nil {
-		id, ok := input.Arguments["id"].(string)
-		if !ok || id == "" {
+		if id == "" {
 			return core.NBToolResponse{}, errors.New("provide either `id` or `definition` to dry-run")
 		}
 		wfResp, err := DoRunbookRequest("GET", fmt.Sprintf("workflows/%s", id), nil, accountId, tenantId, userId)
@@ -1881,6 +1906,9 @@ func (t WorkflowDryRunTool) dryRun(ctx core.NbToolContext, input core.NBToolCall
 	}
 
 	body := map[string]any{"definition": definition}
+	if id != "" {
+		body["workflow_id"] = id
+	}
 	if inputs := input.Arguments["inputs"]; inputs != nil {
 		body["inputs"] = inputs
 	}
@@ -1899,6 +1927,13 @@ func (t WorkflowDryRunTool) dryRun(ctx core.NbToolContext, input core.NBToolCall
 				Type: core.NBToolResponseTypeText,
 			}, nil
 		}
+		name := "the composed automation"
+		if id != "" {
+			name = refusedAutomationName(ctx, ToolWorkflowDryRun, id)
+		}
+		if refused, ok := runNotStartedResponse(name, err); ok {
+			return refused, nil
+		}
 		return core.NBToolResponse{}, err
 	}
 	return core.NBToolResponse{Data: SummarizeDryRunResponse(resp), Type: core.NBToolResponseTypeJson}, nil
@@ -1906,13 +1941,19 @@ func (t WorkflowDryRunTool) dryRun(ctx core.NbToolContext, input core.NBToolCall
 
 // SummarizeDryRunResponse trims a DryRunWorkflowResponse to the fields the agent
 // needs to diagnose: overall status, top-level error, and per-task id/type/status/
-// error/rendered_params. Falls back to the raw body if the shape is unexpected.
+// error/rendered_params. It keeps the execution id, which the run record shows
+// (tool_workflow_run_record.go). Falls back to the raw body if the shape is
+// unexpected.
 func SummarizeDryRunResponse(resp []byte) string {
 	var dr map[string]interface{}
 	if err := json.Unmarshal(resp, &dr); err != nil {
 		return string(resp)
 	}
 	out := map[string]interface{}{"status": dr["status"]}
+	if e, ok := dr["execution_id"].(string); ok && e != "" {
+		out["execution_id"] = e
+		out["note"] = "dry run"
+	}
 	if e, ok := dr["error"]; ok && e != nil && e != "" {
 		out["error"] = e
 	}
@@ -2280,6 +2321,43 @@ func (t WorkflowResumeTool) Description() string {
 }
 func (t WorkflowResumeTool) InferToolRequestType(_ *security.RequestContext, _, _ string) (core.ToolRequestType, error) {
 	return core.ToolRequestTypeUpdate, nil
+}
+
+// ConfirmationQuestionFor says resuming turns the paused automation back on (was a generic "update cluster resources" card).
+func (t WorkflowResumeTool) ConfirmationQuestionFor(accountId, userId, toolInput string) string {
+	id, _ := confirmationArgs(toolInput)["id"].(string)
+	if id = strings.TrimSpace(id); id == "" {
+		return ""
+	}
+	automation := "with ID " + id
+	if name := automationName(accountId, userId, id); name != "" {
+		automation = fmt.Sprintf("%q (ID %s)", name, id)
+	}
+	return fmt.Sprintf("Turn the paused automation %s back on? Its schedule and event triggers will start running it again. This does not run it now.", automation)
+}
+
+// automationName reads the automation's name as userId, or "" when unreadable.
+// The AI-invocable list (automationForConfirmation) omits paused automations.
+func automationName(accountId, userId, id string) string {
+	if accountId == "" || userId == "" {
+		return ""
+	}
+	tenantId, err := resolveTenantForAccount(accountId)
+	if err != nil || tenantId == "" {
+		return ""
+	}
+	raw, err := DoRunbookRequest("GET", "workflows/"+url.PathEscape(id), nil, accountId, tenantId, userId)
+	if err != nil {
+		slog.Warn("workflow: automation name for the approval card not read, showing its id", "account_id", accountId, "workflow_id", id, "error", err)
+		return ""
+	}
+	var workflow struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(raw, &workflow) != nil {
+		return ""
+	}
+	return strings.TrimSpace(workflow.Name)
 }
 func (t WorkflowResumeTool) InputSchema() core.ToolSchema {
 	return core.ToolSchema{

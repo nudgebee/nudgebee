@@ -41,7 +41,7 @@ const SecurityView = `
 					r.status,
 					r.recommendation->>'image_name'::text as image,
 					COALESCE(v.vuln_id, r.recommendation ->>'VulnerabilityID')::text as vulnerability_id,
-					COALESCE(v.details->>'pkg_id', r.recommendation ->>'PkgID')::text as package_id,
+					COALESCE(r.recommendation ->>'PkgID', v.details->>'pkg_id')::text as package_id,
 					r.created_at as created_at,
 					r.updated_at as updated_at,
 					cr.workload_name,
@@ -63,14 +63,15 @@ const SecurityView = `
 					-- untrimmed precisely so the raw payload stays their source. Do not remove.
 					(CASE WHEN v.id IS NULL THEN r.recommendation
 						ELSE r.recommendation || jsonb_build_object(
-							'VulnerabilityID', v.vuln_id, 'PkgID', v.details->'pkg_id', 'PkgName', v.package_name,
+							'VulnerabilityID', v.vuln_id, 'PkgID', COALESCE(r.recommendation->'PkgID', v.details->'pkg_id'), 'PkgName', v.package_name,
 							'Severity', v.severity, 'CVSS', v.details->'cvss', 'Title', v.details->'title',
 							'Description', v.description, 'CweIDs', v.details->'cwe_ids', 'VendorIDs', v.details->'vendor_ids',
 							'References', v.details->'references', 'PrimaryURL', v.details->'primary_url',
 							'DataSource', v.details->'data_source', 'PublishedDate', v.details->'published_date',
 							'LastModifiedDate', v.details->'last_modified_date', 'Status', v.details->'status',
 							'SeveritySource', v.details->'severity_source', 'VendorSeverity', v.details->'vendor_severity',
-							'PkgIdentifier', v.details->'pkg_identifier', 'Layer', v.details->'layer')
+							'PkgIdentifier', COALESCE(r.recommendation->'PkgIdentifier', v.details->'pkg_identifier'),
+							'Layer', COALESCE(r.recommendation->'Layer', v.details->'layer'))
 					END)::varchar as recommendation,
 					r.rule_name as category
 			from

@@ -2,10 +2,13 @@ package observability
 
 import (
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"nudgebee/services/integrations"
 )
 
 func TestCubeAPMMetricRangeParams(t *testing.T) {
@@ -185,7 +188,7 @@ func TestCubeAPMMetadataQuery(t *testing.T) {
 
 func TestCubeAPMStatusError(t *testing.T) {
 	t.Run("401 names the field to fix", func(t *testing.T) {
-		err := cubeAPMStatusError(401, []byte("unauthorized"))
+		err := cubeAPMStatusError("http://cube:3140", 401, []byte("unauthorized"))
 		if !strings.Contains(err.Error(), "token") {
 			t.Errorf("error should point at the token: %v", err)
 		}
@@ -194,12 +197,26 @@ func TestCubeAPMStatusError(t *testing.T) {
 	// CubeAPM echoes the offending query back on a parse error, and an unbounded
 	// query string in a UI toast is unreadable.
 	t.Run("truncates a long body", func(t *testing.T) {
-		err := cubeAPMStatusError(400, []byte(strings.Repeat("x", 5000)))
+		err := cubeAPMStatusError("http://cube:3140", 400, []byte(strings.Repeat("x", 5000)))
 		if len(err.Error()) > 700 {
 			t.Errorf("error is %d chars; the body should be truncated", len(err.Error()))
 		}
 		if !strings.Contains(err.Error(), "…") {
 			t.Error("truncation should be marked with an ellipsis")
+		}
+	})
+
+	// A proxy or tunnel in front of an offline CubeAPM answers in its own shape,
+	// not CubeAPM's — most often on a 404 — and must be reported as unreachable
+	// rather than as a generic status or a CubeAPM-specific hint. #40604.
+	t.Run("HTML body is reported as unreachable, not a generic status", func(t *testing.T) {
+		const ngrokOfflinePage = `<!DOCTYPE html><html><body>ERR_NGROK_3200 The endpoint is offline.</body></html>`
+		err := cubeAPMStatusError("http://cube:3140", 404, []byte(ngrokOfflinePage))
+		if !errors.Is(err, integrations.ErrCubeAPMUnreachable) {
+			t.Errorf("error should wrap ErrCubeAPMUnreachable: %v", err)
+		}
+		if strings.Contains(err.Error(), "<html>") {
+			t.Errorf("error should not echo raw markup: %v", err)
 		}
 	})
 }

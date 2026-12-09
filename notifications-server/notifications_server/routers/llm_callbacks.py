@@ -189,6 +189,16 @@ def _lookup_team_id(tenant_id: str) -> Optional[str]:
     return None
 
 
+def _run_teams_handler(handler, payload, cached_entry, thread_ts):
+    """The Teams reply handlers block (an Azure AD token fetch, Bot Connector calls,
+    a database write), so they run off the main event loop like /msteams/events: a
+    sync BackgroundTask runs in the threadpool, the services are built in that
+    thread, and asyncio.run drives the handler in a loop confined to it."""
+    with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as common_service:
+        events_service = Events(common_service, slack_app, teams_app, None)
+        asyncio.run(handler(events_service, payload, cached_entry, thread_ts))
+
+
 def _validate_platform(cached_entry: dict, thread_ts: str):
     platform = cached_entry.get("platform", "slack")
     if platform == "slack" and not cached_entry.get("team_id"):
@@ -299,7 +309,7 @@ async def handle_llm_response(request: Request, background_tasks: BackgroundTask
                 raise HTTPException(status_code=400, detail=f"Unknown response type: {payload.type}")
 
             if platform == "ms_teams":
-                background_tasks.add_task(handler, payload, cached_entry, thread_ts)
+                background_tasks.add_task(_run_teams_handler, handler.__func__, payload, cached_entry, thread_ts)
             elif platform == "google_chat":
                 background_tasks.add_task(handler, payload, cached_entry, thread_ts)
             else:

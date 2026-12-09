@@ -101,6 +101,19 @@ const (
 	KeyDiskReadBytes      UtilisationKey = "disk_read_bytes"
 	KeyDiskWriteBytes     UtilisationKey = "disk_write_bytes"
 
+	// The disk forecast's keys. Each answers for ONE claim (the request's pvc_name) and
+	// only for an exact one: without a claim name they return no series, never the
+	// workload-name prefix match the other PVC keys fall back to. Each side is a max, as
+	// pvc_capacity_by_claim is: a volume moving between nodes briefly has two kubelet
+	// series, and a sum would double the capacity and cut the forecast's history.
+	//
+	// KeyPVCUsedCapacityRatio is used bytes over capacity bytes, as a ratio 0–1.
+	KeyPVCUsedCapacityRatio UtilisationKey = "pvc_used_capacity_ratio"
+	// KeyPVCCapacityGiB is the claim's capacity, in GiB.
+	KeyPVCCapacityGiB UtilisationKey = "pvc_capacity_gib"
+	// KeyPVCUsedGiB is the claim's used bytes, in GiB.
+	KeyPVCUsedGiB UtilisationKey = "pvc_used_gib"
+
 	// Self-hosted VM services: one series per service (node-agent `container_id`, e.g. /system.slice/ssh.service) on one VM.
 	KeyVMServiceCPUUsage    UtilisationKey = "vm_service_cpu_usage"
 	KeyVMServiceMemoryUsage UtilisationKey = "vm_service_memory_usage"
@@ -117,6 +130,17 @@ const (
 	KeyVMFleetMemTotal UtilisationKey = "vm_fleet_mem_total"
 	KeyVMFleetIdentity UtilisationKey = "vm_fleet_identity"
 	KeyVMFleetHostname UtilisationKey = "vm_fleet_hostname"
+
+	// CPU and memory of a VM or a Kubernetes node as a share of what it has, 0–100,
+	// for a store that reports percentages and no core count or memory total
+	// (ScienceLogic SL1); one series per node, never summed. Their own keys
+	// and their own unit: cpu_usage_line and memory_usage_line stay cores and bytes
+	// for every provider. Optional (optionalUtilisationKeys): a provider that does not
+	// answer them leaves them empty without a note.
+	KeyCPUUsagePercent    UtilisationKey = "cpu_usage_percent"
+	KeyMemoryUsagePercent UtilisationKey = "memory_usage_percent"
+	KeyVMFleetCPUPct      UtilisationKey = "vm_fleet_cpu_pct"
+	KeyVMFleetMemPct      UtilisationKey = "vm_fleet_mem_pct"
 
 	// Network.
 	KeyNetworkReceivePacket         UtilisationKey = "network_receive_packet"
@@ -231,6 +255,9 @@ var utilisationKeys = func() map[UtilisationKey]bool {
 		KeyPVCRequests,
 		KeyPVCUsedByClaim,
 		KeyPVCCapacityByClaim,
+		KeyPVCUsedCapacityRatio,
+		KeyPVCCapacityGiB,
+		KeyPVCUsedGiB,
 		KeyDiskTotal,
 		KeyDiskUsed,
 		KeyDiskReadBytes,
@@ -245,6 +272,10 @@ var utilisationKeys = func() map[UtilisationKey]bool {
 		KeyVMFleetMemTotal,
 		KeyVMFleetIdentity,
 		KeyVMFleetHostname,
+		KeyCPUUsagePercent,
+		KeyMemoryUsagePercent,
+		KeyVMFleetCPUPct,
+		KeyVMFleetMemPct,
 		KeyNetworkReceivePacket,
 		KeyNetworkTransmitPackets,
 		KeyNetworkUsage,
@@ -305,6 +336,15 @@ var utilisationKeys = func() map[UtilisationKey]bool {
 // isKnownUtilisationKey reports whether key is declared.
 func isKnownUtilisationKey(key string) bool {
 	return utilisationKeys[UtilisationKey(key)]
+}
+
+// optionalUtilisationKeys are asked for alongside other keys as a fallback; most providers
+// never answer them, and saying so would crowd out the reason a caller should see.
+var optionalUtilisationKeys = map[UtilisationKey]bool{
+	KeyCPUUsagePercent:    true,
+	KeyMemoryUsagePercent: true,
+	KeyVMFleetCPUPct:      true,
+	KeyVMFleetMemPct:      true,
 }
 
 // unknownUtilisationKeys returns the requested keys that are not declared, in request

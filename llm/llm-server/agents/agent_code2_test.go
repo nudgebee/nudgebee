@@ -40,6 +40,10 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	// Unit tests never read the dry-run flag from a database; tests that need it on set it.
+	tools.AIDryRunEnabled = func(*security.RequestContext) bool { return false }
+	// Cross-account access is on, as for a tenant with no flag row.
+	common.StubCrossAccountReader(func(string) (bool, error) { return true, nil })
 	os.Exit(m.Run())
 }
 

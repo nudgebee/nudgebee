@@ -11,6 +11,7 @@ import { Label } from '@ui/Label';
 import { Link } from '@ui/Link';
 import { Modal } from '@ui/Modal';
 import { Select } from '@ui/Select';
+import { Switch } from '@ui/Switch';
 import { ToggleGroup } from '@ui/ToggleGroup';
 import Tooltip from '@ui/Tooltip';
 import ThreeDotsMenu from '@ui/ThreeDotsMenu';
@@ -439,11 +440,14 @@ const SkillSourcesSection = ({ sources = [], skills = [], loading = false, onCha
   const [deleteSource, setDeleteSource] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [syncingId, setSyncingId] = useState(null);
+  const [autoSyncId, setAutoSyncId] = useState(null);
 
+  // With Auto sync off, Sync now applies the update shown (the reviewed
+  // commit), not whatever the branch points at by then.
   const handleSync = async (source) => {
     setSyncingId(source.id);
     try {
-      const response = await apiKnowledgeBase.syncSkillSource(source.id);
+      const response = await apiKnowledgeBase.syncSkillSource(source.id, source.auto_sync ? null : source.available_commit || null);
       if (response.errors && response.errors.length > 0) {
         snackbar.error(response.errors[0]?.message || 'Failed to sync the repository');
         return;
@@ -461,6 +465,28 @@ const SkillSourcesSection = ({ sources = [], skills = [], loading = false, onCha
     } finally {
       setSyncingId(null);
       onChanged?.();
+    }
+  };
+
+  const handleAutoSync = async (source, on) => {
+    setAutoSyncId(source.id);
+    try {
+      const response = await apiKnowledgeBase.setSkillSourceAutoSync(source.id, on);
+      if (response.errors && response.errors.length > 0) {
+        snackbar.error(response.errors[0]?.message || 'Failed to change Auto sync');
+        return;
+      }
+      snackbar.success(
+        on
+          ? `Auto sync is on for ${source.repo}: new commits apply on the next scheduled sync`
+          : `Auto sync is off for ${source.repo}: new commits wait for Sync now`
+      );
+      onChanged?.();
+    } catch (err) {
+      console.error('Error changing skill source auto sync:', err);
+      snackbar.error('An error occurred while changing Auto sync');
+    } finally {
+      setAutoSyncId(null);
     }
   };
 
@@ -531,7 +557,42 @@ const SkillSourcesSection = ({ sources = [], skills = [], loading = false, onCha
               {shortCommit(s.last_commit)}
             </Typography>
           )}
+          {!s.auto_sync && s.available_commit && (
+            <Box sx={{ mt: ds.space[1] }} data-testid='skill-source-update'>
+              <Label
+                text={`Update available: ${shortCommit(s.last_commit) || 'none'} → ${shortCommit(s.available_commit)}`}
+                textTransform='none'
+                tone='warning'
+              />
+              <Box sx={{ display: 'flex', gap: ds.space[2], mt: ds.space[1] }}>
+                {s.last_commit && (
+                  <Link href={`https://github.com/${s.repo}/compare/${s.last_commit}...${s.available_commit}`} openInNew>
+                    View changes
+                  </Link>
+                )}
+                <Button tone='link' size='sm' disabled={Boolean(syncingId) || s.status === 'syncing'} onClick={() => handleSync(s)}>
+                  Apply
+                </Button>
+              </Box>
+            </Box>
+          )}
         </Box>
+      ),
+    },
+    {
+      key: 'auto_sync',
+      label: 'Auto sync',
+      type: 'status',
+      render: (s) => (
+        <Switch
+          size='sm'
+          checked={Boolean(s.auto_sync)}
+          loading={autoSyncId === s.id}
+          disabled={Boolean(autoSyncId)}
+          onChange={(_, on) => handleAutoSync(s, on)}
+          aria-label={`Auto sync ${s.repo}`}
+          data-testid='skill-source-auto-sync'
+        />
       ),
     },
     {
@@ -600,7 +661,8 @@ const SkillSourcesSection = ({ sources = [], skills = [], loading = false, onCha
     <Box data-testid='skill-sources-section'>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: ds.space[3] }}>
         <Typography sx={{ fontSize: 'var(--ds-text-small)', color: 'var(--ds-gray-500)' }}>
-          Skills synced from GitHub repositories. Each folder with a SKILL.md becomes an organisation skill; edit it in the repository.
+          Skills synced from GitHub repositories. Each folder with a SKILL.md becomes an organisation skill; edit it in the repository. With Auto sync
+          off, new commits wait for you to review and apply them.
         </Typography>
         <Button tone='secondary' size='sm' onClick={() => setAddOpen(true)} data-testid='skill-source-add-btn'>
           Add repository

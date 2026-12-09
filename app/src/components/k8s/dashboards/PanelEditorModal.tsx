@@ -15,6 +15,7 @@ import { Form } from '@shared/forms/Form';
 import { ds } from '@utils/colors';
 import {
   isCommandDatasource,
+  isIntegrationDatasource,
   isKubernetesOnlyDatasource,
   KUBERNETES_ACCOUNT_KIND,
   type AccountOption,
@@ -37,6 +38,7 @@ import { isCompleteColumn, isSafeLinkUrl, panelColumnsOf, referencedColumns, set
 import { filterColumnsOf, savedFilterColumns } from './panelViewerFilters';
 import { accountPickerOptions, accountsOfTypes, deriveAccountTypes, panelScopeFromTypes, resolvePanelAccounts } from './panelAccounts';
 import { ES_PROVIDER, providerChoices, providerLabel, providerTypeOf, useEsIndexes, usePanelProviders } from './panelProviders';
+import { automaticLabel, integrationLabel, pinnableAccount, usePanelIntegrations } from './panelIntegrations';
 import FilterDropdown from '@ui/FilterDropdown';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import PanelProviderRow from './PanelProviderRow';
@@ -506,6 +508,22 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
     [providerEntries, draft?.provider]
   );
 
+  // An integration is linked to specific accounts, so one can be pinned only on a panel naming exactly one.
+  // Same scope inputs as resolvedDraft below, so the field and the saved panel cannot disagree.
+  const integrationAccount =
+    draft && draft.type !== 'text' ? pinnableAccount(panelScopeFromTypes(accountTypes, accountIds, accountOptions), draft.datasource) : '';
+  const { loading: integrationsLoading, integrations } = usePanelIntegrations(integrationAccount, draft?.datasource);
+  const integrationOptions = useMemo(() => {
+    const options = integrations.map((o) => ({ label: integrationLabel(o), value: o.id }));
+    // A saved pin stays visible after its integration is disabled or unlinked, so the author sees why the
+    // panel fails rather than a blank field — the same reason providerChoices keeps a declared provider.
+    const pinned = draft?.integration_id;
+    if (pinned && !integrationsLoading && !options.some((o) => o.value === pinned)) {
+      options.unshift({ label: 'No longer connected to this account', value: pinned });
+    }
+    return options;
+  }, [integrations, integrationsLoading, draft?.integration_id]);
+
   const targets = draft?.targets || [];
   const expr = targets[0]?.expr || '';
   // Every query, not just the first: a variable in query B is filled in (or
@@ -622,7 +640,14 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
     // different account type resolves an entirely different set — an AWS panel
     // holding a Kubernetes cluster's `prometheus` would name a provider none of
     // its accounts can serve. Back to the account default, which is always valid.
-    patch({ provider: undefined, provider_index: undefined });
+    // The integration likewise belonged to the old account.
+    patch({ provider: undefined, provider_index: undefined, integration_id: undefined });
+  };
+
+  /** A pinned integration is linked to the account it was chosen for, so another account starts from automatic. */
+  const changeAccountIds = (next: string[]) => {
+    setAccountIds(next);
+    patch({ integration_id: undefined });
   };
 
   /**
@@ -685,6 +710,8 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
             // the entity and command datasources.
             provider: undefined,
             provider_index: undefined,
+            // An integration of the old datasource's type cannot serve the new one.
+            integration_id: undefined,
             // A nudgebee panel is authored as a structured query, so it starts
             // from a working default rather than an empty one. The time column
             // only when the range is on: a table of standing state keeps one
@@ -853,6 +880,8 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
   const resolvedDraft: Panel = {
     ...draft,
     ...panelScopeFromTypes(accountTypes, accountIds, accountOptions),
+    // Only where it can apply — the server refuses a pin on a panel with more than one account.
+    integration_id: integrationAccount ? draft.integration_id || undefined : undefined,
     // Trimmed here, not as it is typed, so a unit like "req / s" can still be typed.
     ...(typeof draft.unit === 'string' ? { unit: draft.unit.trim() } : {}),
   };
@@ -982,7 +1011,7 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
                           groupIcon={renderProviderGroupIcon}
                           value={accountIds}
                           options={accountsForTypes}
-                          onChange={setAccountIds}
+                          onChange={changeAccountIds}
                           disabled={accountTypes.length === 0}
                           placeholder={accountTypes.length > 0 ? `All ${accountTypes.join(', ')} accounts` : 'Select…'}
                           id='panel-account-select'
@@ -1022,6 +1051,28 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
                             declared={draft.provider || ''}
                           />
                         </Stack>
+                      </Form.Field>
+                    )}
+                    {isIntegrationDatasource(draft.datasource) && (
+                      <Form.Field
+                        label='Integration'
+                        helperText={
+                          integrationAccount
+                            ? 'Which of this account’s integrations the query runs against. Leave empty for the automatic choice.'
+                            : 'Each account uses its own integration. Select a single account to choose one.'
+                        }
+                      >
+                        <Select
+                          value={draft.integration_id || ''}
+                          options={integrationOptions}
+                          onChange={(next) => patch({ integration_id: next || undefined })}
+                          // Disabled rather than hidden, like the Provider field: it keeps its place, and the
+                          // helper text says what would enable it.
+                          disabled={!integrationAccount}
+                          loading={integrationsLoading}
+                          placeholder={integrationAccount ? automaticLabel(integrations) : 'Automatic'}
+                          id='panel-integration-select'
+                        />
                       </Form.Field>
                     )}
                     {providerType && needsIndex && (

@@ -9,6 +9,7 @@ type PlaybookEvent struct {
 	EventId     string            `json:"event_id"`
 	Name        string            `json:"name"`
 	Source      string            `json:"source"`
+	Status      string            `json:"status,omitempty"` // the event's status when the playbook runs (FIRING, RESOLVED, CLOSED); "" if unset
 	Labels      map[string]string `json:"labels"`
 	Annotations map[string]string `json:"annotations"`
 	// StartedAt is the start of the observability window, NOT the alert's start:

@@ -6,7 +6,8 @@ import { ListingLayout } from '@ui/ListingLayout';
 import FilterDropdown from '@ui/FilterDropdown';
 import CustomDateTimeRangePicker from '@shared/widgets/CustomDateTimeRangePicker';
 import DownloadButton from '@shared/buttons/DownloadButton';
-import { type WorkloadObject, extractNamespaceAndApplication, extractWorkloadName } from 'src/utils/common';
+import { type WorkloadObject, extractNamespaceAndApplication, extractWorkloadName, parseHttpResponseBodyMessage } from 'src/utils/common';
+import ErrorOutlineRoundedIcon from '@mui/icons-material/ErrorOutlineRounded';
 import Text from '@shared/format/Text';
 import ThreeDotsMenu from '@shared/ds/ThreeDotsMenu';
 import TicketCreatePopupForm from '@components/tickets/TicketCreatePopupForm';
@@ -127,7 +128,10 @@ const KubernetesLogsPattern: React.FC<KubernetesLogsPatternProps> = ({
   const [count, setCount] = useState(0);
   const [allowInActivePod, setAllowInActivePod] = useState(false);
   const { openWithContext: openNubiChat } = useNubiGlobalChat();
-  const { providerCapabilities } = useData();
+  const { providerCapabilities, ensureProviderCapabilities } = useData();
+  useEffect(() => {
+    ensureProviderCapabilities(accountId);
+  }, [accountId, ensureProviderCapabilities]);
   const logsProviderEntry = providerCapabilities.find((e: any) => e.provider_type === 'logs');
   const logsCaps = logsProviderEntry?.capabilities;
   // Mirror the backend's own resolution order (getLogGroupSourceForAccount): the log
@@ -316,6 +320,15 @@ const KubernetesLogsPattern: React.FC<KubernetesLogsPatternProps> = ({
       })
       .then((res) => {
         if (isCancelled()) {
+          return;
+        }
+        // The gateway answers a failed log_group request with HTTP 200 and a GraphQL-style
+        // `errors` array, `data.log_group` left null — that reads as zero groups below, so
+        // check for it explicitly instead of letting it fall through to the empty branch.
+        if (res?.data?.errors?.length) {
+          setGroupingLogData([]);
+          setGroupingLogErrorMsg(parseHttpResponseBodyMessage(res.data) || 'Failed to fetch the Log Group');
+          setGroupingLogLoading(false);
           return;
         }
         const evidence = Array.isArray(res?.data?.data?.log_group?.groups) ? res.data.data.log_group.groups : [];
@@ -582,61 +595,71 @@ const KubernetesLogsPattern: React.FC<KubernetesLogsPatternProps> = ({
           />
         </ListingLayout.Toolbar>
         <ListingLayout.Body>
-          <KubernetesTable2
-            id={k8sGroupingLogs}
-            totalRows={groupingLogData.length}
-            data={groupingLogData}
-            headers={[
-              {
-                name: 'Sample',
-                width: '50%',
-              },
-              {
-                name: 'Application',
-                width: '20%',
-              },
-              {
-                name: 'Last Time',
-                width: '10%',
-              },
-              {
-                name: 'Count',
-                width: '5%',
-              },
-              {
-                name: 'Ticket',
-                width: '10%',
-              },
-              {
-                name: '',
-                width: '10%',
-              },
-            ]}
-            rowsPerPage={groupingLogData.length}
-            showExpandable={true}
-            expandable={{
-              tabs: [
-                { text: 'Sample Details', value: 0, key: 'log-group-detail' },
+          {groupingLogErrorMsg && !groupingLogLoading ? (
+            <EmptyState
+              id='k8s-log-group-load-error'
+              title='Could not load the Log Group'
+              description={groupingLogErrorMsg}
+              icon={<ErrorOutlineRoundedIcon sx={{ fontSize: 20, color: 'var(--ds-red-500)' }} />}
+              action={{ label: 'Retry', onClick: () => handleSubmit(), id: 'k8s-log-group-retry-btn' }}
+            />
+          ) : (
+            <KubernetesTable2
+              id={k8sGroupingLogs}
+              totalRows={groupingLogData.length}
+              data={groupingLogData}
+              headers={[
                 {
-                  text: '+/- Logs',
-                  value: 1,
-                  key: 'log-plus-minus',
+                  name: 'Sample',
+                  width: '50%',
                 },
                 {
-                  componentFn: (_opt: any, drilldownQuery: any, row: any) => (
-                    <TracesComponent drilldownQuery={drilldownQuery} row={row} accountId={accountId} />
-                  ),
-                  text: 'Traces',
-                  value: 2,
-                  key: 'traces',
+                  name: 'Application',
+                  width: '20%',
                 },
-              ],
-            }}
-            loading={groupingLogLoading}
-            errorMessage={groupingLogErrorMsg}
-            onPageChange={undefined}
-            onSortChange={undefined}
-          />
+                {
+                  name: 'Last Time',
+                  width: '10%',
+                },
+                {
+                  name: 'Count',
+                  width: '5%',
+                },
+                {
+                  name: 'Ticket',
+                  width: '10%',
+                },
+                {
+                  name: '',
+                  width: '10%',
+                },
+              ]}
+              rowsPerPage={groupingLogData.length}
+              showExpandable={true}
+              expandable={{
+                tabs: [
+                  { text: 'Sample Details', value: 0, key: 'log-group-detail' },
+                  {
+                    text: '+/- Logs',
+                    value: 1,
+                    key: 'log-plus-minus',
+                  },
+                  {
+                    componentFn: (_opt: any, drilldownQuery: any, row: any) => (
+                      <TracesComponent drilldownQuery={drilldownQuery} row={row} accountId={accountId} />
+                    ),
+                    text: 'Traces',
+                    value: 2,
+                    key: 'traces',
+                  },
+                ],
+              }}
+              loading={groupingLogLoading}
+              errorMessage={groupingLogErrorMsg}
+              onPageChange={undefined}
+              onSortChange={undefined}
+            />
+          )}
         </ListingLayout.Body>
       </ListingLayout>
     </div>

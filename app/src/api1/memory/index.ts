@@ -75,6 +75,8 @@ export interface SoulRow {
    * Explicit / Inferred provenance chip.
    */
   sources?: Record<string, 'user' | 'agent'>;
+  /** Why Nubi guessed each agent-set field, keyed like `sources`. */
+  evidence?: Record<string, string>;
   markdown?: string;
   created_by?: string;
   updated_by?: string;
@@ -129,6 +131,9 @@ export interface PreferenceRow {
   source_conversation_id?: string;
   source_session_id?: string;
   source_account_id?: string;
+  description?: string;
+  status?: 'active' | 'retired';
+  last_used_at?: string;
 }
 
 /** A preference the user accepted, as opposed to one still awaiting review. */
@@ -136,6 +141,9 @@ export const isKeptPreference = (row: PreferenceRow) => row.origin === 'inferred
 
 /** Every preference that came from inference, kept or not — the b-Cortex list. */
 export const isInferredPreference = (row: PreferenceRow) => row.origin === 'inferred' || row.source === 'inferred';
+
+/** A preference saved as the user's own sentence (key derived from it), not a Settings field. */
+export const isSentencePreference = (row: PreferenceRow) => /^note_[0-9a-f]{12}$/.test(row?.key ?? '');
 
 export const prefsList = (opts: { userId?: string; agentModule?: string; scope?: Scope } = {}) =>
   call<MemoryLayerResponse<PreferenceRow>>('ai_memory_list', {
@@ -153,6 +161,16 @@ export const prefsSet = (opts: { userId?: string; key: string; value: unknown; a
     key: opts.key,
     value: opts.value,
     agent_module: opts.agentModule ?? '',
+  });
+
+// Edit: saves the preference as this sentence, replacing the row with this id.
+export const prefsRewrite = (opts: { id: string; key: string; description: string }) =>
+  call('ai_memory_upsert', {
+    layer: 'prefs',
+    scope: 'user',
+    id: opts.id,
+    key: opts.key,
+    description: opts.description,
   });
 
 export const prefsClear = (opts: { userId?: string; key: string; agentModule?: string; scope?: Scope }) =>
@@ -322,6 +340,36 @@ export const sessionsList = (opts: { userId?: string; limit?: number } = {}) =>
     limit: opts.limit ?? 50,
   });
 
+// ── Activity (the caller's own; what recent answers cited) ───────────────
+
+export interface UsedMemoryRow {
+  layer: 'preferences' | 'patterns' | 'collective' | 'decisions';
+  memory_id: string;
+  text: string;
+  conversation_id: string;
+  session_id: string;
+  account_id: string;
+  chat_title: string;
+  used_at: string;
+}
+
+export const activityList = (opts: { limit?: number } = {}) =>
+  call<MemoryLayerResponse<UsedMemoryRow>>('ai_memory_list', { layer: 'activity', limit: opts.limit ?? 50 });
+
+export interface MemoryChangeRow {
+  kind: 'learned' | 'forgot';
+  layer: 'preferences' | 'patterns' | 'collective' | 'decisions';
+  text: string;
+  conversation_id: string;
+  session_id: string;
+  account_id: string;
+  chat_title: string;
+  at: string;
+}
+
+export const changesList = (opts: { limit?: number } = {}) =>
+  call<MemoryLayerResponse<MemoryChangeRow>>('ai_memory_list', { layer: 'changes', limit: opts.limit ?? 50 });
+
 export const sessionDelete = (opts: { userId?: string; sessionId: string }) =>
   call('ai_memory_delete', {
     layer: 'session',
@@ -341,6 +389,8 @@ export interface CollectiveRow {
   body?: string;
   confidence?: number;
   status?: string;
+  scope?: Scope;
+  last_used_at?: string;
 }
 
 export const collectiveList = (opts: { limit?: number; agentModule?: string } = {}) =>
@@ -398,3 +448,19 @@ export const memoryExport = (opts: { userId?: string; format?: string } = {}) =>
     user_id: opts.userId ?? '',
     format: opts.format ?? 'json',
   });
+
+// ── Saved-to-memory line under an answer ─────────────────────────────────
+
+/** One memory an answer saved, from the message metadata's `memory_saved` list. */
+export interface SavedMemoryNote {
+  op: 'add' | 'update';
+  layer: 'preference' | 'team_knowledge' | 'decision' | 'playbook';
+  kind?: string;
+  owner: 'user' | 'team';
+  source: 'user' | 'nubi';
+  description: string;
+}
+
+/** Undo: removes what that answer saved. `removed` is false when the memory was already there before it. */
+export const memoryDeleteSaved = (opts: { messageId: string; layer: string; description: string }) =>
+  call<{ removed: boolean }>('ai_memory_delete_saved', { message_id: opts.messageId, layer: opts.layer, description: opts.description });

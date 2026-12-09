@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"nudgebee/collector/cloud/providers"
+	"sort"
 	"strings"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
@@ -67,6 +68,7 @@ func CreateAzureMetricAlert(ctx providers.CloudProviderContext, account provider
 				Threshold:       to.Ptr(config.Threshold),
 				TimeAggregation: &aggregationType,
 				CriterionType:   to.Ptr(armmonitor.CriterionTypeStaticThresholdCriterion),
+				Dimensions:      buildAzureMetricDimensions(config.MetricLabelFilters),
 			},
 		},
 	}
@@ -300,7 +302,32 @@ func buildAzureAlarmConfig(resource providers.Resource, template providers.Alarm
 		Threshold:          threshold,
 		ComparisonOperator: template.Configuration.ComparisonOperator,
 		TreatMissingData:   template.Configuration.TreatMissingData,
+		MetricLabelFilters: template.Configuration.MetricLabelFilters,
 	}
+}
+
+// buildAzureMetricDimensions turns the template's pinned metric-label filters
+// (e.g. StatusCode=429) into Include dimensions on the alert criteria.
+// Keys are sorted so repeated creates send an identical payload.
+func buildAzureMetricDimensions(filters map[string]string) []*armmonitor.MetricDimension {
+	if len(filters) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(filters))
+	for k := range filters {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	dimensions := make([]*armmonitor.MetricDimension, 0, len(keys))
+	for _, k := range keys {
+		dimensions = append(dimensions, &armmonitor.MetricDimension{
+			Name:     to.Ptr(k),
+			Operator: to.Ptr("Include"),
+			Values:   []*string{to.Ptr(filters[k])},
+		})
+	}
+	return dimensions
 }
 
 // sanitizeAlarmName removes characters that are not allowed in Azure metric alert names

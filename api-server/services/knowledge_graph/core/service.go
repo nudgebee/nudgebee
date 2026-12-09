@@ -11,6 +11,7 @@ import (
 	"nudgebee/services/internal/database"
 	"nudgebee/services/internal/database/models"
 	"nudgebee/services/security"
+	"nudgebee/services/tenant"
 	"slices"
 	"sort"
 	"strings"
@@ -1086,7 +1087,8 @@ func (s *Service) BuildGraphs(ctx *security.RequestContext, req *BuildRequest) (
 	// node slice, so without this a partial build would silently drop every edge
 	// that crosses out of the rebuilt accounts.
 	// ========================================================================
-	if req.Partial {
+	// Which other accounts' nodes are loaded is only known after the load, so this asks the tenant-wide switch.
+	if req.Partial && tenant.CrossAccountAllowedOrLog(ctx, req.TenantID) {
 		contextNodes, ids, err := s.loadContextNodes(req.TenantID, req.AccountIDs)
 		if err != nil {
 			// Fatal for a partial build: continuing would compute an edge set that
@@ -1356,6 +1358,16 @@ func (s *Service) BuildGraphs(ctx *security.RequestContext, req *BuildRequest) (
 	// contextIDs is empty and ownNodes is the whole slice; for a partial build the
 	// other accounts' context rows are withheld from SaveNodes (but still handed to
 	// SaveEdges as the endpoint universe — see saveGraphToDB).
+	crossPairs := map[[2]string]bool{}
+	unifiedGraph.Edges = dropCrossAccountEdges(unifiedGraph.Edges, unifiedGraph.Nodes, func(from, to string) bool {
+		pair := [2]string{from, to}
+		allowed, ok := crossPairs[pair]
+		if !ok {
+			allowed = tenant.MayCrossOrLog(ctx, req.TenantID, from, to)
+			crossPairs[pair] = allowed
+		}
+		return allowed
+	})
 	ownNodes := splitOwnNodes(unifiedGraph.Nodes, contextIDs)
 	unifiedGraph.Edges = dropContextOnlyEdges(unifiedGraph.Edges, contextIDs)
 
@@ -4420,6 +4432,11 @@ type FilterValuesResponse struct {
 	FilterType string   `json:"filter_type"` // "label" or "attribute"
 	FilterKey  string   `json:"filter_key"`  // The key
 	Values     []string `json:"values"`      // Available values for this key
+	// ValueProviders maps each value to the providers (the unique_key's first
+	// segment: aws, gcp, azure, k8s, ...) of the nodes holding it, so the UI can
+	// tell apart values that differ by a character but not by meaning, e.g. GCP
+	// us-east1 and AWS us-east-1.
+	ValueProviders map[string][]string `json:"value_providers"`
 }
 
 // excludeFilterKey returns a shallow copy of filters with the given key removed
@@ -4928,7 +4945,7 @@ func (s *Service) computeFilterOptions(tenantID string, filters *GraphFilters, n
 		result := make(map[string]string, len(src))
 		hasUnmapped := false
 		for uniqueKey, nodeID := range src {
-			parts := strings.Split(uniqueKey, ":")
+			parts := strings.SplitN(uniqueKey, ":", UniqueKeyPartCount)
 			if len(parts) == UniqueKeyPartCount {
 				accountID := parts[1]
 				if accountID != "" {
@@ -5057,7 +5074,7 @@ func (s *Service) computeFilterOptions(tenantID string, filters *GraphFilters, n
 		// bucket for this node (node_type is parts[3] of the unique_key). Ship the id per
 		// node so the client never has to recompute it (no Go/JS sort-order dependency).
 		ntIdx := -1
-		if parts := strings.Split(uk, ":"); len(parts) == UniqueKeyPartCount {
+		if parts := strings.SplitN(uk, ":", UniqueKeyPartCount); len(parts) == UniqueKeyPartCount {
 			if i, ok := nodeTypeIndex[parts[3]]; ok {
 				ntIdx = i
 			}
@@ -5291,7 +5308,8 @@ func (s *Service) GetFilterValues(tenantID, filterType, filterKey string, filter
 	}
 
 	query := fmt.Sprintf(`
-		SELECT DISTINCT %[1]s->>$2 as value
+		SELECT %[1]s->>$2 as value,
+		       array_agg(DISTINCT split_part(unique_key, ':', 1)) FILTER (WHERE unique_key <> '') AS providers
 		FROM knowledge_graph_node
 		WHERE tenant_id = $1
 		  AND level = 'Tenant'
@@ -5299,7 +5317,8 @@ func (s *Service) GetFilterValues(tenantID, filterType, filterKey string, filter
 		  AND jsonb_exists(%[1]s, $2)
 		  AND %[1]s->>$2 IS NOT NULL
 		  AND %[1]s->>$2 != ''%[2]s
-		ORDER BY value
+		GROUP BY 1
+		ORDER BY 1
 		LIMIT 1000
 	`, jsonbColumn, filterSQL)
 
@@ -5316,12 +5335,17 @@ func (s *Service) GetFilterValues(tenantID, filterType, filterKey string, filter
 
 	// Initialize as empty array to return [] instead of null in JSON
 	values := make([]string, 0)
+	valueProviders := make(map[string][]string)
 	for rows.Next() {
 		var value string
-		if err := rows.Scan(&value); err != nil {
+		var providers pq.StringArray
+		if err := rows.Scan(&value, &providers); err != nil {
 			return nil, fmt.Errorf("failed to scan filter value: %w", err)
 		}
 		values = append(values, value)
+		if len(providers) > 0 {
+			valueProviders[value] = providers
+		}
 	}
 
 	s.logger.Info("successfully retrieved filter values",
@@ -5331,9 +5355,10 @@ func (s *Service) GetFilterValues(tenantID, filterType, filterKey string, filter
 		"values_count", len(values))
 
 	return &FilterValuesResponse{
-		FilterType: filterType,
-		FilterKey:  filterKey,
-		Values:     values,
+		FilterType:     filterType,
+		FilterKey:      filterKey,
+		Values:         values,
+		ValueProviders: valueProviders,
 	}, nil
 }
 
@@ -5401,16 +5426,21 @@ func (s *Service) SearchNodes(tenantID string, params SearchNodesParams) (*Searc
 		args = append(args, pq.Array(params.SpecificTypes))
 		argIdx++
 	}
-	if len(params.Roles) > 0 {
+	if roles := NormalizeNodeRoles(params.Roles); len(roles) > 0 {
 		// A role is either carried (a tagged workload or VM) or implied by the
-		// type (an RDS Database), so "find all databases" is one query.
+		// type (an RDS Database), so "find all databases" is one query. A
+		// carried value counts only when it is a role (NodeRoleOf): a built-in,
+		// or one a user set. A custom kind's or declared workload's own free
+		// "role" property is hoisted into query_attributes too, and must not
+		// answer a roles search.
 		typeStrings := make([]string, 0)
-		for _, nt := range NodeTypesForRoles(params.Roles) {
+		for _, nt := range NodeTypesForRoles(roles) {
 			typeStrings = append(typeStrings, string(nt))
 		}
-		whereClause += fmt.Sprintf(" AND (query_attributes->>'role' = ANY($%d::text[]) OR node_type = ANY($%d::text[]))", argIdx, argIdx+1)
-		args = append(args, pq.Array(params.Roles), pq.Array(typeStrings))
-		argIdx += 2
+		whereClause += fmt.Sprintf(" AND ((query_attributes->>'role' = ANY($%d::text[]) AND (properties->>'%s' = '%s' OR query_attributes->>'role' = ANY($%d::text[]))) OR node_type = ANY($%d::text[]))",
+			argIdx, PropRoleSource, RoleSourceUser, argIdx+1, argIdx+2)
+		args = append(args, pq.Array(roles), pq.Array(BuiltInNodeRoleValues()), pq.Array(typeStrings))
+		argIdx += 3
 	}
 	if params.Source != "" {
 		whereClause += fmt.Sprintf(" AND source = $%d", argIdx)
@@ -5520,13 +5550,32 @@ func (s *Service) SearchNodes(tenantID string, params SearchNodesParams) (*Searc
 		}
 	}
 
-	return &SearchNodesResponse{
+	resp := &SearchNodesResponse{
 		Nodes: results,
 		// True graph-node total (pre-LIMIT) plus any synth Pods appended above.
 		// When the graph result was capped, totalCount stays > len(results) so the
 		// caller can surface "showing M of N"; otherwise it equals len(results).
 		TotalCount: totalCount + (len(results) - graphResultCount),
-	}, nil
+	}
+	if len(results) == 0 && len(params.Roles) > 0 {
+		resp.CustomRolesInUse = s.customRolesInUse(tenantID)
+	}
+	return resp, nil
+}
+
+// customRolesInUse lists the tenant's custom role names for an empty roles
+// search. Best effort: a failure only loses the hint, never the search.
+func (s *Service) customRolesInUse(tenantID string) []string {
+	custom, err := ListCustomNodeRoles(s.dbManager.Db, tenantID)
+	if err != nil {
+		s.logger.Warn("list custom node roles for an empty roles search", "error", err)
+		return nil
+	}
+	out := make([]string, 0, len(custom))
+	for _, c := range custom {
+		out = append(out, c.Value)
+	}
+	return out
 }
 
 // TraverseDirectional performs directional graph traversal from seed nodes (or inline search).

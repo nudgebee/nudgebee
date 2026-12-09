@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nudgebee/llm/config"
+	"nudgebee/llm/security/egressfilter"
 	toolcore "nudgebee/llm/tools/core"
 )
 
@@ -115,4 +117,58 @@ func TestStartIdleTurn(t *testing.T) {
 		assert.Equal(t, idle, started)
 		assert.NoError(t, mock.ExpectationsWereMet())
 	}
+}
+
+// #43660: tool output is masked where it is stored, whichever writer saved it
+// (sub-step rows, client-tool results), not only where the model sees it.
+func TestToolCallWritesMaskCredentials(t *testing.T) {
+	enableToolOutputRedaction(t)
+	const raw = "DB_PASSWORD=s3cr3tValue9 psql -h db"
+	const masked = "DB_PASSWORD=[REDACTED:secret-assignment] psql -h db"
+	require.Equal(t, masked, egressfilter.RedactForStorage(raw), "fixture must match the tool-output rules")
+
+	dao, mock := setupConversationDAOMock(t)
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO public.llm_conversation_tool_calls")).
+		WithArgs("c1", "", "t1#0", "cluster_command", "env", masked, sqlmock.AnyArg(), "a1", "ag1", "", "", "success", toolcore.NBToolTypeTool, nil, "[]", nil, "[]").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE llm_conversation_tool_calls SET response = $2")).
+		WithArgs("t2", masked, "success", "", "c1", "a1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	require.NoError(t, dao.SaveConversationToolCall("c1", "a1", "", "", "ag1", "t1#0", "cluster_command", "env", "", "", raw,
+		toolcore.NBToolResponseStatusSuccess, toolcore.NBToolTypeTool, nil, nil, nil, nil))
+	require.NoError(t, dao.UpdateConversationToolResponse("t2", "", "c1", "a1", raw, toolcore.NBToolResponseStatusSuccess))
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func enableToolOutputRedaction(t *testing.T) {
+	t.Helper()
+	c := &config.Config
+	saved := [3]bool{c.LlmServerEgressFilterEnabled, c.LlmServerEgressFilterSecretsEnabled, c.LlmServerEgressFilterToolOutputRedactEnabled}
+	t.Cleanup(func() {
+		c.LlmServerEgressFilterEnabled, c.LlmServerEgressFilterSecretsEnabled, c.LlmServerEgressFilterToolOutputRedactEnabled = saved[0], saved[1], saved[2]
+	})
+	c.LlmServerEgressFilterEnabled, c.LlmServerEgressFilterSecretsEnabled, c.LlmServerEgressFilterToolOutputRedactEnabled = true, true, true
+}
+
+// #43660: query_context carries earlier steps' tool output into a sub-agent.
+func TestAgentCallWritesMaskQueryContext(t *testing.T) {
+	enableToolOutputRedaction(t)
+	const raw = "DB_PASSWORD=s3cr3tValue9 psql -h db"
+	const masked = "DB_PASSWORD=[REDACTED:secret-assignment] psql -h db"
+
+	dao, mock := setupConversationDAOMock(t)
+	id := uuid.New()
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO llm_conversation_agent (conversation_id")).
+		WithArgs("c1", "m1", "a1", sqlmock.AnyArg(), "ag", uuid.Nil.String(), "q", "", "", masked, sqlmock.AnyArg(), string(AgentExecutionStatusInProgress)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(id))
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO llm_conversation_agent (id")).
+		WithArgs(id, "c1", "m1", "a1", sqlmock.AnyArg(), "ag", uuid.Nil.String(), "q", "", "", masked, sqlmock.AnyArg(), string(AgentExecutionStatusSuccess), "").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(id))
+
+	_, err := dao.SaveConversationAgentCall("c1", "m1", "a1", "", "ag", "", "q", "", "", raw, toolcore.NBQueryConfig{})
+	require.NoError(t, err)
+	_, err = dao.SaveCompletedConversationAgentCall(id, "c1", "m1", "a1", "", "ag", "", "q", "", "", raw, toolcore.NBQueryConfig{}, AgentExecutionStatusSuccess, "")
+	require.NoError(t, err)
+	assert.NoError(t, mock.ExpectationsWereMet())
 }

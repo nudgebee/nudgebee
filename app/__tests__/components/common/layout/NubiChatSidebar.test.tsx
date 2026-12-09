@@ -25,6 +25,7 @@ jest.mock('uuid', () => ({
 
 jest.mock('@hooks/useTenantBranding', () => ({
   useTenantBranding: () => ({ assistantName: 'NuBi', nubiIconUrl: '/nubi-icon.svg' }),
+  useBrandingConfig: () => ({ bCortexName: 'b-Cortex' }),
 }));
 
 describe('NubiChatSidebar', () => {

@@ -317,7 +317,6 @@ const (
 	errKBFormatRequired    = "file format is required"
 	errKBFormatInvalid     = "unsupported file format. Please use JSON, XML, CSV, Text, or PDF"
 	errKBFilenameRequired  = "filename is required"
-	errKBSizeTooLarge      = "file size exceeds the maximum limit of 10MB"
 	errKBAlreadyExists     = "a knowledgebase with this name already exists in your account"
 	errKBNotFound          = "knowledgebase not found"
 	errKBUnauthorized      = "you don't have permission to access this knowledgebase"
@@ -330,10 +329,6 @@ const (
 	logKBFailedDBManager = "kb: failed to get database manager"
 	logKBFailedQuery     = "kb: failed to execute query"
 	logKBFailedScan      = "kb: failed to scan row"
-)
-
-const (
-	maxKBSizeBytes = 10 * 1024 * 1024 // 10MB
 )
 
 // ValidateFormat checks if the format is supported
@@ -1593,7 +1588,7 @@ func processKBEmbeddingsAsync(sc *security.RequestContext, owner kbOwner, kbId, 
 
 	// Call RAG server to create vector embeddings
 	triggeredBy := sc.GetSecurityContext().GetUserId()
-	docCount, err := createKBVectorCollection(owner, kbId, ragData, ragFormat, filename, triggeredBy, "user_create", contextTags)
+	err = createKBVectorCollection(owner, kbId, ragData, ragFormat, filename, triggeredBy, "user_create", contextTags)
 	if err != nil {
 		slog.Error("kb: async - failed to create vector collection", "error", err, "kb_id", kbId)
 		// Update status to error, capturing the reason for the UI.
@@ -1622,10 +1617,10 @@ func processKBEmbeddingsAsync(sc *security.RequestContext, owner kbOwner, kbId, 
 		return
 	}
 
-	// The rag-server owns the terminal status flip: it sets the KB to active
-	// (or error) and updates document_count/last_loaded_at when embedding
-	// completes. llm-server only sets error above when the call itself fails.
-	slog.Info("kb: async embedding generation completed successfully", "kb_id", kbId, "document_count", docCount)
+	// rag-server indexes in the background and owns the terminal status flip:
+	// it sets the KB to active (or error) and updates document_count/last_loaded_at.
+	// llm-server only sets error above when the request itself fails.
+	slog.Info("kb: submitted for indexing", "kb_id", kbId)
 
 	// Create audit entry for success
 	auditReq := &audit.AuditRequest{
@@ -1634,7 +1629,7 @@ func processKBEmbeddingsAsync(sc *security.RequestContext, owner kbOwner, kbId, 
 				AccountId:     accountId,
 				EventTime:     time.Now().UTC(),
 				EventCategory: "knowledgebase",
-				EventType:     "KB_EMBEDDING_READY",
+				EventType:     "KB_EMBEDDING_SUBMITTED",
 				EventActor:    audit.EventActor(sc.GetSecurityContext().GetUserId()),
 				EventTarget:   kbId,
 				EventAction:   audit.EventActionUpdate,
@@ -1676,7 +1671,7 @@ func processKBUpdateEmbeddingsAsync(sc *security.RequestContext, owner kbOwner, 
 
 	// Create new vector collection
 	triggeredBy := sc.GetSecurityContext().GetUserId()
-	docCount, err := createKBVectorCollection(owner, kbId, ragData, ragFormat, filename, triggeredBy, triggerType, contextTags)
+	err = createKBVectorCollection(owner, kbId, ragData, ragFormat, filename, triggeredBy, triggerType, contextTags)
 	if err != nil {
 		slog.Error("kb: async update - failed to create vector collection", "error", err, "kb_id", kbId)
 		_ = updateKBStatusError(dbms, kbId, fmt.Sprintf("failed to create embeddings: %v", err))
@@ -1703,8 +1698,8 @@ func processKBUpdateEmbeddingsAsync(sc *security.RequestContext, owner kbOwner, 
 		return
 	}
 
-	// The rag-server owns the terminal status flip when embedding completes.
-	slog.Info("kb: async embedding update completed successfully", "kb_id", kbId, "document_count", docCount)
+	// rag-server indexes in the background and owns the terminal status flip.
+	slog.Info("kb: update submitted for indexing", "kb_id", kbId)
 
 	// Create audit entry for success
 	auditReq := &audit.AuditRequest{
@@ -1713,7 +1708,7 @@ func processKBUpdateEmbeddingsAsync(sc *security.RequestContext, owner kbOwner, 
 				AccountId:     accountId,
 				EventTime:     time.Now().UTC(),
 				EventCategory: "knowledgebase",
-				EventType:     "KB_EMBEDDING_UPDATED",
+				EventType:     "KB_EMBEDDING_UPDATE_SUBMITTED",
 				EventActor:    audit.EventActor(sc.GetSecurityContext().GetUserId()),
 				EventTarget:   kbId,
 				EventAction:   audit.EventActionUpdate,
@@ -1729,13 +1724,13 @@ func processKBUpdateEmbeddingsAsync(sc *security.RequestContext, owner kbOwner, 
 }
 
 // Helper function to create vector collection via RAG server
-func createKBVectorCollection(owner kbOwner, kbId, data, format, filename, triggeredBy, triggerType string, contextTags []string) (int, error) {
+func createKBVectorCollection(owner kbOwner, kbId, data, format, filename, triggeredBy, triggerType string, contextTags []string) error {
 	if contextTags == nil {
 		contextTags = []string{}
 	}
 	ragServerURL := config.Config.RAGServerUrl
 	if ragServerURL == "" {
-		return 0, errors.New("failed to process knowledgebase for semantic search. Service not configured")
+		return errors.New("failed to process knowledgebase for semantic search. Service not configured")
 	}
 
 	if triggeredBy == "" {
@@ -1778,14 +1773,20 @@ func createKBVectorCollection(owner kbOwner, kbId, data, format, filename, trigg
 		payload["account_id"] = owner.AccountId
 	}
 
+	// A PDF's size is known only once rag-server has extracted its text, so the
+	// skill text limit is checked there.
+	if ragFormat == string(KBFormatPDF) {
+		payload["max_text_bytes"] = config.Config.LlmServerMaxSkillSizeBytes
+	}
+
 	payloadBytes, err := common.MarshalJson(payload)
 	if err != nil {
-		return 0, fmt.Errorf("failed to prepare knowledgebase data: %w", err)
+		return fmt.Errorf("failed to prepare knowledgebase data: %w", err)
 	}
 
 	req, err := http.NewRequest("POST", ragServerURL+"/api/v1/kb/create", bytes.NewBuffer(payloadBytes))
 	if err != nil {
-		return 0, fmt.Errorf("failed to prepare search indexing request: %w", err)
+		return fmt.Errorf("failed to prepare search indexing request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	addRAGAuth(req)
@@ -1798,7 +1799,7 @@ func createKBVectorCollection(owner kbOwner, kbId, data, format, filename, trigg
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("failed to process knowledgebase for semantic search: %w", err)
+		return fmt.Errorf("failed to process knowledgebase for semantic search: %w", err)
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
@@ -1806,23 +1807,13 @@ func createKBVectorCollection(owner kbOwner, kbId, data, format, filename, trigg
 		}
 	}()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20)) // 10 MB limit
-	if err != nil {
-		return 0, fmt.Errorf("failed to read RAG server response: %w", err)
-	}
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("failed to process knowledgebase for semantic search (status %d): %s", resp.StatusCode, string(body))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return fmt.Errorf("failed to process knowledgebase for semantic search (status %d): %s", resp.StatusCode, string(body))
 	}
-
-	// Parse document_count from RAG server response: {"status":"success","collection":"...","document_count":N}
-	var ragResp struct {
-		DocumentCount int `json:"document_count"`
-	}
-	if err := common.UnmarshalJson(body, &ragResp); err != nil {
-		slog.Warn("kb: failed to parse RAG server response for document_count", "error", err)
-	}
-
-	return ragResp.DocumentCount, nil
+	// Drain the short reply so the keep-alive connection can be reused.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return nil
 }
 
 // Helper function to delete vector collection via RAG server
@@ -1914,7 +1905,7 @@ func deleteRAGCollection(collectionName string) error {
 		return errors.New("failed to remove knowledgebase from search index. Service not configured")
 	}
 
-	url := fmt.Sprintf("%s/api/v1/collections/%s", ragServerURL, collectionName)
+	url := fmt.Sprintf("%s/collections/%s", ragServerURL, collectionName)
 	req, err := http.NewRequest("DELETE", url, nil)
 	if err != nil {
 		return fmt.Errorf("failed to prepare delete request: %w", err)

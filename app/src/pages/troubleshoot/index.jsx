@@ -52,10 +52,9 @@ const KnowledgeGraphServiceMapWrapper = dynamic(() => import('@components/knowle
 // nested `tabOptions` array whose own `value`/`fragment` drive selectedSubTab
 // and the `parent/child` URL hash. Static (module scope, not component state)
 // since — unlike KubernetesDetails' tabOptions — nothing here needs runtime
-// mutation (counts, disabled flags, etc). Knowledge Graph is enabled by
-// default for every tenant (opt-out via the TRACES_SERVICE_MAP_KNOWLEDGE_GRAPH
-// feature flag is enforced server-side by the nightly build cron), so its tab
-// is always shown.
+// mutation (counts, disabled flags, etc). Knowledge Graph is on for every
+// tenant (the opt-out flag was removed in V776; the graph is rebuilt hourly),
+// so its tab is always shown.
 const filterOptions = [
   {
     name: 'All Events',

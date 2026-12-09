@@ -310,10 +310,12 @@ func TestDecideApproval_ChangedAutomationCancelsPlan(t *testing.T) {
 	f := newDecideFixture(t)
 	task := f.parkedTask(uuid.New(), map[string]any{})
 	f.ao.Rule = map[string]any{"cpu": true, "memory": false}
+	editor := uuid.New()
+	f.ao.UpdatedBy = &editor
 
-	f.repo.On("CancelPendingAutoOptimizeApprovals", mock.Anything, f.ao.ID).Return([]model.AutoOptimizeApproval{*f.approval}, nil)
+	f.repo.On("CancelPendingAutoOptimizeApprovals", mock.Anything, f.ao.ID, &editor, reasonCancelEdited).Return([]model.AutoOptimizeApproval{*f.approval}, nil)
 	f.repo.On("MoveAutoOptimizeTasks", mock.Anything, []uuid.UUID{task.ID}, model.AutopilotTaskStatusPendingApproval, model.AutopilotTaskStatusSkipped,
-		mock.MatchedBy(func(r *string) bool { return *r == reasonApprovalCancelled })).Return(nil, nil)
+		mock.MatchedBy(func(r *string) bool { return *r == reasonCancelEdited })).Return(nil, nil)
 
 	_, err := f.decide(ApprovalDecisionApprove, "")
 	assert.Equal(t, 409, approvalErrCode(t, err))
@@ -326,7 +328,7 @@ func TestDecideApproval_ChangedAutomationCancelsPlan(t *testing.T) {
 func TestDecideApproval_GateTurnedOffCancelsPlan(t *testing.T) {
 	f := newDecideFixture(t)
 	f.ao.Attributes.RequireApproval = false
-	f.repo.On("CancelPendingAutoOptimizeApprovals", mock.Anything, f.ao.ID).Return([]model.AutoOptimizeApproval{}, nil)
+	f.repo.On("CancelPendingAutoOptimizeApprovals", mock.Anything, f.ao.ID, (*uuid.UUID)(nil), reasonCancelApprovalOff).Return([]model.AutoOptimizeApproval{}, nil)
 
 	_, err := f.decide(ApprovalDecisionApprove, "")
 	assert.Equal(t, 409, approvalErrCode(t, err))
@@ -455,14 +457,66 @@ func TestDecideApproval_EditRacingTheDecisionCancels(t *testing.T) {
 	f.repo.On("GetAutoOptimize", mock.Anything, f.ao.ID).Return(f.ao, nil).Once()
 	f.repo.On("GetAutoOptimize", mock.Anything, f.ao.ID).Return(&edited, nil).Once()
 	f.repo.On("DecideAutoOptimizeApproval", mock.Anything, f.approval.ID, model.AutoOptimizeApprovalStatusPending, model.AutoOptimizeApprovalStatusApproved, mock.Anything, mock.Anything, mock.Anything).Return(true, nil)
-	f.repo.On("DecideAutoOptimizeApproval", mock.Anything, f.approval.ID, model.AutoOptimizeApprovalStatusApproved, model.AutoOptimizeApprovalStatusCancelled, mock.Anything, mock.Anything, (*time.Time)(nil)).Return(true, nil)
+	// The cancel records the edit, not the reviewer who lost the race.
+	f.repo.On("DecideAutoOptimizeApproval", mock.Anything, f.approval.ID, model.AutoOptimizeApprovalStatusApproved, model.AutoOptimizeApprovalStatusCancelled,
+		(*uuid.UUID)(nil), mock.MatchedBy(func(c *string) bool { return c != nil && *c == reasonCancelEdited }), (*time.Time)(nil)).Return(true, nil)
 	f.repo.On("MoveAutoOptimizeTasks", mock.Anything, []uuid.UUID{task.ID}, model.AutopilotTaskStatusPendingApproval, model.AutopilotTaskStatusSkipped,
-		mock.MatchedBy(func(r *string) bool { return *r == reasonApprovalCancelled })).Return(nil, nil)
+		mock.MatchedBy(func(r *string) bool { return *r == reasonCancelEdited })).Return(nil, nil)
 
 	_, err := f.decide(ApprovalDecisionApprove, "")
 	assert.Equal(t, 409, approvalErrCode(t, err))
 	f.repo.AssertExpectations(t)
 	f.temporal.AssertNotCalled(t, "ExecuteWorkflow", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+// Disabling cancels the waiting plan in the name of the user who disabled it.
+func TestChangeStatus_DisableCancelsInTheUsersName(t *testing.T) {
+	repo := new(MockOptimizerRepository)
+	ao := gatedAutoOptimize()
+	user := uuid.New()
+	sc := security.NewRequestContextForTenantAccountAdmin(ao.TenantID.String(), user.String(), []string{ao.AccountID.String()})
+	handle := &mocks.ScheduleHandle{}
+	handle.On("Pause", mock.Anything, mock.Anything).Return(nil)
+	schedules := &mocks.ScheduleClient{}
+	schedules.On("GetHandle", mock.Anything, mock.Anything).Return(handle)
+	tc := &mocks.Client{}
+	tc.On("ScheduleClient").Return(schedules)
+	svc := &optimizerService{dao: repo, temporalClient: tc}
+
+	repo.On("GetAutoOptimize", mock.Anything, ao.ID).Return(ao, nil)
+	repo.On("DeleteScheduledTasks", mock.Anything, ao.ID).Return(nil)
+	repo.On("CancelPendingAutoOptimizeApprovals", mock.Anything, ao.ID, &user, reasonCancelDisabled).Return([]model.AutoOptimizeApproval{}, nil)
+	repo.On("SaveAutoOptimize", mock.Anything, mock.Anything).Return(nil)
+
+	require.NoError(t, svc.ChangeStatus(context.Background(), sc, ao.AccountID, ao.ID, model.AutoOptimizeStatusDisabled))
+	repo.AssertExpectations(t)
+}
+
+// A cancel names the edit that made the plan obsolete, and its author except
+// when the automation was disabled, which is recorded where it happens.
+func TestEditCancelReason(t *testing.T) {
+	editor := uuid.New()
+	cases := []struct {
+		name   string
+		edit   func(ao *model.AutoOptimize)
+		reason string
+		actor  *uuid.UUID
+	}{
+		{"settings changed", func(ao *model.AutoOptimize) {}, reasonCancelEdited, &editor},
+		{"approval turned off", func(ao *model.AutoOptimize) { ao.Attributes.RequireApproval = false }, reasonCancelApprovalOff, &editor},
+		{"dry run", func(ao *model.AutoOptimize) { ao.Status = model.AutoOptimizeStatusDryrun }, reasonCancelDryRun, &editor},
+		{"disabled", func(ao *model.AutoOptimize) { ao.Status = model.AutoOptimizeStatusDisabled }, reasonCancelDisabled, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ao := gatedAutoOptimize()
+			ao.UpdatedBy = &editor
+			tc.edit(ao)
+			reason, actor := editCancelReason(ao)
+			assert.Equal(t, tc.reason, reason)
+			assert.Equal(t, tc.actor, actor)
+		})
+	}
 }
 
 func TestPlannedValuesHash(t *testing.T) {

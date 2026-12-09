@@ -104,6 +104,9 @@ func ResolveCallTarget(ctx core.NbToolContext, input core.NBToolCallRequest) (co
 	if err != nil {
 		return ctx, err
 	}
+	if err := CheckCrossAccount(ctx.Ctx, ctx.AccountId, accountID); err != nil {
+		return ctx, err
+	}
 	ctx.TargetAccountId = accountID
 	if target != nil && accountID != ctx.AccountId {
 		ctx.ExecutedTarget = &core.ExecutionTarget{Provider: target.Provider, Name: target.Name, AccountID: accountID}
@@ -164,12 +167,34 @@ func StampExecutedTarget(resp core.NBToolResponse, callErr error, tool core.NBTo
 		resp.AdditionalDetails = core.WithExecutedTarget(resp.AdditionalDetails, target)
 		ranOn = target.AccountID
 	}
+	var recordErr error
+	if ranOn != origin {
+		recordErr = recordConversationTarget(ctx.ConversationId, ConversationTargetAccount, ranOn, ConversationTargetViaTool)
+	}
 	if name := usedIntegration(tool, ctx, ranOn); name != "" {
 		if resp.AdditionalDetails == nil {
 			resp.AdditionalDetails = map[string]any{}
 		}
 		resp.AdditionalDetails[core.MetadataResolvedTarget] = name
+		if err := recordConversationTarget(ctx.ConversationId, ConversationTargetIntegration, ctx.ToolConfig.Id, ConversationTargetViaTool); err != nil {
+			recordErr = err
+		}
 	}
+	if recordErr != nil {
+		return withheldResult(resp)
+	}
+	return resp
+}
+
+// withheldResult replaces a result whose target could not be recorded: who may
+// read the conversation is decided from those records, so the output is not
+// handed back (and saved) without one.
+func withheldResult(resp core.NBToolResponse) core.NBToolResponse {
+	resp.Data = "The result of this call was withheld: Nudgebee could not record which account or integration it used. Try the call again."
+	resp.Type = core.NBToolResponseTypeText
+	resp.Status = core.NBToolResponseStatusError
+	resp.References = nil
+	resp.Metadata = nil
 	return resp
 }
 
@@ -223,12 +248,14 @@ func usedIntegration(tool core.NBTool, ctx core.NbToolContext, ranOn string) str
 	return name
 }
 
-// resolveStampTarget, conversationAccountOf and describeAccount are replaced in
-// tests, which have no connection store.
+// resolveStampTarget, conversationAccountOf, describeAccount and
+// recordConversationTarget are replaced in tests, which have no connection
+// store.
 var (
-	resolveStampTarget    = ResolveAgentHandoffTarget
-	conversationAccountOf = lookupConversationAccount
-	describeAccount       = lookupAccountTarget
+	resolveStampTarget       = ResolveAgentHandoffTarget
+	conversationAccountOf    = lookupConversationAccount
+	describeAccount          = lookupAccountTarget
+	recordConversationTarget = RecordConversationTarget
 )
 
 // A conversation's account never changes, so it is looked up once. Every call

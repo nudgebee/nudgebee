@@ -182,11 +182,19 @@ func getGCPIncidentsV3(ctx providers.CloudProviderContext, account *providers.Ac
 		events = append(events, event)
 	}
 
+	// Every page was read, so the project's open incidents are listed completely.
+	ongoing := openIncidentSnapshot(projectID, listedAt, allAlerts, events)
+
+	// After the snapshot, which pairs alerts and events by position.
+	cleared := clearedIncidentRecords(allAlerts, events)
+	if len(cleared) > 0 {
+		logger.Info("read closed GCP incidents, stored as record-only if first seen", "count", len(cleared), "projectID", projectID)
+	}
+
 	return providers.ListEventResponse{
-		Items:   events,
+		Items:   append(events, cleared...),
 		Summary: []providers.EventSummary{},
-		// Every page was read, so the project's open incidents are listed completely.
-		Ongoing: openIncidentSnapshot(projectID, listedAt, allAlerts, events),
+		Ongoing: ongoing,
 	}, nil
 }
 
@@ -578,6 +586,9 @@ func getAlertDescription(alert *Alert) string {
 	}
 
 	desc := fmt.Sprintf("Alert policy '%s' is currently firing.", alert.Policy.DisplayName)
+	if alert.State == AlertStateClosed {
+		desc = fmt.Sprintf("Alert policy '%s' fired and has closed.", alert.Policy.DisplayName)
+	}
 
 	// Add resource information
 	if alert.Resource != nil {

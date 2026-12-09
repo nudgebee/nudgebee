@@ -15,6 +15,9 @@ import { toast as snackbar } from '@ui/Toast';
 import { AGENT_CONNECTED } from '@components/integrations/pendingAgentInstall';
 
 const AGENT_POLL_MS = 10000;
+// Long enough to read the "Agent connected" banner before the dialog closes
+// itself — matches the VM/proxy agent dialog, which gets the same treatment.
+const CONNECTED_AUTO_CLOSE_MS = 2500;
 // Bare-minimum install, same defaults the add-cluster wizard's step 2 starts
 // on — this dialog has no advanced-options UI of its own, it just gets a
 // forgotten command back in front of the user.
@@ -161,6 +164,14 @@ const K8sAgentInstallDialog = ({ open, onClose, account }) => {
       clearTimeout(timer);
     };
   }, [open, accountId, authKey]);
+
+  useEffect(() => {
+    if (!open || agentPhase !== 'connected') {
+      return undefined;
+    }
+    const timer = setTimeout(onClose, CONNECTED_AUTO_CLOSE_MS);
+    return () => clearTimeout(timer);
+  }, [open, agentPhase, onClose]);
 
   const shellCommand = useMemo(() => {
     const key = authKey || '<NUDGEBEE_AUTH_KEY>';

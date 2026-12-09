@@ -145,10 +145,10 @@ const TASKS_WITHOUT_INDIVIDUAL_RUN = new Set([
   'core.switch',
   'core.foreach',
   'core.call-workflow',
-  'ai.router',
+  'llm.router',
   'core.approval',
   'core.wait',
-  'ai.llm_event_investigate',
+  'llm.event_investigate',
 ]);
 
 const ActionNode = ({ id, data, isConnectable, selected, onTestTask, accountId, onAddFromHandle }: any) => {
@@ -175,6 +175,21 @@ const ActionNode = ({ id, data, isConnectable, selected, onTestTask, accountId, 
       return <SafeIcon src={alertYellowIcon} alt='alert-icon' width={24} height={24} />;
     }
     return null;
+  };
+
+  const getValidationTooltip = (): string | undefined => {
+    if (data.serverError) {
+      return data.serverError;
+    }
+    if (data.taskConfig?.valid === false) {
+      if (data.taskConfig?.errors && Object.keys(data.taskConfig.errors).length > 0) {
+        return Object.entries(data.taskConfig.errors)
+          .map(([field, msg]) => (msg ? `${field}: ${msg}` : field))
+          .join(', ');
+      }
+      return 'Task configuration has validation errors';
+    }
+    return undefined;
   };
 
   const getExecutionIcon = () => {
@@ -443,6 +458,7 @@ const ActionNode = ({ id, data, isConnectable, selected, onTestTask, accountId, 
 
       {!getExecutionIcon() && getValidationIcon() && (
         <div
+          title={getValidationTooltip()}
           style={{
             display: 'flex',
             alignItems: 'center',

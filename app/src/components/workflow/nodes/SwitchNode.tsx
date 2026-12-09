@@ -79,6 +79,21 @@ const SwitchNode = ({ id, data, isConnectable, selected, onAddFromHandle }: any)
     return <SafeIcon src={alertYellowIcon} alt='alert-icon' width={24} height={24} />;
   };
 
+  const getValidationTooltip = (): string | undefined => {
+    if (data.serverError) {
+      return data.serverError;
+    }
+    if (data.taskConfig && data.taskConfig.valid === false) {
+      if (data.taskConfig.errors && Object.keys(data.taskConfig.errors).length > 0) {
+        return Object.entries(data.taskConfig.errors)
+          .map(([field, msg]) => (msg ? `${field}: ${msg}` : field))
+          .join(', ');
+      }
+      return 'Task configuration has validation errors';
+    }
+    return undefined;
+  };
+
   const getStatusBadges = () => (
     <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-1)' }}>
       {getExecutionIcon() && (
@@ -97,6 +112,7 @@ const SwitchNode = ({ id, data, isConnectable, selected, onAddFromHandle }: any)
       )}
       {!getExecutionIcon() && getValidationIcon() && (
         <div
+          title={getValidationTooltip()}
           style={{
             display: 'flex',
             alignItems: 'center',

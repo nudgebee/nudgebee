@@ -3,9 +3,11 @@ package clients
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"nudgebee/tickets-server/common"
 	"strings"
 	"time"
@@ -25,90 +27,188 @@ var githubHTTPClient = &http.Client{
 	Timeout: githubHTTPTimeout,
 }
 
-func CreateGithubClient(password string) *github.Client {
-	client := github.NewClient(nil).WithAuthToken(password)
-	return client
+// GithubEnterpriseAPI is the REST root (no trailing slash) of a GitHub
+// Enterprise Server named by an integration's stored url, or "" for public
+// GitHub (empty, bare "api.github.com", "github.com", "www.github.com", any
+// port). Same rule as api-server's common.GithubEndpointsFor.
+func GithubEnterpriseAPI(configuredURL string) string {
+	u := strings.TrimSpace(configuredURL)
+	if u == "" {
+		return ""
+	}
+	if !strings.Contains(u, "://") {
+		u = "https://" + u
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(parsed.Hostname()) {
+	case "", "github.com", "www.github.com", "api.github.com":
+		return ""
+	}
+	scheme := "https"
+	if parsed.Scheme == "http" {
+		scheme = "http"
+	}
+	return scheme + "://" + strings.ToLower(parsed.Host) + "/api/v3"
 }
 
-func CreateGithubClientWithInstallationToken(ctx context.Context, installationID int64) (*github.Client, error) {
-	token, err := GetGithubAppInstallationToken(ctx, installationID)
-	if err != nil {
-		return nil, err
+// GithubGraphQLURL is the GraphQL endpoint of the integration's server.
+func GithubGraphQLURL(configuredURL string) string {
+	if api := GithubEnterpriseAPI(configuredURL); api != "" {
+		return strings.TrimSuffix(api, "/v3") + "/graphql"
 	}
+	return "https://api.github.com/graphql"
+}
 
-	ts := oauth2.StaticTokenSource(
-		&oauth2.Token{AccessToken: token},
-	)
-	tc := oauth2.NewClient(ctx, ts)
-
-	client := github.NewClient(tc)
+// CreateGithubClient returns a token-authenticated client for the integration's
+// server: its Enterprise Server when configuredURL names one, else github.com.
+func CreateGithubClient(password, configuredURL string) (*github.Client, error) {
+	client := github.NewClient(nil).WithAuthToken(password)
+	if api := GithubEnterpriseAPI(configuredURL); api != "" {
+		return client.WithEnterpriseURLs(api+"/", api+"/")
+	}
 	return client, nil
 }
 
-func GetGithubAppInstallationToken(ctx context.Context, installationID int64) (string, error) {
-	appID := common.Config.GithubAppID
-	if appID == "" {
-		return "", fmt.Errorf("GITHUB_APP_ID environment variable is not set")
-	}
+// ErrGithubAppOnEnterprise: Nudgebee's GitHub App is registered on github.com,
+// and its signed JWT must never be sent to another host.
+var ErrGithubAppOnEnterprise = errors.New("the Nudgebee GitHub App works only with github.com; for GitHub Enterprise Server use your own GitHub App or a personal access token")
 
-	privateKeyPEM := common.Config.GithubPvtKey
-	if privateKeyPEM == "" {
-		return "", fmt.Errorf("GITHUB_PRIVATE_KEY environment variable is not set")
-	}
+// GithubApp is the GitHub App an integration authenticates as. ID and
+// PrivateKeyPEM are the integration's own App; empty means Nudgebee's App,
+// whose key is configured globally and is only ever used on github.com.
+type GithubApp struct {
+	URL           string // the integration's stored url
+	ID            string
+	PrivateKeyPEM string
+}
 
-	privateKeyPEM = replaceEscapedNewlines(privateKeyPEM)
-	privateKey, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(privateKeyPEM))
+// Own reports whether the integration brings its own App.
+func (a GithubApp) Own() bool { return a.ID != "" && a.PrivateKeyPEM != "" }
+
+func CreateGithubClientWithInstallationToken(ctx context.Context, app GithubApp, installationID int64) (*github.Client, error) {
+	token, err := GetGithubAppInstallationToken(ctx, app, installationID)
 	if err != nil {
-		return "", fmt.Errorf("failed to parse private key: %w", err)
+		return nil, err
 	}
+	client := github.NewClient(oauth2.NewClient(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})))
+	if api := GithubEnterpriseAPI(app.URL); api != "" {
+		return client.WithEnterpriseURLs(api+"/", api+"/")
+	}
+	return client, nil
+}
 
-	// JWT for GitHub App. GitHub requires exp to be no more than 10 minutes
-	// out; using exactly 10 leaves zero margin for clock skew or request
-	// latency between signing here and GitHub validating it, and GitHub
-	// rejects the token outright if it tips over ("'Expiration time' claim
-	// ('exp') is too far in the future") - 9 minutes leaves headroom.
+// GetGithubAppInstallationToken mints an installation token on the App's own
+// server (github.com for Nudgebee's App).
+func GetGithubAppInstallationToken(ctx context.Context, app GithubApp, installationID int64) (string, error) {
+	api, signedJWT, err := githubAppJWT(app)
+	if err != nil {
+		return "", err
+	}
+	body, status, err := githubAppRequest(ctx, http.MethodPost, fmt.Sprintf("%s/app/installations/%d/access_tokens", api, installationID), signedJWT)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusCreated {
+		return "", fmt.Errorf("failed to create installation token, status: %d, body: %s", status, string(body))
+	}
+	var result struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return "", fmt.Errorf("failed to decode token response: %w", err)
+	}
+	return result.Token, nil
+}
+
+// GithubAppInstallationID finds where the integration's own App is installed
+// for owner (an org, else a user), so customers need not look the id up.
+func GithubAppInstallationID(ctx context.Context, app GithubApp, owner string) (int64, error) {
+	if !app.Own() {
+		return 0, errors.New("looking up an installation needs the integration's own GitHub App")
+	}
+	api, signedJWT, err := githubAppJWT(app)
+	if err != nil {
+		return 0, err
+	}
+	for _, kind := range []string{"orgs", "users"} {
+		body, status, err := githubAppRequest(ctx, http.MethodGet, fmt.Sprintf("%s/%s/%s/installation", api, kind, url.PathEscape(owner)), signedJWT)
+		if err != nil {
+			return 0, err
+		}
+		if status == http.StatusNotFound {
+			continue
+		}
+		if status != http.StatusOK {
+			return 0, fmt.Errorf("GitHub App installation lookup for %s returned %d: %s", owner, status, string(body))
+		}
+		var result struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal(body, &result); err != nil {
+			return 0, fmt.Errorf("failed to decode installation response: %w", err)
+		}
+		return result.ID, nil
+	}
+	return 0, fmt.Errorf("the GitHub App is not installed on %s", owner)
+}
+
+// githubAppJWT signs the App JWT and returns the REST root it may be sent to.
+func githubAppJWT(app GithubApp) (string, string, error) {
+	api := GithubEnterpriseAPI(app.URL)
+	if !app.Own() {
+		if api != "" {
+			return "", "", ErrGithubAppOnEnterprise
+		}
+		app = GithubApp{ID: common.Config.GithubAppID, PrivateKeyPEM: common.Config.GithubPvtKey}
+		if app.ID == "" {
+			return "", "", fmt.Errorf("GITHUB_APP_ID environment variable is not set")
+		}
+		if app.PrivateKeyPEM == "" {
+			return "", "", fmt.Errorf("GITHUB_PRIVATE_KEY environment variable is not set")
+		}
+	}
+	if api == "" {
+		api = "https://api.github.com"
+	}
+	privateKey, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(replaceEscapedNewlines(app.PrivateKeyPEM)))
+	if err != nil {
+		return "", "", fmt.Errorf("failed to parse GitHub App private key: %w", err)
+	}
+	// GitHub rejects exp more than 10 minutes out; 9 leaves room for clock skew.
 	now := time.Now()
 	claims := jwt.RegisteredClaims{
 		IssuedAt:  jwt.NewNumericDate(now.Add(-60 * time.Second)),
 		ExpiresAt: jwt.NewNumericDate(now.Add(9 * time.Minute)),
-		Issuer:    appID,
+		Issuer:    app.ID,
 	}
-
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	signedJWT, err := token.SignedString(privateKey)
+	signedJWT, err := jwt.NewWithClaims(jwt.SigningMethodRS256, claims).SignedString(privateKey)
 	if err != nil {
-		return "", fmt.Errorf("failed to sign JWT: %w", err)
+		return "", "", fmt.Errorf("failed to sign JWT: %w", err)
 	}
+	return api, signedJWT, nil
+}
 
-	// Create installation token
-	url := fmt.Sprintf("https://api.github.com/app/installations/%d/access_tokens", installationID)
-	req, err := http.NewRequestWithContext(ctx, "POST", url, nil)
+func githubAppRequest(ctx context.Context, method, target, signedJWT string) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, method, target, nil)
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return nil, 0, fmt.Errorf("failed to create request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+signedJWT)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-
 	resp, err := githubHTTPClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to make request to GitHub API: %w", err)
+		return nil, 0, fmt.Errorf("failed to make request to GitHub API: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusCreated {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("failed to create installation token, status: %s, body: %s", resp.Status, string(body))
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to read response body: %w", err)
 	}
-
-	var result struct {
-		Token string `json:"token"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", fmt.Errorf("failed to decode token response: %w", err)
-	}
-
-	return result.Token, nil
+	return body, resp.StatusCode, nil
 }
 
 func replaceEscapedNewlines(privateKeyPEM string) string {

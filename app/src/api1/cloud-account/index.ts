@@ -1,27 +1,7 @@
 import { escapeLikePattern, gqlStringify, queryGraphQL } from '@lib/HttpService';
 import { eventSearchClause } from '@lib/eventSearch';
-import {
-  getEndOfDay,
-  getEndOfMonth,
-  getEndOfMonthUTC,
-  getEndOfLastMonthUTC,
-  getEndOfYearUTC,
-  getLast7Days,
-  getStartOfMonth,
-  getStartOfMonthUTC,
-  getStartOfLastMonthUTC,
-  getStartOfYearUTC,
-} from '@lib/datetime';
-
-const GET_DISTINCT_REGIONS = `
-query GetDistinctRegions($where: CloudResourceGroupingsWhereRequest) {
-  cloud_resource_groupings_v2(where: $where, column_transformations: [{expr: "distinct", name: "region"}]) {
-    rows {
-      region
-    }
-  }
-}
-`;
+import apiSpendWindows, { primarySpendWindow } from '@api1/spend-windows';
+import { getEndOfDay, getEndOfMonth, getLast7Days, getStartOfMonth } from '@lib/datetime';
 
 // Regions present in the list view itself (not the groupings view), so the
 // Instances Region filter matches what the table can show. See getInstanceRegions.
@@ -179,6 +159,7 @@ export const LIST_CLOUD_ISSUES = `
       finding_type
       cluster
       evidences
+      labels
       status
       aggregation_key
       priority
@@ -347,23 +328,6 @@ async function fetchAccountCurrency(accountId: string): Promise<string | null> {
   return response.data.data.spend_currency?.rows?.[0]?.currency_type ?? null;
 }
 
-// Batched per-account spend rollup: spend_groupings_v2 groups by the dimension
-// columns requested in rows, so one query returns (account_id, currency) sums for
-// every account at once — replacing a 2-calls-per-account fan-out.
-export const CLOUD_ACCOUNTS_SPEND_SUMMARY = `
-query CloudAccountsSpendSummary {
-  mtd: spend_groupings_v2(where: __WHERE_CM__){
-    rows{ account_id spend_amount currency_type }
-  }
-  prev_month: spend_groupings_v2(where: __WHERE_LM__){
-    rows{ account_id spend_amount currency_type }
-  }
-  ytd: spend_groupings_v2(where: __WHERE_YR__){
-    rows{ account_id spend_amount currency_type }
-  }
-}
-`;
-
 export const CLOUD_RESOURCE_COST_TREND = `
 query cloudResourceCostTrend($dateUnit:String!) {
   spend_trend: resource_spend_trend_v2(where: __WHERE__, order_by: [{column: "spend_date", order: asc}], column_transformations:[{name: "spend_date", expr: "date_unit", args: [$dateUnit]}]) {
@@ -379,7 +343,6 @@ query cloudResourceCostTrend($dateUnit:String!) {
 export const CLOUD_ACC_SUMMARY = `
 query CloudAccountSummary(
   $recWhere: RecommendationGroupingWhereRequest,
-  $spendSummaryWhere: SpendGroupingsWhereRequest,
   $eventsWhere: EventGroupingsWhereRequest,
   $ec2Where: CloudResourceGroupingsWhereRequest,
   $rdsWhere: CloudResourceGroupingsWhereRequest,
@@ -389,14 +352,6 @@ query CloudAccountSummary(
     rows {
       count
       sum_estimated_savings
-    }
-  }
-  spend_summary: spend_summary_windows_v2(where: $spendSummaryWhere) {
-    rows {
-      currency_type
-      cm_net cm_gross cm_credits
-      lm_net lm_gross lm_credits
-      yr_net yr_gross
     }
   }
   events_aggregate: event_groupings_v2(where: $eventsWhere) {
@@ -421,8 +376,7 @@ query CloudAccEC2Summary(
   $ebsWhere: CloudResourceGroupingsWhereRequest,
   $nicsWhere: CloudResourceGroupingsWhereRequest,
   $recWhere: RecommendationGroupingWhereRequest,
-  $eventsWhere: EventGroupingsWhereRequest,
-  $spendSummaryWhere: SpendGroupingsWhereRequest
+  $eventsWhere: EventGroupingsWhereRequest
 ) {
   cloud_resourses: cloud_resource_v2(where: $resourcesWhere) {
     rows { service_name meta name status }
@@ -442,14 +396,6 @@ query CloudAccEC2Summary(
   events_aggregate: event_groupings_v2(where: $eventsWhere) {
     rows { event_count }
   }
-  spend_summary: spend_summary_windows_v2(where: $spendSummaryWhere) {
-    rows {
-      currency_type
-      cm_net cm_gross cm_credits
-      lm_net lm_gross lm_credits
-      yr_net yr_gross
-    }
-  }
 }
 `;
 
@@ -457,8 +403,7 @@ export const CLOUD_ACC_RDS_SUMMARY = `
 query CloudAccRDSSummary(
   $resourcesWhere: CloudResourcesWhereRequest,
   $recWhere: RecommendationGroupingWhereRequest,
-  $eventsWhere: EventGroupingsWhereRequest,
-  $spendSummaryWhere: SpendGroupingsWhereRequest
+  $eventsWhere: EventGroupingsWhereRequest
 ) {
   cloud_resourses: cloud_resource_v2(where: $resourcesWhere) {
     rows { service_name meta name }
@@ -469,36 +414,19 @@ query CloudAccRDSSummary(
   events_aggregate: event_groupings_v2(where: $eventsWhere) {
     rows { event_count }
   }
-  spend_summary: spend_summary_windows_v2(where: $spendSummaryWhere) {
-    rows {
-      currency_type
-      cm_net cm_gross cm_credits
-      lm_net lm_gross lm_credits
-      yr_net yr_gross
-    }
-  }
 }
 `;
 
 export const CLOUD_ACC_S3_SUMMARY = `
 query CloudAccS3Summary(
   $s3Where: CloudResourceGroupingsWhereRequest,
-  $recWhere: RecommendationGroupingWhereRequest,
-  $spendSummaryWhere: SpendGroupingsWhereRequest
+  $recWhere: RecommendationGroupingWhereRequest
 ) {
   s3_count: cloud_resource_groupings_v2(where: $s3Where) {
     rows { count }
   }
   recommendation_aggregate: recommendation_groupings_v2(where: $recWhere) {
     rows { count sum_estimated_savings }
-  }
-  spend_summary: spend_summary_windows_v2(where: $spendSummaryWhere) {
-    rows {
-      currency_type
-      cm_net cm_gross cm_credits
-      lm_net lm_gross lm_credits
-      yr_net yr_gross
-    }
   }
 }
 `;
@@ -507,8 +435,7 @@ export const CLOUD_ACC_ECS_SUMMARY = `
 query CloudAccECSSummary(
   $resourcesWhere: CloudResourcesWhereRequest,
   $recWhere: RecommendationGroupingWhereRequest,
-  $eventsWhere: EventGroupingsWhereRequest,
-  $spendSummaryWhere: SpendGroupingsWhereRequest
+  $eventsWhere: EventGroupingsWhereRequest
 ) {
   cloud_resourses: cloud_resource_v2(where: $resourcesWhere) {
     rows { service_name meta name type status }
@@ -518,14 +445,6 @@ query CloudAccECSSummary(
   }
   events_aggregate: event_groupings_v2(where: $eventsWhere) {
     rows { event_count }
-  }
-  spend_summary: spend_summary_windows_v2(where: $spendSummaryWhere) {
-    rows {
-      currency_type
-      cm_net cm_gross cm_credits
-      lm_net lm_gross lm_credits
-      yr_net yr_gross
-    }
   }
 }
 `;
@@ -599,19 +518,20 @@ const EC2_NICS_TYPE_MAP: Record<string, string> = {
 };
 const EC2_DEFAULT_NICS_TYPE = 'network-interface';
 
-const EC2_EVENT_SOURCE_MAP: Record<string, string> = {
-  AmazonEC2: 'AWS_CloudWatch_Alarm',
+const EC2_EVENT_SOURCE_MAP: Record<string, string | string[]> = {
+  AmazonEC2: ['AWS_CloudWatch_Alarm', 'AWS_EventBridge'],
   'microsoft.compute/virtualmachines': 'azure_monitor_webhook',
+  'Compute Engine': 'gcp_monitoring_alert',
 };
 
 function buildEC2EventsWhere(accountId: string, startDate: string, endDate: string, serviceName: string) {
   const eventsWhere: any = {
     account_id: { _eq: accountId },
-    _and: [{ created_at: { _gte: startDate } }, { created_at: { _lte: endDate } }],
+    _and: [{ starts_at: { _gte: startDate } }, { starts_at: { _lte: endDate } }],
   };
   const source = EC2_EVENT_SOURCE_MAP[serviceName];
   if (source) {
-    eventsWhere.source = { _eq: source };
+    eventsWhere.source = Array.isArray(source) ? { _in: source } : { _eq: source };
   }
   if (serviceName) {
     eventsWhere.subject_namespace = { _eq: serviceName };
@@ -644,6 +564,15 @@ export function extractGraphQLErrorMessage(response: any): string {
   }
   return top.message || 'Unknown error';
 }
+
+// The account's (or one service's) monthly spend windows for the Cost Summary
+// card. A failed spend request is flagged rather than shown as $0, and does not
+// take the rest of the summary down with it.
+const loadSpendWindow = (accountId: string, serviceName?: string) =>
+  apiSpendWindows
+    .listSpendWindows({ accountIds: [accountId], serviceName })
+    .then((rows) => ({ window: primarySpendWindow(rows), unavailable: false }))
+    .catch(() => ({ window: null, unavailable: true }));
 
 const apiCloudAccount = {
   // Re-collect the resource inventory for a single cloud service for an account.
@@ -766,33 +695,13 @@ const apiCloudAccount = {
       return { targets: [], error: (error as Error)?.message || 'Failed to load notification targets' };
     }
   },
-  getDistinctRegions: async function (accountId: string, serviceName?: string): Promise<{ label: string; value: string }[]> {
-    try {
-      if (accountId === 'demo') {
-        return [];
-      }
-      const where: any = { account_id: { _eq: accountId } };
-      if (serviceName) {
-        where.service_name = { _eq: serviceName };
-      }
-      const response = await queryGraphQL(GET_DISTINCT_REGIONS, 'GetDistinctRegions', { where });
-      const rows: { region: string }[] = response?.data?.data?.cloud_resource_groupings_v2?.rows || [];
-      return rows
-        .map((r) => r.region)
-        .filter((region): region is string => Boolean(region))
-        .sort((a, b) => a.localeCompare(b))
-        .map((region) => ({ label: region, value: region }));
-    } catch (error) {
-      console.log('failed to fetch distinct regions-', error);
-      return [];
-    }
-  },
   // Region options for the Instances tabs. Derived from the SAME view and base
   // filters the list itself uses (cloud_resources_list_v2 + type + status +
   // metric), so the dropdown can never offer a region the list cannot populate.
-  // getDistinctRegions reads cloud_resource_groupings_v2, which carries rows the
-  // list filters out (instances with no live cpu/mem metric), producing phantom
-  // regions that return "No Data Available" when picked (#40153).
+  // The groupings view this replaced (cloud_resource_groupings_v2) carries rows
+  // the list filters out — instances with no live cpu/mem metric, and S3's
+  // 'global' bucket region — producing phantom regions that return "No Data
+  // Available" when picked (#40153, #41984).
   getInstanceRegions: async function (
     accountId: string,
     serviceName: string | undefined,
@@ -1551,41 +1460,6 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
     }
   },
 
-  // One-shot MTD / previous-month / YTD spend per account (with currency), for all
-  // accounts in a single query. Used by the Optimise summary right rail instead of
-  // calling cloudAccountSummary + listCloudAccountTrend once per account.
-  listAccountsSpendSummary: async function (accountIds: string[]) {
-    if (!accountIds || accountIds.length === 0) {
-      return { mtd: [], prevMonth: [], ytd: [] };
-    }
-    const currentDate = new Date();
-
-    const iso = (d: Date | string) => (d instanceof Date ? d.toISOString() : d);
-    const buildWhere = (s: Date | string, e: Date | string) => ({
-      account_id: { _in: accountIds },
-      _and: [{ spend_date: { _gte: iso(s) } }, { spend_date: { _lte: iso(e) } }, { exclude_aggregate: { _eq: false } }],
-    });
-
-    const query = CLOUD_ACCOUNTS_SPEND_SUMMARY.replace(
-      '__WHERE_CM__',
-      gqlStringify(buildWhere(getStartOfMonthUTC(currentDate), getEndOfMonthUTC(currentDate)))
-    )
-      .replace('__WHERE_LM__', gqlStringify(buildWhere(getStartOfLastMonthUTC(currentDate), getEndOfLastMonthUTC(currentDate))))
-      .replace('__WHERE_YR__', gqlStringify(buildWhere(getStartOfYearUTC(currentDate), getEndOfYearUTC(currentDate))));
-
-    const response = await queryGraphQL(query, 'CloudAccountsSpendSummary', {});
-    const errors = response?.data?.errors;
-    if (Array.isArray(errors) && errors.length > 0) {
-      throw new Error(extractGraphQLErrorMessage(response));
-    }
-    const d = response?.data?.data;
-    return {
-      mtd: d?.mtd?.rows || [],
-      prevMonth: d?.prev_month?.rows || [],
-      ytd: d?.ytd?.rows || [],
-    };
-  },
-
   cloudAccountSummary: async function (accountId: string, data: any = null) {
     if (accountId === 'demo') return null;
     try {
@@ -1594,33 +1468,30 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
 
       const eventsWhere: any = {
         account_id: { _eq: accountId },
-        source: { _in: ['AWS_CloudWatch_Alarm', 'azure_monitor_webhook', 'gcp_monitoring_alert'] },
-        _and: [{ created_at: { _gte: startDate } }, { created_at: { _lte: endDate } }],
+        source: { _in: ['AWS_CloudWatch_Alarm', 'AWS_EventBridge', 'azure_monitor_webhook', 'gcp_monitoring_alert'] },
+        _and: [{ starts_at: { _gte: startDate } }, { starts_at: { _lte: endDate } }],
       };
       if (data?.serviceName) {
         eventsWhere.subject_name = { _eq: data.serviceName };
       }
 
-      const response = await queryGraphQL(CLOUD_ACC_SUMMARY, 'CloudAccountSummary', {
-        recWhere: { account_id: { _eq: accountId }, status: { _in: ['Open', 'Assigned'] } },
-        spendSummaryWhere: { account_id: { _eq: accountId } },
-        eventsWhere,
-        ec2Where: {
-          account_id: { _eq: accountId },
-          service_name: { _eq: 'AmazonEC2' },
-          status: { _eq: 'Active' },
-          meta: { _contains: JSON.stringify({ State: { Name: 'running' } }) },
-        },
-        rdsWhere: { account_id: { _eq: accountId }, service_name: { _eq: 'AmazonRDS' }, status: { _eq: 'Active' } },
-        s3Where: { account_id: { _eq: accountId }, service_name: { _eq: 'AmazonS3' }, type: { _eq: 'storage' }, status: { _eq: 'Active' } },
-      });
+      const [response, spend] = await Promise.all([
+        queryGraphQL(CLOUD_ACC_SUMMARY, 'CloudAccountSummary', {
+          recWhere: { account_id: { _eq: accountId }, status: { _in: ['Open', 'Assigned'] } },
+          eventsWhere,
+          ec2Where: {
+            account_id: { _eq: accountId },
+            service_name: { _eq: 'AmazonEC2' },
+            status: { _eq: 'Active' },
+            meta: { _contains: JSON.stringify({ State: { Name: 'running' } }) },
+          },
+          rdsWhere: { account_id: { _eq: accountId }, service_name: { _eq: 'AmazonRDS' }, status: { _eq: 'Active' } },
+          s3Where: { account_id: { _eq: accountId }, service_name: { _eq: 'AmazonS3' }, type: { _eq: 'storage' }, status: { _eq: 'Active' } },
+        }),
+        loadSpendWindow(accountId),
+      ]);
 
       const d = response?.data?.data;
-      // spend_summary_windows_v2 returns one row with every window pre-summed;
-      // wrap each figure back into the { aggregate: { sum: { amount } } } shape
-      // the callers already expect.
-      const sw = d?.spend_summary?.rows?.[0] || {};
-      const spendAgg = (field: string) => ({ aggregate: { sum: { amount: sw[field] || 0 } } });
       const countAgg = (key: string) => ({ aggregate: { count: d?.[key]?.rows?.[0]?.count || 0 } });
 
       return {
@@ -1630,14 +1501,8 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
             sum: { estimated_savings: d?.recommendation_aggregate?.rows?.[0]?.sum_estimated_savings || 0 },
           },
         },
-        spends_aggregate: spendAgg('cm_net'),
-        gross_spends_aggregate: spendAgg('cm_gross'),
-        credits_aggregate: spendAgg('cm_credits'),
-        lm_spends_aggregate: spendAgg('lm_net'),
-        lm_gross_spends_aggregate: spendAgg('lm_gross'),
-        lm_credits_aggregate: spendAgg('lm_credits'),
-        yearly_spends_aggregate: spendAgg('yr_net'),
-        yearly_gross_spends_aggregate: spendAgg('yr_gross'),
+        spend_window: spend.window,
+        spend_unavailable: spend.unavailable,
         events_aggregate: { aggregate: { count: d?.events_aggregate?.rows?.[0]?.event_count || 0 } },
         ec2_count: countAgg('ec2_count'),
         rds_count: countAgg('rds_count'),
@@ -1668,40 +1533,40 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
       const nicsServiceName = EC2_NICS_SERVICE_MAP[svc] || svc;
       const nicsType = EC2_NICS_TYPE_MAP[svc] || EC2_DEFAULT_NICS_TYPE;
 
-      const response = await queryGraphQL(CLOUD_ACC_EC2_SUMMARY, 'CloudAccEC2Summary', {
-        resourcesWhere: {
-          account: { _eq: accountId },
-          service_name: { _eq: svc },
-          type: { _in: resourceType },
-          status: { _in: ['Active', 'Inactive'] },
-        },
-        resourcesCountWhere: {
-          account_id: { _eq: accountId },
-          service_name: { _eq: svc },
-          type: { _in: resourceType },
-          status: { _in: ['Active', 'Inactive'] },
-        },
-        ebsWhere: {
-          account_id: { _eq: accountId },
-          service_name: { _eq: ebsServiceName },
-          status: { _eq: 'Active' },
-          type: { _eq: ebsType },
-        },
-        nicsWhere: {
-          account_id: { _eq: accountId },
-          service_name: { _eq: nicsServiceName },
-          status: { _eq: 'Active' },
-          type: { _eq: nicsType },
-        },
-        recWhere,
-        eventsWhere,
-        spendSummaryWhere: svc ? { account_id: { _eq: accountId }, resource_service_name: { _eq: svc } } : { account_id: { _eq: accountId } },
-      });
+      const [response, spend] = await Promise.all([
+        queryGraphQL(CLOUD_ACC_EC2_SUMMARY, 'CloudAccEC2Summary', {
+          resourcesWhere: {
+            account: { _eq: accountId },
+            service_name: { _eq: svc },
+            type: { _in: resourceType },
+            status: { _in: ['Active', 'Inactive'] },
+          },
+          resourcesCountWhere: {
+            account_id: { _eq: accountId },
+            service_name: { _eq: svc },
+            type: { _in: resourceType },
+            status: { _in: ['Active', 'Inactive'] },
+          },
+          ebsWhere: {
+            account_id: { _eq: accountId },
+            service_name: { _eq: ebsServiceName },
+            status: { _eq: 'Active' },
+            type: { _eq: ebsType },
+          },
+          nicsWhere: {
+            account_id: { _eq: accountId },
+            service_name: { _eq: nicsServiceName },
+            status: { _eq: 'Active' },
+            type: { _eq: nicsType },
+          },
+          recWhere,
+          eventsWhere,
+        }),
+        loadSpendWindow(accountId, svc),
+      ]);
 
       const d = response?.data?.data;
       const rows = d?.cloud_resourses?.rows || [];
-      const sw = d?.spend_summary?.rows?.[0] || {};
-      const spendAgg = (field: string) => ({ aggregate: { sum: { amount: sw[field] || 0 } } });
 
       return {
         cloud_resourses: rows.map((r: any) => ({ ...r, meta: typeof r.meta === 'string' ? JSON.parse(r.meta) : r.meta })),
@@ -1715,14 +1580,8 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
           },
         },
         events_aggregate: { aggregate: { count: d?.events_aggregate?.rows?.[0]?.event_count || 0 } },
-        spends_aggregate: spendAgg('cm_net'),
-        gross_spends_aggregate: spendAgg('cm_gross'),
-        credits_aggregate: spendAgg('cm_credits'),
-        lm_spends_aggregate: spendAgg('lm_net'),
-        lm_gross_spends_aggregate: spendAgg('lm_gross'),
-        lm_credits_aggregate: spendAgg('lm_credits'),
-        yearly_spends_aggregate: spendAgg('yr_net'),
-        yearly_gross_spends_aggregate: spendAgg('yr_gross'),
+        spend_window: spend.window,
+        spend_unavailable: spend.unavailable,
       };
     } catch (error) {
       console.log('failed to fetch ec2 summary-', error);
@@ -1737,10 +1596,10 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
 
       const eventsWhere: any = {
         account_id: { _eq: accountId },
-        _and: [{ created_at: { _gte: startDate } }, { created_at: { _lte: endDate } }],
+        _and: [{ starts_at: { _gte: startDate } }, { starts_at: { _lte: endDate } }],
       };
       if (data.serviceName == 'AmazonRDS') {
-        eventsWhere.source = { _eq: 'AWS_CloudWatch_Alarm' };
+        eventsWhere.source = { _in: ['AWS_CloudWatch_Alarm', 'AWS_EventBridge'] };
       } else if (data.serviceName == 'microsoft.sql/servers' || data.serviceName == 'microsoft.sql/managedinstances') {
         eventsWhere.source = { _eq: 'azure_monitor_webhook' };
       }
@@ -1753,17 +1612,17 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
         recWhere.resource_cloud_service = { _eq: data.serviceName };
       }
 
-      const response = await queryGraphQL(CLOUD_ACC_RDS_SUMMARY, 'CloudAccRDSSummary', {
-        resourcesWhere: { account: { _eq: accountId }, service_name: { _eq: data.serviceName }, status: { _in: ['Active', 'Inactive'] } },
-        recWhere,
-        eventsWhere,
-        spendSummaryWhere: { account_id: { _eq: accountId }, resource_service_name: { _eq: data.serviceName } },
-      });
+      const [response, spend] = await Promise.all([
+        queryGraphQL(CLOUD_ACC_RDS_SUMMARY, 'CloudAccRDSSummary', {
+          resourcesWhere: { account: { _eq: accountId }, service_name: { _eq: data.serviceName }, status: { _in: ['Active', 'Inactive'] } },
+          recWhere,
+          eventsWhere,
+        }),
+        loadSpendWindow(accountId, data.serviceName),
+      ]);
 
       const d = response?.data?.data;
       const rows = d?.cloud_resourses?.rows || [];
-      const sw = d?.spend_summary?.rows?.[0] || {};
-      const spendAgg = (field: string) => ({ aggregate: { sum: { amount: sw[field] || 0 } } });
 
       return {
         cloud_resourses: rows.map((r: any) => ({ ...r, meta: typeof r.meta === 'string' ? JSON.parse(r.meta) : r.meta })),
@@ -1774,14 +1633,8 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
           },
         },
         events_aggregate: { aggregate: { count: d?.events_aggregate?.rows?.[0]?.event_count || 0 } },
-        spends_aggregate: spendAgg('cm_net'),
-        gross_spends_aggregate: spendAgg('cm_gross'),
-        credits_aggregate: spendAgg('cm_credits'),
-        lm_spends_aggregate: spendAgg('lm_net'),
-        lm_gross_spends_aggregate: spendAgg('lm_gross'),
-        lm_credits_aggregate: spendAgg('lm_credits'),
-        yearly_spends_aggregate: spendAgg('yr_net'),
-        yearly_gross_spends_aggregate: spendAgg('yr_gross'),
+        spend_window: spend.window,
+        spend_unavailable: spend.unavailable,
       };
     } catch (error) {
       console.log('failed to fetch rds summary-', error);
@@ -1791,20 +1644,20 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
   cloudAccountS3Summary: async function (accountId: string, data: any = null) {
     if (accountId === 'demo') return null;
     try {
-      const response = await queryGraphQL(CLOUD_ACC_S3_SUMMARY, 'CloudAccS3Summary', {
-        s3Where: {
-          account_id: { _eq: accountId },
-          service_name: { _eq: data.serviceName },
-          status: { _in: ['Active', 'Inactive'] },
-          type: { _eq: data.storageType },
-        },
-        recWhere: { account_id: { _eq: accountId }, resource_cloud_service: { _eq: data.serviceName }, status: { _in: ['Open', 'Assigned'] } },
-        spendSummaryWhere: { account_id: { _eq: accountId }, resource_service_name: { _eq: data.serviceName } },
-      });
+      const [response, spend] = await Promise.all([
+        queryGraphQL(CLOUD_ACC_S3_SUMMARY, 'CloudAccS3Summary', {
+          s3Where: {
+            account_id: { _eq: accountId },
+            service_name: { _eq: data.serviceName },
+            status: { _in: ['Active', 'Inactive'] },
+            type: { _eq: data.storageType },
+          },
+          recWhere: { account_id: { _eq: accountId }, resource_cloud_service: { _eq: data.serviceName }, status: { _in: ['Open', 'Assigned'] } },
+        }),
+        loadSpendWindow(accountId, data.serviceName),
+      ]);
 
       const d = response?.data?.data;
-      const sw = d?.spend_summary?.rows?.[0] || {};
-      const spendAgg = (field: string) => ({ aggregate: { sum: { amount: sw[field] || 0 } } });
 
       return {
         s3_count: { aggregate: { count: d?.s3_count?.rows?.[0]?.count || 0 } },
@@ -1814,14 +1667,8 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
             sum: { estimated_savings: d?.recommendation_aggregate?.rows?.[0]?.sum_estimated_savings },
           },
         },
-        spends_aggregate: spendAgg('cm_net'),
-        gross_spends_aggregate: spendAgg('cm_gross'),
-        credits_aggregate: spendAgg('cm_credits'),
-        lm_spends_aggregate: spendAgg('lm_net'),
-        lm_gross_spends_aggregate: spendAgg('lm_gross'),
-        lm_credits_aggregate: spendAgg('lm_credits'),
-        yearly_spends_aggregate: spendAgg('yr_net'),
-        yearly_gross_spends_aggregate: spendAgg('yr_gross'),
+        spend_window: spend.window,
+        spend_unavailable: spend.unavailable,
       };
     } catch (error) {
       console.log('failed to fetch s3 summary-', error);
@@ -1839,9 +1686,9 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
 
       const eventsWhere: any = {
         account_id: { _eq: accountId },
-        source: { _eq: 'AWS_CloudWatch_Alarm' },
+        source: { _in: ['AWS_CloudWatch_Alarm', 'AWS_EventBridge'] },
         subject_namespace: { _eq: data.serviceName },
-        _and: [{ created_at: { _gte: startDate } }, { created_at: { _lte: endDate } }],
+        _and: [{ starts_at: { _gte: startDate } }, { starts_at: { _lte: endDate } }],
       };
 
       const recWhere: any = {
@@ -1853,22 +1700,22 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
         recWhere.account_object_id = { _ilike: 'arn:aws:' + data.accountObjectId + '%' };
       }
 
-      const response = await queryGraphQL(CLOUD_ACC_ECS_SUMMARY, 'CloudAccECSSummary', {
-        resourcesWhere: {
-          account: { _eq: accountId },
-          service_name: { _eq: 'AmazonECS' },
-          status: { _in: ['Active', 'Inactive'] },
-          meta: { _contains: JSON.stringify({}) },
-        },
-        recWhere,
-        eventsWhere,
-        spendSummaryWhere: { account_id: { _eq: accountId }, resource_service_name: { _eq: data.serviceName } },
-      });
+      const [response, spend] = await Promise.all([
+        queryGraphQL(CLOUD_ACC_ECS_SUMMARY, 'CloudAccECSSummary', {
+          resourcesWhere: {
+            account: { _eq: accountId },
+            service_name: { _eq: 'AmazonECS' },
+            status: { _in: ['Active', 'Inactive'] },
+            meta: { _contains: JSON.stringify({}) },
+          },
+          recWhere,
+          eventsWhere,
+        }),
+        loadSpendWindow(accountId, data.serviceName),
+      ]);
 
       const d = response?.data?.data;
       const rows = d?.cloud_resourses?.rows || [];
-      const sw = d?.spend_summary?.rows?.[0] || {};
-      const spendAgg = (field: string) => ({ aggregate: { sum: { amount: sw[field] || 0 } } });
 
       return {
         cloud_resourses: rows.map((r: any) => ({ ...r, meta: typeof r.meta === 'string' ? JSON.parse(r.meta) : r.meta })),
@@ -1879,14 +1726,8 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
           },
         },
         events_aggregate: { aggregate: { count: d?.events_aggregate?.rows?.[0]?.event_count || 0 } },
-        spends_aggregate: spendAgg('cm_net'),
-        gross_spends_aggregate: spendAgg('cm_gross'),
-        credits_aggregate: spendAgg('cm_credits'),
-        lm_spends_aggregate: spendAgg('lm_net'),
-        lm_gross_spends_aggregate: spendAgg('lm_gross'),
-        lm_credits_aggregate: spendAgg('lm_credits'),
-        yearly_spends_aggregate: spendAgg('yr_net'),
-        yearly_gross_spends_aggregate: spendAgg('yr_gross'),
+        spend_window: spend.window,
+        spend_unavailable: spend.unavailable,
       };
     } catch (error) {
       console.log('failed to fetch ecs summary-', error);

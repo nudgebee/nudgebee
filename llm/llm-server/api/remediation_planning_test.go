@@ -315,6 +315,59 @@ func TestPlanChanges(t *testing.T) {
 	assert.Equal(t, []string{"Cause: b", "Removed: Restart"}, planChanges(prev, next))
 }
 
+func TestPlanChangesReworded(t *testing.T) {
+	code := func(target string) *RequiredChange {
+		return &RequiredChange{Where: "code", Target: target, Change: "validate before publishing"}
+	}
+	source := &RequiredChange{Where: "deployment_source", Target: "deploy/relay/values.yaml", Change: "set the alternate exchange"}
+	// Shaped like the RabbitMQ re-check on dev: three options became two, both renamed; the policy command dropped.
+	prev := RemediationPlan{RootCause: "c", Actions: []RemediationAction{
+		{Action: "configure-alternate-exchange-policy", Kind: "fix", ExecuteCommand: "rabbitmqctl set_policy ae-relay"},
+		{Action: "implement-publishing-validation-relay-server", Kind: "fix", RequiredChange: code("pkg/mq")},
+		{Action: "configure-alternate-exchange-deployment-source", Kind: "fix", RequiredChange: source},
+	}}
+	next := RemediationPlan{RootCause: "c", Actions: []RemediationAction{
+		{Action: "implement-publisher-validation", Kind: "fix", RequiredChange: code("pkg/relay/publisher")},
+		{Action: "configure-alternate-exchange", Kind: "fix", RequiredChange: source},
+	}}
+	assert.Equal(t, []string{
+		"Reworded: implement-publisher-validation",
+		"Reworded: configure-alternate-exchange",
+		"Removed: configure-alternate-exchange-policy",
+	}, planChanges(prev, next))
+
+	// The same command under a new name is a rewording; a different kind is not.
+	prev = RemediationPlan{Actions: []RemediationAction{{Action: "restart-api", Kind: "fix", ExecuteCommand: "kubectl rollout restart deploy/api"}}}
+	next = RemediationPlan{Actions: []RemediationAction{{Action: "Restart the API deployment", Kind: "fix", ExecuteCommand: "kubectl rollout restart deploy/api"}}}
+	assert.Equal(t, []string{"Reworded: Restart the API deployment"}, planChanges(prev, next))
+	next.Actions[0].Kind = "mitigation"
+	assert.Equal(t, []string{"Added: Restart the API deployment", "Removed: restart-api"}, planChanges(prev, next))
+
+	// Unrelated names stay added and removed; a tie between two removed names pairs neither.
+	prev = RemediationPlan{Actions: []RemediationAction{{Action: "scale-up", Kind: "fix", ExecuteCommand: "a"}}}
+	next = RemediationPlan{Actions: []RemediationAction{{Action: "rotate-credentials", Kind: "fix", ExecuteCommand: "b"}}}
+	assert.Equal(t, []string{"Added: rotate-credentials", "Removed: scale-up"}, planChanges(prev, next))
+	prev = RemediationPlan{Actions: []RemediationAction{{Action: "raise-cpu-limit", Kind: "fix", ExecuteCommand: "a"}, {Action: "raise-memory-limit", Kind: "fix", ExecuteCommand: "b"}}}
+	next = RemediationPlan{Actions: []RemediationAction{{Action: "raise-limit", Kind: "fix", ExecuteCommand: "c"}}}
+	assert.Equal(t, []string{"Added: raise-limit", "Removed: raise-cpu-limit", "Removed: raise-memory-limit"}, planChanges(prev, next))
+
+	// A name that differs only in case or separators is the same step; a name starting with another word is another
+	// action, however many words follow.
+	prev = RemediationPlan{Actions: []RemediationAction{{Action: "scale_llm_server", Kind: "fix", ExecuteCommand: "a"}}}
+	next = RemediationPlan{Actions: []RemediationAction{{Action: "Scale-LLM-Server", Kind: "fix", ExecuteCommand: "a"}}}
+	assert.Equal(t, []string{"No change to the cause or the steps"}, planChanges(prev, next))
+	next.Actions[0].ExecuteCommand = "b"
+	assert.Equal(t, []string{"Changed: Scale-LLM-Server"}, planChanges(prev, next))
+	next = RemediationPlan{Actions: []RemediationAction{{Action: "restart-llm-server", Kind: "fix", ExecuteCommand: "b"}}}
+	assert.Equal(t, []string{"Added: restart-llm-server", "Removed: scale_llm_server"}, planChanges(prev, next))
+
+	// Two unrelated changes to one values file are two steps.
+	values := &RequiredChange{Where: "deployment_source", Target: "deploy/api/values.yaml", Change: "x"}
+	prev = RemediationPlan{Actions: []RemediationAction{{Action: "add_readiness_probe", Kind: "fix", RequiredChange: values}}}
+	next = RemediationPlan{Actions: []RemediationAction{{Action: "raise-memory-limit", Kind: "fix", RequiredChange: values}}}
+	assert.Equal(t, []string{"Added: raise-memory-limit", "Removed: add_readiness_probe"}, planChanges(prev, next))
+}
+
 func TestMarkClosedOnItsOwn(t *testing.T) {
 	plan := RemediationPlan{Summary: "Add a readiness probe."}
 	markClosedOnItsOwn(&plan, nil)

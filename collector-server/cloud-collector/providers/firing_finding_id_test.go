@@ -106,3 +106,47 @@ func TestStoredFindingIDsIncludesLegacyFormat(t *testing.T) {
 		t.Errorf("StoredFindingIDs() = %q, want [only]", got)
 	}
 }
+
+// A firing no poll saw on is stored from its resolve: closed, with its real
+// times, under the identity the resolve carries, and marked so nobody is paged.
+func TestClearedFiring(t *testing.T) {
+	start := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	end := start.Add(4 * time.Minute)
+	resolve := Event{
+		EventId:     "rule:resource",
+		FindingId:   "firing-1",
+		EventStatus: EventStatusResolved,
+		Date:        end,
+		Labels:      map[string]string{"k": "v"},
+	}
+
+	record, ok := resolve.ClearedFiring(start)
+	if !ok {
+		t.Fatal("ClearedFiring() = false for a firing with an end after its start")
+	}
+	if !record.Date.Equal(start) || record.EndsAt == nil || !record.EndsAt.Equal(end) {
+		t.Errorf("record runs %v to %v, want %v to %v", record.Date, record.EndsAt, start, end)
+	}
+	if record.EventStatus != EventStatusClosed {
+		t.Errorf("record status = %q, want %q", record.EventStatus, EventStatusClosed)
+	}
+	if record.FiringFindingID() != resolve.FiringFindingID() {
+		t.Errorf("record finding id = %q, want the resolve's %q", record.FiringFindingID(), resolve.FiringFindingID())
+	}
+	if record.Labels[RecordOnlyLabel] != "true" || record.Labels["k"] != "v" {
+		t.Errorf("record labels = %v", record.Labels)
+	}
+	if _, marked := resolve.Labels[RecordOnlyLabel]; marked {
+		t.Error("ClearedFiring() wrote to the resolve's labels")
+	}
+}
+
+func TestClearedFiringNeedsAnEndAfterTheStart(t *testing.T) {
+	at := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	if _, ok := (Event{EventStatus: EventStatusResolved, Date: at}).ClearedFiring(at); ok {
+		t.Error("ClearedFiring() = true for a resolve with no end after the start")
+	}
+	if _, ok := (Event{EventStatus: EventStatusFiring, Date: at.Add(time.Minute)}).ClearedFiring(at); ok {
+		t.Error("ClearedFiring() = true for an event that is not a resolve")
+	}
+}

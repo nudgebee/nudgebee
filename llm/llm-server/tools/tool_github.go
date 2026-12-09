@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"errors"
 	"fmt"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
@@ -43,7 +42,7 @@ func (m GithubCliTool) Description() string {
 		**Usage:**
 
 		* **Prioritize this tool:** Whenever you need to interact with GitHub resources or perform GitHub operations, use this tool.
-		* **Input:** Provide a valid, 'gh' command as input. Always pass --repo owner/repo: gh cannot infer the repository from a local clone here.
+		* **Input:** Provide a valid, 'gh' command as input. Pass --repo owner/repo unless you are inside a clone.
 		* **Output:** The tool will return the raw output of the executed 'gh' command.
 
 		**Examples:**
@@ -85,7 +84,7 @@ func (m GithubCliTool) Call(nbRequestContext core.NbToolContext, input core.NBTo
 
 	command := strings.TrimSpace(input.Command)
 
-	if scmProxyEnabled() {
+	if scmProxied(&nbRequestContext.ToolConfig, ToolExecuteGithubCliCommand) {
 		env := scmProxyEnv(nbRequestContext, &nbRequestContext.ToolConfig, nil)
 		return m.execute(nbRequestContext, expandEscapedNewlines(command), env)
 	}
@@ -115,15 +114,15 @@ func (m GithubCliTool) Call(nbRequestContext core.NbToolContext, input core.NBTo
 		// the tenant's DB config is otherwise correct. GITHUB_TOKEN matches
 		// the existing local-testing fallback in agent_code2.go's
 		// resolveGitToken — reuse the same var instead of adding a new one.
-		if localToken := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); localToken != "" {
+		if localToken := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); localToken != "" && utils.IsPublicGithub(apiUrl) {
 			githubToken = localToken
 		} else {
 			installationID := int64(0)
 			if _, err := fmt.Sscanf(password, "%d", &installationID); err != nil {
-				return core.NBToolResponse{}, errors.New("invalid installation_id in password field: not a number")
+				return core.NBToolResponse{}, fmt.Errorf("invalid installation_id in password field: %w", err)
 			}
 
-			token, err := utils.GetGithubAppInstallationToken(nbRequestContext.Ctx.GetContext(), apiUrl, installationID)
+			token, err := utils.GetGithubAppInstallationToken(nbRequestContext.Ctx.GetContext(), apiUrl, extractGithubApp(nbRequestContext.ToolConfig.Values), installationID)
 			if err != nil {
 				nbRequestContext.Ctx.GetLogger().Error("github: unable to get installation token", "error", err.Error())
 				return core.NBToolResponse{}, fmt.Errorf("failed to get GitHub App installation token: %w", err)
@@ -134,11 +133,7 @@ func (m GithubCliTool) Call(nbRequestContext core.NbToolContext, input core.NBTo
 
 	command = expandEscapedNewlines(command)
 
-	// Prepare env with GITHUB_TOKEN
-	env := map[string]string{
-		"GITHUB_TOKEN": githubToken,
-	}
-	return m.execute(nbRequestContext, command, env)
+	return m.execute(nbRequestContext, command, githubCLIEnv(apiUrl, githubToken))
 }
 
 // execute runs a gh command in the conversation's workspace with env.
@@ -162,10 +157,10 @@ func (m GithubCliTool) execute(nbRequestContext core.NbToolContext, command stri
 		}, err
 	}
 
+	// A command piped into grep, tail, head, sed or awk already chose its lines; it is not reduced again.
 	isLogView := strings.Contains(command, "run view") && (strings.Contains(command, "--log") || strings.Contains(command, "--log-failed"))
-	if isLogView {
-		processedLines := GetErrorLinesFromLogStringOrDefault(response, true)
-		response = strings.Join(processedLines, "\n")
+	if isLogView && !pipesToLineSelector(command) {
+		response = ReduceCILog(response, "gh")
 	}
 
 	return githubReply(nbRequestContext, response), nil

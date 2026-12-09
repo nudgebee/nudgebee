@@ -4,13 +4,61 @@ import (
 	"errors"
 	"nudgebee/collector/cloud/providers"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/securityhub"
+	"github.com/aws/aws-sdk-go-v2/service/securityhub/types"
 	"github.com/aws/smithy-go"
 )
+
+// securityHubFindingsPageSize is the largest page GetFindings allows.
+const securityHubFindingsPageSize int32 = 100
+
+// actionableFindingsInput asks Security Hub only for findings that still need
+// action: active (not archived) and not yet resolved or suppressed. Every
+// finding has a RecordState and a Workflow status, so these filters never drop
+// a finding by accident. PASSED control results are dropped in
+// isActionableFinding instead of here, because GuardDuty, Inspector and Health
+// findings have no Compliance block, and the API does not document whether a
+// ComplianceStatus NOT_EQUALS filter keeps findings without one.
+func actionableFindingsInput() *securityhub.GetFindingsInput {
+	equals := func(v string) types.StringFilter {
+		return types.StringFilter{Comparison: types.StringFilterComparisonEquals, Value: aws.String(v)}
+	}
+	return &securityhub.GetFindingsInput{
+		MaxResults: aws.Int32(securityHubFindingsPageSize),
+		Filters: &types.AwsSecurityFindingFilters{
+			RecordState: []types.StringFilter{equals(string(types.RecordStateActive))},
+			WorkflowStatus: []types.StringFilter{
+				equals(string(types.WorkflowStatusNew)),
+				equals(string(types.WorkflowStatusNotified)),
+			},
+		},
+	}
+}
+
+// isActionableFinding reports whether a finding returned by
+// actionableFindingsInput should become an Open recommendation. A control
+// check that passed needs no action.
+func isActionableFinding(finding types.AwsSecurityFinding) bool {
+	return finding.Compliance == nil || finding.Compliance.Status != types.ComplianceStatusPassed
+}
+
+// countingRetryer counts the retries the SDK makes (throttling included), so a
+// slow sync can be told apart from a large one in the logs. It wraps
+// aws.RetryerV2 so the SDK keeps using the original GetAttemptToken.
+type countingRetryer struct {
+	aws.RetryerV2
+	retries *atomic.Int64
+}
+
+func (r countingRetryer) RetryDelay(attempt int, err error) (time.Duration, error) {
+	r.retries.Add(1)
+	return r.RetryerV2.RetryDelay(attempt, err)
+}
 
 type awsSecurityHub struct {
 	DefaultAwsServiceImpl
@@ -108,7 +156,12 @@ func (a *awsSecurityHub) GetRecommendations(ctx providers.CloudProviderContext, 
 		return recommendations, err
 	}
 
-	svc := securityhub.NewFromConfig(cfg)
+	var retries atomic.Int64
+	svc := securityhub.NewFromConfig(cfg, func(o *securityhub.Options) {
+		if r, ok := o.Retryer.(aws.RetryerV2); ok {
+			o.Retryer = countingRetryer{RetryerV2: r, retries: &retries}
+		}
+	})
 
 	// Check if Security Hub is enabled before calling GetFindings.
 	// When Security Hub is not enabled, GetFindings returns AccessDeniedException
@@ -124,16 +177,37 @@ func (a *awsSecurityHub) GetRecommendations(ctx providers.CloudProviderContext, 
 		return recommendations, err
 	}
 
-	paginator := securityhub.NewGetFindingsPaginator(svc, &securityhub.GetFindingsInput{})
-	skippedNoControlId := 0
+	t0 := time.Now()
+	pages, fetched, skippedPassed, skippedNoControlId := 0, 0, 0, 0
+	logSummary := func(err error) {
+		ctx.GetLogger().Info("securityhub: findings fetch summary",
+			"accountNumber", account.AccountNumber,
+			"pages", pages,
+			"findings", fetched,
+			"recommendations", len(recommendations),
+			"skippedPassed", skippedPassed,
+			"skippedNoControlId", skippedNoControlId,
+			"retries", retries.Load(),
+			"elapsed", time.Since(t0).String(),
+			"error", err)
+	}
+
+	paginator := securityhub.NewGetFindingsPaginator(svc, actionableFindingsInput())
 	for paginator.HasMorePages() {
 		findings, err := paginator.NextPage(ctx.GetContext())
 		if err != nil {
 			ctx.GetLogger().Error("failed to fetch securityhub findings", "error", err, "accountNumber", account.AccountNumber)
+			logSummary(err)
 			return recommendations, err
 		}
+		pages++
+		fetched += len(findings.Findings)
 
 		for _, finding := range findings.Findings {
+			if !isActionableFinding(finding) {
+				skippedPassed++
+				continue
+			}
 			region := "global"
 			resourceType := "account"
 			resourceId := account.AccountNumber
@@ -176,9 +250,7 @@ func (a *awsSecurityHub) GetRecommendations(ctx providers.CloudProviderContext, 
 		}
 	}
 
-	if skippedNoControlId > 0 {
-		ctx.GetLogger().Info("securityhub: skipped compliance findings without SecurityControlId", "count", skippedNoControlId, "accountNumber", account.AccountNumber)
-	}
+	logSummary(nil)
 
 	return recommendations, nil
 }

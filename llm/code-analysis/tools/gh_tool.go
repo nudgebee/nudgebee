@@ -153,11 +153,8 @@ func (t *GHTool) Execute(ctx context.Context, input map[string]any) core.NBToolR
 	cmd := exec.CommandContext(ctx, "gh", args...)
 	cmd.Dir = repoDir
 
-	// Set GITHUB_TOKEN environment variable for authenticated API calls
 	if t.githubToken != "" {
-		env := os.Environ()
-		env = append(env, fmt.Sprintf("GITHUB_TOKEN=%s", t.githubToken))
-		cmd.Env = env
+		cmd.Env = append(os.Environ(), GHTokenEnv(repoDir, t.githubToken)...)
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -337,7 +334,7 @@ func resolveNameWithOwner(repoDir, token string) string {
 	cmd := exec.Command("gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
 	cmd.Dir = repoDir
 	if token != "" {
-		cmd.Env = append(os.Environ(), fmt.Sprintf("GITHUB_TOKEN=%s", token))
+		cmd.Env = append(os.Environ(), GHTokenEnv(repoDir, token)...)
 	}
 	out, err := cmd.Output()
 	if err != nil {
@@ -374,7 +371,7 @@ func resolvePRNumberFromBranch(repoDir, repo, token string) string {
 	cmd := exec.Command("gh", "api", apiPath, "--jq", ".[0].number")
 	cmd.Dir = repoDir
 	if token != "" {
-		cmd.Env = append(os.Environ(), fmt.Sprintf("GITHUB_TOKEN=%s", token))
+		cmd.Env = append(os.Environ(), GHTokenEnv(repoDir, token)...)
 	}
 	out, err := cmd.Output()
 	if err != nil {

@@ -210,6 +210,8 @@ export default function AddAccountForm() {
             return <ListIntegrations integrationName={'chronosphere'} />;
           case 'orion':
             return <ListIntegrations integrationName={'orion'} />;
+          case 'sciencelogic':
+            return <ListIntegrations integrationName={'sciencelogic'} />;
           case 'otel':
             return <ListIntegrations integrationName={'otel_clickhouse'} />;
           case 'signoz':
@@ -266,6 +268,8 @@ export default function AddAccountForm() {
             return <ListIntegrations integrationName={'event_webhook'} />;
           case 'orion_webhook':
             return <ListIntegrations integrationName={'orion_webhook'} />;
+          case 'sciencelogic_webhook':
+            return <ListIntegrations integrationName={'sciencelogic_webhook'} />;
           case 'vm_agent':
             return <ListIntegrations integrationName={'vm_agent'} />;
           case 'mssql':

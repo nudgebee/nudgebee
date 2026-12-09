@@ -107,6 +107,14 @@ func parseSelectColumns(actionPayload *ActionRequest) ([]query.QueryColumn, erro
 		return cols, nil
 	}
 	fields := rootField.SelectionSet.Selections
+	// In the { rows { ... } } shape the columns are the rows' fields; anything
+	// beside rows (has_more, execution_time) is the response's own, never a column.
+	for _, field := range fields {
+		if f, ok := field.(*ast.Field); ok && f.Name.Value == "rows" && f.SelectionSet != nil {
+			fields = []ast.Selection{f}
+			break
+		}
+	}
 
 	for _, field := range fields {
 		if f, ok := field.(*ast.Field); ok {
@@ -218,7 +226,7 @@ func handleQueryAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 	var queryRequest query.QueryRequest
 	err := common.UnmarshalMapToStruct(queryMap, &queryRequest)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
@@ -230,7 +238,7 @@ func handleQueryAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	parseTime := time.Since(t0)
@@ -259,7 +267,7 @@ func handleQueryAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 	}
 
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 

@@ -2,7 +2,6 @@ import { useState, useCallback, useMemo, type ReactNode, type ElementType } from
 import { useRouter } from 'next/router';
 import { Box, Typography } from '@mui/material';
 import SortOutlinedIcon from '@mui/icons-material/SortOutlined';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import ChecklistOutlinedIcon from '@mui/icons-material/ChecklistOutlined';
 import ListAltOutlinedIcon from '@mui/icons-material/ListAltOutlined';
 import { ds } from 'src/utils/colors';
@@ -73,6 +72,24 @@ const CATEGORY_CHIPS: CategoryChipMeta[] = [
   { value: 'performance', label: 'Performance', tone: 'warning' },
   { value: 'security_config', label: 'Security & Config', tone: 'critical' },
 ];
+
+// Same tone mapping as the table's own severity Label (high folds into critical).
+type SeverityChipMeta = { value: string; label: string; tone: 'critical' | 'warning' | 'info' };
+const SEVERITY_CHIPS: SeverityChipMeta[] = [
+  { value: 'critical', label: 'Critical', tone: 'critical' },
+  { value: 'high', label: 'High', tone: 'critical' },
+  { value: 'medium', label: 'Medium', tone: 'warning' },
+  { value: 'low', label: 'Low', tone: 'info' },
+];
+
+// Scrolls to the table itself (id on the <table> element, set by CustomTable),
+// not the heading above it — the heading+toolbar can be 1 or 2 lines
+// depending on how the Category/Provider/Severity facets wrap, so anchoring
+// there made how many rows land above the fold a guessing game. Anchoring on
+// the table's own header row instead needs no guessed offset: whatever the
+// toolbar's height, it ends up above the viewport, and the data rows get the
+// rest. Module-level: doesn't depend on any component state or props.
+const scrollToTopFindings = () => document.getElementById('summary-findings-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
 // cloud_accounts.account_env is binary, so this facet has exactly two values —
 // it is not a prod/staging/dev tier list. Chips rather than a dropdown: two
@@ -208,6 +225,7 @@ const SummaryView = () => {
   // curated master list and stays unfiltered by design.
   const [categoryFilter, setCategoryFilter] = useState<MainCategory | null>(null);
   const [providerFilter, setProviderFilter] = useState<Provider | null>(null);
+  const [severityFilter, setSeverityFilter] = useState<string | null>(null);
 
   // ── Data (fetched via hook) ──
   const {
@@ -297,7 +315,6 @@ const SummaryView = () => {
   // exact vocabulary these tiles use (MainCategory, age), so narrowing it in
   // place is precise — where a cross-tab link would have to translate into
   // OptimizeNewPage's differently-shaped filters and lose fidelity.
-  const scrollToTopFindings = () => document.getElementById('summary-top-findings')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const handleFocusCategory = useCallback((category: MainCategory) => {
     setCategoryFilter(category);
     scrollToTopFindings();
@@ -311,7 +328,12 @@ const SummaryView = () => {
     setProviderFilter(null);
     scrollToTopFindings();
   }, []);
-  const handleSelectAccount = useCallback((id: string) => setAccountFilter(id), []);
+  const handleSelectAccount = useCallback((id: string | null) => {
+    setAccountFilter(id);
+    setCategoryFilter(null);
+    setProviderFilter(null);
+    setSeverityFilter(null);
+  }, []);
   // Blast-radius safety is a real facet on the Recommendations tab (`?safety=`),
   // so this one is an accurate cross-tab link rather than a same-page narrow.
   const handleViewSafeToApply = useCallback(() => {
@@ -322,16 +344,20 @@ const SummaryView = () => {
     const scope = scopeAccountIds.length > 0 ? { accountId: scopeAccountIds } : {};
     router.push({ pathname: '/optimise', query: { status: 'Success', ...scope }, hash: 'resolutions' });
   }, [router, scopeAccountIds]);
-  // Same account-scope pattern as above, into the recommendations list
-  // (OptimizeNewPage, the "Cost" tab) instead — its account query param is
-  // `account`, not `accountId`, and severity/last-seen are its own filter
-  // vocabulary. The fragment is `cost`: `recommendations` is a LEGACY alias that
-  // pages/optimise/index.jsx rewrites exactly once per mount (didAliasFragment),
-  // so pushing it from inside the page matches no tab and silently does nothing.
+  // Same-page narrow, like handleFocusCategory/handleFocusAging below: the
+  // "Critical findings" tile's count is derived from this same curated
+  // `filtered` set (SummaryInsightWidget's `data.criticalCount`), not a true
+  // tenant-wide aggregate — the Recommendations tab's own severity=Critical
+  // count comes from a full aggregate over a different category scope
+  // (RECOMMENDATION_CATEGORIES vs NON_SECURITY_CATEGORIES) and a different
+  // row set (curated top-200 vs every matching row), so a cross-tab link
+  // landed on a number that could never match what the tile showed.
   const handleViewCritical = useCallback(() => {
-    const scope = scopeAccountIds.length > 0 ? { account: scopeAccountIds } : {};
-    router.push({ pathname: '/optimise', query: { severity: 'Critical', ...scope }, hash: 'cost' });
-  }, [router, scopeAccountIds]);
+    setCategoryFilter(null);
+    setProviderFilter(null);
+    setSeverityFilter('critical');
+    scrollToTopFindings();
+  }, []);
   const handleCopyCli = useCallback((rec: any) => {
     const cmd = buildKubectlCommand(rec);
     navigator.clipboard.writeText(cmd);
@@ -397,14 +423,15 @@ const SummaryView = () => {
     [filtered, totalSavings, savingsSymbol, accountFilter, envFilter, totalFindingsCount]
   );
 
-  // "Top findings" table only — category/provider narrow just this list, not
-  // "Do this first" or the headline metrics above.
+  // "Top findings" table only — category/provider/severity narrow just this
+  // list, not "Do this first" or the headline metrics above.
   const allFindingsItems = useMemo(() => {
     let items = filtered;
     if (categoryFilter) items = items.filter((i) => i.category === categoryFilter);
     if (providerFilter) items = items.filter((i) => i.provider === providerFilter);
+    if (severityFilter) items = items.filter((i) => i.severity?.toLowerCase() === severityFilter.toLowerCase());
     return items;
-  }, [filtered, categoryFilter, providerFilter]);
+  }, [filtered, categoryFilter, providerFilter, severityFilter]);
 
   const accountOptions = useMemo(
     () =>
@@ -416,8 +443,8 @@ const SummaryView = () => {
 
   const lastScannedMinutes = lastUpdated ? Math.max(1, Math.floor((Date.now() - lastUpdated.getTime()) / 60000)) : null;
 
-  // Surfaced on hover over the refresh icon rather than as standing text.
-  const syncedLabel = loading ? 'Syncing…' : lastScannedMinutes != null ? `Last synced ${lastScannedMinutes}m ago` : 'Refresh';
+  // Shown as standing text in the header; empty until the first scan time is known.
+  const syncedLabel = loading ? 'Syncing…' : lastScannedMinutes != null ? `Last synced ${lastScannedMinutes}m ago` : '';
 
   // Total $ across the "Do this first" top-3 queue — feeds the insight widget's
   // "Top 3 impact" tile below (moved down from the old headline metrics row).
@@ -443,8 +470,9 @@ const SummaryView = () => {
   const clearTableFilters = () => {
     setCategoryFilter(null);
     setProviderFilter(null);
+    setSeverityFilter(null);
   };
-  const hasTableFilter = !!(categoryFilter || providerFilter);
+  const hasTableFilter = !!(categoryFilter || providerFilter || severityFilter);
 
   // Sort menu items for DropdownMenu
   const sortMenuItems = SORT_OPTIONS.map((opt) => ({
@@ -473,7 +501,7 @@ const SummaryView = () => {
             groupIcon={renderAccountGroupIcon}
             options={accountOptions}
             value={accountOptions.find((opt) => opt.value === accountFilter) ?? null}
-            onSelect={(_: unknown, opt: { value: string } | null) => setAccountFilter(opt?.value || null)}
+            onSelect={(_: unknown, opt: { value: string } | null) => handleSelectAccount(opt?.value || null)}
           />
 
           <FilterFacet id='summary-filter-env' label='Environment'>
@@ -537,21 +565,15 @@ const SummaryView = () => {
                 ))}
               </Typography>
             )}
-            {/* Visual affordance only for now — refetching the summary and
-                regenerating the briefing is not wired up yet. The last-synced
-                time lives in the tooltip rather than as standing text. */}
-            <Tooltip title={syncedLabel} placement='left'>
-              <Box component='span' sx={{ ml: 'auto', flexShrink: 0 }}>
-                <Button
-                  id='summary-refresh'
-                  tone='ghost'
-                  size='xs'
-                  composition='icon-only'
-                  icon={<RefreshOutlinedIcon />}
-                  aria-label={`Refresh findings — ${syncedLabel}`}
-                />
-              </Box>
-            </Tooltip>
+            {/* Last-synced time only: refetching the summary isn't wired up, so there is no refresh button. */}
+            {syncedLabel && (
+              <Typography
+                id='summary-last-synced'
+                sx={{ ml: 'auto', flexShrink: 0, fontSize: ds.text.caption, color: ds.gray[500], whiteSpace: 'nowrap' }}
+              >
+                {syncedLabel}
+              </Typography>
+            )}
           </Box>
         </Card>
 
@@ -669,10 +691,8 @@ const SummaryView = () => {
                   is the curated master list and stays unfiltered by design. Sort
                   lives here too, directly above the list it reorders — parking it
                   in the page-top toolbar made it look inert (#32478). */}
-              <Box
-                sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: ds.space[4], flexWrap: 'wrap', mb: ds.space[3] }}
-              >
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[4], flexWrap: 'wrap' }}>
+              <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: ds.space[4], mb: ds.space[3] }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[4], flexWrap: 'wrap', flex: 1, minWidth: 0 }}>
                   <FilterFacet id='summary-filter-category' label='Category'>
                     <Chip size='sm' pressed={categoryFilter === null} onClick={() => setCategoryFilter(null)}>
                       All
@@ -707,6 +727,23 @@ const SummaryView = () => {
                     ))}
                   </FilterFacet>
 
+                  <FilterFacet id='summary-filter-severity' label='Severity'>
+                    <Chip size='sm' pressed={severityFilter === null} onClick={() => setSeverityFilter(null)}>
+                      All
+                    </Chip>
+                    {SEVERITY_CHIPS.map(({ value, label, tone }) => (
+                      <Chip
+                        key={value}
+                        size='sm'
+                        tone={tone}
+                        pressed={severityFilter === value}
+                        onClick={() => toggleFilterValue(severityFilter, value, setSeverityFilter)}
+                      >
+                        {label}
+                      </Chip>
+                    ))}
+                  </FilterFacet>
+
                   {hasTableFilter && (
                     <Chip size='sm' onDismiss={clearTableFilters} onClick={clearTableFilters}>
                       Clear filters
@@ -714,16 +751,18 @@ const SummaryView = () => {
                   )}
                 </Box>
 
-                <DropdownMenu
-                  align='end'
-                  size='sm'
-                  trigger={
-                    <Button tone='secondary' size='xs' icon={<SortOutlinedIcon />} iconPlacement='start' id='sort-toggle'>
-                      {sortLabel}
-                    </Button>
-                  }
-                  items={sortMenuItems}
-                />
+                <Box sx={{ flexShrink: 0 }}>
+                  <DropdownMenu
+                    align='end'
+                    size='sm'
+                    trigger={
+                      <Button tone='secondary' size='xs' icon={<SortOutlinedIcon />} iconPlacement='start' id='sort-toggle'>
+                        {sortLabel}
+                      </Button>
+                    }
+                    items={sortMenuItems}
+                  />
+                </Box>
               </Box>
 
               <Card variant='outlined' size='sm' sx={{ py: ds.space[2] }}>
@@ -866,7 +905,7 @@ const SummaryView = () => {
           accountCosts={accountCosts}
           costLoading={costLoading}
           selectedAccountId={accountFilter}
-          onSelectAccount={setAccountFilter}
+          onSelectAccount={handleSelectAccount}
         />
       </Box>
 

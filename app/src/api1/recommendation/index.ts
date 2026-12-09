@@ -1,7 +1,8 @@
 import { queryGraphQL, splitAndParallelQuery, gqlStringify } from '@lib/HttpService';
+import { GraphQLReadError, throwOnGraphQLErrors } from '@lib/accessDenied';
 export const RECOMMENDATION_STATUS = ['Open', 'Archive', 'Closed', 'Dismissed', 'Assigned', 'InProgress'];
 export const RECOMMENDATION_SERVERITY = ['Critical', 'High', 'Medium', 'Low', 'Info'];
-import { getStartOfYear, getEndOfYear, getStartOfDay, getEndOfDay } from '@lib/datetime';
+import { getStartOfDay, getEndOfDay } from '@lib/datetime';
 import ticketsApi from '@api1/tickets';
 import { recommendationDetails } from './data';
 import getMockData from '@api1/mock';
@@ -144,11 +145,6 @@ query k8s_recommendation_summary {
       sum_estimated_savings
     }
   }
-  spends_aggregate: spend_groupings_v2(where: __WHERE3__){
-    rows{
-      spend_amount
-    }
-  }
   yesterday_spends_aggregate: spend_groupings_v2(where: __WHERE4__){
     rows{
       spend_amount
@@ -208,6 +204,7 @@ query list_k8_recommendation($limit:Int, $offset:Int) {
       workload_name
       workload_type
       package_id
+      status
     }
   }
   recommendation_aggregate: recommendation_security_groupings_v2(where: __WHERE__){
@@ -494,7 +491,7 @@ query get_security_severity_groupings {
 `;
 
 export const K8S_OPTIMIZE_SUMMARY_INFOGRAPHICS = `
-query K8sOptimizeSummaryInfographics($accountId: String, $startDate: Datetime, $endDate: Datetime) {
+query K8sOptimizeSummaryInfographics($accountId: String) {
   workload_rightsize: recommendation_groupings_v2(where: {account_id: {_eq: $accountId}, rule_name: {_in: ["pod_right_sizing"]}, status: {_in: ["Open", "InProgress"]}}) {
     rows {
       count
@@ -529,11 +526,6 @@ query K8sOptimizeSummaryInfographics($accountId: String, $startDate: Datetime, $
     rows {
       count
       sum_estimated_savings
-    }
-  }
-  spends_aggregate: spend_groupings_v2(where: {account_id: {_eq: $accountId}, spend_date: {_gte: $startDate, _lte: $endDate}, exclude_aggregate: {_eq: false}}) {
-    rows {
-      spend_amount
     }
   }
   count_recommendations: recommendation_groupings_v2(where: {account_id: {_eq: $accountId}, status: {_in: ["Open", "InProgress"]}}) {
@@ -1152,18 +1144,12 @@ const apiRecommendations = {
         status: { _in: ['Open', 'InProgress'] },
         estimated_savings: { _lt: 0 },
       };
-      const where3: any = {
-        ...(accountId ? { account_id: { _eq: accountId } } : {}),
-        spend_date: { _gt: getStartOfYear(new Date()).toISOString(), _lt: getEndOfYear(new Date()).toISOString() },
-        exclude_aggregate: { _eq: false },
-      };
       const where4: any = {
         ...(accountId ? { account_id: { _eq: accountId } } : {}),
         spend_date: { _gt: yeserdayStartDay.toISOString(), _lt: getEndOfDay(yeserdayStartDay).toISOString() },
         exclude_aggregate: { _eq: false },
       };
       const query = LIST_k8_RECOMMENDATION_SUMMARY.replace('__WHERE4__', gqlStringify(where4))
-        .replace('__WHERE3__', gqlStringify(where3))
         .replace('__WHERE2__', gqlStringify(where2))
         .replace('__WHERE__', gqlStringify(gqlQuery));
 
@@ -1172,7 +1158,6 @@ const apiRecommendations = {
       return {
         data: {
           yesterday_spends_aggregate: { aggregate: { sum: { amount: response?.data?.data?.yesterday_spends_aggregate?.rows?.[0]?.spend_amount } } },
-          spends_aggregate: { aggregate: { sum: { amount: response?.data?.data?.spends_aggregate?.rows?.[0]?.spend_amount } } },
           recommendation_aggregate: {
             aggregate: {
               count: response?.data?.data?.recommendation_aggregate?.rows?.[0]?.count,
@@ -2685,8 +2670,6 @@ const apiRecommendations = {
     }
     const response = await splitAndParallelQuery(K8S_OPTIMIZE_SUMMARY_INFOGRAPHICS, 'K8sOptimizeSummaryInfographics', {
       accountId,
-      startDate: getStartOfYear(new Date()),
-      endDate: getEndOfYear(new Date()),
     });
     return {
       data: {
@@ -2738,7 +2721,6 @@ const apiRecommendations = {
             },
           },
         },
-        spends_aggregate: { aggregate: { sum: { amount: response?.data?.data?.spends_aggregate?.rows?.[0]?.spend_amount } } },
         count_recommendations: response?.data?.data?.count_recommendations?.rows[0]?.count,
         // requests-unset pod recs live under Configuration but stay part of the
         // optimize headline count
@@ -2830,7 +2812,12 @@ const apiRecommendations = {
         whereAgg.account_id = { _eq: data.accountId };
       }
     }
-    if (data.status) {
+    if (Array.isArray(data.status)) {
+      if (data.status.length > 0) {
+        where.status = { _in: data.status };
+        whereAgg.status = { _in: data.status };
+      }
+    } else if (data.status) {
       where.status = { _eq: data.status };
       whereAgg.status = { _eq: data.status };
     }
@@ -2962,6 +2949,44 @@ const apiRecommendations = {
     }, {});
   },
   /**
+   * Open savings grouped by account, safety band, category and severity, in one
+   * read, over the Cost scope the server defines (cost_view). Throws on failure
+   * and on a truncated answer, so a band built from it never shows a short
+   * total. Rows per account are bounded by bands (4) × categories × severities (5).
+   */
+  async getRecommendationSavingsBreakdown({
+    accountId,
+    limit,
+  }: {
+    accountId?: string | string[];
+    limit: number;
+  }): Promise<
+    { account_id: string; safety_band: string | null; category: string; severity: string; count: number; sum_estimated_savings: number }[]
+  > {
+    const where: any = { cost_view: { _eq: true } };
+    if (Array.isArray(accountId)) where.account_id = { _in: accountId };
+    else if (accountId) where.account_id = { _eq: accountId };
+    const query = `
+    query RecommendationSavingsBreakdown($where: RecommendationGroupingWhereRequest, $limit: Int) {
+      recommendation_aggregate: recommendation_groupings_v2(where: $where, group_by: ["account_id", "safety_band", "category", "severity"], limit: $limit) {
+        rows { account_id safety_band category severity count sum_estimated_savings }
+        has_more
+      }
+    }`;
+    const response = await queryGraphQL(query, 'RecommendationSavingsBreakdown', { where, limit });
+    throwOnGraphQLErrors(response, 'Failed to load savings');
+    const result = response?.data?.data?.recommendation_aggregate;
+    if (!Array.isArray(result?.rows) || result.has_more) throw new GraphQLReadError('Failed to load savings', false);
+    return result.rows.map((r: any) => ({
+      account_id: r.account_id,
+      safety_band: r.safety_band ?? null,
+      category: r.category,
+      severity: r.severity,
+      count: Number(r.count) || 0,
+      sum_estimated_savings: Number(r.sum_estimated_savings) || 0,
+    }));
+  },
+  /**
    * Resolution counts per status, each paired with the monthly savings of the
    * recommendations behind them, for the Optimise Summary's tiles. Kept apart
    * from getRecommendationResolutionStatusCounts so the Resolutions tab doesn't
@@ -2995,7 +3020,9 @@ const apiRecommendations = {
       where.account_id = { _eq: accountId };
     }
     const response = await queryGraphQL(query, 'RecommendationResolutionStatusTotals', { where });
-    const rows = response?.data?.data?.recommendation_resolution?.rows || [];
+    throwOnGraphQLErrors(response, 'Failed to load resolutions');
+    const rows = response?.data?.data?.recommendation_resolution?.rows;
+    if (!Array.isArray(rows)) throw new GraphQLReadError('Failed to load resolutions', false);
     return rows.reduce((totals: Record<string, { count: number; savings: number }>, row: any) => {
       if (row?.status) {
         const prev = totals[row.status] || { count: 0, savings: 0 };

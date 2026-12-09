@@ -64,6 +64,18 @@ func TestMergeToolResponseMetadata_MetadataOnlyMatchesLegacyShape(t *testing.T) 
 	assert.False(t, hasOriginalLen, "original_len=0 should be omitted via omitempty")
 }
 
+// #43660: kubectl's stderr is stored with the tool call, so it is masked like the output.
+func TestMergeToolResponseMetadata_MasksStderr(t *testing.T) {
+	enableToolOutputRedaction(t)
+	meta := &toolcore.NBToolResponseMetadata{Stderr: "error: DB_PASSWORD=s3cr3tValue9 rejected"}
+	blob, err := mergeToolResponseMetadata(meta, nil)
+	assert.NoError(t, err)
+	var got map[string]any
+	assert.NoError(t, json.Unmarshal(blob, &got))
+	assert.Equal(t, "error: DB_PASSWORD=[REDACTED:secret-assignment] rejected", got["stderr"])
+	assert.Equal(t, "error: DB_PASSWORD=s3cr3tValue9 rejected", meta.Stderr, "the caller's metadata is not changed")
+}
+
 // TestMergeToolResponseMetadata_DelegateTelemetryPersists is the regression
 // guard for the bug this helper fixes: delegate_agent emits per-call telemetry
 // (iterations_used / tools_used / budget_exhausted / iteration_budget /
@@ -445,4 +457,12 @@ func TestBeforeToolCall_SQLInputParameters(t *testing.T) {
 			assert.Equal(t, input, dao.toolArgsSql)
 		})
 	}
+}
+
+// The metrics step's provider (agents.MetricsProviderMetadataKey; core cannot import
+// agents) must survive into the saved metadata, where the app reads it for the logo.
+func TestMergeToolResponseMetadata_KeepsMetricsProvider(t *testing.T) {
+	out, err := mergeToolResponseMetadata(nil, map[string]any{"metrics_provider": "sciencelogic"})
+	assert.NoError(t, err)
+	assert.JSONEq(t, `{"metrics_provider":"sciencelogic"}`, string(out))
 }

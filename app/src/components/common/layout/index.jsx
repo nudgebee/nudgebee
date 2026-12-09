@@ -46,6 +46,7 @@ import {
   PlayCircleIcon,
   OptimizeSummaryIcon,
   DollarIcon,
+  BillingIcon,
   RecommendationResolutionIcon,
   SecuritytoolsBlue,
   ToolIconBlue,
@@ -318,7 +319,7 @@ const SideDrawerButton = ({ item = {}, isFlyoutOpen = false, onHoverOpen, onHove
       component={Link}
       href={item.disabled ? '#' : item.path || '#'}
       onClick={handleLinkClick}
-      onMouseEnter={(e) => onHoverOpen(item, e.currentTarget)}
+      onMouseEnter={(e) => onHoverOpen?.(item, e.currentTarget)}
       onMouseLeave={onHoverClose}
       className={isActive ? 'active-nav' : undefined}
       aria-label={item.text}
@@ -360,6 +361,12 @@ const PageLayout = ({ children }) => {
   // SetupGateContext. Dimming the rail is the visible half; the redirect in
   // that provider is what actually enforces it.
   const { locked: navLocked, loading: gateLoading } = useSetupGate();
+  // navLocked stays false while gateLoading, so a returning (unlocked) user
+  // never sees a flash of locked nav — see SetupGateContext's own doc
+  // comment. On /setup itself that assumption is backwards: arriving here
+  // already means the tenant is almost certainly locked, so the rail should
+  // assume locked while loading instead of briefly rendering unlocked.
+  const railLocked = navLocked || (gateLoading && router.pathname === SETUP_ROUTE);
 
   // State
   const [anchorElUser, setAnchorElUser] = useState(null);
@@ -498,6 +505,13 @@ const PageLayout = ({ children }) => {
     // condition is already false for every grants-only user, so it declares none
     // rather than guess one and hide the tab from a legitimate holder.
     const optimizeSections = [
+      {
+        text: 'Spend',
+        path: '/optimise#spend',
+        id: 'sidenav-optimise-spend',
+        modules: ['spend', 'recommendations'],
+        icon: BillingIcon,
+      },
       { text: 'Summary', path: '/optimise#summary', id: 'sidenav-optimise-summary', module: 'recommendations', icon: OptimizeSummaryIcon },
       {
         text: 'Cost',
@@ -686,7 +700,7 @@ const PageLayout = ({ children }) => {
         // The union of the modules its sub-items declare, so the section opens for
         // any grant that entitles something inside it — and the sub-item gates
         // decide what is actually reachable once it is open.
-        modules: ['recommendations', 'autooptimize'],
+        modules: ['spend', 'recommendations', 'autooptimize'],
         subItems: optimizeSections,
       },
       // Tenant-level, not per-account: the gateway usage actions admit every tenant role
@@ -993,7 +1007,7 @@ const PageLayout = ({ children }) => {
                         // Dropped rather than dimmed: the rail is greyed because those are
                         // destinations you cannot reach yet, but a faded brand mark just
                         // reads as a broken page.
-                        return navLocked ? (
+                        return railLocked ? (
                           logo
                         ) : (
                           <Link href={homeUrl} passHref>
@@ -1015,12 +1029,12 @@ const PageLayout = ({ children }) => {
                       {['troubleshoot-sidenavbutton', 'infra-sidenavbutton', 'tickets-sidenavbutton'].includes(item.id) && (
                         <Box sx={styles.subSeparator} />
                       )}
-                      <Box sx={navLocked ? { pointerEvents: 'none', opacity: 0.35, filter: 'grayscale(1)' } : undefined}>
+                      <Box sx={railLocked ? { pointerEvents: 'none', opacity: 0.35, filter: 'grayscale(1)' } : undefined}>
                         <SideDrawerButton
                           item={item}
                           isFlyoutOpen={!!flyout && flyout.item.id === item.id}
-                          onHoverOpen={navLocked ? undefined : openFlyout}
-                          onHoverClose={navLocked ? undefined : scheduleFlyoutClose}
+                          onHoverOpen={railLocked ? undefined : openFlyout}
+                          onHoverClose={railLocked ? undefined : scheduleFlyoutClose}
                         />
                       </Box>
                     </React.Fragment>
@@ -1060,7 +1074,7 @@ const PageLayout = ({ children }) => {
                         gated — it needs its own lock, same treatment as the rail
                         above. The account menu below stays reachable on purpose:
                         signing out must work regardless of gate state. */}
-                    <Box sx={{ mb: 'var(--ds-space-3)', ...(navLocked ? { pointerEvents: 'none', opacity: 0.35, filter: 'grayscale(1)' } : {}) }}>
+                    <Box sx={{ mb: 'var(--ds-space-3)', ...(railLocked ? { pointerEvents: 'none', opacity: 0.35, filter: 'grayscale(1)' } : {}) }}>
                       <NubiBrainNav surface='dark' />
                     </Box>
                     <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
@@ -1134,8 +1148,10 @@ const PageLayout = ({ children }) => {
             )}
 
             <Box sx={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
-              {/* Nubi's page has its own title bar and account picker in the composer. */}
-              {!isRenderedInIframe() && !pageFlags.isWorkflow && !pageFlags.isAskNudgebee && (
+              {/* Nubi's page has its own title bar and account picker in the composer.
+                  Setup has none: all its bar ever held there was the Help menu,
+                  whose only entry, Documentation, sits on the Setup card. */}
+              {!isRenderedInIframe() && !pageFlags.isWorkflow && !pageFlags.isAskNudgebee && router.pathname !== SETUP_ROUTE && (
                 <ErrorBoundary resetKey={router.pathname}>
                   <Header1 />
                 </ErrorBoundary>

@@ -17,9 +17,10 @@ from rag.core.documents.loaders.file_loaders import (
 from pydantic import BaseModel, Field
 
 from rag.core.documents import collection as document_collection
-from rag.core.documents.processing import process_documents
+from rag.core.documents.processing import process_documents, update_kb_load_result
 from rag.core.embeddings.generator import get_embeddings
 from rag.core.llm.rag import get_matching_documents
+from rag.core.log_fields import describe_query
 from rag.core.types import Document
 from rag.core.documents.knowledge_tags import add_knowledge_context_tags
 from rag.core.utils.db_query import get_first_active_account_for_tenant
@@ -27,6 +28,9 @@ from rag.core.documents import figure_cache, pdf_ingest, source_store
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# The event loop holds only weak references to tasks; this keeps a running load alive.
+_kb_ingest_tasks: set[asyncio.Task] = set()
 
 
 # Pydantic models
@@ -44,6 +48,8 @@ class KBCreateRequest(BaseModel):
     triggered_by: str = "system"
     trigger_type: str = "user_create"
     context_tags: list[str] = Field(default_factory=list)
+    # Only a PDF uses it: llm-server's skill text limit, applied to the extracted text.
+    max_text_bytes: Optional[int] = Field(default=None, gt=0)
 
 
 class KBScopeRequest(BaseModel):
@@ -169,9 +175,10 @@ async def _create_pdf_kb(request: KBCreateRequest, collection_name: str, config_
             request.filename,
             None,
             collection_name,
+            request.max_text_bytes,
         )
     except ValueError as exc:
-        # Corrupt, password-protected, not a PDF, or nothing readable in it: all of them
+        # Corrupt, password-protected, not a PDF, too much text, or nothing readable in it: all of them
         # are the uploader's to fix, and all of them carry a reason worth showing.
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     documents = add_knowledge_context_tags(documents, request.context_tags)
@@ -215,13 +222,32 @@ async def _create_pdf_kb(request: KBCreateRequest, collection_name: str, config_
 @router.post("/kb/create")
 async def create_kb(request: KBCreateRequest):
     """
-    Create a knowledgebase vector collection with embeddings.
+    Accept a knowledgebase for indexing and reply at once.
 
-    Collection name format: kb_{account_id}_{kb_id}
-    Supports formats: json, xml, csv, text, pdf
+    The load runs in the background and sets the KB's own status: active when
+    it is indexed, error with the reason when it is not. Supports formats:
+    json, xml, csv, text, pdf.
     """
     if not request.account_id and not request.tenant_id:
         raise HTTPException(status_code=400, detail="account_id or tenant_id is required")
+    task = asyncio.create_task(_ingest_kb_in_background(request))
+    _kb_ingest_tasks.add(task)
+    task.add_done_callback(_kb_ingest_tasks.discard)
+    return {"status": "accepted", "collection": f"kb_{request.kb_id}"}
+
+
+async def _ingest_kb_in_background(request: KBCreateRequest) -> None:
+    try:
+        await _ingest_kb(request)
+    except HTTPException as exc:
+        await asyncio.to_thread(update_kb_load_result, request.kb_id, "error", error_message=str(exc.detail))
+    except Exception as exc:
+        logger.exception(f"Error indexing KB {request.kb_id}: {exc}")
+        await asyncio.to_thread(update_kb_load_result, request.kb_id, "error", error_message=str(exc))
+
+
+async def _ingest_kb(request: KBCreateRequest) -> dict:
+    """Create a knowledgebase vector collection with embeddings."""
     try:
         logger.info(
             f"Creating KB collection for account_id={request.account_id}, kb_id={request.kb_id}, "
@@ -264,7 +290,7 @@ async def create_kb(request: KBCreateRequest):
             embeddings = await asyncio.to_thread(get_embeddings, config_account_id)
 
             # Process documents and create vector collection (blocking - run in thread)
-            await asyncio.to_thread(
+            stored_collection, _ = await asyncio.to_thread(
                 process_documents,
                 documents=documents,
                 embeddings=embeddings,
@@ -279,6 +305,10 @@ async def create_kb(request: KBCreateRequest):
                 source="user_kb",
                 source_document_count=source_document_count,
             )
+            if stored_collection is None:
+                # Collection setup failed, and process_documents records no status for that.
+                detail = "The search index for this knowledge base could not be set up"
+                raise HTTPException(status_code=500, detail=detail)
 
             recorded = source_document_count if source_document_count is not None else len(documents)
             logger.info(f"Successfully created KB collection: {collection_name} with {recorded} documents")
@@ -294,6 +324,8 @@ async def create_kb(request: KBCreateRequest):
             if await aiofiles.os.path.exists(tmp_path):
                 await aiofiles.os.remove(tmp_path)
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception(f"Error creating KB collection: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to create KB collection: {str(e)}")
@@ -357,7 +389,10 @@ async def search_kb(request: KBSearchRequest):
     Retrieves top-k most relevant documents using vector similarity.
     """
     try:
-        logger.info(f"Searching KB for account_id={request.account_id}, kb_id={request.kb_id}, query='{request.query}'")
+        logger.info(
+            f"Searching KB for account_id={request.account_id}, kb_id={request.kb_id}, "
+            f"query {describe_query(request.query)}"
+        )
 
         collection_name = f"kb_{request.kb_id}"
 
@@ -374,7 +409,7 @@ async def search_kb(request: KBSearchRequest):
             collection_name=collection_name,
         )
 
-        logger.info(f"KB search returned {len(results)} results for query: {request.query[:50]}")
+        logger.info(f"KB search returned {len(results)} results for query {describe_query(request.query)}")
 
         return {
             "status": "success",

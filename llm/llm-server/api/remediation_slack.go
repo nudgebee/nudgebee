@@ -182,12 +182,18 @@ func buildRemediationSlackCards(ctx *security.RequestContext, db *sqlx.DB, accou
 // planAfterInvestigation asks Nubi for the alert's plan once its investigation completes, with the loop on: a
 // planning turn in the alert's conversation writes it in the background (remediation_planning.go), and storing
 // it posts it here. The one-shot planner no longer runs after an investigation.
+//
+// A duplicate's plan is its main event's (primaryEventId), so its investigation asks for the main event's plan:
+// asked for the duplicate itself, the request was refused, and a main event whose own request had ended with "no
+// completed investigation" kept saying so beside the duplicate's finished one (#44095). The main event's planning
+// reads the investigation from the incident's firings (investigatedFiring), the duplicate among them.
 func planAfterInvestigation(ctx *security.RequestContext, accountId, eventId string) {
 	if strings.TrimSpace(eventId) == "" {
 		return
 	}
-	if _, refusal, err := requestPlanAfterInvestigation(ctx, accountId, eventId, planRequestInput{Kind: planTurnAuto}); err != nil || refusal != "" {
-		ctx.GetLogger().Info("remediation_planning: no plan after the investigation", "account_id", accountId, "event_id", eventId, "reason", refusal, "error", err)
+	planEvent := firstNonEmpty(primaryEventId(ctx, accountId, eventId), eventId)
+	if _, refusal, err := requestPlanAfterInvestigation(ctx, accountId, planEvent, planRequestInput{Kind: planTurnAuto}); err != nil || refusal != "" {
+		ctx.GetLogger().Info("remediation_planning: no plan after the investigation", "account_id", accountId, "event_id", planEvent, "investigated_event_id", eventId, "reason", refusal, "error", err)
 	}
 }
 

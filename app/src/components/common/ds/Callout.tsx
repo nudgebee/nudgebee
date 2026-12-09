@@ -76,7 +76,7 @@ export function Callout({ tone = 'info', message, children, action, ...rest }: C
       }}
     >
       <Box component={Icon as React.ElementType} aria-hidden='true' sx={{ fontSize: 14, color: cfg.iconColor, flexShrink: 0, marginTop: '1px' }} />
-      <Box sx={{ flex: 1, minWidth: 0 }}>
+      <Box sx={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
         {body}
         {action && (
           <Box>

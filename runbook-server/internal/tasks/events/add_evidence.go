@@ -123,6 +123,46 @@ func validateAuthoredEvidence(evidence service.AuthoredEvidence) error {
 	return nil
 }
 
+// ValidateAddEvidence runs the authored-card checks at save time, skipping a card
+// with a templated field: only the run sees its resolved value.
+func ValidateAddEvidence(params map[string]any) error {
+	if stringParam(params["type"]) == "" || params["evidences"] != nil {
+		return nil
+	}
+	for _, key := range []string{"type", "title", "summary", "severity", "content", "json_data", "headers", "rows"} {
+		if hasTemplate(params[key]) {
+			return nil
+		}
+	}
+	return validateAuthoredEvidence(buildAuthoredEvidence(params))
+}
+
+func hasTemplate(value any) bool {
+	switch v := value.(type) {
+	case string:
+		return strings.Contains(v, "{{") || strings.Contains(v, "{%")
+	case []string:
+		for _, item := range v {
+			if hasTemplate(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if hasTemplate(item) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, item := range v {
+			if hasTemplate(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func stringParam(value any) string {
 	text, _ := value.(string)
 	return strings.TrimSpace(text)

@@ -16,12 +16,11 @@ import (
 	"nudgebee/llm/knowledge"
 
 	"nudgebee/llm/common"
+	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
 	"nudgebee/llm/workspace"
 )
-
-const knowledgeReadBytes = 8192
 
 // The existing JSON save API buffers each body. Bound concurrent materialization.
 var knowledgeSaveSlots = make(chan struct{}, 2)
@@ -88,7 +87,11 @@ func (m LoadSkillsTool) callWorkspaceKnowledge(ctx core.NbToolContext, input cor
 			if len(menu) == 0 {
 				return knowledgeFailure(fmt.Errorf("no indexed documents found in this knowledge base"))
 			}
-			return core.NBToolResponse{Status: core.NBToolResponseStatusSuccess, Type: core.NBToolResponseTypeText, Data: "Select an exact indexed document with load_skills:\n" + withSearchGuidance(menu, "\n")}, nil
+			data := "Select an exact indexed document with load_skills:\n" + withSearchGuidance(menu, "\n")
+			if note := searchSkillsOverflowNote(ragSkillUsable(scoped), false); note != "" {
+				data += "\n" + note
+			}
+			return core.NBToolResponse{Status: core.NBToolResponseStatusSuccess, Type: core.NBToolResponseTypeText, Data: data}, nil
 		}
 		if c.FileSHA256 != "" && selected.Version != c.Version {
 			return knowledgeFailure(fmt.Errorf("manual knowledge changed; select its name again"))
@@ -282,7 +285,11 @@ func readKnowledgeLinesForPurpose(source io.Reader, version, keyword string, sta
 	return readKnowledgeLinesFromByte(source, version, keyword, start, 0, purpose)
 }
 
+const minKnowledgeReadBytes = 1024
+
 func readKnowledgeLinesFromByte(source io.Reader, version, keyword string, start int, startByte int64, purpose knowledge.KnowledgeContentPurpose) (string, error) {
+	// Below the 128-byte reserve for the footer every read would come back empty.
+	readBytes := max(config.Config.LlmServerKnowledgeReadBytes, minKnowledgeReadBytes)
 	digest := sha256.New()
 	limited := &io.LimitedReader{R: source, N: knowledge.MaxKnowledgeDocumentBytes + 1}
 	reader := bufio.NewReaderSize(io.TeeReader(limited, digest), 32*1024)
@@ -308,7 +315,7 @@ func readKnowledgeLinesFromByte(source io.Reader, version, keyword string, start
 					effectiveStart = startByte
 					text = text[int(startByte-fragmentStart):]
 				}
-				if (matches >= 100 && (purpose != knowledge.KnowledgePurposeProcedure || keyword != "")) || output.Len() >= knowledgeReadBytes-128 {
+				if (matches >= 100 && (purpose != knowledge.KnowledgePurposeProcedure || keyword != "")) || output.Len() >= readBytes-128 {
 					truncated = true
 					if keyword == "" && !continuation {
 						nextByte, continuation = effectiveStart, true
@@ -321,7 +328,7 @@ func readKnowledgeLinesFromByte(source io.Reader, version, keyword string, start
 						}
 					}
 					prefix := fmt.Sprintf("%d: ", line)
-					available := knowledgeReadBytes - 128 - output.Len() - len(prefix)
+					available := readBytes - 128 - output.Len() - len(prefix)
 					if len(text) > available {
 						text = common.TruncateHead(text, available)
 						truncated = true

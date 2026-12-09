@@ -35,3 +35,19 @@ func signK8sPayload(payload []byte, signer *signing.Signer, logger *slog.Logger)
 	}
 	return signed
 }
+
+// signK8sMessage signs a pod-shell or HTTP-proxy message for native k8s agents
+// (see signing.Signer.SignK8sMessage). Fails open like signK8sPayload: an
+// unsigned message reaches the agent, which refuses it where a signature is
+// required.
+func signK8sMessage(payload []byte, kind string, signer *signing.Signer, logger *slog.Logger) []byte {
+	if signer == nil {
+		return payload
+	}
+	signed, err := signer.SignK8sMessage(kind, payload)
+	if err != nil {
+		logger.Error("failed to sign k8s message, sending unsigned", "kind", kind, "err", err)
+		return payload
+	}
+	return signed
+}

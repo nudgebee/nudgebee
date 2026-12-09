@@ -29,3 +29,14 @@ func TestNormalizeGCPLocation(t *testing.T) {
 		})
 	}
 }
+
+func TestGcloudPythonEnv(t *testing.T) {
+	t.Run("forwards the interpreter and enables site-packages", func(t *testing.T) {
+		t.Setenv("CLOUDSDK_PYTHON", "/opt/gcloud-venv/bin/python")
+		assert.Equal(t, []string{"CLOUDSDK_PYTHON=/opt/gcloud-venv/bin/python", "CLOUDSDK_PYTHON_SITEPACKAGES=1"}, gcloudPythonEnv())
+	})
+	t.Run("unset leaves gcloud on its default interpreter", func(t *testing.T) {
+		t.Setenv("CLOUDSDK_PYTHON", "")
+		assert.Empty(t, gcloudPythonEnv())
+	})
+}

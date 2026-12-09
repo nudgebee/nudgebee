@@ -7,11 +7,13 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"nudgebee/llm/common"
 	"nudgebee/llm/knowledge"
 
 	"nudgebee/llm/security"
@@ -24,6 +26,9 @@ const (
 	nudgebeeDocsResultLimit     = 5
 	nudgebeeDocsExcerptMaxRunes = 1600
 	nudgebeeDocsOutputMaxRunes  = 6000
+	// nudgebeeDocsNoteMaxRunes is held back from the output budget for the
+	// cut-off notes, so the result stays within nudgebeeDocsOutputMaxRunes.
+	nudgebeeDocsNoteMaxRunes    = 400
 	nudgebeeDocsNoResult        = "No matching Nudgebee product documentation was found for this query."
 	nudgebeeEventFreshness      = 45 * time.Minute
 	nudgebeeDailySyncFreshness  = 36 * time.Hour
@@ -65,6 +70,9 @@ const (
 	ToolNudgebeeIntegrationDiagnose  = "nudgebee_integration_diagnose"
 	ToolNudgebeeAgentHealthGet       = "nudgebee_agent_health_get"
 	ToolNudgebeeDocsSearch           = "nudgebee_docs_search"
+
+	ToolNudgebeeNotificationDeliveriesList = "nudgebee_notification_deliveries_list"
+	ToolNudgebeeNotificationRulesList      = "nudgebee_notification_rules_list"
 )
 
 var nudgebeeAccountColumns = []string{
@@ -91,6 +99,8 @@ func init() {
 	register(ToolNudgebeeIntegrationDiagnose, func() core.NBTool { return NudgebeeIntegrationDiagnoseTool{} })
 	register(ToolNudgebeeAgentHealthGet, func() core.NBTool { return NudgebeeAgentHealthGetTool{} })
 	register(ToolNudgebeeDocsSearch, func() core.NBTool { return NudgebeeDocsSearchTool{} })
+	register(ToolNudgebeeNotificationDeliveriesList, func() core.NBTool { return NudgebeeNotificationDeliveriesListTool{} })
+	register(ToolNudgebeeNotificationRulesList, func() core.NBTool { return NudgebeeNotificationRulesListTool{} })
 }
 
 var nudgebeeAgentFeatureKeys = map[string]bool{
@@ -764,6 +774,76 @@ func nudgebeeToolResponse(nbCtx core.NbToolContext, toolName string, action stri
 	return triageResponse(data), nil
 }
 
+// ownAccountOnly narrows an accounts query to the conversation's account when
+// the tenant has cross-account access turned off.
+func ownAccountOnly(nbCtx core.NbToolContext, where map[string]any) error {
+	return ownAccountColumn(nbCtx, where, "id")
+}
+
+// ownAccountColumn pins where[column] to the conversation's account when the
+// tenant has cross-account access turned off, refusing a query that names
+// another account.
+func ownAccountColumn(nbCtx core.NbToolContext, where map[string]any, column string) error {
+	if allowed, err := crossAccountAllowed(nbCtx.Ctx, nbCtx.AccountId); err == nil && allowed {
+		return nil
+	}
+	if existing, named := where[column].(map[string]any); named {
+		if id, _ := existing["_eq"].(string); !strings.EqualFold(id, nbCtx.AccountId) {
+			return common.ErrCrossAccountDisabled
+		}
+	}
+	where[column] = map[string]any{"_eq": nbCtx.AccountId}
+	return nil
+}
+
+// integrationsLinkedOnlyElsewhere lists the tenant's integrations linked to
+// other accounts and not to accountID. A variable so tests need no database.
+var integrationsLinkedOnlyElsewhere = func(accountID string) ([]string, error) {
+	dbms, err := common.GetDatabaseManager(common.Metastore)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	err = dbms.Db.Select(&ids, `SELECT DISTINCT ia.integration_id::text
+		FROM integrations_cloud_accounts ia
+		JOIN integrations i ON i.id = ia.integration_id
+		WHERE i.tenant_id IN (SELECT tenant FROM cloud_accounts WHERE id = $1::uuid)
+		  AND ia.cloud_account_id <> $1::uuid
+		  AND NOT EXISTS (SELECT 1 FROM integrations_cloud_accounts own WHERE own.integration_id = ia.integration_id AND own.cloud_account_id = $1::uuid)`, accountID)
+	return ids, err
+}
+
+// ownIntegrationsOnly narrows an integrations query when the tenant has
+// cross-account access turned off: integrations linked only to other accounts
+// are hidden, while those linked to the conversation's account or to no
+// account stay visible. A query that names a hidden integration by id is
+// refused.
+func ownIntegrationsOnly(nbCtx core.NbToolContext, where map[string]any) error {
+	if allowed, err := crossAccountAllowed(nbCtx.Ctx, nbCtx.AccountId); err == nil && allowed {
+		return nil
+	}
+	hidden, err := integrationsLinkedOnlyElsewhere(nbCtx.AccountId)
+	if err != nil {
+		return fmt.Errorf("nudgebee: list integrations linked only to other accounts: %w", err)
+	}
+	if named, ok := where["id"].(map[string]any); ok {
+		if id, isEq := named["_eq"].(string); isEq {
+			if slices.ContainsFunc(hidden, func(other string) bool { return strings.EqualFold(other, id) }) {
+				return fmt.Errorf("integration %q is linked only to other accounts: %w", id, common.ErrCrossAccountDisabled)
+			}
+			return nil
+		}
+		if len(hidden) > 0 {
+			named["_not_in"] = hidden
+		}
+		return nil
+	}
+	if len(hidden) > 0 {
+		where["id"] = map[string]any{"_not_in": hidden}
+	}
+	return nil
+}
+
 type NudgebeeAccountsListTool struct{}
 
 func (NudgebeeAccountsListTool) Name() string             { return ToolNudgebeeAccountsList }
@@ -792,6 +872,9 @@ func (t NudgebeeAccountsListTool) Call(nbCtx core.NbToolContext, input core.NBTo
 	}
 	if value := nudgebeeStringArg(input, "name"); value != "" {
 		where["account_name"] = map[string]any{"_ilike": "%" + value + "%"}
+	}
+	if err := ownAccountOnly(nbCtx, where); err != nil {
+		return triageErrorResponse(err), nil
 	}
 	return nudgebeeToolResponse(nbCtx, t.Name(), "accounts_list", map[string]any{
 		"columns": nudgebeeAccountColumns,
@@ -828,6 +911,9 @@ func (t NudgebeeAccountsCountTool) Call(nbCtx core.NbToolContext, input core.NBT
 	if value := nudgebeeStringArg(input, "cloud_provider"); value != "" {
 		where["cloud_provider"] = map[string]any{"_eq": value}
 	}
+	if err := ownAccountOnly(nbCtx, where); err != nil {
+		return triageErrorResponse(err), nil
+	}
 	columns := []string{"count"}
 	query := map[string]any{"columns": columns, "where": where}
 	if groupBy := nudgebeeStringArg(input, "group_by"); groupBy == "status" || groupBy == "cloud_provider" {
@@ -861,6 +947,9 @@ func (t NudgebeeAccountGetTool) Call(nbCtx core.NbToolContext, input core.NBTool
 		where["account_name"] = map[string]any{"_eq": name}
 	} else {
 		return triageErrorResponse(errors.New("nudgebee_account_get requires id or name")), nil
+	}
+	if err := ownAccountOnly(nbCtx, where); err != nil {
+		return triageErrorResponse(err), nil
 	}
 	return nudgebeeToolResponse(nbCtx, t.Name(), "accounts_list", map[string]any{
 		"columns": nudgebeeAccountColumns, "where": where, "limit": 1,
@@ -901,6 +990,9 @@ func (t NudgebeeIntegrationsListTool) Call(nbCtx core.NbToolContext, input core.
 	}
 	if value := nudgebeeStringArg(input, "name"); value != "" {
 		where["name"] = map[string]any{"_ilike": "%" + value + "%"}
+	}
+	if err := ownIntegrationsOnly(nbCtx, where); err != nil {
+		return triageErrorResponse(err), nil
 	}
 
 	defaultLimit := 20
@@ -981,6 +1073,9 @@ func (t NudgebeeIntegrationsCountTool) Call(nbCtx core.NbToolContext, input core
 	for k, v := range typeFilters {
 		where[k] = v
 	}
+	if err := ownIntegrationsOnly(nbCtx, where); err != nil {
+		return triageErrorResponse(err), nil
+	}
 	query := map[string]any{"columns": []string{"count"}, "where": where}
 	if groupBy := nudgebeeStringArg(input, "group_by"); groupBy == "status" || groupBy == "type" {
 		query["columns"] = []string{groupBy, "count"}
@@ -997,12 +1092,12 @@ func (NudgebeeIntegrationGetStatusTool) InferToolRequestType(ctx *security.Reque
 	return nudgebeeReadRequestType(ctx, input, conversation)
 }
 func (NudgebeeIntegrationGetStatusTool) Description() string {
-	return "Get the current recorded status of a configured Nudgebee integration by exact id or integration-name substring. Read-only."
+	return "Get the current recorded status of a configured Nudgebee integration by exact id, or by a substring of its name or type. Read-only."
 }
 func (NudgebeeIntegrationGetStatusTool) InputSchema() core.ToolSchema {
 	return core.ToolSchema{Type: core.ToolSchemaTypeObject, Properties: map[string]core.ToolSchemaProperty{
 		"id":   nudgebeeStringProperty("Exact integration id."),
-		"name": nudgebeeStringProperty("Integration-name substring, for example Datadog or Slack."),
+		"name": nudgebeeStringProperty("Substring of the integration's name or type, for example Datadog or slack. A chat app is often named after its workspace id, so a type word such as slack, teams or google_chat matches on type."),
 	}, Required: []string{}}
 }
 func (t NudgebeeIntegrationGetStatusTool) Call(nbCtx core.NbToolContext, input core.NBToolCallRequest) (core.NBToolResponse, error) {
@@ -1010,9 +1105,15 @@ func (t NudgebeeIntegrationGetStatusTool) Call(nbCtx core.NbToolContext, input c
 	if id := nudgebeeStringArg(input, "id"); id != "" {
 		where["id"] = map[string]any{"_eq": id}
 	} else if name := nudgebeeStringArg(input, "name"); name != "" {
-		where["name"] = map[string]any{"_ilike": "%" + name + "%"}
+		where["_or"] = []any{
+			map[string]any{"name": map[string]any{"_ilike": "%" + name + "%"}},
+			map[string]any{"type": map[string]any{"_ilike": "%" + strings.ReplaceAll(name, " ", "_") + "%"}},
+		}
 	} else {
 		return triageErrorResponse(errors.New("nudgebee_integration_get_status requires id or name")), nil
+	}
+	if err := ownIntegrationsOnly(nbCtx, where); err != nil {
+		return triageErrorResponse(err), nil
 	}
 	return nudgebeeToolResponse(nbCtx, t.Name(), "integrations_list", map[string]any{
 		"columns": []string{"id", "name", "type", "status", "updated_at"},
@@ -1050,6 +1151,9 @@ func (NudgebeeIntegrationDiagnoseTool) Call(nbCtx core.NbToolContext, input core
 	if integrationID == "" {
 		return triageErrorResponse(errors.New("nudgebee_integration_diagnose requires an exact integration id")), nil
 	}
+	if err := ownIntegrationsOnly(nbCtx, map[string]any{"id": map[string]any{"_eq": integrationID}}); err != nil {
+		return triageErrorResponse(err), nil
+	}
 	data, err := doApiServerActionRequest(nbCtx, "/rpc/integration", "integrations_diagnose_connection", "", map[string]any{
 		"request": map[string]any{"integration_id": integrationID},
 	}, ToolNudgebeeIntegrationDiagnose)
@@ -1057,6 +1161,240 @@ func (NudgebeeIntegrationDiagnoseTool) Call(nbCtx core.NbToolContext, input core
 		return triageErrorResponse(err), nil
 	}
 	return triageResponse(data), nil
+}
+
+var nudgebeeDeliveryColumns = []string{
+	"created_at", "account_id", "event_id", "fingerprint", "kind", "source", "title", "platform",
+	"destination", "destination_name", "status", "reason", "error_code", "routed_by", "attempt",
+}
+
+var nudgebeeNotificationRuleColumns = []string{
+	"id", "name", "description", "is_active", "sources", "event_types", "scope_mode", "account_ids",
+	"severity", "namespace", "workload", "aggregation_key", "exceptions", "is_suppressed", "expires_at",
+	"delivery_mode", "notification_rule_mappings",
+}
+
+const nudgebeeNoAlertDeliveryNote = "No notification is recorded for this alert. Either it fired before delivery history starts (history_starts_at), or Nudgebee did not try to send it: it sends only HIGH-priority alerts that triage did not silence, and sends SLO breaches as SLO alerts. Check the alert's priority and triage status before concluding that a rule or channel is missing."
+
+// NudgebeeNotificationDeliveriesListTool reads delivery history: one row per
+// send of a message to one destination, with the rule that routed or stopped it
+// as notifications-server decided at the time. api-server scopes the rows like alerts.
+type NudgebeeNotificationDeliveriesListTool struct{}
+
+func (NudgebeeNotificationDeliveriesListTool) Name() string {
+	return ToolNudgebeeNotificationDeliveriesList
+}
+func (NudgebeeNotificationDeliveriesListTool) GetType() core.NBToolType { return core.NBToolTypeTool }
+func (NudgebeeNotificationDeliveriesListTool) InferToolRequestType(ctx *security.RequestContext, input, conversation string) (core.ToolRequestType, error) {
+	return nudgebeeReadRequestType(ctx, input, conversation)
+}
+func (NudgebeeNotificationDeliveriesListTool) Description() string {
+	return "List what Nudgebee did with its notifications, newest first: one row per message and destination (a Slack, Microsoft Teams or Google Chat channel, a webhook, an email). status is sent, failed or not_sent; reason and error_code say why. routed_by is the decision made when the message was sent: the notification rules that sent it to that destination, \"default\" when it went to the default channel, \"requested\" when the sender named the channel, or the rule that stopped it. Use this first to answer why an alert did or did not reach a channel: pass the alert's event_id, and its fingerprint when you have it. Without them it reads a recent time window: summary counts its deliveries per status and destination with the latest reason, so one call shows failures and skipped sends; deliveries are the newest rows. history_starts_at is the oldest delivery still kept. Read-only."
+}
+func (NudgebeeNotificationDeliveriesListTool) InputSchema() core.ToolSchema {
+	return core.ToolSchema{Type: core.ToolSchemaTypeObject, Properties: map[string]core.ToolSchemaProperty{
+		"event_id":    nudgebeeStringProperty("Id of the alert (event) whose notifications to read."),
+		"fingerprint": nudgebeeStringProperty("Fingerprint of the alert; matches every firing of it."),
+		"account_id":  nudgebeeStringProperty("Optional exact Nudgebee account id."),
+		"platform":    nudgebeeStringProperty("Optional platform, for example slack, ms_teams or google_chat."),
+		"status":      nudgebeeStringProperty("Optional status: sent, failed or not_sent."),
+		"hours": {
+			Type:        core.ToolSchemaTypeInteger,
+			Description: "How many hours back to look when neither event_id nor fingerprint is given (default 24).",
+		},
+		"limit": nudgebeeLimitProperty(),
+	}, Required: []string{}}
+}
+func (t NudgebeeNotificationDeliveriesListTool) Call(nbCtx core.NbToolContext, input core.NBToolCallRequest) (core.NBToolResponse, error) {
+	where := map[string]any{"is_final": map[string]any{"_eq": true}}
+	eventID := nudgebeeStringArg(input, "event_id")
+	fingerprint := nudgebeeStringArg(input, "fingerprint")
+	for key, value := range map[string]string{
+		"event_id": eventID, "fingerprint": fingerprint, "account_id": nudgebeeStringArg(input, "account_id"),
+		"platform": nudgebeeStringArg(input, "platform"), "status": nudgebeeStringArg(input, "status"),
+	} {
+		if value != "" {
+			where[key] = map[string]any{"_eq": value}
+		}
+	}
+	if eventID == "" && fingerprint == "" {
+		hours := 24
+		switch value := input.Arguments["hours"].(type) {
+		case float64:
+			hours = int(value)
+		case int:
+			hours = value
+		}
+		if hours < 1 {
+			hours = 24
+		}
+		where["created_at"] = map[string]any{"_gte": time.Now().UTC().Add(-time.Duration(hours) * time.Hour).Format(time.RFC3339)}
+	}
+	if err := ownAccountColumn(nbCtx, where, "account_id"); err != nil {
+		return triageErrorResponse(err), nil
+	}
+	limit := nudgebeeLimit(input, 20)
+
+	data, err := doNudgebeeQueryRequest(nbCtx, "notifications_list_deliveries", map[string]any{
+		"columns":  nudgebeeDeliveryColumns,
+		"where":    where,
+		"limit":    limit + 1,
+		"order_by": []map[string]any{{"column": "created_at", "order": "desc"}},
+	})
+	if err != nil {
+		if nbCtx.Ctx != nil {
+			nbCtx.Ctx.GetLogger().Warn("nudgebee: read tool failed", "tool", t.Name(), "action", "notifications_list_deliveries", "error", err)
+		}
+		return triageErrorResponse(err), nil
+	}
+	var parsed struct {
+		Rows []map[string]any `json:"rows"`
+	}
+	if err := json.Unmarshal([]byte(data), &parsed); err != nil {
+		return triageErrorResponse(fmt.Errorf("nudgebee: unreadable delivery history: %w", err)), nil
+	}
+	truncated := len(parsed.Rows) > limit
+	if truncated {
+		parsed.Rows = parsed.Rows[:limit]
+	}
+	for _, row := range parsed.Rows {
+		// routed_by is jsonb and arrives as JSON text.
+		if text, ok := row["routed_by"].(string); ok {
+			var decoded any
+			if json.Unmarshal([]byte(text), &decoded) == nil {
+				row["routed_by"] = decoded
+			}
+		}
+	}
+	result := map[string]any{"deliveries": parsed.Rows, "truncated": truncated, "limit": limit}
+	if eventID == "" && fingerprint == "" {
+		// The newest rows of a busy window are mostly sent; the summary shows the
+		// failures and skipped sends behind them without another call.
+		if summary := nudgebeeDeliverySummary(nbCtx, where); summary != nil {
+			result["summary"] = summary
+		}
+	}
+	if start := nudgebeeDeliveryHistoryStart(nbCtx); start != "" {
+		result["history_starts_at"] = start
+	}
+	if len(parsed.Rows) == 0 && (eventID != "" || fingerprint != "") {
+		result["note"] = nudgebeeNoAlertDeliveryNote
+	}
+	nbCtx.Ctx.GetLogger().Info("nudgebee: read tool completed", "tool", t.Name(), "action", "notifications_list_deliveries")
+	out, err := json.Marshal(result)
+	if err != nil {
+		return triageErrorResponse(fmt.Errorf("nudgebee: encoding delivery history: %w", err)), nil
+	}
+	return triageResponse(string(out)), nil
+}
+
+// nudgebeeDeliverySummary counts the deliveries matching where per status and
+// destination, with each group's latest reason, or nil when it cannot be read.
+func nudgebeeDeliverySummary(nbCtx core.NbToolContext, where map[string]any) []any {
+	data, err := doNudgebeeQueryRequest(nbCtx, "notifications_aggregate_deliveries", map[string]any{
+		"columns":  []string{"status", "platform", "destination", "count", "last_reason", "last_destination_name", "last_at"},
+		"where":    where,
+		"group_by": []string{"status", "platform", "destination"},
+		"order_by": []map[string]any{{"column": "count", "order": "desc"}},
+		"limit":    20,
+	})
+	if err != nil {
+		nbCtx.Ctx.GetLogger().Warn("nudgebee: delivery summary unavailable", "error", err)
+		return nil
+	}
+	var parsed struct {
+		Rows []any `json:"rows"`
+	}
+	if json.Unmarshal([]byte(data), &parsed) != nil {
+		return nil
+	}
+	return parsed.Rows
+}
+
+// nudgebeeDeliveryHistoryStart is the oldest delivery the user can see, or ""
+// when it cannot be read; the history keeps only recent days.
+func nudgebeeDeliveryHistoryStart(nbCtx core.NbToolContext) string {
+	data, err := doNudgebeeQueryRequest(nbCtx, "notifications_aggregate_deliveries", map[string]any{"columns": []string{"first_at"}})
+	if err != nil {
+		nbCtx.Ctx.GetLogger().Warn("nudgebee: delivery history start unavailable", "error", err)
+		return ""
+	}
+	var parsed struct {
+		Rows []struct {
+			FirstAt string `json:"first_at"`
+		} `json:"rows"`
+	}
+	if json.Unmarshal([]byte(data), &parsed) != nil || len(parsed.Rows) == 0 {
+		return ""
+	}
+	return parsed.Rows[0].FirstAt
+}
+
+// NudgebeeNotificationRulesListTool lists the tenant's notification rules. The
+// rules page is open to tenant-wide roles only; for anyone else api-server returns
+// just the rules scoped to their own accounts, which reads like a complete list,
+// so the tool refuses instead.
+type NudgebeeNotificationRulesListTool struct{}
+
+func (NudgebeeNotificationRulesListTool) Name() string             { return ToolNudgebeeNotificationRulesList }
+func (NudgebeeNotificationRulesListTool) GetType() core.NBToolType { return core.NBToolTypeTool }
+func (NudgebeeNotificationRulesListTool) InferToolRequestType(ctx *security.RequestContext, input, conversation string) (core.ToolRequestType, error) {
+	return nudgebeeReadRequestType(ctx, input, conversation)
+}
+func (NudgebeeNotificationRulesListTool) Description() string {
+	return "List the tenant's notification rules: the alert types each covers (sources), its accounts (scope_mode all means every account), its filters and exceptions, the channels it sends to (notification_rule_mappings), whether it is on (is_active) and whether it stops messages instead of sending them (is_suppressed; expires_at ends a pause). Alerts from every monitoring source, cloud alarms included, are type troubleshoot; type cloud covers only the cloud cost summary. Only tenant admins can read rules. To learn which rule sent or stopped a particular alert, use nudgebee_notification_deliveries_list: its routed_by is the decision actually made. Read-only."
+}
+func (NudgebeeNotificationRulesListTool) InputSchema() core.ToolSchema {
+	return core.ToolSchema{Type: core.ToolSchemaTypeObject, Properties: map[string]core.ToolSchemaProperty{
+		"name":  nudgebeeStringProperty("Optional case-insensitive rule-name substring."),
+		"limit": {Type: core.ToolSchemaTypeInteger, Description: "Maximum rules to return (default and maximum 100)."},
+	}, Required: []string{}}
+}
+func (t NudgebeeNotificationRulesListTool) Call(nbCtx core.NbToolContext, input core.NBToolCallRequest) (core.NBToolResponse, error) {
+	if err := requireNudgebeeUser(nbCtx); err != nil {
+		return triageErrorResponse(err), nil
+	}
+	if sc := nbCtx.Ctx.GetSecurityContext(); !sc.IsTenantAdmin() && !sc.IsTenantReadAdmin() &&
+		!sc.HasPermission("notifications", "Read") && !sc.HasPermission("notifications", "Write") {
+		return triageErrorResponse(errors.New("nudgebee: not permitted: only tenant admins can read notification rules, so the rules could not be checked for this user")), nil
+	}
+	where := map[string]any{}
+	if name := nudgebeeStringArg(input, "name"); name != "" {
+		where["name"] = map[string]any{"_ilike": "%" + name + "%"}
+	}
+	if allowed, err := crossAccountAllowed(nbCtx.Ctx, nbCtx.AccountId); err != nil || !allowed {
+		// The query layer binds _contains as a JSON literal (account_ids @> '["id"]'::jsonb).
+		where["account_ids"] = map[string]any{"_contains": fmt.Sprintf("[%q]", nbCtx.AccountId)}
+	}
+	limit := nudgebeeLimit(input, 100)
+	data, err := doNudgebeeQueryRequest(nbCtx, "notifications_list_rules", map[string]any{
+		"columns":  nudgebeeNotificationRuleColumns,
+		"where":    where,
+		"limit":    limit + 1,
+		"order_by": []map[string]any{{"column": "name", "order": "asc"}},
+	})
+	if err != nil {
+		if nbCtx.Ctx != nil {
+			nbCtx.Ctx.GetLogger().Warn("nudgebee: read tool failed", "tool", t.Name(), "action", "notifications_list_rules", "error", err)
+		}
+		return triageErrorResponse(err), nil
+	}
+	var parsed struct {
+		Rows []any `json:"rows"`
+	}
+	if err := json.Unmarshal([]byte(data), &parsed); err != nil {
+		return triageErrorResponse(fmt.Errorf("nudgebee: unreadable notification rules: %w", err)), nil
+	}
+	truncated := len(parsed.Rows) > limit
+	if truncated {
+		parsed.Rows = parsed.Rows[:limit]
+	}
+	nbCtx.Ctx.GetLogger().Info("nudgebee: read tool completed", "tool", t.Name(), "action", "notifications_list_rules")
+	out, err := json.Marshal(map[string]any{"rules": parsed.Rows, "truncated": truncated, "limit": limit})
+	if err != nil {
+		return triageErrorResponse(fmt.Errorf("nudgebee: encoding notification rules: %w", err)), nil
+	}
+	return triageResponse(string(out)), nil
 }
 
 // NudgebeeDocsSearchTool searches only the centrally indexed Nudgebee product
@@ -1091,8 +1429,15 @@ func (NudgebeeDocsSearchTool) Call(nbCtx core.NbToolContext, input core.NBToolCa
 		nudgebeeDocsResultLimit, nbCtx.ConversationId, nbCtx.MessageId,
 		nbCtx.ParentAgentId, true, map[string]any{"source": nudgebeeDocsSource},
 	)
+	rawCount := len(results)
 	results = knowledge.JudgeKBResults(nbCtx.Ctx, nbCtx.AccountId, userID, nbCtx.ConversationId, nbCtx.MessageId, input.Command, results, traceID)
 	data, references, selected, truncated := formatNudgebeeDocsResults(results)
+	// Retrieval returned as many results as it was asked for, so more pages may
+	// match. Counted before the judge, so the note names the retrieval limit
+	// rather than how many results are shown.
+	if selected > 0 && rawCount >= nudgebeeDocsResultLimit {
+		data += fmt.Sprintf("\n\nNote: the search returned its limit of %d matches; more documentation may match. Refine the query to find other pages.", nudgebeeDocsResultLimit)
+	}
 	if nbCtx.Ctx != nil {
 		nbCtx.Ctx.GetLogger().Info("nudgebee: product docs search completed",
 			"source", nudgebeeDocsSource,
@@ -1116,6 +1461,8 @@ func formatNudgebeeDocsResults(results knowledge.RAGSearchResults) (string, []co
 	seenURLs := make(map[string]bool)
 	totalRunes := utf8.RuneCountInString("Nudgebee product documentation:\n")
 	truncated := false
+	excerptCut := false
+	budgetCut := false
 
 	for _, result := range results {
 		title := nudgebeeMetadataString(result.Metadata, "title")
@@ -1131,6 +1478,7 @@ func formatNudgebeeDocsResults(results knowledge.RAGSearchResults) (string, []co
 		if utf8.RuneCountInString(excerpt) > nudgebeeDocsExcerptMaxRunes {
 			excerpt = truncateNudgebeeDocsText(excerpt, nudgebeeDocsExcerptMaxRunes)
 			truncated = true
+			excerptCut = true
 		}
 		dedupeKey := strings.ToLower(sourceURL + "\x00" + title + "\x00" + section + "\x00" + excerpt)
 		if seenDocuments[dedupeKey] {
@@ -1151,8 +1499,9 @@ func formatNudgebeeDocsResults(results knowledge.RAGSearchResults) (string, []co
 		}
 		block := fmt.Sprintf("[%d] %s", len(blocks)+1, strings.Join(lines, "\n"))
 		blockRunes := utf8.RuneCountInString(block) + 2
-		if totalRunes+blockRunes > nudgebeeDocsOutputMaxRunes {
+		if totalRunes+blockRunes > nudgebeeDocsOutputMaxRunes-nudgebeeDocsNoteMaxRunes {
 			truncated = true
+			budgetCut = true
 			break
 		}
 		blocks = append(blocks, block)
@@ -1170,7 +1519,14 @@ func formatNudgebeeDocsResults(results knowledge.RAGSearchResults) (string, []co
 	if len(blocks) == 0 {
 		return nudgebeeDocsNoResult, nil, 0, truncated
 	}
-	return "Nudgebee product documentation:\n" + strings.Join(blocks, "\n\n"), references, len(blocks), truncated
+	data := "Nudgebee product documentation:\n" + strings.Join(blocks, "\n\n")
+	if budgetCut {
+		data += fmt.Sprintf("\n\nNote: output limit of %d characters reached; %d results shown and more matched. Refine the query to see the others.", nudgebeeDocsOutputMaxRunes, len(blocks))
+	}
+	if excerptCut {
+		data += fmt.Sprintf("\n\nNote: excerpts marked … were cut at %d characters; open the Source URL for the full page.", nudgebeeDocsExcerptMaxRunes)
+	}
+	return data, references, len(blocks), truncated
 }
 
 func normalizeNudgebeeDocsText(value string) string {

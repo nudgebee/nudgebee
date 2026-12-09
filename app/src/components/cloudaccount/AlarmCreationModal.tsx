@@ -65,6 +65,8 @@ const AlarmCreationModal: React.FC<AlarmCreationModalProps> = ({
   const alarmConfig = recommendation?.recommendation?.alarm_config;
   const normalizedProvider = (provider || '').toLowerCase();
   const targetVocab = TARGET_VOCAB[normalizedProvider];
+  const alarmSystem = targetVocab?.system ?? 'CloudWatch';
+  const alarmTitle = `Create ${alarmSystem} Alarm`;
   // The alarm is created in the resource's region; list SNS topics for exactly
   // that region so a picked topic is always attachable.
   const alarmRegion = region || recommendation?.recommendation?.region || recommendation?.cloud_resourse?.meta?.region || '';
@@ -119,8 +121,8 @@ const AlarmCreationModal: React.FC<AlarmCreationModalProps> = ({
   // branding config resolves and keep it for the session.
   const [reason, setReason] = useState('');
   React.useEffect(() => {
-    setReason(`Creating CloudWatch alarm from ${baseTitle} recommendation`);
-  }, [baseTitle]);
+    setReason(`Creating ${alarmSystem} alarm from ${baseTitle} recommendation`);
+  }, [baseTitle, alarmSystem]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [alarmName, setAlarmName] = useState(generateUserFriendlyAlarmName());
@@ -202,7 +204,7 @@ const AlarmCreationModal: React.FC<AlarmCreationModalProps> = ({
 
       // Check for GraphQL errors in the response
       if (response?.errors && response.errors.length > 0) {
-        const errorMessage = response.errors[0]?.message || 'Failed to create CloudWatch alarm';
+        const errorMessage = response.errors[0]?.message || `Failed to create ${alarmSystem} alarm`;
         setLoading(false);
         setError(errorMessage);
         snackbar.error(errorMessage);
@@ -210,14 +212,14 @@ const AlarmCreationModal: React.FC<AlarmCreationModalProps> = ({
       }
 
       setLoading(false);
-      snackbar.success(`CloudWatch alarm "${alarmName}" created successfully`);
+      snackbar.success(`${alarmSystem} alarm "${alarmName}" created successfully`);
       onClose();
       if (onSuccess) {
         onSuccess();
       }
     } catch (err) {
       setLoading(false);
-      const errorMessage = (err as any)?.response?.data?.message || (err as Error)?.message || 'Failed to create CloudWatch alarm';
+      const errorMessage = (err as any)?.response?.data?.message || (err as Error)?.message || `Failed to create ${alarmSystem} alarm`;
       setError(errorMessage);
       snackbar.error(errorMessage);
     }
@@ -533,7 +535,7 @@ const AlarmCreationModal: React.FC<AlarmCreationModalProps> = ({
 
   if (!alarmConfig) {
     return (
-      <Modal open={open} handleClose={onClose} width='sm' title='Create CloudWatch Alarm'>
+      <Modal open={open} handleClose={onClose} width='sm' title={alarmTitle}>
         <Banner tone='critical' surface='section' message='No alarm configuration found in recommendation' />
         <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: ds.space[4] }}>
           <DsButton tone='secondary' size='md' onClick={onClose}>
@@ -549,7 +551,7 @@ const AlarmCreationModal: React.FC<AlarmCreationModalProps> = ({
       open={open}
       handleClose={onClose}
       width='md'
-      title='Create CloudWatch Alarm'
+      title={alarmTitle}
       loader={loading}
       contentStyles={{ pt: ds.space[5], pb: ds.space[4] }}
       actionButtons={
@@ -597,7 +599,7 @@ const AlarmCreationModal: React.FC<AlarmCreationModalProps> = ({
                 Service
               </Typography>
               <Typography variant='body2' sx={{ fontWeight: ds.weight.medium }}>
-                {recommendation?.recommendation?.service_name || 'AWS CloudWatch'}
+                {recommendation?.recommendation?.service_name || alarmSystem}
               </Typography>
             </Box>
             <Box>

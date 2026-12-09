@@ -13,6 +13,7 @@ query autopilotListing($limit:Int, $offset:Int) {
       category
       account_id
       last_executed_time
+      last_schedule_time
       id
       created_by
       creation_date
@@ -151,6 +152,7 @@ export const GET_AUTO_PILOT_BY_PK = `
       category
       account_id
       last_executed_time
+      last_schedule_time
       id
       created_by
       creation_date

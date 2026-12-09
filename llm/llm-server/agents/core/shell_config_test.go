@@ -132,7 +132,28 @@ func TestShellConfigCrossAccountExplicitTarget(t *testing.T) {
 		require.Nil(t, finish)
 		require.Len(t, steps, 1)
 		require.Equal(t, ToolStatusFailure, steps[0].Status)
-		require.Contains(t, steps[0].Observation, "not reachable from this conversation's account. Specify an account to target; available accounts: iteration-gcp-test-184")
+		require.Contains(t, steps[0].Observation, "No account is set for this conversation, so name one: pass the account in shell_execute's `account` field. Available accounts: iteration-gcp-test-184")
+	})
+
+	t.Run("Missing account for an aws script naming several profiles says why", func(t *testing.T) {
+		emptyConfigs, mErr := common.MarshalJson([]toolcore.ToolConfig{})
+		require.NoError(t, mErr)
+		require.NoError(t, common.CacheSet(toolcore.CacheNamespaceLlmToolConfig, "list_tool_configs:"+k8sAccount+":"+tools.ToolExecuteAwsCliCommand, emptyConfigs))
+
+		action := NBAgentPlannerToolAction{
+			Tool:      "shell_execute",
+			ToolID:    "call-aws-two-profiles",
+			ToolInput: `{"command":"aws sts get-caller-identity --profile dev-aws; aws sts get-caller-identity --profile aws-prod"}`,
+		}
+		owner := configOwnerForAction(tools.ShellTool{}, k8sAccount, action.ToolInput)
+
+		steps, finish, err := e.followupForMultipleToolConfigs(owner, action)
+		require.NoError(t, err)
+		require.Nil(t, finish)
+		require.Len(t, steps, 1)
+		require.Equal(t, ToolStatusFailure, steps[0].Status)
+		require.Contains(t, steps[0].Observation, "this script names its accounts in a way that can't be tied to one")
+		require.Contains(t, steps[0].Observation, "Run each of those commands as its own call and add `--profile <account>` to each aws command. Available accounts: iteration-aws-test-184")
 	})
 
 	t.Run("Missing account deterministically sorts available accounts across runs", func(t *testing.T) {
@@ -160,7 +181,7 @@ func TestShellConfigCrossAccountExplicitTarget(t *testing.T) {
 		}
 		owner := configOwnerForAction(tools.ShellTool{}, k8sAccount, action.ToolInput)
 
-		expected := "available accounts: alpha-gcp, mango-gcp, zebra-gcp"
+		expected := "Available accounts: alpha-gcp, mango-gcp, zebra-gcp"
 		for i := 0; i < 5; i++ {
 			steps, finish, err := eMulti.followupForMultipleToolConfigs(owner, action)
 			require.NoError(t, err)

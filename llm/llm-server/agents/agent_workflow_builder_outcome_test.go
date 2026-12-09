@@ -125,6 +125,6 @@ func TestResolveToolLoopOutcome_NilWorkflowProse(t *testing.T) {
 // dispatchable (executeWorkflowTool) but was invisible to the model, so
 // edit-mode dry-run requests dead-ended.
 func TestGetWorkflowToolDescriptions_IncludesDryRun(t *testing.T) {
-	descriptions := getWorkflowToolDescriptions()
+	descriptions := getWorkflowToolDescriptions(true)
 	assert.True(t, strings.Contains(descriptions, "**dry_run**"), "dry_run must be listed in the loop tool descriptions")
 }

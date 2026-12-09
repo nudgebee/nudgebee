@@ -37,11 +37,13 @@ func TestLLMEnvKeysAreRegisteredWithViper(t *testing.T) {
 		"llm_fallback_ref_model",
 		"llm_server_tool_reported_failure_mode",
 		"llm_server_tool_reported_failure_enforce_tools",
+		"llm_server_history_scrub_mode",
 
 		"llm_server_cli_pipeline_status_enabled",
 		"llm_server_remediation_followup_max_runs",
 		"llm_server_watch_max_origin_per_tenant",
 		"llm_server_watch_max_origin_duration_sec",
+		"llm_server_relay_max_output_bytes",
 		"llm_server_agent_sql_scoped_role",
 	} {
 		assert.True(t, known[key],

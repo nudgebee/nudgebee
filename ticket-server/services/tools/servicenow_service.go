@@ -255,6 +255,9 @@ func fetchServiceNowIncidentComments(ctx context.Context, config models.TicketCo
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("snow comments: returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
+	if err := checkServiceNowJSONBody("snow comments", resp, body); err != nil {
+		return nil, err
+	}
 
 	var envelope struct {
 		Result []struct {
@@ -327,6 +330,9 @@ func fetchServiceNowIncidentAttachments(ctx context.Context, config models.Ticke
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("snow attachments: returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if err := checkServiceNowJSONBody("snow attachments", resp, body); err != nil {
+		return nil, err
 	}
 
 	var envelope struct {
@@ -547,6 +553,10 @@ func getServiceNowIncidentRecord(ctx context.Context, config models.TicketConfig
 		return nil, fmt.Errorf("snow get: returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
+	if err := checkServiceNowJSONBody("snow get", resp, body); err != nil {
+		return nil, err
+	}
+
 	var envelope struct {
 		Result []map[string]any `json:"result"`
 	}
@@ -557,6 +567,18 @@ func getServiceNowIncidentRecord(ctx context.Context, config models.TicketConfig
 		return nil, fmt.Errorf("incident not found: %s: %w", ticketID, ticket.ErrNotFound)
 	}
 	return envelope.Result[0], nil
+}
+
+// checkServiceNowJSONBody rejects a 2xx response that is not JSON. An SSO login page
+// or a proxy error page arrives with HTTP 200 and would otherwise surface as an
+// opaque "invalid character '<'" unmarshal error.
+func checkServiceNowJSONBody(op string, resp *http.Response, body []byte) error {
+	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(body, []byte("\xef\xbb\xbf")))
+	if strings.Contains(contentType, "text/html") || strings.Contains(contentType, "text/xml") || bytes.HasPrefix(trimmed, []byte("<")) {
+		return fmt.Errorf("%s: received an HTML/XML response instead of JSON (check instance URL, SSO, or proxy configuration)", op)
+	}
+	return nil
 }
 
 // refOrString returns display_value when v is a {value, display_value} map,
@@ -1046,6 +1068,9 @@ func CreateServiceNowIncident(ctx *gin.Context, configuration models.TicketConfi
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		slog.Error("ServiceNow API error", "status", resp.StatusCode, "body", string(respBody))
 		return ticket, fmt.Errorf("ServiceNow API returned status %d: %s", resp.StatusCode, string(respBody))
+	}
+	if err := checkServiceNowJSONBody("snow create", resp, respBody); err != nil {
+		return ticket, err
 	}
 
 	var result struct {

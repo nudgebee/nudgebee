@@ -251,3 +251,21 @@ func toApiError(err error) common.Error {
 	}
 	return common.Error{Message: err.Error()}
 }
+
+// respondError answers a server-side failure (common.IsInternal) with a 500 and
+// a generic message, logging the cause under the request's trace id. Any other
+// error keeps the 400 with its own message, as before. A request the client
+// already abandoned is never internal: Postgres reports its cancelled statement
+// as a bare 57014.
+func respondError(c *gin.Context, err error, message string) {
+	ctx := context.Background()
+	if c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	if errors.Is(ctx.Err(), context.Canceled) || !common.IsInternal(err) {
+		c.JSON(400, BuildApiResponse(nil, []error{err}))
+		return
+	}
+	common.TraceLogger(ctx).Error(message, "error", err)
+	c.JSON(500, BuildApiResponse(nil, []error{common.Error{Message: message}}))
+}

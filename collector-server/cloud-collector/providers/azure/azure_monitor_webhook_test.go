@@ -212,3 +212,21 @@ func TestFetchAzureAlertWithoutCredentialsReportsNoReadAccess(t *testing.T) {
 	assert.Error(t, err)
 	assert.NotErrorIs(t, err, errNoAlertReadAccess)
 }
+
+// A firing the webhook stored must be the one the poll's closed copy names, or
+// the copy is stored as a second row of the same firing.
+func TestClearedFiringMatchesTheFiringTheWebhookStored(t *testing.T) {
+	ctx := providers.NewCloudProviderContext(context.Background())
+	pushed, err := ConvertMonitorWebhookAlert(ctx, noCredsAccount(t), parityWebhookBody(t, "Fired", parityRule))
+	require.NoError(t, err)
+
+	polledAlert := parityPolledAlert(armalertsmanagement.MonitorConditionResolved)
+	essentials := polledAlert.Properties.Essentials
+	resolvedAt := essentials.StartDateTime.Add(time.Minute)
+	essentials.MonitorConditionResolvedDateTime = &resolvedAt
+
+	events := polledAlertEvents("28ebc387-0000-4000-8000-000000000001", polledAlert, essentials)
+
+	require.Len(t, events, 2)
+	assert.Contains(t, events[1].StoredFindingIDs(), pushed.FiringFindingID())
+}

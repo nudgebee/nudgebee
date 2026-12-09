@@ -354,7 +354,8 @@ func ListOrgItemAccountSwitches(q sqlx.Queryer, k OrgItemKind, itemId string) ([
 	return out, nil
 }
 
-// TenantAccountIDs returns every account of tenantId.
+// TenantAccountIDs returns the active accounts of tenantId. Inactive and
+// disabled accounts are not served, so their caches need no invalidation.
 var TenantAccountIDs = func(tenantId string) []string {
 	dbms, err := common.GetDatabaseManager(common.Metastore)
 	if err != nil {
@@ -362,7 +363,7 @@ var TenantAccountIDs = func(tenantId string) []string {
 		return nil
 	}
 	var ids []string
-	if err := dbms.Db.Select(&ids, `SELECT id::text FROM cloud_accounts WHERE tenant = $1::uuid`, tenantId); err != nil {
+	if err := dbms.Db.Select(&ids, `SELECT id::text FROM cloud_accounts WHERE tenant = $1::uuid AND status = 'active'`, tenantId); err != nil {
 		slog.Error("org-items: failed to list tenant accounts", "error", err, "tenant_id", tenantId)
 		return nil
 	}

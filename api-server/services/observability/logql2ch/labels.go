@@ -84,6 +84,14 @@ func Labels() []string {
 	return out
 }
 
+// LevelValues returns the values the level label can hold, sorted: the level
+// expression produces only these, so listing them needs no query.
+func LevelValues() []string {
+	out := append([]string(nil), levelColumnValues...)
+	sort.Strings(out)
+	return out
+}
+
 // LabelExpr returns the SQL expression for a label, or false if the label is
 // not in the alias map.
 func LabelExpr(label string, schema Schema) (string, bool) {

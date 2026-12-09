@@ -235,3 +235,40 @@ describe('SLOConfigDialog memory SLO', () => {
     expect(api.generateForecast.mock.calls[0][0]).not.toHaveProperty('container');
   });
 });
+
+describe('SLOConfigDialog disk SLO', () => {
+  const pvc = { name: 'data-kafka-0', namespace: 'kafka', cloud_resource_id: 'pvc-uid' };
+
+  it('loads only the claim’s own SLO, and shows only the Disk section', async () => {
+    api.getSLOConfig.mockResolvedValue({ data: { data: { slo_config_list: { data: [] } } } });
+    render(<SLOConfigDialog open onClose={jest.fn()} accountId='acc-1' pvc={pvc} />);
+
+    await waitFor(() => expect(api.getSLOConfig).toHaveBeenCalled());
+    expect(api.getSLOConfig.mock.calls[0][0]).toEqual({ cloud_account_id: 'acc-1', namespace: 'kafka', workload_name: 'data-kafka-0', scope: 'pvc' });
+    expect(screen.getByTestId('slo-disk_saturation-threshold-input')).toBeInTheDocument();
+    expect(screen.queryByTestId('slo-cpu_throttling-threshold-input')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('slo-availability-objective-input')).not.toBeInTheDocument();
+    expect(api.getMemoryLimitedContainers).not.toHaveBeenCalled();
+  });
+
+  it('saves a disk SLO under the claim’s name', async () => {
+    api.getSLOConfig.mockResolvedValue({ data: { data: { slo_config_list: { data: [] } } } });
+    api.createSLOConfig.mockResolvedValue({ data: { data: { slo_config_create: { data: { success: true } } } } });
+    render(<SLOConfigDialog open onClose={jest.fn()} accountId='acc-1' pvc={pvc} />);
+    await waitFor(() => expect(api.getSLOConfig).toHaveBeenCalled());
+
+    fireEvent.change(screen.getByTestId('slo-disk_saturation-threshold-input'), { target: { value: '85' } });
+    fireEvent.click(screen.getByTestId('slo-submit-btn'));
+
+    await waitFor(() => expect(api.createSLOConfig).toHaveBeenCalled());
+    const sent = api.createSLOConfig.mock.calls[0][0];
+    expect(sent).toMatchObject({ workload_name: 'data-kafka-0', namespace: 'kafka', workload_id: 'pvc-uid' });
+    expect(sent.config).toEqual([{ enabled: true, name: 'disk_saturation', goal: 0, threshold: 85 }]);
+  });
+
+  it('a workload’s dialog never shows the Disk section', async () => {
+    renderDialog();
+    await screen.findByTestId('slo-cpu_throttling-threshold-input');
+    expect(screen.queryByTestId('slo-disk_saturation-threshold-input')).not.toBeInTheDocument();
+  });
+});

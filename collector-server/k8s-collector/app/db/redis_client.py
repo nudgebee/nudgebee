@@ -86,7 +86,12 @@ def acquire_discovery_lock(account_id: str, redis_config):
     deadline = time.monotonic() + LOCK_WAIT_TIMEOUT
 
     while True:
-        acquired = client.set(key, token, nx=True, ex=LOCK_TTL)
+        try:
+            acquired = client.set(key, token, nx=True, ex=LOCK_TTL)
+        except (redis.ConnectionError, redis.TimeoutError) as exc:
+            logger.warning("Redis error acquiring discovery lock for %s, retrying: %s", account_id, exc)
+            acquired = False
+
         if acquired:
             logger.debug("Acquired discovery lock for account %s", account_id)
             try:

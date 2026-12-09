@@ -104,6 +104,7 @@ def build_embeddings_provider_map(
             api_key=api_key,
             model=str(get_config_value("embeddings_model_id", None)),
             api_version=str(get_config_value("embeddings_api_version", None)),
+            base_url=get_config_value("embeddings_api_endpoint", None) or None,
         )
 
     def googleai() -> Embeddings:

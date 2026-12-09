@@ -168,3 +168,47 @@ func TestSpendStatLabelsWithoutReferenceData(t *testing.T) {
 		}
 	}
 }
+
+// The digest reads a spend anomaly's first-day facts from its labels: where the
+// rise is, whether that contributor is new, and a billing gap before the jump.
+func TestSpendFactsLabels(t *testing.T) {
+	share := 0.9978
+	facts := &spendFacts{
+		StartDate: "2026-09-14",
+		Contributors: []spendContributor{
+			{Name: "edge-egress", FirstSeen: "2026-09-13", Share: &share},
+		},
+		Checks: []spendCheck{{Check: "billing_gap", Status: "found", Dates: []string{"2026-09-11", "2026-09-12"}}},
+	}
+	got := spendFactsLabels("8422a701-a0a2-443b-8fc0-692a4360de4a", facts)
+	want := map[string]string{
+		LabelAnomalyID:           "8422a701-a0a2-443b-8fc0-692a4360de4a",
+		LabelAnomalyTop:          "edge-egress",
+		LabelAnomalyTopShare:     ">99%",
+		LabelAnomalyTopFirstSeen: "2026-09-13",
+		LabelAnomalyTopNew:       "true",
+		LabelAnomalyBillingGap:   "2026-09-11,2026-09-12",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("labels = %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q", k, got[k], v)
+		}
+	}
+
+	// No share of a rise (spend fell overall): no "where", only the id.
+	noRise := spendFactsLabels("a1", &spendFacts{StartDate: "2026-09-14", Contributors: []spendContributor{{Name: "x"}}})
+	if len(noRise) != 1 || noRise[LabelAnomalyID] != "a1" {
+		t.Errorf("no rise: labels = %v", noRise)
+	}
+}
+
+func TestShareLabel(t *testing.T) {
+	for share, want := range map[float64]string{0.92: "92%", 0.996: ">99%", 1: "100%", 0.004: "<1%", 0.5: "50%"} {
+		if got := shareLabel(share); got != want {
+			t.Errorf("shareLabel(%v) = %q, want %q", share, got, want)
+		}
+	}
+}

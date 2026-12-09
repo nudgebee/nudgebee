@@ -30,12 +30,13 @@ func TestReAct4Human_UserStyleSitsBeforeQuestionOutsideMemory(t *testing.T) {
 			"today": "now", "kb_prestep_content": "", "rag_examples": "", "skill_lists_menu": "",
 			"global_preferences_block": "", "user_context_block": "", "execution_targets_block": "",
 			"is_top_level": topLevel, "orchestrator_mode": true, "conversation_context": "", "history": "",
-			"evidence_index":        "",
-			"memory_context_block":  "<user_memory>\nMEMORY-MARKER\n</user_memory>",
-			"channel_context_block": "",
-			"user_style_block":      renderUserStyleBlock("<user_style>\nverbosity: terse\n</user_style>"),
-			"notebook":              "",
-			"input":                 "why is checkout slow?",
+			"evidence_index":         "",
+			"memory_context_block":   "<user_memory>\nMEMORY-MARKER\n</user_memory>",
+			"channel_context_block":  "",
+			"platform_context_block": "",
+			"user_style_block":       renderUserStyleBlock("<user_style>\nverbosity: terse\n</user_style>"),
+			"notebook":               "",
+			"input":                  "why is checkout slow?",
 		})
 		assert.NoError(t, err)
 		return out

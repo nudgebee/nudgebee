@@ -17,6 +17,7 @@ import (
 	"nudgebee/runbook/internal/storage"
 	"nudgebee/runbook/internal/tasks"
 	aiTasks "nudgebee/runbook/internal/tasks/ai"
+	eventTasks "nudgebee/runbook/internal/tasks/events"
 	"nudgebee/runbook/internal/tasks/types"
 	"nudgebee/runbook/services/audit"
 	"nudgebee/runbook/services/cloud"
@@ -276,6 +277,14 @@ func (s *Service) validateTaskTypes(ctx *security.RequestContext, accountID stri
 				case "scripting.run_script":
 					if err := validateScriptAccount(ctx, accountID, task); err != nil {
 						return err
+					}
+				case "events.store":
+					if err := eventTasks.ValidateStoreEvidences(task.Params); err != nil {
+						return common.ErrorBadRequest(fmt.Sprintf("task '%s' parameters validation failed: %v", task.ID, err))
+					}
+				case "events.add_evidence":
+					if err := eventTasks.ValidateAddEvidence(task.Params); err != nil {
+						return common.ErrorBadRequest(fmt.Sprintf("task '%s' parameters validation failed: %v", task.ID, err))
 					}
 				case "data.filter":
 					if condition, ok := task.Params["condition"].(string); ok && condition != "" {
@@ -973,13 +982,13 @@ func (s *Service) createOrUpdateSchedule(ctx context.Context, workflowID string,
 	}
 
 	_, err = scheduleClient.Create(ctx, client.ScheduleOptions{
-		ID:               scheduleID,
-		Spec:             spec,
-		Action:           action,
-		SearchAttributes: searchAttributes,
-		Overlap:          overlap,
-		CatchupWindow:    catchup,
-		Paused:           paused,
+		ID:                    scheduleID,
+		Spec:                  spec,
+		Action:                action,
+		TypedSearchAttributes: model.ToTypedSearchAttributes(searchAttributes),
+		Overlap:               overlap,
+		CatchupWindow:         catchup,
+		Paused:                paused,
 	})
 	return err
 }
@@ -1288,7 +1297,7 @@ func (s *Service) runWorkflow(ctx *security.RequestContext, accountId, id string
 	options := client.StartWorkflowOptions{
 		ID:                       runWorkflowID, // Use the generated unique ID for Temporal Workflow ID
 		TaskQueue:                config.Config.RunbookServerTemporalQueue,
-		SearchAttributes:         searchAttributes,
+		TypedSearchAttributes:    model.ToTypedSearchAttributes(searchAttributes),
 		Memo:                     memo,
 		WorkflowExecutionTimeout: workflowTimeout,
 	}
@@ -1600,7 +1609,7 @@ func (s *Service) RetriggerWorkflowExecution(ctx *security.RequestContext, accou
 	options := client.StartWorkflowOptions{
 		ID:                       runWorkflowID,
 		TaskQueue:                config.Config.RunbookServerTemporalQueue,
-		SearchAttributes:         searchAttributes,
+		TypedSearchAttributes:    model.ToTypedSearchAttributes(searchAttributes),
 		Memo:                     memo,
 		WorkflowExecutionTimeout: workflowTimeout,
 	}
@@ -1656,6 +1665,9 @@ func (s *Service) DryRunWorkflow(ctx *security.RequestContext, accountId string,
 		!canRunWorkflows(ctx.GetSecurityContext(), accountId) {
 		return model.DryRunWorkflowResponse{}, common.ErrorUnauthorized("account not accessible")
 	}
+	if err := s.assertAIDryRunAllowed(ctx, accountId, request.WorkflowID); err != nil {
+		return model.DryRunWorkflowResponse{}, err
+	}
 
 	// 1. Validate provided inputs against workflow definition
 	if err := s.validateWorkflowInputs(request.Definition.Inputs, request.Inputs); err != nil {
@@ -1689,7 +1701,7 @@ func (s *Service) DryRunWorkflow(ctx *security.RequestContext, accountId string,
 	options := client.StartWorkflowOptions{
 		ID:                       runWorkflowID,
 		TaskQueue:                config.Config.RunbookServerTemporalQueue,
-		SearchAttributes:         searchAttributes,
+		TypedSearchAttributes:    model.ToTypedSearchAttributes(searchAttributes),
 		WorkflowExecutionTimeout: workflowTimeout,
 	}
 
@@ -1715,7 +1727,8 @@ func (s *Service) DryRunWorkflow(ctx *security.RequestContext, accountId string,
 	err = run.Get(context.Background(), &result)
 
 	response := model.DryRunWorkflowResponse{
-		Status: model.WorkflowExecutionStatusCompleted,
+		ExecutionID: runWorkflowID,
+		Status:      model.WorkflowExecutionStatusCompleted,
 	}
 
 	if err != nil {
@@ -1926,6 +1939,9 @@ func (s *Service) DryRunWorkflowAsync(ctx *security.RequestContext, accountId st
 		!canRunWorkflows(ctx.GetSecurityContext(), accountId) {
 		return "", "", common.ErrorUnauthorized("account not accessible")
 	}
+	if err := s.assertAIDryRunAllowed(ctx, accountId, request.WorkflowID); err != nil {
+		return "", "", err
+	}
 
 	// Validate provided inputs against workflow definition
 	if err := s.validateWorkflowInputs(request.Definition.Inputs, request.Inputs); err != nil {
@@ -1960,7 +1976,7 @@ func (s *Service) DryRunWorkflowAsync(ctx *security.RequestContext, accountId st
 	options := client.StartWorkflowOptions{
 		ID:                       runWorkflowID,
 		TaskQueue:                config.Config.RunbookServerTemporalQueue,
-		SearchAttributes:         searchAttributes,
+		TypedSearchAttributes:    model.ToTypedSearchAttributes(searchAttributes),
 		WorkflowExecutionTimeout: workflowTimeout,
 	}
 
@@ -5536,7 +5552,11 @@ func (s *Service) CountWorkflowExecutions(ctx *security.RequestContext, req mode
 		Query: query,
 	})
 	if err != nil {
-		slog.Error("failed to count workflow executions", "error", err, "query", query)
+		if errors.Is(err, context.Canceled) {
+			slog.Info("workflow execution count canceled", "error", err, "query", query)
+		} else {
+			slog.Error("failed to count workflow executions", "error", err, "query", query)
+		}
 		return model.WorkflowExecutionCountResponse{}, fmt.Errorf("failed to count workflow executions: %w", err)
 	}
 

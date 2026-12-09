@@ -179,7 +179,7 @@ func TestNodeRole_Refusals(t *testing.T) {
 		req  NodeRoleWrite
 		want error
 	}{
-		{"unknown role", NodeRoleWrite{NodeID: wl.ID, Role: "db", Authorize: allowAll}, ErrNodeRoleInvalid},
+		{"invalid role", NodeRoleWrite{NodeID: wl.ID, Role: "kafka/broker", Authorize: allowAll}, ErrNodeRoleInvalid},
 		{"namespace", NodeRoleWrite{NodeID: ns.ID, Role: NodeRoleDatabase, Authorize: allowAll}, ErrNodeRoleNotTarget},
 		{"no access", NodeRoleWrite{NodeID: wl.ID, Role: NodeRoleDatabase, Authorize: func(string) bool { return false }}, ErrNodeRoleForbidden},
 		{"missing node", NodeRoleWrite{NodeID: uuid.NewString(), Role: NodeRoleDatabase, Authorize: allowAll}, ErrNodeRoleNotFound},
@@ -236,5 +236,94 @@ func TestNodeRole_InvalidatesFilterOptionsCache(t *testing.T) {
 	}
 	if n != 0 {
 		t.Errorf("filter options cache must be dropped so role shows in the dropdowns at once")
+	}
+}
+
+// A user-typed role is searchable by what the user typed. A free "role"
+// property nobody set as a role (a declared workload's own "core-switch",
+// which the Workload schema hoists into query_attributes) never matches.
+func TestSearchNodes_CustomRoles(t *testing.T) {
+	f := newNodeRoleFixture(t)
+	broker := f.node(t, NodeTypeWorkload, f.vmAcct, "kafka-0", nil)
+	free := f.node(t, NodeTypeWorkload, f.vmAcct, "sw-core", map[string]interface{}{PropRole: "core-switch"})
+	res, err := f.svc.SetNodeRole(NodeRoleWrite{TenantID: f.tenantID, NodeID: broker.ID, Role: " Kafka Broker ", Authorize: allowAll})
+	if err != nil {
+		t.Fatalf("set role: %v", err)
+	}
+	if got := res.Node.Properties[PropRole]; got != "kafka-broker" {
+		t.Fatalf("the stored role must be normalized, got %v", got)
+	}
+	if _, qa := f.props(t, free.ID); qa[PropRole] != "core-switch" {
+		t.Fatalf("precondition: the Workload schema hoists a free role into query_attributes, got %v", qa)
+	}
+
+	search := func(roles ...string) map[string]bool {
+		t.Helper()
+		out, err := f.svc.SearchNodes(f.tenantID, SearchNodesParams{Roles: roles})
+		if err != nil {
+			t.Fatalf("search %v: %v", roles, err)
+		}
+		got := map[string]bool{}
+		for _, n := range out.Nodes {
+			got[n.ID] = true
+		}
+		return got
+	}
+	if got := search("Kafka_Broker"); len(got) != 1 || !got[broker.ID] {
+		t.Errorf("roles:[Kafka_Broker] must return the tagged workload only, got %v", got)
+	}
+	if got := search("core-switch"); len(got) != 0 {
+		t.Errorf("a free role property must not answer a roles search, got %v", got)
+	}
+
+	// An empty roles search names the custom roles in use, so a caller that
+	// guessed a name can retry with the real one; a search that found
+	// something does not.
+	miss, err := f.svc.SearchNodes(f.tenantID, SearchNodesParams{Roles: []string{"broker"}})
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if len(miss.Nodes) != 0 || len(miss.CustomRolesInUse) != 1 || miss.CustomRolesInUse[0] != "kafka-broker" {
+		t.Errorf("empty roles search: nodes=%d custom_roles_in_use=%v, want 0 and [kafka-broker]", len(miss.Nodes), miss.CustomRolesInUse)
+	}
+	hit, err := f.svc.SearchNodes(f.tenantID, SearchNodesParams{Roles: []string{"kafka-broker"}})
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if hit.CustomRolesInUse != nil {
+		t.Errorf("a search that found nodes must not carry suggestions, got %v", hit.CustomRolesInUse)
+	}
+}
+
+// Suggestions count live nodes: a role left only on a tombstoned node is not
+// suggested, and built-ins are never listed as custom.
+func TestListCustomNodeRoles(t *testing.T) {
+	f := newNodeRoleFixture(t)
+	var ids []string
+	for _, name := range []string{"kafka-0", "kafka-1", "etl-0", "pg-0", "gone-0"} {
+		ids = append(ids, f.node(t, NodeTypeWorkload, f.vmAcct, name, nil).ID)
+	}
+	set := func(id, role string) {
+		t.Helper()
+		if _, err := f.svc.SetNodeRole(NodeRoleWrite{TenantID: f.tenantID, NodeID: id, Role: role, Authorize: allowAll}); err != nil {
+			t.Fatalf("set %s: %v", role, err)
+		}
+	}
+	set(ids[0], "kafka-broker")
+	set(ids[1], "kafka-broker")
+	set(ids[2], "etl-worker")
+	set(ids[3], NodeRoleDatabase)
+	set(ids[4], "decommissioned")
+	if _, err := f.db.Exec(`UPDATE knowledge_graph_node SET is_active = false WHERE id = $1`, ids[4]); err != nil {
+		t.Fatalf("tombstone: %v", err)
+	}
+
+	got, err := ListCustomNodeRoles(f.db.Db, f.tenantID)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	want := []CustomNodeRole{{Value: "kafka-broker", Count: 2}, {Value: "etl-worker", Count: 1}}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("ListCustomNodeRoles = %+v, want %+v", got, want)
 	}
 }

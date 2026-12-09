@@ -28,6 +28,12 @@ export function fmtCost(amount: number | null | undefined): string {
   return `$${amount.toFixed(4)}`;
 }
 
+/** `CostCallout` fractionDigits on fmtCost's rule: 4 below $1, so sub-cent spend doesn't read "$0.00". */
+export function costDigits(amount: number | null | undefined): number {
+  const v = Math.abs(amount ?? 0);
+  return v >= 1 || v === 0 ? 2 : 4;
+}
+
 /** Compact token count: 940 / 12.4K / 3.1M. */
 export function fmtTokens(n: number | null | undefined): string {
   if (n == null) return '—';

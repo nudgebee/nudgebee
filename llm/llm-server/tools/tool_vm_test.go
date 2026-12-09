@@ -1,7 +1,10 @@
 package tools
 
 import (
+	"encoding/json"
+	"errors"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 
@@ -113,5 +116,93 @@ func TestVMAddressRequiresInventoryAddress(t *testing.T) {
 	}
 	if _, err := vmAddresses(vmTarget{ResourceID: "vm-invalid", Meta: []byte(`{}`)}); err == nil {
 		t.Fatal("invalid inventory address should fail")
+	}
+}
+
+// The same rules are copied in api-server's vm_host_snapshot; both test suites
+// run this fixture, so neither copy can change alone.
+func TestVMSSHTargetSharedFixture(t *testing.T) {
+	raw, err := os.ReadFile("testdata/vm_ssh_target.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases struct {
+		InventorySQL  string `json:"inventory_sql"`
+		SSHSourcesSQL string `json:"ssh_sources_sql"`
+		Addresses     []struct {
+			Name       string          `json:"name"`
+			ResourceID string          `json:"resource_id"`
+			Meta       json.RawMessage `json:"meta"`
+			Want       []string        `json:"want"`
+			WantError  bool            `json:"want_error"`
+		} `json:"addresses"`
+		Allows []struct {
+			Name   string          `json:"name"`
+			Labels json.RawMessage `json:"labels"`
+			IP     string          `json:"ip"`
+			Want   bool            `json:"want"`
+		} `json:"allows"`
+		Selection []struct {
+			Name      string   `json:"name"`
+			Addresses []string `json:"addresses"`
+			Sources   []struct {
+				ID     string          `json:"id"`
+				Name   string          `json:"name"`
+				Key    string          `json:"key"`
+				Labels json.RawMessage `json:"labels"`
+			} `json:"sources"`
+			WantSource string `json:"want_source"`
+			WantIP     string `json:"want_ip"`
+			WantError  string `json:"want_error"` // "ambiguous" or "none"
+		} `json:"selection"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(strings.Fields(vmInventoryTargetSQL), " ") != cases.InventorySQL {
+		t.Errorf("VM lookup differs from the fixture:\n%s", vmInventoryTargetSQL)
+	}
+	if strings.Join(strings.Fields(vmSSHSourcesSQL), " ") != cases.SSHSourcesSQL {
+		t.Errorf("SSH datasource lookup differs from the fixture:\n%s", vmSSHSourcesSQL)
+	}
+	for _, tc := range cases.Addresses {
+		addrs, err := vmAddresses(vmTarget{ResourceID: tc.ResourceID, Meta: tc.Meta})
+		var got []string
+		for _, a := range addrs {
+			got = append(got, a.String())
+		}
+		if (err != nil) != tc.WantError || strings.Join(got, ",") != strings.Join(tc.Want, ",") {
+			t.Errorf("addresses %q: got %v, %v", tc.Name, got, err)
+		}
+	}
+	for _, tc := range cases.Allows {
+		if got := vmSSHAllows(tc.Labels, netip.MustParseAddr(tc.IP)); got != tc.Want {
+			t.Errorf("allows %q: got %v", tc.Name, got)
+		}
+	}
+	for _, tc := range cases.Selection {
+		var sources []vmSSHSource
+		for _, s := range tc.Sources {
+			sources = append(sources, vmSSHSource{ID: s.ID, Name: s.Name, Key: s.Key, Labels: s.Labels})
+		}
+		var addrs []netip.Addr
+		for _, a := range tc.Addresses {
+			addrs = append(addrs, netip.MustParseAddr(a))
+		}
+		got, ip, err := chooseVMSSHSource(sources, "", addrs)
+		switch tc.WantError {
+		case "ambiguous":
+			if err == nil || !strings.Contains(err.Error(), "multiple") {
+				t.Errorf("selection %q: want ambiguous, got %v", tc.Name, err)
+			}
+		case "none":
+			if !errors.Is(err, errNoEligibleVMSSHSource) {
+				t.Errorf("selection %q: want no source, got %v", tc.Name, err)
+			}
+		default:
+			if err != nil || got.ID != tc.WantSource || ip.String() != tc.WantIP {
+				t.Errorf("selection %q: got %q at %v, %v", tc.Name, got.ID, ip, err)
+			}
+		}
 	}
 }

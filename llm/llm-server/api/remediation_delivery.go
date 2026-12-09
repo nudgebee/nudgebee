@@ -157,8 +157,39 @@ func operatorStepRef(command, action string) string {
 // recordOperatorStep records a step the operator ran outside NudgeBee as a successful manual CommandExecution.
 // It is a decision under the step's approval key like Run, so a step is run, declined or marked done, once.
 func recordOperatorStep(ctx *security.RequestContext, request RemediationExecuteRequest, userId string, stored storedPlan) stepAnswer {
-	return recordStepDecision(ctx, request, userId, stored, events.RunStatusSuccess,
-		map[string]any{"manual": true, "slot": RemediationSlotManual}, "Done by the operator outside NudgeBee")
+	data := map[string]any{"manual": true, "slot": RemediationSlotManual}
+	// A step a merged pull request carried out took effect at the merge, not when a person marks it fixed: the
+	// verdict judges the alert from then (verdictFacts.SettledAt), so a clear after the merge is the PR's.
+	option := stepOption(planStep(stored.Plan, RemediationSlotExecute, request.Command, request.Action))
+	if at := mergedPRAt(ctx, request.EventId, stored.Version, option); !at.IsZero() {
+		data["settled_at"] = at.UTC().Format(time.RFC3339Nano)
+	}
+	return recordStepDecision(ctx, request, userId, stored, events.RunStatusSuccess, data, "Done by the operator outside NudgeBee")
+}
+
+// mergedPRAt is when a pull request raised for option of this plan version on eventId was seen merged, or zero: none,
+// none merged, or not read (the step is then judged from when it was marked done, as before).
+var mergedPRAt = func(ctx *security.RequestContext, eventId, planVersion string, option int) time.Time {
+	if option < 1 || planVersion == "" {
+		return time.Time{}
+	}
+	dbManager, err := common.GetDatabaseManager(common.Metastore)
+	if err != nil {
+		return time.Time{}
+	}
+	var at []time.Time
+	// last_pr_check_at is stamped (UTC) when the lifecycle check sees the merge, and not again after it.
+	if err := dbManager.Db.Select(&at, `SELECT last_pr_check_at FROM event_resolution
+		 WHERE event_id = $1 AND type = 'PullRequest' AND pr_lifecycle_state = 'merged' AND last_pr_check_at IS NOT NULL
+		   AND data->>'plan_version' = $2 AND data->>'option' = $3
+		 ORDER BY last_pr_check_at DESC LIMIT 1`, eventId, planVersion, fmt.Sprint(option)); err != nil {
+		ctx.GetLogger().Debug("remediation: merged pull request not read", "error", err)
+		return time.Time{}
+	}
+	if len(at) == 0 {
+		return time.Time{}
+	}
+	return at[0]
 }
 
 // maxDeclineReason caps a decline reason kept on the record, in characters.
@@ -300,6 +331,17 @@ func isPermissionRefusal(text string) bool {
 		}
 	}
 	return false
+}
+
+// markRefusal records on a sent run that failed whether the executor refused it for lack of permission, and the
+// executor's sentence saying so. A refused run does not decide its step (events decisionRow.decides): the person
+// runs it themselves and marks it done, or runs it again once the permission is granted.
+func markRefusal(patch map[string]any, text string) {
+	if !isPermissionRefusal(text) {
+		return
+	}
+	patch["refused"] = true
+	patch["refused_reason"] = truncateForRecord(errorLine(text, isPermissionRefusal))
 }
 
 // executorVerb is the part of a command the executor authorizes: the kubectl/helm/argocd verb, or a

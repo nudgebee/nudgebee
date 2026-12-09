@@ -146,6 +146,22 @@ func persistFindings(tenantID, cloudAccountID, cloudResourceID string, findings 
 		}
 	}
 
+	// Shared vulnerabilities rows get their own short transaction: ON CONFLICT
+	// locks every conflicting row until commit, and holding those (shared by
+	// every host with the same CVE) through the recommendation upsert made
+	// concurrent scans queue. The upsert is idempotent, so a later failure
+	// below only leaves rows the next scan reuses.
+	var vulnIDs map[string]string
+	if len(vulnRows) > 0 {
+		if _, err := dbms.DoInTransaction(func(tx *sqlx.Tx) (any, error) {
+			var err error
+			vulnIDs, err = models.UpsertVulnerabilities(tx, vulnRows)
+			return nil, err
+		}); err != nil {
+			return fmt.Errorf("vmpackage: upsert vulnerabilities: %w", wrapPQError(err))
+		}
+	}
+
 	_, err = dbms.DoInTransaction(func(tx *sqlx.Tx) (any, error) {
 		if _, err := tx.Exec(
 			`UPDATE recommendation SET status = 'Archive', updated_at = $1
@@ -158,14 +174,14 @@ func persistFindings(tenantID, cloudAccountID, cloudResourceID string, findings 
 			return nil, fmt.Errorf("vmpackage: archive existing findings: %w", err)
 		}
 
-		vulnIDs, err := models.UpsertVulnerabilities(tx, vulnRows)
-		if err != nil {
-			return nil, fmt.Errorf("vmpackage: upsert vulnerabilities: %w", wrapPQError(err))
-		}
 		for i := range rows {
-			if id, ok := vulnIDs[vulnKeys[i]]; ok {
-				rows[i].VulnerabilityId = &id
+			id, ok := vulnIDs[vulnKeys[i]]
+			if !ok {
+				// Storing NULL would overwrite the finding's existing link on
+				// every rescan; fail the scan instead so it is visible.
+				return nil, fmt.Errorf("vmpackage: no vulnerability id for %s", vulnKeys[i])
 			}
+			rows[i].VulnerabilityId = &id
 		}
 
 		// A busy host's finding set runs into the thousands, so the upsert is
@@ -186,7 +202,15 @@ func persistFindings(tenantID, cloudAccountID, cloudResourceID string, findings 
 				               updated_at = EXCLUDED.updated_at,
 				               severity = EXCLUDED.severity,
 				               recommendation_action = EXCLUDED.recommendation_action,
-				               vulnerability_id = EXCLUDED.vulnerability_id`,
+				               vulnerability_id = EXCLUDED.vulnerability_id
+				 WHERE (recommendation.recommendation, recommendation.severity,
+				        recommendation.recommendation_action, recommendation.vulnerability_id,
+				        recommendation.status)
+				       IS DISTINCT FROM
+				       (EXCLUDED.recommendation, EXCLUDED.severity,
+				        EXCLUDED.recommendation_action, EXCLUDED.vulnerability_id,
+				        CASE WHEN recommendation.status NOT IN ('Open', 'Archive')
+				             THEN recommendation.status ELSE EXCLUDED.status END)`,
 			rows,
 		); err != nil {
 			return nil, fmt.Errorf("vmpackage: upsert findings: %w", wrapPQError(err))

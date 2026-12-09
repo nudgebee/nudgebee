@@ -24,35 +24,50 @@ type fakeSkillRepo struct {
 	t      *testing.T
 	commit string
 	files  map[string]string
-	// calls counts lookups; downloads counts the ones that fetched a tarball.
-	calls, downloads int
+	// calls counts lookups; downloads counts the ones that fetched a tarball;
+	// checks counts commit-only lookups.
+	calls, downloads, checks int
+	// refs is the ref of each lookup ("" is the branch).
+	refs []string
+	// commits serves older commits by SHA, for a sync to a given commit.
+	commits map[string]map[string]string
 	// onFetch runs during the download, while the sync is under way.
 	onFetch func()
 }
 
-func (f *fakeSkillRepo) fetch(_ context.Context, _, _, _, knownCommit string) (string, io.ReadCloser, error) {
+func (f *fakeSkillRepo) fetch(_ context.Context, _, _, ref, knownCommit string) (string, io.ReadCloser, error) {
 	f.calls++
+	f.refs = append(f.refs, ref)
 	if f.onFetch != nil {
 		f.onFetch()
 	}
-	if f.commit == knownCommit {
-		return f.commit, nil, nil
+	commit, files := f.commit, f.files
+	if old, ok := f.commits[ref]; ok {
+		commit, files = ref, old
+	}
+	if commit == knownCommit {
+		return commit, nil, nil
 	}
 	f.downloads++
-	return f.commit, io.NopCloser(buildRepoTarball(f.t, f.files, nil)), nil
+	return commit, io.NopCloser(buildRepoTarball(f.t, files, nil)), nil
+}
+
+func (f *fakeSkillRepo) resolve(context.Context, string, string, string) (string, error) {
+	f.checks++
+	return f.commit, nil
 }
 
 func stubSkillSourceFetch(t *testing.T, repo *fakeSkillRepo) *[]string {
 	t.Helper()
-	oldFetch, oldIndex := FetchSkillSource, submitSkillIndexing
+	oldFetch, oldResolve, oldIndex := FetchSkillSource, ResolveSkillSourceCommit, submitSkillIndexing
 	var indexed []string
-	FetchSkillSource = repo.fetch
+	FetchSkillSource, ResolveSkillSourceCommit = repo.fetch, repo.resolve
 	submitSkillIndexing = func(_ *security.RequestContext, _ kbOwner, kbId, _ string) error {
 		indexed = append(indexed, kbId)
 		return nil
 	}
 	t.Cleanup(func() {
-		FetchSkillSource, submitSkillIndexing = oldFetch, oldIndex
+		FetchSkillSource, ResolveSkillSourceCommit, submitSkillIndexing = oldFetch, oldResolve, oldIndex
 	})
 	return &indexed
 }
@@ -65,8 +80,8 @@ func insertSkillSource(t *testing.T, db *sqlx.DB, s kbTenant, visibility string,
 	t.Helper()
 	var id string
 	require.NoError(t, db.Get(&id, `
-		INSERT INTO llm_kb_skill_sources (tenant_id, repo, folder, visibility, account_ids, created_by)
-		VALUES ($1, 'acme/skills', 'skills', $2, $3::uuid[], $4) RETURNING id`,
+		INSERT INTO llm_kb_skill_sources (tenant_id, repo, folder, visibility, account_ids, created_by, auto_sync)
+		VALUES ($1, 'acme/skills', 'skills', $2, $3::uuid[], $4, true) RETURNING id`,
 		s.tenant, visibility, "{"+joinIDs(accounts)+"}", s.user))
 	return id
 }
@@ -370,8 +385,8 @@ func TestSyncDueSkillSources_DB(t *testing.T) {
 			synced = "NOW() - INTERVAL '" + *syncedAgo + "'"
 		}
 		require.NoError(t, db.Get(&id, `
-			INSERT INTO llm_kb_skill_sources (tenant_id, repo, folder, status, created_by, updated_at, last_synced_at)
-			VALUES ($1, 'acme/skills', $2, $3, $4, NOW() - $5::interval, `+synced+`) RETURNING id`,
+			INSERT INTO llm_kb_skill_sources (tenant_id, repo, folder, status, created_by, updated_at, last_synced_at, auto_sync)
+			VALUES ($1, 'acme/skills', $2, $3, $4, NOW() - $5::interval, `+synced+`, true) RETURNING id`,
 			s.tenant, folder, status, s.user, updatedAgo))
 		return id
 	}
@@ -522,6 +537,41 @@ func TestScheduledSyncIsHourlyWithoutGitHubToken_DB(t *testing.T) {
 	}
 	require.NoError(t, SyncDueSkillSources())
 	assert.Equal(t, 1, repo.calls, "with a token: due after the normal interval")
+
+	// A source that never synced (it keeps failing) is retried hourly too.
+	_, err = db.Exec(`UPDATE llm_kb_skill_sources SET status = 'error', last_commit = NULL, last_synced_at = NULL,
+		updated_at = NOW() - INTERVAL '30 minutes' WHERE id = $1`, sourceId)
+	require.NoError(t, err)
+	GitHubTokenResolver = func(context.Context, string) (string, string, error) { return "", "", nil }
+	require.NoError(t, SyncDueSkillSources())
+	assert.Equal(t, 1, repo.calls, "anonymous, never synced: 30 minutes is not yet due")
+	_, err = db.Exec(`UPDATE llm_kb_skill_sources SET updated_at = NOW() - INTERVAL '61 minutes' WHERE id = $1`, sourceId)
+	require.NoError(t, err)
+	require.NoError(t, SyncDueSkillSources())
+	assert.Equal(t, 2, repo.calls, "anonymous, never synced: due after an hour")
+}
+
+// A source can't be deleted while it syncs: the sync could add a skill after
+// the delete listed them, and the source row would then be refused.
+func TestDeleteSkillSourceWaitsForSync_DB(t *testing.T) {
+	db := kbTestDB(t)
+	s := seedKBTenantCommitted(t, db)
+	repo := &fakeSkillRepo{t: t, commit: "c1", files: map[string]string{"skills/one/SKILL.md": skillMD("one", "x")}}
+	stubSkillSourceFetch(t, repo)
+	sourceId := insertSkillSource(t, db, s, KBVisibilityOrganisation)
+	sc := security.NewRequestContextForTenantAdminWithUser(context.Background(), s.tenant, s.user)
+	_, err := SyncSkillSource(sc, sourceId)
+	require.NoError(t, err)
+
+	_, err = db.Exec(`UPDATE llm_kb_skill_sources SET status = 'syncing', updated_at = NOW() WHERE id = $1`, sourceId)
+	require.NoError(t, err)
+	require.ErrorContains(t, DeleteSkillSource(sc, sourceId), "sync of this source is running")
+	assert.Len(t, listSynced(t, db, sourceId), 1, "nothing deleted")
+
+	_, err = db.Exec(`UPDATE llm_kb_skill_sources SET status = 'active' WHERE id = $1`, sourceId)
+	require.NoError(t, err)
+	require.NoError(t, DeleteSkillSource(sc, sourceId))
+	assert.Empty(t, listSynced(t, db, sourceId))
 }
 
 // A conversation asks before running code once it has asked load_skills for
@@ -612,20 +662,20 @@ func TestScheduledSyncRepairsAFailedSkill_DB(t *testing.T) {
 	// Healthy and unchanged: no download.
 	mustExec(t, db, `UPDATE llm_knowledgebases SET status = 'active' WHERE id = $1`, fooId)
 	downloads := repo.downloads
-	_, err = syncSkillSourceByID(sc, sourceId, false)
+	_, err = syncSkillSourceByID(sc, sourceId, "", false)
 	require.NoError(t, err)
 	assert.Equal(t, downloads, repo.downloads)
 
 	// Indexing failed just now: retried later, not on every sync.
 	mustExec(t, db, `UPDATE llm_knowledgebases SET status = 'error', updated_at = NOW() WHERE id = $1`, fooId)
-	_, err = syncSkillSourceByID(sc, sourceId, false)
+	_, err = syncSkillSourceByID(sc, sourceId, "", false)
 	require.NoError(t, err)
 	assert.Equal(t, downloads, repo.downloads)
 
 	// Failed over an hour ago: the scheduled sync downloads and re-indexes it.
 	mustExec(t, db, `UPDATE llm_knowledgebases SET updated_at = NOW() - INTERVAL '2 hours' WHERE id = $1`, fooId)
 	*indexed = nil
-	_, err = syncSkillSourceByID(sc, sourceId, false)
+	_, err = syncSkillSourceByID(sc, sourceId, "", false)
 	require.NoError(t, err)
 	assert.Equal(t, downloads+1, repo.downloads)
 	assert.Equal(t, []string{fooId}, *indexed)
@@ -639,12 +689,17 @@ func TestScheduledSyncRepairsAFailedSkill_DB(t *testing.T) {
 func TestSyncErrorStillIndexesWrittenSkills_DB(t *testing.T) {
 	db := kbTestDB(t)
 	s := seedKBTenantCommitted(t, db)
-	// The second skill's name is longer than the name column (only warned
-	// about by the parser), so its insert fails after the first one's.
-	long := strings.Repeat("x", 300)
+	// The second skill's insert fails (a test-only trigger), after the first one's.
+	mustExec(t, db, `CREATE OR REPLACE FUNCTION kbtest_fail_insert() RETURNS trigger AS $$
+		BEGIN IF NEW.name = 'z-fails' THEN RAISE EXCEPTION 'insert refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`)
+	mustExec(t, db, `CREATE TRIGGER kbtest_fail_insert BEFORE INSERT ON llm_knowledgebases FOR EACH ROW EXECUTE FUNCTION kbtest_fail_insert()`)
+	t.Cleanup(func() {
+		mustExec(t, db, `DROP TRIGGER IF EXISTS kbtest_fail_insert ON llm_knowledgebases`)
+		mustExec(t, db, `DROP FUNCTION IF EXISTS kbtest_fail_insert()`)
+	})
 	repo := &fakeSkillRepo{t: t, commit: "c1", files: map[string]string{
 		"skills/a-first/SKILL.md": skillMD("a-first", "x"),
-		"skills/z-long/SKILL.md":  skillMD(long, "y"),
+		"skills/z-fails/SKILL.md": skillMD("z-fails", "y"),
 	}}
 	indexed := stubSkillSourceFetch(t, repo)
 	sourceId := insertSkillSource(t, db, s, KBVisibilityOrganisation)
@@ -655,6 +710,27 @@ func TestSyncErrorStillIndexesWrittenSkills_DB(t *testing.T) {
 	var firstId string
 	require.NoError(t, db.Get(&firstId, `SELECT id FROM llm_knowledgebases WHERE source_id = $1 AND name = 'a-first'`, sourceId))
 	assert.Equal(t, []string{firstId}, *indexed)
+}
+
+// A skill whose name is longer than a knowledge base name can be is skipped;
+// the rest of the repository syncs.
+func TestSkillWithTooLongNameIsSkipped_DB(t *testing.T) {
+	db := kbTestDB(t)
+	s := seedKBTenantCommitted(t, db)
+	repo := &fakeSkillRepo{t: t, commit: "c1", files: map[string]string{
+		"skills/a-first/SKILL.md": skillMD("a-first", "x"),
+		"skills/z-long/SKILL.md":  skillMD(strings.Repeat("x", 300), "y"),
+	}}
+	stubSkillSourceFetch(t, repo)
+	sourceId := insertSkillSource(t, db, s, KBVisibilityOrganisation)
+	sc := security.NewRequestContextForTenantAdminWithUser(context.Background(), s.tenant, s.user)
+
+	report, err := SyncSkillSource(sc, sourceId)
+	require.NoError(t, err)
+	assert.Equal(t, 1, report.Added)
+	require.Len(t, report.Skipped, 1)
+	assert.Equal(t, "skills/z-long", report.Skipped[0].SourcePath)
+	assert.Contains(t, report.Skipped[0].Reason, "300 characters")
 }
 
 // An archived row whose path is still in the repo is matched by its path, not
@@ -706,4 +782,79 @@ func TestSkillSourceSyncDoesNotTakeAnArchivedRowTwice_DB(t *testing.T) {
 	assert.Equal(t, row{got[0].Id, "x-skill", "skills/a"}, got[0])
 	assert.NotEqual(t, rowId, got[0].Id)
 	assert.Equal(t, row{rowId, "y-skill", "skills/p"}, got[1])
+}
+
+// With Auto sync off the schedule only notes a newer commit; Sync now applies
+// the one the admin was shown, never a later push, and failed skills are not
+// retried behind the admin's back. Turning Auto sync on resumes applying.
+func TestAutoSyncOffWaitsForSyncNow_DB(t *testing.T) {
+	db := kbTestDB(t)
+	s := seedKBTenantCommitted(t, db)
+	c1 := map[string]string{"skills/one/SKILL.md": skillMD("auto-one", "x")}
+	c2 := map[string]string{"skills/one/SKILL.md": skillMD("auto-one", "x"), "skills/two/SKILL.md": skillMD("auto-two", "y")}
+	repo := &fakeSkillRepo{t: t, commit: "c1", files: c1, commits: map[string]map[string]string{"c2": c2}}
+	stubSkillSourceFetch(t, repo)
+	var id string
+	require.NoError(t, db.Get(&id, `INSERT INTO llm_kb_skill_sources (tenant_id, repo, folder, created_by) VALUES ($1, 'acme/skills', 'skills', $2) RETURNING id`, s.tenant, s.user))
+	sc := security.NewRequestContextForTenantAdminWithUser(context.Background(), s.tenant, s.user)
+	type state struct {
+		AutoSync  bool    `db:"auto_sync"`
+		Last      *string `db:"last_commit"`
+		Available *string `db:"available_commit"`
+	}
+	get := func() state {
+		var st state
+		require.NoError(t, db.Get(&st, `SELECT auto_sync, last_commit, available_commit FROM llm_kb_skill_sources WHERE id = $1`, id))
+		return st
+	}
+	makeDue := func() {
+		mustExec(t, db, `UPDATE llm_kb_skill_sources SET last_synced_at = NOW() - INTERVAL '2 days', updated_at = NOW() - INTERVAL '2 days' WHERE id = $1`, id)
+	}
+	require.False(t, get().AutoSync, "a new source starts with Auto sync off")
+
+	// The first sync takes the branch.
+	_, err := SyncSkillSource(sc, id)
+	require.NoError(t, err)
+	require.Equal(t, []string{""}, repo.refs)
+
+	// A push: the schedule only records it.
+	repo.commit, repo.files = "c2", c2
+	makeDue()
+	require.NoError(t, SyncDueSkillSources())
+	assert.Equal(t, 1, repo.downloads, "nothing downloaded on the schedule")
+	assert.Equal(t, 1, repo.checks)
+	st := get()
+	require.NotNil(t, st.Available)
+	assert.Equal(t, "c2", *st.Available)
+	assert.Len(t, listSynced(t, db, id), 1)
+
+	// Another push while the admin reviews c2.
+	repo.commit, repo.files = "c3", map[string]string{"skills/three/SKILL.md": skillMD("auto-three", "z")}
+	_, err = SyncSkillSourceTo(sc, id, "c3")
+	require.Error(t, err, "a commit the source didn't show is refused")
+	_, err = SyncSkillSourceTo(sc, id, "c2")
+	require.NoError(t, err)
+	assert.Equal(t, "c2", repo.refs[len(repo.refs)-1], "Sync now applies the reviewed commit, not the branch head")
+	st = get()
+	assert.Equal(t, "c2", *st.Last)
+	assert.Nil(t, st.Available, "the applied update is cleared")
+	assert.Len(t, listSynced(t, db, id), 2)
+
+	// A failed skill is not retried by the schedule; the check finds c3.
+	mustExec(t, db, `UPDATE llm_knowledgebases SET status = 'error', updated_at = NOW() - INTERVAL '2 hours' WHERE source_id = $1`, id)
+	makeDue()
+	downloads := repo.downloads
+	require.NoError(t, SyncDueSkillSources())
+	assert.Equal(t, downloads, repo.downloads)
+	assert.Equal(t, "c3", *get().Available)
+
+	// Turning Auto sync on drops the waiting update and syncs on schedule.
+	src, err := SetSkillSourceAutoSync(sc, id, true)
+	require.NoError(t, err)
+	assert.True(t, src.AutoSync)
+	assert.Nil(t, src.AvailableCommit)
+	makeDue()
+	require.NoError(t, SyncDueSkillSources())
+	assert.Equal(t, downloads+1, repo.downloads)
+	assert.Equal(t, "c3", *get().Last)
 }

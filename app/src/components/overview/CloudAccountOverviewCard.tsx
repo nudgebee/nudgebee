@@ -9,7 +9,6 @@ import SafeIcon from '@shared/icons/SafeIcon';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import ClusterPotentialSaving from '@components/k8s/common/ClusterPotentialSaving';
 import { ArrowRightBlueIcon } from '@assets';
-import { getBudgetExpectedMonthlyExpense } from '@lib/budget';
 import { ds } from '@utils/colors';
 import type { CloudAccountOverviewSummary } from '@api1/overview';
 
@@ -67,16 +66,19 @@ const CloudAccountOverviewCard = ({ accountId, accountName, cloudProvider, summa
   // otherwise gets a zeroed entry); show "-" rather than a convincing "$0".
   const unavailable = !loading && !summary;
   const currency = (summary?.currency || 'USD').toUpperCase();
-  const forecast = getBudgetExpectedMonthlyExpense(summary?.mtdSpend || 0);
+  // Before any day of this month is final there is no month figure or
+  // projection to show; "-" rather than a misleading $0.
+  const hasMonthData = Boolean(summary?.dataThrough);
+  const forecast = summary?.projectedMonthEnd ?? null;
   const lastMonth = summary?.lastMonthSpend || 0;
   // Same convention as the K8s card: tone the forecast against last month, and
   // stay neutral when there is nothing to compare it with.
-  const hasComparison = lastMonth > 0 && forecast > 0;
+  const hasComparison = lastMonth > 0 && forecast !== null && forecast > 0;
   const forecastTone = hasComparison ? (lastMonth > forecast ? 'high-savings' : 'waste') : 'neutral';
   const forecastArrow = hasComparison ? (lastMonth > forecast ? 'down' : 'up') : 'none';
 
-  const costs: Array<{ name: string; value: number; tone?: string; arrow?: string }> = [
-    { name: 'MTD Cost', value: summary?.mtdSpend || 0 },
+  const costs: Array<{ name: string; value: number | null; tone?: string; arrow?: string }> = [
+    { name: 'MTD Cost', value: hasMonthData ? summary?.mtdSpend || 0 : null },
     { name: 'Last Month', value: lastMonth },
     { name: 'Forecast Month', value: forecast, tone: forecastTone, arrow: forecastArrow },
     { name: 'YTD Cost', value: summary?.ytdSpend || 0 },
@@ -165,7 +167,7 @@ const CloudAccountOverviewCard = ({ accountId, accountName, cloudProvider, summa
                   </Typography>
                   {loading ? (
                     <Skeleton shape='rect' width={ds.space.mul(0, 40)} height='24px' />
-                  ) : unavailable ? (
+                  ) : unavailable || entry.value === null ? (
                     <Text value='-' sx={{ fontSize: 'var(--ds-text-heading)', fontWeight: 'var(--ds-font-weight-semibold)' }} />
                   ) : (
                     <CostCallout

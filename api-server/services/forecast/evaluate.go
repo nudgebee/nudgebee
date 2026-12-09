@@ -20,10 +20,14 @@ type Request struct {
 	Name      string
 	Kind      string
 	// Container is the one container a container-scoped preset measures; required for
-	// those and ignored by the others.
-	Container    string
-	Condition    Condition
-	ThresholdPct float64
+	// those and ignored by the others unless ScopeToContainer is set.
+	Container string
+	// ScopeToContainer narrows a workload-wide preset to Container. An alert names one
+	// container, and the workload's total dilutes it among its sidecars; an SLO watches
+	// the workload and never sets it.
+	ScopeToContainer bool
+	Condition        Condition
+	ThresholdPct     float64
 	// EndTime is the end of the 3-day window; zero means now. A past end time replays
 	// the forecast as it would have run then, which is how the backtest works.
 	EndTime time.Time
@@ -95,7 +99,12 @@ func EvaluateWithSeries(ctx *security.RequestContext, req Request) (Result, Seri
 	if req.ThresholdPct <= 0 {
 		req.ThresholdPct = preset.DefaultThreshold
 	}
-	if req.Kind == "" {
+	// A PVC-scoped preset always measures a claim, whatever kind the caller sent; a
+	// workload preset asked about a claim is refused below.
+	askedPVC := strings.EqualFold(req.Kind, KindPVC)
+	if preset.PVCScoped {
+		req.Kind = KindPVC
+	} else if req.Kind == "" {
 		// A caller that does not know the kind (Check now, Nubi) would otherwise be
 		// treated as a Deployment, and a StatefulSet would find no pods.
 		req.Kind = inventoryKind(req.AccountId, req.Namespace, req.Name)
@@ -119,11 +128,15 @@ func EvaluateWithSeries(ctx *security.RequestContext, req Request) (Result, Seri
 	if !known {
 		return fail(StatusError, fmt.Sprintf("unknown metric %q; one of %s", req.Condition, strings.Join(ConditionNames(), ", ")))
 	}
-	if !preset.ContainerScoped {
+	if !scopedToContainer(req, preset) {
 		res.Container = ""
 	} else if req.Container == "" {
 		// Never run unscoped: the fingerprint, the label and the fix all name it.
 		return fail(StatusError, fmt.Sprintf("%s needs a container", req.Condition))
+	}
+	if askedPVC && !preset.PVCScoped {
+		return fail(StatusError, fmt.Sprintf("%s measures a workload, not a PersistentVolumeClaim; use one of %s",
+			req.Condition, strings.Join(PVCScopedNames(), ", ")))
 	}
 
 	provider, _, err := metricsProviderFor(ctx, req.AccountId, "", "metrics", "")
@@ -135,23 +148,19 @@ func EvaluateWithSeries(ctx *security.RequestContext, req Request) (Result, Seri
 		return fail(StatusProviderUnsupported, fmt.Sprintf("%s forecasts do not support the %q metrics provider yet", preset.Resource, provider))
 	}
 
-	pods, err := workloadPods(req.AccountId, req.Namespace, req.Name, req.Kind, start)
-	if err != nil {
-		return fail(StatusError, "could not read the workload's pods: "+err.Error())
-	}
-	if len(pods) == 0 {
-		return fail(StatusInsufficientHistory, "no pods of this workload were seen in the last 3 days")
+	// A claim has no pods to look up: its keys are filtered by the claim's name.
+	var pods []string
+	if !preset.PVCScoped {
+		pods, err = workloadPods(req.AccountId, req.Namespace, req.Name, req.Kind, start)
+		if err != nil {
+			return fail(StatusError, "could not read the workload's pods: "+err.Error())
+		}
+		if len(pods) == 0 {
+			return fail(StatusInsufficientHistory, "no pods of this workload were seen in the last 3 days")
+		}
 	}
 
-	out, err := fetchWithTimeout(ctx, observability.GetUtilisationTrendRequest{
-		AccountId:    req.AccountId,
-		StartTime:    start.UnixMilli(),
-		EndTime:      end.UnixMilli(),
-		StepInterval: int(sampleStep.Seconds()),
-		Step:         int(sampleStep.Seconds()),
-		PodNames:     pods,
-		Request:      metricsRequest(req, preset),
-	})
+	out, err := fetchWithTimeout(ctx, TrendRequest(req, preset, pods, start, end))
 	if err != nil {
 		return fail(StatusError, "could not fetch metrics: "+err.Error())
 	}
@@ -164,6 +173,16 @@ func EvaluateWithSeries(ctx *security.RequestContext, req Request) (Result, Seri
 		series[r.QueryKey] = r
 	}
 
+	fit := fromSeries(req, preset, series, end, paramsFor(req.Condition))
+	fit.Provider = res.Provider
+	fit.EvaluatedAt = now
+	return fit, series
+}
+
+// fromSeries is everything Evaluate does once the series are fetched: bucket them by
+// hour, put the limit and usage per pod, and fit. It reads nothing else, so the
+// backtest (see Replay) replays recorded series through exactly this code.
+func fromSeries(req Request, preset Preset, series Series, end time.Time, params Params) Result {
 	usage := hourly(series[string(preset.Usage)])
 	limit := hourly(series[string(preset.Limit)])
 	perPodLimit, perPodUsage := limit, usage
@@ -172,35 +191,80 @@ func EvaluateWithSeries(ctx *security.RequestContext, req Request) (Result, Seri
 		perPodLimit, perPodUsage = divide(limit, podCount, 1), divide(usage, podCount, 1)
 	}
 
-	values := scale(hourly(series[string(preset.Value)]), 100)
-	if preset.Per != "" {
-		values = divide(hourly(series[string(preset.Value)]), hourly(series[string(preset.Per)]), 100)
-	}
-
 	fit := Fit(FitInput{
 		Condition:     req.Condition,
 		ThresholdPct:  req.ThresholdPct,
-		Value:         values,
+		Value:         percentSeries(preset, series),
 		PerPodLimit:   perPodLimit,
 		PerPodUsage:   perPodUsage,
 		RoundStep:     preset.RoundStep,
 		NoLimitReason: preset.NoLimitReason,
 		Resource:      preset.Resource,
+		LimitNoun:     preset.LimitNoun,
+		SuggestFloor:  preset.SuggestFloor,
 		Now:           end,
-		Params:        paramsFor(req.Condition),
+		Params:        params,
 	})
+	if preset.PVCScoped && fit.Status == StatusInsufficientHistory && strings.HasPrefix(fit.Reason, "no data") {
+		// kubelet reports a volume only while it is mounted.
+		fit.Reason = "no volume stats in the last 24 hours: the claim is not mounted, was deleted, or kubelet does not report this volume type"
+	}
 	fit.LimitUnit = preset.Unit
-	fit.Namespace, fit.Workload, fit.Kind, fit.Container = res.Namespace, res.Workload, res.Kind, res.Container
+	fit.Namespace, fit.Workload, fit.Kind = req.Namespace, req.Name, req.Kind
+	if scopedToContainer(req, preset) {
+		fit.Container = req.Container
+	}
 	if preset.OOMRestarts != "" {
 		fit.OOMRestarts6h = int(math.Round(lastSample(series[string(preset.OOMRestarts)])))
 	}
-	fit.Provider = res.Provider
-	fit.EvaluatedAt = now
-	return fit, series
+	return fit
+}
+
+// percentSeries is the preset's value in percent, hourly: Value, or Value / Per.
+func percentSeries(preset Preset, series Series) []Point {
+	if preset.Per != "" {
+		return divide(hourly(series[string(preset.Value)]), hourly(series[string(preset.Per)]), 100)
+	}
+	return scale(hourly(series[string(preset.Value)]), 100)
+}
+
+// TrendRequest is the metrics request of one forecast of req over [start, end]: the
+// preset's keys at the sample step, scoped to pods. The backtest exporter renders its
+// PromQL from this same request, so it records exactly what Evaluate fetches.
+func TrendRequest(req Request, preset Preset, pods []string, start, end time.Time) observability.GetUtilisationTrendRequest {
+	return observability.GetUtilisationTrendRequest{
+		AccountId:    req.AccountId,
+		StartTime:    start.UnixMilli(),
+		EndTime:      end.UnixMilli(),
+		StepInterval: int(sampleStep.Seconds()),
+		Step:         int(sampleStep.Seconds()),
+		PodNames:     pods,
+		Request:      metricsRequest(req, preset),
+	}
+}
+
+// Replay forecasts req on recorded series as Evaluate would have with its window
+// ending at end, with params in place of the configured ones. It is the backtest's
+// entry point; series older than the history window are the caller's to drop.
+func Replay(req Request, series Series, end time.Time, params Params) (Result, []Point) {
+	preset, ok := PresetFor(req.Condition)
+	if !ok {
+		return Result{Status: StatusError, Reason: fmt.Sprintf("unknown metric %q", req.Condition), Condition: req.Condition}, nil
+	}
+	if req.ThresholdPct <= 0 {
+		req.ThresholdPct = preset.DefaultThreshold
+	}
+	req.Kind = normalizeKind(req.Kind)
+	return fromSeries(req, preset, series, end.UTC(), params), percentSeries(preset, series)
+}
+
+// ConfiguredParams are the fit's guard rails for c as the deployment configures them.
+func ConfiguredParams(c Condition) Params {
+	return paramsFor(c)
 }
 
 // metricsRequest is the observability request of one forecast; a container-scoped
-// preset narrows every key to its container.
+// preset, or a request scoped to its container, narrows every key to that container.
 func metricsRequest(req Request, preset Preset) map[string]any {
 	m := map[string]any{
 		"workload_namespace": req.Namespace,
@@ -208,10 +272,19 @@ func metricsRequest(req Request, preset Preset) map[string]any {
 		"kind":               req.Kind,
 		"metrics":            forecastKeys(preset),
 	}
-	if preset.ContainerScoped {
+	if scopedToContainer(req, preset) {
 		m["container_name"] = req.Container
 	}
+	if preset.PVCScoped {
+		m["pvc_name"] = req.Name
+	}
 	return m
+}
+
+// scopedToContainer is whether the forecast measures req.Container rather than the
+// workload's total: a container-scoped preset, or a request scoped to its container.
+func scopedToContainer(req Request, preset Preset) bool {
+	return preset.ContainerScoped || req.ScopeToContainer
 }
 
 // lastSample is the series' latest finite sample, or 0.
@@ -254,7 +327,7 @@ func providerSupported(provider string) bool {
 
 func normalizeKind(kind string) string {
 	switch strings.ToLower(kind) {
-	case "statefulset", "daemonset":
+	case "statefulset", "daemonset", KindPVC:
 		return strings.ToLower(kind)
 	default:
 		return "deployment"

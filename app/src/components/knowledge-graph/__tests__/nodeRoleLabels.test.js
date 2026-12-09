@@ -1,12 +1,23 @@
-import { NODE_ROLE_BOOKKEEPING_KEYS, canCarryRole, detectedRoleText, nodeRoleLabel, nodeRoleState } from '../nodeRoleLabels';
+import {
+  NODE_ROLE_BOOKKEEPING_KEYS,
+  NODE_ROLE_LABELS,
+  canCarryRole,
+  detectedRoleText,
+  isBuiltInRole,
+  nodeRoleLabel,
+  nodeRoleState,
+} from '../nodeRoleLabels';
 
 describe('nodeRoleLabel', () => {
-  it('labels vocabulary roles and hides anything else', () => {
-    expect(nodeRoleLabel('messagequeue')).toBe('Queue');
+  it('labels built-ins as the server does and humanizes a typed role', () => {
+    // Same label as the server's NodeRoles, so a card and a dialog agree.
+    expect(nodeRoleLabel('messagequeue')).toBe('Message queue');
     expect(nodeRoleLabel('cache')).toBe('Cache');
-    // A custom kind may describe itself with a free role; it is not a badge.
-    expect(nodeRoleLabel('core-switch')).toBe('');
+    expect(nodeRoleLabel('kafka-broker')).toBe('Kafka broker');
     expect(nodeRoleLabel(undefined)).toBe('');
+    expect(Object.keys(NODE_ROLE_LABELS)).toHaveLength(11);
+    expect(isBuiltInRole('database')).toBe(true);
+    expect(isBuiltInRole('kafka-broker')).toBe(false);
   });
 });
 
@@ -29,9 +40,18 @@ describe('nodeRoleState', () => {
     });
   });
 
-  it('ignores a non-vocabulary role and a non-text engine', () => {
+  it("ignores a custom kind's free role property and a non-text engine", () => {
     expect(nodeRoleState({ role: 'core-switch', engine: 3 })).toEqual({ role: '', engine: '', userSet: false, detectedRole: '' });
     expect(nodeRoleState(undefined)).toEqual({ role: '', engine: '', userSet: false, detectedRole: '' });
+  });
+
+  it('reads a role a user typed, and never calls a free property kept aside detected', () => {
+    expect(nodeRoleState({ role: 'kafka-broker', role_source: 'user', detected_role: 'core-switch' })).toEqual({
+      role: 'kafka-broker',
+      engine: '',
+      userSet: true,
+      detectedRole: '',
+    });
   });
 });
 
@@ -45,9 +65,10 @@ it('lets the server decide while the target types are unknown', () => {
   expect(canCarryRole(['Workload'], 'Namespace')).toBe(false);
 });
 
-it('shows a detected role outside the vocabulary as it is', () => {
-  // A switch's free role a user overrode is still worth showing.
-  expect(detectedRoleText('core-switch')).toBe('core-switch');
+it('shows only a built-in as detected', () => {
+  // Only a classifier detects roles, and only built-ins; a switch's free
+  // "core-switch" kept aside under a user role is not a detection.
+  expect(detectedRoleText('core-switch')).toBe('');
   expect(detectedRoleText('database')).toBe('Database');
   expect(detectedRoleText('')).toBe('');
 });

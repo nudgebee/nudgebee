@@ -159,11 +159,8 @@ test.describe("Troubleshoot Event Resolutions", () => {
         return;
       }
 
-      await selectFilterOption(locators, locators.typeFilter, type);
+      await selectFilterOption(locators, locators.typeFilter, typeCellText(type), type);
       await settleListing(locators);
-      // The option reads "PullRequest" while the cell it selects reads "Pull Request", so the
-      // whole-column claim is made on the option's spelling and the cell's own spelling is
-      // pinned separately.
       await expectColumnToRead(locators, RESOLUTION_COLUMN, type, typeOptionFromCell);
       await expect(locators.cellsInColumn(RESOLUTION_COLUMN).first()).toHaveText(typeCellText(type));
     }

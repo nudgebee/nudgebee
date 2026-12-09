@@ -31,8 +31,9 @@ func (t SpendSummaryTool) Description() string {
 	return "Retrieves pre-aggregated cloud spend summary. Returns spend amounts, period-over-period changes, and estimated savings. " +
 		"Savings count each opportunity once (alternative purchase options for the same commitment are collapsed to the best one), so they match the recommendations tool and the Optimise page. " +
 		"Spend amounts are gross usage cost — provider credits/refunds are excluded; the separate top-level 'credits' field carries the window's credit total (negative or zero). " +
-		"Optional group_by parameter: 'cloud_account' (default) for per-account breakdown or 'service' for per-service breakdown. " +
-		"Optional account_id parameter: UUID of a specific cloud account to scope results to (defaults to the current account). " +
+		"Spend amounts are in the account's billing currency (currency_type); estimated savings are USD (savings_currency). " +
+		"Covers one account: the current one, or another account passed as target. " +
+		"Optional group_by parameter: 'cloud_account' (default) for the account's total or 'service' for per-service breakdown. " +
 		"Optional window parameter: any '{N}d' value from 1 to 365 days (e.g. '7d', '15d', '30d', '90d'). Defaults to '30d'."
 }
 
@@ -42,13 +43,9 @@ func (t SpendSummaryTool) InputSchema() core.ToolSchema {
 		Properties: map[string]core.ToolSchemaProperty{
 			"group_by": {
 				Type:        core.ToolSchemaTypeString,
-				Description: "How to group spend data. 'cloud_account' for per-account breakdown, 'service' for per-service breakdown.",
+				Description: "How to group spend data. 'cloud_account' for the account's total, 'service' for per-service breakdown.",
 				Enum:        []any{"cloud_account", "service"},
 				Default:     "cloud_account",
-			},
-			"account_id": {
-				Type:        core.ToolSchemaTypeString,
-				Description: "UUID of a specific cloud account to scope results to. Defaults to the current account.",
 			},
 			"window": {
 				Type:        core.ToolSchemaTypeString,
@@ -71,9 +68,11 @@ func (t SpendSummaryTool) InferToolRequestType(_ *security.RequestContext, _, _ 
 
 func (t SpendSummaryTool) Call(nbCtx core.NbToolContext, input core.NBToolCallRequest) (core.NBToolResponse, error) {
 	nbCtx = nbCtx.ForTarget()
+	if v, _ := input.Arguments["account_id"].(string); v != "" {
+		return core.NBToolResponse{Data: spendAccountIDRefusal(ToolSpendSummary), Status: core.NBToolResponseStatusError}, nil
+	}
 	groupBy := "cloud_account"
 	window := "30d"
-	accountId := ""
 	filter := ""
 
 	if v, ok := input.Arguments["group_by"].(string); ok && v != "" {
@@ -81,9 +80,6 @@ func (t SpendSummaryTool) Call(nbCtx core.NbToolContext, input core.NBToolCallRe
 	}
 	if v, ok := input.Arguments["window"].(string); ok && v != "" {
 		window = v
-	}
-	if v, ok := input.Arguments["account_id"].(string); ok && v != "" {
-		accountId = v
 	}
 	if v, ok := input.Arguments["filter"].(string); ok && v != "" {
 		filter = strings.TrimSpace(v)
@@ -98,16 +94,13 @@ func (t SpendSummaryTool) Call(nbCtx core.NbToolContext, input core.NBToolCallRe
 	}
 	window = fmt.Sprintf("%dd", windowDays)
 
-	// Default to the requesting user's account to avoid cross-account duplication.
-	// Multiple cloud_accounts often share the same underlying billing source (e.g.,
-	// several GCP integrations pointing to the same billing account), each ingesting
-	// identical spend data. Scoping to a single account prevents double-counting.
-	if accountId == "" {
-		accountId = nbCtx.AccountId
-	}
+	// One account: the conversation's or the access-checked target's. Several
+	// cloud_accounts can share one billing source, so a tenant-wide sum would
+	// double-count.
+	accountId := nbCtx.AccountId
 
 	// Resolve tenant from account
-	tenantId, err := security.GetTenantIdFromAccountId(nbCtx.AccountId)
+	tenantId, err := security.GetTenantIdFromAccountId(accountId)
 	if err != nil {
 		return core.NBToolResponse{
 			Data:   fmt.Sprintf("Error resolving tenant: %s", err.Error()),
@@ -135,42 +128,18 @@ func (t SpendSummaryTool) Call(nbCtx core.NbToolContext, input core.NBToolCallRe
 		}, nil
 	}
 
-	var result any
-	var grandTotal float64
-	var rowCount, shownCount int
-	var totalSavings float64
-
-	switch groupBy {
-	case "service":
-		rows, qErr := querySpendByService(dbManager, tenantId, accountId, filter, windowStart, windowEnd)
-		err = qErr
-		for i := range rows {
-			rows[i].IsNew = rows[i].AmountLast == 0 && rows[i].Amount > 0
-			rows[i].SavingsExceedsSpend = savingsExceedSpend(rows[i].EstimatedSaving, rows[i].Amount)
-			totalSavings += rows[i].EstimatedSaving
-		}
-		result = rows
-		shownCount = len(rows)
-		if len(rows) > 0 {
-			grandTotal = rows[0].GrandTotal
-			rowCount = rows[0].RowCount
-		}
-	default:
-		rows, qErr := querySpendByCloudAccount(dbManager, tenantId, accountId, filter, windowStart, windowEnd)
-		err = qErr
-		for i := range rows {
-			rows[i].IsNew = rows[i].AmountLast == 0 && rows[i].Amount > 0
-			rows[i].SavingsExceedsSpend = savingsExceedSpend(rows[i].Saving, rows[i].Amount)
-			totalSavings += rows[i].Saving
-		}
-		result = rows
-		shownCount = len(rows)
-		if len(rows) > 0 {
-			grandTotal = rows[0].GrandTotal
-			rowCount = rows[0].RowCount
-		}
+	currencies, err := spendCurrencies(dbManager, tenantId, accountId, "", windowStart.AddDate(0, 0, -windowDays), windowEnd)
+	if err != nil {
+		slog.Error("spend_summary: currency query failed", "error", err, "account_id", accountId)
+		return core.NBToolResponse{
+			Data:   fmt.Sprintf("Error querying spend data: %s", err.Error()),
+			Status: core.NBToolResponseStatusError,
+		}, nil
 	}
 
+	responseMap, err := spendByCurrency(currencies, " estimated_savings are USD and repeat in every entry: quote them once.", func(currency *string, split bool) (map[string]any, error) {
+		return spendSummaryResponse(dbManager, tenantId, accountId, groupBy, filter, currency, split, windowStart, windowEnd)
+	})
 	if err != nil {
 		slog.Error("spend_summary: query failed", "error", err, "group_by", groupBy, "window", window, "account_id", accountId)
 		return core.NBToolResponse{
@@ -178,53 +147,8 @@ func (t SpendSummaryTool) Call(nbCtx core.NbToolContext, input core.NBToolCallRe
 			Status: core.NBToolResponseStatusError,
 		}, nil
 	}
-
-	// Credit/refund rows are excluded from all spend figures above; report their
-	// total separately so gross spend and credits are visible side by side.
-	credits, creditsErr := queryCreditsTotal(dbManager, tenantId, accountId, windowStart, windowEnd)
-
-	responseMap := map[string]any{
-		"group_by":     groupBy,
-		"window":       window,
-		"window_start": windowStart.Format("2006-01-02"),
-		"window_end":   windowEnd.Format("2006-01-02"),
-		"total_spend":  roundCents(grandTotal),
-		"data":         result,
-	}
-	if creditsErr != nil {
-		slog.Warn("spend_summary: credits query failed", "error", creditsErr, "account_id", accountId)
-	} else {
-		responseMap["credits"] = roundCents(credits)
-	}
-	// Savings that exceed the spend they would reduce are impossible. Emit the
-	// contradiction as data with the instruction attached: the equivalent prose
-	// constraint in the agent prompt was observed being ignored on its first
-	// live trigger ($3,517/mo of savings reported against $863.61/mo of spend,
-	// unremarked). Note the savings shown here are NOT deduplicated across
-	// alternative purchase options — recommendation_view's
-	// is_primary_recommendation is the deduped source for savings totals.
-	if savingsExceedSpend(totalSavings, grandTotal) {
-		responseMap["savings_exceeds_spend"] = true
-		responseMap["savings_warning"] = fmt.Sprintf(
-			"Open savings ($%.2f) exceed this window's spend ($%.2f), which is impossible — the estimates are unreliable. "+
-				"Surface the discrepancy with both figures (⚠) instead of presenting the savings as achievable, and never describe them as 'offsetting' the bill.",
-			roundCents(totalSavings), roundCents(grandTotal))
-	}
-	// When the result is truncated (more groups exist than were returned), tell the
-	// agent so it reports "top N of M" with the true total instead of implying the
-	// shown rows are everything.
-	if rowCount > shownCount {
-		responseMap["group_count"] = rowCount
-		responseMap["shown_count"] = shownCount
-		responseMap["note"] = fmt.Sprintf("Showing the top %d of %d %s groups by spend; total_spend ($%.2f) is the sum across ALL of them.",
-			shownCount, rowCount, groupBy, grandTotal)
-	}
-	if accountId != "" {
-		responseMap["account_id"] = accountId
-	}
-	if filter != "" {
-		responseMap["filter"] = filter
-	}
+	responseMap["window"] = window
+	responseMap["account_id"] = accountId
 
 	jsonBytes, err := json.Marshal(responseMap)
 	if err != nil {
@@ -239,6 +163,91 @@ func (t SpendSummaryTool) Call(nbCtx core.NbToolContext, input core.NBToolCallRe
 		Type:   core.NBToolResponseTypeJson,
 		Status: core.NBToolResponseStatusSuccess,
 	}, nil
+}
+
+// spendSummaryResponse is the response for spend billed in currency (nil: no
+// rows); split filters the queries to that currency.
+func spendSummaryResponse(dbManager *common.DatabaseManager, tenantId, accountId, groupBy, filter string, currency *string, split bool, windowStart, windowEnd time.Time) (map[string]any, error) {
+	unit := currency
+	if !split {
+		unit = nil
+	}
+	var result any
+	var grandTotal float64
+	var rowCount, shownCount int
+	var totalSavings float64
+	comparable := savingsComparable(currency)
+
+	switch groupBy {
+	case "service":
+		rows, err := querySpendByService(dbManager, tenantId, accountId, filter, unit, windowStart, windowEnd)
+		if err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			rows[i].IsNew = rows[i].AmountLast == 0 && rows[i].Amount > 0
+			rows[i].SavingsExceedsSpend = comparable && savingsExceedSpend(rows[i].EstimatedSaving, rows[i].Amount)
+			totalSavings += rows[i].EstimatedSaving
+		}
+		result = rows
+		shownCount = len(rows)
+		if len(rows) > 0 {
+			grandTotal = rows[0].GrandTotal
+			rowCount = rows[0].RowCount
+		}
+	default:
+		rows, err := querySpendByCloudAccount(dbManager, tenantId, accountId, filter, unit, windowStart, windowEnd)
+		if err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			rows[i].IsNew = rows[i].AmountLast == 0 && rows[i].Amount > 0
+			rows[i].SavingsExceedsSpend = comparable && savingsExceedSpend(rows[i].Saving, rows[i].Amount)
+			totalSavings += rows[i].Saving
+		}
+		result = rows
+		shownCount = len(rows)
+		if len(rows) > 0 {
+			grandTotal = rows[0].GrandTotal
+			rowCount = rows[0].RowCount
+		}
+	}
+
+	// Credit/refund rows are excluded from all spend figures above; report their
+	// total separately so gross spend and credits are visible side by side.
+	credits, creditsErr := queryCreditsTotal(dbManager, tenantId, accountId, unit, windowStart, windowEnd)
+
+	responseMap := map[string]any{
+		"group_by":     groupBy,
+		"window_start": windowStart.Format("2006-01-02"),
+		"window_end":   windowEnd.Format("2006-01-02"),
+		"total_spend":  roundCents(grandTotal),
+		"data":         result,
+	}
+	if creditsErr != nil {
+		slog.Warn("spend_summary: credits query failed", "error", creditsErr, "account_id", accountId)
+	} else {
+		responseMap["credits"] = roundCents(credits)
+	}
+	// Savings that exceed the spend they would reduce are impossible. Emit the
+	// contradiction as data with the instruction attached: the equivalent prose
+	// constraint in the agent prompt was observed being ignored on its first
+	// live trigger ($3,517/mo of savings reported against $863.61/mo of spend,
+	// unremarked).
+	addSavingsCheck(responseMap, currency, totalSavings, grandTotal)
+	// When the result is truncated (more groups exist than were returned), tell the
+	// agent so it reports "top N of M" with the true total instead of implying the
+	// shown rows are everything.
+	if rowCount > shownCount {
+		responseMap["group_count"] = rowCount
+		responseMap["shown_count"] = shownCount
+		responseMap["note"] = fmt.Sprintf("Showing the top %d of %d %s groups by spend; total_spend (%s) is the sum across ALL of them.",
+			shownCount, rowCount, groupBy, spendAmount(grandTotal, currency))
+	}
+	if filter != "" {
+		responseMap["filter"] = filter
+	}
+	return responseMap, nil
 }
 
 type spendByAccountRow struct {
@@ -282,7 +291,7 @@ type spendByServiceRow struct {
 	RowCount   int     `json:"-" db:"row_count"`
 }
 
-func querySpendByCloudAccount(dbManager *common.DatabaseManager, tenantId string, accountId string, filter string, windowStart, windowEnd time.Time) ([]spendByAccountRow, error) {
+func querySpendByCloudAccount(dbManager *common.DatabaseManager, tenantId string, accountId string, filter string, currency *string, windowStart, windowEnd time.Time) ([]spendByAccountRow, error) {
 	// When accountId is provided, filter to that single account.
 	// Otherwise show all accounts for the tenant.
 	accountFilter := ""
@@ -291,6 +300,7 @@ func querySpendByCloudAccount(dbManager *common.DatabaseManager, tenantId string
 		accountFilter = " AND spends.cloud_account = $4"
 		args = append(args, accountId)
 	}
+	accountFilter += spendCurrencyFilter(currency, &args)
 
 	// Optional case-insensitive name scope so a question about one account
 	// returns just that account's row instead of the top-10.
@@ -349,13 +359,14 @@ func querySpendByCloudAccount(dbManager *common.DatabaseManager, tenantId string
 // exclude_aggregate alone is not enough: the k8s collector also flags its
 // per-pod allocation rows (positive amounts) to avoid double-counting the cloud
 // bill, so credits are the excluded rows with negative amounts.
-func queryCreditsTotal(dbManager *common.DatabaseManager, tenantId string, accountId string, windowStart, windowEnd time.Time) (float64, error) {
+func queryCreditsTotal(dbManager *common.DatabaseManager, tenantId string, accountId string, currency *string, windowStart, windowEnd time.Time) (float64, error) {
 	args := []any{tenantId, windowStart, windowEnd}
 	accountFilter := ""
 	if accountId != "" {
 		accountFilter = " AND cloud_account = $4"
 		args = append(args, accountId)
 	}
+	accountFilter += spendCurrencyFilter(currency, &args)
 
 	var credits float64
 	query := fmt.Sprintf(`
@@ -366,7 +377,7 @@ func queryCreditsTotal(dbManager *common.DatabaseManager, tenantId string, accou
 	return credits, err
 }
 
-func querySpendByService(dbManager *common.DatabaseManager, tenantId string, accountId string, filter string, windowStart, windowEnd time.Time) ([]spendByServiceRow, error) {
+func querySpendByService(dbManager *common.DatabaseManager, tenantId string, accountId string, filter string, currency *string, windowStart, windowEnd time.Time) ([]spendByServiceRow, error) {
 	// accountId scopes both spends and the resource set. resource_count is
 	// COUNT(DISTINCT resourse_id) below, not a row count, so the same
 	// resourse_id sharing several cloud_resourses rows (GCP sub-projects on one
@@ -385,6 +396,7 @@ func querySpendByService(dbManager *common.DatabaseManager, tenantId string, acc
 		resourceAccountFilter = " AND cr.account = $4"
 		args = append(args, accountId)
 	}
+	accountFilter += spendCurrencyFilter(currency, &args)
 
 	// Optional case-insensitive service-name scope, applied early in the resource
 	// subquery so a question about one service narrows the resource set instead of

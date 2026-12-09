@@ -21,7 +21,8 @@ import (
 // underlying alert object on Zenduty's REST API exposes two extra fields the
 // webhook doesn't:
 //
-//   - entity_id              : clean alertname (e.g. "KubeDeploymentReplicasMismatch")
+//   - entity_id              : clean alertname for the Alertmanager family (e.g.
+//     "KubeDeploymentReplicasMismatch"); see zendutyEntityIDIsAlertName for others
 //   - integration_object.name: upstream source name (e.g. "vmalert", "Grafana")
 //
 // We fetch /api/incidents/{id}/alerts/ and merge those into alert.Labels.
@@ -314,7 +315,7 @@ func applyZendutyEnrichResult(alert *core.EventIncomingWebhookInvestigation, r z
 	}
 
 	if r.EntityID != "" {
-		if alert.Labels["alertname"] == "" {
+		if alert.Labels["alertname"] == "" && zendutyEntityIDIsAlertName(r.IntegrationName) {
 			alert.Labels["alertname"] = r.EntityID
 		}
 		if alert.Labels["nb_alert_entity_id"] == "" {
@@ -343,6 +344,21 @@ func applyZendutyEnrichResult(alert *core.EventIncomingWebhookInvestigation, r z
 	if len(r.PayloadLabels) > 0 {
 		alert.Labels["nb_zenduty_payload_recovered"] = "true"
 	}
+}
+
+// zendutyEntityIDIsAlertName reports whether an integration's entity_id names the
+// alert. Only the Alertmanager family does. Elsewhere it is whatever the sender
+// chose or Zenduty generated, Azure's being an md5 of the per-instance alert id, so
+// as a rule name it can differ on every firing. Those alerts take their name from
+// the stored payload or the incident title instead.
+func zendutyEntityIDIsAlertName(integrationName string) bool {
+	name := strings.ToLower(integrationName)
+	for _, family := range []string{"prometheus", "alertmanager", "vmalert", "victoriametrics", "grafana", "signoz"} {
+		if strings.Contains(name, family) {
+			return true
+		}
+	}
+	return false
 }
 
 // mergePayloadLabels copies payload labels into dst without overwriting any key

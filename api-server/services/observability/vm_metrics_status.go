@@ -128,7 +128,8 @@ var (
 			       COALESCE(meta->>'private_ip', meta->>'PrivateIpAddress', '') AS ip
 			FROM cloud_resourses
 			WHERE account = $1::uuid AND COALESCE(is_active, true)
-			  AND type IN ('VM', 'compute-instance')`, accountId)
+			  AND type IN ('VM', 'compute-instance')
+			ORDER BY name, resourse_id`, accountId)
 		return rows, err
 	}
 )
@@ -265,6 +266,12 @@ func CheckVMMetricsStatus(ctx *security.RequestContext, accountId string) (VMMet
 	status.Provider = provider
 	status.IntegrationId = integration.Id
 	status.IntegrationName = integration.Name
+
+	// ScienceLogic SL1 cannot run the node-agent queries below (it answers only
+	// sl1{…} selectors): its VMs are matched to SL1 devices instead.
+	if provider == "sciencelogic" {
+		return sl1VMStatus(ctx, accountId, status), nil
+	}
 
 	agents, queryErr := fetchVMAgents(ctx, accountId, provider, source)
 	if queryErr != nil {

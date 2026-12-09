@@ -286,6 +286,11 @@ type Recommendation struct {
 	// tells the store step to leave a row this rule raised earlier for the resource
 	// as it is, since "could not check" must not read as "no longer applies".
 	Unevaluated bool `json:"unevaluated,omitempty"`
+	// UnevaluatedChildren widens an Unevaluated placeholder from ResourceId itself to
+	// every resource under it, for a rule that raises rows on a resource's children
+	// (Cosmos DB databases and containers under their account) and could not even
+	// list them this run.
+	UnevaluatedChildren bool `json:"unevaluated_children,omitempty"`
 }
 
 type ListRecommendationsRequest struct {
@@ -295,6 +300,10 @@ type ListRecommendationsRequest struct {
 	// path sets it: only the store step needs the rule's result. Not settable
 	// from a request body.
 	SkipDiskPerformance bool `json:"-"`
+	// SkipCosmosThroughput leaves out the Cosmos DB throughput rule, which reads 14
+	// days of usage per database and container. Set by the read-only list path, like
+	// SkipDiskPerformance. Not settable from a request body.
+	SkipCosmosThroughput bool `json:"-"`
 }
 
 type ListSupportedRecommendationsResponse struct {
@@ -460,6 +469,37 @@ func (e Event) StoredFindingIDs() []string {
 		ids = append(ids, e.LegacyFindingId)
 	}
 	return ids
+}
+
+// RecordOnlyLabel marks an event that is stored and counted but not acted on:
+// the event service runs triage on it (repeat counts, grouping, alert tuning
+// see it) and sends no notification, starts no investigation and runs no
+// workflow. The event service reads the same label name.
+const RecordOnlyLabel = "nb_record_only"
+
+// ClearedFiring turns the resolve a poll read for a firing into the record of
+// that firing, for when no earlier read stored it. A resolve only ends a stored
+// row, so a firing that started and ended between two polls would otherwise
+// leave nothing. The poll sends both: the store drops the record if the firing
+// is already stored, and the resolve finds nothing to end if it is not.
+//
+// start is when the firing began; the resolve's Date is when it ended. It
+// returns false when the source gave no end after the start.
+func (e Event) ClearedFiring(start time.Time) (Event, bool) {
+	end := e.Date
+	if e.EventStatus != EventStatusResolved || !end.After(start) {
+		return Event{}, false
+	}
+	record := e
+	record.Date = start
+	record.EndsAt = &end
+	record.EventStatus = EventStatusClosed
+	record.Labels = make(map[string]string, len(e.Labels)+1)
+	for k, v := range e.Labels {
+		record.Labels[k] = v
+	}
+	record.Labels[RecordOnlyLabel] = "true"
+	return record, true
 }
 
 type ListResourcesResponse struct {

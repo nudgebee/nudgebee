@@ -38,6 +38,7 @@ func getAzureAlerts(ctx providers.CloudProviderContext, account providers.Accoun
 	alertsProcessed := 0
 	alertsSkippedDuplicate := 0
 	alertsSkippedResolved := 0
+	alertsCleared := 0
 
 	// Pre-allocate events slice with reasonable capacity to reduce allocations.
 	// For 1-hour window, typical runs process 50-200 alerts.
@@ -162,7 +163,7 @@ func getAzureAlerts(ctx providers.CloudProviderContext, account providers.Accoun
 				// Only call GetByID when fingerprinting fields are missing, to avoid N+1 API calls.
 				// Previously this called GetByID for every fired alert, causing ~16min processing
 				// for accounts with thousands of alerts.
-				needsGetByID := !isResolved && alert.ID != nil &&
+				needsGetByID := alert.ID != nil &&
 					(essentials.TargetResource == nil || essentials.AlertRule == nil)
 				if needsGetByID {
 					idParts := strings.Split(*alert.ID, "/")
@@ -195,13 +196,9 @@ func getAzureAlerts(ctx providers.CloudProviderContext, account providers.Accoun
 					}
 				}
 
-				event := convertAzureAlertToEvent(subID, alert, essentials)
-				// A resolve ends the stored firing at the resolve's date, so a
-				// resolved alert is dated by when it resolved.
-				if event.EventStatus == providers.EventStatusResolved && essentials.MonitorConditionResolvedDateTime != nil {
-					event.Date = *essentials.MonitorConditionResolvedDateTime
-				}
-				events = append(events, event)
+				polled := polledAlertEvents(subID, alert, essentials)
+				events = append(events, polled...)
+				alertsCleared += len(polled) - 1
 				alertsProcessed++
 			}
 		}
@@ -213,6 +210,10 @@ func getAzureAlerts(ctx providers.CloudProviderContext, account providers.Accoun
 			"totalAlertsProcessed", alertsProcessed,
 			"maxAlertsPerRun", maxAlertsPerRun,
 		)
+	}
+
+	if alertsCleared > 0 {
+		ctx.GetLogger().Info("azure:getAzureAlerts read resolved alerts, stored as record-only if first seen", "count", alertsCleared)
 	}
 
 	// Log deduplication stats for visibility
@@ -229,6 +230,25 @@ func getAzureAlerts(ctx providers.CloudProviderContext, account providers.Accoun
 	return providers.ListEventResponse{
 		Items: events,
 	}, nil
+}
+
+// polledAlertEvents builds what a poll sends for one alert: its event, and for a
+// resolved alert the record of the firing too, in case no earlier poll stored it.
+// Polling only: the webhook is told about a firing when it starts.
+func polledAlertEvents(subID string, alert *armalertsmanagement.Alert, essentials *armalertsmanagement.Essentials) []providers.Event {
+	event := convertAzureAlertToEvent(subID, alert, essentials)
+	// A resolve ends the stored firing at the resolve's date, so a resolved
+	// alert is dated by when it resolved.
+	if event.EventStatus == providers.EventStatusResolved && essentials.MonitorConditionResolvedDateTime != nil {
+		event.Date = *essentials.MonitorConditionResolvedDateTime
+	}
+	events := []providers.Event{event}
+	if essentials.StartDateTime != nil {
+		if record, ok := event.ClearedFiring(*essentials.StartDateTime); ok {
+			events = append(events, record)
+		}
+	}
+	return events
 }
 
 // convertAzureAlertToEvent builds the event a fired Azure alert is stored as.

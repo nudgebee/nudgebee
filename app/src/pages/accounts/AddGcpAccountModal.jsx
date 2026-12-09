@@ -321,6 +321,10 @@ const AddGcpAccountModal = ({ open, onClose, onAccountCreated }) => {
 
   const canProceedStep2 = getSelectedProjectIdList().length > 0;
 
+  // Billing is optional, but the dataset and table only work as a pair: the
+  // backend ignores one without the other.
+  const billingIncomplete = !billingDatasetName.trim() !== !billingTableName.trim();
+
   // ──── Step 3 Handlers ────
 
   const handleValidateBilling = async () => {
@@ -765,7 +769,8 @@ const AddGcpAccountModal = ({ open, onClose, onAccountCreated }) => {
               tone='info'
               message={
                 <>
-                  Billing data is typically exported to a central BigQuery table. This may be in a different project than your resource projects.
+                  Billing is optional. Leave the dataset and table empty to connect without cost data, and add them later from Edit Billing Config.
+                  Billing data is typically exported to a central BigQuery table, which may be in a different project than your resource projects.
                   Configure this in GCP Console under Billing &rarr; Billing export.
                 </>
               }
@@ -791,9 +796,8 @@ const AddGcpAccountModal = ({ open, onClose, onAccountCreated }) => {
               <Input
                 value={billingDatasetName}
                 size='sm'
-                required
                 id='billing-dataset-name'
-                label='BigQuery Dataset Name'
+                label='BigQuery Dataset Name (optional)'
                 onChange={(value) => {
                   setBillingDatasetName(value);
                   setBillingValidationResult(null);
@@ -805,9 +809,8 @@ const AddGcpAccountModal = ({ open, onClose, onAccountCreated }) => {
               <Input
                 value={billingTableName}
                 size='sm'
-                required
                 id='billing-table-name'
-                label='BigQuery Table Name'
+                label='BigQuery Table Name (optional)'
                 onChange={(value) => {
                   setBillingTableName(value);
                   setBillingValidationResult(null);
@@ -820,11 +823,13 @@ const AddGcpAccountModal = ({ open, onClose, onAccountCreated }) => {
           {billingValidationResult && (
             <Box sx={{ mt: ds.space[2], mb: ds.space[2] }}>
               <Banner
-                tone={billingValidationResult.hasAccess ? 'success' : 'critical'}
+                tone={billingValidationResult.hasAccess ? 'success' : 'warning'}
                 message={
                   billingValidationResult.hasAccess
                     ? 'BigQuery billing table accessible.'
-                    : billingValidationResult.errorDetail || 'Unable to access BigQuery billing data.'
+                    : `${
+                        billingValidationResult.errorDetail || 'Unable to access BigQuery billing data.'
+                      } You can still save: the projects connect without cost data until access is granted.`
                 }
               />
             </Box>
@@ -857,7 +862,7 @@ const AddGcpAccountModal = ({ open, onClose, onAccountCreated }) => {
               size='md'
               tone='primary'
               id='save-and-continue-btn'
-              disabled={isSubmitting || !billingDatasetName.trim() || !billingTableName.trim()}
+              disabled={isSubmitting || billingIncomplete}
               loading={isSubmitting}
               onClick={handleBulkOnboard}
             >

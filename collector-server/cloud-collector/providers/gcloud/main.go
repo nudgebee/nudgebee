@@ -412,9 +412,9 @@ func (a *gcloudProvider) ExecuteCliCommand(ctx providers.CloudProviderContext, a
 	// Build a base environment shared by both auth and user commands.
 	// HOME is required for gcloud to resolve its config directory via ~/.config/gcloud.
 	// CLOUDSDK_CONFIG pins gcloud to our isolated per-request directory.
-	baseEnv := []string{
+	baseEnv := append([]string{
 		"CLOUDSDK_CONFIG=" + configDir,
-	}
+	}, gcloudPythonEnv()...)
 	if home := os.Getenv("HOME"); home != "" {
 		baseEnv = append(baseEnv, "HOME="+home)
 	} else {
@@ -588,7 +588,7 @@ func prepareGcloudCli(ctx providers.CloudProviderContext, account providers.Acco
 			ctx.GetLogger().Error("gcloud: failed to remove config directory", "error", err)
 		}
 	}
-	env := []string{"CLOUDSDK_CONFIG=" + configDir, "GOOGLE_APPLICATION_CREDENTIALS=" + tmpFile.Name()}
+	env := append([]string{"CLOUDSDK_CONFIG=" + configDir, "GOOGLE_APPLICATION_CREDENTIALS=" + tmpFile.Name()}, gcloudPythonEnv()...)
 	if home := os.Getenv("HOME"); home != "" {
 		env = append(env, "HOME="+home)
 	} else {
@@ -602,6 +602,19 @@ func prepareGcloudCli(ctx providers.CloudProviderContext, account providers.Acco
 		return nil, func() {}, fmt.Errorf("gcloud auth failed: %w, Stderr: %s", err, stderr)
 	}
 	return env, cleanup, nil
+}
+
+// gcloudPythonEnv forwards the interpreter gcloud should run on. SecureExecute passes
+// only the env it is given, so the image's CLOUDSDK_PYTHON (the patched /opt/gcloud-venv)
+// would otherwise never reach gcloud. The launcher also starts Python with -S, which
+// ignores a venv's packages, unless CLOUDSDK_PYTHON_SITEPACKAGES is set. Outside the
+// image CLOUDSDK_PYTHON is unset, so gcloud keeps its default interpreter.
+func gcloudPythonEnv() []string {
+	py := os.Getenv("CLOUDSDK_PYTHON")
+	if py == "" {
+		return nil
+	}
+	return []string{"CLOUDSDK_PYTHON=" + py, "CLOUDSDK_PYTHON_SITEPACKAGES=1"}
 }
 
 func executeGcloudStructured(ctx providers.CloudProviderContext, command string, env []string) (providers.CliExecutionResult, error) {

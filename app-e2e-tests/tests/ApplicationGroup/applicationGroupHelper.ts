@@ -46,10 +46,10 @@ export async function setup(page: Page): Promise<ApplicationGroupLocators> {
 }
 
 // Opens the Create Grouping modal from the listing toolbar. The button is gated on
-// hasWriteAccess(), so its absence means the run's user is read-only rather than
-// that the toolbar is broken — asserted with that reason.
+// isTenantAdmin(), so its absence means the run's user is not a tenant admin rather
+// than that the toolbar is broken — asserted with that reason.
 export async function openCreateModal(locators: ApplicationGroupLocators): Promise<void> {
-  await expect(locators.createGroupBtn, "Create Application Group is gated on hasWriteAccess() — this user appears to be read-only.").toBeVisible({
+  await expect(locators.createGroupBtn, "Create Application Group is shown to tenant admins only — this user does not appear to be a tenant admin.").toBeVisible({
     timeout: 30000,
   });
   await locators.createGroupBtn.click();

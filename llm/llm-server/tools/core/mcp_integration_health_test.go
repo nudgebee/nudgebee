@@ -126,6 +126,7 @@ func TestClassifyMCPOutcome(t *testing.T) {
 		return fmt.Errorf("relay MCP request failed: %w", fmt.Errorf("unable to access relay server %w", &url.Error{Op: "Post", URL: "http://relay/request", Err: err}))
 	}
 	dialRelay := transport(&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")})
+	tooLarge := fmt.Errorf("relay MCP request failed: %w", fmt.Errorf("%w: over 128 MB", relay.ErrResponseTooLarge))
 
 	cases := []struct {
 		name      string
@@ -161,6 +162,9 @@ func TestClassifyMCPOutcome(t *testing.T) {
 		{"mcp 404", &mcpStatusError{Code: 404}, mcpFailure(mcpHealthError, "MCP server returned 404", true), mcpOutcome{kind: mcpOutcomeIgnore}},
 		{"mcp 422 on a call (bad arguments)", &mcpStatusError{Code: 422}, mcpFailure(mcpHealthError, "MCP server returned 422", true), mcpOutcome{kind: mcpOutcomeIgnore}},
 		{"relay 400", relayErr(400, "invalid MCP request: missing url"), mcpFailure(mcpHealthError, "invalid MCP request: missing url", true), mcpOutcome{kind: mcpOutcomeIgnore}},
+		// The server answered a call with more than the relay reads: the call asked
+		// for too much (#42521). A tools/list that big leaves the integration unusable.
+		{"reply over the relay size limit", tooLarge, mcpFailure(mcpHealthError, tooLarge.Error(), true), mcpOutcome{kind: mcpOutcomeIgnore}},
 		{"anything else", errors.New("boom"), mcpFailure(mcpHealthError, "boom", true), mcpFailure(mcpHealthError, "boom", false)},
 	}
 	for _, tc := range cases {

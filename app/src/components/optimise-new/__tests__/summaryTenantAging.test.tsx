@@ -5,7 +5,11 @@ import { AGING_DAYS } from '@components/optimise-new/summary/insights';
 const summaryByRuleName = jest.fn();
 const listRecommendations = jest.fn();
 jest.mock('@api1/home', () => ({ __esModule: true, default: { getCloudAccounts: () => Promise.resolve([]) } }));
-jest.mock('@api1/cloud-account', () => ({ __esModule: true, default: { listAccountsSpendSummary: () => Promise.resolve({}) } }));
+jest.mock('@api1/spend-windows', () => ({
+  ...jest.requireActual('@api1/spend-windows'),
+  __esModule: true,
+  default: { listSpendWindows: () => Promise.resolve([]) },
+}));
 jest.mock('@api1/recommendation', () => ({
   __esModule: true,
   default: {

@@ -39,6 +39,8 @@ func TestNudgebeeAgentToolAllowlist(t *testing.T) {
 		tools.ToolNudgebeeIntegrationGetStatus,
 		tools.ToolNudgebeeIntegrationDiagnose,
 		tools.ToolNudgebeeAgentHealthGet,
+		tools.ToolNudgebeeNotificationDeliveriesList,
+		tools.ToolNudgebeeNotificationRulesList,
 	}
 	assert.Len(t, got, len(want))
 	for _, name := range want {
@@ -62,7 +64,7 @@ func TestNudgebeeAgentEffectiveToolSurfaceIsClosed(t *testing.T) {
 	for _, tool := range effective {
 		got = append(got, tool.Name())
 	}
-	assert.Len(t, got, 9)
+	assert.Len(t, got, 11)
 	assert.NotContains(t, got, toolcore.ToolExecuteShellCommand)
 	assert.NotContains(t, got, tools.LoadSkillsToolName)
 }

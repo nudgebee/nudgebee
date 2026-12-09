@@ -280,7 +280,8 @@ const TriggerSimulatorPanel: React.FC<TriggerSimulatorPanelProps> = ({
 
       {onSimulateRun && (
         <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: ds.gray[400], lineHeight: 1.5, mb: 1 }}>
-          Simulate run executes the automation as a dry run — tasks report what they would do instead of doing it. It runs the tasks directly, so it
+          Simulate run executes the automation in dry-run mode. Only some tasks honour it (ticket tasks, Kubernetes right-sizing and profiling, and
+          Call Workflow) — most others, including notifications, HTTP, kubectl and cloud CLI tasks, run for real. It runs the tasks directly, so it
           works even when the payload does not match the trigger.
         </Typography>
       )}

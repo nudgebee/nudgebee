@@ -485,13 +485,9 @@ func optionTitle(a RemediationAction) string {
 	return strings.TrimSpace(firstNonEmpty(a.Title, a.Action))
 }
 
-// Bounds on the fix-options message: Slack shows a long section's text behind "Show more", so the cause and each
-// option's line stay short; at most optionsShown options, within Slack's 50 blocks a message.
-const (
-	optionsCauseChars = 280
-	optionLineChars   = 220
-	optionsShown      = 40
-)
+// optionsShown caps how many fix options render as their own section, within Slack's 50 blocks a message; further
+// options are summarized in one line and left to the Remediation tab.
+const optionsShown = 40
 
 // optionsPost is the fix-options message: the cause in one line, one section per option (its number, title, kind and
 // one line; while a person can pick, its button beside it), the status footer and, when a person decides what to try
@@ -503,7 +499,7 @@ func optionsPost(view alertThreadView) threadPost {
 	if plan.Version > 0 {
 		text += fmt.Sprintf(" · v%d", plan.Version)
 	}
-	if c := oneLine(plan.RootCause, optionsCauseChars); c != "" {
+	if c := strings.TrimSpace(plan.RootCause); c != "" {
 		text += "\n**Root cause:** " + c
 	}
 	if len(plan.Actions) == 0 {
@@ -585,16 +581,16 @@ func optionKind(a RemediationAction) string {
 // optionText is one option of the plan, numbered from 1: "N · title" with its kind (and the option it runs after),
 // then one short line on what it changes, with its trade-off when the plan names one.
 func optionText(a RemediationAction, index, after int) string {
-	text := fmt.Sprintf("**%d · %s** · _%s_", index+1, oneLine(optionTitle(a), 150), optionKind(a))
+	text := fmt.Sprintf("**%d · %s** · _%s_", index+1, firstLine(optionTitle(a)), optionKind(a))
 	if after >= 0 {
 		text += fmt.Sprintf(" · after option %d", after+1)
 	}
 	var line string
 	switch rc := a.RequiredChange; {
 	case a.Automation != nil:
-		line = oneLine("Runs automation "+automationLine(*a.Automation), optionLineChars)
+		line = firstLine("Runs automation " + automationLine(*a.Automation))
 	case strings.TrimSpace(a.ExecuteCommand) != "":
-		line = "`" + oneLine(a.ExecuteCommand, optionLineChars-2) + "`"
+		line = "`" + firstLine(a.ExecuteCommand) + "`"
 	case rc != nil && strings.TrimSpace(rc.Change) != "":
 		line = strings.TrimSpace(rc.Change)
 		if t := strings.TrimSpace(rc.Target); t != "" {
@@ -603,13 +599,13 @@ func optionText(a RemediationAction, index, after int) string {
 		if repo := strings.TrimSpace(rc.Repo); repo != "" {
 			line += " (" + repo + ")"
 		}
-		line = oneLine(line, optionLineChars)
+		line = firstLine(line)
 	case a.AlertRuleChange != nil:
 		line = "Changes the alert rule."
 	default:
-		line = oneLine("A person makes this change: "+firstNonEmpty(a.DeliveryReason, "NudgeBee doesn't run it"), optionLineChars)
+		line = firstLine("A person makes this change: " + firstNonEmpty(a.DeliveryReason, "NudgeBee doesn't run it"))
 	}
-	if t := oneLine(a.TradeOff, 160); t != "" {
+	if t := firstLine(a.TradeOff); t != "" {
 		line += " · Heads-up: " + t
 	}
 	if source := sourceMarkdown(a.Source); source != "" {
@@ -620,7 +616,14 @@ func optionText(a RemediationAction, index, after int) string {
 
 // oneLine is text's first line, at most n bytes.
 func oneLine(text string, n int) string {
-	return truncate(strings.TrimSpace(strings.SplitN(strings.TrimSpace(text), "\n", 2)[0]), n)
+	return truncate(firstLine(text), n)
+}
+
+// firstLine is text's first line, trimmed, with no length limit: a card field has to stay one line (a runbook's
+// name sits inside a markdown link, a command sits inside backticks) but the alert's full cause and option text
+// now show in full rather than cut short.
+func firstLine(text string) string {
+	return strings.TrimSpace(strings.SplitN(strings.TrimSpace(text), "\n", 2)[0])
 }
 
 // surfaceWords is where an approval was given, as the footer says it.

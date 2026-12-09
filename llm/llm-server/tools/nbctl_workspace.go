@@ -95,6 +95,7 @@ var nbctlQueryLanguages = map[string]string{
 	"logs:aws_cloudwatch":    "CloudWatch Logs Insights",
 	"metrics:prometheus":     "PromQL",
 	"metrics:es":             "a full Elasticsearch search body (Query DSL) such as `{\"query\":{\"bool\":{\"filter\":[...]}}}`, which `-o json` returns under `results[].payload`; pass `--index` for another metrics index",
+	"metrics:sciencelogic":   "ScienceLogic SL1 selectors, `sl1{device=\"<exact device name>\", app=\"<Dynamic Application>\", presentation=\"<presentation>\"}` (exact matches only, no functions; SL1 keeps about the last 24 h of samples); `nbctl metrics list-label-values --label device` lists the devices",
 }
 
 // NbctlProviderSummary returns one line naming the account's logs and metrics
@@ -125,7 +126,7 @@ var nbctlServedProviders = map[string]bool{
 	"metrics:prometheus":   true, "metrics:es": true, "metrics:aws_cloudwatch": true, "metrics:azure_app_insights": true,
 	"metrics:chronosphere": true, "metrics:cubeapm": true, "metrics:datadog": true, "metrics:dynatrace": true,
 	"metrics:newrelic": true, "metrics:openobserve": true, "metrics:solarwinds": true, "metrics:splunk_enterprise": true,
-	"metrics:splunk_observability_platform": true,
+	"metrics:splunk_observability_platform": true, "metrics:sciencelogic": true,
 }
 
 func nbctlProviderPart(group, provider, index string) string {

@@ -36,6 +36,8 @@ interface OverviewViewProps {
   onSelectSource?: (source: string) => void;
   /** Click a cost-over-time column to re-scope the report to that bucket's date span. */
   onSelectPeriod?: (startDate: string, endDate: string) => void;
+  /** Shown on the chart after a column click; takes the report back to the range it was drilled in from. */
+  periodReset?: { label: string; onReset: () => void };
 }
 
 export function OverviewView({
@@ -49,6 +51,7 @@ export function OverviewView({
   onSelectModel,
   onSelectSource,
   onSelectPeriod,
+  periodReset,
 }: OverviewViewProps) {
   const current = totalsToKpi(metrics?.totals);
   const previous = totalsToKpi(prevTotals ?? undefined);
@@ -75,6 +78,7 @@ export function OverviewView({
         startDate={filters.startDate}
         endDate={filters.endDate}
         onSelectPeriod={onSelectPeriod}
+        periodReset={periodReset}
       />
 
       <BreakdownWidgets byModel={byModel} bySource={bySource} onSelectModel={onSelectModel} onSelectSource={onSelectSource} />

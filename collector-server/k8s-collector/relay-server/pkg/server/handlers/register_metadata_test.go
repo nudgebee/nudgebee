@@ -350,3 +350,30 @@ func TestSessionQueueNames(t *testing.T) {
 }
 
 var _ db.AgentStore = (*metadataFakeStore)(nil)
+
+// The caller emits the server's sweep trigger only when a discovery
+// datasource's metadata actually landed: once per agent session, so a new,
+// reconnected or restarted agent is swept, and never for other datasources or
+// for a discovery key that never matched its integration row.
+func TestHandleDatasourceMetadata_ReportsPersistedDiscovery(t *testing.T) {
+	withFastMetadataRetries(t)
+	msg := func(meta map[string]map[string]any) []byte {
+		raw, err := json.Marshal(map[string]any{"action": "datasource_metadata", "metadata": meta})
+		require.NoError(t, err)
+		return raw
+	}
+	discovery := map[string]map[string]any{
+		"local:lan":     {"actions": []string{"discovery_sweep", "discovery_inventory"}, "allowed_cidrs": []string{"192.0.2.0/24"}},
+		"local:lan:ssh": {"mode": "dynamic"},
+	}
+
+	assert.True(t, handleDatasourceMetadata(context.Background(), &metadataFakeStore{}, nil, "acct-1", "proxy", msg(discovery), discardLogger()))
+
+	sshOnly := map[string]map[string]any{"local:db": {"version": "16"}, "local:ldap": {"actions": []string{"discovery_ldap"}}}
+	assert.False(t, handleDatasourceMetadata(context.Background(), &metadataFakeStore{}, nil, "acct-1", "proxy", msg(sshOnly), discardLogger()))
+
+	neverMatched := map[string]bool{"local:lan": true}
+	store := &metadataFakeStore{notFoundOn: []map[string]bool{neverMatched, neverMatched, neverMatched, neverMatched, neverMatched}}
+	assert.False(t, handleDatasourceMetadata(context.Background(), store, nil, "acct-1", "proxy",
+		msg(map[string]map[string]any{"local:lan": discovery["local:lan"]}), discardLogger()))
+}

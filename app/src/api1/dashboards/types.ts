@@ -30,6 +30,11 @@ export function isCommandDatasource(datasource: PanelDatasource): boolean {
   return COMMAND_DATASOURCES.includes(datasource);
 }
 
+/** Datasources that run against one of the account's integrations — kubectl runs on its agent instead. */
+export function isIntegrationDatasource(datasource: PanelDatasource): boolean {
+  return datasource === 'redis' || datasource === 'rabbitmq' || datasource === 'postgresql';
+}
+
 /**
  * Datasources answered by the internal query engine. `nudgebee` reads the event
  * tables and `traces` the span tables — same builder, same action, different
@@ -284,6 +289,13 @@ export interface Panel {
    * before this field. Only meaningful alongside `provider`.
    */
   provider_index?: string;
+  /**
+   * Which of the account's integrations a postgresql / redis / rabbitmq panel
+   * runs against, when it has several. Only on a panel scoped to exactly one
+   * account — the backend rejects it anywhere else. Empty means the account's
+   * automatic choice.
+   */
+  integration_id?: string;
   grid_pos: GridPos;
   targets?: PanelTarget[];
   unit?: string;
@@ -398,6 +410,24 @@ export interface PanelQueryRequest {
   datasource: PanelDatasource;
   /** The panel's command — arguments only; the credentialed prefix is server-side. */
   command: string;
+  /** The panel's pinned integration; omitted for the account's automatic one. */
+  integration_id?: string;
+}
+
+export interface PanelIntegrationsRequest {
+  account_id: string;
+  datasource: PanelDatasource;
+}
+
+/** One integration a command panel can run against. */
+export interface PanelIntegrationOption {
+  id: string;
+  name: string;
+  source: string;
+  /** `vm_agent` or `k8s`. */
+  connection_mode: string;
+  /** What an unpinned panel on this account runs against. */
+  automatic: boolean;
 }
 
 export interface EntityQueryRequest {

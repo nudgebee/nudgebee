@@ -1,12 +1,14 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
+	"nudgebee/llm/relay"
 )
 
 // CircuitBreakerKey identifies the failure-bucketing scope for a single
@@ -257,6 +259,11 @@ func ToolCircuitBreaker() ToolCircuitBreakerAPI { return toolCircuitBreakerInsta
 // solely on infra issues — opt-in tools that wrap CLIs MUST implement
 // the classifier interface before participating in the breaker.
 func ClassifyAsInfraFailure(tool NBTool, err error, resp NBToolResponse) bool {
+	// A reply over the relay size limit means the call asked for too much,
+	// not that the upstream is down (#42521).
+	if errors.Is(err, relay.ErrResponseTooLarge) {
+		return false
+	}
 	if classifier, ok := tool.(CircuitBreakerFailureClassifier); ok {
 		return classifier.IsInfrastructureFailure(err, resp)
 	}

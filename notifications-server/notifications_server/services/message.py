@@ -1,12 +1,12 @@
 import asyncio
-import inspect
 import json
 import logging
 import time
 import uuid
 import redis
+from pydantic import ValidationError
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Dict, Any, List, Optional
 
 from notifications_server.utils.datetime_utils import utc_now
@@ -102,14 +102,12 @@ from notifications_server.models.models import (
 )
 from notifications_server.services.messaging_installations import (
     MESSAGING_PLATFORMS,
-    ORIGIN_INTEGRATION,
     ORIGIN_LEGACY,
     WEBHOOK_PLATFORM_TYPES,
     load_google_chat_webhook_installations_async,
     load_integration_installations_async,
     load_ms_teams_webhook_installations_async,
     load_slack_webhook_installations_async,
-    persist_messaging_token_async,
 )
 
 LOG = logging.getLogger(__name__)
@@ -466,7 +464,24 @@ class NotificationRuleMatcher:
 
         return source, None, None, None, None
 
-    async def match_notification_rules(self, session, tenant_id, type_, kwargs):
+    @staticmethod
+    async def load_mappings(session, rule_ids):
+        """{rule id as a string: its mappings}. Keys are strings: rule.id may be a
+        UUID (from DB) or string (from cache deserialization), while mapping.rule_id
+        is always a UUID from the DB."""
+        if not rule_ids:
+            return {}
+        result = await session.execute(
+            select(NotificationRuleMappings).filter(NotificationRuleMappings.rule_id.in_(rule_ids))
+        )
+        mappings_by_rule_id = {}
+        for mapping in result.scalars().all():
+            mappings_by_rule_id.setdefault(str(mapping.rule_id), []).append(mapping)
+        return mappings_by_rule_id
+
+    async def match_notification_rules(self, session, tenant_id, type_, kwargs, rules=None, mappings=None):
+        """rules and mappings, when given, are the tenant's already-loaded rules and
+        load_mappings() of them, so a caller matching many items reads them once."""
         source, account_id, namespace, workload, aggregation_key = self.get_filters_from_notification_payload(
             type_, kwargs
         )
@@ -478,7 +493,7 @@ class NotificationRuleMatcher:
         if source == OPTIMIZE_SOURCE:
             event_type = OPTIMIZE_EVENT_BY_MESSAGE_TYPE.get(type_)
 
-        all_rules = await self.rules_service.get_notification_rules(tenant_id)
+        all_rules = rules if rules is not None else await self.rules_service.get_notification_rules(tenant_id)
         if not all_rules:
             LOG.debug("No rules found for tenant %s (source=%s), using defaults", tenant_id, source)
             return [], source
@@ -511,19 +526,9 @@ class NotificationRuleMatcher:
             )
             return [], source
 
-        matched_rule_ids = [rule.id for rule in truly_matched_rules]
-        result = await session.execute(
-            select(NotificationRuleMappings).filter(NotificationRuleMappings.rule_id.in_(matched_rule_ids))
-        )
-        all_mappings = result.scalars().all()
-
-        # Normalize keys to strings: rule.id may be a UUID (from DB) or string
-        # (from cache deserialization), while mapping.rule_id is always a UUID
-        # from the DB. Without normalization, the dict lookup silently fails and
-        # notifications fall back to the default channel.
-        mappings_by_rule_id = {}
-        for mapping in all_mappings:
-            mappings_by_rule_id.setdefault(str(mapping.rule_id), []).append(mapping)
+        if mappings is None:
+            mappings = await self.load_mappings(session, [rule.id for rule in truly_matched_rules])
+        mappings_by_rule_id = mappings
 
         matched_rules = []
         for rule in truly_matched_rules:
@@ -594,33 +599,6 @@ class BaseSender:
         else:
             channels.append(installation.to_channel)
         return [channel for channel in channels if channel]
-
-    @staticmethod
-    async def _refresh_token_if_expired(session, installation, platform_value, refresh_fn):
-        """Common token refresh flow shared by Teams and Google Chat senders.
-
-        refresh_fn(session, ip) is a sync or async callable that should:
-          - Call the platform-specific token refresh API
-          - On success: update ip.token, ip.token_expires_at (and ip.refresh_token if applicable)
-          - Return the new token on success, None on failure
-          - Handle platform-specific error logging/side-effects internally
-        """
-        if not (installation.token_expires_at and installation.token_expires_at < utc_now()):
-            return installation.token
-
-        ips = await MessageService.get_installed_platforms(
-            session, tenant_id=installation.tenant_id, platform=platform_value
-        )
-        if not ips:
-            LOG.warning("Unable to find %s installation for tenant %s", platform_value, installation.tenant_id)
-            return None
-
-        ip = ips[0]
-        result = refresh_fn(session, ip)
-        token = await result if inspect.isawaitable(result) else result
-        if token is not None:
-            await MessageService.commit_session_and_clear_cache_static(ip, session)
-        return token
 
 
 class SlackSender(BaseSender):
@@ -796,29 +774,6 @@ class SlackSender(BaseSender):
             ),
         )
         return notification
-
-
-class GoogleChatSender(BaseSender):
-    def __init__(self, cache: Cache):
-        super().__init__(cache=cache)
-
-    async def acquire_google_chat_access_token(self, session, g_chat_installation):
-        def _refresh(sess, ip):
-            response = GoogleChatClient.refresh_access_token(ip.refresh_token)
-            if not response:
-                LOG.warning("Unable to refresh google chat token for installation id %s", g_chat_installation.id)
-                return None
-            if "error" in response and response["error"]:
-                LOG.exception("Unable to get access token for google chat due to %s", response.get("error_description"))
-                return None
-            ip.token = response.get("access_token")
-            expires_in = response.get("expires_in")
-            ip.token_expires_at = utc_now() + timedelta(seconds=expires_in - 60) if expires_in else None
-            return ip.token
-
-        return await self._refresh_token_if_expired(
-            session, g_chat_installation, PlatformTypes.GOOGLE_CHAT.value, _refresh
-        )
 
 
 class DiscordSender(BaseSender):
@@ -1092,8 +1047,8 @@ class GroupedMessageHandler:
 
     async def _send_batch(self, session, tenant_id, orig_type, batch, routes, installed_platforms, dispatch):
         """Returns (attempted indexes, {index: still-pending platforms}, raw
-        responses, [(title, that route's responses), ...] to record once the
-        session this ran in has closed)."""
+        responses, [(title, attempt, that route's responses), ...] to record once
+        the session this ran in has closed)."""
         attempted_indexes = set()
         failed_platforms_by_index = defaultdict(set)
         platform_responses = []
@@ -1108,6 +1063,9 @@ class GroupedMessageHandler:
             attempted_indexes.update(effective_indexes)
             self.message_service.point_at(installed_platforms, ip, channel)
             events = [batch[i][0]["parameters"] for i in effective_indexes]
+            if orig_type == "anomaly":
+                # Mark expected's button carries the tenant whose digest it is.
+                events = [{**event, "tenant_id": tenant_id} for event in events]
             if orig_type in ("anomaly", "slo_alert") and settings.notifications.digest_resolved_enabled:
                 # A firing alert and its resolve in one window show once, as resolved;
                 # an SLO's hourly repeats show once too. SLO items carry no updated_at,
@@ -1123,7 +1081,9 @@ class GroupedMessageHandler:
                 or []
             )
             dispatch.title = delivery_records.title_of(dispatch.kind, params)
-            sent.append((dispatch.title, responses))
+            attempt = max(batch[i][2] for i in effective_indexes) + 1
+            dispatch.attempt = max(dispatch.attempt, attempt)
+            sent.append((dispatch.title, attempt, responses))
             platform_responses.extend(responses)
             if any(isinstance(r, dict) and r.get("status") == "failed" for r in responses):
                 for i in effective_indexes:
@@ -1264,8 +1224,8 @@ class GroupedMessageHandler:
                     )
 
                 # Recorded once the session is closed, so recording never holds a second connection.
-                for title, route_responses in sent:
-                    dispatch.title = title
+                for title, attempt, route_responses in sent:
+                    dispatch.title, dispatch.attempt = title, attempt
                     await delivery_records.record_results(
                         getattr(self.message_service, "engine", None), dispatch, route_responses
                     )
@@ -1333,7 +1293,6 @@ class MessageService:
 
         # Senders
         self.slack_sender = SlackSender(slack_app, cache)
-        self.gchat_sender = GoogleChatSender(cache)
         self.discord_sender = DiscordSender(cache)
 
         # grouped handler
@@ -1745,10 +1704,19 @@ class MessageService:
         collects the rules that routed or stopped any unit. honour_batch=False
         is for the batch digest's own flush: a unit already held for batch
         delivery must route to its rule's channels here, not be held again."""
+        # The tenant's rules, mappings and defaults are the same for every unit: read them
+        # once. Rules and defaults first: on a cache miss each opens its own session, which
+        # must not overlap this one holding a connection for the mappings query.
+        rules = await self.rule_matcher.rules_service.get_notification_rules(tenant_id)
+        policies = await self.rule_matcher.rules_service.get_default_policies(tenant_id)
+        mappings = await self.rule_matcher.load_mappings(session, [rule.id for rule in rules])
+        gchat_default = {}
         channels = {}
         for key, type_, payload in units:
-            matched_rules, source = await self.rule_matcher.match_notification_rules(session, tenant_id, type_, payload)
-            default_policy = await self.rule_matcher.rules_service.get_default_policy(tenant_id, source)
+            matched_rules, source = await self.rule_matcher.match_notification_rules(
+                session, tenant_id, type_, payload, rules=rules, mappings=mappings
+            )
+            default_policy = self.rule_matcher.rules_service.policy_for(policies, source)
             outcome = resolve_outcome(
                 matched_rules,
                 source=source,
@@ -1765,7 +1733,9 @@ class MessageService:
             self.get_channels_from_request_or_defaults(
                 installed_platforms, outcome.targets, source, payload, use_defaults=outcome.use_defaults
             )
-            await self._apply_gchat_default_fallback(session, tenant_id, installed_platforms, payload)
+            await self._apply_gchat_default_fallback(
+                session, tenant_id, installed_platforms, payload, resolved=gchat_default
+            )
             for ip in installed_platforms:
                 for channel in [ip.to_channel] + list(getattr(ip, "additional_channels", None) or []):
                     if not channel:
@@ -2256,16 +2226,22 @@ class MessageService:
         row = cfg.scalars().first()
         return by_id.get(row.integration_id) if row else None
 
-    async def _apply_gchat_default_fallback(self, session, tenant_id, installed_platforms, payload):
+    async def _apply_gchat_default_fallback(self, session, tenant_id, installed_platforms, payload, resolved=None):
         """Route to the tenant's default Google Chat space when a notification names no
         destination: no matched rule and no channel in the request payload. Skips when
-        the payload explicitly scopes channels (a targeted send that excludes gchat)."""
+        the payload explicitly scopes channels (a targeted send that excludes gchat).
+        resolved, when given, holds the space across calls, so it is looked up once."""
         if (payload or {}).get("channels"):
             return
         pending = [ip for ip in installed_platforms if ip.platform == "google_chat" and not ip.to_channel]
         if not pending:
             return
-        default_space = await self._resolve_default_gchat_space(session, tenant_id)
+        if resolved is not None and "space" in resolved:
+            default_space = resolved["space"]
+        else:
+            default_space = await self._resolve_default_gchat_space(session, tenant_id)
+            if resolved is not None:
+                resolved["space"] = default_space
         if not default_space:
             return
         for ip in pending:
@@ -2377,7 +2353,14 @@ class MessageService:
         try:
             common_params_func = template_mapping[notification_type]["common_params"]
             raw_params = kwargs.get("parameters", {})
-            param_value = common_params_func(**raw_params)
+            try:
+                param_value = common_params_func(**raw_params)
+            except ValidationError as e:
+                # The payload itself is wrong, so sending it again cannot help. The
+                # rejected values stay out of the log: they carry customer content.
+                problems = [(".".join(map(str, err["loc"])), err["type"]) for err in e.errors()]
+                LOG.warning("Invalid %s payload, not sending: %s", notification_type, problems)
+                return [failure("system", INVALID_REQUEST)]
 
             if param_value is None:
                 LOG.info("Skipping %s notification — no actionable items after filtering", notification_type)
@@ -2530,6 +2513,9 @@ class MessageService:
 
     async def send_teams_template_notification(self, ip, template_func, param_value, session, tenant):
         card = card_actions.with_approval_buttons(template_func(param_value), param_value, ip.tenant_id)
+        # Only the bot can receive a click, so Mark expected is added here and not
+        # in the template the webhook send shares.
+        card = card_actions.with_mark_expected(card, param_value, ip.tenant_id)
         response = await self._send_teams_template_as_bot(session, ip, card)
         # A card with buttons is stored, so a click can update it. It's committed
         # by the caller with the rest of the notification (trigger_notification).
@@ -2636,35 +2622,6 @@ class MessageService:
             return success_response("discord", channel_id=channel_id, message_ts=result.get("ts"))
 
         return discord_failure(result or {}, **destination_fields(ip))
-
-    # ----------------------------- Token + cache helpers -----------------------------
-    async def commit_session_and_clear_cache(self, ip, session):
-        await MessageService._persist_installation(ip, session)
-        if self.cache and self.cache.redis_client:
-            await self.cache.aio.delete_cached_installations(ip.tenant_id)
-
-    @staticmethod
-    async def commit_session_and_clear_cache_static(ip, session):
-        await MessageService._persist_installation(ip, session)
-        if cache and cache.redis_client:
-            await cache.aio.delete_cached_installations(ip.tenant_id)
-
-    @staticmethod
-    async def _persist_installation(ip, session):
-        # Integration-origin installs re-encrypt the refreshed token into
-        # integration_config_values; legacy installs write messaging_platforms.
-        if getattr(ip, "_origin", None) == ORIGIN_INTEGRATION:
-            await persist_messaging_token_async(
-                session,
-                ip,
-                ip.token,
-                refresh_token=ip.refresh_token,
-                token_expires_at=ip.token_expires_at,
-                refresh_token_expires_at=ip.refresh_token_expires_at,
-            )
-        else:
-            session.add(ip)
-            await session.commit()
 
     # ----------------------------- Threaded Reply Methods (always generic) -----------------------------
     async def send_threaded_reply(self, tenant_id, thread, parameters, dispatch=None):

@@ -10,9 +10,11 @@ import controllers
 
 # Handlers that are `async def`, await nothing, and still belong on the event loop
 # because they do no I/O. /health answers the pod's liveness and readiness probes, so
-# it must never queue behind a thread pool that slow requests have filled.
+# it must never queue behind a thread pool that slow requests have filled. create_kb
+# only schedules the knowledge-base load as a task, which needs the running loop.
 NON_BLOCKING = {
     "controllers.health.health_check",
+    "controllers.knowledgebase_controller.create_kb",
     "controllers.cache_controller.get_cache_stats",
     "controllers.cache_controller.clear_cache",
     "controllers.migration_controller.get_qdrant_migration_status",
@@ -42,4 +44,21 @@ def test_blocking_routes_run_off_the_event_loop(module):
         name = f"{endpoint.__module__}.{endpoint.__name__}"
         if name not in NON_BLOCKING:
             offenders.append(name)
+    assert offenders == []
+
+
+@pytest.mark.parametrize("module", MODULES)
+def test_no_controller_awaits_a_plain_function(module):
+    # Awaiting what a plain `def` returns raises TypeError at runtime, and the stray
+    # `await` also hides a blocking route from the check above.
+    tree = ast.parse(inspect.getsource(importlib.import_module(module)))
+    plain = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
+    offenders = [
+        node.value.func.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Await)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id in plain
+    ]
     assert offenders == []

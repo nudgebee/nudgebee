@@ -167,6 +167,9 @@ const CloudOptimizeRecommendationsTable = (props: {
   const { openWithContext: openNubiChat } = useNubiGlobalChat();
   const { page, rowsPerPage, changePage, setPage } = usePagination(10);
   const { allCluster, selectedCluster } = useData();
+  // Most tables on the account page don't pass accountAccess; fall back to the page's account so
+  // read-only accounts never offer Apply Mitigation (the server rejects it anyway).
+  const accountAccess = props.accountAccess ?? (selectedCluster as any)?.account_access;
 
   const rawRecommendationsRef = useRef<any[]>([]);
   const ticketReferenceMapRef = useRef<Map<string, any>>(new Map());
@@ -287,7 +290,7 @@ const CloudOptimizeRecommendationsTable = (props: {
       // Pass the recommendation's account id: hasWriteAccess() with no arg short-circuits to true for
       // tenant_admin but returns false for account-scoped admins (whose grant is per-account), which is
       // why this action was wrongly disabled for Account Admin users.
-      if (item?.recommendation?.alarm_config && props.accountAccess !== 'readonly' && hasWriteAccess(item?.account_id ?? selectedAccountId)) {
+      if (item?.recommendation?.alarm_config && accountAccess !== 'readonly' && hasWriteAccess(item?.account_id ?? selectedAccountId)) {
         items.push({ icon: AutoPilotGreyIcon, disabled: false, label: 'Create Alarm', id: 0 });
       }
       items.push(ticketMenuItem);
@@ -806,12 +809,12 @@ const CloudOptimizeRecommendationsTable = (props: {
                     const canApplyAlarm =
                       config.showAlarmModal &&
                       !!row?.recommendation?.alarm_config &&
-                      props.accountAccess !== 'readonly' &&
+                      accountAccess !== 'readonly' &&
                       hasWriteAccess(row?.account_id ?? selectedAccountId) &&
                       isActionableStatus;
                     const resolvedProvider = props.provider || (selectedCluster as any)?.cloud_provider || '';
                     const canExecuteCommand =
-                      props.accountAccess !== 'readonly' &&
+                      accountAccess !== 'readonly' &&
                       hasWriteAccess(row?.account_id ?? selectedAccountId) &&
                       isActionableStatus &&
                       ['aws', 'azure', 'gcp'].includes(resolvedProvider.toLowerCase());
@@ -890,7 +893,7 @@ const CloudOptimizeRecommendationsTable = (props: {
             ''
           }
           onSuccess={handleAlarmCreationSuccess}
-          accountAccess={props.accountAccess}
+          accountAccess={accountAccess}
         />
       )}
     </>

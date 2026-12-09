@@ -318,36 +318,6 @@ class URLSettings(BaseSettings):
             utm_source=utm_source,
         )
 
-    def cloud_account_details_url(
-        self,
-        account_id: str,
-        tab: int = 0,
-        utm_source: Optional[str] = None,
-    ) -> str:
-        """Build URL for cloud account details/cost page."""
-        return self._build_url(
-            URLRoutes.CLOUD_ACCOUNT_DETAILS,
-            path_params={"account_id": account_id},
-            query_params={"tab": str(tab)},
-            utm_source=utm_source,
-        )
-
-    def daily_recap_url(
-        self,
-        org_id: str,
-        utm_source: Optional[str] = None,
-    ) -> str:
-        """Build URL for daily recap page."""
-        return self._build_url(
-            URLRoutes.DAILY_RECAP,
-            path_params={"org_id": org_id},
-            utm_source=utm_source,
-        )
-
-    def home_url(self, utm_source: Optional[str] = None) -> str:
-        """Build URL for home page."""
-        return self._build_url(URLRoutes.HOME, utm_source=utm_source)
-
     def branding_link(self, format_type: str = "markdown") -> str:
         if format_type == "slack":
             return f"<{self.base_url}|{self.branding_name}>"
@@ -779,11 +749,6 @@ class NotificationSettings(BaseSettings):
     delivery_history_recording_enabled: bool = Field(
         True,
         validation_alias=AliasChoices("DELIVERY_HISTORY_RECORDING_ENABLED", "delivery_history_recording_enabled"),
-    )
-    event_cache_ttl_seconds: int = Field(
-        7200,
-        gt=0,
-        validation_alias=AliasChoices("EVENT_CACHE_TTL_SECONDS", "CACHE_ENTRY_TTL_SECONDS", "event_cache_ttl_seconds"),
     )
 
     model_config = SettingsConfigDict(env_prefix="", env_file=".env", env_file_encoding="utf-8", extra="ignore")

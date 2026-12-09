@@ -201,7 +201,7 @@ func TestListClearedAlarmFirings(t *testing.T) {
 	require.NotNil(t, e.EndsAt)
 	assert.Equal(t, historyBase.Add(4*time.Minute), *e.EndsAt)
 	assert.Empty(t, e.OngoingScope)
-	assert.Equal(t, "true", e.Labels[RecordOnlyLabel])
+	assert.Equal(t, "true", e.Labels[providers.RecordOnlyLabel])
 	assert.Equal(t, "reason for ALARM at 1", e.Description, "the reason it fired with, not its current one")
 	assert.Equal(t, "i-0abc", e.ResourceId)
 	assert.Equal(t, "ALARM", e.Raw["stateValue"], "evidence shows the alarm as it fired")

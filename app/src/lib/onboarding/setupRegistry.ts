@@ -58,6 +58,7 @@ export const METRICS_PROVIDERS: OnboardingProviderDef[] = [
   { route: 'AZURE_APP_INSIGHTS', label: 'Azure App Insights', types: ['azure_app_insights'] },
   { route: 'CHRONOSPHERE', label: 'Chronosphere', types: ['chronosphere'], cloudCapable: true },
   { route: 'ORION', label: 'SolarWinds Platform (Orion)', types: ['orion'] },
+  { route: 'SCIENCELOGIC', label: 'ScienceLogic SL1', types: ['sciencelogic'] },
   { route: 'ES', label: 'Elasticsearch', types: ['es'], cloudCapable: true },
   { route: 'SOLARWINDS', label: 'SolarWinds', types: ['solarwinds'], cloudCapable: true },
   { route: 'CUBEAPM', label: 'CubeAPM', types: ['cubeapm'] },
@@ -130,6 +131,7 @@ export const ALERT_PROVIDERS: OnboardingProviderDef[] = [
   { route: 'SERVICENOW_WEBHOOK', label: 'ServiceNow', types: ['servicenow_webhook'] },
   { route: 'SOLARWINDS_WEBHOOK', label: 'SolarWinds', types: ['solarwinds_webhook'] },
   { route: 'ORION_WEBHOOK', label: 'SolarWinds Platform (Orion)', types: ['orion_webhook'] },
+  { route: 'SCIENCELOGIC_WEBHOOK', label: 'ScienceLogic SL1', types: ['sciencelogic_webhook'] },
   { route: 'ELASTICSEARCH_WEBHOOK', label: 'Elasticsearch', types: ['elasticsearch_webhook'] },
   { route: 'EVENT_WEBHOOK', label: 'Event webhook', types: ['event_webhook'] },
 ];
@@ -166,7 +168,7 @@ export const REGISTRY_PANELS: RegistryPanel[] = [
   {
     id: 'accounts',
     title: 'Accounts and clusters',
-    sub: 'What you want watched',
+    sub: 'Every finding, cost and investigation is scoped to an account.',
     tier: 'essential',
     tagTier: true,
     anyOf: true,
@@ -176,7 +178,7 @@ export const REGISTRY_PANELS: RegistryPanel[] = [
   {
     id: 'telemetry',
     title: 'Telemetry',
-    sub: 'The evidence every investigation reads',
+    sub: 'Metrics or logs is enough to start; traces add latency detail.',
     tier: 'essential',
     anyOf: true,
     items: ['metrics', 'logs', 'traces'],
@@ -184,14 +186,14 @@ export const REGISTRY_PANELS: RegistryPanel[] = [
   {
     id: 'triggers',
     title: 'Alerts and deployments',
-    sub: 'What tells us something happened, and what changed',
+    sub: 'Alerts start investigations instantly; repos name the deploy that caused them.',
     tier: 'recommended',
     items: ['alerts', 'repo'],
   },
   {
     id: 'ai',
     title: 'AI',
-    sub: 'The model your agents think with',
+    sub: 'AI features stay off until you add an LLM key or gateway.',
     tier: 'essential',
     anyOf: true,
     items: ['llm', 'gateway', 'mcp'],
@@ -199,15 +201,15 @@ export const REGISTRY_PANELS: RegistryPanel[] = [
   {
     id: 'smarter',
     title: 'Make your AI agents smarter',
-    sub: 'What your agents know about this environment',
-    tier: 'essential',
+    sub: 'Teach agents your runbooks and owners so answers fit your environment.',
+    tier: 'recommended',
     needs: 'ai',
     items: ['skills', 'prefs', 'rules'],
   },
   {
     id: 'delivery',
     title: 'Notifications and ticketing',
-    sub: 'Where findings reach your team, and become tracked work',
+    sub: 'Reply to findings in Slack or Teams; tickets get the root cause.',
     tier: 'recommended',
     items: ['chat', 'ticket'],
   },
@@ -263,7 +265,7 @@ export const ITEMS: Record<string, OnboardingItemDef> = {
       ['Effort', 'About 2 minutes. The endpoint and a read-only token.'],
     ],
     impact: [
-      ['Query Logs', 'No source to query — the tab is inert.'],
+      ['Query Logs', 'No source to query - the tab is inert.'],
       ['Recent Errors', 'Nothing to group errors from.'],
       ['Root cause', 'Reduced to events alone.'],
     ],
@@ -304,7 +306,7 @@ export const ITEMS: Record<string, OnboardingItemDef> = {
     unlocks: ['Automated root-cause analysis', 'Ask {Assistant}', 'Runbook and remediation suggestions', 'Incident summaries'],
     impact: [
       ['Investigations', 'Every automated investigation returns nothing.'],
-      ['Ask {Assistant}', 'The assistant cannot answer — it has no model behind it.'],
+      ['Ask {Assistant}', 'The assistant cannot answer - it has no model behind it.'],
       ['Auto-pilot', 'Cannot propose or run a remediation.'],
       ['Incident summaries', 'Stay unwritten.'],
     ],
@@ -353,7 +355,7 @@ export const ITEMS: Record<string, OnboardingItemDef> = {
     direct: true,
     modules: ['ts', 'cost', 'ops', 'k8s'],
     purpose: 'Used by every agent to apply your runbooks and naming instead of generic advice.',
-    why: 'An LLM with no environment context answers from a plausible guess. Skills are how you tell it once what "prod" means here, who owns what, and which fix actually worked — instead of repeating it every time you ask.',
+    why: 'An LLM with no environment context answers from a plausible guess. Skills are how you tell it once what "prod" means here, who owns what, and which fix actually worked - instead of repeating it every time you ask.',
     meta: [
       ['When', 'Straight after the LLM. This is the single biggest difference between a generic answer and a useful one.'],
       ['Effort', 'A few minutes. Open AI & Tools from the nav rail, go to Knowledge → Knowledge Base, and add a source.'],
@@ -423,7 +425,7 @@ export const ITEMS: Record<string, OnboardingItemDef> = {
     required: true,
     modules: ['ops', 'ts'],
     purpose: 'Used by every module to deliver findings where your team already is.',
-    why: 'On-call lives in chat. Delivering findings there — and answering back from the same thread — is where most of the day-to-day value lands.',
+    why: 'On-call lives in chat. Delivering findings there - and answering back from the same thread - is where most of the day-to-day value lands.',
     meta: [
       ['When', 'Your team has a Slack, Teams, Google Chat or Discord workspace. Almost everyone does.'],
       ['Effort', 'About 1 minute. One approval in your workspace, nothing to copy or paste.'],
@@ -468,7 +470,7 @@ export const ITEMS: Record<string, OnboardingItemDef> = {
       ['When', 'You already run Alertmanager, Datadog, PagerDuty or similar. If nothing pages your team today, skip it until something does.'],
       [
         'Effort',
-        'About 3 minutes. We give you a URL to paste into your alert tool — no credentials of yours leave your side, because the traffic is inbound.',
+        'About 3 minutes. We give you a URL to paste into your alert tool - no credentials of yours leave your side, because the traffic is inbound.',
       ],
     ],
     unlocks: ['Auto-investigation on alert', 'Alert-to-incident grouping', 'Triage rules'],

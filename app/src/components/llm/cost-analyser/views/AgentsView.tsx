@@ -34,7 +34,7 @@ import FilterDropdown from '@ui/FilterDropdown';
 import HeaderLabel from '../components/HeaderLabel';
 import SectionHeader from '../components/Section';
 import AgentLatencyBars from '../components/AgentLatencyBars';
-import { fmtTokens } from '../format';
+import { costDigits, fmtTokens } from '../format';
 import { makeSeverity, SeverityCell, type Severity } from '../components/severity';
 import { listAgentCosts, type AgentCallRow, type AgentLatencyProfile, type AgentLatencyPercentile, type AgentSortBy } from '@api1/ai-cost';
 import type { CostFilters } from '../types';
@@ -202,7 +202,7 @@ function toRow(r: AgentCallRow, onSelectRun: AgentsViewProps['onSelectRun'], cos
       component: (
         <Box sx={{ display: 'inline-flex', justifyContent: 'flex-end', width: '100%' }}>
           <SeverityCell severity={costSev(r.cost_usd)} metric='cost'>
-            <CostCallout value={r.cost_usd} size='sm' tone='neutral' fractionDigits={3} />
+            <CostCallout value={r.cost_usd} size='sm' tone='neutral' fractionDigits={costDigits(r.cost_usd)} />
           </SeverityCell>
         </Box>
       ),

@@ -236,7 +236,7 @@ test.describe("Optimize Resolutions", () => {
   );
 
   test(
-    "Optimize Resolutions - click a resolution row, verify the detail panel opens carrying the row's status message or applied changes, close it, verify the panel is gone and the listing is still on screen",
+    "Optimize Resolutions - click a resolution row, verify the detail panel opens showing that row's status (and the retry bar when it failed), close it, verify the panel is gone and the listing is still on screen",
     { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       const locators = await openResolutionsTab(page);
@@ -251,13 +251,18 @@ test.describe("Optimize Resolutions", () => {
         return;
       }
 
+      // The Status cell holds the status label, then any status message on later lines.
+      const rowStatus = (await locators.statusCellAt(0).innerText()).split("\n")[0].trim();
+      expect(rowStatus, "the first row's Status cell rendered empty").not.toBe("");
+
       await parkCursor(page);
       await openFirstResolutionPanel(locators);
 
       await test.step("The panel carries the resolution's own detail, not an empty shell", async () => {
-        // A resolution renders an action bar in every state; the applied-changes table only
-        // where the attempt produced a diff. Either proves the panel bound to a record.
-        await expect(locators.detailActionBar.or(locators.detailAppliedChanges).first()).toBeVisible({ timeout: 30000 });
+        // Every resolution's panel names its status; only a Failed one has the retry bar, and
+        // only an applied change has a diff, so the status is what every row can prove.
+        await expect(locators.detailPanel).toContainText(rowStatus, { timeout: 30000 });
+        if (rowStatus === "Failed") await expect(locators.detailActionBar).toBeVisible();
       });
 
       await parkCursor(page);

@@ -20,6 +20,7 @@ export interface ServerBrandingData {
   faviconUrl?: string;
   title?: string;
   assistantName?: string;
+  bCortexName?: string;
   nubiIconUrl?: string;
   nubiIconLightUrl?: string;
   signinImageUrl?: string;

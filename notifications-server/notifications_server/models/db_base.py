@@ -2,10 +2,6 @@ from sqlalchemy.orm import sessionmaker, scoped_session
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 
 
-def should_retry():
-    return True
-
-
 class BaseDB:
     def __init__(self):
         self._engine = None

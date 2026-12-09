@@ -83,6 +83,9 @@ func normalizeDeclaredTier(kv string) string {
 	}
 	v = strings.ToLower(strings.TrimSpace(v))
 	switch {
+	// Negations first, or the Contains below would read "non-critical" as critical.
+	case isNegatedCritical(v):
+		return CriticalityLow
 	case strings.Contains(v, "critical") || v == "tier-0" || v == "tier0" || v == "p0" || v == "gold":
 		return CriticalityCritical
 	case v == "high" || v == "tier-1" || v == "tier1" || v == "p1" || v == "silver":
@@ -93,6 +96,30 @@ func normalizeDeclaredTier(kv string) string {
 		return CriticalityLow
 	}
 	return ""
+}
+
+// negationSeparators splits a label value into words, so "non-mission-critical" reads as
+// [non mission critical].
+var negationSeparators = strings.NewReplacer("-", " ", "_", " ", ".", " ")
+
+// negationPrefixes are leading words (or prefixes glued to "critical") that turn a "critical"
+// label into its opposite.
+var negationPrefixes = []string{"non", "not", "un", "less", "semi"}
+
+// isNegatedCritical reports label values such as "non-critical", "not.critical", "uncritical",
+// "semi_critical" or "non-mission-critical", which state the workload is NOT critical.
+func isNegatedCritical(v string) bool {
+	words := strings.Fields(negationSeparators.Replace(v))
+	if len(words) == 0 || !strings.Contains(v, "critical") {
+		return false
+	}
+	first := words[0]
+	for _, p := range negationPrefixes {
+		if first == p || strings.HasPrefix(first, p+"critical") {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveWorkloadCriticality reads the persisted criticality for a workload by its resource id.

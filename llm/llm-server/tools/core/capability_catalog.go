@@ -108,7 +108,7 @@ var capabilityScopeTable = map[string]CapabilityScope{
 	// ceiling of the tools in their GetSupportedTools (verified in source, not
 	// inferred from names). A read-only exemption is deliberately not modelled
 	// yet: it needs a reviewer to consume it and a code-level enforcement point.
-	//   agents/agent_log.go        -> includes shell_execute (pass_through above)
+	//   agents/agent_logs.go       -> includes shell_execute (pass_through above)
 	//   agents/agent_events.go     -> includes EventsExecuteTool (free-text SQL)
 	//   agents/agent_prometheus.go -> includes PrometheusExecuteTool (free-text PromQL)
 	"logs":       CapabilityScopePassThrough,
@@ -259,6 +259,8 @@ var capabilityScopeTable = map[string]CapabilityScope{
 	"nudgebee_integration_get_status":         CapabilityScopeNarrow,
 	"nudgebee_integrations_count":             CapabilityScopeNarrow,
 	"nudgebee_integrations_list":              CapabilityScopeNarrow,
+	"nudgebee_notification_deliveries_list":   CapabilityScopeNarrow,
+	"nudgebee_notification_rules_list":        CapabilityScopeNarrow,
 	"propose_recommendation_apply":            CapabilityScopeNarrow,
 	"recommendation_record_ticket_resolution": CapabilityScopeNarrow,
 	"recommendation_set_dismissal":            CapabilityScopeNarrow,
@@ -318,7 +320,6 @@ var capabilityScopeTable = map[string]CapabilityScope{
 	"datadog_traces":             CapabilityScopePassThrough,
 	"delegate_agent":             CapabilityScopePassThrough,
 	"elastic_search_metrics":     CapabilityScopePassThrough,
-	"fetch_logs":                 CapabilityScopePassThrough,
 	"fetch_logs_direct":          CapabilityScopePassThrough,
 	"finops":                     CapabilityScopePassThrough,
 	"github":                     CapabilityScopePassThrough,
@@ -329,6 +330,7 @@ var capabilityScopeTable = map[string]CapabilityScope{
 	"oracle":                     CapabilityScopePassThrough,
 	"postgres":                   CapabilityScopePassThrough,
 	"prompt_refinement":          CapabilityScopePassThrough,
+	"sciencelogic_metrics":       CapabilityScopePassThrough,
 	"security":                   CapabilityScopePassThrough,
 	"server":                     CapabilityScopePassThrough,
 	"signoz_logs":                CapabilityScopePassThrough,

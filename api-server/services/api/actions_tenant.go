@@ -30,18 +30,18 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		resp, err := tenant.CreateTenant(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -71,13 +71,13 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -105,7 +105,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -121,12 +121,12 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -153,7 +153,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -169,13 +169,13 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -203,7 +203,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -219,13 +219,13 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -253,7 +253,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -269,13 +269,13 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -303,7 +303,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -319,13 +319,13 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -353,7 +353,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -365,13 +365,13 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		err = common.UnmarshalMapToStruct(tenantRequest, &request)
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -399,7 +399,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -424,13 +424,13 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		err = common.UnmarshalMapToStruct(tenantRequest, &request)
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -458,7 +458,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -470,13 +470,13 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		err = common.UnmarshalMapToStruct(tenantRequest, &request)
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -504,7 +504,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -514,13 +514,13 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.TenantUpdateNameRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -545,7 +545,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -554,12 +554,12 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.TenantAttributeDeleteRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -584,7 +584,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -593,12 +593,12 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.FeatureFlagUpsertRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -623,7 +623,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -632,12 +632,12 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.UserGroupCreateRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		// A rejected create has no id yet; fall back to the name (or a sentinel,
@@ -669,7 +669,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent.EventTarget = resp.Id
@@ -679,12 +679,12 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.UserGroupUpdateRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -709,7 +709,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -718,12 +718,12 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.IntegrationUpdateStatusByPkRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -748,7 +748,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -757,12 +757,12 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.NotificationRuleDeleteRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -787,7 +787,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		notifyRulesCacheInvalidate(ctx.GetSecurityContext().GetTenantId())
@@ -797,12 +797,12 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.NotificationChannelMappingCreateRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -827,7 +827,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent.EventTarget = resp.Id
@@ -837,12 +837,12 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.NotificationChannelMappingDeleteRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -867,7 +867,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -876,12 +876,12 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.NotificationChannelMappingUpdateRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -906,7 +906,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -915,12 +915,12 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.ApplicationGroupCreateRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		// A rejected create has no id yet; fall back to the name (or a sentinel,
@@ -952,7 +952,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent.EventTarget = resp.Id
@@ -962,12 +962,12 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.ApplicationGroupUpdateRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -992,7 +992,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -1001,12 +1001,12 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.CloudResourceAttributesUpsertRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		auditEvent := audit.Audit{
@@ -1031,7 +1031,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}()
 		if err != nil {
 			auditEvent.EventStatus = audit.EventStatusFailure
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -1040,17 +1040,17 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.TenantOnboardingDeleteByUsernameRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := tenant.DeleteTenantOnboardingByUsername(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -1073,17 +1073,17 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.TenantOnboardingInsertRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := tenant.InsertTenantOnboarding(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -1106,17 +1106,17 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.TenantOnboardingUpdateStatusRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		resp, err := tenant.UpdateTenantOnboardingStatus(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, resp)
@@ -1139,17 +1139,17 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		var request tenant.TenantOnboardingGetByTokenRequest
 		err := common.UnmarshalMapToStruct(tenantRequest, &request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		records, err := tenant.GetTenantOnboardingByToken(ctx, request)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, records)
@@ -1157,7 +1157,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 	case "tenant_list_all":
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		// Listing is a read operation — accept full and readonly super admins.
@@ -1169,7 +1169,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		}
 		tenants, err := tenant.ListTenants(ctx)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		c.JSON(200, tenants)
@@ -1180,13 +1180,13 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		err = common.UnmarshalMapToStruct(tenantRequest, &request)
 
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
 		ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 		if err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 
@@ -1214,7 +1214,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 		// accounts ahead of it were already gone.
 		for _, accountId := range accountIds {
 			if err := account.CheckAccountDeletable(accountId); err != nil {
-				c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+				RespondError(c, err)
 				return
 			}
 		}
@@ -1248,7 +1248,7 @@ func handleTenantAction(actionPayload *ActionRequest, c *gin.Context, tracer *tr
 					"error", err,
 				)
 			}
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 

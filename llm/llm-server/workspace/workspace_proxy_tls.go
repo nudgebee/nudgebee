@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,9 +32,22 @@ const (
 	workspaceProxyLeafValid = 90 * 24 * time.Hour
 )
 
+// ScmInterceptedHosts are the GitHub and GitLab hosts the workspace proxy
+// opens to add the integration's credential, by provider (#41852). The CA is
+// allowed to sign these names and the proxy's own, nothing else.
+var ScmInterceptedHosts = map[string]string{
+	"api.github.com":            ScmProviderGithub,
+	"github.com":                ScmProviderGithub,
+	"uploads.github.com":        ScmProviderGithub,
+	"codeload.github.com":       ScmProviderGithub,
+	"raw.githubusercontent.com": ScmProviderGithub,
+	"gitlab.com":                ScmProviderGitlab,
+}
+
 // WorkspaceProxyCertificates returns the certificate source for the
-// workspace proxy's TLS port: a certificate for WorkspaceProxyTLSHost signed by
-// the proxy's own CA. The CA
+// workspace proxy's TLS port: a certificate for WorkspaceProxyTLSHost, or for
+// an intercepted host when the client asks for one, signed by the proxy's own
+// CA. The CA
 // lives in a Secret in the workspace namespace, created by the first replica
 // that needs it (create, or read it if another replica won the race);
 // workspace pods mount only its public certificate. Each replica signs its
@@ -41,7 +55,7 @@ const (
 // serve its own name and a long-running replica never serves an expired one.
 func WorkspaceProxyCertificates(ctx context.Context) (func(*tls.ClientHelloInfo) (*tls.Certificate, error), error) {
 	names := workspaceProxyNames(workspaceProxyHostname())
-	caCert, caKey, err := loadOrCreateWorkspaceProxyCA(ctx, names)
+	caCert, caKey, err := loadOrCreateWorkspaceProxyCA(ctx, workspaceProxyCANames(names))
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +67,30 @@ func WorkspaceProxyCertificates(ctx context.Context) (func(*tls.ClientHelloInfo)
 	if err := verifyWorkspaceProxyLeaf(caCert, cert, names[0]); err != nil {
 		return nil, err
 	}
-	return func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return src.current(time.Now()) }, nil
+	github, err := src.forHost("api.github.com", time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyWorkspaceProxyLeaf(caCert, github, "api.github.com"); err != nil {
+		return nil, err
+	}
+	return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if _, ok := ScmInterceptedHosts[strings.ToLower(hello.ServerName)]; ok {
+			return src.forHost(strings.ToLower(hello.ServerName), time.Now())
+		}
+		return src.current(time.Now())
+	}, nil
+}
+
+// workspaceProxyCANames are the names the CA may sign: the proxy's own and
+// the intercepted hosts.
+func workspaceProxyCANames(proxyNames []string) []string {
+	names := slices.Clone(proxyNames)
+	for host := range ScmInterceptedHosts {
+		names = append(names, host)
+	}
+	slices.Sort(names[len(proxyNames):])
+	return names
 }
 
 type workspaceProxyCertSource struct {
@@ -63,6 +100,7 @@ type workspaceProxyCertSource struct {
 	names   []string
 	cert    *tls.Certificate
 	expires time.Time
+	hosts   map[string]*tls.Certificate // intercepted host → certificate
 }
 
 // current returns the certificate, re-signing it a week before it expires.
@@ -77,6 +115,28 @@ func (s *workspaceProxyCertSource) current(now time.Time) (*tls.Certificate, err
 		return nil, err
 	}
 	s.cert, s.expires = cert, now.Add(workspaceProxyLeafValid)
+	return cert, nil
+}
+
+// forHost returns the certificate for an intercepted host, re-signing it a
+// week before it expires.
+func (s *workspaceProxyCertSource) forHost(host string, now time.Time) (*tls.Certificate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cert := s.hosts[host]; cert != nil && now.Before(cert.Leaf.NotAfter.Add(-7*24*time.Hour)) {
+		return cert, nil
+	}
+	cert, err := signWorkspaceProxyLeaf(s.ca, s.caKey, []string{host}, now)
+	if err != nil {
+		return nil, err
+	}
+	if cert.Leaf, err = x509.ParseCertificate(cert.Certificate[0]); err != nil {
+		return nil, fmt.Errorf("workspace proxy tls: leaf cert: %w", err)
+	}
+	if s.hosts == nil {
+		s.hosts = map[string]*tls.Certificate{}
+	}
+	s.hosts[host] = cert
 	return cert, nil
 }
 
@@ -109,7 +169,9 @@ func workspaceProxyNames(host string) []string {
 // from the host: an llm-server reached under another name (a local run against
 // the same cluster) creates its own CA instead of failing on another's.
 func workspaceProxySecretName() string {
-	sum := sha256.Sum256([]byte(strings.ToLower(workspaceProxyHostname())))
+	// "scm-v2" because the CA's allowed names changed when it started
+	// signing the intercepted hosts; an earlier CA cannot sign them.
+	sum := sha256.Sum256([]byte(strings.ToLower(workspaceProxyHostname()) + "|scm-v2"))
 	return "llm-server-workspace-proxy-" + hex.EncodeToString(sum[:])[:10]
 }
 
@@ -263,15 +325,15 @@ func randomSerial() *big.Int {
 func workspaceProxyCAVolume() (corev1.Volume, corev1.VolumeMount) {
 	optional := true
 	return corev1.Volume{
-			Name: "workspace-proxy-ca",
-			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-				SecretName: workspaceProxySecretName(),
-				Items:      []corev1.KeyToPath{{Key: workspaceProxyCAKey, Path: workspaceProxyCAKey}},
-				Optional:   &optional,
-			}},
-		}, corev1.VolumeMount{
-			Name:      "workspace-proxy-ca",
-			MountPath: workspaceProxyCADir,
-			ReadOnly:  true,
-		}
+		Name: "workspace-proxy-ca",
+		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: workspaceProxySecretName(),
+			Items:      []corev1.KeyToPath{{Key: workspaceProxyCAKey, Path: workspaceProxyCAKey}},
+			Optional:   &optional,
+		}},
+	}, corev1.VolumeMount{
+		Name:      "workspace-proxy-ca",
+		MountPath: workspaceProxyCADir,
+		ReadOnly:  true,
+	}
 }

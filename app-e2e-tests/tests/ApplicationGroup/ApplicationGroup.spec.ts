@@ -236,7 +236,7 @@ test.describe("Application Group", () => {
         await expect(locators.eventsTab).toBeVisible();
         await expect(locators.applicationsTab).toBeVisible();
         await expect(locators.summaryTab).toHaveAttribute("aria-selected", "true");
-        await expect(locators.editGroupBtn).toBeVisible();
+        await expect(locators.editGroupBtn, "Edit Application Group is shown to tenant admins only").toBeVisible();
       });
 
       await test.step("Applications is a tab of its own, not a second copy of Summary", async () => {

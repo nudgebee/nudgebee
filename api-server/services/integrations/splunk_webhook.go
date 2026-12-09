@@ -259,9 +259,19 @@ func (m SplunkWebhook) ProcessEventWebook(sc *security.RequestContext, settings 
 		sourceURL = fmt.Sprintf("splunk://search?sid=%s", payload.SID)
 	}
 
+	// RuleId becomes the event's aggregation_key, which is registered as an Event
+	// Type, so it takes the saved-search name for the same reason the fingerprint
+	// does: a per-run SID added an event_rules row on every firing. The SID is used
+	// only when there is no name, and is flagged so it is never registered.
+	ruleID := payload.SearchName
+	if ruleID == "" {
+		ruleID = payload.SID
+		labels[event.LabelUnstableAggregationKey] = "true"
+	}
+
 	investigation := core.EventIncomingWebhookInvestigation{
 		RuleName:    payload.SearchName,
-		RuleId:      payload.SID,
+		RuleId:      ruleID,
 		Fingerprint: fingerprint,
 		Status:      event.EventStatusFiring,
 		Severity:    priority,

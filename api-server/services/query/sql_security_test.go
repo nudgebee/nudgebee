@@ -334,6 +334,33 @@ func TestDateUnit_RejectsUnsafeInput(t *testing.T) {
 	assert.Equal(t, "DATE_TRUNC(created_at, WEEK)", (&bigQueryDialect{}).FuncDateTruncate("week", "created_at"))
 }
 
+func TestDateUnit_SQLInjection(t *testing.T) {
+	payloads := []string{
+		"day', created_at), (select count(*)::text from llm_conversation_tool_calls where parameters::text like '%akia%'), date_trunc('day",
+		"day') || (select credential from user_auths limit 1) || ('",
+		"DAY, created_at) UNION SELECT 1 --",
+		"day'; select pg_sleep(5); --",
+	}
+	dialectsUnderTest := map[string]sqlDialect{
+		"postgres":   &postgresDialect{},
+		"clickhouse": &clickhouseDialect{},
+		"bigquery":   &bigQueryDialect{},
+	}
+	for name, d := range dialectsUnderTest {
+		for _, p := range payloads {
+			out := d.FuncDateTruncate(p, "created_at")
+			assert.NotContains(t, out, "select", "%s leaked payload: %s", name, out)
+			assert.NotContains(t, out, "SELECT", "%s leaked payload: %s", name, out)
+			assert.NotContains(t, out, ";", "%s leaked payload: %s", name, out)
+			assert.Contains(t, strings.ToLower(out), "day", "%s should fall back to day: %s", name, out)
+		}
+	}
+
+	assert.Equal(t, "DATE_TRUNC('month', created_at)", (&postgresDialect{}).FuncDateTruncate("Month", "created_at"))
+	assert.Equal(t, "DATE_TRUNC('hour', created_at)", (&clickhouseDialect{}).FuncDateTruncate("hour", "created_at"))
+	assert.Equal(t, "DATE_TRUNC(created_at, WEEK)", (&bigQueryDialect{}).FuncDateTruncate("week", "created_at"))
+}
+
 func TestGenerateSelectColumnsClause_RejectsInjectedDateUnit(t *testing.T) {
 	tableDef := TableDefinition{
 		Type:   Normal,
@@ -513,4 +540,55 @@ func assertEveryCopyIntact(t *testing.T, query, value string, msgAndArgs ...any)
 	intact := strings.Count(query, "'"+value+"'")
 	assert.Positive(t, intact, msgAndArgs...)
 	assert.Equal(t, strings.Count(query, "'"+value[:1]), intact, msgAndArgs...)
+}
+
+// A json_key column transformation reads one key of a JSON column. The key comes
+// from the request, so it must reach SQL as a quoted literal, and grouping must
+// use the same expression the column selects.
+func TestJSONKeyColumn_QuotesTheKeyAndGroupsOnIt(t *testing.T) {
+	tableDef := TableDefinition{
+		Type:   Aggregate,
+		Source: database.Metastore,
+		Name:   "test_groupings",
+		Columns: map[string]ColumnDefinition{
+			"labels":      {Type: ColumnDefinitionTypeJson, Def: "events.labels"},
+			"event_count": {Type: ColumnDefinitionTypeInt, Def: "count(*)", IsAggregated: true},
+		},
+	}
+	request := QueryRequest{
+		Table:   "test_groupings",
+		Columns: []QueryColumn{{Name: "labels", Expr: "json_key", Args: []string{"tag.app' OR 1=1 --"}}, {Name: "event_count"}},
+		GroupBy: []string{"labels"},
+	}
+
+	selectClause, err := generateSelectColumnsClause(request, tableDef, "", nil)
+	assert.NoError(t, err)
+	assert.Contains(t, selectClause, "cast(events.labels ->> 'tag.app'' OR 1=1 --' as TEXT) AS labels")
+
+	groupClause, err := generateGroupClause(request, tableDef, "", nil)
+	assert.NoError(t, err)
+	assert.Equal(t, "cast(events.labels ->> 'tag.app'' OR 1=1 --' as TEXT)", groupClause)
+
+	// Without the transformation, or on a source that is not Postgres, the
+	// column is the whole JSON value as before.
+	plain, _ := generateSelectColumnsClause(QueryRequest{Columns: []QueryColumn{{Name: "labels"}}}, tableDef, "", nil)
+	assert.Equal(t, "cast(events.labels as TEXT) AS labels", plain)
+	warehouse := tableDef
+	warehouse.Source = database.AgentWarehouse
+	other, _ := generateSelectColumnsClause(request, warehouse, "", nil)
+	assert.NotContains(t, other, "->>")
+
+	// A json_key the expression cannot honour is an error, not the whole column.
+	assert.NoError(t, validateJSONKeyColumns(request, tableDef))
+	assert.Error(t, validateJSONKeyColumns(request, warehouse))
+	for _, args := range [][]string{nil, {""}, {"a", "b"}, {strings.Repeat("k", maxJSONKeyLength+1)}} {
+		bad := request
+		bad.Columns = []QueryColumn{{Name: "labels", Expr: "json_key", Args: args}}
+		assert.Error(t, validateJSONKeyColumns(bad, tableDef), "args %v", args)
+	}
+	onCount := request
+	onCount.Columns = []QueryColumn{{Name: "event_count", Expr: "json_key", Args: []string{"k"}}}
+	assert.Error(t, validateJSONKeyColumns(onCount, tableDef))
+	_, err = GenerateSqlQuery(nil, "", onCount, tableDef)
+	assert.Error(t, err)
 }

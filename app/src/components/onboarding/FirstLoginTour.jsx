@@ -63,7 +63,7 @@ const FirstLoginTour = () => {
     } catch {
       // localStorage unavailable — still run the tour this session.
     }
-    start(APP_TOUR_ID);
+    start(APP_TOUR_ID, { welcomeShown: true });
   };
 
   const handleSnooze = () => {

@@ -96,11 +96,25 @@ func SyncOpenCostSpends(ctx *security.RequestContext, accountIds []string) error
 // pattern in services/account/agent_service.go.
 var serverSideOnConnectInFlight sync.Map // key: account uuid.UUID, value: struct{}
 
+// costServerTimeout bounds one cost-server allocation call, start to last byte.
+// That covers two things: cost-server computing the window an hour at a time
+// (~2-3s per hour on a cluster that starts ~3.5k pods a day, so ~1 minute for a
+// day; a cluster starting 100k+ pods a day has ~30x the pods per hour), and, for
+// the pod response, the batched POSTs to the collector, which run while the body
+// is still being read (~50 batches for 100k pods, each on the 120s client). It is
+// a backstop against a hung call; the run's own deadline is the real bound.
+const costServerTimeout = 2 * time.Hour
+
 // serverSideOnConnectTimeout bounds the detached background context so a hung
 // relay/opencost call can't keep the in-flight guard set forever. A single
-// account runs a handful of HTTP calls (window + node/pod allocation + store),
-// each capped by the 120s client timeout in syncAccountSpends.
-const serverSideOnConnectTimeout = 5 * time.Minute
+// account runs a handful of HTTP calls: the window, two cost-server calls (each
+// capped by costServerTimeout), and the batched stores.
+const serverSideOnConnectTimeout = 45 * time.Minute
+
+// OpenCostSyncDeadline bounds one run of the 6-hourly sync across all accounts,
+// which are processed one at a time. It stays under the 6h schedule so runs never
+// overlap; at ~2-12 minutes per account it covers a few dozen busy clusters.
+const OpenCostSyncDeadline = 5 * time.Hour
 
 // needsServerSideStampQuery reports whether a cloud account is a server-side
 // OpenCost candidate that has not yet been stamped. It mirrors the eligibility
@@ -325,15 +339,26 @@ func syncAccountSpends(ctx *security.RequestContext, client *http.Client, accoun
 		return false, fmt.Errorf("invalid window %q from collector", window)
 	}
 
-	nodeData, err := fetchAllocation(ctx, client, accountId, window, step, "node")
+	// cost-server computes the window an hour at a time, so a busy cluster's day
+	// takes minutes, not seconds; the collector calls keep the short timeout.
+	costClient := &http.Client{Timeout: costServerTimeout, Transport: client.Transport}
+	post := func(start, end int64, node, service json.RawMessage) error {
+		return postOpenCostData(ctx, client, accountId, start, end, node, service)
+	}
+
+	// Nodes are one allocation each, so that response is read whole. Pods are one
+	// allocation per pod that ran in the window, 100k+ a day on a cluster running
+	// CI, so they are streamed straight into batched POSTs.
+	nodeData, err := fetchAllocation(ctx, costClient, accountId, window, step, "node")
 	if err != nil {
 		return false, fmt.Errorf("fetch node allocation: %w", err)
 	}
-	serviceData, err := fetchAllocation(ctx, client, accountId, window, step, "namespace,pod")
+	poster := newSpendPoster(startDate, endDate, nodeData, post)
+	pods, err := streamAllocation(ctx, costClient, accountId, window, step, "namespace,pod", poster.add)
 	if err != nil {
 		return false, fmt.Errorf("fetch pod allocation: %w", err)
 	}
-	if isEmptyAllocation(nodeData) && isEmptyAllocation(serviceData) {
+	if isEmptyAllocation(nodeData) && pods == 0 {
 		// OpenCost reads each cluster's metrics through relay-server's /prometheus
 		// facade. A cluster whose agent has no prometheus_url configured — one that
 		// ships to Elasticsearch instead — has nothing there to read, so OpenCost
@@ -361,10 +386,13 @@ func syncAccountSpends(ctx *security.RequestContext, client *http.Client, accoun
 		ctx.GetLogger().Warn("opencost spend sync: OpenCost returned nothing, using inventory-based allocation",
 			"account_id", accountId, "window", window,
 			"note", "requests-based; excludes storage, network egress, GPU and load balancer cost")
-		nodeData, serviceData = invNode, invService
+		poster = newSpendPoster(startDate, endDate, invNode, post)
+		if _, err := forEachAllocation(invService, poster.add); err != nil {
+			return false, fmt.Errorf("store inventory allocation: %w", err)
+		}
 	}
 
-	if err := postOpenCostData(ctx, client, accountId, startDate, endDate, nodeData, serviceData); err != nil {
+	if _, err := poster.finish(); err != nil {
 		return false, fmt.Errorf("store allocation: %w", err)
 	}
 	ctx.GetLogger().Info("opencost spend sync: stored allocations",

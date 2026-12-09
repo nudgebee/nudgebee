@@ -425,19 +425,20 @@ func renderSearchToolsOutput(matched []searchToolCandidate) string {
 	return b.String()
 }
 
-// renderSearchToolsOverflow says how many more tools of each MCP integration
-// matched than the result cap let through, so the model can narrow its query
-// to the integration instead of concluding the tool does not exist. Empty when
-// none were cut. Integrations are sorted for stable output.
+// renderSearchToolsOverflow says how many more capabilities matched than the
+// result cap let through — per MCP integration, and in total for built-in tools
+// and agents — so the model can narrow its query instead of concluding the
+// capability does not exist. Empty when none were cut. Integrations are sorted
+// for stable output.
 func renderSearchToolsOverflow(cut []searchToolCandidate) string {
 	counts := map[string]int{}
+	other := 0
 	for _, c := range cut {
 		if c.integration != "" {
 			counts[c.integration]++
+		} else {
+			other++
 		}
-	}
-	if len(counts) == 0 {
-		return ""
 	}
 	names := make([]string, 0, len(counts))
 	for n := range counts {
@@ -447,6 +448,9 @@ func renderSearchToolsOverflow(cut []searchToolCandidate) string {
 	var b strings.Builder
 	for _, n := range names {
 		fmt.Fprintf(&b, "\n%d more %s tools matched but are not shown — refine the query, e.g. `%s <what you need>`.", counts[n], n, n)
+	}
+	if other > 0 {
+		fmt.Fprintf(&b, "\n%d more built-in tools and agents matched but are not shown (the result keeps the top %d) — refine the query with more specific terms.", other, searchToolsMaxResults)
 	}
 	return b.String()
 }

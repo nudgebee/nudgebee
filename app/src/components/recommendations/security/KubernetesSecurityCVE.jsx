@@ -162,6 +162,7 @@ const KubernetesSecurityCVE = (props) => {
                       status: props?.query.status,
                     }}
                     disableInfographic
+                    embeddedInAggregateView
                   />
                 );
               },

@@ -412,6 +412,21 @@ func TestExtractTraceServiceSet(t *testing.T) {
 	assert.Len(t, got, 3, "distinct service names only; duplicates / spans without a name are dropped")
 }
 
+// TestExtractTraceServiceSet_SlowestRequestsMode reads the evidence the trace
+// auto-action writes for an event with no error spans once it leads with the
+// slowest requests.
+func TestExtractTraceServiceSet_SlowestRequestsMode(t *testing.T) {
+	spansJSON := `{"data":[{"service_name":"checkout"},{"service_name":"product-catalog"}]}`
+	evidencesJSON := `[{"type":"json","format":"json",` +
+		`"metadata":{"query":{"mode":"slowest_requests_plus_recent_sample","workload_name":"checkout"}},` +
+		`"data":` + strconv.Quote(spansJSON) + `}]`
+	var ev models.Json
+	require.NoError(t, ev.Scan([]byte(evidencesJSON)))
+
+	got := extractTraceServiceSet(&models.Event{Id: "e1", Evidences: &ev})
+	assert.Equal(t, map[string]bool{"checkout": true, "product-catalog": true}, got)
+}
+
 // TestExtractTraceServiceSet_NoTraceEvidence returns nil when the event's
 // evidences contain no trace entry (only config-diff, or empty). This is the
 // common case for configuration_change events.

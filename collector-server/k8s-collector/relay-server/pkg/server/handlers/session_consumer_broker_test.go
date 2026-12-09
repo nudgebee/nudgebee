@@ -194,7 +194,9 @@ func startSessionWith(t *testing.T, proxy *brokerProxy, handle func(ch *amqp.Cha
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		if err := <-done; err != nil && err != context.Canceled {
+			t.Errorf("consumeSessionQueue did not shut down cleanly: %v", err)
+		}
 		rawAmqp(t, func(ch *amqp.Channel) error {
 			_, _ = ch.QueueDelete(s.queue, false, false, false)
 			_, _ = ch.QueueDelete(s.queue+".dlq", false, false, false)

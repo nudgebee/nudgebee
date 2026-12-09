@@ -24,7 +24,8 @@ jest.mock('@context/NubiGlobalChatContext', () => ({
 }));
 
 jest.mock('@hooks/useTenantBranding', () => ({
-  DEFAULT_TITLE: 'Assistant',
+  toAssistantLabel: (name: string) => name,
+  useBrandingConfig: () => ({ assistantName: 'Assistant' }),
   getNubiIconUrl: () => 'icon.svg',
 }));
 

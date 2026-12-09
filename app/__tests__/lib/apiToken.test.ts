@@ -25,6 +25,7 @@ jest.mock('@lib/UserService', () => ({
 
 import {
   API_TOKEN_PREFIX,
+  AuthUnavailableError,
   authenticateApiToken,
   buildSessionUser,
   createBearerSession,
@@ -266,9 +267,9 @@ describe('authenticateApiToken', () => {
     expect(auth?.jwt).not.toHaveProperty('tokenScopes');
   });
 
-  it('fails closed when the metastore lookup errors', async () => {
+  it('throws AuthUnavailableError when the metastore lookup errors, so gateways answer 503 not 401', async () => {
     mockLookup.mockResolvedValue({ errors: [{ message: 'boom' }] });
-    expect(await authenticateApiToken(RAW_TOKEN)).toBeNull();
+    await expect(authenticateApiToken(RAW_TOKEN)).rejects.toBeInstanceOf(AuthUnavailableError);
   });
 
   it('serves a repeat call from cache instead of hitting the metastore again', async () => {

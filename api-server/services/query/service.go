@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"nudgebee/services/common"
+	"nudgebee/services/config"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 	"slices"
@@ -113,6 +114,7 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 					} else {
 						query.Where.And = append(query.Where.And, accountScopeClause(accountIdColumnName, accountIds, tableDef.TenantWideReadable))
 					}
+					accountScope = withExtraAccountScope(accountScope, tableDef, accountIds, context.GetSecurityContext().GetUserId())
 				} else if slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_K8S_NAMESPACE_ADMIN_ROLE) || slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_K8S_NAMESPACE_READ_ADMIN_ROLE) {
 					accountIds := context.GetSecurityContext().ListAccountIds()
 					if tableDef.AccountScope != nil {
@@ -120,6 +122,7 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 					} else {
 						query.Where.And = append(query.Where.And, accountScopeClause(accountIdColumnName, accountIds, tableDef.TenantWideReadable))
 					}
+					accountScope = withExtraAccountScope(accountScope, tableDef, accountIds, context.GetSecurityContext().GetUserId())
 
 					queryWithNamespace, queryResponse, err := updateQueryWithNamespace(context, tableDef, query, context, startTime, accountIdColumnName, accountIds)
 					if err != nil {
@@ -146,6 +149,7 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 							},
 						})
 					}
+					accountScope = withExtraAccountScope(accountScope, tableDef, scopedAccountIds, context.GetSecurityContext().GetUserId())
 				} else {
 					return QueryResponse{
 						Errors: []common.Error{
@@ -276,6 +280,9 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 	hasMore := len(rowsMap) > effectiveLimit
 	if hasMore {
 		rowsMap = rowsMap[:effectiveLimit]
+	}
+	if tableDef.TransformRows != nil {
+		rowsMap = tableDef.TransformRows(context, rowsMap)
 	}
 	return QueryResponse{
 		Rows:            rowsMap,
@@ -433,6 +440,24 @@ func tableAccountScope(tableDef TableDefinition, accountIds []string) string {
 		return "FALSE"
 	}
 	return tableDef.AccountScope(accountIds, dialect.QuoteLiteral)
+}
+
+// withExtraAccountScope ANDs a table's ExtraAccountScope predicate for the
+// caller's accounts into accountScope, while
+// feature_conversation_target_visibility_enabled is on. No accounts means no
+// rows.
+func withExtraAccountScope(accountScope string, tableDef TableDefinition, accountIds []string, userId string) string {
+	if tableDef.ExtraAccountScope == nil || !config.Config.FeatureConversationTargetVisibilityEnabled {
+		return accountScope
+	}
+	extra := "FALSE"
+	if dialect := getDialect(tableDef.Source); dialect != nil && len(accountIds) > 0 {
+		extra = tableDef.ExtraAccountScope(accountIds, userId, dialect.QuoteLiteral)
+	}
+	if accountScope == "" {
+		return extra
+	}
+	return "(" + accountScope + ") AND (" + extra + ")"
 }
 
 func scopedInClause(column string, ids []string) QueryWhereClause {

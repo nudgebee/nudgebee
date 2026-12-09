@@ -53,7 +53,24 @@ func TestReadOnlyRunRefusesWriteWithoutPrompt(t *testing.T) {
 	assert.Equal(t, ToolStatusFailure, step.Status)
 	assert.Contains(t, step.Observation, "read-only investigation")
 	assert.Contains(t, step.Observation, "redis-cli INFO")
+	assert.Contains(t, step.Observation, "`gh api --method GET` when passing `-f`/`-F` fields")
 	assert.Contains(t, step.Observation, "Not checked (needs write access)")
+}
+
+// A write under a read-only agent is refused as a step naming the agent, with
+// no approval prompt, and the run is not marked read-only: the agent can still
+// ask the person questions. The first read-only agent in a run stays named, so
+// a sub-agent it calls cannot lift the flag.
+func TestReadOnlyAgentRefusesWrite(t *testing.T) {
+	executor, nameToTool, action, _ := readOnlyWriteExecutor(t)
+	executor.ctx = withReadOnlyAgent(security.NewRequestContextForSuperAdmin(), "triage_helper")
+	step, finish, err := executor.doAction(nameToTool, action, "")
+	require.NoError(t, err)
+	assert.Nil(t, finish, "no approval prompt and no end of run")
+	assert.Equal(t, ToolStatusFailure, step.Status)
+	assert.Contains(t, step.Observation, "triage_helper is set to read-only")
+	assert.False(t, IsReadOnlyRun(executor.ctx))
+	assert.Equal(t, "triage_helper", readOnlyAgentOf(withReadOnlyAgent(executor.ctx, "k8s_orchestrator")))
 }
 
 // Later refusals in the same run tell the model to stop trying writes.

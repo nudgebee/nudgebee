@@ -8,6 +8,30 @@ jest.mock('@lib/HttpService', () => ({
 
 const mockQuery = queryGraphQL as jest.Mock;
 
+// Spend comes from spend_windows_v2 (operation SpendWindows); everything else
+// from the CloudAccountsOverview rollup. Route each to its own fixture.
+const respond = (overview: Record<string, unknown>, spendRows: unknown[] = []) =>
+  mockQuery.mockImplementation((_query: string, operationName: string) =>
+    Promise.resolve(operationName === 'SpendWindows' ? { data: { data: { spend_windows_v2: { rows: spendRows } } } } : { data: { data: overview } })
+  );
+
+const spendRow = (overrides: Record<string, unknown>) => ({
+  account_id: 'a1',
+  currency_type: 'USD',
+  data_through: '2026-10-25',
+  mtd_spend: 0,
+  mtd_charges: 0,
+  mtd_adjustments: 0,
+  mtd_credits: 0,
+  lm_same_period_spend: 0,
+  lm_full_spend: 0,
+  ytd_spend: 0,
+  run_rate_daily: null,
+  projected_month_end: null,
+  change_vs_same_period_pct: null,
+  ...overrides,
+});
+
 // These two rollups are what makes the Account Overview page one request per
 // provider family rather than one per account, so the row -> summary folding is
 // the part worth pinning: the query engine returns one row per (account_id,
@@ -21,27 +45,25 @@ describe('apiOverview.listCloudAccountSummaries', () => {
   });
 
   it('folds grouped rows onto their account and zero-fills accounts with no data', async () => {
-    mockQuery.mockResolvedValue({
-      data: {
-        data: {
-          mtd: { rows: [{ account_id: 'a1', spend_amount: 100, currency_type: 'USD' }] },
-          prev_month: { rows: [{ account_id: 'a1', spend_amount: 240, currency_type: 'USD' }] },
-          ytd: { rows: [{ account_id: 'a1', spend_amount: 900, currency_type: 'USD' }] },
-          recommendations: { rows: [{ account_id: 'a1', count: 4, sum_estimated_savings: 30 }] },
-          resources: { rows: [{ account_id: 'a1', count: 12 }] },
-          alerts: { rows: [{ account_id: 'a1', event_count: 3 }] },
-        },
+    respond(
+      {
+        recommendations: { rows: [{ account_id: 'a1', count: 4, sum_estimated_savings: 30 }] },
+        resources: { rows: [{ account_id: 'a1', count: 12 }] },
+        alerts: { rows: [{ account_id: 'a1', event_count: 3 }] },
       },
-    });
+      [spendRow({ mtd_spend: 100, lm_full_spend: 240, ytd_spend: 900, projected_month_end: 124 })]
+    );
 
     const summaries = await apiOverview.listCloudAccountSummaries(['a1', 'a2']);
 
     expect(summaries.a1).toEqual({
       accountId: 'a1',
       currency: 'USD',
+      dataThrough: '2026-10-25',
       mtdSpend: 100,
       lastMonthSpend: 240,
       ytdSpend: 900,
+      projectedMonthEnd: 124,
       resourceCount: 12,
       recommendationCount: 4,
       estimatedSavings: 30,
@@ -52,28 +74,16 @@ describe('apiOverview.listCloudAccountSummaries', () => {
     expect(summaries.a2).toMatchObject({ accountId: 'a2', mtdSpend: 0, resourceCount: 0, alertCount: 0 });
   });
 
-  it('sums multi-currency spend rows for the same account', async () => {
-    mockQuery.mockResolvedValue({
-      data: {
-        data: {
-          mtd: {
-            rows: [
-              { account_id: 'a1', spend_amount: 100, currency_type: 'USD' },
-              { account_id: 'a1', spend_amount: 25, currency_type: 'EUR' },
-            ],
-          },
-        },
-      },
-    });
+  // A card shows one currency; adding USD and EUR into one figure was wrong.
+  it('shows the currency an account spends most in, without adding currencies together', async () => {
+    respond({}, [spendRow({ mtd_spend: 100 }), spendRow({ currency_type: 'EUR', mtd_spend: 25 })]);
 
     const summaries = await apiOverview.listCloudAccountSummaries(['a1']);
-    expect(summaries.a1.mtdSpend).toBe(125);
+    expect(summaries.a1).toMatchObject({ currency: 'USD', mtdSpend: 100 });
   });
 
   it('ignores rows for accounts that were not asked for', async () => {
-    mockQuery.mockResolvedValue({
-      data: { data: { resources: { rows: [{ account_id: 'other', count: 99 }] } } },
-    });
+    respond({ resources: { rows: [{ account_id: 'other', count: 99 }] } }, [spendRow({ account_id: 'other', mtd_spend: 5 })]);
 
     const summaries = await apiOverview.listCloudAccountSummaries(['a1']);
     expect(Object.keys(summaries)).toEqual(['a1']);

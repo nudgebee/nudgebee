@@ -22,8 +22,7 @@ import (
 //
 //	## Tool Usage
 //	### {tool_name}
-//	{usage line 1}
-//	{usage line 2}
+//	{usage text: one block, kept whole, may span lines}
 //
 //	## Output Format
 //	{format description}
@@ -49,41 +48,205 @@ import (
 //	## Schema
 //	{schema paragraph 1}
 //
-// If no ## sections are found (unstructured content), the entire text is
-// treated as Instructions (paragraphs separated by blank lines).
+// Nothing the author wrote is dropped: text before the first "## " heading,
+// sections under other headings, general text under Tool Usage, a repeated
+// Role or RAG Configuration, and any example text the Examples format cannot
+// hold are kept as instructions; repeated Constraints, Schema and Output
+// Format sections add up. Headings, blank lines and "---" inside a ``` fence
+// are content, not structure. Built-in orchestrator prompts and custom agents
+// share it, so a custom agent reaches the model the way a built-in one does.
 func ParsePromptToNBAgentPrompt(text string) NBAgentPrompt {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
 	prompt := NBAgentPrompt{}
-	sections := splitIntoSections(text)
+	preamble, sections := splitCustomPromptSections(text)
+	prompt.Instructions = customParagraphs(preamble)
 
-	if len(sections) == 0 {
-		// Unstructured file — treat whole content as Instructions
-		prompt.Instructions = parseParagraphs(text)
-		return prompt
+	keep := func(header, body string) {
+		if body = strings.TrimSpace(body); body != "" {
+			prompt.Instructions = append(prompt.Instructions, strings.TrimSpace(header)+":\n"+body)
+		}
 	}
-
 	for _, s := range sections {
 		switch normalizeHeader(s.header) {
 		case "role":
+			if prompt.Role != "" {
+				keep(s.header, s.content)
+				continue
+			}
 			prompt.Role = parseRole(s.content)
 		case "instructions", "primary directive":
-			prompt.Instructions = append(prompt.Instructions, parseParagraphs(s.content)...)
+			prompt.Instructions = append(prompt.Instructions, customParagraphs(s.content)...)
 		case "constraints":
-			prompt.Constraints = parseParagraphs(s.content)
+			prompt.Constraints = append(prompt.Constraints, customParagraphs(s.content)...)
 		case "tool usage":
-			prompt.ToolUsage = parseToolUsage(s.content)
+			general, perTool := customToolUsage(s.content)
+			keep(s.header, general)
+			for _, tu := range perTool {
+				if prompt.ToolUsage == nil {
+					prompt.ToolUsage = map[string][]string{}
+				}
+				if prompt.ToolUsage[tu.tool] == nil {
+					prompt.ToolUsage[tu.tool] = []string{}
+				}
+				if tu.usage != "" {
+					prompt.ToolUsage[tu.tool] = append(prompt.ToolUsage[tu.tool], tu.usage)
+				}
+			}
 		case "output format":
-			prompt.OutputFormat = strings.TrimSpace(s.content)
+			if format := strings.TrimSpace(s.content); format != "" {
+				if prompt.OutputFormat != "" {
+					format = prompt.OutputFormat + "\n\n" + format
+				}
+				prompt.OutputFormat = format
+			}
 		case "examples":
-			prompt.Examples = parseExamples(s.content)
+			for _, block := range customExampleBlocks(s.content) {
+				lead, rest := splitBeforeLinePrefix(block, "**Question:**")
+				keep(s.header, lead)
+				if strings.TrimSpace(rest) == "" {
+					continue
+				}
+				if ex := parseExampleBlock(rest); ex.Question != "" && exampleHoldsAllText(rest, ex) {
+					prompt.Examples = append(prompt.Examples, ex)
+				} else {
+					keep(s.header, rest)
+				}
+			}
 		case "rag configuration":
+			if prompt.Rag.Module != "" {
+				keep(s.header, s.content)
+				continue
+			}
 			prompt.Rag = parseRagConfig(s.content)
 		case "schema", "database schema":
-			prompt.Schema = parseParagraphs(s.content)
+			prompt.Schema = append(prompt.Schema, customParagraphs(s.content)...)
+		default:
+			keep(s.header, s.content)
 		}
-		// Unknown sections (e.g. "## Primary Directive" already handled above) are ignored.
 	}
-
 	return prompt
+}
+
+// isFenceLine reports whether line opens or closes a ``` / ~~~ code fence.
+func isFenceLine(line string) bool {
+	t := strings.TrimSpace(line)
+	return strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~")
+}
+
+// splitCustomPromptSections splits text at "## " headings outside code
+// fences, returning the text before the first heading separately.
+func splitCustomPromptSections(text string) (string, []promptSection) {
+	var preamble strings.Builder
+	var sections []promptSection
+	inFence := false
+	for _, line := range strings.Split(text, "\n") {
+		if isFenceLine(line) {
+			inFence = !inFence
+		}
+		if !inFence && strings.HasPrefix(line, "## ") {
+			sections = append(sections, promptSection{header: strings.TrimPrefix(line, "## ")})
+			continue
+		}
+		if len(sections) == 0 {
+			preamble.WriteString(line + "\n")
+		} else {
+			sections[len(sections)-1].content += line + "\n"
+		}
+	}
+	return preamble.String(), sections
+}
+
+// splitOutsideFences splits content into blocks wherever isBoundary is true
+// for a line outside a code fence; boundary lines are dropped when dropBoundary
+// is set, otherwise they start the next block.
+func splitOutsideFences(content string, isBoundary func(string) bool, dropBoundary bool) []string {
+	var blocks []string
+	var cur []string
+	inFence := false
+	flush := func() {
+		if b := strings.TrimSpace(strings.Join(cur, "\n")); b != "" {
+			blocks = append(blocks, b)
+		}
+		cur = nil
+	}
+	for _, line := range strings.Split(content, "\n") {
+		if isFenceLine(line) {
+			inFence = !inFence
+		}
+		if !inFence && isBoundary(line) {
+			flush()
+			if dropBoundary {
+				continue
+			}
+		}
+		cur = append(cur, line)
+	}
+	flush()
+	return blocks
+}
+
+// customParagraphs splits content at blank lines outside code fences.
+func customParagraphs(content string) []string {
+	return splitOutsideFences(content, func(l string) bool { return strings.TrimSpace(l) == "" }, true)
+}
+
+// customExampleBlocks splits an Examples section at lines that are exactly
+// "---", outside code fences.
+func customExampleBlocks(content string) []string {
+	return splitOutsideFences(content, func(l string) bool { return strings.TrimSpace(l) == "---" }, true)
+}
+
+type customToolUsageBlock struct{ tool, usage string }
+
+// customToolUsage splits a Tool Usage section into the text before the first
+// "### tool" line and one block per tool, each kept whole.
+func customToolUsage(content string) (string, []customToolUsageBlock) {
+	general := ""
+	var tools []customToolUsageBlock
+	for _, block := range splitOutsideFences(content, func(l string) bool { return strings.HasPrefix(l, "### ") }, false) {
+		first, rest, _ := strings.Cut(block, "\n")
+		if !strings.HasPrefix(first, "### ") || strings.TrimSpace(strings.TrimPrefix(first, "### ")) == "" {
+			general = strings.TrimSpace(general + "\n\n" + block)
+			continue
+		}
+		tools = append(tools, customToolUsageBlock{tool: strings.TrimSpace(strings.TrimPrefix(first, "### ")), usage: strings.TrimSpace(rest)})
+	}
+	return general, tools
+}
+
+// exampleHoldsAllText reports whether every line of block made it into ex:
+// parseExampleBlock ignores lines it has no field for (e.g. a second question
+// line), and such a block is kept as instructions instead.
+func exampleHoldsAllText(block string, ex NBAgentPromptExample) bool {
+	parsed := []string{ex.Question, ex.Answer, ex.Explanation}
+	for _, st := range ex.AnswerSteps {
+		parsed = append(parsed, st.Tool, st.Input, st.Explanation)
+	}
+	all := strings.Join(parsed, "\n")
+	for _, line := range strings.Split(block, "\n") {
+		t := strings.TrimSpace(line)
+		for _, marker := range []string{"**Question:**", "**Answer:**", "**Answer Steps:**", "**Explanation:**", "Explanation:", "Input:"} {
+			t = strings.TrimSpace(strings.TrimPrefix(t, marker))
+		}
+		if containsToolPrefix(t) {
+			t = extractAfterColon(t, "Tool:")
+		}
+		if t != "" && !strings.Contains(all, t) {
+			return false
+		}
+	}
+	return true
+}
+
+// splitBeforeLinePrefix splits text at the first line that starts with prefix.
+func splitBeforeLinePrefix(text, prefix string) (before, from string) {
+	if strings.HasPrefix(text, prefix) {
+		return "", text
+	}
+	if i := strings.Index(text, "\n"+prefix); i >= 0 {
+		return text[:i], text[i+1:]
+	}
+	return text, ""
 }
 
 // --- internal types and helpers ---
@@ -91,31 +254,6 @@ func ParsePromptToNBAgentPrompt(text string) NBAgentPrompt {
 type promptSection struct {
 	header  string
 	content string
-}
-
-// splitIntoSections splits text by lines starting with "## ".
-// Returns nil if no sections are found.
-func splitIntoSections(text string) []promptSection {
-	var sections []promptSection
-	var current *promptSection
-
-	for _, line := range strings.Split(text, "\n") {
-		if strings.HasPrefix(line, "## ") {
-			if current != nil {
-				sections = append(sections, *current)
-			}
-			current = &promptSection{header: strings.TrimPrefix(line, "## ")}
-			continue
-		}
-		if current != nil {
-			current.content += line + "\n"
-		}
-		// Lines before the first ## section are ignored (e.g. the # Title line)
-	}
-	if current != nil {
-		sections = append(sections, *current)
-	}
-	return sections
 }
 
 // normalizeHeader lowercases and trims a section header for switch matching.
@@ -133,64 +271,6 @@ func parseRole(content string) string {
 	role = strings.TrimPrefix(role, "you are ")
 	role = strings.TrimSuffix(role, ".")
 	return strings.TrimSpace(role)
-}
-
-// parseParagraphs splits content into non-empty paragraphs (blocks separated
-// by one or more blank lines). Each paragraph becomes one item in the slice.
-func parseParagraphs(content string) []string {
-	var result []string
-	for _, para := range strings.Split(content, "\n\n") {
-		para = strings.TrimSpace(para)
-		if para != "" {
-			result = append(result, para)
-		}
-	}
-	return result
-}
-
-// parseToolUsage splits content by "### {tool_name}" sub-sections.
-// Returns a map of tool name → list of non-empty lines.
-func parseToolUsage(content string) map[string][]string {
-	result := map[string][]string{}
-	var currentTool string
-
-	for _, line := range strings.Split(content, "\n") {
-		if strings.HasPrefix(line, "### ") {
-			currentTool = strings.TrimSpace(strings.TrimPrefix(line, "### "))
-			if currentTool != "" {
-				// Initialize entry so the name is registered even with no description lines
-				if _, exists := result[currentTool]; !exists {
-					result[currentTool] = []string{}
-				}
-			}
-			continue
-		}
-		if currentTool == "" {
-			continue
-		}
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			result[currentTool] = append(result[currentTool], trimmed)
-		}
-	}
-	return result
-}
-
-// parseExamples parses Q&A blocks separated by "---" lines.
-func parseExamples(content string) []NBAgentPromptExample {
-	var examples []NBAgentPromptExample
-
-	for _, block := range strings.Split(content, "---") {
-		block = strings.TrimSpace(block)
-		if block == "" {
-			continue
-		}
-		ex := parseExampleBlock(block)
-		if ex.Question != "" {
-			examples = append(examples, ex)
-		}
-	}
-	return examples
 }
 
 func parseExampleBlock(block string) NBAgentPromptExample {

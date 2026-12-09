@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log"
 	"log/slog"
 	"net/http"
@@ -118,9 +119,13 @@ func NewGrafanaHandler(
 			payload, _ = json.Marshal(httpReq)
 		}
 
-		// Sign payload for proxy agents
-		if agentType == "proxy" {
+		// Sign payload for proxy agents; native k8s agents get the v2 message
+		// signature, which they require for writes.
+		switch {
+		case agentType == "proxy":
 			payload = signPayload(payload, signer, logger)
+		case agentType == "k8s" && cfg.Signing.SignK8sEnabled:
+			payload = signK8sMessage(payload, signing.KindHTTP, signer, logger)
 		}
 
 		routingKey := mq.RelayQueueName(acct, agentType)
@@ -132,6 +137,11 @@ func NewGrafanaHandler(
 		logger.Info("publishing Grafana RPC", "account", acct, "request_id", reqID, "routing_key", routingKey)
 		respBytes, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, routingKey, payload, reqID)
 		if err != nil {
+			if errors.Is(err, mq.ErrUnroutable) {
+				logger.Info("agent not connected", "account", acct, "request_id", reqID, "err", err)
+				c.JSON(http.StatusServiceUnavailable, utils.BuildError(http.StatusServiceUnavailable, "agent not connected"))
+				return
+			}
 			logger.Error("Grafana RPC call failed", "request_id", reqID, "err", err)
 			c.JSON(http.StatusGatewayTimeout, utils.BuildError(504, "timeout waiting for agent"))
 			return

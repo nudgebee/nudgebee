@@ -120,7 +120,10 @@ const TriageRuleModal: React.FC<TriageRuleModalProps> = ({ open, handleClose, ac
         setMatchNamespace(rule.match_namespace || '');
         setMatchService(rule.match_service || '');
         setMatchSource(rule.match_source || '');
-        setMatchPriority(rule.match_priority || '');
+        // Older rules were saved lowercase, and "critical" (not an event priority) matches HIGH
+        // events on the server; show both the way the options below spell them.
+        const storedPriority = (rule.match_priority || '').trim().toUpperCase();
+        setMatchPriority(storedPriority === 'CRITICAL' ? 'HIGH' : storedPriority);
         setMatchLabels(jsonToLabels(rule.match_labels || ''));
         setMatchFindingType(rule.match_finding_type || '');
         setAction(rule.action || 'suppress');
@@ -536,10 +539,11 @@ const TriageRuleModal: React.FC<TriageRuleModalProps> = ({ open, handleClose, ac
               size='sm'
               options={[
                 { label: 'Any', value: '' },
-                { label: 'Critical', value: 'critical' },
-                { label: 'High', value: 'high' },
-                { label: 'Medium', value: 'medium' },
-                { label: 'Low', value: 'low' },
+                { label: 'High', value: 'HIGH' },
+                { label: 'Medium', value: 'MEDIUM' },
+                { label: 'Low', value: 'LOW' },
+                { label: 'Info', value: 'INFO' },
+                { label: 'Debug', value: 'DEBUG' },
               ]}
               onChange={(next) => setMatchPriority(next)}
             />

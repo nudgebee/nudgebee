@@ -10,7 +10,7 @@ import useResourceOwner, { sourceText } from '@hooks/useResourceOwner';
 import PropTypes from 'prop-types';
 import { ds } from 'src/utils/colors';
 import Datetime, { formatClock, formatClockCompact } from '@shared/format/Datetime';
-import { splitInternalLabels } from './sidebarLabels';
+import { RECORD_ONLY_TEXT, isRecordOnlyEvent, splitInternalLabels, splitResourceTags } from './sidebarLabels';
 import Text from '@shared/format/Text';
 import MarkDowns from '@shared/viewers/MarkDowns';
 import SafeIcon from '@shared/icons/SafeIcon';
@@ -171,6 +171,7 @@ function InvestigateSidebar({
   const router = useRouter();
   const [showAll, setShowAll] = useState(false);
   const [showInternal, setShowInternal] = useState(false);
+  const [showTags, setShowTags] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [showLabels, setShowLabels] = useState(false);
   const [showEmail, setShowEmail] = useState(false);
@@ -354,8 +355,12 @@ function InvestigateSidebar({
   // zeros on the first screen reads as a broken value, and a routing key printed
   // here is an integration secret on screen.
   const [publicLabels, internalLabels] = useMemo(() => splitInternalLabels(alertLabels), [alertLabels]);
+  // A cloud alert also carries its resource's tags; they describe the resource,
+  // not the alert, so they are their own group.
+  const [ownLabels, resourceTags] = useMemo(() => splitResourceTags(publicLabels), [publicLabels]);
 
-  const labels = useMemo(() => mapLabels(publicLabels), [publicLabels]);
+  const labels = useMemo(() => mapLabels(ownLabels), [ownLabels]);
+  const tagChips = useMemo(() => mapLabels(resourceTags), [resourceTags]);
   const internalLabelChips = useMemo(() => mapLabels(internalLabels), [internalLabels]);
   const visibleLabels = useMemo(() => (showAll ? labels : labels.slice(0, 5)), [labels, showAll]);
   const toggleShow = () => setShowAll((prev) => !prev);
@@ -581,6 +586,11 @@ function InvestigateSidebar({
               </Box>
             ) : null}
           </Row>
+          {isRecordOnlyEvent(row) && (
+            <Row label='Notified' testId='sidebar-record-only'>
+              <Text value={RECORD_ONLY_TEXT} secondaryText sx={valueTextSx} />
+            </Row>
+          )}
         </Box>
 
         {showHowOften && (
@@ -855,6 +865,14 @@ function InvestigateSidebar({
                 testId='toggle-alert-labels-btn'
               />
             )}
+            {tagChips.length > 0 && (
+              <Disclosure
+                open={showTags}
+                onToggle={() => setShowTags((prev) => !prev)}
+                label={`Resource tags (${tagChips.length})`}
+                testId='toggle-resource-tags-btn'
+              />
+            )}
             {internalLabelChips.length > 0 && (
               <Disclosure
                 open={showInternal}
@@ -1015,6 +1033,11 @@ function InvestigateSidebar({
             </Box>
           )}
 
+          {showTags && (
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: ds.space[1] }} data-testid='sidebar-resource-tags'>
+              {tagChips}
+            </Box>
+          )}
           {showInternal && <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: ds.space[1] }}>{internalLabelChips}</Box>}
         </Section>
 

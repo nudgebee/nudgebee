@@ -20,4 +20,13 @@ func TestPrPlanOption(t *testing.T) {
 	assert.Equal(t, 0, prPlanOption(two, "https://github.com/acme/unrelated"), "not clear: no option")
 	assert.Equal(t, 0, prPlanOption(`{"actions":[{"execute_command":"kubectl rollout undo deploy/api"}]}`, ""), "no source change")
 	assert.Equal(t, 0, prPlanOption(`not json`, ""))
+
+	// Two source changes in two repositories, neither naming its repository in where or target: the plan's own repo
+	// field tells them apart.
+	repos := `{"actions":[
+		{"action":"Handle unroutable messages","required_change":{"where":"code","target":"pkg/mq","repo":"acme/acme-app","change":"return listener"}},
+		{"action":"Add an alternate exchange","required_change":{"where":"deployment_source","target":"values.yaml","repo":"acme/acme-infra","change":"alternate exchange"}}]}`
+	assert.Equal(t, 1, prPlanOption(repos, "https://github.com/acme/acme-app"), "the one in the PR's repository")
+	assert.Equal(t, 2, prPlanOption(repos, "https://github.com/acme/acme-infra.git"))
+	assert.Equal(t, 0, prPlanOption(repos, "https://github.com/acme/other"))
 }

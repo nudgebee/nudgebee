@@ -367,7 +367,7 @@ func TestTrendFit_BusinessHoursPatternBarelyTiltsTheSlope(t *testing.T) {
 // usage on a flat trend must not read as a climb and oversize the limit.
 func TestSuggestLimit_PartialDayOfCyclingUsageIsNotAClimb(t *testing.T) {
 	usage := series(36, 0.1, func(float64) float64 { return 0.3 })
-	got := suggestLimit(usage, time.Time{}, 0.4, 24, 0.05)
+	got := suggestLimit(usage, time.Time{}, 0.4, 24, 0.05, defaultSuggestFloor)
 	assert.Equal(t, 0.5, got, "flat usage leaves only the 1.25x floor (0.5 cores)")
 }
 

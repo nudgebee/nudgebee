@@ -75,6 +75,7 @@ func init() {
 // write touched.
 func clearFeatureFlagCache() {
 	_ = featureFlagCache.Clear(context.Background())
+	clearCrossAccountLastKnown()
 }
 
 func ListTenants(context *security.RequestContext) ([]models.Tenant, error) {
@@ -2538,6 +2539,24 @@ func GetAccountIdsForTenant(ctx *security.RequestContext, tenantId string) ([]st
 	}
 	var accountIds []string
 	err = manager.Db.Select(&accountIds, "SELECT id FROM cloud_accounts WHERE tenant = $1", tenantId)
+	if err != nil {
+		return nil, err
+	}
+	return accountIds, nil
+}
+
+// GetActiveAccountIdsForTenant returns the tenant's active accounts: the ones
+// that are served, so the ones whose caches a tenant-wide change must clear.
+func GetActiveAccountIdsForTenant(ctx *security.RequestContext, tenantId string) ([]string, error) {
+	if tenantId == "" {
+		return nil, nil
+	}
+	manager, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return nil, err
+	}
+	var accountIds []string
+	err = manager.Db.Select(&accountIds, "SELECT id FROM cloud_accounts WHERE tenant = $1 AND status = 'active'", tenantId)
 	if err != nil {
 		return nil, err
 	}

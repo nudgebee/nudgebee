@@ -36,7 +36,7 @@ import ConversationUsagePanel from '../components/ConversationUsagePanel';
 import { MODEL_HUE } from '../components/palette';
 import HeaderLabel from '../components/HeaderLabel';
 import { makeSeverity, SeverityCell } from '../components/severity';
-import { fmtCost, fmtDuration, fmtTokens, runModelBreakdown, triggerLabel } from '../format';
+import { costDigits, fmtCost, fmtDuration, fmtTokens, runModelBreakdown, triggerLabel } from '../format';
 import { adaptAgentDetail, type AgentDetail } from '../adapt';
 import {
   getConversationAgent,
@@ -1387,7 +1387,7 @@ function ModelCallsTable({
       component: (
         <SeverityCell severity={costSev(c.totalCost)} metric='cost'>
           <Box component='span' title={costBreakdownTitle(c)} sx={{ display: 'inline-flex' }}>
-            <CostCallout value={c.totalCost} size='sm' tone='neutral' fractionDigits={2} />
+            <CostCallout value={c.totalCost} size='sm' tone='neutral' fractionDigits={costDigits(c.totalCost)} />
           </Box>
         </SeverityCell>
       ),
@@ -2000,7 +2000,7 @@ function StepBreakdown({ run, conversationId, accountId }: { run: Run; conversat
           </Box>
         ),
       },
-      { component: <CostCallout value={step.stepCost} size='sm' tone='neutral' fractionDigits={2} /> },
+      { component: <CostCallout value={step.stepCost} size='sm' tone='neutral' fractionDigits={costDigits(step.stepCost)} /> },
       { component: <Label tone={STATUS_TONE[status]} text={status} /> },
       { component: <Box sx={{ ...cellNum, color: 'var(--ds-gray-500)' }}>{Math.round((step.stepCost / runCost) * 100)}%</Box> },
     ];
@@ -2415,7 +2415,12 @@ function OptimizePanel({ conversationId, accountId, autoRun = false }: { convers
           </Box>
           <Box sx={{ textAlign: 'right' }}>
             <Box sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-500)' }}>Potential savings</Box>
-            <CostCallout value={data.total_potential_savings_usd} size='lg' tone='high-savings' fractionDigits={2} />
+            <CostCallout
+              value={data.total_potential_savings_usd}
+              size='lg'
+              tone='high-savings'
+              fractionDigits={costDigits(data.total_potential_savings_usd)}
+            />
             <Box sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-500)' }}>
               {data.total_potential_savings_pct.toFixed(1)}% of {fmtCost(data.current_cost_usd)}
             </Box>
@@ -2545,7 +2550,7 @@ export function ConversationDetailView({
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-3)', flexShrink: 0 }}>
             {/* Deep-link to the original conversation in the Ask-Nubi chat (new tab,
                 so the Cost Analyser stays open behind the modal). */}
-            <CostCallout value={run.totalCost} size='lg' tone={run.anomalyFlag ? 'waste' : 'neutral'} fractionDigits={2} />
+            <CostCallout value={run.totalCost} size='lg' tone={run.anomalyFlag ? 'waste' : 'neutral'} fractionDigits={costDigits(run.totalCost)} />
             <Button
               tone='secondary'
               size='sm'

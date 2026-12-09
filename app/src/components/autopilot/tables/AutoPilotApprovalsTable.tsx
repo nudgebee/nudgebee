@@ -39,6 +39,9 @@ const effectiveStatus = (item: any) => {
   return item?.status;
 };
 
+// Cancels recorded before the reason was stored have no comment.
+const LEGACY_CANCEL_REASON = 'The automation was changed or disabled';
+
 const AutoPilotApprovalsListing: React.FC<AutoPilotApprovalsListingProps> = ({
   accountId,
   type,
@@ -81,7 +84,8 @@ const AutoPilotApprovalsListing: React.FC<AutoPilotApprovalsListingProps> = ({
       const tableData = (res?.data?.auto_pilot_approvals ?? []).map((item: any) => {
         const status = effectiveStatus(item);
         const display = STATUS_DISPLAY[status] ?? { text: status, tone: 'neutral' as LabelTone };
-        const decided = ['APPROVED', 'REJECTED'].includes(status);
+        const decided = ['APPROVED', 'REJECTED', 'CANCELLED'].includes(status);
+        const comment = item?.reviewer_comments ?? (status === 'CANCELLED' ? LEGACY_CANCEL_REASON : '-');
         return [
           { text: getAutoPilotNameById(item?.autopilot_id) },
           { text: item?.attributes?.task_ids?.length ?? '-' },
@@ -96,7 +100,7 @@ const AutoPilotApprovalsListing: React.FC<AutoPilotApprovalsListingProps> = ({
                 <>-</>
               ),
           },
-          { text: item?.reviewer_comments ?? '-' },
+          { text: comment },
           { component: <Datetime value={item?.created_at} /> },
           {
             component:

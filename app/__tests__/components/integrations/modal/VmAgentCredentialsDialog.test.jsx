@@ -1,7 +1,13 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import VmAgentCredentialsDialog from '@components/integrations/modal/VmAgentCredentialsDialog';
+
+const mockListK8sAccAgentHealth = jest.fn();
+jest.mock('@api1/kubernetes1', () => ({
+  __esModule: true,
+  default: { listK8sAccAgentHealth: (...args) => mockListK8sAccAgentHealth(...args) },
+}));
 
 // Source now uses @ui/Modal (handleClose, title, open, children).
 // Old NDialog mock is gone; mock the new Modal and expose a close button.
@@ -90,6 +96,66 @@ describe('VmAgentCredentialsDialog', () => {
       render(<VmAgentCredentialsDialog {...baseProps} onClose={onClose} />);
       fireEvent.click(screen.getByTestId('dialog-close'));
       expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('agent connection phases (#13 QA follow-up: proxy agent should auto-close like K8s)', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      mockListK8sAccAgentHealth.mockReset();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('shows a waiting loader while no agent has reported in yet', async () => {
+      mockListK8sAccAgentHealth.mockResolvedValue({ data: { data: { agent: [] } } });
+      await act(async () => {
+        render(<VmAgentCredentialsDialog {...baseProps} accountId='acc-1' />);
+      });
+      await waitFor(() => expect(screen.getByTestId('vm-agent-install-waiting')).toBeInTheDocument());
+    });
+
+    it("does not auto-close on the 'shared' phase — it cannot confirm the new agent connected", async () => {
+      const onClose = jest.fn();
+      mockListK8sAccAgentHealth.mockResolvedValue({ data: { data: { agent: [{ status: 'CONNECTED' }] } } });
+      await act(async () => {
+        render(<VmAgentCredentialsDialog {...baseProps} accountId='acc-1' onClose={onClose} />);
+      });
+      // First poll for a brand-new account reports the agent as already
+      // connected, which the dialog can't attribute to *this* install — see
+      // the 'shared' phase, not 'connected'.
+      await waitFor(() => expect(screen.getByTestId('vm-agent-install-shared')).toBeInTheDocument());
+      act(() => jest.advanceTimersByTime(10000));
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("auto-closes a short delay after this install's own agent reports in, so the user still sees the success banner", async () => {
+      const onClose = jest.fn();
+      mockListK8sAccAgentHealth
+        .mockResolvedValueOnce({ data: { data: { agent: [] } } })
+        .mockResolvedValue({ data: { data: { agent: [{ status: 'CONNECTED' }] } } });
+      await act(async () => {
+        render(<VmAgentCredentialsDialog {...baseProps} accountId='acc-1' onClose={onClose} />);
+      });
+      await waitFor(() => expect(screen.getByTestId('vm-agent-install-waiting')).toBeInTheDocument());
+      await act(async () => {
+        jest.advanceTimersByTime(10000);
+      });
+      await waitFor(() => expect(screen.getByTestId('vm-agent-install-connected')).toBeInTheDocument());
+      expect(onClose).not.toHaveBeenCalled();
+      act(() => jest.advanceTimersByTime(2500));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not auto-close while still waiting for the agent', async () => {
+      const onClose = jest.fn();
+      mockListK8sAccAgentHealth.mockResolvedValue({ data: { data: { agent: [] } } });
+      render(<VmAgentCredentialsDialog {...baseProps} accountId='acc-1' onClose={onClose} />);
+      await waitFor(() => expect(screen.getByTestId('vm-agent-install-waiting')).toBeInTheDocument());
+      act(() => jest.advanceTimersByTime(10000));
+      expect(onClose).not.toHaveBeenCalled();
     });
   });
 });

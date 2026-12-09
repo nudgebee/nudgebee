@@ -1,4 +1,4 @@
-import { isInternalLabel, splitInternalLabels } from '@components/k8s/investigate/sidebarLabels';
+import { isInternalLabel, splitInternalLabels, splitResourceTags } from '@components/k8s/investigate/sidebarLabels';
 
 describe('sidebar alert labels', () => {
   it('keeps the alerting source’s labels on the first screen', () => {
@@ -26,5 +26,17 @@ describe('sidebar alert labels', () => {
     expect(isInternalLabel('nb_status')).toBe(true);
     expect(isInternalLabel('namespace')).toBe(false);
     expect(isInternalLabel(undefined)).toBe(false);
+  });
+});
+
+describe('sidebar resource tags', () => {
+  it('moves tag.* labels into their own group, without the prefix', () => {
+    const [labels, tags] = splitResourceTags({ alarm: 'cpu-high', 'tag.application-name': 'Citrix', 'tag.Patch Group': 'group-3-sun' });
+    expect(labels).toEqual({ alarm: 'cpu-high' });
+    expect(tags).toEqual({ 'application-name': 'Citrix', 'Patch Group': 'group-3-sun' });
+  });
+
+  it('handles an event with no labels at all', () => {
+    expect(splitResourceTags(undefined)).toEqual([{}, {}]);
   });
 });

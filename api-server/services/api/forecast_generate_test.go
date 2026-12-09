@@ -56,3 +56,9 @@ func TestForecastGenerateRequest_MemoryCarriesItsContainer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, cpu.Container, "a workload-wide preset needs no container")
 }
+
+func TestSloAuditTarget_NamesAClaim(t *testing.T) {
+	assert.Equal(t, "grafana/obs", sloAuditTarget("grafana", "obs", "cpu_throttling"))
+	assert.Equal(t, "pvc/obs/grafana", sloAuditTarget("grafana", "obs", "Disk_Saturation"))
+	assert.Equal(t, "grafana/obs", sloAuditTarget("grafana", "obs", ""), "a workload delete names no SLO")
+}

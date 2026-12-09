@@ -145,3 +145,40 @@ func TestResolveRunbook_PublicURL_BlocksInternalHost(t *testing.T) {
 	_, err := ResolveRunbook("acct", srv.URL+"/runbooks/general/targetdown")
 	assert.Error(t, err)
 }
+
+func TestConfluenceDisplayURLExtraction(t *testing.T) {
+	u := "https://confluence.example.com/display/OPS/Consumer+Lag+Debugging"
+	m := confluenceDisplayRe.FindStringSubmatch(u)
+	if assert.NotNil(t, m) {
+		assert.Equal(t, "OPS", m[1])
+		assert.Equal(t, "Consumer+Lag+Debugging", m[2])
+	}
+	assert.True(t, confluenceHasPageRef(u))
+	assert.False(t, confluenceHasPageRef("https://grafana.example.com/d/abc/AlertzDashBoard"))
+}
+
+func TestResolveRunbookFromText_NoCandidateLinks(t *testing.T) {
+	assert.Nil(t, ResolveRunbookFromText("acct", "no links here"))
+	// A dashboard link is not a runbook: it is not routed to an integration.
+	assert.Nil(t, ResolveRunbookFromText("acct", "see https://grafana.example.com/d/abc/AlertzDashBoard"))
+}
+
+func TestRunbookCandidates(t *testing.T) {
+	text := "see https://confluence.example.com/display/OPS/Rca+Page and runbook: https://confluence.example.com/display/OPS/Lag+Fix. " +
+		"dash https://grafana.example.com/d/abc/Board jira https://acme.atlassian.net/browse/OPS-1 " +
+		"again https://confluence.example.com/display/OPS/Lag+Fix"
+	assert.Equal(t, []string{
+		"https://confluence.example.com/display/OPS/Lag+Fix",
+		"https://confluence.example.com/display/OPS/Rca+Page",
+	}, runbookCandidates(text))
+
+	many := strings.Repeat("https://c.example.com/display/S/P1 ", 1) +
+		"https://c.example.com/display/S/P2 https://c.example.com/display/S/P3 https://c.example.com/display/S/P4"
+	assert.Len(t, runbookCandidates(many), maxDescriptionRunbookLinks)
+}
+
+func TestRunbookStatusReason(t *testing.T) {
+	assert.Contains(t, runbookStatusReason(401), "credentials were rejected")
+	assert.Contains(t, runbookStatusReason(404), "not found")
+	assert.Equal(t, "the server answered 502", runbookStatusReason(502))
+}

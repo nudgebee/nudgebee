@@ -50,3 +50,17 @@ func TestBuildWorkspaceAction_DbNameAllUnsafe(t *testing.T) {
 		})
 	}
 }
+
+// With no database configured or requested, ClickHouse reads the k8s secret's
+// CLICKHOUSE_DATABASE in the pod and falls back to "default".
+func TestBuildWorkspaceAction_ClickHouseDatabaseFromSecret(t *testing.T) {
+	_, params, err := buildWorkspaceAction("clickhouse", "clickhouse client --query 'SELECT 1'", nil, map[string]any{}, "shell:latest")
+	assert.NoError(t, err)
+	cmd, _ := params["command"].(string)
+	assert.Contains(t, cmd, "--database ${CLICKHOUSE_DATABASE:-default}")
+
+	_, params, err = buildWorkspaceAction("clickhouse", "clickhouse client --query 'SELECT 1'", nil, map[string]any{"database": "analytics"}, "shell:latest")
+	assert.NoError(t, err)
+	cmd, _ = params["command"].(string)
+	assert.Contains(t, cmd, "--database analytics")
+}

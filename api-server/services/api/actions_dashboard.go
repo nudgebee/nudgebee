@@ -88,15 +88,16 @@ func dashboardError(c *gin.Context, err error) {
 		c.JSON(403, common.ErrorActionForbidden(err.Error()))
 	case errors.Is(err, dashboard.ErrConflict):
 		c.JSON(409, common.ErrorActionBadRequest(err.Error()))
+	case respondIfInternal(c, err, "dashboard request failed"):
 	default:
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 	}
 }
 
 func handleDashboardAction(actionPayload *ActionRequest, c *gin.Context, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) {
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	input := dashboardInput(actionPayload)
@@ -105,7 +106,7 @@ func handleDashboardAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "dashboards_list":
 		var req dashboard.ListRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if !dashboardReadAllowed(ctx) {
@@ -123,11 +124,11 @@ func handleDashboardAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "dashboards_get":
 		var req dashboard.GetRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if err := common.ValidateStruct(req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if !dashboardReadAllowed(ctx) {
@@ -150,11 +151,11 @@ func handleDashboardAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "dashboards_create", "dashboards_update":
 		var req dashboard.SaveRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if err := common.ValidateStruct(req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if !dashboardWriteAllowed(ctx) {
@@ -215,11 +216,11 @@ func handleDashboardAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "dashboards_delete":
 		var req dashboard.DeleteRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if err := common.ValidateStruct(req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if !dashboardWriteAllowed(ctx) {
@@ -262,11 +263,11 @@ func handleDashboardAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "dashboards_list_versions":
 		var req dashboard.GetRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if err := common.ValidateStruct(req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if !dashboardReadAllowed(ctx) {
@@ -292,11 +293,11 @@ func handleDashboardAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "dashboards_execute_query":
 		var req dashboard.ExecuteQueryRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if err := common.ValidateStruct(req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		// The account check is the whole gate: a built-in role that may read the
@@ -308,6 +309,33 @@ func handleDashboardAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 			return
 		}
 		resp, err := dashboard.ExecuteQuery(ctx, req)
+		if err != nil {
+			dashboardError(c, err)
+			return
+		}
+		c.JSON(200, resp)
+		return
+
+	// Lists the integrations a redis / rabbitmq / postgresql panel on one
+	// account can run against, for the editor's Integration picker. Gated like
+	// dashboards_execute_query — `integrations_list` is admin-only, and a panel
+	// author who may run a panel on an account may see which databases it can
+	// reach. Names and connection modes only; no config values leave here.
+	case "dashboards_list_integrations":
+		var req dashboard.ListIntegrationsRequest
+		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
+			RespondError(c, err)
+			return
+		}
+		if err := common.ValidateStruct(req); err != nil {
+			RespondError(c, err)
+			return
+		}
+		if !ctx.GetSecurityContext().CanAccessAccount(req.AccountId, security.SecurityAccessTypeRead) {
+			c.JSON(403, common.ErrorActionForbidden("access denied for account: "+req.AccountId))
+			return
+		}
+		resp, err := dashboard.ListPanelIntegrations(ctx, req)
 		if err != nil {
 			dashboardError(c, err)
 			return
@@ -329,11 +357,11 @@ func handleDashboardAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "dashboards_execute_entity_query":
 		var req dashboard.EntityQueryRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if err := common.ValidateStruct(req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		// As for dashboards_execute_query, the per-account check is the gate. An
@@ -357,11 +385,11 @@ func handleDashboardAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 	case "dashboards_list_contextual":
 		var req dashboard.ResolveRequest
 		if err := common.UnmarshalMapToStruct(input, &req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if err := common.ValidateStruct(req); err != nil {
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if !ctx.GetSecurityContext().CanReadAccountData(req.AccountId, "dashboards") {

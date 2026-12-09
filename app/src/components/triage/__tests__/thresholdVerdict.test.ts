@@ -4,6 +4,7 @@ import {
   firingPattern,
   formatWait,
   offersNumber,
+  prOutcomeOf,
   recommendationDisplay,
   recommendationTypeOf,
   waitChange,
@@ -120,5 +121,32 @@ describe('thresholdVerdict', () => {
     it('keeps blocking when a timestamp is missing', () => {
       expect(appliedIsCurrent({ apply_status: 'applied', applied_at: '2026-07-10T16:12:43Z' })).toBe(true);
     });
+  });
+});
+
+describe('prOutcomeOf', () => {
+  it('has nothing to say about a row with no PR in flight', () => {
+    expect(prOutcomeOf({ apply_status: 'applied', resolution_status: 'Failed' })).toBeNull();
+    expect(prOutcomeOf({})).toBeNull();
+    expect(prOutcomeOf(null)).toBeNull();
+  });
+
+  it('reads a failed PR from its resolution, with the reason', () => {
+    expect(prOutcomeOf({ apply_status: 'pending', resolution_status: 'Failed', resolution_message: 'boom' })).toEqual({
+      prURL: undefined,
+      status: 'Failed',
+      statusMessage: 'boom',
+    });
+  });
+
+  it('carries the link of a raised PR', () => {
+    const outcome = prOutcomeOf({ apply_status: 'pending', pr_url: 'https://github.com/o/r/pull/7', resolution_status: 'InProgress' });
+    expect(outcome?.prURL).toBe('https://github.com/o/r/pull/7');
+    expect(outcome?.status).toBe('InProgress');
+  });
+
+  it('does not call a pending row with no resolution left pending', () => {
+    expect(prOutcomeOf({ apply_status: 'pending' })?.status).toBe('Unknown');
+    expect(prOutcomeOf({ apply_status: 'pending', resolution_status: 'Whatever' })?.status).toBe('Unknown');
   });
 });

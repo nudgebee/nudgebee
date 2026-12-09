@@ -117,9 +117,18 @@ const COMPONENT_STATE_LABEL = {
   integration: { text: 'Served by integration', tone: 'neutral' },
 };
 
-/** The three states a scheduled job's `job_status` code can hold, and how each reads. */
-const JOB_STATUS = { 1: { text: 'New', tone: 'neutral' }, 2: { text: 'Running', tone: 'info' } };
-const JOB_STATUS_DONE = { text: 'Done', tone: 'success' };
+/**
+ * How each `job_status` code reads. The codes are the ones the server writes — the only
+ * writer is api-server's scan_orchestrator (scheduleJobStatus* in schedule_jobs.go), and
+ * a change on either side must be made on both. 2 is a finished run, not a running one.
+ * An unknown code says so rather than defaulting to Done, which once hid every failure.
+ */
+const JOB_STATUS = {
+  1: { text: 'New', tone: 'neutral' },
+  2: { text: 'Done', tone: 'success' },
+  3: { text: 'Failed', tone: 'critical' },
+};
+const JOB_STATUS_UNKNOWN = { text: '—', tone: 'neutral' };
 
 /**
  * Whether a job's last run is older than its own schedule allows — the next fire time
@@ -143,7 +152,7 @@ export const toScheduledJob = (job) => {
   const lastExec = lastExecSec && lastExecSec > 0 ? new Date(lastExecSec * 1000) : null;
   return {
     name: (job?.runnable_params?.action_func_name ?? '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
-    status: JOB_STATUS[job?.state?.job_status] ?? JOB_STATUS_DONE,
+    status: JOB_STATUS[job?.state?.job_status] ?? JOB_STATUS_UNKNOWN,
     cron,
     // Readable form of the same expression, shown above it. Empty when cronstrue cannot
     // describe it, in which case the cron alone is all the row can honestly say.

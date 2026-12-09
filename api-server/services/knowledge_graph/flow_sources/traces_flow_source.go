@@ -1474,7 +1474,7 @@ func (s *TracesFlowSource) createNodeForServiceApplication(
 
 	// Created because this account has no K8s inventory — see
 	// flowAuthoritativeProperty for why the sweep must leave these alone.
-	if inventoryOwnedWorkloadTypes[nodeType] && !cc.inventoryAuthoritative {
+	if flowAuthoritativeOnCreate(nodeType, cc.inventoryAuthoritative) {
 		properties[flowAuthoritativeProperty] = true
 	}
 

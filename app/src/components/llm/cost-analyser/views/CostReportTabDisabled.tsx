@@ -153,14 +153,14 @@ export function CostReportTabDisabled() {
             surface='section'
             tone='info'
             title='How to enable it'
-            message='Open Admin → Tenant Settings → Features, enable “AI/LLM cost report”, then Save. Make sure a default Slack channel is mapped under Admin → Integrations so the daily digest has somewhere to post.'
+            message='Open Admin → Tenant Settings → Features, enable “Daily AI cost digest”, then Save. Make sure a default Slack channel is mapped under Admin → Integrations so the daily digest has somewhere to post.'
           />
         ) : (
           <Banner
             surface='section'
             tone='info'
             title='Ask a tenant admin'
-            message='Only a tenant admin can enable this — ask one to turn on “AI/LLM cost report” in Tenant Settings → Features.'
+            message='Only a tenant admin can enable this — ask one to turn on “Daily AI cost digest” in Tenant Settings → Features.'
           />
         )}
       </Box>

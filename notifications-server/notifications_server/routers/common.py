@@ -115,6 +115,14 @@ async def send_message(payload: SendMessageRequest) -> List[PlatformResponse]:
     return result
 
 
+def _common_sync(method, **kwargs):
+    """Call one CommonService method. CommonService is sync (database and blocking
+    Slack / Google Chat calls), so routes run this through run_in_threadpool; the
+    service is built here so its thread-local session stays on that worker thread."""
+    with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
+        return method(controller, **kwargs)
+
+
 def _list_channels_sync(platform, tenant):
     with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
         return controller.list_channels(platform, tenant)
@@ -351,20 +359,21 @@ async def create_channel(request: Request, payload: Dict[Any, Any]):
                 status_code=400,
             )
 
-        with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
-            result = controller.create_channel(
-                platform=platform.lower(),
-                tenant_id=tenant_id,
-                name=name,
-                is_private=is_private,
-                description=description,
-                team_id=team_id,
-            )
+        result = await run_in_threadpool(
+            _common_sync,
+            CommonService.create_channel,
+            platform=platform.lower(),
+            tenant_id=tenant_id,
+            name=name,
+            is_private=is_private,
+            description=description,
+            team_id=team_id,
+        )
 
-            if "error" in result:
-                return JSONResponse(result, status_code=400)
+        if "error" in result:
+            return JSONResponse(result, status_code=400)
 
-            return JSONResponse(content=result)
+        return JSONResponse(content=result)
     except Exception:
         LOG.exception("Error in create_channel endpoint")
         return JSONResponse({"error": {"message": "Unable to create channel"}}, status_code=500)
@@ -414,19 +423,20 @@ async def add_channel_members(request: Request, payload: Dict[Any, Any]):
                 status_code=400,
             )
 
-        with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
-            result = controller.add_channel_members(
-                platform=platform.lower(),
-                tenant_id=tenant_id,
-                channel_id=channel_id,
-                user_ids=user_ids,
-                team_id=team_id,
-            )
+        result = await run_in_threadpool(
+            _common_sync,
+            CommonService.add_channel_members,
+            platform=platform.lower(),
+            tenant_id=tenant_id,
+            channel_id=channel_id,
+            user_ids=user_ids,
+            team_id=team_id,
+        )
 
-            if "error" in result:
-                return JSONResponse(result, status_code=400)
+        if "error" in result:
+            return JSONResponse(result, status_code=400)
 
-            return JSONResponse(content=result)
+        return JSONResponse(content=result)
     except Exception:
         LOG.exception("Error in add_channel_members endpoint")
         return JSONResponse({"error": {"message": "Unable to add members"}}, status_code=500)
@@ -464,20 +474,21 @@ async def send_channel_message(request: Request, payload: Dict[Any, Any]):
                 status_code=400,
             )
 
-        with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
-            result = controller.send_channel_message(
-                platform=platform.lower(),
-                tenant_id=tenant_id,
-                channel_id=channel_id,
-                session_id=session_id,
-                text=text,
-                account_id=payload.get("account_id"),
-            )
+        result = await run_in_threadpool(
+            _common_sync,
+            CommonService.send_channel_message,
+            platform=platform.lower(),
+            tenant_id=tenant_id,
+            channel_id=channel_id,
+            session_id=session_id,
+            text=text,
+            account_id=payload.get("account_id"),
+        )
 
-            if "error" in result:
-                return JSONResponse(result, status_code=400)
+        if "error" in result:
+            return JSONResponse(result, status_code=400)
 
-            return JSONResponse(content=result)
+        return JSONResponse(content=result)
     except Exception:
         LOG.exception("Error in send_channel_message endpoint")
         return JSONResponse({"error": {"message": "Unable to send message"}}, status_code=500)
@@ -517,20 +528,21 @@ async def send_direct_message(request: Request, payload: Dict[Any, Any]):
                 status_code=400,
             )
 
-        with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
-            result = controller.send_direct_message(
-                platform=platform.lower(),
-                tenant_id=tenant_id,
-                user_id=user_id,
-                text=text,
-                team_id=team_id,
-                account_id=payload.get("account_id"),
-            )
+        result = await run_in_threadpool(
+            _common_sync,
+            CommonService.send_direct_message,
+            platform=platform.lower(),
+            tenant_id=tenant_id,
+            user_id=user_id,
+            text=text,
+            team_id=team_id,
+            account_id=payload.get("account_id"),
+        )
 
-            if "error" in result:
-                return JSONResponse(result, status_code=400)
+        if "error" in result:
+            return JSONResponse(result, status_code=400)
 
-            return JSONResponse(content=result)
+        return JSONResponse(content=result)
     except Exception:
         LOG.exception("Error in send_direct_message endpoint")
         return JSONResponse({"error": {"message": "Unable to send direct message"}}, status_code=500)
@@ -616,10 +628,11 @@ async def disconnect_ms_teams_team(request: Request, body: Dict[Any, Any]):
 
 @router.post("/integrations/messaging/invalidate-cache", dependencies=[Depends(verify_action_token)])
 async def invalidate_messaging_cache(body: Dict[Any, Any]):
-    """Drop a tenant's cached messaging installs. Called by api-server on
-    webhook messaging integration (ms_teams_webhook, slack_webhook)
-    create/update/delete, and on Slack/Discord config saves, so the change
-    applies without the cache TTL."""
+    """Drop a tenant's cached messaging installs. Called by api-server when a
+    messaging integration (Slack, MS Teams, Discord, Google Chat space or a
+    webhook target) is created, saved, deleted, enabled or disabled, or a legacy
+    messaging install is updated or deleted, so the change applies without the
+    cache TTL."""
     tenant = body.get("tenant_id")
     if not tenant:
         raise HTTPException(status_code=400, detail="tenant_id is required")
@@ -644,13 +657,14 @@ async def notify_google_chat_binding(body: Dict[Any, Any]):
     # drop the cached installations to pick up the change on the next send.
     if tenant:
         await _get_message_service().cache.aio.delete_cached_installations(tenant)
+    # The Google Chat client blocks (with retries and back-off sleeps); keep it off the event loop.
     if event == "bound":
         text = f"✅ This space is now connected to {settings.urls.branding_name}. Mention me to get started."
-        result = GoogleChatAppClient.post_message(space=space_id, message=text, tenant=tenant)
+        result = await run_in_threadpool(GoogleChatAppClient.post_message, space=space_id, message=text, tenant=tenant)
         return JSONResponse({"success": bool(result.get("success"))})
     text = f"🔌 This space has been disconnected from {settings.urls.branding_name}. Re-add me to reconnect."
-    GoogleChatAppClient.post_message(space=space_id, message=text, tenant=tenant)
-    leave_result = GoogleChatAppClient.leave_space(space_id)
+    await run_in_threadpool(GoogleChatAppClient.post_message, space=space_id, message=text, tenant=tenant)
+    leave_result = await run_in_threadpool(GoogleChatAppClient.leave_space, space_id)
     return JSONResponse({"success": bool(leave_result.get("success"))})
 
 
@@ -665,7 +679,7 @@ async def join_google_chat_space(body: Dict[Any, Any]):
         raise HTTPException(status_code=400, detail="space_id is required")
     if not GoogleChatAppClient.is_enabled():
         return JSONResponse({"success": False, "reason": "sa_not_configured"})
-    return JSONResponse(GoogleChatAppClient.join_space(space_id))
+    return JSONResponse(await run_in_threadpool(GoogleChatAppClient.join_space, space_id))
 
 
 @router.post("/integrations/google-chat/membership-status", dependencies=[Depends(verify_action_token)])
@@ -677,7 +691,7 @@ async def google_chat_membership_status(body: Dict[Any, Any]):
         raise HTTPException(status_code=400, detail="space_id is required")
     if not GoogleChatAppClient.is_enabled():
         return JSONResponse({"status": "sa_not_configured"})
-    return JSONResponse(GoogleChatAppClient.membership_status(space_id))
+    return JSONResponse(await run_in_threadpool(GoogleChatAppClient.membership_status, space_id))
 
 
 @router.post("/channels/google-chat/permission-status", dependencies=[Depends(verify_action_token)])
@@ -690,8 +704,8 @@ async def google_chat_permission_status_endpoint(request: Request, body: Dict[An
         tenant = session_variables.get("tenant_id") or request.headers.get("tenant")
         if not tenant:
             return JSONResponse({"status": "unknown", "error": ERROR_TENANT_NOT_FOUND})
-        with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
-            return JSONResponse(content=controller.google_chat_permission_status(tenant))
+        result = await run_in_threadpool(_common_sync, CommonService.google_chat_permission_status, tenant=tenant)
+        return JSONResponse(content=result)
     except Exception:
         LOG.exception("Error in google_chat_permission_status endpoint")
         return JSONResponse({"status": "unknown"})
@@ -859,20 +873,21 @@ async def add_reaction(request: Request, payload: Dict[Any, Any]):
                 status_code=400,
             )
 
-        with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
-            result = controller.add_reaction(
-                platform=platform.lower(),
-                tenant_id=tenant_id,
-                channel_id=channel_id,
-                message_id=message_id,
-                emoji=emoji,
-                team_id=team_id,
-            )
+        result = await run_in_threadpool(
+            _common_sync,
+            CommonService.add_reaction,
+            platform=platform.lower(),
+            tenant_id=tenant_id,
+            channel_id=channel_id,
+            message_id=message_id,
+            emoji=emoji,
+            team_id=team_id,
+        )
 
-            if not result.get("success"):
-                return JSONResponse(result, status_code=400)
+        if not result.get("success"):
+            return JSONResponse(result, status_code=400)
 
-            return JSONResponse(content=result)
+        return JSONResponse(content=result)
     except Exception:
         LOG.exception("Error in add_reaction endpoint")
         return JSONResponse({"success": False, "error": "Unexpected error"}, status_code=500)
@@ -897,13 +912,14 @@ async def get_thread_messages(request: Request, payload: GetThreadMessagesReques
             error=ERROR_MISSING_TENANT_HEADER,
         )
 
-    with CommonService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app) as controller:
-        result = controller.get_thread_messages(
-            tenant_id=tenant_id,
-            channel_id=payload.channel_id,
-            thread_ts=payload.thread_ts,
-            team_id=payload.team_id,
-        )
+    result = await run_in_threadpool(
+        _common_sync,
+        CommonService.get_thread_messages,
+        tenant_id=tenant_id,
+        channel_id=payload.channel_id,
+        thread_ts=payload.thread_ts,
+        team_id=payload.team_id,
+    )
 
     if not result.get("success"):
         return GetThreadMessagesResponse(

@@ -7,9 +7,11 @@ jest.mock('@api1/vm', () => ({ SEVERITY_ORDER: ['Critical', 'High', 'Medium', 'L
 const cloudSummary = {
   accountId: 'a',
   currency: 'USD',
+  dataThrough: null,
   mtdSpend: 0,
   lastMonthSpend: 0,
   ytdSpend: 0,
+  projectedMonthEnd: null,
   resourceCount: 0,
   recommendationCount: 0,
   estimatedSavings: 0,

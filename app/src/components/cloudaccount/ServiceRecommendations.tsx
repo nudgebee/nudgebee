@@ -195,9 +195,12 @@ const ServiceRecommendations: React.FC<ServiceRecommendationsProps> = ({ account
           });
 
           data.push({
+            // estimated_savings is stored per month, so a row is labelled /mo — only the
+            // summary cards annualize it. Raw number, not .toFixed(2): Currency prints '-'
+            // for 0, but the string '0.00' slips past that check and renders as '<$1' (#41420).
             component: (
               <Box display={'flex'} gap={ds.space[2]} alignItems={'center'}>
-                <Currency prefix='$' value={item.estimated_savings?.toFixed(2) ?? '0'} suffix='/yr' />
+                <Currency prefix='$' value={item.estimated_savings} suffix='/mo' />
               </Box>
             ),
           });

@@ -2,7 +2,9 @@ package tools
 
 import (
 	"log/slog"
+	"net/url"
 	"strconv"
+	"strings"
 
 	"nudgebee/llm/config"
 	"nudgebee/llm/tools/core"
@@ -13,6 +15,41 @@ import (
 // instead of receiving the integration's token (#41852).
 func scmProxyEnabled() bool {
 	return config.Config.LlmServerWorkspaceScmEnabled
+}
+
+// scmProxied reports whether a GitHub/GitLab integration goes through the
+// proxy: the flag is on and the integration is github.com or gitlab.com.
+// A self-hosted server keeps receiving its token as before until the proxy
+// can sign certificates for its name.
+func scmProxied(cfg *core.ToolConfig, toolName string) bool {
+	if !scmProxyEnabled() || cfg == nil {
+		return false
+	}
+	var apiUrl string
+	public := []string{"gitlab.com"}
+	if toolName == ToolExecuteGithubCliCommand {
+		_, apiUrl, _ = GithubConfigFields(*cfg)
+		public = []string{"github.com", "api.github.com"}
+	} else {
+		apiUrl, _ = GitlabConfigFields(*cfg)
+	}
+	apiUrl = strings.TrimSpace(apiUrl)
+	if apiUrl == "" {
+		return true
+	}
+	if !strings.Contains(apiUrl, "://") {
+		apiUrl = "https://" + apiUrl
+	}
+	u, err := url.Parse(apiUrl)
+	if err != nil {
+		return false
+	}
+	for _, host := range public {
+		if strings.EqualFold(u.Hostname(), host) {
+			return true
+		}
+	}
+	return false
 }
 
 // scmProxyEnv marks a command's env so the workspace binds its execution token
@@ -36,11 +73,13 @@ func scmProxyEnv(nbRequestContext core.NbToolContext, github, gitlab *core.ToolC
 }
 
 // scmProxyEnvForCommand binds every free-form workspace command (shell,
-// remediation) to the account's GitHub and GitLab integrations, whatever the
-// command looks like: a script that calls gh gets the same access as a direct
-// gh call (#41077). Only the command's short-lived execution token enters the
-// pod, so binding commands that never call gh hands out nothing new.
-func scmProxyEnvForCommand(nbRequestContext core.NbToolContext, accountId string) map[string]string {
+// remediation) to the account's GitHub and GitLab integrations that go
+// through the proxy, whatever the command looks like: a script that calls gh
+// gets the same access as a direct gh call (#41077). Only the command's
+// short-lived execution token enters the pod, so binding commands that never
+// call gh hands out nothing new. githubBound/gitlabBound say which provider
+// was bound, so the caller can keep the old path for a self-hosted one.
+func scmProxyEnvForCommand(nbRequestContext core.NbToolContext, accountId string) (env map[string]string, githubBound, gitlabBound bool) {
 	github, err := resolveScmToolConfig(nbRequestContext, accountId, ToolExecuteGithubCliCommand)
 	if err != nil {
 		slog.Warn("scm proxy: github integration lookup failed", "account_id", accountId, "error", err)
@@ -49,10 +88,16 @@ func scmProxyEnvForCommand(nbRequestContext core.NbToolContext, accountId string
 	if err != nil {
 		slog.Warn("scm proxy: gitlab integration lookup failed", "account_id", accountId, "error", err)
 	}
-	if github == nil && gitlab == nil {
-		return nil
+	if !scmProxied(github, ToolExecuteGithubCliCommand) {
+		github = nil
 	}
-	return scmProxyEnv(nbRequestContext, github, gitlab)
+	if !scmProxied(gitlab, ToolExecuteGitlabCliCommand) {
+		gitlab = nil
+	}
+	if github == nil && gitlab == nil {
+		return nil, false, false
+	}
+	return scmProxyEnv(nbRequestContext, github, gitlab), github != nil, gitlab != nil
 }
 
 func isApprovedWrite(t core.ToolRequestType) bool {

@@ -298,7 +298,7 @@ func TestDoIterationParallel_ContextBuilding(t *testing.T) {
 }
 
 // TestDoIterationParallel_NoDependency_BlindExecution reproduces the logs-agent
-// file_ref bug structurally (see agent_log_fetch.go:458, agent_log.go:251-253):
+// file_ref bug structurally (see agents/agent_logs_fetch.go and agents/agent_logs.go):
 // planner_react_3.go's processToolActions never populates Dependency for a live
 // <actions> block, so when the model batches a fetch_logs-style action and a
 // dependent shell_execute-style action in the same turn, both land here with

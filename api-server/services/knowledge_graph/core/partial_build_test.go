@@ -159,3 +159,37 @@ func TestSplitOwnNodes_EnricherSynthesizedNodeFoldsOntoContextRow(t *testing.T) 
 			persisted[0].CloudAccountID, scopeAccount)
 	}
 }
+
+func TestDropCrossAccountEdges(t *testing.T) {
+	nodes := []*DbNode{
+		{ID: "a1", CloudAccountID: "acct-a"},
+		{ID: "a2", CloudAccountID: "acct-a"},
+		{ID: "b1", CloudAccountID: "acct-b"},
+		{ID: "shared"},
+	}
+	edges := []*DbEdge{
+		{ID: "same", SourceNodeID: "a1", DestinationNodeID: "a2"},
+		{ID: "cross", SourceNodeID: "a1", DestinationNodeID: "b1"},
+		{ID: "cross-rev", SourceNodeID: "b1", DestinationNodeID: "a2"},
+		{ID: "to-tenant-node", SourceNodeID: "b1", DestinationNodeID: "shared"},
+		{ID: "unknown-endpoint", SourceNodeID: "a1", DestinationNodeID: "gone"},
+		nil,
+	}
+	keptIDs := func(mayCross func(from, to string) bool) []string {
+		var kept []string
+		for _, e := range dropCrossAccountEdges(edges, nodes, mayCross) {
+			if e != nil {
+				kept = append(kept, e.ID)
+			}
+		}
+		return kept
+	}
+	off := func(from, to string) bool { return from == to }
+	if got, want := keptIDs(off), []string{"same", "to-tenant-node", "unknown-endpoint"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("off: kept = %v, want %v", got, want)
+	}
+	on := func(string, string) bool { return true }
+	if got, want := keptIDs(on), []string{"same", "cross", "cross-rev", "to-tenant-node", "unknown-endpoint"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("on: kept = %v, want %v", got, want)
+	}
+}

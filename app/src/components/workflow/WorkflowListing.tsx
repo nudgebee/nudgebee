@@ -17,6 +17,7 @@ import { Button as DsButton } from '@ui/Button';
 import SearchInput from '@ui/SearchInput';
 import FilterDropdown from '@ui/FilterDropdown';
 import { useRouter } from 'next/router';
+import { TOURS, useTour } from '@components/common/tour';
 import apiHome from '@api1/home';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import ThreeDotsMenu from '@ui/ThreeDotsMenu';
@@ -356,12 +357,13 @@ const WorkflowListing: React.FC = () => {
   const [selectedLastExecutionStatus, setSelectedLastExecutionStatus] = useState<string>(
     (router?.query?.last_execution_status as string) || persistedSeed.last_execution_status || 'All'
   );
-  const [selectedTriggerType, setSelectedTriggerType] = useState<string>((router?.query?.type as string) || persistedSeed.type || '');
+  const [selectedTriggerType, setSelectedTriggerType] = useState<string>((router?.query?.type as string) || persistedSeed.type || 'All');
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [rowsPerPage, setRowsPerPage] = useState<number>(10);
   const [totalRows, setTotalRows] = useState<number>(0);
 
   const triggerTypeOptions = [
+    { label: 'All', value: 'All' },
     { label: 'Manual', value: 'manual' },
     { label: 'Schedule', value: 'schedule' },
     { label: 'Webhook', value: 'webhook' },
@@ -1284,9 +1286,9 @@ const WorkflowListing: React.FC = () => {
 
       const getTriggerTypeFilter = (type: string) => {
         // `type` is a CSV of lowercase trigger types (e.g. "manual,schedule").
-        // Empty string → no filter; backend OR's the values together.
-        const trimmed = (type || '').trim();
-        return trimmed === '' ? undefined : trimmed.toLowerCase();
+        // Empty string or 'all' → no filter; backend OR's the values together.
+        const normalized = (type || '').trim().toLowerCase();
+        return normalized === '' || normalized === 'all' ? undefined : normalized;
       };
 
       const statusFilter = getStatusFilter(selectedStatus);
@@ -1519,7 +1521,7 @@ const WorkflowListing: React.FC = () => {
 
     setSelectedStatus((status as string) || persisted.status || 'All');
     setSelectedLastExecutionStatus((last_execution_status as string) || persisted.last_execution_status || 'All');
-    setSelectedTriggerType((type as string) || persisted.type || '');
+    setSelectedTriggerType((type as string) || persisted.type || 'All');
     setSearchName((name as string) || persisted.name || '');
     setCommittedSearchName((name as string) || persisted.name || '');
     setSelectedTags((tags as string) || persisted.tags || '');
@@ -1683,14 +1685,23 @@ const WorkflowListing: React.FC = () => {
   // Account the create/AI flows write into, chosen in the create modal.
   const [createAccountId, setCreateAccountId] = useState<string>('');
 
+  // An Automations guide walks the create dialog's option cards, which stay
+  // inert until an account is picked. With several writable accounts nothing
+  // is preselected below, so the guide would stop on its card step.
+  const { activeTourId } = useTour();
+  const automationGuideRunning = !!activeTourId && TOURS[activeTourId]?.module === 'Automations';
+
   // Default the picker so the common cases cost no extra click: a tenant with
   // one writable account, or a filter already narrowed to a single account.
+  // While an Automations guide runs, fall back to the first filtered (else
+  // writable) account so the guide can walk the dialog.
   useEffect(() => {
     if (createAccountId && writableAccountOptions.some((o) => o.value === createAccountId)) return;
     const filtered = selectedAccounts.filter((id) => writableAccountOptions.some((o) => o.value === id));
     const only = filtered.length === 1 ? filtered[0] : writableAccountOptions.length === 1 ? writableAccountOptions[0].value : '';
-    setCreateAccountId(only);
-  }, [writableAccountOptions, selectedAccounts, createAccountId]);
+    const forGuide = automationGuideRunning ? filtered[0] ?? writableAccountOptions[0]?.value ?? '' : '';
+    setCreateAccountId(only || forGuide);
+  }, [writableAccountOptions, selectedAccounts, createAccountId, automationGuideRunning]);
 
   const tableHeaders = [
     { name: 'Name', width: '26%' },
@@ -2119,7 +2130,7 @@ const WorkflowListing: React.FC = () => {
               options={triggerTypeOptions}
               value={selectedTriggerType}
               onSelect={(e: React.ChangeEvent<HTMLInputElement>) => {
-                const next = e?.target?.value || '';
+                const next = e.target.value;
                 setSelectedTriggerType(next);
                 applyFiltersOnRouter(router, { type: next });
                 persistFilters({ type: next });

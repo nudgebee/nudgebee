@@ -40,6 +40,10 @@ type ObservabilityLogResponse struct {
 	// Nil means only that neither happened — a backend that lowers the limit on
 	// its own and does not say so gives no sign of it here.
 	Coverage *ObservabilityLogCoverage `json:"coverage,omitempty"`
+	// WindowNote says the tool read a window other than the one asked for: it
+	// widened a narrow one, or defaulted or reset a missing or inverted one.
+	// Empty when the read ran over the window asked for.
+	WindowNote string `json:"window_note,omitempty"`
 }
 
 // ObservabilityLogCoverage says a log read returned as many lines as its
@@ -50,6 +54,9 @@ type ObservabilityLogResponse struct {
 type ObservabilityLogCoverage struct {
 	Limit    int `json:"limit"`
 	Returned int `json:"returned"`
+	// RequestedLimit is the limit asked for, set only when the tool lowered it
+	// to the provider's cap (Limit) before reading.
+	RequestedLimit int `json:"requested_limit,omitempty"`
 	// Partial is set when the backend stopped before reading the whole window
 	// although the limit was not reached (services-server's `partial`, e.g. a
 	// SolarWinds search out of time). Returned is then a lower bound.
@@ -275,8 +282,10 @@ type ObservabilityMetricsQueryRequest struct {
 	StartTime      int64             `json:"start_time"`
 	EndTime        int64             `json:"end_time"`
 	// StepInterval is the range step in seconds; zero lets the provider pick.
-	StepInterval int            `json:"step_interval,omitempty"`
-	Request      map[string]any `json:"request,omitempty"`
+	StepInterval int `json:"step_interval,omitempty"`
+	// Instant asks for an instant query at EndTime instead of a range.
+	Instant bool           `json:"instant,omitempty"`
+	Request map[string]any `json:"request,omitempty"`
 }
 
 // ObservabilityMetricsQueryResponse mirrors api-server's OutputMetricQuery.

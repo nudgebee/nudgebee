@@ -52,6 +52,30 @@ describe('apply commands carry the values the recommendation computed', () => {
     }
   });
 
+  it('raises RDS storage to the size the collector computed, never a fixed 100 GiB', () => {
+    const storage = (recommendation: Record<string, unknown>) =>
+      interpolateMitigations(mitigationsFor('aws_rds_free_storage_space'), {
+        rule_name: 'aws_rds_free_storage_space',
+        resource_name: 'orders-db',
+        account_object_id: 'aws:123456789012:AmazonRDS:us-east-1:db:orders-db',
+        recommendation,
+      })?.join('\n\n');
+
+    const plain = storage({ recommended_allocated_storage_gb: 550 });
+    expect(plain).toContain(
+      'aws rds modify-db-instance --region us-east-1 --db-instance-identifier orders-db --allocated-storage 550 --apply-immediately'
+    );
+    expect(plain).not.toContain('--allocated-storage 100 ');
+
+    const atCeiling = storage({ recommended_allocated_storage_gb: 110, recommended_max_allocated_storage_gb: 139, iops: 3000 });
+    expect(atCeiling).toContain('--allocated-storage 110 --max-allocated-storage 139 --iops 3000 --apply-immediately');
+
+    // A row synced before the collector computed a size offers no command to run.
+    const stale = storage({ allcatedStorage10Pct: 2147483648 });
+    expect(stale).not.toContain('```');
+    expect(stale).not.toContain('{{');
+  });
+
   it('templates the EFS filesystem the finding is about', () => {
     const out = interpolateMitigations(mitigationsFor('aws_efs_lifecycle_policy'), {
       rule_name: 'aws_efs_lifecycle_policy',

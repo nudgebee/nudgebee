@@ -8,9 +8,12 @@ import (
 	"nudgebee/services/audit"
 	"nudgebee/services/common"
 	"nudgebee/services/config"
+	"nudgebee/services/internal/database"
 	"nudgebee/services/recommendation"
 	"nudgebee/services/security"
 	"nudgebee/services/spend"
+	"nudgebee/services/vmpackage"
+	vmqueue "nudgebee/services/vmpackage/queue"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -39,7 +42,7 @@ func handleAuditApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, l
 		if err != nil {
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "audit", "invalid_json")
 			logger.Error("audit: error binding request", "error", err)
-			c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+			RespondError(c, err)
 			return
 		}
 		if len(actionPayload.Audits) == 0 {
@@ -72,6 +75,12 @@ func handleAuditApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, l
 			if a.EventType == audit.EventTypeK8sRelayAgentConnected && a.AccountId != "" {
 				onAgentConnected(c, a.AccountId, a.TenantId, tracer, meter, logger)
 			}
+			// A proxy agent reported its discovery datasources: it just
+			// connected, reconnected or restarted. Sweep now instead of at the
+			// next daily scan, so its VMs list within the minute.
+			if a.EventType == audit.EventTypeK8sRelayProxyDatasourcesReported && a.AccountId != "" {
+				go sweepReportedDiscovery(context.WithoutCancel(c.Request.Context()), a.AccountId, logger)
+			}
 		}
 		if len(errs) > 0 {
 			joined := errors.Join(errs...)
@@ -83,6 +92,44 @@ func handleAuditApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, l
 
 		c.JSON(200, gin.H{"status": "ok"})
 	})
+}
+
+// sweepReportedDiscovery queues a scan for every discovery datasource scanning
+// accountId — the same work as the account's Scan button — unless the account
+// was swept within the last few minutes, so a flapping agent or two agents on
+// one key do not inventory the network on every reconnect.
+func sweepReportedDiscovery(ctx context.Context, accountId string, logger *slog.Logger) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error("audit: panic queueing discovery sweep", "panic", r, "account_id", accountId)
+		}
+	}()
+	dbManager, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		logger.Error("audit: discovery sweep: database", "error", err, "account_id", accountId)
+		return
+	}
+	recent, err := vmpackage.RecentlySwept(dbManager, accountId)
+	if err != nil {
+		logger.Error("audit: discovery sweep: recent-sweep check", "error", err, "account_id", accountId)
+		return
+	}
+	if recent {
+		logger.Info("audit: discovery sweep skipped, account swept recently", "account_id", accountId)
+		return
+	}
+	datasources, _, err := vmpackage.ListDiscoveryDatasourcesForAccount(dbManager, accountId)
+	if err != nil {
+		logger.Error("audit: discovery sweep: list datasources", "error", err, "account_id", accountId)
+		return
+	}
+	for _, ds := range datasources {
+		if err := vmqueue.PublishVMScan(ctx, ds.IntegrationID, ds.TenantID, ds.AccountID, "agent_connect"); err != nil {
+			logger.Error("audit: discovery sweep: publish", "error", err, "integration_id", ds.IntegrationID)
+			continue
+		}
+		logger.Info("audit: discovery sweep queued", "integration_id", ds.IntegrationID, "account_id", accountId)
+	}
 }
 
 // agentConnectPublishTimeout bounds the wait for the broker's confirm, which

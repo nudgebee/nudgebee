@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Select } from '@ui/Select';
+import FilterDropdown from '@ui/FilterDropdown';
 import { Box, Typography, CircularProgress } from '@mui/material';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
@@ -8,9 +8,10 @@ import apiKubernetes from '@api1/kubernetes';
 import RCAIcon from '@assets/investigation/rca-icon.svg';
 import { ds } from '@utils/colors';
 import { Button } from '@ui/Button';
-import { Chip } from '@ui/Chip';
 import { toast as snackbar } from '@ui/Toast';
 import { formatClockCompact } from '@shared/format/Datetime';
+import DownloadButton from '@shared/buttons/DownloadButton';
+import { postmortemFileName, printPostmortem } from './postmortemPdf';
 
 dayjs.extend(relativeTime);
 
@@ -74,7 +75,7 @@ const RCAInProgress = () => {
               mb: 'var(--ds-space-1)',
             }}
           >
-            Generating RCA report
+            Generating postmortem
           </Typography>
           <Typography
             sx={{
@@ -261,41 +262,39 @@ const RCAReportToolbar = ({ report, formatSource, generatedAt, onRegenerate, eve
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(report);
-      snackbar.success('RCA report copied as Markdown');
+      snackbar.success('Postmortem copied as Markdown');
     } catch (error) {
-      console.error('Failed to copy RCA report:', error);
+      console.error('Failed to copy postmortem:', error);
       snackbar.error('Failed to copy the report');
     }
   };
 
-  const handleDownload = () => {
-    const blob = new Blob([report], { type: 'text/markdown' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rca-report-${eventId || 'event'}.md`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  };
+  const handleDownload = () => ({
+    data: report,
+    fileName: `postmortem-${eventId || 'event'}.md`,
+    fileType: 'text/markdown',
+  });
+
+  const handlePdf = () => printPostmortem(report, postmortemFileName(report, generatedAt));
 
   return (
     <Box sx={{ display: 'flex', flex: '1 1 auto', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--ds-space-3)', minWidth: 0 }}>
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--ds-space-2)' }}>
-        {formatSource ? (
-          <Chip size='sm' tone='neutral'>
-            {FORMAT_SOURCE_LABELS[formatSource] || formatSource}
-          </Chip>
-        ) : null}
         <Timestamp label='Generated' value={generatedAt} />
+        {/* Only a format other than the default explains anything: why this report is laid out differently. */}
+        {formatSource && formatSource !== 'default' ? (
+          <Typography component='span' sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>
+            · {FORMAT_SOURCE_LABELS[formatSource] || formatSource}
+          </Typography>
+        ) : null}
       </Box>
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--ds-space-2)', ml: 'auto' }}>
         <Button tone='secondary' size='xs' onClick={handleCopy} data-testid='rca-copy-btn'>
           Copy
         </Button>
-        <Button tone='secondary' size='xs' onClick={handleDownload} data-testid='rca-download-btn'>
-          Download
+        <DownloadButton id='rca-download-btn' size='xs' onClick={handleDownload} />
+        <Button tone='secondary' size='xs' onClick={handlePdf} data-testid='rca-pdf-btn'>
+          Save as PDF
         </Button>
         {onRegenerate && (
           <Button tone='secondary' size='xs' onClick={() => onRegenerate()} data-testid='rca-regenerate-btn'>
@@ -349,45 +348,22 @@ export const RCAReport = ({ data = {}, onRegenerate, eventId }) => {
     <Box sx={{ width: '100%', minWidth: 0 }}>
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--ds-space-4)', mb: 'var(--ds-space-4)' }}>
         {(report?.trim() || versions.length > 0) && (
-          <Box
-            sx={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 'var(--ds-space-2)',
-              flexWrap: 'wrap',
-              flex: '0 1 auto',
-              minWidth: 0,
-              maxWidth: '100%',
-            }}
-          >
-            <Typography
-              component='label'
-              htmlFor='rca-version-select'
-              sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600], whiteSpace: 'nowrap' }}
-            >
-              RCA version
-            </Typography>
-            <Box sx={{ width: '14rem', minWidth: 0 }}>
-              <Select
-                id='rca-version-select'
-                size='sm'
-                value={historical ? selectedId : 'live'}
-                onChange={setSelectedId}
-                clearable={false}
-                disabled={historicalVersions.length === 0}
-                options={[
-                  { value: 'live', label: 'Latest report' },
-                  ...historicalVersions.map((version) => ({
-                    value: version.id,
-                    label: formatClockCompact(version.generated_at) || 'Previous report · Date unavailable',
-                  })),
-                ]}
-              />
-            </Box>
-            {historicalVersions.length === 0 && (
-              <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>History unavailable</Typography>
-            )}
-          </Box>
+          <FilterDropdown
+            id='rca-version-select'
+            label='Version'
+            size='sm'
+            clearable={false}
+            disabled={historicalVersions.length === 0}
+            value={historical ? selectedId : 'live'}
+            options={[
+              { value: 'live', label: 'Latest report' },
+              ...historicalVersions.map((version) => ({
+                value: version.id,
+                label: formatClockCompact(version.generated_at) || 'Previous report · Date unavailable',
+              })),
+            ]}
+            onSelect={(event) => setSelectedId(event?.target?.value || 'live')}
+          />
         )}
         {report?.trim() && (
           <RCAReportToolbar
@@ -454,14 +430,14 @@ class RCACard {
       let rcaData = response;
       if (rcaData?.status.toUpperCase() === 'IN_PROGRESS') {
         this.insightData.push({
-          message: 'RCA is underway — check back shortly for results',
+          message: 'Postmortem is underway — check back shortly for results',
           severity: 'Info',
         });
         this.rcaData = { ...rcaData };
       } else if (rcaData?.status.toUpperCase() === 'COMPLETED') {
         try {
           this.insightData.push({
-            message: 'RCA report is ready',
+            message: 'Postmortem is ready',
             severity: 'Info',
           });
           this.rcaData = {
@@ -475,15 +451,15 @@ class RCACard {
             generated_at: rcaData.generated_at,
           };
         } catch (error) {
-          console.error('Error parsing RCA summary for insights:', error);
+          console.error('Error parsing postmortem for insights:', error);
           this.insightData.push({
-            message: 'Error parsing RCA summary for insights',
+            message: 'Error parsing postmortem for insights',
             severity: 'Error',
           });
         }
       } else if (rcaData?.status.toUpperCase() === 'FAILED') {
         this.insightData.push({
-          message: rcaData.status_reason || 'RCA hit a snag — try re-triggering or check back later',
+          message: rcaData.status_reason || 'Postmortem hit a snag — try re-triggering or check back later',
           severity: 'Error',
         });
         // Keep the failure reason and any report retained from an earlier

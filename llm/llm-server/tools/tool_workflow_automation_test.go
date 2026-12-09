@@ -589,6 +589,48 @@ func TestWorkflowTriggerConfirmationSurvivesAFailedLookup(t *testing.T) {
 	assert.Equal(t, "Run the automation with ID wf-1?", WorkflowTriggerTool{}.ConfirmationQuestion(`{"id":" wf-1 "}`))
 }
 
+// The resume card says it turns the automation back on, not "update cluster resources" (#42801).
+func TestWorkflowResumeConfirmationSaysItTurnsTheAutomationBackOn(t *testing.T) {
+	assert.Equal(t, "Turn the paused automation with ID wf-1 back on? Its schedule and event triggers will start running it again. This does not run it now.",
+		WorkflowResumeTool{}.ConfirmationQuestionFor("", "", `{"id":" wf-1 "}`))
+	assert.Empty(t, WorkflowResumeTool{}.ConfirmationQuestionFor("", "", `{}`))
+}
+
+// The card names the paused automation; when its name cannot be read, the id.
+func TestWorkflowResumeConfirmationNamesTheAutomation(t *testing.T) {
+	var gotPath, gotUser string
+	stubRunbookServer(t, "tenant-1", func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotUser = r.URL.Path, r.Header.Get("X-User-ID")
+		if gotUser == "" {
+			w.WriteHeader(http.StatusUnauthorized) // as runbook-server answers a read with no user
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/wf-1") {
+			_, _ = w.Write([]byte(`{"id":"wf-1","name":"nightly-cleanup","status":"PAUSED"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	resume := WorkflowResumeTool{}
+	user := "dddddddd-dddd-dddd-dddd-dddddddddddd"
+
+	assert.Equal(t, `Turn the paused automation "nightly-cleanup" (ID wf-1) back on? Its schedule and event triggers will start running it again. This does not run it now.`,
+		resume.ConfirmationQuestionFor("acct", user, `{"id":"wf-1"}`))
+	assert.True(t, strings.HasSuffix(gotPath, "/workflows/wf-1"), gotPath)
+	assert.Equal(t, user, gotUser, "read as the person being asked")
+	assert.Equal(t, "Turn the paused automation with ID wf-2 back on? Its schedule and event triggers will start running it again. This does not run it now.",
+		resume.ConfirmationQuestionFor("acct", user, `{"id":"wf-2"}`), "a failed lookup keeps the id")
+
+	// An account whose tenant resolves to nothing is not read at all.
+	stubbed := resolveTenantForAccount
+	t.Cleanup(func() { resolveTenantForAccount = stubbed })
+	resolveTenantForAccount = func(string) (string, error) { return "", nil }
+	gotPath = ""
+	assert.Equal(t, "Turn the paused automation with ID wf-1 back on? Its schedule and event triggers will start running it again. This does not run it now.",
+		resume.ConfirmationQuestionFor("acct", user, `{"id":"wf-1"}`))
+	assert.Empty(t, gotPath, "no read without a tenant")
+}
+
 // An automation_run watch (#42459) ends when the run ends, or parks on an approval; a failed run says the step it
 // stopped at.
 func TestAutomationRunObservation(t *testing.T) {

@@ -310,14 +310,15 @@ describe('ServiceRecommendations (integration)', () => {
     expect(screen.getByText('Svc: rds')).toBeInTheDocument();
   });
 
-  // Savings are USD from every producer, whatever the account bills in.
-  it('renders savings in $ with /yr suffix', async () => {
+  // Savings are USD from every producer, whatever the account bills in, and
+  // estimated_savings is stored per month — a row carries /mo, not /yr (#39707).
+  it('renders savings in $ with /mo suffix', async () => {
     render(<ServiceRecommendations accountId='acc-1' serviceName='ec2' provider='AWS' />);
 
     await waitFor(() => expect(screen.getAllByTestId('currency').length).toBeGreaterThan(0));
     const cur = screen.getAllByTestId('currency')[0].textContent;
     expect(cur).toMatch(/^\$/);
-    expect(cur).toMatch(/\/yr$/);
+    expect(cur).toMatch(/\/mo$/);
   });
 
   it('renders recommendation reason or description', async () => {

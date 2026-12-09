@@ -72,7 +72,8 @@ import OwnershipSection from './OwnershipSection';
 import { hasWriteAccess } from '@lib/auth';
 import InterpretationPanel from './interpretation/InterpretationPanel';
 import { buildInterpretation } from './interpretation/buildInterpretation';
-import { splitSavings, extractContainerData, summarizeCloudRightSizing, formatCloudTargetSpec } from './rightSizingData';
+import { splitSavings, extractContainerData, summarizeCloudRightSizing, formatCloudTargetSpec, summarizePVRightSizing } from './rightSizingData';
+import { formatMemory } from '@lib/formatter';
 import { ResourceChangeCell } from './ResourceChangeCell';
 import ConfigIssuesList, { summarizeConfigIssues, LEVEL_TONE, LEVEL_NAME } from './evidence/configIssues';
 import UsageTrendMini from './UsageTrendMini';
@@ -1122,6 +1123,40 @@ const CloudRightSizingSummary = ({ recData }: { recData: any }) => {
   );
 };
 
+export const PVRightSizingSummaryCard = ({ recData }: { recData: any }) => {
+  const s = summarizePVRightSizing(recData);
+  if (!s) return null;
+  const grow = s.direction === 'grow';
+  const usagePct = s.usageBytes != null ? ` (${((s.usageBytes / s.capacityBytes) * 100).toFixed(1)}%)` : '';
+  return (
+    <SummaryCard
+      title='Recommended Changes'
+      icon={<TipsAndUpdatesOutlinedIcon sx={{ fontSize: '18px', color: ds.yellow[600] }} />}
+      data-testid='pv-recommended-changes'
+    >
+      <Box
+        sx={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: ds.space[4],
+          p: ds.space[3],
+          backgroundColor: ds.blue[100],
+          borderRadius: ds.radius.lg,
+          border: `1px solid ${ds.blue[200]}`,
+          mb: ds.space[2],
+          justifyContent: 'center',
+        }}
+      >
+        <InstanceBadge label='Current size' value={formatMemory(s.capacityBytes)} variant={grow ? 'neutral' : 'error'} />
+        <ArrowForwardIcon sx={{ fontSize: '18px', color: ds.blue[700] }} />
+        <InstanceBadge label='Recommended' value={`${(s.recommendedBytes / 1024 ** 3).toFixed(1)} GB`} variant={grow ? 'info' : 'success'} />
+      </Box>
+      {s.usageBytes != null && <SummaryRow label='Current Usage' value={`${s.usageBytes ? formatMemory(s.usageBytes) : '0 GB'}${usagePct}`} />}
+      <SummaryRow label={grow ? 'Added' : 'Reclaimed'} value={formatMemory(Math.abs(s.capacityBytes - s.recommendedBytes))} highlight={!grow} />
+    </SummaryCard>
+  );
+};
+
 const InfraUpgradeSummary = ({ recData }: { recData: any }) => {
   const currentVer = recData.current_version || recData.current_api_version || recData.version || recData.chartVersion || '';
   const recommendedVer = recData.recommended_version || recData.recommended_api_version || recData.replacement_api || recData.latestVersion || '';
@@ -1267,6 +1302,7 @@ const RecommendationSummary = ({
   if (!recData || typeof recData !== 'object') return null;
 
   if (ruleName === 'pod_right_sizing') return <K8sRightSizingSummary recData={recData} trend={trend} onViewEvidence={onViewEvidence} />;
+  if (ruleName === 'pv_rightsize') return <PVRightSizingSummaryCard recData={recData} />;
   if (category === 'RightSizing' && !Array.isArray(recData)) return <CloudRightSizingSummary recData={recData} />;
   if (category === 'InfraUpgrade' || category === 'K8sVersionUpgrade') return <InfraUpgradeSummary recData={recData} />;
   if (category === 'Security') return <SecuritySummary recData={recData} />;
@@ -1304,7 +1340,14 @@ const SummaryRow = ({ label, value, highlight }: { label: string; value: string;
   </Box>
 );
 
-const InstanceBadge = ({ label, value, variant }: { label: string; value: string; variant: 'success' | 'error' }) => (
+const BADGE_TONES = {
+  success: { color: ds.green[600], bg: ds.green[100], border: ds.green[200] },
+  error: { color: ds.red[600], bg: ds.red[100], border: ds.red[200] },
+  info: { color: ds.blue[700], bg: ds.blue[100], border: ds.blue[200] },
+  neutral: { color: ds.gray[700], bg: ds.gray[100], border: ds.gray[200] },
+};
+
+const InstanceBadge = ({ label, value, variant }: { label: string; value: string; variant: keyof typeof BADGE_TONES }) => (
   <Box sx={{ textAlign: 'center' }}>
     <Typography sx={{ fontSize: ds.text.caption, color: ds.gray[500], mb: ds.space[0] }}>{label}</Typography>
     <Box
@@ -1314,9 +1357,9 @@ const InstanceBadge = ({ label, value, variant }: { label: string; value: string
         fontFamily: ds.font.mono,
         fontSize: ds.text.small,
         fontWeight: ds.weight.semibold,
-        color: variant === 'success' ? ds.green[600] : ds.red[600],
-        backgroundColor: variant === 'success' ? ds.green[100] : ds.red[100],
-        border: `1px solid ${variant === 'success' ? ds.green[200] : ds.red[200]}`,
+        color: BADGE_TONES[variant].color,
+        backgroundColor: BADGE_TONES[variant].bg,
+        border: `1px solid ${BADGE_TONES[variant].border}`,
         borderRadius: ds.radius.sm,
         px: ds.space[2],
         py: ds.space[0],
@@ -1443,8 +1486,11 @@ const RIGHTSIZING_RULE_INSIGHTS: Record<string, string> = {
     'This workload appears to be inactive — it has very low or no utilization over an extended period. Abandoned workloads consume cluster resources and incur costs without delivering value.',
 };
 
+const PV_GROW_INSIGHT = 'This volume is over 90% full. Expanding it before it fills up prevents write failures in the workload using it.';
+
 function getRightSizingInsight(ruleName: string, recData: any, savingsText: string): string {
   if (ruleName === 'pod_right_sizing') return getPodRightSizingInsight(recData, savingsText);
+  if (ruleName === 'pv_rightsize' && summarizePVRightSizing(recData)?.direction === 'grow') return PV_GROW_INSIGHT;
 
   const staticInsight = RIGHTSIZING_RULE_INSIGHTS[ruleName];
   if (staticInsight) return `${staticInsight}${savingsText}`;

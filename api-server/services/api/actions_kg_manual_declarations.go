@@ -48,13 +48,13 @@ func handleKgCreateManualDeclarations(actionPayload *ActionRequest, c *gin.Conte
 	}
 	doc, err := flow_sources.ParseManualDeclarations(body)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 
 	ctx, nodes, kg, tenantID, err := manualNodeHandlerSetup(actionPayload, c, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	dbManager, err := database.GetDatabaseManager(database.Metastore)

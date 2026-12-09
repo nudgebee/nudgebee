@@ -32,7 +32,6 @@ const buttonConfiguration = {
     timeFrame: [
       { id: 0, label: 'Daily', value: 'Daily' },
       { id: 1, label: 'Weekly', value: 'Weekly' },
-      { id: 2, label: 'Monthly', value: 'Monthly' },
       { id: 3, label: 'Cron Expression', value: 'Cron Expression' },
     ],
     daily: Array.from({ length: 24 }, (_, index) => ({

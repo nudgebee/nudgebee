@@ -1,10 +1,12 @@
 package integrations
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"nudgebee/services/integrations/core"
 )
@@ -286,6 +288,47 @@ func TestProbeCubeAPMTraceQueryAPIIgnoresTransportErrors(t *testing.T) {
 	}
 }
 
+// An offline server behind a proxy or tunnel can answer the same 404 a genuinely
+// missing trace API does (its own HTML error page, not CubeAPM's). That must be
+// reported as unreachable, not as "does not serve the trace query API" — #40604.
+func TestProbeCubeAPMTraceQueryAPIReportsOfflineTunnel(t *testing.T) {
+	const ngrokOfflinePage = `<!DOCTYPE html><html><body>ERR_NGROK_3200 The endpoint is offline.</body></html>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(ngrokOfflinePage))
+	}))
+	defer srv.Close()
+
+	err := probeCubeAPMTraceQueryAPI(srv.URL, "tok")
+	if err == nil {
+		t.Fatal("expected an error for an offline tunnel")
+	}
+	if strings.Contains(err.Error(), "does not serve the trace query API") {
+		t.Errorf("an offline tunnel must not be reported as a missing endpoint: %v", err)
+	}
+	if !errors.Is(err, ErrCubeAPMUnreachable) {
+		t.Errorf("error should wrap ErrCubeAPMUnreachable: %v", err)
+	}
+	for _, want := range []string{"could not be reached", "offline"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q should mention %q", err, want)
+		}
+	}
+}
+
+// Truncating at a fixed byte offset can land inside a multi-byte rune. A proxy
+// or tunnel's error page is operator text, not guaranteed ASCII, so the excerpt
+// must cut at a rune boundary rather than emit invalid UTF-8.
+func TestCubeAPMResponseExcerptCutsOnRuneBoundary(t *testing.T) {
+	// A 3-byte rune (é is multi-byte in some encodings; use a definite 3-byte one)
+	// repeated so the 200-byte cutoff lands mid-rune without the padding.
+	body := strings.Repeat("wide-中", 60) // "中" is 3 bytes in UTF-8
+	excerpt := cubeAPMResponseExcerpt([]byte(body))
+	if !utf8.ValidString(excerpt) {
+		t.Fatalf("excerpt is not valid UTF-8: %q", excerpt)
+	}
+}
+
 // A 401 from the query probe has two causes, and the one the message names first
 // used to be the only one it named. CubeAPM's UI port answers the metrics path
 // with 401 rather than 404, so the port mix-up never reaches the 404 branch that
@@ -306,6 +349,52 @@ func TestCubeAPMTestConnectionUnauthorizedNamesBothCauses(t *testing.T) {
 	for _, want := range []string{"cubeapm_token", "web interface", CubeAPMDefaultQueryPort} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("401 message does not mention %q: %s", want, err)
+		}
+	}
+}
+
+// A 404 on the metrics probe still gets the port hint when the body does not
+// look like a proxy or tunnel's own page — the case the hint was written for.
+func TestCubeAPMTestConnectionNotFoundNamesPort(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	err := CubeAPM{}.TestConnection(nil, []core.IntegrationConfigValue{
+		{Name: "cubeapm_url", Value: server.URL},
+	}, "acct")
+	if err == nil || !strings.Contains(err.Error(), CubeAPMDefaultQueryPort) {
+		t.Errorf("err = %v, want it to name the query port", err)
+	}
+}
+
+// An offline server reached through a proxy or tunnel answers with the tunnel's
+// own 404 page, not CubeAPM's. Test Connection must not send the admin to change
+// a port that was already correct — #40604.
+func TestCubeAPMTestConnectionNotFoundReportsOfflineTunnel(t *testing.T) {
+	const ngrokOfflinePage = `<!DOCTYPE html><html><body>ERR_NGROK_3200 The endpoint is offline.</body></html>`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(ngrokOfflinePage))
+	}))
+	defer server.Close()
+
+	err := CubeAPM{}.TestConnection(nil, []core.IntegrationConfigValue{
+		{Name: "cubeapm_url", Value: server.URL},
+	}, "acct")
+	if err == nil {
+		t.Fatal("expected an error for an offline tunnel")
+	}
+	if strings.Contains(err.Error(), "points at the query port") {
+		t.Errorf("an offline tunnel must not be reported as a port mix-up: %v", err)
+	}
+	if !errors.Is(err, ErrCubeAPMUnreachable) {
+		t.Errorf("error should wrap ErrCubeAPMUnreachable: %v", err)
+	}
+	for _, want := range []string{"could not be reached", "offline"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q should mention %q", err, want)
 		}
 	}
 }

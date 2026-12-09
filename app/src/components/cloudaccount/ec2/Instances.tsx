@@ -14,6 +14,7 @@ import CloudAccountEvents from '@components/cloudaccount/CloudAccountEvents';
 import CustomTable from '@shared/tables/CustomTable';
 import { DataBlock, CustomText } from '@components/cloudaccount/common';
 import { usePagination } from '@hooks/usePagination';
+import { useCurrencySymbol } from '@hooks/useCurrencySymbol';
 import { formatValueWithUnit, safeJSONParse } from 'src/utils/common';
 import TagsCell from '@components/cloudaccount/TagsCell';
 import { buildStateApiParams, getInstanceState, getStateColor, getStateDropdownOptions } from '@components/cloudaccount/stateFilter';
@@ -459,6 +460,8 @@ const InstancesView = (props: {
   const [availableRegions, setAvailableRegions] = useState<{ label: string; value: string }[]>([]);
   const stateOptions = getStateDropdownOptions(props?.serviceName);
 
+  const currencySymbol = useCurrencySymbol(props?.accountId);
+
   const { page, rowsPerPage, changePage, setPage } = usePagination(10);
   const ec2OptimizeInstancesTable = 'ec2OptimizeInstancesTable';
 
@@ -533,6 +536,7 @@ const InstancesView = (props: {
     selectedState,
     selectedRegion,
     appliedInstanceIdName,
+    currencySymbol,
   ]);
 
   const listEC2Instances = async (isStale: () => boolean = () => false) => {
@@ -618,7 +622,7 @@ const InstancesView = (props: {
         data.push({
           component: <Label variant={color} text={state} />,
         });
-        data.push({ component: <Currency value={item?.spends_aggregate?.aggregate?.sum?.amount} precison={1} /> });
+        data.push({ component: <Currency value={item?.spends_aggregate?.aggregate?.sum?.amount} precison={1} prefix={currencySymbol} /> });
         data.push({ component: <TagsCell tags={item.tags} /> });
         data.push({
           component: (

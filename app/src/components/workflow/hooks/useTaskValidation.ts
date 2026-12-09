@@ -59,6 +59,8 @@ const validateSubTasks = (
   return { errors, isValid };
 };
 
+export const TCP_PORT_ERROR = 'port must be a number between 1 and 65535, or a service name such as https';
+
 // Validation function for trigger configurations - validates required fields only
 export const validateTriggerData = (triggerType: string, params: any): { errors: Record<string, string>; isValid: boolean } => {
   const errors: Record<string, string> = {};
@@ -374,6 +376,18 @@ export const validateTaskData = (actionType: string, data: any, validationRules:
     if (isBlank(data?.change_by) && isBlank(data?.change_to)) {
       errors.change_by = 'Resize value is required';
       errors.change_to = 'Resize value is required';
+      isValid = false;
+    }
+  }
+
+  // TCP port stays a string in the schema (saved steps hold "443"); match what the
+  // task's LookupPort accepts: 1-65535, a service name like "https", or a template.
+  if (actionType === 'network.tcp' && !errors.port) {
+    const port = String(data?.port ?? '').trim();
+    const isNumeric = /^\+?\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
+    const isServiceName = /^[a-z](?:[a-z0-9-]*[a-z0-9])?$/i.test(port);
+    if (port && !isNumeric && !isServiceName && !isTemplateString(port)) {
+      errors.port = TCP_PORT_ERROR;
       isValid = false;
     }
   }

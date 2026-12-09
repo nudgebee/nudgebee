@@ -307,7 +307,7 @@ const codeAnalysisTokenGrace = 10 * time.Minute
 // the system user, for background runs) instead of with the pod's own token.
 // The token travels only in the request body: never log it.
 func setAnalysisWorkspaceToken(ctx *security.RequestContext, accountId string, analyzeRequest map[string]any) error {
-	token, err := workspace.ExecutionToken(ctx, accountId, "", codeAnalysisMaxPollDuration+codeAnalysisTokenGrace)
+	token, err := workspace.ExecutionToken(ctx, accountId, "", "", codeAnalysisMaxPollDuration+codeAnalysisTokenGrace)
 	if err != nil {
 		return fmt.Errorf("workspace token: %w", err)
 	}
@@ -528,13 +528,10 @@ func evaluateCodeUsingWorkspace(ctx *security.RequestContext, agentRequest core.
 		analyzeRequest["skills"] = skillsBlock
 	}
 
-	// Add git credentials
-	if gitToken != "" {
-		analyzeRequest["git_credentials"] = map[string]any{
-			"type":  "token",
-			"token": gitToken,
-		}
-	}
+	// Add git credentials. Always populate the object so code-analysis's
+	// `binding:"required_without=GitRepository.LocalPath"` validator succeeds
+	// even when no token was resolved (public repo or unauthenticated fallback).
+	analyzeRequest["git_credentials"] = buildGitCredentialsPayload(gitToken)
 
 	// Forward the resolved, decrypted LLM config so the stateless code-analysis
 	// service runs on the tenant's own LLM integration — or, absent one, on the
@@ -1866,6 +1863,7 @@ func (l CodeAgent2) Execute(ctx *security.RequestContext, query core.NBAgentRequ
 		}
 	}
 
+	provider = resolveEffectiveGitProvider(creds, codeAgentRequest.GitRepo, codeAgentRequest.PRURL, provider)
 	ctx.GetLogger().Info("code: using git provider", "provider", provider, "repo", repoUrl)
 
 	// Resolved once and used for both the check and the clone, so the check
@@ -2323,7 +2321,8 @@ func prPlanLink(db prTrackingEventLookup, accountId, eventId, gitRepo string) ma
 	return link
 }
 
-// prPlanOption is the 1-based step of the stored plan a PR against gitRepo carries out, or 0 when it is not clear.
+// prPlanOption is the 1-based step of the stored plan a PR against gitRepo carries out, or 0 when it is not clear:
+// the only source change, else the only one whose repo is gitRepo's, else the only one naming it.
 func prPlanOption(analysis, gitRepo string) int {
 	var plan struct {
 		Actions []struct {
@@ -2331,6 +2330,7 @@ func prPlanOption(analysis, gitRepo string) int {
 			RequiredChange *struct {
 				Where  string `json:"where"`
 				Target string `json:"target"`
+				Repo   string `json:"repo"`
 			} `json:"required_change"`
 		} `json:"actions"`
 	}
@@ -2339,19 +2339,28 @@ func prPlanOption(analysis, gitRepo string) int {
 	}
 	_, repo := parseOrgRepo(gitRepo)
 	repo = strings.ToLower(strings.TrimSpace(repo))
-	var source, naming []int
+	var source, inRepo, naming []int
 	for i, a := range plan.Actions {
 		if a.RequiredChange == nil || strings.TrimSpace(a.RequiredChange.Target) == "" || strings.TrimSpace(a.ExecuteCommand) != "" {
 			continue
 		}
 		source = append(source, i+1)
-		if repo != "" && strings.Contains(strings.ToLower(a.RequiredChange.Where+" "+a.RequiredChange.Target), repo) {
+		if repo == "" {
+			continue
+		}
+		// The plan's repo is "org/repo"; its last part is the repository.
+		if parts := strings.Split(strings.Trim(strings.ToLower(strings.TrimSpace(a.RequiredChange.Repo)), "/"), "/"); parts[len(parts)-1] == repo {
+			inRepo = append(inRepo, i+1)
+		}
+		if strings.Contains(strings.ToLower(a.RequiredChange.Where+" "+a.RequiredChange.Target), repo) {
 			naming = append(naming, i+1)
 		}
 	}
 	switch {
 	case len(source) == 1:
 		return source[0]
+	case len(inRepo) == 1:
+		return inRepo[0]
 	case len(naming) == 1:
 		return naming[0]
 	}
@@ -2598,6 +2607,44 @@ func fuzzyMatchRepo(workloadName string, projectURLs []string) string {
 	return ""
 }
 
+// buildGitCredentialsPayload constructs the git_credentials map for the
+// code-analysis /analyze payload. When gitToken is empty (e.g. when
+// selectGitCredential returns no credential so a public/unmatched repo clones
+// without credentials), it sends {"type": "none"} so Gin's
+// `required_without=GitRepository.LocalPath` and `oneof=token ssh_key basic env_ref none`
+// validators accept the request instead of failing with HTTP 400.
+func buildGitCredentialsPayload(gitToken string) map[string]any {
+	if gitToken != "" {
+		return map[string]any{
+			"type":  "token",
+			"token": gitToken,
+		}
+	}
+	return map[string]any{
+		"type": "none",
+	}
+}
+
+// resolveEffectiveGitProvider refines the detected git provider using the
+// integration connected to repoURL's server (providerForRepoHost) and the PR/MR
+// URL (which carries "/-/merge_requests/" on GitLab even when the repo URL uses
+// a custom self-hosted domain without "gitlab" in the hostname).
+func resolveEffectiveGitProvider(creds []GitCredentials, repoURL, prURL, initialProvider string) string {
+	provider := initialProvider
+	if p := providerForRepoHost(creds, repoURL); p != "" {
+		provider = p
+	}
+	if (provider == "" || provider == "github") && prURL != "" {
+		if prProvider := detectGitProvider(prURL); prProvider == "gitlab" {
+			provider = prProvider
+		}
+	}
+	if provider == "" {
+		provider = "github"
+	}
+	return provider
+}
+
 // resolveGitToken produces the token the workspace clone authenticates with.
 // Both entrypoints that call the code-analysis workspace — the analysis run and
 // the PR followup — need the identical resolution, and they previously carried
@@ -2622,7 +2669,7 @@ func resolveGitToken(ctx *security.RequestContext, creds []GitCredentials, repoU
 					// abstained with "repository inaccessible".
 					logger.Warn("code: github app credential password is not a numeric installation id; cannot mint token", "error", err)
 				} else {
-					token, err := utils.GetGithubAppInstallationToken(ctx.GetContext(), cred.Url, installationID)
+					token, err := utils.GetGithubAppInstallationToken(ctx.GetContext(), cred.Url, cred.App, installationID)
 					if err != nil {
 						logger.Warn("code: failed to mint github app installation token; clone will be unauthenticated", "error", err, "installation_id", installationID)
 					} else {
@@ -2635,11 +2682,13 @@ func resolveGitToken(ctx *security.RequestContext, creds []GitCredentials, repoU
 		}
 	}
 
-	// Fallback to env var when no credentials are provided (e.g. local testing)
+	// Fallback to env var when no credentials are provided (e.g. local testing).
+	// Those are gitlab.com / github.com tokens: never send one to another server.
 	if gitToken == "" {
-		if provider == "gitlab" {
+		host := gitRepoHost(repoURL)
+		if provider == "gitlab" && (host == "" || host == "gitlab.com") {
 			gitToken = os.Getenv("GITLAB_TOKEN")
-		} else {
+		} else if provider != "gitlab" && (host == "" || host == "github.com") {
 			gitToken = os.Getenv("GITHUB_TOKEN")
 		}
 	}
@@ -2656,7 +2705,23 @@ func resolveGitToken(ctx *security.RequestContext, creds []GitCredentials, repoU
 // enumerated at connect time; fall back to provider, then to the first
 // credential, so a tenant whose project list is empty or stale behaves exactly
 // as before.
+//
+// Only credentials on the repo's own server are candidates: a same-named repo
+// on another server must never get this server's token. A repo with no host
+// (bare "org/repo") keeps the name match, since its clone URL is then built
+// from the chosen credential's server.
 func selectGitCredential(logger *slog.Logger, creds []GitCredentials, repoURL string, provider string) GitCredentials {
+	if host := gitRepoHost(repoURL); host != "" {
+		onHost := credentialsOnHost(creds, host)
+		if len(onHost) == 0 {
+			if logger != nil {
+				logger.Warn("code: no git integration is connected to this repository's server; cloning without credentials",
+					"host", host, "credential_count", len(creds))
+			}
+			return GitCredentials{}
+		}
+		creds = onHost
+	}
 	if len(creds) == 1 {
 		return creds[0]
 	}
@@ -2780,7 +2845,9 @@ func (l CodeAgent2) getGitCredentials(ctx *security.RequestContext, repo string,
 			MAX(CASE WHEN icv.name = 'password' THEN icv.value END) as password,
 			BOOL_OR(CASE WHEN icv.name = 'password' THEN icv.is_encrypted ELSE false END) as password_is_encrypted,
 			MAX(CASE WHEN icv.name = 'auth_type' THEN icv.value END) as auth_type,
-			MAX(CASE WHEN icv.name = 'projects' THEN icv.value END) as projects
+			MAX(CASE WHEN icv.name = 'projects' THEN icv.value END) as projects,
+			MAX(CASE WHEN icv.name = 'app_id' THEN icv.value END) as app_id,
+			MAX(CASE WHEN icv.name = 'private_key' THEN icv.value END) as private_key
 		FROM integrations i
 		JOIN integration_config_values icv ON i.id = icv.integration_id
 		WHERE i.tenant_id IN (SELECT tenant FROM cloud_accounts WHERE id = $1)
@@ -2807,8 +2874,9 @@ func (l CodeAgent2) getGitCredentials(ctx *security.RequestContext, repo string,
 		var passwordIsEncrypted bool
 		var authType *string
 		var projects *string
+		var appID, appKey *string
 
-		err := rows.Scan(&provider, &username, &url, &password, &passwordIsEncrypted, &authType, &projects)
+		err := rows.Scan(&provider, &username, &url, &password, &passwordIsEncrypted, &authType, &projects, &appID, &appKey)
 		if err != nil {
 			return credentials, actualRepo, detectedProvider, err
 		}
@@ -2844,6 +2912,11 @@ func (l CodeAgent2) getGitCredentials(ctx *security.RequestContext, repo string,
 		if authType != nil && *authType != "" {
 			finalAuthType = *authType
 		}
+		app, err := loadGithubApp(appID, appKey)
+		if err != nil {
+			ctx.GetLogger().Error("error decrypting github app private key", "error", err)
+			return credentials, actualRepo, detectedProvider, common.ErrorInternal("error: unable to process request")
+		}
 
 		credentials = append(credentials, GitCredentials{
 			Username: username,
@@ -2852,6 +2925,7 @@ func (l CodeAgent2) getGitCredentials(ctx *security.RequestContext, repo string,
 			AuthType: finalAuthType,
 			Projects: projectsMap,
 			Provider: provider,
+			App:      app,
 		})
 	}
 
@@ -2879,6 +2953,12 @@ func (l CodeAgent2) getGitCredentials(ctx *security.RequestContext, repo string,
 			// Multiple repos — don't pick blindly, let the caller handle selection
 			ctx.GetLogger().Info("code: multiple repositories found in credentials, caller should ask user", "count", len(allProjectURLs), "repos", allProjectURLs)
 		}
+	}
+
+	// The integration connected to the repo's server knows its provider; the
+	// URL heuristic only recognises hosts that say "gitlab".
+	if p := providerForRepoHost(credentials, repo); p != "" {
+		detectedProvider = p
 	}
 
 	// If provider still not detected, try to detect from actualRepo
@@ -3474,6 +3554,7 @@ func (l CodeAgent2) executeFollowup(ctx *security.RequestContext, query core.NBA
 		return core.NBAgentResponse{}, errors.New("git credentials are required for PR followup")
 	}
 
+	provider = resolveEffectiveGitProvider(creds, request.GitRepo, request.PRURL, provider)
 	gitToken := resolveGitToken(ctx, creds, request.GitRepo, provider)
 
 	tenantId := ""
@@ -3514,12 +3595,7 @@ func (l CodeAgent2) executeFollowup(ctx *security.RequestContext, query core.NBA
 
 	addFollowupPassThrough(analyzeRequest, request)
 
-	if gitToken != "" {
-		analyzeRequest["git_credentials"] = map[string]any{
-			"type":  "token",
-			"token": gitToken,
-		}
-	}
+	analyzeRequest["git_credentials"] = buildGitCredentialsPayload(gitToken)
 
 	// Forward the resolved LLM config, exactly as the main analysis path does.
 	// Forwarding is mandatory (#38009): the workspace pod carries no LLM_*

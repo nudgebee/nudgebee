@@ -118,14 +118,15 @@ func writeSkillFolder(ctx core.NbToolContext, wm workspace.WorkspaceManager, dir
 		}
 	}
 	// Same budget as a large skill written to knowledge/<hash>.txt: at most
-	// knowledgeSaveSlots copies into workspaces at once per server.
-	select {
-	case knowledgeSaveSlots <- struct{}{}:
-		defer func() { <-knowledgeSaveSlots }()
-	case <-ctx.Ctx.GetContext().Done():
-		return false, ctx.Ctx.GetContext().Err()
-	}
+	// knowledgeSaveSlots saves into workspaces at once per server. Taken per
+	// file, so a folder of many files doesn't hold a slot for its whole copy.
 	save := func(p, content string) error {
+		select {
+		case knowledgeSaveSlots <- struct{}{}:
+			defer func() { <-knowledgeSaveSlots }()
+		case <-ctx.Ctx.GetContext().Done():
+			return ctx.Ctx.GetContext().Err()
+		}
 		_, err := wm.CallAPIOrLazyCreate(ctx.Ctx, ctx.AccountId, "POST", "/api/v1/files/save", nil, map[string]string{
 			"path": p, "conversation_id": ctx.ConversationId, "content": content,
 		})

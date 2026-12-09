@@ -30,7 +30,7 @@ func TestAccountTenantFloor(t *testing.T) {
 	prevLookup := isTenantAccount
 	t.Cleanup(func() { isTenantAccount = prevLookup })
 	isTenantAccount = func(tenantId, accountId string) (bool, error) {
-		return tenantId == floorTenant && accountId == floorOwnAccount, nil
+		return tenantId == floorTenant && (accountId == floorOwnAccount || accountId == floorTenant), nil
 	}
 
 	r := gin.New()
@@ -56,7 +56,8 @@ func TestAccountTenantFloor(t *testing.T) {
 		header map[string]string
 		want   int
 	}{
-		"own account":                           {`{"input":{"account_id":"` + floorOwnAccount + `"}}`, tenant, 200},
+		"own account": {`{"input":{"account_id":"` + floorOwnAccount + `"}}`, tenant, 200},
+		"tenant id as account id (not in a connected account)": {`{"input":{"account_id":"` + floorTenant + `"}}`, tenant, 200},
 		"foreign account_id":                    {`{"input":{"account_id":"` + floorForeignAccount + `"}}`, tenant, 403},
 		"foreign cloud_account_id in objects[]": {`{"input":{"objects":[{"cloud_account_id":"` + floorForeignAccount + `"}]}}`, tenant, 403},
 		"foreign id in account_ids list":        {`{"input":{"request":{"account_ids":["` + floorOwnAccount + `","` + floorForeignAccount + `"]}}}`, tenant, 403},
@@ -158,4 +159,13 @@ func TestIsTenantAccountAcceptsAnIntegrationId(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ok, "integration onboarded since the list was cached")
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// The tenant id itself is accepted as an account id because Knowledge Graph
+// canvas and entity pickers use the tenant id to represent nodes/assets that
+// are "Not in a connected account" (#43877).
+func TestIsTenantAccountAcceptsTenantIdAsAccountId(t *testing.T) {
+	ok, err := isTenantAccount(floorTenant, floorTenant)
+	require.NoError(t, err)
+	assert.True(t, ok, "tenant id itself is accepted as account id")
 }

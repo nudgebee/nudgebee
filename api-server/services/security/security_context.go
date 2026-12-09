@@ -412,8 +412,10 @@ func (sc *SecurityContext) HasAccountAccess(accountId string, access SecurityAcc
 	if sc.IsTenantAdmin() {
 		return true
 	}
-	if sc.IsTenantReadAdmin() {
-		return access == SecurityAccessTypeRead
+	// A read-only tenant admin reads every account; writes fall through to the
+	// account-scoped roles, so one who is also Account Admin here can write.
+	if sc.IsTenantReadAdmin() && access == SecurityAccessTypeRead {
+		return true
 	}
 	if sc.HasScopedRole(AUTH_ACCOUNT_ADMIN_ROLE, accountId) {
 		return true
@@ -521,6 +523,33 @@ func (sc *SecurityContext) ListAccountIds() []string {
 	}
 
 	return accountIds
+}
+
+// IsTenantWideReader reports whether the caller reads `module` data across the
+// whole tenant: a super admin, a tenant (read) admin, or a tenant-wide Read or
+// Write custom grant for the module. The query engine skips its account filter
+// for exactly these callers.
+func (sc *SecurityContext) IsTenantWideReader(module string) bool {
+	return sc.IsSuperAdmin() || sc.IsTenantReadAdmin() || sc.IsTenantAdmin() ||
+		(module != "" && (sc.HasPermission(module, "Read") || sc.HasPermission(module, "Write")))
+}
+
+// ReadableAccountIds returns the accounts a caller who is not a tenant-wide
+// reader may read `module` data of: the accounts of their account/namespace
+// roles when they hold one, else the accounts of their scoped grants for the
+// module — the same ladder as the query engine's account filter.
+func (sc *SecurityContext) ReadableAccountIds(module string) []string {
+	for _, role := range []string{
+		AUTH_ACCOUNT_ADMIN_ROLE,
+		AUTH_ACCOUNT_READ_ADMIN_ROLE,
+		AUTH_K8S_NAMESPACE_ADMIN_ROLE,
+		AUTH_K8S_NAMESPACE_READ_ADMIN_ROLE,
+	} {
+		if slices.Contains(sc.roles, role) {
+			return sc.ListAccountIds()
+		}
+	}
+	return sc.ScopedAccountIdsForModule(module)
 }
 
 func (sc *SecurityContext) GetK8sUserAndGroup(accountId string) (string, []string) {

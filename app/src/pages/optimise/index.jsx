@@ -14,8 +14,10 @@ import {
   LLMConsumptionIcon,
   AutomateBlue,
   BetaIcon,
+  BillingIcon,
 } from '@assets';
 import {
+  canReadSpend,
   hasFeatureAccess,
   hasGrantOnAccount,
   hasPermission,
@@ -35,6 +37,7 @@ import { ds } from '@utils/colors';
 
 // Only one tab is visible at a time; lazy-load the rest to cut initial JS.
 const OptimizeNewPage = dynamic(() => import('@components/optimise-new/OptimizeNewPage'), { ssr: false });
+const SpendView = dynamic(() => import('@components/optimise-new/spend/SpendView'), { ssr: false });
 const ResolutionsView = dynamic(() => import('@components/optimise-new/ResolutionsView'), { ssr: false });
 const SecurityView = dynamic(() => import('@components/optimise-new/SecurityView'), { ssr: false });
 const AutoOptimizeTabs = dynamic(() => import('@components/autopilot/tables/AutoOptimizeTabs'), { ssr: false });
@@ -59,9 +62,9 @@ const Optimise = () => {
   const router = useRouter();
   const { selectedCluster } = useData();
   const [activeTab, setActiveTab] = useState(null);
-  // 3 is the Security tab. Its sub-tab strip is the only place these counts
+  // 4 is the Security tab. Its sub-tab strip is the only place these counts
   // render, so nothing fetches them until the reader is actually looking at it.
-  const securityCounts = useSecurityTabCounts(activeTab === 3);
+  const securityCounts = useSecurityTabCounts(activeTab === 4);
   const [subTab, setSubTab] = useState(0);
   const [openCreateAutoOptimize, setOpenCreateAutoOptimize] = useState(false);
   const [openCreateAutoOptimizeType, setOpenCreateAutoOptimizeType] = useState(null);
@@ -73,10 +76,11 @@ const Optimise = () => {
   // can only be resolved client-side via hasFeatureAccess — same pattern as
   // UPGRADE_PLANNER.
   const [llmAnalyserEnabled, setLlmAnalyserEnabled] = useState(false);
-  // Guards the one-shot legacy-fragment rewrite below. The hash-resolution
-  // effect re-runs whenever filterOptions changes identity (securityCounts,
-  // isMounted…), and firing a second router.replace while the first is still
-  // in flight makes Next abort it with an uncaught "Cancel rendering route".
+  // Guards the one-shot fragment rewrites below (legacy alias, Summary
+  // landing). The hash-resolution effect re-runs whenever filterOptions
+  // changes identity (securityCounts, isMounted…), and firing a second
+  // router.replace while the first is still in flight makes Next abort it
+  // with an uncaught "Cancel rendering route".
   const didAliasFragment = useRef(false);
 
   useEffect(() => {
@@ -102,15 +106,33 @@ const Optimise = () => {
   const canAccessModule = (modules) =>
     !isGrantsOnlyUser(selectedCluster?.value) ||
     modules.some((m) => hasPermission(m, 'Read') || hasGrantOnAccount(m, 'Read', selectedCluster?.value));
+  // Names every module in a union gate (e.g. Spend's spend/recommendations) --
+  // naming only one would wrongly imply that specific grant is required when
+  // either one unlocks the tab.
+  const moduleTooltip = (modules) =>
+    modules.length > 1
+      ? `You need one of these permissions: ${modules.map((m) => `"${m}:Read"`).join(', ')}. Ask an admin to grant it.`
+      : missingPermissionMessage(`${modules[0]}:Read`);
 
   const filterOptions = useMemo(
     () =>
       [
         {
+          name: 'Spend',
+          id: 'spend',
+          fragment: 'spend',
+          value: 0,
+          icon: BillingIcon,
+          iconSize: 18,
+          betaIcon: true,
+          disabled: !canAccessModule(['spend', 'recommendations']),
+          disabledTooltip: moduleTooltip(['spend', 'recommendations']),
+        },
+        {
           name: 'Summary',
           id: 'summary',
           fragment: 'summary',
-          value: 0,
+          value: 1,
           icon: OptimizeSummaryIcon,
           disabled: !canAccessModule(['recommendations']),
           disabledTooltip: missingPermissionMessage('recommendations:Read'),
@@ -125,7 +147,7 @@ const Optimise = () => {
           name: 'Cost',
           id: 'recommendations',
           fragment: 'cost',
-          value: 1,
+          value: 2,
           icon: DollarIcon,
           iconSize: 18,
           disabled: !canAccessModule(['recommendations']),
@@ -135,7 +157,7 @@ const Optimise = () => {
           name: 'Configuration',
           id: 'configuration',
           fragment: 'configuration',
-          value: 2,
+          value: 3,
           icon: ToolIconBlue,
           iconSize: 18,
           disabled: !canAccessModule(['recommendations']),
@@ -145,7 +167,7 @@ const Optimise = () => {
           name: 'Security',
           id: 'security',
           fragment: 'security',
-          value: 3,
+          value: 4,
           icon: SecuritytoolsBlue,
           disabled: !canAccessModule(['recommendations']),
           disabledTooltip: missingPermissionMessage('recommendations:Read'),
@@ -171,7 +193,7 @@ const Optimise = () => {
           name: 'Resolutions',
           id: 'resolutions',
           fragment: 'resolutions',
-          value: 4,
+          value: 5,
           icon: RecommendationResolutionIcon,
           iconSize: 18,
           disabled: !canAccessModule(['recommendations']),
@@ -181,7 +203,7 @@ const Optimise = () => {
           name: 'Auto Optimize',
           id: 'auto-optimize',
           fragment: 'auto-optimize',
-          value: 5,
+          value: 6,
           icon: AutomateBlue,
           disabled: !canAccessModule(['autooptimize']),
           disabledTooltip: missingPermissionMessage('autooptimize:Read'),
@@ -190,7 +212,7 @@ const Optimise = () => {
             { id: 'approvals', text: 'Approvals', value: 1, fragment: 'approvals' },
           ],
         },
-        // Auto Optimize stays at a fixed index 5 so it sits BEFORE this
+        // Auto Optimize stays at a fixed index 6 so it sits BEFORE this
         // feature-flagged tab. AnchorComponent renders sub-tabs via
         // filterOptions[activeDropdownTab] (index === value), so a tab with
         // tabOptions (Security and Auto Optimize above) must keep
@@ -203,13 +225,29 @@ const Optimise = () => {
             // Was 'cost-analyser'; `id` is unchanged. The old fragment is still
             // written by the AI cost Slack digest and is aliased on load.
             fragment: 'llm-analyser',
-            value: 6,
+            value: 7,
             icon: LLMConsumptionIcon,
             iconSize: 18,
           },
       ].filter(Boolean),
     [isMounted, llmAnalyserEnabled, selectedCluster?.value, securityCounts]
   );
+
+  // Spend lands first, but for a user who cannot read spend it would only say
+  // so; they land on Summary. The hash moves too, because the tab strip
+  // highlights whatever the hash names (or the first tab without one).
+  const landOnDefaultTab = () => {
+    const summaryTab = filterOptions.find((option) => option.fragment === 'summary');
+    if (canReadSpend() || !summaryTab) {
+      setActiveTab(0);
+      return;
+    }
+    setActiveTab(summaryTab.value);
+    if (!didAliasFragment.current) {
+      didAliasFragment.current = true;
+      router.replace({ pathname: router.pathname, query: router.query, hash: 'summary' }, undefined, { shallow: true }).catch(() => {});
+    }
+  };
 
   useEffect(() => {
     if (!router.isReady) return;
@@ -248,7 +286,7 @@ const Optimise = () => {
       }
     }
     if (!hash || !filterOptions.length) {
-      setActiveTab(0);
+      landOnDefaultTab();
       return;
     }
     // Configuration used to be a card on the Cost tab, so shared and bookmarked
@@ -274,7 +312,7 @@ const Optimise = () => {
     const [fragment, subFragment] = hash.split('/');
     const filter = filterOptions.find((option) => option.fragment === fragment);
     if (!filter) {
-      setActiveTab(0);
+      landOnDefaultTab();
       return;
     }
     setActiveTab(filter.value);
@@ -300,7 +338,7 @@ const Optimise = () => {
   const activeOption = filterOptions.find((option) => option.value === activeTab);
 
   const createAutoOptimizeButton =
-    activeTab === 5 && !activeOption?.disabled && hasWriteAccess(router?.query?.accountId) ? (
+    activeTab === 6 && !activeOption?.disabled && hasWriteAccess(router?.query?.accountId) ? (
       <DsDropdownMenu
         align='end'
         disablePortal={false}
@@ -343,12 +381,13 @@ const Optimise = () => {
       {activeTab !== null && (
         <ErrorBoundary key={activeTab}>
           {activeOption?.disabled && <PermissionDeniedContent message={activeOption.disabledTooltip} />}
-          {activeTab === 0 && !activeOption?.disabled && <SummaryView />}
-          {activeTab === 1 && !activeOption?.disabled && <OptimizeNewPage />}
-          {activeTab === 2 && !activeOption?.disabled && <OptimizeNewPage lockedCategory='Configuration' />}
-          {activeTab === 3 && !activeOption?.disabled && <SecurityView subTab={subTab} />}
-          {activeTab === 4 && !activeOption?.disabled && <ResolutionsView />}
-          {activeTab === 5 && !activeOption?.disabled && (
+          {activeTab === 0 && !activeOption?.disabled && <SpendView />}
+          {activeTab === 1 && !activeOption?.disabled && <SummaryView />}
+          {activeTab === 2 && !activeOption?.disabled && <OptimizeNewPage />}
+          {activeTab === 3 && !activeOption?.disabled && <OptimizeNewPage lockedCategory='Configuration' />}
+          {activeTab === 4 && !activeOption?.disabled && <SecurityView subTab={subTab} />}
+          {activeTab === 5 && !activeOption?.disabled && <ResolutionsView />}
+          {activeTab === 6 && !activeOption?.disabled && (
             <AutoOptimizeTabs
               subTab={subTab}
               openCreateAutoOptimize={openCreateAutoOptimize}
@@ -357,7 +396,7 @@ const Optimise = () => {
               handleCloseCreateAutoOptimize={handleCloseCreateAutoOptimize}
             />
           )}
-          {activeTab === 6 && <CostAnalyser />}
+          {activeTab === 7 && <CostAnalyser />}
         </ErrorBoundary>
       )}
     </>

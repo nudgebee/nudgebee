@@ -29,10 +29,11 @@ const agentConnectThresholdMinutes = 30
 // stale:
 //
 //   - last_connected_at — when the agent's current session STARTED (written by
-//     relay-server on connect/disconnect), plus the k8s runner's 60s telemetry
-//     post. It is not a liveness signal on its own: a session that stays up for
-//     hours never moves it, which is how this cron used to retire perfectly
-//     healthy long-lived connections and fail every request routed through them
+//     relay-server on connect/disconnect and when it records datasource health;
+//     the k8s runner's 60s telemetry post never writes it). It is not a liveness
+//     signal on its own: a session that stays up for hours never moves it,
+//     which is how this cron used to retire perfectly healthy long-lived
+//     connections and fail every request routed through them
 //     (#36114).
 //   - connection_status.relayLastSeenAt — written every 10 minutes by the relay
 //     for each live websocket session. This is the real liveness signal.

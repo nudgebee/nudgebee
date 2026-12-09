@@ -1031,6 +1031,9 @@ func formatRetrievedKBBlock(docs knowledge.RAGSearchResults) string {
 			continue
 		}
 		if remaining <= 0 {
+			// Say how many were left out, so the model doesn't take the shown
+			// ones for everything retrieved (#40199).
+			fmt.Fprintf(&sb, "\n[%d more retrieved document(s) not shown: the knowledge budget is spent]\n", nonEmpty-written)
 			break
 		}
 		perDoc := remaining / (nonEmpty - written)

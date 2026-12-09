@@ -1,8 +1,6 @@
 module nudgebee/collector/cloud
 
-go 1.26.1
-
-toolchain go1.26.10
+go 1.27.3
 
 require (
 	cloud.google.com/go v0.123.0

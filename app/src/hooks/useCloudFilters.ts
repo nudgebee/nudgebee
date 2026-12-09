@@ -24,7 +24,11 @@ const useCloudFilter = (accountId: string) => {
   };
 };
 
-const useEventCloudFilter = (accountId: string | string[], data: any = {}, timeRange?: { startTime?: string; endTime?: string }) => {
+const useEventCloudFilter = (
+  accountId: string | string[],
+  data: any = {},
+  timeRange?: { startTime?: string; endTime?: string; timeColumn?: 'created_at' | 'starts_at' }
+) => {
   const [serviceNamesFilter, setServiceNamesFilter] = useState([]);
   const [severityFilterType] = useState(RECOMMENDATION_SERVERITY);
   const [eventNamesFilter, setEventNamesFilter] = useState([]);
@@ -69,7 +73,13 @@ const useEventCloudFilter = (accountId: string | string[], data: any = {}, timeR
     setIsOptionsLoading((prev) => ({ ...prev, namespace: true, aggregationKey: true, source: true }));
     Promise.all(
       accountIds.map((id) =>
-        k8sApi.getEventFilterValues({ accountId: id, filterTypes, startTime: timeRange?.startTime, endTime: timeRange?.endTime })
+        k8sApi.getEventFilterValues({
+          accountId: id,
+          filterTypes,
+          startTime: timeRange?.startTime,
+          endTime: timeRange?.endTime,
+          timeColumn: timeRange?.timeColumn,
+        })
       )
     )
       .then((responses: any[]) => {
@@ -95,7 +105,7 @@ const useEventCloudFilter = (accountId: string | string[], data: any = {}, timeR
       .finally(() => {
         setIsOptionsLoading((prev) => ({ ...prev, namespace: false, aggregationKey: false, source: false }));
       });
-  }, [accountId, timeRange?.startTime, timeRange?.endTime]);
+  }, [accountId, timeRange?.startTime, timeRange?.endTime, timeRange?.timeColumn]);
 
   return {
     serviceNamesFilter,

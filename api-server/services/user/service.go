@@ -1303,6 +1303,16 @@ func UpdateUserStatus(context *security.RequestContext, request UserUpdateStatus
 	if !allowed {
 		return UserUpdateStatusResponse{}, common.ErrorUnauthorized("Suspending a tenant admin requires a tenant admin")
 	}
+	if !context.GetSecurityContext().IsSuperAdmin() {
+		shared, err := statusChangeReachesOtherTenants(manager, context.GetSecurityContext().GetTenantId(), request.UserId, request.Status)
+		if err != nil {
+			context.GetLogger().Error("Error checking the user's other organisations", "error", err)
+			return UserUpdateStatusResponse{}, common.ErrorInternal("Error updating user status")
+		}
+		if shared {
+			return UserUpdateStatusResponse{}, errSharedAccountStatus
+		}
+	}
 
 	// Scope the write to the caller's tenant. `WHERE id = $1` alone is global, so
 	// any role that reaches this handler — and actions.yaml grants users_update_status
@@ -1380,6 +1390,16 @@ func UpdateUserProfile(ctx *security.RequestContext, request UserUpdateProfileRe
 	}
 	if !allowed {
 		return UserUpdateProfileResponse{}, common.ErrorUnauthorized("Suspending a tenant admin requires a tenant admin")
+	}
+	if !sc.IsSuperAdmin() {
+		shared, err := statusChangeReachesOtherTenants(manager, sc.GetTenantId(), target.id, request.Status)
+		if err != nil {
+			ctx.GetLogger().Error("Error checking the user's other organisations", "error", err)
+			return UserUpdateProfileResponse{}, common.ErrorInternal("Error updating user profile")
+		}
+		if shared {
+			return UserUpdateProfileResponse{}, errSharedAccountStatus
+		}
 	}
 
 	// Update display_name and status. Scoped by the id resolved within the tenant

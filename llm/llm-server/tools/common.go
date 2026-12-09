@@ -386,6 +386,39 @@ func GetErrorLinesFromLogStringOrDefault(log string, returnDefault bool) []strin
 	return finalLines[start:]
 }
 
+// ReduceCILog keeps a CI job log's error blocks (GetErrorLinesFromLogStringOrDefault)
+// and, when that drops lines, ends the result with a marker saying what was kept
+// of how many and how to read the rest. cli names the command ("gh", "glab").
+func ReduceCILog(log, cli string) string {
+	countLines := func(text string) int {
+		if trimmed := strings.TrimRight(text, "\n"); trimmed != "" {
+			return strings.Count(trimmed, "\n") + 1
+		}
+		return 0
+	}
+	keptLines := GetErrorLinesFromLogStringOrDefault(log, true)
+	reduced := strings.Join(keptLines, "\n")
+	total, kept := countLines(log), countLines(reduced)
+	if kept >= total {
+		return reduced
+	}
+	how := fmt.Sprintf("error lines with up to 5 lines after each, a repeated error once, keeping the latest errors up to %d lines", config.Config.LLMServerAgentMaxLogLines)
+	// The kept lines hold an error line exactly when the log does: without
+	// one, they are the log's last lines.
+	hasErrors := false
+	for _, line := range keptLines {
+		if IsErrorLogLine(line) {
+			hasErrors = true
+			break
+		}
+	}
+	if !hasErrors {
+		how = fmt.Sprintf("no error lines were found, so the last %d lines", kept)
+	}
+	return strings.TrimRight(reduced, "\n") + fmt.Sprintf("\n\n[... log reduced to %d of its %d lines (%s); to read other lines, pipe the %s command through grep, sed -n or tail, whose output is returned as is ...]",
+		kept, total, how, cli)
+}
+
 // ParseDuration parses a duration string, including support for days (d), weeks (w),
 // months (mo), and years (y), which are not supported by time.ParseDuration.
 // It also supports aliases like "days", "weeks", "months", "years".
@@ -537,6 +570,27 @@ func hasWindowArgs(args map[string]any) bool {
 // under _and; a bound inside _or or _not does not constrain the window. A lone lower bound
 // runs to now; a lone upper bound covers the hour before it.
 func windowFromTimestampBounds(where core.QueryWhereClause, now time.Time) (time.Time, time.Time, bool) {
+	lo, hi := timestampBounds(where)
+	switch {
+	case !lo.IsZero() && !hi.IsZero():
+		if hi.Before(lo) {
+			return time.Time{}, time.Time{}, false
+		}
+		return lo.UTC(), hi.UTC(), true
+	case !lo.IsZero():
+		if lo.After(now) {
+			return time.Time{}, time.Time{}, false
+		}
+		return lo.UTC(), now.UTC(), true
+	case !hi.IsZero():
+		return hi.Add(-time.Hour).UTC(), hi.UTC(), true
+	}
+	return time.Time{}, time.Time{}, false
+}
+
+// timestampBounds returns the tightest lower and upper timestamp bounds that
+// hold for every row of where; zero when there is none.
+func timestampBounds(where core.QueryWhereClause) (time.Time, time.Time) {
 	var lo, hi time.Time
 	var walk func(w core.QueryWhereClause)
 	walk = func(w core.QueryWhereClause) {
@@ -568,22 +622,7 @@ func windowFromTimestampBounds(where core.QueryWhereClause, now time.Time) (time
 		}
 	}
 	walk(where)
-
-	switch {
-	case !lo.IsZero() && !hi.IsZero():
-		if hi.Before(lo) {
-			return time.Time{}, time.Time{}, false
-		}
-		return lo.UTC(), hi.UTC(), true
-	case !lo.IsZero():
-		if lo.After(now) {
-			return time.Time{}, time.Time{}, false
-		}
-		return lo.UTC(), now.UTC(), true
-	case !hi.IsZero():
-		return hi.Add(-time.Hour).UTC(), hi.UTC(), true
-	}
-	return time.Time{}, time.Time{}, false
+	return lo, hi
 }
 
 // LogQueryWindow is the time window a canonical log query asks for.
@@ -596,6 +635,9 @@ type LogQueryWindow struct {
 	// Range is set, with EndsNow, when the window is a bare relative range
 	// ("last 30m"): Start is Range before End.
 	Range time.Duration
+	// Note says the window was partly defaulted: the filter gave only an upper
+	// timestamp bound, and Start was set to the hour before it.
+	Note string
 }
 
 // ResolveLogQueryWindow resolves the window a canonical log query states, in
@@ -634,7 +676,12 @@ func ResolveLogQueryWindow(query core.QueryBuilder, args map[string]any, now tim
 		// A window written into the filter (timestamp bounds) is still the window asked for;
 		// without this the search ran over the default last hour and missed it entirely.
 		if from, to, ok := windowFromTimestampBounds(query.Where, now); ok {
-			return LogQueryWindow{Start: from, End: to}, true
+			window := LogQueryWindow{Start: from, End: to}
+			if lo, _ := timestampBounds(query.Where); lo.IsZero() {
+				window.Note = fmt.Sprintf("the filter gave only an upper timestamp bound (%s), so the window was set to the hour before it: %s to %s; give a lower bound to read further back",
+					to.Format(time.RFC3339), from.Format(time.RFC3339), to.Format(time.RFC3339))
+			}
+			return window, true
 		}
 		return LogQueryWindow{}, false
 	}
@@ -843,6 +890,52 @@ func ExpandNarrowTimeWindow(logger interface{ Debug(string, ...any) }, start, en
 		return midpoint.Add(-expandHalf), midpoint.Add(expandHalf)
 	}
 	return start, end
+}
+
+// WidenedWindowNote says ExpandNarrowTimeWindow widened the requested window
+// to the one read, in words the model can repeat. Empty when it did not.
+func WidenedWindowNote(requestedStart, requestedEnd, start, end time.Time) string {
+	if start.Equal(requestedStart) && end.Equal(requestedEnd) {
+		return ""
+	}
+	if requestedEnd.Before(requestedStart) {
+		return fmt.Sprintf("the window asked for, %s to %s, ends before it starts, so the read ran over the 30 minutes around its midpoint instead: %s to %s",
+			requestedStart.UTC().Format(time.RFC3339), requestedEnd.UTC().Format(time.RFC3339),
+			start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
+	}
+	return fmt.Sprintf("the window asked for, %s to %s, is shorter than 5 minutes, so the read ran over the wider window %s to %s around its midpoint; any data outside the window asked for comes from the widening",
+		requestedStart.UTC().Format(time.RFC3339), requestedEnd.UTC().Format(time.RFC3339),
+		start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
+}
+
+// JoinWindowNotes joins the non-empty window notes with "; ".
+func JoinWindowNotes(notes ...string) string {
+	kept := make([]string, 0, len(notes))
+	for _, note := range notes {
+		if note != "" {
+			kept = append(kept, note)
+		}
+	}
+	return strings.Join(kept, "; ")
+}
+
+// pipesToLineSelector reports whether a CLI command pipes its output into a
+// command that picks lines (grep, tail, head, sed, awk): the command already
+// chose what to read, so its output is not reduced again. `||` and a `|`
+// inside a --jq expression are not such pipes.
+func pipesToLineSelector(command string) bool {
+	stages := strings.Split(strings.ReplaceAll(command, "||", "\x00"), "|")
+	for _, stage := range stages[1:] {
+		fields := strings.Fields(stage)
+		if len(fields) == 0 {
+			continue
+		}
+		switch filepath.Base(fields[0]) {
+		case "grep", "egrep", "fgrep", "rg", "tail", "head", "sed", "awk":
+			return true
+		}
+	}
+	return false
 }
 
 // isGitCliCommandWithJq reports whether `command` is a `gh` or `glab` invocation

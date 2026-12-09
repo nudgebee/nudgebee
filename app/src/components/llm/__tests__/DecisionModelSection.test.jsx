@@ -74,6 +74,14 @@ describe('decision model settings', () => {
     expect(screen.getByText(/data-retention terms/)).toBeTruthy();
   });
 
+  it('passes the missing-token message as an error, not help text (#42221)', () => {
+    const renderSecretInput = jest.fn(() => null);
+    const props = { onChange: jest.fn(), onProviderChange: jest.fn(), renderSecretInput };
+    render(<DecisionModelSection state={configured()} errors={{ apiKey: 'API token is required' }} {...props} />);
+    expect(renderSecretInput).toHaveBeenCalledWith(expect.objectContaining({ error: 'API token is required' }));
+    expect(renderSecretInput.mock.calls[0][0].helperText).toBeUndefined();
+  });
+
   it('switching provider picks its default model and needs a new token', () => {
     const state = decisionProviderChange(configured(), 'openai');
     expect(state.apiKey).toBe('');

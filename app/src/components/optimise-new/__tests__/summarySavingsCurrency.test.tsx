@@ -15,7 +15,11 @@ jest.mock('@api1/home', () => ({
       ]),
   },
 }));
-jest.mock('@api1/cloud-account', () => ({ __esModule: true, default: { listAccountsSpendSummary: (ids: string[]) => spendRows(ids) } }));
+jest.mock('@api1/spend-windows', () => ({
+  ...jest.requireActual('@api1/spend-windows'),
+  __esModule: true,
+  default: { listSpendWindows: (args: unknown) => spendRows(args) },
+}));
 // The recommendation aggregates are not under test; every call answers empty.
 jest.mock('@api1/recommendation', () => ({
   __esModule: true,
@@ -30,6 +34,22 @@ jest.mock('@api1/recommendation', () => ({
 }));
 
 afterEach(cleanup);
+
+const window = (accountId: string, currency: string, mtdSpend: number) => ({
+  accountId,
+  currency,
+  dataThrough: '2026-10-25',
+  mtdSpend,
+  mtdCharges: mtdSpend,
+  mtdAdjustments: 0,
+  mtdCredits: 0,
+  lmSamePeriodSpend: 0,
+  lmFullSpend: 0,
+  ytdSpend: mtdSpend,
+  runRateDaily: null,
+  projectedMonthEnd: null,
+  changeVsSamePeriodPct: null,
+});
 
 // Every producer prices savings in USD; only spend is in the account's billing
 // currency. Summary used to relabel the USD savings with the spend symbol, so an
@@ -66,14 +86,7 @@ describe('Summary savings stay in USD', () => {
   // The hook: spend rows carry INR for one account, USD for the other. The spend
   // symbols must follow the rows; the savings symbol must not.
   it('keeps the savings currency USD while the spend keeps its billing currency', async () => {
-    spendRows.mockResolvedValue({
-      mtd: [
-        { account_id: 'acct-inr', spend_amount: 1486911, currency_type: 'INR' },
-        { account_id: 'acct-usd', spend_amount: 1200, currency_type: 'USD' },
-      ],
-      prevMonth: [],
-      ytd: [],
-    });
+    spendRows.mockResolvedValue([window('acct-inr', 'INR', 1486911), window('acct-usd', 'USD', 1200)]);
     const { result } = renderHook(() => useSummaryData());
     await waitFor(() => expect(result.current.costLoading).toBe(false));
     expect(result.current.savingsSymbol).toBe('$');
@@ -84,7 +97,7 @@ describe('Summary savings stay in USD', () => {
   });
 
   it('does not flag a tenant whose every account bills in USD', async () => {
-    spendRows.mockResolvedValue({ mtd: [{ account_id: 'acct-usd', spend_amount: 1200, currency_type: 'USD' }], prevMonth: [], ytd: [] });
+    spendRows.mockResolvedValue([window('acct-usd', 'USD', 1200)]);
     const { result } = renderHook(() => useSummaryData());
     await waitFor(() => expect(result.current.costLoading).toBe(false));
     expect(result.current.billedOutsideUsd).toBe(false);

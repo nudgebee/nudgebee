@@ -235,8 +235,11 @@ func ExecuteSpendAnomaly(ctx *security.RequestContext) error {
 
 	slog.Info("spend-anomaly: found cloud accounts", "count", len(accounts))
 
+	resolveAnomaliesOfDeletedAccounts(dbms)
+
 	for _, acc := range accounts {
 		if !tenant.IsFeatureEnabled(ctx, acc.TenantID, tenant.FEATURE_ANOMALY_DETECTION) {
+			resolveAnomaliesWithDetectionOff(dbms, acc.AccountID, acc.AccountName)
 			continue
 		}
 		if err := executeSpendAnomalyForAccount(ctx, acc); err != nil {
@@ -279,9 +282,13 @@ func executeSpendAnomalyForAccount(ctx *security.RequestContext, acc cloudAccoun
 	cfg.CurrencySymbol = getAccountCurrencySymbol(dbms, acc.AccountID)
 
 	if !hasTargetDateData(dbms, acc.AccountID, cfg) {
-		slog.Debug("spend-anomaly: no target date data, skipping", "account", acc.AccountName)
+		slog.Debug("spend-anomaly: no target date data, checking for stale anomalies", "account", acc.AccountName)
+		markStaleAnomalies(dbms, acc.AccountID, acc.AccountName, cfg)
 		return nil
 	}
+
+	// Data is back: a stale anomaly carries on rather than a new one opening.
+	reopenStaleAnomalies(dbms, acc.AccountID, acc.AccountName)
 
 	// Phase 1: Update open anomalies
 	processOpenAnomalies(ctx, dbms, acc.AccountID, acc.TenantID, acc.AccountName, acc.CloudProvider, cfg)
@@ -289,9 +296,10 @@ func executeSpendAnomalyForAccount(ctx *security.RequestContext, acc cloudAccoun
 	// Phase 2: Resolve recovered anomalies
 	resolveRecoveredAnomalies(ctx, dbms, acc.AccountID, acc.TenantID, acc.AccountName, acc.CloudProvider, cfg)
 
-	// Phase 3: Detect new anomalies (with clean baseline)
-	detectNewAccountLevelAnomalies(ctx, dbms, acc.AccountID, acc.TenantID, acc.AccountName, acc.CloudProvider, cfg)
+	// Phase 3: Detect new anomalies. Services first, so an account jump they
+	// explain raises no event of its own.
 	detectNewServiceLevelAnomalies(ctx, dbms, acc.AccountID, acc.TenantID, acc.AccountName, acc.CloudProvider, cfg)
+	detectNewAccountLevelAnomalies(ctx, dbms, acc.AccountID, acc.TenantID, acc.AccountName, acc.CloudProvider, cfg)
 
 	return nil
 }
@@ -377,13 +385,21 @@ func processOpenAnomalies(
 		}
 
 		// Update reference_value with new tracking data
-		if err := updateOpenAnomalyTracking(dbms, oa, yesterdaySpend); err != nil {
+		oa.CurrentValue = yesterdaySpend
+		stillOpen, err := updateOpenAnomalyTracking(dbms, oa, yesterdaySpend)
+		if err != nil {
 			slog.Error("spend-anomaly: failed to update open anomaly", "error", err, "id", oa.ID)
+			continue
+		}
+		if !stillOpen {
+			// A person closed it (Expected) since it was read; leave its event alone.
 			continue
 		}
 
 		// Update event evidence with cumulative data
-		updateOpenAnomalyEvent(dbms, oa, accountName, cloudProvider, accountId, cfg)
+		if !oa.EventSuppressed {
+			updateOpenAnomalyEvent(dbms, oa, accountName, cloudProvider, accountId, cfg)
+		}
 	}
 }
 
@@ -415,29 +431,31 @@ func getYesterdaySpend(dbms *database.DatabaseManager, accountId string, oa Open
 	return spend
 }
 
-func updateOpenAnomalyTracking(dbms *database.DatabaseManager, oa OpenSpendAnomaly, currentSpend float64) error {
-	// Build updated reference_value JSON
-	var ref map[string]any
-	if err := json.Unmarshal(oa.ReferenceValueRaw, &ref); err != nil {
-		ref = map[string]any{}
-	}
-
-	ref["total_impact"] = oa.TotalImpact
-	ref["max_daily_impact"] = oa.MaxDailyImpact
-	ref["anomaly_days"] = oa.AnomalyDays
-	ref["consecutive_normal_days"] = oa.ConsecutiveNormalDays
-
-	refJSON, err := json.Marshal(ref)
+// updateOpenAnomalyTracking merges the day's tracking into the row, and only
+// while it is still OPEN: a person may have marked it expected since it was
+// read, and that decision must not be overwritten. It reports whether the row
+// was still open.
+func updateOpenAnomalyTracking(dbms *database.DatabaseManager, oa OpenSpendAnomaly, currentSpend float64) (bool, error) {
+	refJSON, err := json.Marshal(map[string]any{
+		"total_impact":            oa.TotalImpact,
+		"max_daily_impact":        oa.MaxDailyImpact,
+		"anomaly_days":            oa.AnomalyDays,
+		"consecutive_normal_days": oa.ConsecutiveNormalDays,
+	})
 	if err != nil {
-		return err
+		return false, err
 	}
 
-	_, err = dbms.Db.Exec(`
+	res, err := dbms.Db.Exec(`
 		UPDATE anomaly
-		SET reference_value = $1, current_value = $2
-		WHERE id = $3
-	`, string(refJSON), currentSpend, oa.ID)
-	return err
+		SET reference_value = reference_value || $1::jsonb, current_value = $2
+		WHERE id = $3 AND anomaly_status = $4
+	`, string(refJSON), currentSpend, oa.ID, string(SpendAnomalyStatusOpen))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func updateOpenAnomalyEvent(dbms *database.DatabaseManager, oa OpenSpendAnomaly, accountName, cloudProvider, accountId string, cfg spendAnomalyConfig) {
@@ -496,7 +514,7 @@ func updateOpenAnomalyEvent(dbms *database.DatabaseManager, oa OpenSpendAnomaly,
 		SubjectType:      "cloud_account",
 		Status:           "FIRING",
 		StartsAt:         &evalTime,
-		Fingerprint:      fmt.Sprintf("spend-anomaly-%s-%s-%s", oa.AccountID, oa.AnomalyType, oa.Name),
+		Fingerprint:      spendAnomalyFingerprint(oa.AccountID, string(oa.AnomalyType), oa.Name),
 		Cluster:          accountName,
 	}
 
@@ -534,44 +552,51 @@ func resolveRecoveredAnomalies(
 		// Calculate end date (target date minus consecutive normal days)
 		endDate := cfg.targetDateValue().AddDate(0, 0, -oa.ConsecutiveNormalDays+1)
 
-		// Update reference_value with end_date and mark RESOLVED
-		var ref map[string]any
-		if err := json.Unmarshal(oa.ReferenceValueRaw, &ref); err != nil {
-			ref = map[string]any{}
-		}
-		ref["end_date"] = endDate.Format("2006-01-02")
-		refJSON, err := json.Marshal(ref)
-		if err != nil {
-			slog.Error("spend-anomaly: failed to marshal reference_value for resolution", "error", err)
-			continue
-		}
-
-		_, err = dbms.Db.Exec(`
-			UPDATE anomaly SET anomaly_status = $1, reference_value = $2
-			WHERE id = $3
-		`, string(SpendAnomalyStatusResolved), string(refJSON), oa.ID)
+		// Mark RESOLVED with end_date, only while still OPEN, so a person's
+		// Expected since the read is neither overwritten nor announced twice.
+		res, err := dbms.Db.Exec(`
+			UPDATE anomaly SET anomaly_status = $1, reference_value = reference_value || jsonb_build_object('anomaly_status', $1::text, 'end_date', $2::text)
+			WHERE id = $3 AND anomaly_status = $4
+		`, string(SpendAnomalyStatusResolved), endDate.Format("2006-01-02"), oa.ID, string(SpendAnomalyStatusOpen))
 		if err != nil {
 			slog.Error("spend-anomaly: failed to resolve anomaly", "error", err, "id", oa.ID)
 			continue
 		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue
+		}
 
 		// Update event to RESOLVED
-		resolveAnomalyEvent(dbms, oa, accountName, cloudProvider, accountId, endDate, cfg)
+		if !oa.EventSuppressed {
+			resolveAnomalyEvent(dbms, oa, accountName, cloudProvider, accountId, endDate, "", cfg)
+		}
 	}
 }
 
-func resolveAnomalyEvent(dbms *database.DatabaseManager, oa OpenSpendAnomaly, accountName, cloudProvider, accountId string, endDate time.Time, cfg spendAnomalyConfig) {
+// resolveAnomalyEvent publishes the anomaly's event as RESOLVED. acceptReason is
+// set when a person marked the anomaly expected; the event then says so instead
+// of reading as a recovery.
+func resolveAnomalyEvent(dbms *database.DatabaseManager, oa OpenSpendAnomaly, accountName, cloudProvider, accountId string, endDate time.Time, acceptReason string, cfg spendAnomalyConfig) {
 	namespace := ""
 	if oa.Namespace != nil {
 		namespace = *oa.Namespace
 	}
 
 	var title, description string
-	if oa.AnomalyType == MetricAnomolyTypeCloudSpendAccount {
+	switch {
+	case acceptReason != "" && oa.AnomalyType == MetricAnomolyTypeCloudSpendAccount:
+		title = fmt.Sprintf("Cloud Spend Anomaly Marked Expected: %s (%d days, %s excess)", accountName, oa.AnomalyDays, cfg.money(oa.TotalImpact))
+		description = fmt.Sprintf("Account %s spend anomaly since %s was marked expected: %s. Total excess: %s over %d days",
+			accountName, oa.StartDate, acceptReason, cfg.money(oa.TotalImpact), oa.AnomalyDays)
+	case acceptReason != "":
+		title = fmt.Sprintf("Cloud Spend Anomaly Marked Expected: %s in %s (%d days, %s excess)", oa.Name, accountName, oa.AnomalyDays, cfg.money(oa.TotalImpact))
+		description = fmt.Sprintf("Service %s in %s spend anomaly since %s was marked expected: %s. Total excess: %s over %d days",
+			oa.Name, accountName, oa.StartDate, acceptReason, cfg.money(oa.TotalImpact), oa.AnomalyDays)
+	case oa.AnomalyType == MetricAnomolyTypeCloudSpendAccount:
 		title = fmt.Sprintf("Cloud Spend Anomaly Resolved: %s (lasted %d days, %s excess)", accountName, oa.AnomalyDays, cfg.money(oa.TotalImpact))
 		description = fmt.Sprintf("Account %s spend anomaly resolved. Duration: %s to %s (%d days). Total excess: %s",
 			accountName, oa.StartDate, endDate.Format("2006-01-02"), oa.AnomalyDays, cfg.money(oa.TotalImpact))
-	} else {
+	default:
 		title = fmt.Sprintf("Cloud Spend Anomaly Resolved: %s in %s (lasted %d days, %s excess)", oa.Name, accountName, oa.AnomalyDays, cfg.money(oa.TotalImpact))
 		description = fmt.Sprintf("Service %s in %s spend anomaly resolved. Duration: %s to %s (%d days). Total excess: %s",
 			oa.Name, accountName, oa.StartDate, endDate.Format("2006-01-02"), oa.AnomalyDays, cfg.money(oa.TotalImpact))
@@ -591,6 +616,7 @@ func resolveAnomalyEvent(dbms *database.DatabaseManager, oa OpenSpendAnomaly, ac
 			"frozen_stddev":    oa.FrozenStddev,
 			"start_date":       oa.StartDate,
 			"end_date":         endDate.Format("2006-01-02"),
+			"marked_expected":  acceptReason != "",
 			"total_impact":     oa.TotalImpact,
 			"max_daily_impact": oa.MaxDailyImpact,
 			"anomaly_days":     oa.AnomalyDays,
@@ -627,7 +653,7 @@ func resolveAnomalyEvent(dbms *database.DatabaseManager, oa OpenSpendAnomaly, ac
 		Status:           "RESOLVED",
 		StartsAt:         &startsAt,
 		EndsAt:           &endsAt,
-		Fingerprint:      fmt.Sprintf("spend-anomaly-%s-%s-%s", oa.AccountID, oa.AnomalyType, oa.Name),
+		Fingerprint:      spendAnomalyFingerprint(oa.AccountID, string(oa.AnomalyType), oa.Name),
 		Cluster:          accountName,
 	}
 
@@ -691,27 +717,21 @@ func detectNewAccountLevelAnomalies(
 	targetDate := cfg.targetDateSQL()
 	currentDate := cfg.currentDateSQL()
 
-	// Clean baseline: exclude OPEN anomaly date ranges
+	// No other anomaly's dates are left out: detection is skipped while this
+	// account has its own open anomaly (above), and a service anomaly's days are
+	// still the account's real spend. After a person marked an account anomaly
+	// expected, the baseline counts only days from when it began (acceptedFloor).
 	query := fmt.Sprintf(`
-		WITH open_anomaly_dates AS (
-			SELECT generate_series(
-				(reference_value->>'start_date')::date,
-				%s,
-				'1 day'::interval
-			)::date AS excluded_date
-			FROM anomaly
-			WHERE account_id = $1 AND anomaly_status = 'OPEN'
-			  AND anomaly_type IN ('CloudSpendAccount', 'CloudSpendService')
-			  AND reference_value->>'start_date' IS NOT NULL
-		),
+		WITH %s,
 		daily_spend AS (
 			SELECT s.cloud_account, s.date::date AS spend_date, SUM(s.amount) AS daily_amount
 			FROM spends s
+			LEFT JOIN accepted_floor f ON true
 			WHERE s.tenant = $2 AND s.cloud_account = $1
 			  AND s.exclude_aggregate = false
 			  AND s.date >= (%s - INTERVAL '%d days')
 			  AND s.date < %s
-			  AND s.date::date NOT IN (SELECT excluded_date FROM open_anomaly_dates)
+			  AND (f.floor_date IS NULL OR s.date::date >= f.floor_date)
 			GROUP BY s.cloud_account, s.date::date
 		),
 		baseline AS (
@@ -744,7 +764,7 @@ func detectNewAccountLevelAnomalies(
 		WHERE b.baseline_days >= 14
 		  AND b.mean_spend >= $3
 		  AND b.stddev_spend > 0
-	`, targetDate, currentDate, cfg.BaselineDays+1, currentDate, targetDate, targetDate)
+	`, acceptedFloorCTE(MetricAnomolyTypeCloudSpendAccount), currentDate, cfg.BaselineDays+1, currentDate, targetDate, targetDate)
 
 	var results []SpendAnomalyResult
 	err := dbms.Db.Select(&results, query, accountId, tenantId, cfg.MinBaselineSpend)
@@ -758,11 +778,12 @@ func detectNewAccountLevelAnomalies(
 			continue
 		}
 
+		explainedBy := servicesExplainingAccountJump(dbms, accountId, r.AbsChange, cfg)
 		slog.Info("spend-anomaly: new account-level anomaly detected",
 			"account", accountName, "current", r.CurrentSpend, "mean", r.MeanSpend,
-			"z_score", r.ZScore, "pct_change", r.PctChange)
+			"z_score", r.ZScore, "pct_change", r.PctChange, "explained_by_services", len(explainedBy))
 
-		insertNewSpendAnomaly(dbms, r, accountId, tenantId, accountName, cloudProvider, MetricAnomolyTypeCloudSpendAccount, accountName, "", cfg)
+		insertNewSpendAnomaly(dbms, r, accountId, tenantId, accountName, cloudProvider, MetricAnomolyTypeCloudSpendAccount, accountName, "", explainedBy, cfg)
 	}
 }
 
@@ -775,29 +796,24 @@ func detectNewServiceLevelAnomalies(
 	targetDate := cfg.targetDateSQL()
 	currentDate := cfg.currentDateSQL()
 
-	// Clean baseline: exclude OPEN anomaly date ranges
+	// No other anomaly's dates are left out of a service's baseline: a service
+	// with its own open anomaly is skipped below, and leaving out every open
+	// anomaly's dates used to empty the baseline of every other service in the
+	// account. After a person marked a service anomaly expected, that service's
+	// baseline counts only days from when it began (acceptedFloor).
 	query := fmt.Sprintf(`
-		WITH open_anomaly_dates AS (
-			SELECT generate_series(
-				(reference_value->>'start_date')::date,
-				%s,
-				'1 day'::interval
-			)::date AS excluded_date
-			FROM anomaly
-			WHERE account_id = $1 AND anomaly_status = 'OPEN'
-			  AND anomaly_type IN ('CloudSpendAccount', 'CloudSpendService')
-			  AND reference_value->>'start_date' IS NOT NULL
-		),
+		WITH %s,
 		daily_service_spend AS (
 			SELECT s.cloud_account, cr.service_name, s.date::date AS spend_date, SUM(s.amount) AS daily_amount
 			FROM spends s
 			INNER JOIN cloud_resourses cr ON s.cloud_resource_id = cr.id
+			LEFT JOIN accepted_floor f ON f.name = cr.service_name
 			WHERE s.tenant = $2 AND s.cloud_account = $1
 			  AND s.exclude_aggregate = false
 			  AND cr.service_name IS NOT NULL AND cr.service_name != ''
 			  AND s.date >= (%s - INTERVAL '%d days')
 			  AND s.date < %s
-			  AND s.date::date NOT IN (SELECT excluded_date FROM open_anomaly_dates)
+			  AND (f.floor_date IS NULL OR s.date::date >= f.floor_date)
 			GROUP BY s.cloud_account, cr.service_name, s.date::date
 		),
 		baseline AS (
@@ -833,7 +849,7 @@ func detectNewServiceLevelAnomalies(
 		WHERE b.baseline_days >= 14
 		  AND b.mean_spend >= $3
 		  AND b.stddev_spend > 0
-	`, targetDate, currentDate, cfg.BaselineDays+1, currentDate, targetDate, targetDate)
+	`, acceptedFloorCTE(MetricAnomolyTypeCloudSpendService), currentDate, cfg.BaselineDays+1, currentDate, targetDate, targetDate)
 
 	var results []SpendAnomalyResult
 	err := dbms.Db.Select(&results, query, accountId, tenantId, cfg.MinBaselineSpend)
@@ -866,7 +882,7 @@ func detectNewServiceLevelAnomalies(
 			"current", r.CurrentSpend, "mean", r.MeanSpend,
 			"z_score", r.ZScore, "pct_change", r.PctChange)
 
-		insertNewSpendAnomaly(dbms, r, accountId, tenantId, accountName, cloudProvider, MetricAnomolyTypeCloudSpendService, r.ServiceName, accountName, cfg)
+		insertNewSpendAnomaly(dbms, r, accountId, tenantId, accountName, cloudProvider, MetricAnomolyTypeCloudSpendService, r.ServiceName, accountName, nil, cfg)
 	}
 }
 
@@ -889,6 +905,7 @@ func insertNewSpendAnomaly(
 	accountId, tenantId, accountName, cloudProvider string,
 	anomalyType AnomalyType,
 	name, namespace string,
+	explainedBy []string,
 	cfg spendAnomalyConfig,
 ) {
 	evalTime := time.Now().UTC()
@@ -914,6 +931,12 @@ func insertNewSpendAnomaly(
 	if r.ServiceName != "" {
 		refValue["service_name"] = r.ServiceName
 	}
+	// The service anomalies that explain this jump raise the events; the row
+	// is still written and links to them.
+	if len(explainedBy) > 0 {
+		refValue["explained_by"] = explainedBy
+		refValue["event_suppressed"] = true
+	}
 
 	anomalyId := common.GenerateUUID()
 
@@ -931,8 +954,10 @@ func insertNewSpendAnomaly(
 	}
 
 	// Generate event first
-	if err := generateSpendAnomalyEvent(dbms, &anomaly, accountName, cloudProvider, accountId, cfg); err != nil {
-		slog.Error("spend-anomaly: failed to generate event", "error", err, "account", accountName, "name", name)
+	if len(explainedBy) == 0 {
+		if err := generateSpendAnomalyEvent(dbms, &anomaly, accountName, cloudProvider, accountId, cfg); err != nil {
+			slog.Error("spend-anomaly: failed to generate event", "error", err, "account", accountName, "name", name)
+		}
 	}
 
 	// Insert anomaly record with status
@@ -955,6 +980,26 @@ func insertNewSpendAnomaly(
 	if err != nil {
 		slog.Error("spend-anomaly: failed to insert anomaly", "error", err, "account", accountName, "name", name)
 	}
+}
+
+// firstFireLabels are the labels a spend anomaly's event carries from its first
+// detection: the stats and the first day's facts.
+func firstFireLabels(anomaly *Anomaly, evidences []any, cfg spendAnomalyConfig) map[string]string {
+	labels := spendStatLabels(anomaly, cfg.money)
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	for k, v := range spendFactsLabels(anomaly.Id, factsOf(evidences)) {
+		labels[k] = v
+	}
+	return labels
+}
+
+// spendAnomalyFingerprint is the fingerprint of a spend anomaly's event. The
+// Spend tab's markers (query.SpendAnomalyMarkersDef) find the event by
+// rebuilding it in SQL; TestSpendAnomalyMarkers_DB keeps the two in step.
+func spendAnomalyFingerprint(accountId, anomalyType, name string) string {
+	return fmt.Sprintf("spend-anomaly-%s-%s-%s", accountId, anomalyType, name)
 }
 
 func generateSpendAnomalyEvent(dbms *database.DatabaseManager, anomaly *Anomaly, cloudAccountName, cloudProvider, accountId string, cfg spendAnomalyConfig) error {
@@ -991,9 +1036,9 @@ func generateSpendAnomalyEvent(dbms *database.DatabaseManager, anomaly *Anomaly,
 		SubjectType:      "cloud_account",
 		Status:           "FIRING",
 		StartsAt:         anomaly.EvaluatedAt,
-		Fingerprint:      fmt.Sprintf("spend-anomaly-%s-%s-%s", anomaly.AccountId, anomaly.AnomalyType, anomaly.Name),
+		Fingerprint:      spendAnomalyFingerprint(anomaly.AccountId, string(anomaly.AnomalyType), anomaly.Name),
 		Cluster:          cloudAccountName,
-		Labels:           spendStatLabels(anomaly, cfg.money),
+		Labels:           firstFireLabels(anomaly, evidences, cfg),
 	}
 
 	_, err := event.InsertEvent(eventObj, "", event.ScheduledDetection())
@@ -1011,69 +1056,49 @@ func generateSpendAnomalyEvent(dbms *database.DatabaseManager, anomaly *Anomaly,
 func buildSpendEvidences(dbms *database.DatabaseManager, anomaly *Anomaly, cloudAccountName, cloudProvider, accountId string, cfg spendAnomalyConfig) []any {
 	var evidences []any
 
+	// The facts are computed first, for the breakdown, and stored last: chat
+	// notifications show the first few evidences and have no renderer for
+	// them, while the event page draws them first.
+	facts := buildSpendFacts(dbms, anomaly, accountId, cfg)
+
 	// Evidence 1: Anomaly summary
 	mean, _ := anomaly.OldValue["mean"].(float64)
-	stddev, _ := anomaly.OldValue["stddev"].(float64)
-	zScore, _ := anomaly.OldValue["z_score"].(float64)
-	pctChange, _ := anomaly.OldValue["pct_change"].(float64)
 	absChange := anomaly.CurrentValue - mean
-
-	summaryRows := []any{
-		[]any{"Current Daily Spend", cfg.money(anomaly.CurrentValue)},
-		[]any{"Expected Daily Spend", cfg.money(mean)},
-		[]any{"Standard Deviation", cfg.money(stddev)},
-		[]any{"Change", fmt.Sprintf("+%s (+%.1f%%)", cfg.money(absChange), pctChange)},
-		[]any{"Z-Score", fmt.Sprintf("%.2f", zScore)},
-		[]any{"Cloud Provider", cloudProvider},
+	var pctChange float64
+	if mean > 0 {
+		pctChange = absChange / mean * 100
 	}
 
-	// Add cumulative fields for multi-day anomalies
-	if anomalyDays, ok := anomaly.OldValue["anomaly_days"]; ok {
-		days := 0
-		switch v := anomalyDays.(type) {
-		case float64:
-			days = int(v)
-		case int:
-			days = v
-		}
-		if days > 1 {
-			startDate, _ := anomaly.OldValue["start_date"].(string)
-			totalImpact, _ := anomaly.OldValue["total_impact"].(float64)
-			maxDailyImpact, _ := anomaly.OldValue["max_daily_impact"].(float64)
+	summaryRows := spendSummaryRows(anomaly, cloudProvider, cfg)
 
-			summaryRows = append(summaryRows,
-				[]any{"Duration", fmt.Sprintf("%d days (since %s)", days, startDate)},
-				[]any{"Total Excess Impact", cfg.money(totalImpact)},
-				[]any{"Max Daily Impact", cfg.money(maxDailyImpact)},
-			)
-
-			if endDate, ok := anomaly.OldValue["end_date"].(string); ok && endDate != "" {
-				summaryRows = append(summaryRows, []any{"Resolved On", endDate})
-			}
-		}
-	}
-
+	// A resolved anomaly's last tracked day is back at or under the baseline;
+	// saying it "exceeds" it by a negative percent would read as nonsense.
 	insightMsg := fmt.Sprintf("Daily spend of %s exceeds baseline average of %s by %.1f%%",
 		cfg.money(anomaly.CurrentValue), cfg.money(mean), pctChange)
+	insightSeverity := "HIGH"
+	if absChange <= 0 {
+		insightMsg = fmt.Sprintf("Daily spend of %s is back within the baseline average of %s",
+			cfg.money(anomaly.CurrentValue), cfg.money(mean))
+		insightSeverity = "INFO"
+	}
 
 	evidences = append(evidences, map[string]any{
 		"type": "table",
 		"data": map[string]any{
 			"table_name": "Spend Anomaly Summary",
-			"headers":    []string{"Metric", "Value"},
+			"headers":    []string{"Metric", "Value", "What it means"},
 			"rows":       summaryRows,
 		},
 		"additional_info": map[string]any{
 			"title": "Spend Anomaly Details",
 		},
 		"insight": []map[string]any{
-			{"message": insightMsg, "severity": "HIGH"},
+			{"message": insightMsg, "severity": insightSeverity},
 		},
 	})
 
-	// Evidence 2: Root cause breakdown
-	rootCauseEvidence := buildRootCauseEvidence(dbms, anomaly, accountId, cfg)
-	if rootCauseEvidence != nil {
+	// Evidence 2: Root cause breakdown, from the facts' contributors
+	if rootCauseEvidence := spendBreakdownEvidence(anomaly, facts, cfg); rootCauseEvidence != nil {
 		evidences = append(evidences, rootCauseEvidence)
 	}
 
@@ -1083,127 +1108,163 @@ func buildSpendEvidences(dbms *database.DatabaseManager, anomaly *Anomaly, cloud
 		evidences = append(evidences, trendEvidence)
 	}
 
+	if facts != nil {
+		evidences = append(evidences, spendFactsEvidence(facts))
+		saveContextStatuses(dbms, anomaly.Id, facts.Context)
+	}
+
 	return evidences
 }
 
-func buildRootCauseEvidence(dbms *database.DatabaseManager, anomaly *Anomaly, accountId string, cfg spendAnomalyConfig) map[string]any {
-	var query string
-	var tableName, title string
-	targetDate := cfg.targetDateSQL()
+// signedChange formats the summary's change with its own sign: "+$12.00
+// (+20.0%)", or "-$5.00 (-5.0%)" once spend is back under the baseline.
+func signedChange(abs, pct float64, cfg spendAnomalyConfig) string {
+	if abs < 0 {
+		return fmt.Sprintf("-%s (%.1f%%)", cfg.money(-abs), pct)
+	}
+	return fmt.Sprintf("+%s (+%.1f%%)", cfg.money(abs), pct)
+}
 
-	if anomaly.AnomalyType == MetricAnomolyTypeCloudSpendAccount {
-		tableName = "Top Contributors to Spend Change"
-		title = "Service Breakdown"
-		query = fmt.Sprintf(`
-			WITH yesterday_by_service AS (
-				SELECT cr.service_name, SUM(s.amount) AS yesterday_amount
-				FROM spends s
-				INNER JOIN cloud_resourses cr ON s.cloud_resource_id = cr.id
-				WHERE s.cloud_account = $1
-				  AND s.date::date = %s
-				  AND s.exclude_aggregate = false
-				  AND cr.service_name IS NOT NULL AND cr.service_name != ''
-				GROUP BY cr.service_name
-			),
-			baseline_by_service AS (
-				SELECT service_name, AVG(daily_total) AS avg_daily_amount
-				FROM (
-					SELECT cr.service_name, s.date::date, SUM(s.amount) AS daily_total
-					FROM spends s
-					INNER JOIN cloud_resourses cr ON s.cloud_resource_id = cr.id
-					WHERE s.cloud_account = $1
-					  AND s.date::date >= (%s - INTERVAL '%d days')
-					  AND s.date::date < %s
-					  AND s.exclude_aggregate = false
-					  AND cr.service_name IS NOT NULL AND cr.service_name != ''
-					GROUP BY cr.service_name, s.date::date
-				) sub GROUP BY service_name
-			)
-			SELECT y.service_name AS name,
-				ROUND(y.yesterday_amount::numeric, 2) AS yesterday,
-				ROUND(COALESCE(b.avg_daily_amount, 0)::numeric, 2) AS avg,
-				ROUND((y.yesterday_amount - COALESCE(b.avg_daily_amount, 0))::numeric, 2) AS change,
-				CASE WHEN b.avg_daily_amount IS NULL THEN 'NEW' ELSE '' END AS is_new
-			FROM yesterday_by_service y
-			LEFT JOIN baseline_by_service b ON y.service_name = b.service_name
-			ORDER BY (y.yesterday_amount - COALESCE(b.avg_daily_amount, 0)) DESC
-			LIMIT 10
-		`, targetDate, targetDate, cfg.BaselineDays, targetDate)
-	} else {
-		tableName = "Top Resources Contributing to Change"
-		title = "Resource Breakdown"
-		query = fmt.Sprintf(`
-			WITH yesterday_by_resource AS (
-				SELECT cr.name AS resource_name, SUM(s.amount) AS yesterday_amount
-				FROM spends s
-				INNER JOIN cloud_resourses cr ON s.cloud_resource_id = cr.id
-				WHERE s.cloud_account = $1
-				  AND cr.service_name = $2
-				  AND s.date::date = %s
-				  AND s.exclude_aggregate = false
-				GROUP BY cr.name
-			),
-			baseline_by_resource AS (
-				SELECT cr.name AS resource_name, AVG(s.amount) AS avg_daily_amount
-				FROM spends s
-				INNER JOIN cloud_resourses cr ON s.cloud_resource_id = cr.id
-				WHERE s.cloud_account = $1
-				  AND cr.service_name = $2
-				  AND s.date::date >= (%s - INTERVAL '%d days')
-				  AND s.date::date < %s
-				  AND s.exclude_aggregate = false
-				GROUP BY cr.name
-			)
-			SELECT y.resource_name AS name,
-				ROUND(y.yesterday_amount::numeric, 2) AS yesterday,
-				ROUND(COALESCE(b.avg_daily_amount, 0)::numeric, 2) AS avg,
-				ROUND((y.yesterday_amount - COALESCE(b.avg_daily_amount, 0))::numeric, 2) AS change,
-				CASE WHEN b.avg_daily_amount IS NULL OR b.avg_daily_amount = 0 THEN 'NEW' ELSE '' END AS is_new
-			FROM yesterday_by_resource y
-			LEFT JOIN baseline_by_resource b ON y.resource_name = b.resource_name
-			ORDER BY (y.yesterday_amount - COALESCE(b.avg_daily_amount, 0)) DESC
-			LIMIT 10
-		`, targetDate, targetDate, cfg.BaselineDays, targetDate)
+// spendSummaryRows is the summary table: each figure in plain words, with a
+// line saying what it means in this anomaly's own numbers, so a reader needs
+// no statistics to follow it. All of it is measured against the baseline
+// frozen on the first day.
+func spendSummaryRows(anomaly *Anomaly, cloudProvider string, cfg spendAnomalyConfig) []any {
+	mean, _ := anomaly.OldValue["mean"].(float64)
+	stddev, _ := anomaly.OldValue["stddev"].(float64)
+	startDate, _ := anomaly.OldValue["start_date"].(string)
+	absChange := anomaly.CurrentValue - mean
+	// Worked out from the latest spend against the frozen baseline: the daily
+	// update does not carry the pct_change and z_score of the first day, and
+	// read from there they showed as 0.
+	var zScore, pctChange float64
+	if stddev > 0 {
+		zScore = absChange / stddev
+	}
+	if mean > 0 {
+		pctChange = absChange / mean * 100
 	}
 
-	type breakdownRow struct {
-		Name      string  `db:"name"`
-		Yesterday float64 `db:"yesterday"`
-		Avg       float64 `db:"avg"`
-		Change    float64 `db:"change"`
-		IsNew     string  `db:"is_new"`
+	normalMeaning := fmt.Sprintf("The average day in up to %d days before the anomaly began", cfg.BaselineDays)
+	if startDate != "" {
+		normalMeaning = fmt.Sprintf("The average day in up to %d days before %s", cfg.BaselineDays, startDate)
 	}
 
-	var rows []breakdownRow
-	var err error
-	if anomaly.AnomalyType == MetricAnomolyTypeCloudSpendAccount {
-		err = dbms.Db.Select(&rows, query, accountId)
-	} else {
-		err = dbms.Db.Select(&rows, query, accountId, anomaly.Name)
-	}
-	if err != nil {
-		slog.Error("spend-anomaly: root cause query failed", "error", err)
-		return nil
-	}
-
-	if len(rows) == 0 {
-		return nil
+	var changeMeaning string
+	switch {
+	case absChange <= 0:
+		changeMeaning = "Back at or under the normal day"
+	case mean > 0 && anomaly.CurrentValue >= 2*mean:
+		changeMeaning = fmt.Sprintf("About %s× the normal day", times(anomaly.CurrentValue/mean))
+	case mean > 0:
+		changeMeaning = fmt.Sprintf("%.0f%% more than the normal day", pctChange)
+	default:
+		changeMeaning = "Up from no spend before"
 	}
 
-	tableRows := make([]any, 0, len(rows))
-	for _, r := range rows {
-		changeStr := "+" + cfg.money(r.Change)
-		if r.Change < 0 {
-			changeStr = "-" + cfg.money(-r.Change)
+	unusual := "Not measured"
+	unusualMeaning := "Spend did not vary before the anomaly, so there is no normal swing to compare with"
+	if stddev > 0 {
+		switch {
+		case zScore >= 1:
+			unusual = times(zScore) + "× the normal swing"
+		case zScore <= -1:
+			unusual = times(-zScore) + "× the normal swing, below normal"
+		default:
+			unusual = "Within the normal swing"
 		}
-		tableRows = append(tableRows, []any{r.Name, cfg.money(r.Yesterday), cfg.money(r.Avg), changeStr, r.IsNew})
+		unusualMeaning = fmt.Sprintf("Z-score %.2f; a new anomaly needs %g or more", zScore, cfg.ZScoreThreshold)
 	}
 
+	rows := []any{
+		[]any{"Latest day's spend", cfg.money(anomaly.CurrentValue), "The most recent billed day checked"},
+		[]any{"Normal daily spend", cfg.money(mean), normalMeaning},
+		[]any{"Normal day-to-day swing", cfg.money(stddev),
+			fmt.Sprintf("Standard deviation: a normal day typically landed within %s of %s", cfg.money(stddev), cfg.money(mean))},
+		[]any{"Compared with normal", signedChange(absChange, pctChange, cfg), changeMeaning},
+		[]any{"How unusual", unusual, unusualMeaning},
+		[]any{"Cloud provider", cloudProvider, ""},
+	}
+
+	days := 0
+	switch v := anomaly.OldValue["anomaly_days"].(type) {
+	case float64:
+		days = int(v)
+	case int:
+		days = v
+	}
+	endDate, _ := anomaly.OldValue["end_date"].(string)
+	markedExpected, _ := anomaly.OldValue["marked_expected"].(bool)
+	// A day counts while its spend is over this line; once enough days in a
+	// row are at or under it, the anomaly closes.
+	closeLine := cfg.money(mean + cfg.ResolutionStddevMultiplier*stddev)
+
+	if days > 1 {
+		totalImpact, _ := anomaly.OldValue["total_impact"].(float64)
+		maxDailyImpact, _ := anomaly.OldValue["max_daily_impact"].(float64)
+		daysMeaning := fmt.Sprintf("Days with spend over %s; it closes after %d days in a row at or under that",
+			closeLine, cfg.ResolutionConsecutiveDays)
+		totalLabel := "Extra spent so far"
+		if endDate != "" {
+			daysMeaning = "Days with spend over " + closeLine
+			totalLabel = "Extra spent in total"
+		}
+		rows = append(rows,
+			[]any{"Days above normal", fmt.Sprintf("%d (since %s)", days, startDate), daysMeaning},
+			[]any{totalLabel, cfg.money(totalImpact), fmt.Sprintf("Spend above %s on those days, added up", cfg.money(mean))},
+			[]any{"Highest extra in one day", cfg.money(maxDailyImpact), "The largest single day's spend above normal"},
+		)
+	}
+	// A one-day anomaly can close too, by recovering or by being marked expected.
+	if endDate != "" {
+		closedMeaning := fmt.Sprintf("First of %d days in a row at or under %s", cfg.ResolutionConsecutiveDays, closeLine)
+		if markedExpected {
+			closedMeaning = "Marked expected"
+		}
+		rows = append(rows, []any{"Closed on", endDate, closedMeaning})
+	}
+	return rows
+}
+
+// times writes a multiple for a reader: whole above 10 ("90"), one decimal
+// below it ("2.5").
+func times(v float64) string {
+	if v >= 10 {
+		return fmt.Sprintf("%.0f", v)
+	}
+	return fmt.Sprintf("%.1f", v)
+}
+
+// spendBreakdownEvidence lists the contributors to the rise: each one's daily
+// average since the anomaly began against before it. Comparing against a
+// trailing 30-day average instead would hide a long anomaly, whose own days are
+// in that average.
+func spendBreakdownEvidence(anomaly *Anomaly, facts *spendFacts, cfg spendAnomalyConfig) map[string]any {
+	if facts == nil || len(facts.Contributors) == 0 {
+		return nil
+	}
+	tableName, title := "Top Contributors to Spend Change", "Service Breakdown"
+	if anomaly.AnomalyType != MetricAnomolyTypeCloudSpendAccount {
+		tableName, title = "Top Resources Contributing to Change", "Resource Breakdown"
+	}
+	tableRows := make([]any, 0, len(facts.Contributors))
+	for _, c := range facts.Contributors {
+		change := c.SinceDaily - c.BeforeDaily
+		changeStr := "+" + cfg.money(change)
+		if change < 0 {
+			changeStr = "-" + cfg.money(-change)
+		}
+		isNew := ""
+		if start, err := time.Parse("2006-01-02", facts.StartDate); err == nil && isNewAt(c.FirstSeen, start) || c.BeforeDaily == 0 {
+			isNew = "NEW"
+		}
+		tableRows = append(tableRows, []any{c.Name, cfg.money(c.SinceDaily), cfg.money(c.BeforeDaily), changeStr, isNew})
+	}
 	return map[string]any{
 		"type": "table",
 		"data": map[string]any{
 			"table_name": tableName,
-			"headers":    []string{"Name", "Yesterday", "30d Avg", "Change", "New?"},
+			"headers":    []string{"Name", "Since start (daily)", "Before (daily)", "Change", "New?"},
 			"rows":       tableRows,
 		},
 		"additional_info": map[string]any{

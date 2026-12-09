@@ -85,7 +85,7 @@ func (m GitlabCliTool) Call(nbRequestContext core.NbToolContext, input core.NBTo
 	// integration. Shared with the shell tool's injection path so both agree on
 	// how a config becomes glab credentials.
 	auth := &CloudAuthResult{Env: scmProxyEnv(nbRequestContext, nil, &nbRequestContext.ToolConfig)}
-	if !scmProxyEnabled() {
+	if !scmProxied(&nbRequestContext.ToolConfig, ToolExecuteGitlabCliCommand) {
 		var err error
 		auth, err = BuildGitlabAuth(nbRequestContext.ToolConfig)
 		if err != nil {
@@ -127,10 +127,11 @@ func (m GitlabCliTool) Call(nbRequestContext core.NbToolContext, input core.NBTo
 	}
 
 	// `glab ci trace` streams a full job log; keep only the error lines plus
-	// context, matching how the github tool trims `gh run view --log`.
-	if strings.Contains(command, "ci trace") {
-		processedLines := GetErrorLinesFromLogStringOrDefault(response, true)
-		response = strings.Join(processedLines, "\n")
+	// context, matching how the github tool trims `gh run view --log`. A command
+	// piped into grep, tail, head, sed or awk already chose its lines; it is
+	// not reduced again.
+	if strings.Contains(command, "ci trace") && !pipesToLineSelector(command) {
+		response = ReduceCILog(response, "glab")
 	}
 
 	return core.NBToolResponse{

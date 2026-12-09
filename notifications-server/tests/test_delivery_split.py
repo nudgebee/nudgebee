@@ -49,13 +49,30 @@ class _Matcher:
     def __init__(self, by_account):
         self.by_account = by_account
         self.seen = []
-        self.rules_service = SimpleNamespace(get_default_policy=self._no_policy)
+        self.rules_service = SimpleNamespace(
+            get_default_policy=self._no_policy,
+            get_notification_rules=self._no_rules,
+            get_default_policies=self._no_policies,
+            policy_for=lambda _policies, _source: None,
+        )
 
     @staticmethod
     async def _no_policy(_tenant_id, _source):
         return None
 
-    async def match_notification_rules(self, _session, _tenant_id, type_, payload):
+    @staticmethod
+    async def _no_rules(_tenant_id):
+        return []
+
+    @staticmethod
+    async def _no_policies(_tenant_id):
+        return {}
+
+    @staticmethod
+    async def load_mappings(_session, _rule_ids):
+        return {}
+
+    async def match_notification_rules(self, _session, _tenant_id, type_, payload, rules=None, mappings=None):
         source, account_id, *_ = NotificationRuleMatcher.get_filters_from_notification_payload(type_, payload)
         self.seen.append((type_, source, account_id))
         return list(self.by_account.get(account_id, [])), source
@@ -79,7 +96,7 @@ def _service(by_account, monkeypatch):
     async def installs(_session, _tenant_id):
         return service.installs
 
-    async def no_gchat(*_args):
+    async def no_gchat(*_args, **_kwargs):
         return None
 
     async def send(_session, _tenant, kwargs, notification_type, platforms):
@@ -501,6 +518,26 @@ def test_grouped_anomalies_are_matched_as_troubleshooting_findings_one_by_one(mo
     assert [event["title"] for event in sent[json.dumps(OPS)]["events"]] == ["cpu", "io"]
     assert [event["title"] for event in sent[json.dumps(DEFAULT)]["events"]] == ["disk"]
     assert all(notification_type == "grouped_anomaly" for notification_type, *_ in service.sent)
+
+
+def test_each_digest_row_carries_the_attempt_of_the_alerts_it_sent(monkeypatch):
+    service = _service({PROD: [_deliver(OPS)]}, monkeypatch)
+    recorded = []
+    cards = []
+
+    async def record_results(_engine, dispatch, responses):
+        recorded.append(dispatch.attempt)
+
+    async def save_cards(_session, dispatch, _responses):
+        cards.append(dispatch.attempt)
+
+    monkeypatch.setattr(message_module.delivery_records, "record_results", record_results)
+    monkeypatch.setattr(MessageService, "_save_stored_cards", staticmethod(save_cards))
+
+    _flush(service, [{"payload": _anomaly(PROD, "cpu"), "attempts": 3}, _anomaly(STAGE, "disk")])
+
+    assert sorted(recorded) == [1, 4]
+    assert cards == [4]
 
 
 def test_grouped_alerts_all_stopped_clear_the_group(monkeypatch):

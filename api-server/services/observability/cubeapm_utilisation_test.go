@@ -138,6 +138,26 @@ func TestCubeAPMRenderQueryStripsPlaceholderForNodeQueries(t *testing.T) {
 	}
 }
 
+// CubeAPM's cAdvisor series carry no `image` label. A per-container node query that
+// requires one returns nothing there, and the noisy neighbours card read the node as
+// 0% used while it was at 87% (#40163).
+func TestNodePerContainerQueriesDoNotRequireImage(t *testing.T) {
+	meta := RequestMetadata{Kind: "node", NodeName: "node-1"}
+	keys := []string{
+		string(KeyContainerCPUUsageByPod),
+		string(KeyContainerMemoryWorkingSetByPod),
+		string(KeyContainerMemoryMaxUsageByPod),
+	}
+	for key, query := range buildPrometheusNodeQueries(meta, keys) {
+		if strings.Contains(query, "image") {
+			t.Errorf("%s requires an image label: %s", key, query)
+		}
+		if !strings.Contains(query, `container!="POD"`) {
+			t.Errorf("%s no longer drops the pause container: %s", key, query)
+		}
+	}
+}
+
 // The source's own preview path must agree with the execution path — the UI shows
 // users the GetQuery output as "the query that ran".
 func TestCubeAPMGetQueryStripsClusterPlaceholder(t *testing.T) {

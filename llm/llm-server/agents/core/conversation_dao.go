@@ -16,7 +16,9 @@ import (
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
+	"nudgebee/llm/security/egressfilter"
 
+	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
 
 	"github.com/google/uuid"
@@ -180,6 +182,7 @@ type IConversationDao interface {
 	UpdateConversationMessageContext(messageId string, context map[string]any) error
 	UpdateConversationMessage(id, response string, status ConversationStatus) error
 	UpdateConversationMessageMetadata(id string, metadata map[string]any) error
+	SaveMemoryUsed(messageID, agentID string, positions []int) error
 	SetMessageLiveStatus(messageId, key string, status *llmruntime.LiveStatus) error
 	UpdateConversationMessageAsync(id, response string, status ConversationStatus)
 	UpdateMessageCompactResponse(context *security.RequestContext, messageId, compactResponse string) error
@@ -334,8 +337,9 @@ type ConversationReference struct {
 	Metadata       map[string]any     `json:"metadata,omitempty" db:"metadata"`
 	Content        *string            `json:"content" db:"content"`
 	CreatedAt      time.Time          `json:"created_at" db:"created_at"`
-	// Used is derived at read time from EXISTS on llm_conversation_tool_calls.memory_refs
-	// containing this reference's position (metadata->>'position'). Point 7
+	// Used is derived at read time: this reference's position (metadata->>'position')
+	// is in llm_conversation_tool_calls.memory_refs, or in the answer's
+	// metadata.memory_used for the same agent. Point 7
 	// of the memory data-audit baseline — the audit UI shows a "used ✓"
 	// chip when the LLM self-attributed at least one action to this row.
 	Used bool `json:"used" db:"used"`
@@ -391,7 +395,8 @@ func (chat *ConversationDao) ListAgentReferences(accountId, conversationId strin
 				-- used = point 7 audit signal. Only meaningful for memory_* rows:
 				-- true when at least one llm_conversation_tool_calls row on the
 				-- same message_id carries this reference's position in its
-				-- memory_refs jsonb. False (or trivially false) for context_state,
+				-- memory_refs jsonb, or the answer's metadata.memory_used lists
+				-- it for the same agent. False (or trivially false) for context_state,
 				-- memory (legacy), and knowledge_base — those aren't in the
 				-- <memory_index> the LLM cites from.
 				CASE
@@ -413,10 +418,24 @@ func (chat *ConversationDao) ListAgentReferences(accountId, conversationId strin
 							-- instead of throwing a cast error and 500-ing the
 							-- whole list. writer stores position as a JSON
 							-- number, so both sides are jsonb numbers.
+							-- Scoped to this reference's own agent, like the
+							-- <memory_used> branch below: [mN] restarts at 1 for
+							-- every agent on the message, so an unscoped match
+							-- lets one agent's [m2] tick another agent's row.
 							SELECT 1 FROM llm_conversation_tool_calls tc
 							WHERE tc.conversation_id = r.conversation_uuid
 							  AND tc.message_id = r.message_uuid
+							  AND tc.agent_id = r.agent_id
 							  AND tc.memory_refs @> jsonb_build_array(jsonb_build_object('position', r.metadata->'position'))
+						) OR EXISTS (
+							-- The answer's own <memory_used> line, kept per agent
+							-- since each agent numbers its memory from [m1].
+							SELECT 1 FROM llm_conversation_messages lm
+							WHERE lm.id = r.message_uuid
+							  AND CASE WHEN (r.metadata->>'position') ~ '^[0-9]{1,9}$'
+								THEN lm.metadata->'memory_used'->(r.agent_id::text) @> jsonb_build_array((r.metadata->>'position')::int)
+								ELSE FALSE
+							  END
 						)
 					ELSE FALSE
 				END AS used,
@@ -504,7 +523,7 @@ func (chat *ConversationDao) ListAgentReferences(accountId, conversationId strin
 	// llm_conversation_memory / llm_knowledgebases fails to resolve (orphaned
 	// reference rows), which previously surfaced as literal "null" entries of
 	// type=memory in the UI's Additional Contexts panel.
-	seen := make(map[string]struct{})
+	seen := make(map[string]int)
 	for rows.Next() {
 		var ref ConversationReference
 		var metaStr sql.NullString
@@ -529,16 +548,20 @@ func (chat *ConversationDao) ListAgentReferences(accountId, conversationId strin
 			}
 		}
 		dedupKey := string(ref.Type) + "\x00" + trimmedContent
-		if _, ok := seen[dedupKey]; ok {
+		if i, ok := seen[dedupKey]; ok {
+			// Each agent keeps its own memory row; the merged row is used if any agent used it.
+			if ref.Used && !references[i].Used {
+				references[i].Used, references[i].UsedByAgent = true, ref.UsedByAgent
+			}
 			continue
 		}
-		seen[dedupKey] = struct{}{}
 		ref.Content = &trimmedContent
 		if metaStr.Valid && metaStr.String != "" {
 			if err := common.UnmarshalJson([]byte(metaStr.String), &ref.Metadata); err != nil {
 				slog.Warn("history: failed to unmarshal agent reference metadata", "error", err, "id", ref.ID)
 			}
 		}
+		seen[dedupKey] = len(references)
 		references = append(references, ref)
 	}
 	return references, nil
@@ -554,6 +577,8 @@ func (chat *ConversationDao) SaveAgentReferences(accountId, conversationId, mess
 	// (conversation_id, message_id, reference_id, reference_type). This prevents
 	// duplicate entries when the same skill propagates through a delegation chain
 	// (e.g. logs → logs_default → resource_search) and each agent tries to save it.
+	// Memory rows are kept per agent: each agent numbers its memory from [m1], so
+	// its citations only match its own row.
 	//
 	// $7 is cast to varchar so Postgres can unify its inferred type across the
 	// bare SELECT projection (which has no FROM clause to derive types from)
@@ -561,10 +586,11 @@ func (chat *ConversationDao) SaveAgentReferences(accountId, conversationId, mess
 	// Without the cast, the planner emits 42P08 "inconsistent types deduced
 	// for parameter $7" and every reference write fails silently.
 	query := `INSERT INTO llm_conversation_references (id, account_id, conversation_id, message_id, agent_id, reference_id, reference_type, metadata, created_at)
-		SELECT $1, $2, $3, $4, $5, $6, $7::varchar, $8, NOW()
+		SELECT $1, $2, $3, $4, $5::uuid, $6, $7::varchar, $8, NOW()
 		WHERE NOT EXISTS (
 			SELECT 1 FROM llm_conversation_references
 			WHERE conversation_id = $3 AND message_id = $4 AND reference_id = $6 AND reference_type = $7::varchar
+			  AND ($7::varchar NOT LIKE 'memory\_%' OR agent_id = $5::uuid)
 		)`
 	// A document's search hit and its read share one key, and the hit is often first. The read carries the handle the
 	// model cites the document by and the text it read, so it fills in the row the hit wrote, which has neither: a
@@ -938,6 +964,9 @@ func (chat *ConversationDao) SaveConversation(id, sessionID, tenantId, accountID
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("history: failed to save conversation: %w", err)
 	}
+	// The home account is also checked from llm_conversations.account_id, so a
+	// failure here (already logged and counted) hides nothing from its readers.
+	_ = tools.RecordConversationTarget(lastId.String(), tools.ConversationTargetAccount, accountID, tools.ConversationTargetViaConversation)
 	slog.Info("dao: SaveConversation complete", "duration", time.Since(t0).String(), "account_id", accountID, "session_id", sessionID)
 	return lastId, nil
 }
@@ -965,6 +994,8 @@ func (chat *ConversationDao) SaveConversationAgentCall(conversationId, messageId
 	INSERT INTO llm_conversation_agent (conversation_id, message_id, account_id, user_id, agent_name, parent_agent_id, query, response, thought, query_context, query_config, status) 
 	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING llm_conversation_agent.id;`
 	var lastId uuid.UUID
+	// query_context carries earlier steps' tool output into this agent (#43660).
+	queryContext = egressfilter.RedactForStorage(queryContext)
 	err := chat.dbManager.Db.QueryRow(agentQuery, conversationId, messageId, accountId, userIdSql, agentName, parentAgentId, query, response, thought, queryContext, queryConfigString, string(AgentExecutionStatusInProgress)).Scan(&lastId)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("history: failed to save agent call: %w", err)
@@ -1004,6 +1035,7 @@ func (chat *ConversationDao) SaveCompletedConversationAgentCall(id uuid.UUID, co
 	INSERT INTO llm_conversation_agent (id, conversation_id, message_id, account_id, user_id, agent_name, parent_agent_id, query, response, thought, query_context, query_config, status, response_summary) 
 	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING llm_conversation_agent.id;`
 	var lastId uuid.UUID
+	queryContext = egressfilter.RedactForStorage(queryContext)
 	err := chat.dbManager.Db.QueryRow(agentQuery, id, conversationId, messageId, accountId, userIdSql, agentName, parentAgentId, query, response, thought, queryContext, queryConfigString, string(status), responseSummary).Scan(&lastId)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("history: failed to save completed agent call: %w", err)
@@ -1811,6 +1843,31 @@ func (chat *ConversationDao) UpdateConversationMessageMetadata(id string, metada
 	return nil
 }
 
+// SaveMemoryUsed records which [mN] memory positions an agent's answer used,
+// under metadata.memory_used.<agent id>, keeping other agents' entries.
+func (chat *ConversationDao) SaveMemoryUsed(messageID, agentID string, positions []int) error {
+	if messageID == "" || agentID == "" {
+		return nil
+	}
+	if positions == nil {
+		positions = []int{}
+	}
+	b, err := common.MarshalJson(positions)
+	if err != nil {
+		return fmt.Errorf("history: failed to marshal memory_used: %w", err)
+	}
+	query := `UPDATE llm_conversation_messages
+              SET metadata = jsonb_set(COALESCE(NULLIF(metadata, 'null'::jsonb), '{}'::jsonb), '{memory_used}',
+                    CASE WHEN jsonb_typeof(metadata->'memory_used') = 'object' THEN metadata->'memory_used' ELSE '{}'::jsonb END
+                    || jsonb_build_object($2::text, $3::jsonb)),
+                  updated_at = now()
+              WHERE id = $1`
+	if _, err := chat.dbManager.Db.Exec(query, messageID, agentID, string(b)); err != nil {
+		return fmt.Errorf("history: failed to save memory_used: %w", err)
+	}
+	return nil
+}
+
 func (chat *ConversationDao) ClaimNextQueuedMessage(ctx context.Context, conversationID string) (*ConversationMessage, error) {
 	tx, err := chat.dbManager.Db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -2103,6 +2160,77 @@ func (chat *ConversationDao) CloseWaitingConversation(ctx *security.RequestConte
 	return err == nil, err
 }
 
+// CloseLapsedRows ends the messages left live in a conversation that has already ended (COMPLETED, FAILED or
+// TERMINATED) and untouched for idleFor. Nothing finishes them: a resume only takes a waiting or running
+// conversation. Yet they count as a turn under way, so every new turn there is refused and the alert's
+// investigation waits on them for good. A prompt (a follow-up, or a turn waiting on one), and anything left in a
+// TERMINATED conversation, is closed as an unanswered one is (TERMINATED, lapsed); any other turn takes the
+// conversation's status, as dead-worker recovery does. Their
+// agents and tool calls end too, or a revived conversation could still resume an approval through them. Responses,
+// updated_at and responded_at are kept, so the rows still end when they were last touched. Returns how many
+// messages it closed.
+func (chat *ConversationDao) CloseLapsedRows(ctx context.Context, accountId, conversationId string, idleFor time.Duration) (int, error) {
+	tx, err := chat.dbManager.Db.BeginTxx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("history: failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var status ConversationStatus
+	if err = tx.GetContext(ctx, &status, `SELECT status FROM llm_conversations WHERE id = $1 AND account_id = $2 FOR UPDATE`, conversationId, accountId); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	if status != ConversationStatusCompleted && status != ConversationStatusFailed && status != ConversationStatusTerminated {
+		return 0, nil
+	}
+	// The idle bound is applied here, under the lock, so a turn admitted since the job's select is never touched.
+	const lapsed = `conversation_id = $1 AND account_id = $2 AND status IN ('IN_PROGRESS', 'WAITING', 'WAITING_FOR_CLIENT_TOOL', 'PENDING')
+		AND updated_at < LOCALTIMESTAMP - make_interval(secs => $3)`
+	prompts := ` AND (message_type = 'followup' OR status IN ('WAITING', 'WAITING_FOR_CLIENT_TOOL'))`
+	if status == ConversationStatusTerminated {
+		// Stop ends every live row, so what is left in a stopped conversation was left by NudgeBee: all of it is closed
+		// as NudgeBee closing it, or automaticTurnIdle would read the conversation as stopped by a person.
+		prompts = ""
+	}
+	var closed, turns []string
+	if err = tx.SelectContext(ctx, &closed, `UPDATE llm_conversation_messages SET status = $4,
+		metadata = COALESCE(NULLIF(metadata, 'null'::jsonb), '{}'::jsonb) || jsonb_build_object('closed_reason', $5::text)
+		WHERE `+lapsed+prompts+` RETURNING id::text`,
+		conversationId, accountId, idleFor.Seconds(), string(ConversationStatusTerminated), ClosedReasonLapsed); err != nil {
+		return 0, fmt.Errorf("history: failed to close lapsed prompts: %w", err)
+	}
+	if status != ConversationStatusTerminated {
+		if err = tx.SelectContext(ctx, &turns, `UPDATE llm_conversation_messages SET status = $4 WHERE `+lapsed+` RETURNING id::text`,
+			conversationId, accountId, idleFor.Seconds(), string(status)); err != nil {
+			return 0, fmt.Errorf("history: failed to close lapsed turns: %w", err)
+		}
+		closed = append(closed, turns...)
+	}
+	if len(closed) == 0 {
+		return 0, tx.Commit()
+	}
+	var agents []string
+	if err = tx.SelectContext(ctx, &agents, `UPDATE llm_conversation_agent SET status = $2
+		WHERE account_id = $1 AND (message_id = ANY($3::uuid[]) OR followup_message_id = ANY($3::uuid[])) AND status IN ($4, $5, $6) RETURNING id::text`,
+		accountId, string(AgentExecutionStatusTerminated), pq.Array(closed),
+		string(AgentExecutionStatusInProgress), string(AgentExecutionStatusWaiting), string(AgentExecutionStatusWaitingForClientTool)); err != nil {
+		return 0, fmt.Errorf("history: failed to close lapsed agents: %w", err)
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE llm_conversation_tool_calls SET status = $2
+		WHERE account_id = $1 AND (message_id = ANY($3::uuid[]) OR agent_id = ANY($4::uuid[])) AND status IN ($5, $6, $7)`,
+		accountId, strings.ToLower(string(toolcore.NBToolResponseStatusTerminated)), pq.Array(closed), pq.Array(agents),
+		strings.ToLower(string(toolcore.NBToolResponseStatusInProgress)), strings.ToLower(string(toolcore.NBToolResponseStatusWaiting)),
+		strings.ToLower(string(toolcore.NBToolResponseStatusWaitingForClient))); err != nil {
+		return 0, fmt.Errorf("history: failed to close lapsed tool calls: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(closed), nil
+}
+
 func (chat *ConversationDao) terminateConversation(ctx *security.RequestContext, accountId, conversationId, messageID, userID string, isAdmin bool, how termination) (*ConversationMessage, error) {
 	tx, err := chat.dbManager.Db.Beginx()
 	if err != nil {
@@ -2267,8 +2395,10 @@ func (chat *ConversationDao) UpdateConversationMessageGitRepo(id, gitRepo string
 }
 
 func messageQueryConfig(config toolcore.NBQueryConfig) toolcore.NBQueryConfig {
-	// A delegated target belongs to its child agent row, not the shared turn.
+	// A delegated target and a read-only agent belong to their agent rows,
+	// not the shared turn.
 	config.DelegatedTarget = nil
+	config.ReadOnlyAgent = ""
 	return config
 }
 
@@ -2545,6 +2675,7 @@ func (chat *ConversationDao) UpdateConversationToolResponse(toolId, messageId, c
 		response = "Terminated by user"
 		status = toolcore.NBToolResponseStatusTerminated
 	}
+	response = egressfilter.RedactForStorage(response)
 
 	// Guard against overwriting terminal rows — see UpdateConversationAgentResponse
 	// for the rationale. 'terminated' is the user-termination marker; 'success' and
@@ -2584,6 +2715,7 @@ func (chat *ConversationDao) SaveConversationToolCall(conversationID, accountID,
 		toolResult = "Terminated by user"
 		status = toolcore.NBToolResponseStatusTerminated
 	}
+	toolResult = egressfilter.RedactForStorage(toolResult)
 
 	userIDSql := sql.NullString{
 		String: userID,

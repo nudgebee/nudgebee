@@ -255,9 +255,10 @@ func TestBuildESUtilisationAggQueryPodScopeUsesExactTerm(t *testing.T) {
 // these sources have no node dimension, so a node-scoped request drops them entirely
 // rather than answering with a cluster total.
 func TestBuildESUtilisationAggQuerySpecUsesNestedTerms(t *testing.T) {
-	plan, ok := esUtilisationMetric("memory_request", esScopeCluster, false)
+	meta := RequestMetadata{Namespace: "shop", Name: "web", Kind: "deployment"}
+	plan, ok := esUtilisationMetric("container_memory_request_by_pod", esScopeWorkload, false)
 	require.True(t, ok)
-	body := bodyAsMap(t, buildESUtilisationAggQuery(plan, RequestMetadata{}, esScopeCluster, 1000, 2000, 300))
+	body := bodyAsMap(t, buildESUtilisationAggQuery(plan, meta, esScopeWorkload, 1000, 2000, 300))
 
 	assert.Equal(t, "kubernetes.pod.name",
 		jsonPath(t, body, "aggs", "src_0", "aggs", "ts", "aggs", "g0", "terms", "field"))
@@ -265,6 +266,82 @@ func TestBuildESUtilisationAggQuerySpecUsesNestedTerms(t *testing.T) {
 		jsonPath(t, body, "aggs", "src_0", "aggs", "ts", "aggs", "g0", "aggs", "g1", "terms", "field"))
 	assert.Equal(t, "g0>gsum",
 		jsonPath(t, body, "aggs", "src_0", "aggs", "ts", "aggs", "total", "sum_bucket", "buckets_path"))
+}
+
+// Summed kube-state-metrics totals are read per collection, not per series: summing
+// one value per pod over a wide bucket counted every pod replaced inside it, and a
+// 24h memory limit read up to 5x high (#40363). Each collection is one @timestamp per
+// agent, and counting them per agent keeps two agents scraping the same
+// kube-state-metrics from doubling the total.
+func TestBuildESUtilisationAggQueryKSMTotalsArePerCycle(t *testing.T) {
+	for _, tc := range []struct{ key, field string }{
+		{"cpu_request", "kubernetes.container.cpu.request.cores"},
+		{"cpu_limit", "kubernetes.container.cpu.limit.cores"},
+		{"memory_request", "kubernetes.container.memory.request.bytes"},
+		{"memory_limit", "kubernetes.container.memory.limit.bytes"},
+		{"cpu_total", "kubernetes.node.cpu.allocatable.cores"},
+		{"mem_total", "kubernetes.node.memory.allocatable.bytes"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			plan, ok := esUtilisationMetric(tc.key, esScopeCluster, false)
+			require.True(t, ok)
+			require.True(t, plan.Sources[0].PerCycle)
+			body := bodyAsMap(t, buildESUtilisationAggQuery(plan, RequestMetadata{}, esScopeCluster, 1000, 2000, 300))
+			ts := func(path ...string) any {
+				return jsonPath(t, body, append([]string{"aggs", "src_0", "aggs", "ts", "aggs"}, path...)...)
+			}
+
+			assert.Equal(t, tc.field, ts("s", "sum", "field"))
+			assert.Equal(t, "agent.id", ts("ag", "terms", "field"))
+			assert.Equal(t, "@timestamp", ts("ag", "aggs", "n", "cardinality", "field"))
+			assert.Equal(t, "ag>n", ts("cycles", "sum_bucket", "buckets_path"))
+			assert.Equal(t, "params.s / params.cycles", ts("total", "bucket_script", "script"))
+			tsAggs := jsonPath(t, body, "aggs", "src_0", "aggs", "ts", "aggs").(map[string]any)
+			assert.NotContains(t, tsAggs, "g0", "no per-series groups")
+			assert.NotContains(t, tsAggs, "series", "stats_bucket needs a multi-bucket path")
+			// The reductions read the same `total`, so p90/max are over per-cycle totals.
+			assert.Equal(t, "ts>total",
+				jsonPath(t, body, "aggs", "src_0", "aggs", "reduced_max", "max_bucket", "buckets_path"))
+		})
+	}
+}
+
+// A per-cycle bucket carries `total` from the bucket_script and no per-series groups;
+// the summed path reads it like any other total. Shape as returned by Elasticsearch.
+func TestParseESUtilisationAggsReadsPerCycleTotal(t *testing.T) {
+	plan, _ := esUtilisationMetric("memory_limit", esScopeCluster, false)
+	body := esAggFixture(t, esBucketsSource(980,
+		`{"key":1787803200000,"doc_count":490,"s":{"value":1095216660480},"ag":{"buckets":[{"key":"a1","doc_count":490,"n":{"value":2}}]},"cycles":{"value":2},"total":{"value":547608330240}},`+
+			`{"key":1787803500000,"doc_count":490,"s":{"value":1073741824000},"ag":{"buckets":[{"key":"a1","doc_count":245,"n":{"value":1}},{"key":"a2","doc_count":245,"n":{"value":1}}]},"cycles":{"value":2},"total":{"value":536870912000}}`))
+
+	out, err := parseESUtilisationAggs(body, plan, RequestMetadata{})
+	require.NoError(t, err)
+	require.Len(t, out.Series, 1)
+	assert.Equal(t, 0, out.SourceIdx)
+	assert.Equal(t, []float64{547608330240, 536870912000}, out.Series[0].Values)
+	assert.Zero(t, out.TruncatedDocs)
+
+	// The per-agent groups count against search.max_buckets like any other.
+	groups, err := esUtilGroupsPerBucket(body)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, groups, "the time bucket and its two agents")
+}
+
+// The per-container forms of the same fields keep their per-series groups: they
+// return one series per (pod, container), which a per-cycle total cannot.
+func TestKSMPerPodKeysAreNotPerCycle(t *testing.T) {
+	for _, key := range []string{
+		"container_cpu_request_by_pod", "container_cpu_limit_by_pod",
+		"container_memory_request_by_pod", "container_memory_limit_by_pod",
+	} {
+		for _, scope := range []esUtilScope{esScopeCluster, esScopeWorkload} {
+			plan, ok := esUtilisationMetric(key, scope, false)
+			require.Truef(t, ok, "%s at %v", key, scope)
+			for i, src := range plan.Sources {
+				assert.Falsef(t, src.PerCycle, "%s at %v source %d", key, scope, i)
+			}
+		}
+	}
 }
 
 // Elasticsearch rejects a derivative whose parent histogram drops empty buckets:

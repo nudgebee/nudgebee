@@ -76,7 +76,9 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
   }, [open, accountOptions, defaultAccountId]);
   // Add/Edit/Delete: a built-in write role, or a dynamic-RBAC config:Write grant.
   // config:Read deliberately does NOT unlock these — it is read-only.
-  const canEdit = hasWriteAccess(accountId) || hasPermission('config', 'Write');
+  const canEditAccount = (id: string) => hasWriteAccess(id) || hasPermission('config', 'Write');
+  // No account picked means "all accounts": Add is offered when any of them is writable.
+  const canEdit = accountId ? canEditAccount(accountId) : accountOptions.some((o) => canEditAccount(o.value));
   // Tenant scope: a built-in tenant admin, or a dynamic-RBAC config grant.
   // Mirrors runbook-server's canReadTenantConfigs — Write implies Read there,
   // so a config:Write holder must see the Tenant (shared) view too. Without
@@ -101,20 +103,37 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
     metadata: '',
   });
 
-  // Returns the accountId argument the API expects for a given scope.
-  const accountArgFor = (scope: Scope) => (scope === 'tenant' ? '' : accountId);
+  // The account a form save targets: an edited row keeps its own account (the list
+  // may be showing every account); a new config uses the picked one.
+  const formAccountId = selectedConfig ? selectedConfig.account_id || '' : accountId;
+
+  // Drops a response that a newer load has superseded (the all-accounts fan-out is
+  // slower than a single-account load, so it can land after one).
+  const loadSeqRef = useRef(0);
+
+  // No account picked in the account view: list every account in the picker and
+  // keep their account-scoped rows. The backend has no all-accounts list — an
+  // empty account id there means tenant scope.
+  const loadAllAccountConfigs = async (seq: number) => {
+    const responses: any[] = await Promise.all(accountOptions.map((o) => apiWorkflow.listConfigs(o.value).catch((error) => ({ error }))));
+    if (seq !== loadSeqRef.current) return;
+    const failed = responses.filter((r) => parseHttpResponseBodyMessage(r) || !r?.data?.config_list).length;
+    if (failed > 0) {
+      snackbar.error(`Failed to load configurations for ${failed} of ${responses.length} accounts`);
+    }
+    setConfigs(responses.flatMap((r) => (r?.data?.config_list || []).filter((c: Config) => !!c.account_id)));
+  };
 
   const loadConfigs = async () => {
-    // Tenant-scoped configs carry no account, so only the account view needs
-    // one picked.
-    if (viewScope === 'account' && !accountId) {
-      setConfigs([]);
-      return;
-    }
-
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
-      const response: any = await apiWorkflow.listConfigs(accountArgFor(viewScope));
+      if (viewScope === 'account' && !accountId) {
+        await loadAllAccountConfigs(seq);
+        return;
+      }
+      const response: any = await apiWorkflow.listConfigs(viewScope === 'tenant' ? '' : accountId);
+      if (seq !== loadSeqRef.current) return;
       const errorMessage = parseHttpResponseBodyMessage(response);
       if (errorMessage) {
         snackbar.error(errorMessage);
@@ -138,7 +157,7 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
       console.error('Error loading configs:', error);
       snackbar.error('Failed to load configurations');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
 
@@ -146,9 +165,10 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
     if (open) {
       loadConfigs();
     }
-    // viewScope intentionally included so toggling reloads.
+    // viewScope intentionally included so toggling reloads; accountOptions so the
+    // all-accounts view picks up accounts that load after the dialog opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, accountId, viewScope]);
+  }, [open, accountId, viewScope, accountOptions]);
 
   const validateJsonString = (jsonString: string): boolean => {
     if (!jsonString.trim()) {
@@ -168,7 +188,7 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
       return;
     }
     // An empty account id is how the backend asks for tenant scope, so never send one here.
-    if (formScope === 'account' && !accountId) {
+    if (formScope === 'account' && !formAccountId) {
       snackbar.error('Select an account for an account-scoped configuration');
       return;
     }
@@ -178,7 +198,7 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
       const existingConfig = configs.find((c) => {
         const cIsTenant = !c.account_id;
         const formIsTenant = formScope === 'tenant';
-        return c.key === formData.key && cIsTenant === formIsTenant;
+        return c.key === formData.key && cIsTenant === formIsTenant && (formIsTenant || c.account_id === formAccountId);
       });
       if (existingConfig) {
         snackbar.error(`A ${formScope}-level configuration with key "${formData.key}" already exists`);
@@ -216,7 +236,7 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
         metadata: parsedMetadata,
       };
 
-      const response: any = await apiWorkflow.saveConfig(accountArgFor(formScope), config);
+      const response: any = await apiWorkflow.saveConfig(formScope === 'tenant' ? '' : formAccountId, config);
       const errorMessage = parseHttpResponseBodyMessage(response);
       if (errorMessage) {
         snackbar.error(errorMessage);
@@ -307,10 +327,9 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
 
     setLoading(true);
     try {
-      // Delete must target the row's actual scope, not the current view scope —
-      // a tenant row shown under the merged "Account" view must still be
-      // deleted at tenant scope.
-      const deleteAccountArg = configToDelete.account_id ? accountId : '';
+      // Delete must target the row's own scope and account, not the current
+      // view's — the account view may be listing every account.
+      const deleteAccountArg = configToDelete.account_id || '';
       const response: any = await apiWorkflow.deleteConfig(deleteAccountArg, configToDelete.key);
       const errorMessage = parseHttpResponseBodyMessage(response);
       if (errorMessage) {
@@ -335,8 +354,10 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
     }
   };
 
-  const getMenuItems = (): { label: string; id: string; icon: any }[] => {
-    if (!canEdit) {
+  const getMenuItems = (config: Config): { label: string; id: string; icon: any }[] => {
+    // A tenant row needs tenant-level write (an empty id), as runbook-server's
+    // canWriteTenantConfigs requires; write on some account is not enough.
+    if (!canEditAccount(config.account_id || '')) {
       return [];
     }
     return [
@@ -362,15 +383,18 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
   };
 
   const tableHeaders = [
-    { name: 'Key', width: '18%' },
+    { name: 'Key', width: '15%' },
+    { name: 'Account', width: '13%' },
     { name: 'Scope', width: '8%' },
-    { name: 'Value', width: '22%' },
-    { name: 'Type', width: '8%' },
-    { name: 'Labels', width: '13%' },
-    { name: 'Created At', width: '13%' },
-    { name: 'Updated At', width: '13%' },
+    { name: 'Value', width: '18%' },
+    { name: 'Type', width: '7%' },
+    { name: 'Labels', width: '11%' },
+    { name: 'Created At', width: '12%' },
+    { name: 'Updated At', width: '11%' },
     { name: 'Actions', width: '5%' },
   ];
+
+  const accountLabel = (id?: string | null) => (id ? accountOptions.find((o) => o.value === id)?.label || id : '-');
 
   // Account view shows only account-scoped rows; tenant view shows only
   // tenant-scoped rows. Backend already filters tenant rows out for
@@ -384,6 +408,7 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
 
   const tableData = displayedConfigs.map((config) => [
     { component: <Text value={config.key} /> },
+    { component: <Text value={accountLabel(config.account_id)} /> },
     { component: <Label text={config.account_id ? 'Account' : 'Tenant'} /> },
     { component: <Text value={config.value.length > 50 ? config.value.substring(0, 50) + '...' : config.value} /> },
     { component: <Label text={config.type} /> },
@@ -413,7 +438,7 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
     {
       component: (
         <Box sx={{ display: 'flex', justifyContent: 'flex-end', mr: 'var(--ds-space-2)' }}>
-          <ThreeDotsMenu menuItems={getMenuItems()} data={config} onMenuClick={onMenuClick} />
+          <ThreeDotsMenu menuItems={getMenuItems(config)} data={config} onMenuClick={onMenuClick} />
         </Box>
       ),
     },
@@ -421,13 +446,13 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
 
   const scopeOptions: { value: Scope; label: string }[] = canAccessTenantScope
     ? [
-        { value: 'account', label: 'This Account' },
+        { value: 'account', label: 'Account' },
         { value: 'tenant', label: 'Tenant (shared)' },
       ]
-    : [{ value: 'account', label: 'This Account' }];
+    : [{ value: 'account', label: 'Account' }];
 
   const metadataInvalid = !!formData.metadata && !validateJsonString(formData.metadata);
-  const accountMissing = formScope === 'account' && !accountId;
+  const accountMissing = formScope === 'account' && !formAccountId;
 
   return (
     <>
@@ -445,9 +470,11 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
                 ariaLabel='Configuration scope'
               />
               <Typography variant='caption' sx={{ mt: 0.75, color: ds.gray[600], display: 'block' }}>
-                {viewScope === 'account'
+                {viewScope === 'tenant'
+                  ? 'Tenant-shared configs visible to every account in this tenant.'
+                  : accountId
                   ? 'Configs scoped to the selected account only.'
-                  : 'Tenant-shared configs visible to every account in this tenant.'}
+                  : 'Account-scoped configs across all your accounts. Pick an account to filter.'}
               </Typography>
             </Box>
             {viewScope === 'account' && (
@@ -455,13 +482,12 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
                 <Select
                   id='config-account-select'
                   label='Account'
-                  placeholder='Select an account'
+                  placeholder='All accounts'
                   options={accountOptions}
                   grouped
                   groupIcon={renderAccountGroupIcon}
                   value={accountId || null}
                   onChange={(next) => setAccountId(next || '')}
-                  required
                   searchable
                 />
               </Box>
@@ -479,9 +505,10 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
             rowsPerPage={10}
             totalRows={displayedConfigs.length}
             {...(viewScope === 'account'
-              ? accountId
-                ? { emptyHeading: 'No configs in this account yet', emptySubHeading: 'Use Add Config to create one' }
-                : { emptyHeading: 'No account selected', emptySubHeading: 'Select an account to see its configs' }
+              ? {
+                  emptyHeading: accountId ? 'No configs in this account yet' : 'No account configs yet',
+                  emptySubHeading: 'Use Add Config to create one',
+                }
               : {})}
           />
         </Box>
@@ -649,6 +676,12 @@ const ConfigurationManager: React.FC<ConfigurationManagerProps> = ({ accountOpti
               <Text value='Scope:' />
               <Label text={configToDelete?.account_id ? 'Account' : 'Tenant'} />
             </Box>
+            {configToDelete?.account_id && (
+              <Box sx={{ display: 'flex', gap: ds.space[2], alignItems: 'center' }}>
+                <Text value='Account:' />
+                <Text value={accountLabel(configToDelete.account_id)} />
+              </Box>
+            )}
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
               <Text value='Type:' />
               <Label text={configToDelete?.type || ''} />

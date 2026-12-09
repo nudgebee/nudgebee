@@ -27,6 +27,8 @@ func (t *TcpTask) GetDisplayName() string {
 
 func (t *TcpTask) Execute(taskCtx types.TaskContext, params map[string]any) (any, error) {
 	host, ok := params["host"].(string)
+	// A pasted host often carries stray spaces; the resolver would look them up verbatim.
+	host = strings.TrimSpace(host)
 	if !ok || host == "" {
 		return nil, fmt.Errorf("host parameter is required and must be a non-empty string")
 	}

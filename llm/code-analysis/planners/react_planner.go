@@ -508,6 +508,11 @@ type PlannerResult struct {
 	Status      string `json:"status"` // "completed", "failed", "max_iterations"
 	Iterations  int    `json:"iterations"`
 	Error       string `json:"error,omitempty"`
+	// StopReason says why the planner stopped when it was not the model's own
+	// submit_analysis: "step_cap", "stalled" or "tool_failures". Each of those
+	// still ends in a forced submit and Status "completed", so without this a
+	// caller cannot tell them from a run that finished on its own.
+	StopReason string `json:"stop_reason,omitempty"`
 }
 
 // convertNBToolsToToolDefs converts our internal tool definitions to llm.ToolDefinition
@@ -962,6 +967,7 @@ func (p *ReActPlanner) Plan(ctx context.Context, query string, systemPrompt stri
 		// rounds left to retry, so the loop must always terminate here regardless of
 		// whether submit_analysis returns success or error.
 		if iteration >= p.maxIterations-1 && !p.hasCalledSubmitAnalysis() {
+			result.StopReason = "step_cap"
 			p.runForcedSubmit(ctx, result, stepNumber, query, systemPrompt)
 			break
 		}
@@ -1241,13 +1247,21 @@ func (p *ReActPlanner) Plan(ctx context.Context, query string, systemPrompt stri
 					// burning the rest of the budget. Gated on !hasMadeEdits so a
 					// run that is mid-edit/commit (where the ledger legitimately
 					// goes quiet) is never aborted.
-					if p.noProgressReflections >= maxStallReflections && !p.hasMadeEdits() && !p.hasCalledSubmitAnalysis() {
+					//
+					// Not in followup mode: there, reading the files a change
+					// touches and running their tests adds nothing to the ledger
+					// yet is the way to the edit. Replayed PR follow-up runs that
+					// this cut at 9-15 steps reached a pushed fix when let run to
+					// the iteration ceiling, which still bounds the run.
+					followup := p.goal != nil && p.goal.Mode == "followup"
+					if !followup && p.noProgressReflections >= maxStallReflections && !p.hasMadeEdits() && !p.hasCalledSubmitAnalysis() {
 						if p.logger != nil {
 							p.logger.Log(common.EventPlanningComplete, "Terminating: agent stalled (no ledger progress across reflections)", map[string]any{
 								"no_progress_reflections": p.noProgressReflections,
 								"iteration":               result.Iterations,
 							})
 						}
+						result.StopReason = "stalled"
 						p.runForcedSubmit(ctx, result, stepNumber+len(steps), query, systemPrompt)
 						break
 					}
@@ -1294,6 +1308,7 @@ func (p *ReActPlanner) Plan(ctx context.Context, query string, systemPrompt stri
 							"iteration": result.Iterations,
 						})
 					}
+					result.StopReason = "tool_failures"
 					p.runForcedSubmit(ctx, result, stepNumber+len(steps), query, systemPrompt)
 					break
 				}

@@ -173,7 +173,7 @@ const DecisionModelSection = ({ state, errors = {}, apiKeyConfigured = false, on
             onChange: (v) => onChange('apiKey', v),
             isConfigured: tokenKept(state, apiKeyConfigured),
             required: true,
-            helperText: errors.apiKey,
+            error: errors.apiKey,
           })}
           <Box sx={{ maxWidth: 240 }}>
             <Input

@@ -101,18 +101,24 @@ func buildPrometheusNodeQueries(meta RequestMetadata, metrics []string) map[stri
 		// Same key names and the same {namespace, pod, container} series shape as the
 		// workload builder produces; only the narrowing differs. That is the point of
 		// the family: a caller asks the same question and says where to look.
+		//
+		// No `image!=""`: `container!=""` and `container!="POD"` already drop the pod
+		// cgroup and the pause container, and CubeAPM's cAdvisor series carry no
+		// `image` label, so requiring it returned nothing there and the noisy
+		// neighbours card read the node as 0% used (#40163). On a kubelet-scraped
+		// store it removes no series.
 		case KeyContainerCPUUsageByPod:
 			queries[metricKey] = promPerContainerOnNode(
 				promRateSeries("container_cpu_usage_seconds_total", meta.RateWindow), node,
-				`pod!=""`, `container!=""`, `container!="POD"`, `image!=""`)
+				`pod!=""`, `container!=""`, `container!="POD"`)
 		case KeyContainerMemoryWorkingSetByPod:
 			queries[metricKey] = promPerContainerOnNode(
 				promGaugeSeries("container_memory_working_set_bytes"), node,
-				`pod!=""`, `container!=""`, `container!="POD"`, `image!=""`)
+				`pod!=""`, `container!=""`, `container!="POD"`)
 		case KeyContainerMemoryMaxUsageByPod:
 			queries[metricKey] = promPerContainerOnNode(
 				promGaugeSeries("container_memory_max_usage_bytes"), node,
-				`pod!=""`, `container!=""`, `container!="POD"`, `image!=""`)
+				`pod!=""`, `container!=""`, `container!="POD"`)
 
 		// Spec keys come from kube-state-metrics, which labels by `node` only — no
 		// `instance` variant to fall back to, so these do not need the two-armed form.
@@ -531,6 +537,23 @@ func buildPrometheusWorkloadQueries(meta RequestMetadata, metrics []string) map[
 			queries[metricKey] = fmt.Sprintf(
 				`max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{__CLUSTER__ %s})`,
 				pvcFilter)
+		case KeyPVCUsedCapacityRatio, KeyPVCCapacityGiB, KeyPVCUsedGiB:
+			// One exact claim or nothing: pvcFilter falls back to a prefix of the
+			// workload name, which for a forecast would read another claim's volume.
+			if safeMeta.PVCName == "" || safeMeta.Namespace == "" {
+				continue
+			}
+			used := fmt.Sprintf(`max(kubelet_volume_stats_used_bytes{__CLUSTER__ %s})`, pvcFilter)
+			capacity := fmt.Sprintf(`max(kubelet_volume_stats_capacity_bytes{__CLUSTER__ %s})`, pvcFilter)
+			switch UtilisationKey(metricKey) {
+			case KeyPVCUsedCapacityRatio:
+				// `> 0` leaves a claim kubelet reports no capacity for with no series.
+				queries[metricKey] = used + " / (" + capacity + " > 0)"
+			case KeyPVCCapacityGiB:
+				queries[metricKey] = capacity + " / 1073741824"
+			default:
+				queries[metricKey] = used + " / 1073741824"
+			}
 		case KeyPVCUsage:
 			queries[metricKey] = fmt.Sprintf(`sum(kubelet_volume_stats_used_bytes{__CLUSTER__ %s})`, pvcFilter)
 		case KeyPVCRequests:

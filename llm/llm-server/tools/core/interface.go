@@ -536,6 +536,12 @@ type ToolConfirmationPrompt interface {
 	ConfirmationQuestion(toolInput string) string
 }
 
+// ToolConfirmationPromptFor is ToolConfirmationPrompt for a card that reads data as the asked user,
+// on the conversation's account (runbook-server refuses reads with no user).
+type ToolConfirmationPromptFor interface {
+	ConfirmationQuestionFor(accountId, userId, toolInput string) string
+}
+
 type ToolConfigSource string
 
 const (

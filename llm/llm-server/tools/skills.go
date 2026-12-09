@@ -39,6 +39,10 @@ type skillData struct {
 
 const ragSkillTopK = 5
 
+// manualKBSearchLimit is how many manual knowledge bases search_skills lists.
+// The query reads one more row so it can say when others matched.
+const manualKBSearchLimit = 5
+
 // ragSkillFetchSize is how many RAG hits search_skills asks for. The LLM judge
 // picks one result from whatever it is given, so it gets a wider pool; without
 // it, extra hits would only be read and dropped, so the default stays at five.
@@ -515,6 +519,40 @@ func cacheSearchKnowledgeCandidates(ctx core.NbToolContext, docs knowledge.RAGSe
 	return results
 }
 
+// ragSkillUsable counts the hits cacheSearchKnowledgeCandidates can turn into
+// candidates; empty documents never become one.
+func ragSkillUsable(docs knowledge.RAGSearchResults) int {
+	usable := 0
+	for _, doc := range docs {
+		if strings.TrimSpace(doc.Document) != "" {
+			usable++
+		}
+	}
+	return usable
+}
+
+// searchSkillsOverflowNote tells the model a search_skills result is partial.
+// usable is ragSkillUsable of the knowledge-base hits: past ragSkillTopK the
+// extra hits were dropped, and at exactly ragSkillTopK the search filled its
+// page, so more may exist. manualMore says more manual knowledge bases matched
+// than were listed. Empty when nothing was cut.
+func searchSkillsOverflowNote(usable int, manualMore bool) string {
+	var parts []string
+	switch {
+	case usable > ragSkillTopK:
+		parts = append(parts, fmt.Sprintf("%d more knowledge-base matches were not shown (top %d kept)", usable-ragSkillTopK, ragSkillTopK))
+	case usable == ragSkillTopK:
+		parts = append(parts, fmt.Sprintf("showing the top %d knowledge-base matches; more may exist", ragSkillTopK))
+	}
+	if manualMore {
+		parts = append(parts, fmt.Sprintf("more manual knowledge bases matched than the %d listed", manualKBSearchLimit))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Note: " + strings.Join(parts, "; ") + ". Refine the query to find the others."
+}
+
 // truncateRunes caps display metadata by Unicode code points without allocating
 // a full []rune copy. Content budgets use common.TruncateHead instead because
 // their configured limit is byte-based.
@@ -661,6 +699,9 @@ func (s SearchSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallRequ
 		}
 		docs = knowledge.ResolveManualKnowledge(ctx.Ctx, ctx.AccountId, docs)
 		if results := cacheSearchKnowledgeCandidates(ctx, docs); len(results) > 0 {
+			if note := searchSkillsOverflowNote(ragSkillUsable(docs), false); note != "" {
+				results = append(results, note)
+			}
 			common.MetricsToolOperationsTotal(core.ToolImplTypeBuiltin, s.Name(), "success", ctx.AccountId)
 			return core.NBToolResponse{
 				Status: core.NBToolResponseStatusSuccess,
@@ -683,6 +724,7 @@ func (s SearchSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallRequ
 		results []string
 		refs    []core.NBToolResponseReference
 		docs    knowledge.RAGSearchResults
+		more    bool
 	}
 	manualCh := make(chan searchOutput, 1)
 	ragCh := make(chan searchOutput, 1)
@@ -690,7 +732,11 @@ func (s SearchSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallRequ
 	// 1. Manual KBs — fuzzy name/description match (DB).
 	go func() {
 		var out searchOutput
-		for _, mr := range s.searchManualKBs(ctx, dbms, query) {
+		manual := s.searchManualKBs(ctx, dbms, query)
+		if len(manual) > manualKBSearchLimit {
+			manual, out.more = manual[:manualKBSearchLimit], true
+		}
+		for _, mr := range manual {
 			out.results = append(out.results, fmt.Sprintf("<result system=\"internal\" source=\"manual\" name=\"%s\" purpose=\"%s\">\n%s\n</result>",
 				html.EscapeString(mr.name), resultPurpose(knowledge.KnowledgePurpose("manual", mr.category)), html.EscapeString(mr.snippet)))
 			out.refs = append(out.refs, core.NBToolResponseReference{
@@ -746,6 +792,7 @@ collect:
 	}
 	ragOut.results = cacheSearchKnowledgeCandidates(ctx, filtered)
 	finalResults = append(finalResults, ragOut.results...)
+	overflowNote := searchSkillsOverflowNote(ragSkillUsable(filtered), manualOut.more)
 
 	if len(finalResults) == 0 {
 		common.MetricsToolOperationsTotal(core.ToolImplTypeBuiltin, s.Name(), "not_found", ctx.AccountId)
@@ -764,7 +811,7 @@ collect:
 	common.MetricsToolOperationsTotal(core.ToolImplTypeBuiltin, s.Name(), "success", ctx.AccountId)
 	return core.NBToolResponse{
 		Status:     core.NBToolResponseStatusSuccess,
-		Data:       withSearchGuidance(finalResults, "\n\n---\n\n"),
+		Data:       strings.TrimSpace(withSearchGuidance(finalResults, "\n\n---\n\n") + "\n\n" + overflowNote),
 		Type:       core.NBToolResponseTypeText,
 		References: finalRefs,
 	}, nil
@@ -836,7 +883,7 @@ func (s SearchSkillsTool) searchManualKBs(ctx core.NbToolContext, dbms *common.D
 		  AND kb.enabled
 		  AND COALESCE(kb.kb_type, 'manual') = 'manual'
 		  AND %s
-		LIMIT 5`, scope, strings.Join(conditions, " AND "))
+		LIMIT %d`, scope, strings.Join(conditions, " AND "), manualKBSearchLimit+1)
 
 	rows, err := dbms.Db.Query(sqlQuery, args...)
 	if err != nil {

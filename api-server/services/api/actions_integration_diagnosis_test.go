@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 
@@ -189,6 +190,66 @@ func TestDiagnoseIntegrationConnectionReportsUnsupportedProbeAsUnknown(t *testin
 	assert.Equal(t, "unknown", diagnosis.Health)
 	assert.Equal(t, "CONNECTION_TEST_NOT_SUPPORTED", diagnosis.ReasonCode)
 	assert.NotContains(t, diagnosis.Summary, "healthy")
+}
+
+func TestDiagnoseIntegrationConnectionReportsProbeTimeout(t *testing.T) {
+	previousList := listDiagnosisIntegrationAccountIDs
+	previousTest := testDiagnosisIntegrationConnection
+	t.Cleanup(func() {
+		listDiagnosisIntegrationAccountIDs = previousList
+		testDiagnosisIntegrationConnection = previousTest
+	})
+	listDiagnosisIntegrationAccountIDs = func(_ *security.RequestContext, _ string) ([]string, error) {
+		return []string{"account-A"}, nil
+	}
+	testDiagnosisIntegrationConnection = func(_ *security.RequestContext, _, _ string) error {
+		return fmt.Errorf("query https://prom.internal:9090/api/v1/query: %w", context.DeadlineExceeded)
+	}
+
+	diagnosis, err := diagnoseIntegrationConnection(diagnosisRequestContext(t, "account-A"), "integration-1")
+	require.NoError(t, err)
+	assert.False(t, diagnosis.Success)
+	assert.Equal(t, "failed", diagnosis.TestStatus)
+	assert.Equal(t, "unhealthy", diagnosis.Health)
+	assert.Equal(t, "connectivity", diagnosis.Stage)
+	assert.Equal(t, "CONNECTION_TIMEOUT", diagnosis.ReasonCode)
+	assert.NotEmpty(t, diagnosis.Summary)
+	assert.NotContains(t, diagnosis.Summary, "prom.internal")
+	assert.NotEmpty(t, diagnosis.RecommendedAction)
+}
+
+// A provider that answers with something other than its API (a login page, a proxy
+// error page) surfaces as a decode error that quotes the body. The diagnosis must
+// still be a generic failure and must not echo the body, which can carry headers or
+// tokens.
+func TestDiagnoseIntegrationConnectionSanitizesMalformedUpstreamResponse(t *testing.T) {
+	previousList := listDiagnosisIntegrationAccountIDs
+	previousTest := testDiagnosisIntegrationConnection
+	t.Cleanup(func() {
+		listDiagnosisIntegrationAccountIDs = previousList
+		testDiagnosisIntegrationConnection = previousTest
+	})
+	listDiagnosisIntegrationAccountIDs = func(_ *security.RequestContext, _ string) ([]string, error) {
+		return []string{"account-A"}, nil
+	}
+	testDiagnosisIntegrationConnection = func(_ *security.RequestContext, _, _ string) error {
+		return errors.New(`decode response: invalid character '<' looking for beginning of value: <html><body>Set-Cookie: session=sess-abc123; X-Api-Key: key-xyz789</body></html>`)
+	}
+
+	diagnosis, err := diagnoseIntegrationConnection(diagnosisRequestContext(t, "account-A"), "integration-1")
+	require.NoError(t, err)
+	assert.False(t, diagnosis.Success)
+	assert.Equal(t, "failed", diagnosis.TestStatus)
+	assert.Equal(t, "unhealthy", diagnosis.Health)
+	assert.Equal(t, "connection", diagnosis.Stage)
+	assert.Equal(t, "CONNECTION_FAILED", diagnosis.ReasonCode)
+	assert.NotEmpty(t, diagnosis.Summary)
+	assert.NotEmpty(t, diagnosis.RecommendedAction)
+	encoded, marshalErr := json.Marshal(diagnosis)
+	require.NoError(t, marshalErr)
+	assert.NotContains(t, string(encoded), "sess-abc123")
+	assert.NotContains(t, string(encoded), "key-xyz789")
+	assert.NotContains(t, string(encoded), "<html>")
 }
 
 func TestClassifyIntegrationDiagnosisError(t *testing.T) {

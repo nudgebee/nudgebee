@@ -25,14 +25,18 @@ type fakePlanner struct {
 	status string
 	submit any
 	calls  *int
+	// systemPrompt is the prompt of the latest run.
+	systemPrompt string
+	stopReason   string
 }
 
-func (f *fakePlanner) Plan(context.Context, string, string) (*planners.PlannerResult, error) {
+func (f *fakePlanner) Plan(_ context.Context, _ string, systemPrompt string) (*planners.PlannerResult, error) {
 	*f.calls++
+	f.systemPrompt = systemPrompt
 	if f.run != nil {
 		f.run()
 	}
-	return &planners.PlannerResult{Status: f.status}, nil
+	return &planners.PlannerResult{Status: f.status, StopReason: f.stopReason}, nil
 }
 
 func (f *fakePlanner) GetSubmitAnalysisData() any { return f.submit }
@@ -53,11 +57,12 @@ case "$*" in
 *"--jq .headRefOid"*) cat "$d/head_sha" 2>/dev/null;;
 *"pr diff"*) ;;
 *"pr view"*) echo '{}';;
-*graphql*) echo '{}';;
+*graphql*mutation*) echo '{}';;
+*graphql*) cat "$d/graphql_threads" 2>/dev/null || echo '{}';;
 *"/check-runs"*) cat "$d/checks" 2>/dev/null || echo '{"check_runs":[]}';;
 *"/logs"*) echo "ERROR boom";;
 *"/issues/"*"/comments"*) cat "$d/issue_comments" 2>/dev/null || echo '[]';;
-*"/pulls/"*"/comments"*) echo '[]';;
+*"/pulls/"*"/comments"*) cat "$d/inline_comments" 2>/dev/null || echo '[]';;
 *"/reviews"*) echo '[]';;
 esac
 exit 0
@@ -75,6 +80,14 @@ func (g *fakeGH) set(t *testing.T, name, content string) {
 	if err := os.WriteFile(filepath.Join(g.dir, name), []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func ghInlineComment(id int, inReplyTo int, body string, at time.Time) string {
+	reply := "null"
+	if inReplyTo != 0 {
+		reply = fmt.Sprint(inReplyTo)
+	}
+	return fmt.Sprintf(`{"id":%d,"in_reply_to_id":%s,"body":%q,"path":"feature.txt","line":1,"user":{"login":"u","type":"User"},"created_at":%q}`, id, reply, body, at.UTC().Format(time.RFC3339))
 }
 
 func ghIssueComment(id int, body string, at time.Time) string {
@@ -228,7 +241,7 @@ func TestExecuteDoesNotRedoInputAnEarlierRunSettled(t *testing.T) {
 				t.Fatalf("first run: planner ran %d times, result %+v; want one planner run that changed nothing", *calls, first)
 			}
 			keys := addressedCommentKeys(first.AddressedComments)
-			settled := keys[answeredCommentKey("issue_comment", 501)] && keys[answeredCommentKey(addressedSourceCheckRun, 900)]
+			settled := keys[answeredCommentKey("issue_comment", 501)] && hasRecord(first.AddressedComments, addressedSourceCheck, checkNameKey(1, 0, "lint"), "acknowledged")
 			if settled != tc.wantSettled {
 				t.Fatalf("recorded as handled = %v, want %v (%+v)", settled, tc.wantSettled, first.AddressedComments)
 			}

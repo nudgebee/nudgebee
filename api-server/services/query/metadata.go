@@ -141,6 +141,12 @@ type TableDefinition struct {
 	// builder as a separate argument and never through QueryRequest, which
 	// callers control.
 	AccountScope func(accountIds []string, quote func(any) string) string
+	// ExtraAccountScope, when set, is ANDed with the normal account restriction
+	// for account-scoped readers (it never replaces it, unlike AccountScope).
+	// Applied only while feature_conversation_target_visibility_enabled is on.
+	// userId is the caller's user id ("" when unknown). Like AccountScope it
+	// must build SQL only from the quoted values it is given.
+	ExtraAccountScope func(accountIds []string, userId string, quote func(any) string) string
 	// LateProjectionAlias, when set, lets a plain list query pick its page of
 	// rows before the select list is applied:
 	//
@@ -156,6 +162,11 @@ type TableDefinition struct {
 	// whose column Defs refer to the def's columns unqualified or through this
 	// name. Requests it cannot serve are generated as before; see canProjectLate.
 	LateProjectionAlias string
+
+	// TransformRows, when set, rewrites the rows a query returns before they
+	// leave the service: it runs on the page only, after the SQL, whatever the
+	// request's shape. The audit tables use it to hide tenant ids (#43412).
+	TransformRows func(ctx *security.RequestContext, rows []QueryRow) []QueryRow
 }
 
 var AzureTraceTableDefinition = map[string]ColumnDefinition{
@@ -952,7 +963,13 @@ func extractFilterSQL(request *QueryRequest, filterName string, sqlColumn string
 	if eqVal, ok := filter[Eq]; ok {
 		sql = " AND " + sqlColumn + " = " + dialect.QuoteLiteral(eqVal)
 	} else if inVal, ok := filter[In]; ok {
-		if vals, ok := inVal.([]any); ok && len(vals) > 0 {
+		// The security layer's account scope is a []string; a client's IN list
+		// decodes as []any.
+		vals, ok := inVal.([]any)
+		if ids, isStrings := inVal.([]string); isStrings {
+			vals, ok = lo.ToAnySlice(ids), true
+		}
+		if ok && len(vals) > 0 {
 			quoted := make([]string, len(vals))
 			for i, v := range vals {
 				quoted[i] = dialect.QuoteLiteral(v)
@@ -1217,14 +1234,15 @@ func VulnerabilityRecommendationSQL(recAlias, vulnAccessor string) string {
 				'description', ` + v + `description)
 		WHEN ` + v + `source = 'image_scan' THEN
 			` + r + `.recommendation || jsonb_build_object(
-				'VulnerabilityID', ` + v + `vuln_id, 'PkgID', ` + v + `details->'pkg_id', 'PkgName', ` + v + `package_name,
+				'VulnerabilityID', ` + v + `vuln_id, 'PkgID', COALESCE(` + r + `.recommendation->'PkgID', ` + v + `details->'pkg_id'), 'PkgName', ` + v + `package_name,
 				'Severity', ` + v + `severity, 'CVSS', ` + v + `details->'cvss', 'Title', ` + v + `details->'title',
 				'Description', ` + v + `description, 'CweIDs', ` + v + `details->'cwe_ids', 'VendorIDs', ` + v + `details->'vendor_ids',
 				'References', ` + v + `details->'references', 'PrimaryURL', ` + v + `details->'primary_url',
 				'DataSource', ` + v + `details->'data_source', 'PublishedDate', ` + v + `details->'published_date',
 				'LastModifiedDate', ` + v + `details->'last_modified_date', 'Status', ` + v + `details->'status',
 				'SeveritySource', ` + v + `details->'severity_source', 'VendorSeverity', ` + v + `details->'vendor_severity',
-				'PkgIdentifier', ` + v + `details->'pkg_identifier', 'Layer', ` + v + `details->'layer')
+				'PkgIdentifier', COALESCE(` + r + `.recommendation->'PkgIdentifier', ` + v + `details->'pkg_identifier'),
+					'Layer', COALESCE(` + r + `.recommendation->'Layer', ` + v + `details->'layer'))
 		ELSE ` + r + `.recommendation
 		END`
 }
@@ -3041,6 +3059,112 @@ var table_metadata = map[string]TableDefinition{
 			"yr_credits":            {Type: ColumnDefinitionTypeFloat},
 		},
 	},
+	"spend_windows_v2": {
+		PermissionModule:    "spend",
+		Type:                Derived,
+		Source:              database.Metastore,
+		Name:                "spend_windows_v2",
+		TenantIdColumnName:  "tenant_id",
+		AccountIdColumnName: "account_id",
+		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
+			return spendWindowsDef(request)
+		},
+		Columns: map[string]ColumnDefinition{
+			"tenant_id":                 {Type: ColumnDefinitionTypeString},
+			"account_id":                {Type: ColumnDefinitionTypeString},
+			"currency_type":             {Type: ColumnDefinitionTypeString},
+			"resource_service_name":     {Type: ColumnDefinitionTypeString},
+			"data_through":              {Type: ColumnDefinitionTypeString},
+			"mtd_spend":                 {Type: ColumnDefinitionTypeFloat},
+			"mtd_charges":               {Type: ColumnDefinitionTypeFloat},
+			"mtd_adjustments":           {Type: ColumnDefinitionTypeFloat},
+			"mtd_credits":               {Type: ColumnDefinitionTypeFloat},
+			"lm_same_period_spend":      {Type: ColumnDefinitionTypeFloat},
+			"lm_full_spend":             {Type: ColumnDefinitionTypeFloat},
+			"ytd_spend":                 {Type: ColumnDefinitionTypeFloat},
+			"run_rate_daily":            {Type: ColumnDefinitionTypeFloat},
+			"projected_month_end":       {Type: ColumnDefinitionTypeFloat},
+			"change_vs_same_period_pct": {Type: ColumnDefinitionTypeFloat},
+			"top_mover_service":         {Type: ColumnDefinitionTypeString},
+			"top_mover_delta":           {Type: ColumnDefinitionTypeFloat},
+			"service_rank":              {Type: ColumnDefinitionTypeInt},
+			"share_of_account_pct":      {Type: ColumnDefinitionTypeFloat},
+			"mtd_change":                {Type: ColumnDefinitionTypeFloat},
+			"mover_rank":                {Type: ColumnDefinitionTypeInt},
+		},
+	},
+	// The spend-by-tag tables (spend_tags_v2.go). Their filter columns carry no
+	// Def: the outer WHERE reads them from the derived row.
+	"spend_tag_keys_v2": {
+		PermissionModule:    "spend",
+		Type:                Derived,
+		Source:              database.Metastore,
+		Name:                "spend_tag_keys_v2",
+		TenantIdColumnName:  "tenant_id",
+		AccountIdColumnName: "account_id",
+		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
+			return spendTagKeysDef(request)
+		},
+		Columns: map[string]ColumnDefinition{
+			"tenant_id":     {Type: ColumnDefinitionTypeString},
+			"account_id":    {Type: ColumnDefinitionTypeString},
+			"currency_type": {Type: ColumnDefinitionTypeString},
+			"tag_key":       {Type: ColumnDefinitionTypeString},
+			"covered_spend": {Type: ColumnDefinitionTypeFloat},
+			"value_count":   {Type: ColumnDefinitionTypeInt},
+			"data_through":  {Type: ColumnDefinitionTypeString},
+			// The bill the key is measured against (spendTagKeysDef).
+			"providers":          {Type: ColumnDefinitionTypeString},
+			"scope_spend":        {Type: ColumnDefinitionTypeFloat},
+			"scope_accounts":     {Type: ColumnDefinitionTypeInt},
+			"scope_data_through": {Type: ColumnDefinitionTypeString},
+		},
+	},
+	"spend_tag_values_v2": {
+		PermissionModule:    "spend",
+		Type:                Derived,
+		Source:              database.Metastore,
+		Name:                "spend_tag_values_v2",
+		TenantIdColumnName:  "tenant_id",
+		AccountIdColumnName: "account_id",
+		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
+			return spendTagValuesDef(request)
+		},
+		Columns: map[string]ColumnDefinition{
+			"tenant_id":             {Type: ColumnDefinitionTypeString},
+			"account_id":            {Type: ColumnDefinitionTypeString},
+			"currency_type":         {Type: ColumnDefinitionTypeString},
+			"tag_key":               {Type: ColumnDefinitionTypeString},
+			"row_kind":              {Type: ColumnDefinitionTypeString},
+			"tag_value":             {Type: ColumnDefinitionTypeString},
+			"resource_service_name": {Type: ColumnDefinitionTypeString},
+			"mtd_spend":             {Type: ColumnDefinitionTypeFloat},
+			"lm_same_period_spend":  {Type: ColumnDefinitionTypeFloat},
+			"resource_count":        {Type: ColumnDefinitionTypeInt},
+			"data_through":          {Type: ColumnDefinitionTypeString},
+		},
+	},
+	"spend_tag_resources_v2": {
+		PermissionModule:    "spend",
+		Type:                Derived,
+		Source:              database.Metastore,
+		Name:                "spend_tag_resources_v2",
+		TenantIdColumnName:  "tenant_id",
+		AccountIdColumnName: "account_id",
+		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
+			return spendTagResourcesDef(request)
+		},
+		Columns: map[string]ColumnDefinition{
+			"tenant_id":             {Type: ColumnDefinitionTypeString},
+			"account_id":            {Type: ColumnDefinitionTypeString},
+			"currency_type":         {Type: ColumnDefinitionTypeString},
+			"tag_key":               {Type: ColumnDefinitionTypeString},
+			"resource_service_name": {Type: ColumnDefinitionTypeString},
+			"resource_id":           {Type: ColumnDefinitionTypeString},
+			"resource_name":         {Type: ColumnDefinitionTypeString},
+			"mtd_spend":             {Type: ColumnDefinitionTypeFloat},
+		},
+	},
 	"audits_v2": {
 		Type:                Normal,
 		Source:              getSource("audits_v2"),
@@ -3049,6 +3173,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		PermissionModule:    "audits",
+		TransformRows:       hideTenantIdsInRows,
 		UpdateFilters: func(ctx *security.RequestContext, request QueryRequest) (QueryRequest, error) {
 			if binaryClause, ok := request.Where.Binary["username"]; ok {
 				if usernameAny, ok := binaryClause[Eq]; ok {
@@ -3088,8 +3213,9 @@ var table_metadata = map[string]TableDefinition{
 				Def:  "user_id",
 			},
 			"tenant_id": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "tenant_id",
+				Type:     ColumnDefinitionTypeString,
+				Def:      auditTenantIdDef,
+				WhereDef: auditTenantIdWhereDef,
 			},
 			"account_id": {
 				Type: ColumnDefinitionTypeString,
@@ -3104,17 +3230,23 @@ var table_metadata = map[string]TableDefinition{
 			"event_type": {
 				Type: ColumnDefinitionTypeString,
 			},
+			// Tenant ids are returned as a placeholder, and sign-in and
+			// tenant-switch state as null; the row keeps both (#43412).
 			"event_prev_state": {
 				Type: ColumnDefinitionTypeString,
+				Def:  auditHiddenStateDef("event_prev_state"),
 			},
 			"event_state": {
 				Type: ColumnDefinitionTypeString,
+				Def:  auditHiddenStateDef("event_state"),
 			},
 			"event_actor": {
 				Type: ColumnDefinitionTypeString,
 			},
 			"event_target": {
-				Type: ColumnDefinitionTypeString,
+				Type:     ColumnDefinitionTypeString,
+				Def:      auditRedactedDef("event_target"),
+				WhereDef: "event_target",
 			},
 			"event_action": {
 				Type: ColumnDefinitionTypeString,
@@ -3127,6 +3259,7 @@ var table_metadata = map[string]TableDefinition{
 			},
 			"event_attr": {
 				Type: ColumnDefinitionTypeJson,
+				Def:  auditRedactedDef("event_attr"),
 			},
 		},
 	},
@@ -3138,6 +3271,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		PermissionModule:    "audits",
+		TransformRows:       hideTenantIdsInRows,
 		UpdateFilters: func(ctx *security.RequestContext, request QueryRequest) (QueryRequest, error) {
 			if binaryClause, ok := request.Where.Binary["username"]; ok {
 				if usernameAny, ok := binaryClause[Eq]; ok {
@@ -3173,8 +3307,9 @@ var table_metadata = map[string]TableDefinition{
 				Def:  "user_id",
 			},
 			"tenant_id": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "tenant_id",
+				Type:     ColumnDefinitionTypeString,
+				Def:      auditTenantIdDef,
+				WhereDef: auditTenantIdWhereDef,
 			},
 			"account_id": {
 				Type: ColumnDefinitionTypeString,
@@ -3193,7 +3328,9 @@ var table_metadata = map[string]TableDefinition{
 				Type: ColumnDefinitionTypeString,
 			},
 			"event_target": {
-				Type: ColumnDefinitionTypeString,
+				Type:     ColumnDefinitionTypeString,
+				Def:      auditRedactedDef("event_target"),
+				WhereDef: "event_target",
 			},
 			"event_action": {
 				Type: ColumnDefinitionTypeString,
@@ -3651,6 +3788,10 @@ var table_metadata = map[string]TableDefinition{
 		Source:           database.Metastore,
 		Name:             "recommendation_groupings_v2",
 		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
+			request, err := recommendationCostView(request)
+			if err != nil {
+				return "", request, err
+			}
 			// joinRequiringCols is only the columns projected out of the cloud_resourses /
 			// cloud_accounts joins. The two dedup columns are tracked separately in
 			// windowRequiringCols: they need the ROW_NUMBER() window but not the
@@ -4238,7 +4379,7 @@ var table_metadata = map[string]TableDefinition{
 				rec.status,
 				rec.recommendation->>'image_name'       AS image,
 				COALESCE(v.vuln_id, rec.recommendation->>'VulnerabilityID')       AS vulnerability_id,
-				COALESCE(v.details->>'pkg_id', rec.recommendation->>'PkgID')     AS package_id,
+				COALESCE(rec.recommendation->>'PkgID', v.details->>'pkg_id')     AS package_id,
 				rec.created_at,
 				rec.updated_at,
 				cr.workload_name,
@@ -4445,7 +4586,7 @@ var table_metadata = map[string]TableDefinition{
 			lateralPkgCol, outerPkgCol := "", ""
 			if needsPackageId {
 				lateralVulnJoin = "\n\t\t\t\tLEFT JOIN vulnerabilities v2 ON v2.id = rec2.vulnerability_id"
-				lateralPkgCol = ",\n\t\t\t\t\tCOALESCE(v2.details->>'pkg_id', rec2.recommendation->>'PkgID') as package_id"
+				lateralPkgCol = ",\n\t\t\t\t\tCOALESCE(rec2.recommendation->>'PkgID', v2.details->>'pkg_id') as package_id"
 				outerPkgCol = ",\n\t\t\t\t\tr.package_id as package_id"
 			}
 			lateralRecCol, outerRecCol := "", ""
@@ -4704,6 +4845,8 @@ var table_metadata = map[string]TableDefinition{
 		Name:                "llm_conversation_feedback_v2",
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "cloud_account_id",
+		// conversation_id is free text here; only a uuid can name a conversation.
+		ExtraAccountScope: conversationTargetScope(feedbackConversationId, conversationOwnerOf(feedbackConversationId)),
 		Columns: map[string]ColumnDefinition{
 			"id": {
 				Type: ColumnDefinitionTypeString,
@@ -4772,6 +4915,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		Name:                "llm_conversation_agent_critiques_v2",
+		ExtraAccountScope:   conversationTargetScope("llm_conversation_agent_critiques_v2.conversation_id::uuid", conversationOwnerOf("llm_conversation_agent_critiques_v2.conversation_id::uuid")),
 		PermissionModule:    "critiques",
 		Def: `(
 			SELECT
@@ -6480,6 +6624,27 @@ var table_metadata = map[string]TableDefinition{
 				Def:          "count(*)",
 				IsAggregated: true,
 			},
+		},
+	},
+	"anomaly_spend_markers_v2": {
+		PermissionModule:    "anomalies",
+		Type:                Normal,
+		Source:              database.Metastore,
+		Def:                 SpendAnomalyMarkersDef,
+		Name:                "anomaly_spend_markers_v2",
+		TenantIdColumnName:  "tenant",
+		AccountIdColumnName: "account_id",
+		Columns: map[string]ColumnDefinition{
+			"id":            {Type: ColumnDefinitionTypeString},
+			"tenant":        {Type: ColumnDefinitionTypeString},
+			"account_id":    {Type: ColumnDefinitionTypeString},
+			"anomaly_type":  {Type: ColumnDefinitionTypeString},
+			"name":          {Type: ColumnDefinitionTypeString},
+			"marker":        {Type: ColumnDefinitionTypeString},
+			"start_date":    {Type: ColumnDefinitionTypeString},
+			"accepted_at":   {Type: ColumnDefinitionTypeString},
+			"accept_reason": {Type: ColumnDefinitionTypeString},
+			"event_id":      {Type: ColumnDefinitionTypeString},
 		},
 	},
 	"anomaly_v3": {
@@ -8708,7 +8873,7 @@ var table_metadata = map[string]TableDefinition{
 		Name:             "auto_pilot_v2",
 		PermissionModule: "autooptimize",
 		Def: `(SELECT ap.id, ap.name, ap.account_id, ap.tenant_id, ap.rule, ap.notification,
-			ap.schedule_time, ap.next_schedule_time, ap.last_executed_time, ap.created_by,
+			ap.schedule_time, ap.next_schedule_time, ap.last_executed_time, ap.last_schedule_time, ap.created_by,
 			ap.creation_date, ap.start_at, ap.end_at, ap.attributes,
 			ap.status::text as status,
 			ap.category::text as category,
@@ -8744,6 +8909,7 @@ var table_metadata = map[string]TableDefinition{
 			"schedule_time":               {Type: ColumnDefinitionTypeString},
 			"next_schedule_time":          {Type: ColumnDefinitionTypeString},
 			"last_executed_time":          {Type: ColumnDefinitionTypeDatetime},
+			"last_schedule_time":          {Type: ColumnDefinitionTypeDatetime},
 			"created_by":                  {Type: ColumnDefinitionTypeString},
 			"creation_date":               {Type: ColumnDefinitionTypeDatetime},
 			"start_at":                    {Type: ColumnDefinitionTypeDatetime},
@@ -10212,6 +10378,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		Name:                "llm_conversation_list_v2",
+		ExtraAccountScope:   conversationTargetScope("llm_list_conversations.id::uuid", "llm_list_conversations.user_id"),
 		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
 			userId := ctx.GetSecurityContext().GetUserId()
 			dialect := &postgresDialect{}
@@ -10434,6 +10601,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		Name:                "llm_conversation_detail_v2",
+		ExtraAccountScope:   conversationTargetScope("llm_conversation_detail_v2.id::uuid", "llm_conversation_detail_v2.user_id"),
 		Def: `(
 			SELECT
 				c.id::text as id,
@@ -10577,6 +10745,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		Name:                "llm_conversation_detail_polling_v2",
+		ExtraAccountScope:   conversationTargetScope("llm_conversation_detail_polling_v2.id::uuid", "llm_conversation_detail_polling_v2.user_id"),
 		Def: `(
 			SELECT
 				c.id::text as id,
@@ -10722,6 +10891,7 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName:  "tenant_id",
 		AccountIdColumnName: "account_id",
 		Name:                "llm_conversation_groupings_v2",
+		ExtraAccountScope:   conversationTargetScope("llm_conversation_groupings_v2.id::uuid", conversationOwnerOf("llm_conversation_groupings_v2.id::uuid")),
 		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
 			// splitWhereClause recursively separates filters into matched and remaining
 			var splitWhereClause func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause)

@@ -83,21 +83,28 @@ func init() {
 // Mirrors the api-server RPC-call pattern used by the knowledge-graph tool
 // (doKGActionRequest) and services_server/service.go.
 func doTriageActionRequest(nbCtx core.NbToolContext, actionName string, input map[string]any) (string, error) {
+	return TriageActionRequest(nbCtx.Ctx, nbCtx.AccountId, actionName, input)
+}
+
+// TriageActionRequest is doTriageActionRequest for a caller outside a tool run,
+// such as the postmortem reading the event timeline. The request carries ctx's
+// tenant and user, so api-server applies that user's access.
+func TriageActionRequest(ctx *security.RequestContext, accountId, actionName string, input map[string]any) (string, error) {
 	tenant := ""
-	if nbCtx.Ctx != nil {
-		if sc := nbCtx.Ctx.GetSecurityContext(); sc != nil {
+	if ctx != nil {
+		if sc := ctx.GetSecurityContext(); sc != nil {
 			tenant = sc.GetTenantId()
 		}
 	}
 	if tenant == "" {
 		// Fail fast on an empty account rather than issuing a pointless
 		// (and tenant-ambiguous) DB lookup with id = ''.
-		if nbCtx.AccountId == "" {
+		if accountId == "" {
 			return "", errors.New("triage: account id is empty and tenant id is missing")
 		}
-		t, err := security.GetTenantIdFromAccountId(nbCtx.AccountId)
+		t, err := security.GetTenantIdFromAccountId(accountId)
 		if err != nil {
-			return "", fmt.Errorf("triage: resolving tenant from account %s: %w", nbCtx.AccountId, err)
+			return "", fmt.Errorf("triage: resolving tenant from account %s: %w", accountId, err)
 		}
 		tenant = t
 	}
@@ -106,8 +113,8 @@ func doTriageActionRequest(nbCtx core.NbToolContext, actionName string, input ma
 	}
 
 	userId := ""
-	if nbCtx.Ctx != nil {
-		if sc := nbCtx.Ctx.GetSecurityContext(); sc != nil {
+	if ctx != nil {
+		if sc := ctx.GetSecurityContext(); sc != nil {
 			userId = sc.EffectiveUserIdForRPC()
 		}
 	}
@@ -470,7 +477,7 @@ func (t TriageDryRunTool) InputSchema() core.ToolSchema {
 			"match_namespace":    str("Optional: exact match on subject_namespace."),
 			"match_service":      str("Optional: regex match on subject_owner."),
 			"match_fingerprint":  str("Optional: exact match on fingerprint."),
-			"match_priority":     str("Optional: exact match on priority."),
+			"match_priority":     str("Optional: event priority to match, one of HIGH, MEDIUM, LOW, INFO, DEBUG."),
 			"match_finding_type": str("Optional: exact match on finding_type."),
 			"match_labels":       str("Optional: JSON object string for label containment match."),
 		},

@@ -123,12 +123,12 @@ func TestConfirmationApprovedForAction(t *testing.T) {
 	approved := func(confirmations map[string]string, action NBAgentPlannerToolAction) bool {
 		return isToolConfirmationApproved(confirmations, e.confirmationKeyOf(nameToTool, action))
 	}
-	assert.True(t, approved(map[string]string{"scoped_tool:a": "yes"}, action))
-	assert.False(t, approved(map[string]string{"scoped_tool:b": "yes"}, action))
+	assert.True(t, approved(map[string]string{perCallApprovalKey("scoped_tool:a", "a"): "yes"}, action))
+	assert.False(t, approved(map[string]string{perCallApprovalKey("scoped_tool:b", "b"): "yes"}, action))
 	// A bare per-tool approval no longer unlocks a scoped tool's other actions.
 	assert.False(t, approved(map[string]string{"scoped_tool": "yes"}, action))
 	// Rejection under the right key stays a rejection.
-	assert.False(t, approved(map[string]string{"scoped_tool:a": "no"}, action))
+	assert.False(t, approved(map[string]string{perCallApprovalKey("scoped_tool:a", "a"): "no"}, action))
 
 	// Tools absent from the map fall back to the per-tool key.
 	unknown := NBAgentPlannerToolAction{Tool: "other_tool", ToolInput: "x"}
@@ -144,10 +144,10 @@ func TestConfirmationRejectedForAction(t *testing.T) {
 	rejected := func(confirmations map[string]string) bool {
 		return confirmationRejected(confirmations, e.confirmationKeyOf(nameToTool, action))
 	}
-	assert.True(t, rejected(map[string]string{"scoped_tool:a": "no"}))
-	assert.True(t, rejected(map[string]string{"scoped_tool:a": ""}))
-	assert.False(t, rejected(map[string]string{"scoped_tool:a": "yes"}))
-	assert.False(t, rejected(map[string]string{"scoped_tool:b": "no"}))
+	assert.True(t, rejected(map[string]string{perCallApprovalKey("scoped_tool:a", "a"): "no"}))
+	assert.True(t, rejected(map[string]string{perCallApprovalKey("scoped_tool:a", "a"): ""}))
+	assert.False(t, rejected(map[string]string{perCallApprovalKey("scoped_tool:a", "a"): "yes"}))
+	assert.False(t, rejected(map[string]string{perCallApprovalKey("scoped_tool:b", "b"): "no"}))
 	assert.False(t, rejected(nil))
 }
 
@@ -201,7 +201,7 @@ func TestRejectedWriteRetryRemainsToolFailure(t *testing.T) {
 	request := NBAgentRequest{
 		AccountId: "cccccccc-cccc-cccc-cccc-cccccccccccc",
 		QueryConfig: toolcore.NBQueryConfig{
-			ToolConfirmations: map[string]string{"write_tool": "no"},
+			ToolConfirmations: map[string]string{perCallApprovalKey("write_tool", "touch /tmp/probe"): "no"},
 		},
 	}
 	executor := newPlannerExecutor(security.NewRequestContextForSuperAdmin(), &mockNBAgentPlanner{}, &MockAgent{SupportedTools: []toolcore.NBTool{tool}}, request, 3)
@@ -224,25 +224,50 @@ func TestConfirmationQuestionForAction_UsesRepairedInput(t *testing.T) {
 	assert.Empty(t, tool.ConfirmationQuestion(asString.ToolInput),
 		"precondition: the tool cannot read a bare string, which is what made the card empty")
 
-	got := confirmationQuestionForAction(tool, asString)
+	got := confirmationQuestionForAction(tool, asString, "", "")
 	assert.Contains(t, got, cmd)
 	assert.Contains(t, got, "DESTRUCTIVE")
-	assert.Equal(t, confirmationQuestionForAction(tool, asArray), got,
+	assert.Equal(t, confirmationQuestionForAction(tool, asArray, "", ""), got,
 		"a bare string and the array the model should have sent must produce the same card")
 
 	// The approval key stays on the original input (resume re-derives it from that).
 	assert.Equal(t, tool.ConfirmationKey(asString.ToolInput), confirmationKeyForAction(tool, asString))
 
 	// Tools without a custom question keep the default rendering.
-	assert.Empty(t, confirmationQuestionForAction(confirmStubTool{name: "plain_tool"}, asString))
+	assert.Empty(t, confirmationQuestionForAction(confirmStubTool{name: "plain_tool"}, asString, "", ""))
 }
 
 // Running an automation is not "creating cluster resources": both tools that
 // run one supply their own card, so the default sentence, the internal tool
+
+// promptForWriteTool is a write whose card reads as the person being asked (ToolConfirmationPromptFor).
+type promptForWriteTool struct {
+	*countingWriteTool
+	gotAccount, gotUser string
+}
+
+func (p *promptForWriteTool) ConfirmationQuestionFor(accountId, userId, _ string) string {
+	p.gotAccount, p.gotUser = accountId, userId
+	return "Turn it back on?"
+}
+
+// The gate hands such a card the conversation's account and user, in that order.
+func TestConfirmationQuestionFor_GetsTheConversationsAccountAndUser(t *testing.T) {
+	stubRecorder(t, func(*security.RequestContext, ApprovedWrite) ApprovedWriteClaim { return ApprovedWriteClaim{} })
+	tool := &promptForWriteTool{countingWriteTool: newCountingWriteTool()}
+	executor, action := approvedKubectlExecutor(tool, nil)
+	executor.agentRequest.UserId = approvedWritePerson
+
+	_, _, err := executor.doAction(getNameToTool([]toolcore.NBTool{tool}), action, "")
+	require.NoError(t, err)
+	assert.Equal(t, approvalTestAccount, tool.gotAccount)
+	assert.Equal(t, approvedWritePerson, tool.gotUser)
+}
+
 // name and the raw arguments never reach the user.
 func TestConfirmationQuestionForAction_AutomationRunIsNotTheGenericCard(t *testing.T) {
 	action := NBAgentPlannerToolAction{Tool: tools.ToolWorkflowTrigger, ToolInput: `{"id":"wf-1"}`}
-	override := confirmationQuestionForAction(tools.WorkflowTriggerTool{}, action)
+	override := confirmationQuestionForAction(tools.WorkflowTriggerTool{}, action, "", "")
 	require.NotEmpty(t, override)
 
 	fr, err := FollowupRequestForToolOperationConfirmation(llmOverrideContext(),
@@ -264,7 +289,7 @@ func approvedWriteExecutor(ctx *security.RequestContext) (*plannerExecutor, map[
 	}
 	request := NBAgentRequest{
 		AccountId:   approvalTestAccount,
-		QueryConfig: toolcore.NBQueryConfig{ToolConfirmations: map[string]string{"write_tool": "yes"}},
+		QueryConfig: toolcore.NBQueryConfig{ToolConfirmations: map[string]string{perCallApprovalKey("write_tool", "touch /tmp/probe"): "yes"}},
 	}
 	executor := newPlannerExecutor(ctx, &mockNBAgentPlanner{}, &MockAgent{SupportedTools: []toolcore.NBTool{tool}}, request, 3)
 	action := NBAgentPlannerToolAction{ToolID: "approved-write", Tool: "write_tool", ToolInput: "touch /tmp/probe"}

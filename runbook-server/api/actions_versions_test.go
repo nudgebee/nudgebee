@@ -223,7 +223,7 @@ func (s *ActionsVersionsHandlerTestSuite) TestRestoreVersionServiceError() {
 
 	w, req := s.makeActionRequest("workflows_update_definition", map[string]any{"account_id": "test-account", "id": "wf-1", "version_number": float64(2)})
 	s.server.router.ServeHTTP(w, req)
-	// handleServiceError clamps non-common.Error 5xx to 400 to avoid RPC wrapping internal details.
+	// A plain error is not recognisably internal, so it keeps the 400.
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 

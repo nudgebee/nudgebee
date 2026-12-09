@@ -42,20 +42,43 @@ const SetupPage = () => {
   if (!setupCenterEnabled) return null;
 
   return (
-    <Box
-      data-testid='setup-page'
-      sx={{
-        // Matches the reading width the card was given inside the home grid, so
-        // moving it to its own route does not change how it looks.
-        maxWidth: 1180,
-        mx: 'auto',
-        px: 'var(--ds-space-4)',
-        pt: 'calc(var(--ds-space-0) * 14)',
-        pb: 'var(--ds-space-6)',
-      }}
-    >
-      <SetupCenter />
-    </Box>
+    <>
+      {/* Decorative backdrop: fills the layout's content area (its nearest
+          positioned ancestor) behind the cards. */}
+      <Box
+        component='svg'
+        aria-hidden='true'
+        data-testid='setup-page-backdrop'
+        sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%', zIndex: 0, pointerEvents: 'none' }}
+      >
+        <defs>
+          <pattern id='setup-honeycomb' width='56' height='100' patternUnits='userSpaceOnUse'>
+            <path
+              d='M28 66L0 50L0 16L28 0L56 16L56 50L28 66L28 100M28 0L28 34L0 50L0 84L28 100L56 84L56 50L28 34'
+              fill='none'
+              stroke='var(--ds-brand-200)'
+              strokeWidth='1'
+            />
+          </pattern>
+        </defs>
+        <rect width='100%' height='100%' fill='url(#setup-honeycomb)' opacity='0.3' />
+      </Box>
+      <Box
+        data-testid='setup-page'
+        sx={{
+          position: 'relative',
+          zIndex: 1,
+          // Matches the reading width the card was given inside the home grid, so
+          // moving it to its own route does not change how it looks.
+          maxWidth: 1200,
+          mx: 'auto',
+          px: 'var(--ds-space-4)',
+          pt: 'calc(var(--ds-space-0) * 24)',
+        }}
+      >
+        <SetupCenter />
+      </Box>
+    </>
   );
 };
 

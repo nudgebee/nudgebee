@@ -17,7 +17,7 @@ import { ds } from 'src/utils/colors';
 
 // Troubleshoot > Analytics.
 //
-// The briefing above this tab already reports what came in and how Nubi ranked
+// The Nubi briefing on the All Events tab already reports what came in and how Nubi ranked
 // it. Repeating those counts here would add nothing, so this tab only answers
 // what the briefing structurally cannot:
 //
@@ -155,7 +155,7 @@ const Panel = ({ title, definition, children }: { title: string; definition: str
  * fewer investigations is not, and a single "green means up" rule would tell
  * the reader the opposite of the truth on half these tiles.
  */
-const DeltaStat = ({
+export const DeltaStat = ({
   label,
   value,
   previous,
@@ -170,7 +170,7 @@ const DeltaStat = ({
 }) => {
   const delta = value - previous;
   const pct = previous > 0 ? Math.round((delta / previous) * 100) : null;
-  const flat = delta === 0 || pct === null;
+  const flat = delta === 0;
   const improving = betterWhenDown ? delta < 0 : delta > 0;
   // Stat's delta owns the colour (via cost-axis tone) and the arrow (via
   // direction), so the "fewer-is-good" judgement maps to a tone rather than a
@@ -196,7 +196,7 @@ const DeltaStat = ({
         label={label}
         value={value.toLocaleString()}
         delta={{
-          value: flat ? 'no change' : `${Math.abs(delta).toLocaleString()} (${Math.abs(pct)}%)`,
+          value: flat ? 'no change' : pct === null ? 'new' : `${Math.abs(delta).toLocaleString()} (${Math.abs(pct)}%)`,
           period,
           tone,
           direction,
@@ -521,7 +521,7 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
         evidence: 'Compared against the previous window of the same length.',
         actionText: 'See urgent issues',
         // An issue count, so it opens the issue ("Unique") list, not the event list.
-        action: () => onDrillDown({ status: 'ALL', ...scope, eventComputedPriority: 'P1', eventsView: 'unique' }),
+        action: () => onDrillDown({ status: 'ALL', ...scope, eventComputedPriority: 'P0,P1', eventsView: 'unique' }),
       });
     }
 
@@ -555,7 +555,7 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
           tone='critical'
           surface='section'
           title='Analytics unavailable'
-          message="Couldn't load event aggregates for this window. The briefing above and the events list are unaffected."
+          message="Couldn't load event aggregates for this window. The other Troubleshoot tabs are unaffected."
         />
       </Box>
     );
@@ -589,7 +589,7 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
   } = model;
 
   // Writes the same URL params the range picker owns, so the whole page — this
-  // tab and the briefing above it — moves together and the control still
+  // tab and the briefing on All Events — moves together and the control still
   // reflects reality.
   const switchToSevenDays = () => {
     const end = Date.now();
@@ -719,7 +719,7 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
             label='Problems we rated urgent'
             value={urgent}
             previous={prevUrgent}
-            onClick={() => onDrillDown({ status: 'ALL', ...scope, eventComputedPriority: 'P1', eventsView: 'unique' })}
+            onClick={() => onDrillDown({ status: 'ALL', ...scope, eventComputedPriority: 'P0,P1', eventsView: 'unique' })}
           />
           {/* No previous-period comparison, so no delta — but it sits in a row with
               two that do, so the same Card + Stat keeps its sizing aligned. */}

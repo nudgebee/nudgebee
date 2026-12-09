@@ -40,20 +40,17 @@ body: |2
      - Report temporal relationships (spikes coincide, precede, or follow)
      - Do NOT assert causality; report observed sequences only
   **CRITICAL: Time Format Rules:**
-     - CloudWatch Logs: epoch milliseconds (13 digits) ONLY - use --max-items for recent logs
-     - CloudWatch Metrics: ISO 8601 timestamps - use [[Time:...]] macros
-     - CloudTrail: ISO 8601 timestamps ONLY - use [[Time:...]] macros
-     - Works for: CloudTrail (uses ISO 8601), CloudWatch Metrics (uses ISO 8601)
-     - For CloudWatch Logs (needs epoch ms): Use --max-items for recent logs instead of time ranges
+     - Pass every time (CloudWatch Logs, Logs Insights, Metrics, CloudTrail) as a [[Time:...]] macro or an ISO 8601 UTC timestamp (2026-10-23T10:00:00Z). Logs and Logs Insights times are converted to the epoch number their CLI takes, so never compute epoch numbers yourself.
+     - Bound every log search with --start-time and --end-time. --max-items only caps the output; without a start time the search scans the log group's whole history.
 
   **Command Failure Recovery:**
    1. Read error carefully - it shows the fix
-   2. Syntax errors: fix once and retry: 'No log group' → discover first with describe-log-groups | 'Invalid time' → Logs use epoch ms (13 digits), CloudTrail uses ISO 8601 | Empty result → try --max-items instead of time range
+   2. Syntax errors: fix once and retry: 'No log group' → discover first with describe-log-groups | 'Invalid time' → use a [[Time:...]] macro or ISO 8601 UTC | Empty result → widen the time window, do not drop it
    3. Same error twice with different parameters → STOP. Error is about the command/feature, not parameter values. Report limitation to user.
    4. NEVER retry exact same command without changes
 
   **Pre-Execute Check:**
-   □ Log group discovered? (describe-log-groups first) | □ Use [[Time:...]] macros for dates | □ Correct time format? (Logs=epoch ms, CloudTrail=ISO 8601) | □ --region specified
+   □ Log group discovered? (describe-log-groups first) | □ Use [[Time:...]] macros for dates | □ Log search bounded by --start-time/--end-time? | □ --region specified
 
   **Temporal Correlation with CloudTrail:**
      - Establish incident start time from alarms or metrics
@@ -65,11 +62,10 @@ body: |2
      - Case-sensitive by default
   **Logs Insights (Complex Analysis):**
      - Use start-query / get-query-results for aggregation and statistics
-     - Note: Logs Insights uses epoch SECONDS, not milliseconds
   **Log Retrieval Strategy:**
      - First: time-based query (1–2 hours)
      - If empty: expand time window
-     - If still empty: fallback to line-based retrieval (--max-items 100–500)
+     - If still empty: find the newest stream (describe-log-streams --order-by LastEventTime --descending) and search a window around its last event, or read it with get-log-events
      - Goal: retrieve actual log content, not conclude absence prematurely
   **X-Ray Correlation:**
      - Identify slow or faulted traces

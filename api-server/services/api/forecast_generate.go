@@ -67,17 +67,17 @@ func handleForecastGenerate(actionPayload *ActionRequest, c *gin.Context, tracer
 	}
 	var body forecastGenerateRequest
 	if err := common.UnmarshalMapToStruct(input, &body); err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	req, err := body.toForecastRequest()
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	ctx, err := buildContextFromPayload(c, actionPayload, tracer, meter, logger)
 	if err != nil {
-		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		RespondError(c, err)
 		return
 	}
 	// Read access: built-in read-only roles generate forecasts (actions.yaml admits

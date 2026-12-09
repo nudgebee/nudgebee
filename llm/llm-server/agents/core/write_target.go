@@ -1,6 +1,8 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -186,58 +188,53 @@ func (e *plannerExecutor) confirmationKeyOf(nameToTool map[string]toolcore.NBToo
 	return e.approvalKey(tool, action, e.writeTargetOf(tool, action))
 }
 
-// approvalKey is the key a write's approval is recorded and looked up under:
-// the tool's key, scoped to the account the write lands on, and on the
-// conversation's own account to the integration a call switches to, so a
-// "yes" given for one database does not run a write the call aimed at
-// another. A write that does not switch keeps its key.
+// approvalKey = tool key + target account + digest of the exact call -> a "yes" runs only what its card showed (#42191).
+// Digest, not the raw input: the key is stored under a unique index & logged.
+// A bare tool name sent with the request (approved_tools, no card) still covers that tool where it runs anyway.
 func (e *plannerExecutor) approvalKey(tool toolcore.NBTool, action NBAgentPlannerToolAction, target *writeTarget) string {
-	key := confirmationKeyWithTarget(confirmationKeyForAction(tool, action), target)
-	if runsSkillCode(e.agentRequest.AccountId, e.agentRequest.ConversationId, action.Tool, action.ToolInput) {
-		// A skill's code is approved per command: a shell command's key is
-		// otherwise the tool or its cluster, so a "yes" to one script (or to
-		// a file read written as python3 -c, or to a kubectl write on the
-		// same cluster) would run every later one unasked.
-		return key + "#" + strings.TrimSpace(action.ToolInput)
-	}
-	if target == nil && e.namesWhereItRunsAnyway(tool, action, key) {
-		// "kubectl --context k8s-dev" in a k8s-dev conversation is the same
-		// write as without it; one approval covers both.
+	if _, named := e.agentRequest.QueryConfig.ToolConfirmations[action.Tool]; named && target == nil &&
+		e.agentRequest.QueryConfig.ToolConfirmationRefs[action.Tool].MessageId == "" && e.runsWhereItWouldAnyway(tool, action) {
 		return action.Tool
 	}
-	if target == nil && tools.IsTargetedIntegrationTool(e.ctx, tool) {
-		callCtx := toolcore.NbToolContext{Ctx: e.ctx, AccountId: e.agentRequest.AccountId, ToolConfig: toolcore.ToolConfig{Name: e.resolvedToolConfig(tool.Name())}}
-		if named, ok := tools.IntegrationNamedByCall(callCtx, tool, toolcore.ParseNBToolCallRequestFromInput(action.ToolInput)); ok {
-			key += "#" + named.Name
-		}
-	}
-	return key
+	sum := sha256.Sum256([]byte(strings.TrimSpace(action.ToolInput)))
+	return confirmationKeyWithTarget(confirmationKeyForAction(tool, action), target) + "#" + hex.EncodeToString(sum[:])[:12]
 }
 
-// namesWhereItRunsAnyway reports whether a per-call tool's key only names the
-// cluster or account the call would run on without naming it: the
-// conversation's chosen config, or its only one. Naming another of the
-// account's configs keeps its own key.
-func (e *plannerExecutor) namesWhereItRunsAnyway(tool toolcore.NBTool, action NBAgentPlannerToolAction, key string) bool {
-	scoped, ok := tool.(toolcore.PerCallTargetTool)
-	if !ok {
+// runsWhereItWouldAnyway: main keyed this call by the bare tool name, so a caller's approval for the tool
+// covered it: no skill code or per-action key, and the chosen (or only) integration or cluster.
+func (e *plannerExecutor) runsWhereItWouldAnyway(tool toolcore.NBTool, action NBAgentPlannerToolAction) bool {
+	if runsSkillCode(e.agentRequest.AccountId, e.agentRequest.ConversationId, action.Tool, action.ToolInput) {
 		return false
 	}
-	requested, err := scoped.RequestedTarget(action.ToolInput)
-	if err != nil || requested == "" || !strings.EqualFold(key, tool.Name()+"@"+requested) {
-		return false
+	if key := confirmationKeyForAction(tool, action); key != action.Tool {
+		// Only a named cluster that is the default one kept the bare key.
+		scoped, ok := tool.(toolcore.PerCallTargetTool)
+		if !ok {
+			return false
+		}
+		requested, err := scoped.RequestedTarget(action.ToolInput)
+		if err != nil || requested == "" || !strings.EqualFold(key, tool.Name()+"@"+requested) {
+			return false
+		}
+		selected, found, err := e.perCallWriteTarget(tool, scoped, action)
+		if err != nil || !found || selected.Name == "" {
+			return false
+		}
+		unnamed := e.resolvedToolConfig(tool.Name())
+		if unnamed == "" {
+			if configs, err := toolcore.ListToolConfigs(e.ctx, e.agentRequest.AccountId, tool); err == nil && len(configs) == 1 {
+				unnamed = configs[0].Name
+			}
+		}
+		return strings.EqualFold(selected.Name, unnamed)
 	}
-	selected, found, err := e.perCallWriteTarget(tool, scoped, action)
-	if err != nil || !found || selected.Name == "" {
-		return false
-	}
-	unnamed := e.resolvedToolConfig(tool.Name())
-	if unnamed == "" {
-		if configs, err := toolcore.ListToolConfigs(e.ctx, e.agentRequest.AccountId, tool); err == nil && len(configs) == 1 {
-			unnamed = configs[0].Name
+	if tools.IsTargetedIntegrationTool(e.ctx, tool) {
+		callCtx := toolcore.NbToolContext{Ctx: e.ctx, AccountId: e.agentRequest.AccountId, ToolConfig: toolcore.ToolConfig{Name: e.resolvedToolConfig(tool.Name())}}
+		if _, switched := tools.IntegrationNamedByCall(callCtx, tool, toolcore.ParseNBToolCallRequestFromInput(action.ToolInput)); switched {
+			return false
 		}
 	}
-	return strings.EqualFold(selected.Name, unnamed)
+	return true
 }
 
 // writeAccountOf is the account a write must be allowed on: where it lands

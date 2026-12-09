@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       matrix:
-        go-version: ['1.26.x']
+        go-version: ['1.27.3']
 
     # Real broker for the TestBroker_* recovery tests in
     # pkg/server/handlers/session_consumer_broker_test.go (queue deleted under a
@@ -52,7 +52,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.11.3
+          version: v2.15.0
           working-directory: ./collector-server/k8s-collector/relay-server
           args: --timeout 20m
 

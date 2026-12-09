@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -145,15 +146,49 @@ func ProcessRequest(ctx *security.RequestContext, request LLMRequest) (LLMRespon
 	}
 
 	// Polling for completion
-	retryAttempts := config.Config.RunbookServerLlmRetryAttempts
-	if retryAttempts <= 0 {
-		retryAttempts = 15
-	}
 	backoff := time.Duration(config.Config.RunbookServerLlmInitialBackoffSeconds) * time.Second
 	if backoff <= 0 {
 		backoff = 2 * time.Second
 	}
-	return pollChat(ctx, convId, request.AccountId, backoff, false, func(attempt int) bool { return attempt < retryAttempts })
+
+	// A task with a deadline (its timeout) waits for as long as that allows;
+	// the attempt cap only applies when there is no deadline.
+	started := time.Now()
+	deadline, hasDeadline := ctx.GetContext().Deadline()
+	more := func(int) bool { return true }
+	if !hasDeadline {
+		retryAttempts := config.Config.RunbookServerLlmRetryAttempts
+		if retryAttempts <= 0 {
+			retryAttempts = 15
+		}
+		more = func(attempt int) bool { return attempt < retryAttempts }
+	}
+	resp, err := pollChat(ctx, convId, request.AccountId, backoff, false, more)
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return LLMResponse{}, gaveUp(ctx, convId, request.AccountId, time.Since(started), deadline, hasDeadline, err)
+	}
+	return resp, err
+}
+
+// stopTimeout bounds the chat_stop sent after the task's deadline has passed.
+const stopTimeout = 10 * time.Second
+
+// gaveUp stops the conversation the task is no longer waiting for (deadline passed or task cancelled), so the
+// agent doesn't keep working for nobody, and says so in the error. The task's
+// context is already done, so the stop runs on a detached one.
+func gaveUp(ctx *security.RequestContext, convId, accountId string, waited time.Duration, deadline time.Time, hasDeadline bool, cause error) error {
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx.GetContext()), stopTimeout)
+	defer cancel()
+	detail := fmt.Sprintf("waited %s", waited.Round(time.Second))
+	if hasDeadline {
+		detail += fmt.Sprintf(", task deadline %s", deadline.UTC().Format(time.RFC3339))
+	}
+	state := "the conversation was stopped"
+	if err := StopChat(ctx.WithContext(stopCtx), convId, accountId); err != nil {
+		ctx.GetLogger().Warn("llm: failed to stop the conversation after giving up", "conversation_id", convId, "error", err)
+		state = "the conversation is still running"
+	}
+	return fmt.Errorf("llm: gave up waiting for the agent: %s (%s): %w", state, detail, cause)
 }
 
 func llmHeaders(ctx *security.RequestContext) map[string]string {

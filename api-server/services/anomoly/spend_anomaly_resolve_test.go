@@ -74,9 +74,10 @@ func TestResolveRecoveredAnomalies_SendsTheAnomalyIntervalAsResolved(t *testing.
 		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant", "account_id", "name", "namespace", "anomaly_type", "anomaly_status", "reference_value", "current_value"}).
 			AddRow(resolveTestAnomaly, resolveTestTenant, resolveTestAccount, "billing-prod", nil, string(MetricAnomolyTypeCloudSpendAccount), string(SpendAnomalyStatusOpen), []byte(reference), 105.0))
 	mock.ExpectExec("UPDATE anomaly SET anomaly_status").WillReturnResult(sqlmock.NewResult(0, 1))
-	// Evidence queries: the root-cause breakdown and the spend trend. Empty is fine.
-	mock.ExpectQuery("yesterday_by_service").
-		WillReturnRows(sqlmock.NewRows([]string{"name", "yesterday", "avg", "change", "is_new"}))
+	// Evidence queries: the facts' account series and the spend trend. Empty is
+	// fine: with no spend since the start there are no facts and no breakdown.
+	mock.ExpectQuery(regexp.QuoteMeta("SUM(s.amount) AS amount")).
+		WillReturnRows(sqlmock.NewRows([]string{"d", "amount"}))
 	mock.ExpectQuery("spend_date").
 		WillReturnRows(sqlmock.NewRows([]string{"spend_date", "daily_amount"}))
 

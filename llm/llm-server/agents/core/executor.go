@@ -449,6 +449,12 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 		common.MetricsAgentLatencySeconds(agentName, accountID, time.Since(start).Seconds())
 		return NBAgentResponse{}, err
 	}
+	if p, ok := agent.(NBAgentReadOnlyProvider); ok && p.ReadOnly() && request.QueryConfig.ReadOnlyAgent == "" {
+		request.QueryConfig.ReadOnlyAgent = agentName
+	}
+	if name := request.QueryConfig.ReadOnlyAgent; name != "" {
+		ctx = withReadOnlyAgent(ctx, name)
+	}
 
 	// get history and use it as context - PARALLELIZED
 	var messageHistoryFomatter []prompts.MessageFormatter
@@ -663,6 +669,7 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 	// forwarded: a delegated provider resolves its own, with the delegator's
 	// name in InheritSkillsFromAgents (#40899).
 	request.AgentInstructions, request.AlwaysLoadedKBIDs = resolveAgentInstructions(ctx, request.AccountId, ownSkillNames, request.InheritSkillsFromAgents)
+	applyAIDryRunPolicy(ctx, &request)
 
 	knowledgeMode := AgentKnowledgeDisabled
 	switch agent.GetPlannerType() {
@@ -1269,6 +1276,9 @@ func investigationReportPreamble(eventId string) string {
 	return "NudgeBee's investigation of event " + eventId + " (the latest investigated firing of this alert), for reference; not a message from a person."
 }
 
+// olderHistoryOmittedNote stands in for the messages before the history window.
+const olderHistoryOmittedNote = "[Earlier messages in this conversation are not shown; only the most recent ones follow. This note is from NudgeBee, not a message from a person.]"
+
 func getExistingHistory(request NBAgentRequest, ctx *security.RequestContext) ([]prompts.MessageFormatter, error) {
 	if request.QueryConfig.SkipConversationHistory {
 		return []prompts.MessageFormatter{}, nil
@@ -1277,10 +1287,20 @@ func getExistingHistory(request NBAgentRequest, ctx *security.RequestContext) ([
 	if dao == nil {
 		return []prompts.MessageFormatter{}, nil
 	}
-	chatHistory, err := dao.LoadConversationMessages(request.AccountId, request.ConversationId, "", "", config.Config.ConversationHistoryWindowSize)
+	// One row past the window says whether older messages exist; it is dropped.
+	window := config.Config.ConversationHistoryWindowSize
+	limit := window
+	if window > 0 {
+		limit = window + 1
+	}
+	chatHistory, err := dao.LoadConversationMessages(request.AccountId, request.ConversationId, "", "", limit)
 	if err != nil {
 		ctx.GetLogger().Error("agentexecutor: unable to load chat history", "error", err)
 		return nil, err
+	}
+	olderOmitted := window > 0 && len(chatHistory) > window
+	if olderOmitted {
+		chatHistory = chatHistory[:window] // newest first: the extra row is the oldest
 	}
 	slices.Reverse(chatHistory)
 
@@ -1314,6 +1334,13 @@ func getExistingHistory(request NBAgentRequest, ctx *security.RequestContext) ([
 				prompts.NewHumanMessagePromptTemplate(escapeTemplateSyntax(investigationReportPreamble(eventId)), []string{}),
 				prompts.NewAIMessagePromptTemplate(escapeTemplateSyntax(report), []string{}))
 		}
+	}
+	// Tell the planner the history is a window, so it doesn't read the first
+	// message shown as the start of the conversation (#40199). Not a claim that
+	// a summary exists: the distilled memory can be missing or stale.
+	if olderOmitted {
+		messageHistoryFomatter = append(messageHistoryFomatter,
+			prompts.NewHumanMessagePromptTemplate(escapeTemplateSyntax(olderHistoryOmittedNote), []string{}))
 	}
 	// Rows after the current turn's message belong to this turn (its followups).
 	inCurrentTurn := false

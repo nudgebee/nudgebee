@@ -50,6 +50,7 @@ const PROVIDERS = {
     'SIGNOZ_WEBHOOK',
     'EVENT_WEBHOOK',
     'ORION_WEBHOOK',
+    'SCIENCELOGIC_WEBHOOK',
   ],
   REPOS: ['GITHUB'],
   CI_CD: ['ARGOCD', 'GITHUB'],
@@ -72,6 +73,7 @@ const PROVIDERS = {
     'PROMETHEUS',
     'CHRONOSPHERE',
     'ORION',
+    'SCIENCELOGIC',
     'OTEL',
     'ES',
     'PINOT',
@@ -130,6 +132,7 @@ export const SECTIONS_CONFIG = [
       'SIGNOZ_WEBHOOK',
       'EVENT_WEBHOOK',
       'ORION_WEBHOOK',
+      'SCIENCELOGIC_WEBHOOK',
     ],
     tab: 4,
   },
@@ -158,6 +161,7 @@ export const SECTIONS_CONFIG = [
       'PROMETHEUS',
       'CHRONOSPHERE',
       'ORION',
+      'SCIENCELOGIC',
       'OTEL',
       'JAEGER',
       'NEWRELIC',
@@ -226,8 +230,10 @@ export const SECTIONS_CONFIG = [
 // param so each category tab is deep-linkable
 // (e.g. `/user-management?integration=account#integrations`). Keyed by
 // SECTIONS_CONFIG.id. Slugs are part of shareable URLs — keep them stable.
-// The "All" tab carries no param.
-const INTEGRATION_SLUG_BY_ID = {
+// The "All" tab carries no param. Exported so other pages that deep-link into
+// a specific tab (SetupProgressBanner's own outstanding-item chips) use the
+// one real slug table instead of guessing one of their own.
+export const INTEGRATION_SLUG_BY_ID = {
   cloud: 'account',
   messaging: 'alert',
   ticket: 'ticket',

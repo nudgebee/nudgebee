@@ -45,7 +45,7 @@ const RCAFormatTab = ({ accountId }) => {
       const resp = await apiAskNudgebee.getRcaFormat(accountId);
       // getRcaFormat resolves with { data, errors } instead of throwing, so surface API errors explicitly.
       if (resp?.errors?.length) {
-        throw new Error(resp.errors[0]?.message || 'Failed to load RCA Format');
+        throw new Error(resp.errors[0]?.message || 'Failed to load Postmortem Format');
       }
       const loaded = resp?.data?.format ?? '';
       setFormat(loaded);
@@ -54,7 +54,7 @@ const RCAFormatTab = ({ accountId }) => {
       setDefaultFormat(resp?.data?.default_format ?? loaded);
     } catch (error) {
       console.error('Failed to fetch RCA Format:', error);
-      snackbar.error('Failed to load RCA Format.');
+      snackbar.error('Failed to load Postmortem Format.');
     } finally {
       setLoading(false);
     }
@@ -76,13 +76,13 @@ const RCAFormatTab = ({ accountId }) => {
       if (resp?.data) {
         // Re-baseline so the button disables again until the next edit.
         setSavedFormat(formatToSave);
-        snackbar.success('RCA Format updated successfully!');
+        snackbar.success('Postmortem Format updated successfully!');
       } else {
-        snackbar.error('Failed to update RCA Format.');
+        snackbar.error('Failed to update Postmortem Format.');
       }
     } catch (e) {
       console.error('Failed to update RCA format:', e);
-      snackbar.error('An error occurred while saving the RCA format.');
+      snackbar.error('An error occurred while saving the Postmortem format.');
     } finally {
       setSaving(false);
     }
@@ -152,10 +152,10 @@ const RCAFormatTab = ({ accountId }) => {
               fontFamily: ds.font.display,
             }}
           >
-            Root Cause Analysis (RCA) Format
+            Postmortem Format
           </Typography>
           <Typography sx={{ fontSize: 'var(--ds-text-small)', color: 'var(--ds-gray-500)' }}>
-            Customize the Markdown template used by AI to generate RCA documents for your events.
+            Customize the Markdown template used by AI to write the postmortem for your events (the Postmortem button on the Troubleshoot page).
           </Typography>
         </Box>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[3] }}>
@@ -239,7 +239,7 @@ const RCAFormatTab = ({ accountId }) => {
             lineHeight: 1.5,
           }}
         >
-          You have unsaved changes to your RCA format. Loading the <strong>{pendingTemplate?.name}</strong> template will overwrite them. This
+          You have unsaved changes to your Postmortem format. Loading the <strong>{pendingTemplate?.name}</strong> template will overwrite them. This
           can&apos;t be undone.
         </Typography>
       </Modal>

@@ -371,11 +371,11 @@ def stack(qdrant, server, pg, llm, emb):
 
 
 def create_kb(data, fmt="json", kb_id="kb-1", account=ACCT, filename="", context_tags=None):
-    """POST /kb/create exactly as llm-server does."""
+    """The load POST /kb/create runs in the background, awaited to completion."""
     request = kb.KBCreateRequest(
         account_id=account, kb_id=kb_id, data=data, format=fmt, filename=filename, context_tags=context_tags or []
     )
-    return asyncio.run(kb.create_kb(request))
+    return asyncio.run(kb._ingest_kb(request))
 
 
 def create_text_kb(text, **kw):

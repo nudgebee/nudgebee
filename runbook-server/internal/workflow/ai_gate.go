@@ -18,14 +18,16 @@ import (
 // by any future caller; here it covers every workflow-execution path at once.
 //
 // SCOPE — this gates workflow EXECUTION (ExecuteWorkflow, plus the outright
-// refusal in TriggerWorkflowFromDraft). The automation agent holds two other
+// refusal in TriggerWorkflowFromDraft), and a dry run that names a saved
+// workflow (assertAIDryRunAllowed). The automation agent holds two other
 // tools that run things and are NOT gated here: `tasks/:type/execute`, which
-// runs a single task standalone, and `workflows/dry-run`, which executes an
-// AI-composed definition on Temporal (most tasks do not honour _dry_run, so
-// HTTP, script, cloud and K8s tasks still reach external systems). Both predate
-// this gate. Do not read "ai_invocable is enforced server-side" as covering
-// them — if you are reasoning about what an AI caller can execute, those two
-// routes are separate and still open. Tracked in #35398.
+// runs a single task standalone, and `workflows/dry-run` with an AI-composed
+// definition and no workflow id, which executes it on Temporal (most tasks do
+// not honour _dry_run, so HTTP, script, cloud and K8s tasks still reach
+// external systems). Both predate this gate. Do not read "ai_invocable is
+// enforced server-side" as covering them — if you are reasoning about what an
+// AI caller can execute, those two routes are separate and still open.
+// Tracked in #35398.
 //
 // Why it exists at all: llm-server already has a generic workflow_trigger tool
 // that can name any workflow id. Without this gate the per-workflow opt-in would
@@ -103,4 +105,43 @@ func (s *Service) assertAIInvocationAllowed(ctx *security.RequestContext, accoun
 	}
 
 	return nil
+}
+
+// assertAIDryRunAllowed gates an AI-originated dry run of a saved workflow.
+// A dry run executes the tasks — most do not honour _dry_run — so dry-running
+// a saved workflow is running it, and it faces the same gate as a real run,
+// checked against the live version as ExecuteWorkflow does. A bound
+// automation runs only when its agent starts it, and a dry run skips the run
+// gate that enforces that, so it is refused outright.
+//
+// Every AI-originated dry run, with or without a workflow, first needs the
+// tenant's FeatureAIWorkflowDryRun (#42752). A dry run that names no workflow
+// carries a composed definition with nothing to opt in, so that is all it needs.
+func (s *Service) assertAIDryRunAllowed(ctx *security.RequestContext, accountID, workflowID string) error {
+	if !ctx.IsAITriggered() {
+		return nil
+	}
+	tenantID := ctx.GetSecurityContext().GetTenantId()
+	// Tenant-wide row only (no account), as llm-server reads it. Fails closed.
+	if on, err := featureEnabledForAccount(common.FeatureAIWorkflowDryRun, tenantID, ""); err != nil || !on {
+		ctx.GetLogger().Warn("refused AI-originated dry run: dry run is off for the AI assistant",
+			"workflow_id", workflowID, "account_id", accountID, "tenant_id", tenantID, "error", err)
+		return common.ErrorUnauthorized("workflow is not available to the AI assistant (dry_run_off)")
+	}
+	if workflowID == "" {
+		return nil
+	}
+	wf, err := s.store.Find(ctx.GetContext(), ctx.GetSecurityContext().GetTenantId(), accountID, workflowID)
+	if err != nil {
+		return err
+	}
+	if wf.Binding.IsAutomation() {
+		return errBoundAutomationUnavailable()
+	}
+	liveDef, _, err := s.resolveLiveExecution(ctx.GetContext(), workflowID)
+	if err != nil {
+		return err
+	}
+	wf.Definition = liveDef
+	return s.assertAIInvocationAllowed(ctx, accountID, wf)
 }

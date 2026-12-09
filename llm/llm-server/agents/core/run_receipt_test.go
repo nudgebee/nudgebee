@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nudgebee/llm/security"
+	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
 )
 
@@ -65,6 +66,18 @@ func TestRunReceiptShowsAStartedRunFromItsResult(t *testing.T) {
 		"- \"Restart Pods\" ran — execution `exec-1`, status COMPLETED. [Open the automation](https://app.example.com/automation/wf-1)\n"+
 		"- \"Restart Pods\" ran — execution `exec-2`, status RUNNING (paused waiting for an approval; it will continue once someone approves it).",
 		receipt)
+}
+
+// A dry run executes the automation's steps, so it is on the record like any
+// other run, from the summary the dry-run tool returns.
+func TestRunReceiptShowsADryRun(t *testing.T) {
+	stubRunRecord(t, []ToolCallTrace{{
+		ToolName: "workflow_dry_run", Parameters: `{"id":"wf-1"}`, Status: "success",
+		Response: tools.SummarizeDryRunResponse([]byte(`{"execution_id":"dry-run-1","status":"COMPLETED","tasks":[{"id":"scale","type":"k8s.scale","status":"COMPLETED"}]}`)),
+	}}, nil)
+
+	receipt := renderRunReceipt("acct", mustCalls(listRunToolCalls("msg-1")))
+	assert.Equal(t, runReceiptHeading+"\n"+"- \"workflow_dry_run\" ran — execution `dry-run-1`, status COMPLETED (dry run).", receipt)
 }
 
 // An approval nobody gave leaves the row WAITING with the approval question as

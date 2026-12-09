@@ -9,10 +9,13 @@ import (
 )
 
 // AutoGenOption is one selectable suggestion returned by an autogen handler.
-// Label is rendered to the user; Value is submitted in the form field.
+// Label is rendered to the user; Value is submitted in the form field. Group,
+// when set, is what the option belongs to (e.g. a cluster's organization), so a
+// form can filter or group the options by it.
 type AutoGenOption struct {
 	Label string `json:"label"`
 	Value string `json:"value"`
+	Group string `json:"group,omitempty"`
 }
 
 // AutoGenResult is what a handler returns. Message is an optional user-facing

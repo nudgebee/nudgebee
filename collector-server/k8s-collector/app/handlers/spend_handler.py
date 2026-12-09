@@ -175,9 +175,11 @@ def process_service_spend(spend: List[Dict[str, Any]], tenant: str, cloud_accoun
             resource_ids.append(external_resource_id)
             service_data.append(values)
     if len(resource_ids) > 0:
+        # = ANY(%s), not IN {tuple(...)}: a one-element tuple renders as ('x',),
+        # which is invalid SQL, so a batch with a single pod failed to store.
         list_resources = database.run_query(
-            "select id,external_resource_id,meta,name from cloud_resourses where external_resource_id in"
-            f" {tuple(resource_ids)} ",
+            "select id,external_resource_id,meta,name from cloud_resourses where external_resource_id = ANY(%s)",
+            values=[resource_ids],
             cursor_factory=extras.RealDictCursor,
         )
     else:

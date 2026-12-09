@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -8,6 +9,109 @@ import (
 
 	"github.com/go-playground/validator/v10"
 )
+
+// EventFilterValidator validates event filter syntax and delimiters.
+// Defaults to ValidateFilterDelimiters and gonjasafe.FromString; overridden by
+// events.CompileFilter in internal/events to share the centralized compilation logic.
+var EventFilterValidator = func(filter string) error {
+	if err := ValidateFilterDelimiters(filter); err != nil {
+		return err
+	}
+	_, err := gonjasafe.FromString(filter)
+	return err
+}
+
+// ValidateFilterDelimiters checks that brackets, parentheses, and braces are
+// properly balanced within a filter string, taking into account strings and comments.
+func ValidateFilterDelimiters(filter string) error {
+	var stack []rune
+	n := len(filter)
+	inSingleQuote := false
+	inDoubleQuote := false
+
+	for i := 0; i < n; i++ {
+		ch := rune(filter[i])
+
+		// Handle comments: {# ... #}
+		if !inSingleQuote && !inDoubleQuote && ch == '{' && i+1 < n && filter[i+1] == '#' {
+			closeIdx := -1
+			for j := i + 2; j+1 < n; j++ {
+				if filter[j] == '#' && filter[j+1] == '}' {
+					closeIdx = j + 1
+					break
+				}
+			}
+			if closeIdx == -1 {
+				return fmt.Errorf("unclosed comment '{#'")
+			}
+			i = closeIdx
+			continue
+		}
+
+		// Handle string escapes
+		if (inSingleQuote || inDoubleQuote) && ch == '\\' {
+			i++ // skip next escaped character
+			continue
+		}
+
+		// Handle string literals
+		if ch == '\'' && !inDoubleQuote {
+			inSingleQuote = !inSingleQuote
+			continue
+		}
+		if ch == '"' && !inSingleQuote {
+			inDoubleQuote = !inDoubleQuote
+			continue
+		}
+
+		// Inside string literals, ignore delimiters
+		if inSingleQuote || inDoubleQuote {
+			continue
+		}
+
+		switch ch {
+		case '(', '[', '{':
+			stack = append(stack, ch)
+		case ')':
+			if len(stack) == 0 {
+				return fmt.Errorf("unexpected closing delimiter ')'")
+			}
+			top := stack[len(stack)-1]
+			if top != '(' {
+				return fmt.Errorf("mismatched delimiter: expected closing for '%c', found ')'", top)
+			}
+			stack = stack[:len(stack)-1]
+		case ']':
+			if len(stack) == 0 {
+				return fmt.Errorf("unexpected closing delimiter ']'")
+			}
+			top := stack[len(stack)-1]
+			if top != '[' {
+				return fmt.Errorf("mismatched delimiter: expected closing for '%c', found ']'", top)
+			}
+			stack = stack[:len(stack)-1]
+		case '}':
+			if len(stack) == 0 {
+				return fmt.Errorf("unexpected closing delimiter '}'")
+			}
+			top := stack[len(stack)-1]
+			if top != '{' {
+				return fmt.Errorf("mismatched delimiter: expected closing for '%c', found '}'", top)
+			}
+			stack = stack[:len(stack)-1]
+		}
+	}
+
+	if inSingleQuote || inDoubleQuote {
+		return fmt.Errorf("unclosed string literal in filter")
+	}
+
+	if len(stack) > 0 {
+		return fmt.Errorf("unclosed delimiter '%c'", stack[len(stack)-1])
+	}
+
+	return nil
+}
 
 type WorkflowDefinition struct {
 	Version  string         `yaml:"version,omitempty" json:"version,omitempty" validate:"workflowversion"`
@@ -108,9 +212,10 @@ type Workflow struct {
 	// waiting for a publish + make-live, and a version rollback cannot silently
 	// re-expose an automation. Enforced server-side on every AI-originated
 	// workflow run, so it is a real boundary and not merely a discovery filter
-	// — within its scope, which is workflow execution. Running a single task
-	// standalone and dry-running a composed definition are separate routes that
-	// have no workflow to opt in; see the SCOPE note on assertAIInvocationAllowed.
+	// — within its scope, which is workflow execution, including a dry run of
+	// a saved workflow. Running a single task standalone and dry-running a
+	// composed definition are separate routes that have no workflow to opt in;
+	// see the SCOPE note on assertAIInvocationAllowed.
 	//
 	// Setting it requires the definition to carry a non-empty LLMDescription and
 	// a manual trigger (see validateWorkflowStructLevel).
@@ -668,7 +773,7 @@ func (t Trigger) Validate(sl validator.StructLevel) {
 				return
 			}
 			if s != "" {
-				if _, err := gonjasafe.FromString(s); err != nil {
+				if err := EventFilterValidator(s); err != nil {
 					sl.ReportError(t.Params, "params", "Params", "filter_invalid_syntax", "Invalid Jinja (Gonja) filter: "+err.Error())
 					return
 				}
@@ -1109,13 +1214,19 @@ type DryRunWorkflowRequest struct {
 	// Name is the automation name, surfaced in notifications (e.g. approval
 	// emails). Falls back to a synthetic placeholder when empty.
 	Name string `json:"name,omitempty"`
+	// WorkflowID names the saved automation Definition was read from, when it
+	// was. An AI-originated dry run that names one faces the same gate as a
+	// real run of it (assertAIDryRunAllowed).
+	WorkflowID string `json:"workflow_id,omitempty"`
 }
 
 // DryRunWorkflowResponse defines the output for a workflow dry-run.
 type DryRunWorkflowResponse struct {
-	Status WorkflowExecutionStatus `json:"status"`
-	Output any                     `json:"output,omitempty"`
-	Error  string                  `json:"error,omitempty"`
-	Tasks  []TaskExecutionDetails  `json:"tasks,omitempty"`
-	Inputs map[string]any          `json:"inputs,omitempty"`
+	// ExecutionID is the dry run's Temporal workflow id ("dry-run-…").
+	ExecutionID string                  `json:"execution_id,omitempty"`
+	Status      WorkflowExecutionStatus `json:"status"`
+	Output      any                     `json:"output,omitempty"`
+	Error       string                  `json:"error,omitempty"`
+	Tasks       []TaskExecutionDetails  `json:"tasks,omitempty"`
+	Inputs      map[string]any          `json:"inputs,omitempty"`
 }

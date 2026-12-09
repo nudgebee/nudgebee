@@ -296,3 +296,31 @@ func TestAggregate_ScopesNonAdminToCaller(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, call("account_admin", "u1"))
 	assert.Equal(t, http.StatusBadRequest, call("tenant_admin", ""))
 }
+
+// A model recorded under two providers (here a vLLM model plus /v1 rejections logged under
+// openai) is one Models row with combined totals; the provider breakdown keeps both.
+func TestRollUp_OneRowPerModel(t *testing.T) {
+	m := &Metrics{Breakdowns: map[string][]GroupRow{}}
+	rollUp(m, []pmRow{
+		{Provider: "vllm", Model: "Qwen/Qwen3.6-35B-A3B-FP8", Requests: 577, Input: 6_500_000, Output: 658_400, CacheRead: 650_000, LatencySum: 10_443_700, Cost: 3.281},
+		{Provider: "openai", Model: "Qwen/Qwen3.6-35B-A3B-FP8", Requests: 63, LatencySum: 63},
+		{Provider: "openai", Model: "gpt-5", Requests: 10, Input: 100, LatencySum: 20_000, Cost: 0.5},
+		{Provider: "anthropic", Model: "claude-haiku-4-5", Requests: 10, LatencySum: 20_000},
+	})
+
+	models := m.Breakdowns["model"]
+	assert.Len(t, models, 3)
+	assert.Equal(t, GroupRow{
+		Key: "Qwen/Qwen3.6-35B-A3B-FP8", CostUsd: 3.281, Requests: 640, InputTokens: 6_500_000, OutputTokens: 658_400,
+		CachedInputTokens: 650_000, CacheHitRatePct: cacheHitPct(650_000, 6_500_000),
+		AvgLatencySeconds: avgLatencySeconds(10_443_763, 640),
+	}, models[0])
+	assert.Equal(t, []string{"claude-haiku-4-5", "gpt-5"}, []string{models[1].Key, models[2].Key}, "equal counts sort by name")
+
+	providers := map[string]int64{}
+	for _, p := range m.Breakdowns["provider"] {
+		providers[p.Key] = p.Requests
+	}
+	assert.Equal(t, map[string]int64{"vllm": 577, "openai": 73, "anthropic": 10}, providers)
+	assert.Equal(t, int64(660), m.Totals.TotalRequests)
+}

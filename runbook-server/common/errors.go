@@ -1,6 +1,14 @@
 package common
 
-import "errors"
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"net"
+
+	"github.com/lib/pq"
+)
 
 type Error struct {
 	Message string `json:"message,omitempty"`
@@ -75,3 +83,41 @@ func ErrorInternal(message string) Error {
 }
 
 var ErrWorkerPoolTimeout = errors.New("worker pool submission timed out")
+
+// internalSQLStateClasses are the Postgres error classes that mean the server or
+// our own SQL failed, not the caller: connection (08), transaction rollback such
+// as deadlock (40), syntax or undefined object (42), resources (53), operator
+// intervention such as a statement timeout (57), system (58) and internal (XX).
+// Data (22) and integrity (23) errors are left out: a malformed uuid or a
+// violated constraint usually comes from the caller's input.
+var internalSQLStateClasses = map[string]bool{
+	"08": true, "40": true, "42": true, "53": true, "57": true, "58": true, "XX": true,
+}
+
+// IsInternal reports whether err is a server-side failure — database, network
+// or timeout — rather than a mistake in the request. Handlers answer these with
+// a 500 and a generic message (the cause stays in the log, found by trace id);
+// anything it does not recognise keeps the handler's existing 4xx answer.
+// services-server and llm-server carry the same function and test table.
+func IsInternal(err error) bool {
+	// A client that went away is not a server failure, even when Postgres
+	// reports the cancelled statement as 57014.
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var typed Error
+	if errors.As(err, &typed) {
+		return typed.Code >= 500
+	}
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) {
+		code := string(pqErr.Code)
+		return len(code) == 5 && internalSQLStateClasses[code[:2]]
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) ||
+		errors.Is(err, driver.ErrBadConn) ||
+		errors.Is(err, sql.ErrConnDone) ||
+		errors.Is(err, sql.ErrTxDone) ||
+		errors.Is(err, context.DeadlineExceeded)
+}

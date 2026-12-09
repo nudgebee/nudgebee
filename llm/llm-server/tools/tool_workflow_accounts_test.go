@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
@@ -278,4 +279,18 @@ func TestWorkflowNotFoundHereNamesAccountID(t *testing.T) {
 	_, err = WorkflowGetTool{}.Call(workflowAccountsContext("user-1"), core.NBToolCallRequest{Arguments: map[string]any{"id": "wf-b", "account_id": "acct-b"}})
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "pass its account_id", "a call that named the account gets the plain error")
+}
+
+func TestWorkflowCallsStayOnOwnAccountWhenCrossAccountIsOff(t *testing.T) {
+	stubCrossAccount(t, false)
+	ctx := newTriageToolContext("acc-1")
+	_, err := workflowCallAccount(ctx, core.NBToolCallRequest{Arguments: map[string]any{"account_id": "acc-2"}})
+	require.ErrorIs(t, err, common.ErrCrossAccountDisabled)
+	id, err := workflowCallAccount(ctx, core.NBToolCallRequest{Arguments: map[string]any{}})
+	require.NoError(t, err)
+	require.Equal(t, "acc-1", id)
+	groups, total, problem := otherWorkflowAccounts(ctx, "/workflows", nil)
+	require.Empty(t, groups, "other accounts' automations are not listed")
+	require.Zero(t, total)
+	require.Empty(t, problem)
 }

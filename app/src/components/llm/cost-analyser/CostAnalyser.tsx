@@ -11,6 +11,7 @@
  */
 import * as React from 'react';
 import { useRouter } from 'next/router';
+import dayjs from 'dayjs';
 import { Box, CircularProgress } from '@mui/material';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import ForumOutlinedIcon from '@mui/icons-material/ForumOutlined';
@@ -46,6 +47,10 @@ interface CostAnalyserProps {
 
 const DAY_MS = 86_400_000;
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/** "Oct 19 – Oct 25" (or "Oct 19" for a single day) for the way-back button. */
+const fmtRangeLabel = (startDate: string, endDate: string) =>
+  startDate === endDate ? dayjs(startDate).format('MMM D') : `${dayjs(startDate).format('MMM D')} – ${dayjs(endDate).format('MMM D')}`;
 
 /** "Today" anchor for the date presets — the real current date. */
 function anchorToday(): string {
@@ -100,6 +105,10 @@ export function CostAnalyser({ accountId }: CostAnalyserProps) {
   // only seeds from props on mount. A click on the picker's own shortcuts leaves
   // this untouched, so their labels stay put.
   const [dateResetNonce, setDateResetNonce] = React.useState(0);
+  // The range a cost-over-time bar click drilled in from, so the chart can offer
+  // a way back to it. Stays on the first range across repeated drills; cleared
+  // once the range is changed any other way (picker, Reset).
+  const [drillBase, setDrillBase] = React.useState<{ startDate: string; endDate: string } | null>(null);
   // hasAiCostReportAccess mirrors the same AI_COST_REPORT flag the daily Slack
   // digest cron checks per tenant (llm-server's RunAiCostDailyDigest) — it
   // gates the *data* (the real CostReportView), not the tab's visibility. The
@@ -173,7 +182,14 @@ export function CostAnalyser({ accountId }: CostAnalyserProps) {
   const effectiveAccountId = selectedAccountId || accountId;
 
   const patch = (p: Partial<CostFilters>) => setFilters((f) => ({ ...f, ...p }));
+  // A range picked from the filter bar is the user's own choice, so there is no
+  // drill-in left to go back from.
+  const patchFromFilterBar = (p: Partial<CostFilters>) => {
+    if ('startDate' in p || 'endDate' in p) setDrillBase(null);
+    patch(p);
+  };
   const reset = () => {
+    setDrillBase(null);
     setFilters(defaultFilters());
     setSelectedAccountId('');
     // Every other control is driven by `filters`, so it clears with the state
@@ -268,7 +284,7 @@ export function CostAnalyser({ accountId }: CostAnalyserProps) {
       {tab !== 'critiques' && tab !== 'cost-report' && (
         <FilterBar
           filters={filters}
-          onChange={patch}
+          onChange={patchFromFilterBar}
           onReset={reset}
           options={usageFilters}
           accountId={selectedAccountId}
@@ -336,9 +352,22 @@ export function CostAnalyser({ accountId }: CostAnalyserProps) {
                     onSelectModel={(model) => patch({ models: [model] })}
                     onSelectSource={(source) => patch({ sources: [source] })}
                     onSelectPeriod={(startDate, endDate) => {
+                      setDrillBase((base) => base ?? { startDate: filters.startDate, endDate: filters.endDate });
                       patch({ startDate, endDate });
                       setDateResetNonce((n) => n + 1);
                     }}
+                    periodReset={
+                      drillBase
+                        ? {
+                            label: `Back to ${fmtRangeLabel(drillBase.startDate, drillBase.endDate)}`,
+                            onReset: () => {
+                              patch(drillBase);
+                              setDrillBase(null);
+                              setDateResetNonce((n) => n + 1);
+                            },
+                          }
+                        : undefined
+                    }
                   />
                 ))}
               {tab === 'conversations' && (

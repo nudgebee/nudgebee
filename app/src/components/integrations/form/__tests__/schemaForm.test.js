@@ -7,6 +7,8 @@ import {
   buildProbeConfigValues,
   hasSavedConfigValue,
   savedConfigFlags,
+  autogenValue,
+  autogenFormValues,
 } from '../schemaForm';
 import { ENCRYPTED_MASK } from '@api1/integrations/helpers';
 
@@ -177,5 +179,19 @@ describe('saved config values', () => {
     expect(hasSavedConfigValue({ integration_config_values: { password: 'x' } }, 'password')).toBe(true);
     expect(hasSavedConfigValue({ integration_config_values: { password: '' } }, 'password')).toBe(false);
     expect(hasSavedConfigValue(null, 'password')).toBe(false);
+  });
+});
+
+describe('autogenFormValues', () => {
+  it('sends values as strings and an untyped secret blank', () => {
+    const config = { properties: { password: { is_encrypted: true }, url: {} } };
+    expect(autogenFormValues(config, { url: 'https://x', password: ENCRYPTED_MASK, tls: true }, ['url', 'password', 'tls', 'missing'])).toEqual({
+      url: 'https://x',
+      password: '',
+      tls: 'true',
+      missing: '',
+    });
+    expect(autogenValue({ is_encrypted: true }, 'typed-secret')).toBe('typed-secret');
+    expect(autogenValue({}, ENCRYPTED_MASK)).toBe(ENCRYPTED_MASK);
   });
 });

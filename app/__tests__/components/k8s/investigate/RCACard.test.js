@@ -1,6 +1,6 @@
 import React from 'react';
 import dayjs from 'dayjs';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import apiKubernetes from '@api1/kubernetes';
 import RCACard, { RCAReport } from '@components/k8s/investigate/cards/RCACard';
 import { formatClockCompact } from '@shared/format/Datetime';
@@ -8,6 +8,17 @@ import { formatClockCompact } from '@shared/format/Datetime';
 jest.mock('@api1/kubernetes', () => ({
   __esModule: true,
   default: { generateRCA: jest.fn() },
+}));
+
+const mockSaveAs = jest.fn();
+jest.mock('file-saver', () => ({
+  saveAs: (...args) => mockSaveAs(...args),
+}));
+
+const mockPrintPostmortem = jest.fn();
+jest.mock('@components/k8s/investigate/cards/postmortemPdf', () => ({
+  ...jest.requireActual('@components/k8s/investigate/cards/postmortemPdf'),
+  printPostmortem: (...args) => mockPrintPostmortem(...args),
 }));
 
 jest.mock('@shared/viewers/MarkDowns', () => ({
@@ -74,7 +85,7 @@ describe('RCA version selection', () => {
     apiKubernetes.generateRCA.mockClear();
     const regenerate = jest.fn();
     render(<RCAReport data={data} onRegenerate={regenerate} eventId='event' />);
-    fireEvent.click(screen.getByLabelText('RCA version'));
+    fireEvent.click(screen.getByRole('button', { name: /^Version/ }));
     fireEvent.click(screen.getByText(formatClockCompact(earlier)));
     expect(screen.getByTestId('markdown-data')).toHaveTextContent('old report');
     expect(screen.queryByTestId('rca-regenerate-btn')).not.toBeInTheDocument();
@@ -84,35 +95,48 @@ describe('RCA version selection', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     fireEvent.click(screen.getByTestId('rca-copy-btn'));
     expect(writeText).toHaveBeenCalledWith('old report');
-    const createObjectURL = jest.fn().mockReturnValue('blob:report');
-    const revokeObjectURL = jest.fn();
-    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
-    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL });
-    const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-    fireEvent.click(screen.getByTestId('rca-download-btn'));
-    expect(createObjectURL).toHaveBeenCalledTimes(1);
-    const blob = createObjectURL.mock.calls[0][0];
+    mockSaveAs.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
+    const [blob, fileName] = mockSaveAs.mock.calls[0];
+    expect(fileName).toBe('postmortem-event.md');
     const downloaded = await new Promise((resolve) => {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result);
       reader.readAsText(blob);
     });
     expect(downloaded).toBe('old report');
-    expect(click).toHaveBeenCalledTimes(1);
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:report');
-    click.mockRestore();
     expect(apiKubernetes.generateRCA).not.toHaveBeenCalled();
     expect(regenerate).not.toHaveBeenCalled();
   });
+  it('saves the selected report as a PDF, named after its date', () => {
+    render(<RCAReport data={data} eventId='event' />);
+    fireEvent.click(screen.getByRole('button', { name: /^Version/ }));
+    fireEvent.click(screen.getByText(formatClockCompact(earlier)));
+    mockPrintPostmortem.mockClear();
+    fireEvent.click(screen.getByTestId('rca-pdf-btn'));
+    expect(mockPrintPostmortem).toHaveBeenCalledWith('old report', `postmortem-${dayjs(earlier).format('YYYY-MM-DD')}`);
+  });
   it.each([undefined, [], [data.rca_versions[0]]])('keeps the version control visible when history is unavailable (%j)', (rca_versions) => {
     render(<RCAReport data={{ ...data, rca_versions }} />);
-    expect(screen.getByLabelText('RCA version')).toBeDisabled();
-    expect(screen.getByText('History unavailable')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Version/ })).toBeDisabled();
+    expect(screen.queryByText('History unavailable')).not.toBeInTheDocument();
     expect(screen.getByTestId('markdown-data')).toHaveTextContent('new report');
+  });
+  it.each([
+    ['account', 'Account format'],
+    ['rule', 'Rule format'],
+  ])('names a %s format, which explains a different layout', (format_source, text) => {
+    render(<RCAReport data={{ ...data, format_source }} />);
+    expect(screen.getByText(new RegExp(text))).toBeInTheDocument();
+  });
+  it('says nothing about the default format', () => {
+    render(<RCAReport data={{ ...data, format_source: 'default' }} />);
+    expect(screen.queryByText(/format/)).not.toBeInTheDocument();
   });
   it('allows selecting a single historical version when the latest report is separate', () => {
     render(<RCAReport data={{ ...data, rca_versions: [data.rca_versions[1]] }} />);
-    fireEvent.click(screen.getByLabelText('RCA version'));
+    fireEvent.click(screen.getByRole('button', { name: /^Version/ }));
     fireEvent.click(screen.getByText(formatClockCompact(earlier)));
     expect(screen.getByTestId('markdown-data')).toHaveTextContent('old report');
   });

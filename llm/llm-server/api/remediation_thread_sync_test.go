@@ -108,8 +108,10 @@ func TestThreadOptionsWhilePicking(t *testing.T) {
 	assert.NotContains(t, options.Text, "remediation:", "no per-step Run token any more")
 }
 
-// An option names what it is and what it gives up in one short line: a mitigation buys time, its trade-off said; a
-// long command or cause is cut, never shown behind Slack's "Show more"; a deployment-source change says so.
+// An option names what it is and what it gives up: a mitigation buys time, its trade-off said; the cause and a
+// command show in full, even past what fits before Slack's "Show more" — never cut short; a deployment-source
+// change says so. Only a field that would break out of its own single-line syntax (a title, a command in
+// backticks) keeps to its first line.
 func TestThreadOptionLines(t *testing.T) {
 	view := threadView()
 	view.Loop.OptionRepos = nil // the chart's repository is not known for the workload
@@ -122,12 +124,13 @@ func TestThreadOptionLines(t *testing.T) {
 			RequiredChange: &RequiredChange{Where: "deployment_source", Target: "charts/kafka/values.yaml", Change: "set resources.limits.memory to 2Gi"}},
 	}
 	options := optionsOf(t, view)
-	assert.Equal(t, "### Fix options · v2\n**Root cause:** The kafka container's memory limit is too low.", options.Text)
+	assert.Equal(t, "### Fix options · v2\n**Root cause:** The kafka container's memory limit is too low.\n"+
+		"It is set to 512Mi while the broker needs 1.2Gi.", options.Text, "the full cause, not just its first line")
 	require.Len(t, options.Sections, 2)
 	first := options.Sections[0].Text
-	assert.True(t, strings.HasPrefix(first, "**1 · Increase Kafka container memory** · _buys time_\n`kubectl set resources deployment/kafka"), first)
-	assert.True(t, strings.HasSuffix(first, " · Heads-up: Argo CD reverts it on the next sync"), first)
-	assert.Less(t, len(first), 500, "one short line")
+	assert.Equal(t, "**1 · Increase Kafka container memory** · _buys time_\n"+
+		"`kubectl set resources deployment/kafka -n demo --limits=memory=2Gi "+strings.TrimSpace(strings.Repeat("--x=y ", 60))+"` · "+
+		"Heads-up: Argo CD reverts it on the next sync", first, "the full command, not cut short")
 	assert.Equal(t, "**2 · Raise the limit in the chart** · _change in the deployment source_\nset resources.limits.memory to 2Gi in charts/kafka/values.yaml", options.Sections[1].Text)
 	assert.Equal(t, "Choose the repo in NudgeBee", options.Sections[1].Button.Label, "a chart change with no repository known: chosen on the tab")
 }

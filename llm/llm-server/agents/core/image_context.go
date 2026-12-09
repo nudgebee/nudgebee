@@ -158,8 +158,12 @@ func ExtractImageContext(ctx *security.RequestContext, request NBAgentRequest) s
 	// this call failed, or the model didn't follow the numbered format.
 	saveImageDescriptions(ctx, request, perImageDescriptions)
 
-	return request.Query + "\n\n[Attached image context: " + extracted + "]"
+	return request.Query + ImageContextMarker + extracted + "]"
 }
+
+// ImageContextMarker starts the image description appended to a query; text
+// from it on is not the person's own words.
+const ImageContextMarker = "\n\n[Attached image context: "
 
 // summaryTagRe / descriptionsTagRe extract the two sections of the structured
 // response requested by imageContextExtractionPrompt. numberedLineRe splits

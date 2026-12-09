@@ -85,6 +85,21 @@ func TestComposeDetailedResponseAffectedComponentsComeFromEventColumns(t *testin
 	assert.Contains(t, got, "- **Source:** `prometheus`")
 }
 
+func TestComposeDetailedResponseNamesACloudAccountAsAnAccount(t *testing.T) {
+	// A service spend anomaly: the subject is the billing service, and the
+	// namespace column carries the cloud account it belongs to.
+	ev := events.Event{
+		SubjectType:      "cloud_account",
+		SubjectName:      "Networking",
+		SubjectNamespace: "gcp-dev - project-a",
+		Source:           "anomaly",
+	}
+	got := composeDetailedResponse("### Causality Chain\n- Root Cause: NAT egress rose.", "", "", ev)
+
+	assert.Contains(t, got, "- **Account:** `gcp-dev - project-a`")
+	assert.NotContains(t, got, "**Namespace:**", "a cloud account is not a Kubernetes namespace")
+}
+
 func TestComposeDetailedResponseDoesNotRestateTheResourceTheInvestigationNamed(t *testing.T) {
 	// testInvestigation opens with its own Event Summary naming the PVC; repeating
 	// it in a second facts block is the duplication this stage exists to avoid.

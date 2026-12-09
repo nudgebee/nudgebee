@@ -33,6 +33,7 @@ import { TicketsIcon, infoIcon } from '@assets';
 import ticketsApi from '@api1/tickets';
 import TicketCreatePopupForm from '@components/tickets/TicketCreatePopupForm';
 import EventClassifyModal, { type ClassifyUpdate } from '@components/events/EventClassifyModal';
+import RecordOnlyChip from '@components/events/RecordOnlyChip';
 import { toast as snackbar } from '@ui/Toast';
 import TriageScore from '@shared/widgets/TriageScore';
 import WorkflowIcon from '@assets/WorkflowIcon';
@@ -41,7 +42,8 @@ import TicketLink from '@shared/links/TicketLink';
 import { TRIAGE_SCORE_INFO, getTriageStatusTooltip } from '@api1/triage';
 import SafeIcon from '@shared/icons/SafeIcon';
 
-const TABLE_COLUMNS = [
+// The Triage Status tooltip links to this account's own Triage Rules tab (where Create Rule lives).
+const getTableColumns = (accountId?: string) => [
   {
     name: 'Triage Score',
     width: '9%',
@@ -76,7 +78,7 @@ const TABLE_COLUMNS = [
         title='Triage Status'
         desc="Your team's response to this issue. Update it as you investigate, escalate, or resolve. To handle matching issues automatically, go to"
         linkText='Triage Rules →'
-        linkUrl='/troubleshoot#all-events/triage-rules'
+        linkUrl={accountId ? `/cloud-account/details/${accountId}#events/triage-rules` : '/troubleshoot#all-events/triage-rules'}
         placement='top'
       >
         <Box component='span' sx={{ cursor: 'default', display: 'inline-flex', alignItems: 'center', gap: ds.space[1] }}>
@@ -200,7 +202,11 @@ const CloudAccountEvents = (props: {
   const { severityFilterType, eventNamesFilter, sourceFilter, statusFilter, nbStatusFilter } = useEventCloudFilter(
     props.accountId as string,
     { subjectNamespace: props?.serviceName },
-    { startTime: new Date(selectedDateRange.startDate).toISOString(), endTime: new Date(selectedDateRange.endDate).toISOString() }
+    {
+      startTime: new Date(selectedDateRange.startDate).toISOString(),
+      endTime: new Date(selectedDateRange.endDate).toISOString(),
+      timeColumn: 'starts_at',
+    }
   );
 
   const [selectedNbStatus, setSelectedNbStatus] = useState<Array<{ value: string }>>([]);
@@ -424,7 +430,10 @@ const CloudAccountEvents = (props: {
     rowData.push({
       component: (
         <Box sx={{ minWidth: ds.space.mul(0, 60) }}>
-          <Text showAutoEllipsis value={subjectName} />
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2] }}>
+            <Text showAutoEllipsis value={subjectName} />
+            <RecordOnlyChip event={item} />
+          </Box>
           {item.subject_namespace && <Text value={`service: ${item.subject_namespace}`} secondaryText />}
         </Box>
       ),
@@ -827,7 +836,7 @@ const CloudAccountEvents = (props: {
         <ListingLayout.Body>
           <CustomTable
             id={cloudAccountEventsTable}
-            headers={TABLE_COLUMNS}
+            headers={getTableColumns(props.accountId)}
             tableData={events}
             rowsPerPage={rowsPerPage}
             onPageChange={changePage}

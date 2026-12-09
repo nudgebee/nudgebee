@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nudgebee/llm/config"
 	"nudgebee/llm/events"
 	"nudgebee/llm/security"
 	toolcore "nudgebee/llm/tools/core"
@@ -210,4 +211,52 @@ func TestDropCallerApprovalsInAlertChat(t *testing.T) {
 		dropCallerApprovalsInAlertChat(ctx, "acc", tc.session, cfg)
 		assert.Equal(t, tc.dropped, cfg.ToolConfirmations == nil, tc.name)
 	}
+}
+
+// windowedHistoryDao returns at most k of its rows, newest first, like the
+// real query's ORDER BY created_at DESC LIMIT k.
+type windowedHistoryDao struct {
+	IConversationDao
+	rows []map[string]string // oldest first
+}
+
+func (d *windowedHistoryDao) LoadConversationMessages(_, _, _ string, _ MessageType, k int) ([]map[string]string, error) {
+	out := []map[string]string{}
+	for i := len(d.rows) - 1; i >= 0 && len(out) < k; i-- {
+		out = append(out, d.rows[i])
+	}
+	return out, nil
+}
+
+// A history longer than the window says earlier messages were left out, and
+// still shows only the window (#40199); one that fits gets no note.
+func TestGetExistingHistory_MarksOmittedEarlierMessages(t *testing.T) {
+	original := GetConversationDao()
+	defer SetConversationDao(original)
+	prevWindow := config.Config.ConversationHistoryWindowSize
+	defer func() { config.Config.ConversationHistoryWindowSize = prevWindow }()
+	config.Config.ConversationHistoryWindowSize = 2
+
+	contents := func(rows []map[string]string) []string {
+		SetConversationDao(&windowedHistoryDao{rows: rows})
+		history, err := getExistingHistory(NBAgentRequest{ConversationId: "conv", MessageId: "current"}, security.NewRequestContextForSuperAdmin())
+		require.NoError(t, err)
+		var texts []string
+		for _, f := range history {
+			msgs, err := f.FormatMessages(map[string]any{})
+			require.NoError(t, err)
+			for _, m := range msgs {
+				texts = append(texts, m.GetContent())
+			}
+		}
+		return texts
+	}
+	turn := func(id string) map[string]string {
+		return map[string]string{"id": id, "role": "human", "message_type": "generation", "content": id + "?", "response": id + "!"}
+	}
+
+	assert.Equal(t, []string{olderHistoryOmittedNote, "t2?", "t2!", "t3?", "t3!"},
+		contents([]map[string]string{turn("t1"), turn("t2"), turn("t3")}))
+	assert.Equal(t, []string{"t2?", "t2!", "t3?", "t3!"},
+		contents([]map[string]string{turn("t2"), turn("t3")}))
 }

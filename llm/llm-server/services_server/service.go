@@ -1365,6 +1365,7 @@ func QueryMetrics(ctx security.RequestContext, req core.ObservabilityMetricsQuer
 				"start_time":      req.StartTime,
 				"end_time":        req.EndTime,
 				"step_interval":   req.StepInterval,
+				"instant":         req.Instant,
 				"request":         req.Request,
 			},
 		},

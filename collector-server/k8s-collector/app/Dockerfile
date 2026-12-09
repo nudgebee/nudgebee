@@ -1,30 +1,47 @@
-# Base image. OSS installs use the public GHCR mirror of our internal
-# Python base (Alpine + uv + native build deps preinstalled). EE deploys
-# override PYTHON_BASE to their internal registry via --build-arg.
-ARG PYTHON_BASE=ghcr.io/nudgebee/nudgebee-python:3.12
-FROM ${PYTHON_BASE} AS python-base
+# k8s-collector on Red Hat UBI 9 for the OpenShift / Red Hat container certification (#40411).
+#
+# Built straight on ubi9/python-312-minimal, with no shared Python base image: the service needs
+# only Python 3.12 and prebuilt wheels, installed from the committed poetry.lock so a
+# build gets exactly what CI tested. rag-server and ml-k8s-server were moved the same way.
+# The Alpine extras the old image added (libsodium-dev, cython, pgbadger) are not used by
+# the code or needed by any locked dependency, so they are not carried over.
+#
+# Build with the repo root as a named context so the licence can be copied in:
+#   docker build --build-context repo=<repo root> .
+FROM registry.access.redhat.com/ubi9/python-312-minimal AS builder
 
-# Stage 1: builder-base to install dependencies
-FROM python-base AS builder-base
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    POETRY_NO_INTERACTION=1 \
+    POETRY_VIRTUALENVS_CREATE=false \
+    POETRY_CACHE_DIR=/tmp/poetry-cache
 
-# Add only additional packages if needed (optional)
-RUN apk add --no-cache libsodium-dev cython libexpat pgbadger
+USER 0
+# A few locked deps (e.g. lz4) ship no aarch64 wheel and are built from source on arm64;
+# the minimal image has no compiler. The builder stage is discarded, so this never ships.
+RUN microdnf -y install gcc python3.12-devel \
+    && microdnf clean all && rm -rf /var/cache/dnf /var/cache/yum
 
-# Set up build directory
+# Poetry lives in its own venv so it (and its dependencies) never end up in /opt/app-root,
+# which is what the final stage copies. VIRTUAL_ENV points it at the app venv to install into.
+RUN python -m venv /opt/poetry && /opt/poetry/bin/pip install "poetry>=2,<3"
+
 WORKDIR /opt/pysetup
 COPY poetry.lock pyproject.toml ./
 
-# Install dependencies in a virtual environment.
-# Create the venv with --without-pip: uv (not pip) resolves and installs our
-# deps and does not need pip in the target venv, so seeding pip/setuptools/wheel
-# only adds vulnerable binaries that trivy flags (pip 25.0.1 CVEs) plus image
-# weight. Omitting them eliminates the pip CVEs at the root.
-RUN --mount=type=cache,target=/root/.cache/uv \
-    python -m venv --without-pip /opt/pysetup/.venv && \
-    uv pip install --requirements pyproject.toml
+# --no-root: the app source is copied in the final stage. Main group only; the dev group
+# (black, mypy, pytest) stays out of the image. POETRY_CACHE_DIR is pinned to the cache
+# mount so downloaded wheels are not baked into a layer.
+RUN --mount=type=cache,target=/tmp/poetry-cache \
+    set -e; \
+    export VIRTUAL_ENV=/opt/app-root; \
+    for i in 1 2 3; do \
+        if /opt/poetry/bin/poetry install --no-root --only main; then exit 0; fi; \
+        echo "poetry install attempt $i failed, retrying in $((i*5))s"; sleep $((i*5)); \
+    done; exit 1
 
-# Stage 2: production
-FROM python-base AS production
+FROM registry.access.redhat.com/ubi9/python-312-minimal AS production
 ARG IMAGE_VERSION=0.0.0
 ARG IMAGE_RELEASE=1
 LABEL name="nudgebee-k8s-collector" \
@@ -35,33 +52,39 @@ LABEL name="nudgebee-k8s-collector" \
       summary="Nudgebee Kubernetes collector" \
       description="Receives and processes Kubernetes cluster data sent by Nudgebee agents."
 
-# The pinned nudgebee-python base is rebuilt infrequently, so its Alpine OS
-# packages drift behind security patches (openssl/libcrypto3/libssl3, musl,
-# zlib, nghttp2 CVEs). Refresh them at build time. The proper root-cause fix is
-# a base-image rebuild + tag bump (publish workflow lives in nudgebee-infra).
-# Bumping OS_PKG_EPOCH changes this layer's cache key so the registry cache
-# can't serve a stale package layer (same convention as api-server/services).
+USER 0
+# Bumping OS_PKG_EPOCH (ISO week) changes this layer's cache key so the registry cache
+# can't serve a stale package layer (same convention as api-server/services). A full
+# upgrade rather than --security: Red Hat publishes some fixed RPMs (brotli, libX11,
+# python3-urllib3) before attaching an advisory to them, and --security skips those.
 ARG OS_PKG_EPOCH=2026-W44
-RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" && apk upgrade --no-cache
+RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
+    && microdnf -y upgrade --refresh \
+    && microdnf clean all && rm -rf /var/cache/dnf /var/cache/yum
 
-# Drop pip from the runtime image. Dependencies are installed with uv and
-# nothing calls pip at runtime, but pip vendors its own msgpack, urllib3 and
-# setuptools copies that Trivy flags (still unpatched in pip 26.2.2).
-RUN if python -m pip --version >/dev/null 2>&1; then python -m pip uninstall -y pip; fi
+COPY --from=repo LICENSE /licenses/LICENSE
+COPY --from=builder /opt/app-root /opt/app-root
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app
 
 # The production stage builds nothing, so remove the compilers the base preinstalls.
 # They are unused at runtime, and binutils carries scanner findings.
 RUN apk del --no-cache build-base gcc libc-dev musl-dev
 
 WORKDIR /app
-ENV PYTHONPATH=/app
-
-# Copy virtual environment from builder
-COPY --from=builder-base /opt/pysetup/.venv /opt/pysetup/.venv
-
 # Copy application code
 COPY . .
 
+# pip is a build tool and not needed at runtime (dependencies are installed with poetry);
+# it also vendors copies of urllib3, msgpack and setuptools that scanners flag. Run as root
+# so the removal can delete the files the builder installed. Group 0 + g=u so the image also
+# runs under an arbitrary UID (OpenShift restricted SCC).
+RUN pip uninstall -y pip \
+    && chgrp -R 0 /app && chmod -R g=u /app
+
+USER 1001
 EXPOSE 5000
 
 # Launch app using gunicorn.

@@ -34,6 +34,10 @@ jest.mock('@components/common/tour/tours', () => ({
     'test-tour': {
       steps: [{ element: '#tour-target', title: 't', description: 'd' }],
     },
+    'welcome-tour': {
+      welcome: { title: 'w', description: 'wd' },
+      steps: [{ element: '#tour-target', title: 't', description: 'd' }],
+    },
   },
   brandText: (s: string) => s,
 }));
@@ -48,6 +52,8 @@ function Harness() {
           synchronously, instead of falling through to its real 5s timer. */}
       <div id='tour-target' />
       <button onClick={() => start('test-tour')}>start</button>
+      <button onClick={() => start('welcome-tour')}>start welcome tour</button>
+      <button onClick={() => start('welcome-tour', { welcomeShown: true })}>start after welcome</button>
       <div data-testid='active'>{String(isActive)}</div>
     </div>
   );
@@ -99,5 +105,32 @@ describe('TourProvider — stop on Setup gate lock', () => {
     });
 
     expect(destroySpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('TourProvider — welcome card in the progress count', () => {
+  beforeEach(() => {
+    highlightSpy.mockClear();
+    mockUseSetupGate.mockReturnValue(gateValue(false));
+  });
+
+  const progressTextAfterClicking = async (label: string): Promise<string> => {
+    const { getByText } = render(
+      <TourProvider>
+        <Harness />
+      </TourProvider>
+    );
+    await act(async () => {
+      getByText(label).click();
+    });
+    return highlightSpy.mock.calls[0][0].popover.progressText;
+  };
+
+  it('starts at 1 of N when the caller skipped the welcome card (Guides catalog)', async () => {
+    expect(await progressTextAfterClicking('start welcome tour')).toContain('1 of 1');
+  });
+
+  it('counts the welcome card as step 1 when the caller showed it (first login)', async () => {
+    expect(await progressTextAfterClicking('start after welcome')).toContain('2 of 2');
   });
 });

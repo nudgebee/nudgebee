@@ -99,3 +99,24 @@ describe('FollowupSheet submit failure', () => {
     expect(onSubmitted).not.toHaveBeenCalled();
   });
 });
+
+describe('FollowupSheet long question with options', () => {
+  it('keeps every option outside the scrolling question so all stay in view (#36269)', () => {
+    const followup = {
+      response: {
+        ...baseFollowup.response,
+        message_config: JSON.stringify({
+          question: `Here's my plan for building your automation:\n\n${'step\n'.repeat(80)}\nWould you like to approve this plan or request changes?`,
+          followupType: 'single_select',
+          followupOptions: ['Approve and Build', 'Request Changes'],
+        }),
+      },
+    };
+    render(<FollowupSheet followup={followup} accountId='acct-1' conversationId='conv-1' />);
+
+    const optionsBox = screen.getByTestId('followup-options');
+    expect(screen.getByTestId('followup-question-scroll')).not.toContainElement(optionsBox);
+    expect(optionsBox).toHaveTextContent('Approve and Build');
+    expect(optionsBox).toHaveTextContent('Request Changes');
+  });
+});

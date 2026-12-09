@@ -1,5 +1,5 @@
 import { load } from 'js-yaml';
-import { buildAlertmanagerReceiverSnippet, buildWebhookBaseUrl, buildWebhookUrl, getWebhookToken } from '@lib/webhookUrl';
+import { buildAlertmanagerReceiverSnippet, buildScienceLogicSnippet, buildWebhookBaseUrl, buildWebhookUrl, getWebhookToken } from '@lib/webhookUrl';
 
 describe('getWebhookToken', () => {
   it('returns the token value from the config-values array', () => {
@@ -45,6 +45,7 @@ describe('buildWebhookUrl', () => {
     ['signoz_webhook', 'signoz'],
     ['event_webhook', 'event'],
     ['orion_webhook', 'orion'],
+    ['sciencelogic_webhook', 'sciencelogic'],
   ];
 
   it.each(cases)('derives the %s endpoint', (integrationName, endpoint) => {
@@ -113,5 +114,29 @@ describe('buildAlertmanagerReceiverSnippet', () => {
         webhook_configs: [{ url, send_resolved: true, http_config: { authorization: { type: 'Bearer', credentials: 'tok' } } }],
       },
     ]);
+  });
+});
+
+describe('buildScienceLogicSnippet', () => {
+  it('posts every field the parser reads, with the token in the Authorization header', () => {
+    const snippet = buildScienceLogicSnippet('https://nb.example/api/webhooks/sciencelogic', 'tok123');
+    expect(snippet).toContain('URL = "https://nb.example/api/webhooks/sciencelogic"');
+    expect(snippet).toContain('TOKEN = "tok123"');
+    expect(snippet).toContain('"Authorization": "Bearer " + TOKEN');
+    expect(snippet).not.toContain('?token=');
+    for (const field of [
+      'status',
+      'event_id',
+      'policy_id',
+      'policy_name',
+      'organization_id',
+      'entity_type',
+      'entity_id',
+      'entity_name',
+      'severity',
+    ]) {
+      expect(snippet).toContain(`"${field}": `);
+    }
+    expect(snippet).toContain('STATUS = "firing"');
   });
 });

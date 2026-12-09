@@ -134,23 +134,18 @@ GrantNote.propTypes = {
 
 const DEFAULT_COLUMNS = CLASSES.map((cls) => ({ cls, label: cls }));
 
-// Write and Execute require Read — each is disabled until Read is granted for
-// the module, and the editors tick Read with it and drop it with Read. A module
-// with no Read class has nothing to wait for, and a module whose classes are
-// separate rights (integration grants: manage vs use) does not couple them; a
-// prerequisite such a row needs is ticked by the editor instead. Execute is
-// coupled only when RPC actions back it: a run-time grant (k8s:Execute, checked
-// when an automation step runs) is meant to be held without Read.
+// Write and Execute require Read — the editors tick Read along with either and
+// drop it with Read. A module with no Read class has nothing to imply, and a
+// module whose classes are separate rights (integration grants: manage vs use)
+// does not couple them; a prerequisite such a row needs is ticked by the editor
+// instead. Execute is coupled only when RPC actions back it: a run-time grant
+// (k8s:Execute, checked when an automation step runs) is meant to be held
+// without Read.
 export const requiresRead = (entry, cls) =>
   !!entry &&
   !entry.independentClasses &&
   entry.classes.includes('Read') &&
   (cls === 'Write' || (cls === 'Execute' && (entry.actions?.Execute?.length ?? 0) > 0));
-
-// A box already ticked stays enabled, so a role saved before this rule (Execute
-// without Read) can still have the grant removed.
-const isCellDisabled = (entry, cls, selected) =>
-  requiresRead(entry, cls) && !selected.has(permKey(entry.module, 'Read')) && !selected.has(permKey(entry.module, cls));
 
 // `columns` orders and names the class columns ([{ cls, label, tip? }]); a scope
 // can say "Manage" where the grant is a Write, and `tip` explains the column in
@@ -173,7 +168,7 @@ export function PermissionMatrix({
   if (!entries.length) return <Text value={emptyMessage} />;
   // Wide enough for the longest column label on one line.
   const gridTemplateColumns = `1fr repeat(${columns.length}, ${onSetColumn ? '100px' : '90px'})`;
-  const columnTargets = (cls) => entries.filter((e) => e.classes.includes(cls) && !isCellDisabled(e, cls, selected)).map((e) => e.module);
+  const columnTargets = (cls) => entries.filter((e) => e.classes.includes(cls)).map((e) => e.module);
   const rowSx = {
     display: 'grid',
     gridTemplateColumns,
@@ -268,12 +263,10 @@ export function PermissionMatrix({
           {columns.map(({ cls: c, label }) => {
             const grantActions = entry.actions?.[c] ?? [];
             const note = entry.notes?.[c];
-            const disabled = isCellDisabled(entry, c, selected);
             const checkbox = (
               <Checkbox
                 checked={selected.has(permKey(entry.module, c))}
                 onChange={() => toggle(entry.module, c)}
-                disabled={disabled}
                 // The module name is only in the row's first cell, so without an
                 // explicit name every checkbox in the grid announces as an
                 // unnamed "checkbox" to a screen reader.

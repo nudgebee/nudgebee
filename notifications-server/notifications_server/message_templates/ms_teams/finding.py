@@ -37,13 +37,6 @@ def get_adaptive_card_template(parameters):
     }
 
 
-def get_attachment_body():
-    return {
-        "type": "Media",
-        "sources": [{"mimeType": "application/pdf", "url": "https://example.com/path/to/your/file.pdf"}],
-    }
-
-
 def add_filtered_evidences_teams(evidence_list, data: dict):
     for key in DEFAULT_EVIDENCES:
         if key in data and data[key] is not None:
