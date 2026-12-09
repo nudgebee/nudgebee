@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 FROM ghcr.io/nudgebee/golang:1.27.3 AS build-stage
 
 # Use the builder image's bundled Go toolchain, never an auto-downloaded one.
@@ -45,7 +44,7 @@ LABEL name="nudgebee-services" \
 # diff; bump it when the Trivy scan flags a stale package.
 # git-core is enough: the adapters only clone/fetch over https (token in the URL),
 # never over ssh (proxy_ssh_command goes through the ssh proxy, not a local ssh).
-ARG OS_PKG_EPOCH=2026-W44
+ARG OS_PKG_EPOCH=2026-W47
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
     && microdnf -y upgrade --refresh --nodocs \
     && microdnf -y install --nodocs --setopt=install_weak_deps=0 git-core graphviz \

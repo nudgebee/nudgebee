@@ -25,12 +25,11 @@ ARG RUNTIME_BASE=llm-base
 # depending on which execution path served the call.
 FROM ghcr.io/nudgebee/golang:1.27.3 AS gh-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
-RUN go install github.com/cli/cli/v2/cmd/gh@v2.103.3
-
-# glab v1.122+ requires Go 1.27, so it is built on the 1.27 builder (same pin as
-# code-analysis's glab-builder stage).
-FROM ghcr.io/nudgebee/golang:1.27.3 AS glab-builder
-ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+RUN git clone --depth 1 --branch v2.103.3 https://github.com/cli/cli.git /tmp/gh-src \
+    && cd /tmp/gh-src \
+    && go get golang.org/x/net@v0.62.0 \
+    && go build -trimpath -ldflags="-s -w -X github.com/cli/cli/v2/internal/build.Version=v2.103.3" -o /go/bin/gh ./cmd/gh \
+    && rm -rf /tmp/gh-src
 RUN go install gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0
 
 # --- Base: chroot with packages and the browser ---
@@ -86,8 +85,7 @@ RUN case "${TARGETARCH}" in \
 FROM registry.access.redhat.com/ubi9/ubi-micro AS llm-base
 ENV HOME=/opt/nb-home LANG=C.UTF-8
 COPY --from=rootfs-builder /rootfs/ /
-COPY --from=gh-builder /go/bin/gh /usr/bin/
-COPY --from=glab-builder /go/bin/glab /usr/bin/
+COPY --from=gh-builder /go/bin/gh /go/bin/glab /usr/bin/
 COPY --from=rootfs-builder /opt/nb-home /opt/nb-home
 COPY --from=rootfs-builder /opt/chrome /opt/chrome
 COPY --from=rootfs-builder /usr/local/bin/tini /usr/local/bin/tini

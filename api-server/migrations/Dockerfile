@@ -56,13 +56,15 @@ ENV TZ=Etc/UTC
 #     nudgebee.atlas_schema_revisions) before handing off to atlas
 # bash runs the script; curl (curl-minimal in the base) does the services-server /
 # RabbitMQ health probes; ca-certificates/tzdata cover TLS + timezone; gawk is the
-# awk run-migrations.sh calls. python3 runs the search_path checks in
-# run-migrations.sh. Stdlib only, no pip or venv.
+# awk run-migrations.sh calls. The atlas binary is static, so it needs nothing from the base.
+# python3 runs detect_migration_gap.py, the pre-cutover check that blocks
+# `atlas migrate set` from stamping a silently-skipped migration as applied.
+# Stdlib only -- no pip, no venv, no requirements file.
 # OS-package cache-bust: bumping OS_PKG_EPOCH (ISO week) changes this layer's
 # cache key so BuildKit re-runs the upgrade and pulls current security patches --
 # a registry cache otherwise serves a stale package layer forever.
 # Committed (not a build-arg) so each refresh is a reviewable, revertable diff.
-ARG OS_PKG_EPOCH=2026-W48
+ARG OS_PKG_EPOCH=2026-W44
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" && \
     microdnf -y upgrade --refresh --nodocs && \
     microdnf -y install --nodocs --setopt=install_weak_deps=0 bash postgresql python3 ca-certificates tzdata gawk sed && \

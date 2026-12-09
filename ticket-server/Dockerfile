@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 FROM ghcr.io/nudgebee/golang:1.27.3-alpine AS build-stage
 
 # Use the builder image's bundled Go toolchain, never an auto-downloaded one.

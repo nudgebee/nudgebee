@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 # rag-server on Red Hat UBI 9 for the OpenShift / Red Hat container certification (#40411).
 #
 # Built straight on ubi9/python-312-minimal with uv, with no conda and no shared ML base image:

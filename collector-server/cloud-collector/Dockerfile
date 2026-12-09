@@ -12,7 +12,7 @@ FROM ghcr.io/nudgebee/golang:1.27.3-alpine AS build-stage
 # Use the builder image's bundled Go toolchain, never an auto-downloaded one.
 # GOTOOLCHAIN=local guarantees the compile uses whatever go the base image ships
 # (currently 1.27.3) and future-proofs a base bump: raising the builder to
-# golang:1.26.7-alpine automatically compiles with 1.26.7 — with a hardcoded
+# golang:1.27.4-alpine automatically compiles with 1.27.4 — with a hardcoded
 # version this line would silently download and reuse the old toolchain. It also
 # gives the `go build` layer a distinct cache key so edge.yaml's registry cache
 # (mode=max) can't reuse a layer compiled by an older toolchain — the cause of
@@ -60,7 +60,7 @@ WORKDIR /app
 # W44 pulls ca-certificates 20261020, which drops the distrusted emSign ECC Root CA - G3.
 # microdnf has no --security flag, so this is a full upgrade. The base leaves USER 1001,
 # so switch to root for the upgrade and back below.
-ARG OS_PKG_EPOCH=2026-W44
+ARG OS_PKG_EPOCH=2026-W47
 USER 0
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
     && microdnf -y upgrade --refresh \

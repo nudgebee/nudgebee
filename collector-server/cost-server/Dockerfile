@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 # Upstream github.com/opencost/opencost is public, so no GOPRIVATE/token is needed.
 FROM ghcr.io/nudgebee/golang:1.27.3-alpine AS build-stage
 
