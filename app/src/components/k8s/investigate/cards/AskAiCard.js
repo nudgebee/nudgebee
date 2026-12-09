@@ -16,10 +16,11 @@ import { describeAnalysisStage } from '@components/k8s/investigate/analysisStage
 import { ds } from 'src/utils/colors';
 import { ANNOTATIONS } from '@lib/annotationKeys';
 import { getAssistantLabel, getNubiIconUrl } from '@hooks/useTenantBranding';
-import { remediationLinkText, splitAtNextSteps } from '@components/k8s/investigate/remediationLink';
+import { remediationLinkText } from '@components/k8s/investigate/remediationLink';
 import { hasFeatureAccess, hasWriteAccess } from '@lib/auth';
 import SimpleDiffViewer from '@shared/viewers/SimpleDiffViewer';
 import EventRaisePrPanel from './EventRaisePrPanel';
+import ReportSections from './ReportSections';
 import { FiArrowRight } from 'react-icons/fi';
 import { useConversationSuggestions } from '@hooks/useConversationSuggestions';
 import { safeJSONParse } from '@utils/common';
@@ -1463,30 +1464,20 @@ class AskAiCard {
                             };
                             const content = cleanContent(activeSection.content);
                             const linkText = activeSection.id === 'summary' ? remediationLinkText(remediationLink, getAssistantLabel()) : '';
-                            if (!linkText) {
-                              return <MarkDowns data={content} sx={markdownSx} onLinkClick={openCitation} />;
-                            }
-                            // The report's next steps, made runnable in the Remediation tab: one line just above its Next
-                            // Steps heading (at the top when the report has none). The report's text is not changed.
-                            const linkLine = (
-                              <Box sx={{ my: 'var(--ds-space-2)' }} data-testid='investigation-remediation-link'>
-                                <DsButton tone='link' size='xs' onClick={() => remediationLink?.open?.()}>
-                                  {linkText}
-                                </DsButton>
-                              </Box>
-                            );
-                            const parts = splitAtNextSteps(content);
-                            return parts ? (
-                              <>
-                                {parts.before.trim() ? <MarkDowns data={parts.before} sx={markdownSx} onLinkClick={openCitation} /> : null}
-                                {linkLine}
-                                <MarkDowns data={parts.after} sx={markdownSx} onLinkClick={openCitation} />
-                              </>
-                            ) : (
-                              <>
-                                {linkLine}
-                                <MarkDowns data={content} sx={markdownSx} onLinkClick={openCitation} />
-                              </>
+                            // The report's next steps, made runnable in the Remediation tab: one line by its Next Steps
+                            // heading (at the top when the report has none). The report's text is not changed.
+                            const remediationButton = linkText ? (
+                              <DsButton tone='link' size='xs' onClick={() => remediationLink?.open?.()}>
+                                {linkText}
+                              </DsButton>
+                            ) : null;
+                            return (
+                              <ReportSections
+                                content={content}
+                                markdownSx={markdownSx}
+                                onLinkClick={openCitation}
+                                remediationButton={remediationButton}
+                              />
                             );
                           })()}
                         </>
