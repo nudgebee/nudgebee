@@ -245,12 +245,12 @@ func init() {
 	viper.SetDefault("rabbit_mq_event_investigate_completed_queue", "runbook_server_event_investigate_completed")
 	viper.SetDefault("rabbit_mq_event_investigate_completed_routing_key", "llm_server_event_investigate_completed")
 
-	viper.SetDefault("LLM_SERVER_TOOL_SHELL_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.3.12")
+	viper.SetDefault("LLM_SERVER_TOOL_SHELL_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.3.14")
 	viper.SetDefault("SCRIPT_EXECUTOR_NODE_IMAGE", "node:22-alpine")
 	viper.SetDefault("SCRIPT_EXECUTOR_POWERSHELL_IMAGE", "mcr.microsoft.com/powershell:lts-alpine-3.17")
 	// nudgebee-debug ships a pinned gh; the GitHub CLI step runs in it with the
 	// customer's GitHub token, so it must stay a first-party, versioned image.
-	viper.SetDefault("SCRIPT_EXECUTOR_GITHUB_CLI_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.3.13")
+	viper.SetDefault("SCRIPT_EXECUTOR_GITHUB_CLI_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.3.14")
 
 	viper.SetDefault("notification_service_url", "http://notifications:8080")
 	viper.SetDefault("notification_server_token", "")
