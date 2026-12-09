@@ -120,6 +120,12 @@ RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
     && microdnf clean all && rm -rf /var/cache/yum /var/cache/dnf \
     && python3 -m pip install --no-cache-dir --upgrade pip
 
+# Upgrade the system-Python packages the CLIs and the gcloud SDK import (and that scanners flag):
+# cryptography for gcloud's service-account auth, certifi, urllib3 and setuptools (with vendored
+# jaraco.context and wheel). Carried over from the Alpine base; urllib3 takes the higher floor.
+RUN python3 -m pip install --no-cache-dir --break-system-packages --upgrade \
+    "cryptography>=48.0.1" "certifi>=2026.10.18" "urllib3>=2.8.0,<3" "setuptools>=84.2.1"
+
 COPY --from=tools /opt/aws-cli /opt/aws-cli
 COPY --from=tools /opt/azure-cli-venv /opt/azure-cli-venv
 COPY --from=tools /opt/azure-cli-extensions /opt/azure-cli-extensions
