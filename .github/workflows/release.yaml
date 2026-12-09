@@ -183,6 +183,8 @@ jobs:
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: ${{ matrix.context }}
+          # Dockerfiles copy LICENSE via `COPY --from=repo`; `repo` is the repo root.
+          build-contexts: repo=.
           push: true
           platforms: ${{ matrix.platform }}
           # Stamp the build identity into the app image. app/Dockerfile turns
