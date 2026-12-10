@@ -147,10 +147,10 @@ func TestEventInvestigationPrompt_ConciseWriting(t *testing.T) {
 		"Do not append \"(as of ...)\" notes":                      "values must not carry as-of notes",
 		"on its first mention only":                                "backticks only on first mention",
 		"Start with one or two plain sentences, before any bullet": "Quick Investigation must open with the short answer",
-		"put no numbers, identifiers or citations in it":           "the short answer must not repeat the numbers the bullets carry",
-		"never add a step to reach five":                           "the why chain must not be padded",
-		"provide one to three actionable next steps":               "next steps must be capped",
-		`Start directly with "### 📝 Event Summary"`:                "the answer must still open with the Event Summary heading",
+		"DO NOT include any numbers, identifiers or citations in these opening sentences": "the short answer must not repeat the numbers the bullets carry",
+		"never add a step to reach five":             "the why chain must not be padded",
+		"provide one to three actionable next steps": "next steps must be capped",
+		`Start directly with "### 📝 Event Summary"`:  "the answer must still open with the Event Summary heading",
 	} {
 		assert.Contains(t, rendered, phrase, why)
 	}
