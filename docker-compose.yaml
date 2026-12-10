@@ -494,6 +494,9 @@ services:
       NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-dev-nextauth-secret-changeme-32-characters}
       NEXTAUTH_DUMMY_CREDS_ENABLED: ${NEXTAUTH_DUMMY_CREDS_ENABLED:-true}
       NEXTAUTH_DUMMY_CREDS_PASSWORD: ${NEXTAUTH_DUMMY_CREDS_PASSWORD:-Test!24#5}
+      # Only the ingress nginx below sits in front of the app (the Helm chart
+      # has two proxies, the default). Read by lib/authAudit.ts.
+      AUTH_AUDIT_TRUSTED_PROXY_HOPS: "1"
 
   # ---------- Edge / Ingress (Nginx Reverse Proxy) ----------
   # Mirrors the enterprise Kubernetes Nginx sidecar/ingress routing:

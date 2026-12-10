@@ -764,6 +764,11 @@ func (s *Service) BuildGraphs(ctx *security.RequestContext, req *BuildRequest) (
 
 	if len(accounts) == 0 {
 		s.logger.Warn("no active accounts found for tenant", "tenant_id", req.TenantID)
+		// Nothing to build, but the graph may still hold accounts disabled since the
+		// last build. Retire them, and refresh the filter options they fed.
+		if req.SaveToDB && s.logRetiredInactiveAccounts(req.TenantID) > 0 {
+			s.refreshFilterOptionsCache(req.TenantID)
+		}
 		return &BuildResponse{
 			Success: false,
 			Error:   "no active accounts found for tenant",
@@ -1390,15 +1395,8 @@ func (s *Service) BuildGraphs(ctx *security.RequestContext, req *BuildRequest) (
 				"nodes_saved", nodesSaved,
 				"edges_saved", edgesSaved)
 
-			// Mark all nodes belonging to inactive accounts as inactive
-			inactiveAccountNodeCount, err := s.markNodesForInactiveAccounts(ctx, req.TenantID)
-			if err != nil {
-				s.logger.Error("failed to mark nodes for inactive accounts", "error", err)
-				// Don't fail the entire operation, just log the error
-			} else {
-				s.logger.Info("marked nodes for inactive accounts",
-					"inactive_account_node_count", inactiveAccountNodeCount)
-			}
+			// Mark all nodes and edges belonging to inactive accounts as inactive
+			s.logRetiredInactiveAccounts(req.TenantID)
 
 			// Mark inactive nodes and update sync version if applicable
 			if shouldIncrement && filter != nil {
@@ -2237,36 +2235,74 @@ func (s *Service) markInactiveNodes(
 	return rowsAffected, nil
 }
 
-// markNodesForInactiveAccounts marks all knowledge graph nodes as inactive for accounts
-// that are no longer active (status != 'active') in the cloud_accounts table.
-func (s *Service) markNodesForInactiveAccounts(ctx *security.RequestContext, tenantID string) (int64, error) {
-	query := `
-	UPDATE knowledge_graph_node
-	SET is_active = false,
-		updated_at = NOW()
-	WHERE tenant_id = $1
-		AND is_active = true
-		AND cloud_account_id IN (
-			SELECT id FROM cloud_accounts
-			WHERE tenant = $1
-			AND status != 'active'
-		)
-	`
-
-	s.logger.Info("marking nodes for inactive accounts",
-		"tenant_id", tenantID)
-
-	result, err := s.dbManager.Exec(query, tenantID)
-	if err != nil {
-		return 0, fmt.Errorf("failed to mark nodes for inactive accounts: %w", err)
+// retireInactiveAccounts marks every node and edge of the tenant's accounts that
+// are no longer active (status != 'active' in cloud_accounts) as inactive.
+//
+// No build covers a disabled account, so the per-account sweeps never reach its
+// rows; this is the only thing that retires them. It must also run when a build
+// finds no active account at all, or a tenant whose accounts are all disabled
+// keeps their last graph forever (#42854). Re-enabling an account needs nothing
+// here: the next build's upserts set its rows active again.
+func (s *Service) retireInactiveAccounts(tenantID string) (nodes int64, edges int64, err error) {
+	// Listing the accounts first keeps this to one indexed lookup for the common
+	// tenant with nothing disabled, instead of scanning its edges every build.
+	var accountIDs []string
+	if err := s.dbManager.QueryAndScan(&accountIDs, `
+		SELECT id::text FROM cloud_accounts
+		WHERE tenant = $1 AND status != 'active'
+	`, tenantID); err != nil {
+		return 0, 0, fmt.Errorf("failed to list inactive accounts: %w", err)
+	}
+	if len(accountIDs) == 0 {
+		return 0, 0, nil
 	}
 
-	rowsAffected, err := result.RowsAffected()
+	result, err := s.dbManager.Exec(`
+		UPDATE knowledge_graph_node
+		SET is_active = false,
+			updated_at = NOW()
+		WHERE tenant_id = $1
+			AND is_active = true
+			AND cloud_account_id = ANY($2::uuid[])
+	`, tenantID, pq.Array(accountIDs))
 	if err != nil {
-		return 0, fmt.Errorf(errRowsAffected, err)
+		return 0, 0, fmt.Errorf("failed to mark nodes for inactive accounts: %w", err)
+	}
+	if nodes, err = result.RowsAffected(); err != nil {
+		return 0, 0, fmt.Errorf(errRowsAffected, err)
 	}
 
-	return rowsAffected, nil
+	result, err = s.dbManager.Exec(`
+		UPDATE knowledge_graph_edge
+		SET is_active = false,
+			updated_at = NOW()
+		WHERE tenant_id = $1
+			AND is_active = true
+			AND cloud_account_id = ANY($2::uuid[])
+	`, tenantID, pq.Array(accountIDs))
+	if err != nil {
+		return nodes, 0, fmt.Errorf("failed to mark edges for inactive accounts: %w", err)
+	}
+	if edges, err = result.RowsAffected(); err != nil {
+		return nodes, 0, fmt.Errorf(errRowsAffected, err)
+	}
+
+	return nodes, edges, nil
+}
+
+// logRetiredInactiveAccounts runs retireInactiveAccounts and returns how many
+// nodes it retired. A failure is logged, never returned: the build goes on.
+func (s *Service) logRetiredInactiveAccounts(tenantID string) int64 {
+	nodes, edges, err := s.retireInactiveAccounts(tenantID)
+	if err != nil {
+		s.logger.Error("failed to retire inactive accounts", "tenant_id", tenantID, "error", err)
+		return nodes
+	}
+	s.logger.Info("retired inactive accounts",
+		"tenant_id", tenantID,
+		"inactive_account_node_count", nodes,
+		"inactive_account_edge_count", edges)
+	return nodes
 }
 
 // behavioralEdgeTypes returns the set of relationship types treated as observed

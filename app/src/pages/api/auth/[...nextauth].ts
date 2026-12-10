@@ -298,9 +298,10 @@ export function GQLAdapter() {
     });
     if (response.data && response.data.user_auths.length > 0) {
       const accountsData = response.data.user_auths[0];
-      if (accountsData.user.status === 'suspended') {
-        throw new Error('User Account is suspended');
-      } else if (accountsData.user.status === 'inactive') {
+      // A suspended user is returned, not refused here: NextAuth calls signIn
+      // right after this lookup, and signIn refuses it, records the refusal in
+      // the Audit Log and shows "Account suspended" (#43412).
+      if (accountsData.user.status === 'inactive') {
         //first time login flow
         console.log('getUserByAccount: user is inactive, first time login', { userId: accountsData.user.id });
         return null;
@@ -432,8 +433,8 @@ export function GQLAdapter() {
 
     const authEntry = credResp.data.user_auths[0];
     const userAccount = authEntry.user;
-    if (!userAccount || userAccount.status === 'suspended') {
-      console.log('useVerificationToken: user not found or suspended for', params.identifier, 'status:', userAccount?.status);
+    if (!userAccount) {
+      console.log('useVerificationToken: user not found for', params.identifier);
       return null;
     }
 
@@ -442,6 +443,16 @@ export function GQLAdapter() {
     if (credBuf.length === tokenBuf.length && crypto.timingSafeEqual(credBuf, tokenBuf)) {
       //delete existing auth (remove one-time token for security)
       await deleteUserAuth(authEntry.id);
+
+      // A suspended user's valid link goes on to signIn, which refuses it and
+      // records the refusal (#43412). Nothing marks it as a sign-in.
+      if (userAccount.status === 'suspended') {
+        return {
+          identifier: params.identifier,
+          token: params.token,
+          expires: new Date(authEntry.expires_at),
+        };
+      }
 
       // Re-create a persistent auth record without credential for last-login tracking.
       // This record will be cleaned up when the next magic link is requested (createVerificationToken).
@@ -1713,6 +1724,12 @@ export const authOptions: NextAuthOptions = {
         });
         return false;
       };
+      // Recorded like any refusal, then thrown so NextAuth sends the user to
+      // the "Account suspended" page instead of a generic "Access denied".
+      const refuseSuspended = (): never => {
+        refuse('user_suspended');
+        throw new Error('User Account is suspended');
+      };
       if (shouldRejectUnverifiedOAuthEmail({ user, account, profile })) {
         console.warn('Refusing OAuth sign-in: IdP reports the email as unverified and the IdP account is not linked yet', {
           provider: account?.provider,
@@ -1730,10 +1747,15 @@ export const authOptions: NextAuthOptions = {
           if (userAccount.status !== 'suspended') {
             return true;
           }
-          return refuse('user_suspended');
+          return refuseSuspended();
         }
         return refuse('user_not_found');
       } else if (account?.type === 'oauth' && user?.email) {
+        // The linked account already says suspended: refuse before the lookup below,
+        // which can fail and fall through to tenant onboarding.
+        if ((user as NudgebeeUser).status === 'suspended') {
+          return refuseSuspended();
+        }
         const userList = await getUserByUsername({ username: user?.email, fetchRoles: false, fetchAccounts: false, fetchGroups: true });
         const domainOfUser = user?.email?.split('@')?.[1] || '';
         let tenantId = '';
@@ -1764,7 +1786,7 @@ export const authOptions: NextAuthOptions = {
             return true;
           }
           // If user is suspended, sign in should fail.
-          return refuse('user_suspended');
+          return refuseSuspended();
         }
         const unknownHandled = await onUnknownOAuthSignIn({ user, account });
         if (unknownHandled) {
