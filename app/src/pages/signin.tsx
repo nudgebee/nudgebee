@@ -217,8 +217,15 @@ export default function SignInV2({ providers, samlEnabled, tier }: any) {
       setMagicLinkSending(true);
       const result = await signIn(provider.id, { email: value.trim().toLowerCase(), redirect: false }).finally(() => setMagicLinkSending(false));
       if (result?.error) {
+        // NextAuth's email request step passes the Error itself, so a suspended
+        // user's error reads "Error: User Account is suspended".
+        const suspended = result.error.includes('User Account is suspended');
         const errorMessage =
-          result.error === 'AccessDenied' ? 'Unable to find user.' : 'Unable to send email. Please try again later or contact your administrator.';
+          result.error === 'AccessDenied'
+            ? 'Unable to find user.'
+            : suspended
+            ? 'This account has been suspended. Please contact your administrator.'
+            : 'Unable to send email. Please try again later or contact your administrator.';
         setHelperText((prev) => ({
           ...prev,
           magicLinkEmail: errorMessage,
