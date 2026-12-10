@@ -39,8 +39,10 @@ import {
   createUserAuthAccount,
   deleteUserAuth,
   getUserByAccountIdAndAccountProvider,
+  getTenantAttributes,
   getUserByUsername,
   getUserByUsernameAndAccountProviderAndCredential,
+  onboardUser,
   updateUserAccountAccessedByUsername,
   updateUserStatus,
 } from '@lib/UserService';
@@ -109,6 +111,16 @@ describe('suspended user, linked OAuth account', () => {
         event_attr: expect.objectContaining({ provider: 'google', reason: 'user_suspended' }),
       }),
     ]);
+  });
+
+  it('a failed user lookup does not let the suspended user in through tenant onboarding', async () => {
+    const user = (await adapter.getUserByAccount!({ provider: 'google', providerAccountId: 'google-123' })) as User;
+    (getUserByUsername as jest.Mock).mockResolvedValue({ errors: [{ message: 'upstream timeout' }] });
+    (getTenantAttributes as jest.Mock).mockResolvedValue([{ name: 'allowed_domains', value: '["example.com"]', tenant_id: TENANT }]);
+    (onboardUser as jest.Mock).mockResolvedValue({ data: { id: USER } });
+    (createUserAuthAccount as jest.Mock).mockResolvedValue({ data: { id: 'auth-2' } });
+    await expect(signIn({ user, account: google, profile: { email_verified: true } })).rejects.toThrow('User Account is suspended');
+    expect(onboardUser).not.toHaveBeenCalled();
   });
 
   it('an active linked user still signs in', async () => {

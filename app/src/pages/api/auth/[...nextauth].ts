@@ -1751,6 +1751,11 @@ export const authOptions: NextAuthOptions = {
         }
         return refuse('user_not_found');
       } else if (account?.type === 'oauth' && user?.email) {
+        // The linked account already says suspended: refuse before the lookup below,
+        // which can fail and fall through to tenant onboarding.
+        if ((user as NudgebeeUser).status === 'suspended') {
+          return refuseSuspended();
+        }
         const userList = await getUserByUsername({ username: user?.email, fetchRoles: false, fetchAccounts: false, fetchGroups: true });
         const domainOfUser = user?.email?.split('@')?.[1] || '';
         let tenantId = '';
