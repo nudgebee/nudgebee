@@ -131,3 +131,30 @@ func TestEventInvestigationPrompt_SameNameIsNotTheAlertsWorkload(t *testing.T) {
 		assert.Contains(t, rendered, phrase, why)
 	}
 }
+
+// #46936: readers found the report too long to scan — paragraphs, the root
+// cause restated in several sections, durations in milliseconds. The short
+// answer must open Quick Investigation, not precede the Event Summary:
+// splitFinalAnswer drops anything written before that heading as the model's
+// own notes.
+func TestEventInvestigationPrompt_ConciseWriting(t *testing.T) {
+	rendered := GetPromptForTest(PromptEventInvestigation, eventPromptArgs()...)
+
+	for phrase, why := range map[string]string{
+		"Use bullets with one fact each":                           "sections must be bullets, not paragraphs",
+		"Say each fact once":                                       "the root cause and numbers must not repeat across sections",
+		"Write ranges as `3.1s–129s`":                              "durations must be in seconds",
+		"Do not append \"(as of ...)\" notes":                      "values must not carry as-of notes",
+		"on its first mention only":                                "backticks only on first mention",
+		"Start with one or two plain sentences, before any bullet": "Quick Investigation must open with the short answer",
+		"put no numbers, identifiers or citations in it":           "the short answer must not repeat the numbers the bullets carry",
+		"never add a step to reach five":                           "the why chain must not be padded",
+		"provide one to three actionable next steps":               "next steps must be capped",
+		`Start directly with "### 📝 Event Summary"`:                "the answer must still open with the Event Summary heading",
+	} {
+		assert.Contains(t, rendered, phrase, why)
+	}
+	assert.NotContains(t, rendered, "concise 2-3 sentence paragraph", "the telemetry paragraph is replaced by two one-line bullets")
+	assert.Contains(t, rendered, "### 🔍 Quick Investigation\n[Start with one or two plain sentences",
+		"the short answer must be the first thing under the Quick Investigation heading")
+}
