@@ -233,8 +233,8 @@ nginx:
     # registry-only override pulls the same repository and tag from the mirror.
     # Size: 116 MB compressed (amd64), about 20x the 5.8 MB Alpine slim image it
     # replaces, so a UI pod on a cold node pulls that much more before it serves.
-    # Any other nginx image works too, since the chart supplies the whole
-    # nginx.conf (listening on 8080) and the command.
+    # Any other nginx image that runs as a numeric non-root uid works too, since
+    # the chart supplies the whole nginx.conf (listening on 8080) and the command.
     registry: 'registry.access.redhat.com'
     repository: ubi9/nginx-126
     tag: '1-1793639981'

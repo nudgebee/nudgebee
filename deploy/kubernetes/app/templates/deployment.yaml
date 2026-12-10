@@ -135,6 +135,11 @@ spec:
           # (an emptyDir), so lock that in. No runAsUser: OpenShift assigns one.
           securityContext:
             runAsNonRoot: true
+            {{- if eq (base .Values.nginx.image.repository) "nginx" }}
+            # The official nginx image, from an install that still overrides to it,
+            # runs as root unless given a uid; 101 is its nginx user.
+            runAsUser: 101
+            {{- end }}
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities:

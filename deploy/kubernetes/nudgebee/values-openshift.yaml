@@ -5,8 +5,7 @@
 # in the chart to be). Use in addition to values.yaml:
 #
 #   helm install nudgebee ./nudgebee \
-#     -f nudgebee/values.yaml -f nudgebee/values-openshift.yaml \
-#     --set nudgebee_secret.NUDGEBEE_LICENSE=<license-key> ...
+#     -f nudgebee/values.yaml -f nudgebee/values-openshift.yaml ...
 #
 # Pulling from registry.redhat.io needs credentials. An OpenShift cluster has
 # them in its global pull secret, so nothing to add there. On any other cluster
@@ -155,9 +154,8 @@ rabbitmq:
 # writable for the assigned uid is the namespace's own fsGroup, which restricted-v2
 # adds automatically.
 nudgebee-qdrant-server:
-  podSecurityContext:
-    fsGroup: null
-    fsGroupChangePolicy: null
+  # false, not null: older Helm (3.14) does not delete a subchart's default on null.
+  podSecurityContext: false
 
 temporal:
   server:
