@@ -65,8 +65,16 @@ ALL_ON = [
 RENDER_REQUIRED = [
     "nudgebee_secret.NUDGEBEE_LICENSE=render",
     "nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY=" + "0" * 64,
-    "nudgebee_secret.NEXTAUTH_SECRET=render",
-    "nudgebee_secret.ACTION_API_SERVER_TOKEN=render",
+    "agent.accessKey=render",
+    "agent.accessSecret=render",
+] + [
+    f"nudgebee_secret.{k}=render"
+    for k in (
+        "NEXTAUTH_SECRET", "ACTION_API_SERVER_TOKEN", "WORKFLOW_SERVER_TOKEN",
+        "LLM_SERVER_TOKEN", "LLM_SERVER_JWT_SECRET", "RAG_SERVER_TOKEN",
+        "NOTIFICATION_SERVER_TOKEN", "ETL_SERVER_TOKEN", "GATEWAY_ACTION_TOKEN", "RELAY_SERVER_SECRET_KEY",
+        "CLOUD_COLLECTOR_SERVER_TOKEN", "NEXTAUTH_DUMMY_CREDS_PASSWORD",
+    )
 ]
 OFF_REGISTRY = re.compile(r"(ghcr\.io/nudgebee|registry\.nudgebee\.com|docker\.io|mcr\.microsoft\.com|quay\.io)/\S+")
 GO_DEFAULT = re.compile(r'viper\.SetDefault\("(\w*image)",\s*"([^"]+)"\)', re.IGNORECASE)
@@ -212,14 +220,19 @@ def build_overlay(chart_dir, registry, pull_secret, sources):
     require_runtime_values(umbrella)
     overlay = collect(umbrella, registry)
     runner_env = []
+    node_access = None
     for name, values in subchart_values(chart_dir):
-        values.pop("global", None)
+        # A subchart reads its global block from ours (agent: global.clickhouseWaitImage).
+        sub_global = collect(merged(values.pop("global", None) or {}, umbrella.get("global") or {}), registry)
+        if sub_global:
+            overlay["global"] = merged(overlay.get("global", {}), sub_global)
         effective = merged(values, umbrella.get(name) or {})
         child = collect(effective, registry)
         if child:
             overlay[name] = merged(overlay.get(name, {}), child)
         if name == "nudgebee-agent":
             runner_env = (effective.get("runner") or {}).get("additional_env_vars") or []
+            node_access = (effective.get("runner") or {}).get("scannerNodeAccessImages")
 
     # The runner reads MOVER_IMAGE for PVC moves, and the agent chart has no value
     # for it. Helm replaces lists, so the chart's own entries are carried over.
@@ -228,6 +241,17 @@ def build_overlay(chart_dir, registry, pull_secret, sources):
     runner_env = [env for env in runner_env if env.get("name") != "MOVER_IMAGE"]
     runner_env.append({"name": "MOVER_IMAGE", "value": retarget(MOVER_IMAGE, registry)})
     overlay.setdefault("nudgebee-agent", {}).setdefault("runner", {})["additional_env_vars"] = runner_env
+    # The agent runs a node-access scan (kube-bench) only from these repositories, and the
+    # benchmark image is mirrored with the rest, so the list moves to the registry too.
+    if isinstance(node_access, list) and node_access:
+        overlay["nudgebee-agent"]["runner"]["scannerNodeAccessImages"] = [retarget(ref, registry) for ref in node_access]
+
+    # The Temporal subchart takes its init containers as a list, so they are carried over too.
+    init_containers = ((umbrella.get("temporal") or {}).get("server") or {}).get("additionalInitContainers") or []
+    if init_containers:
+        overlay.setdefault("temporal", {}).setdefault("server", {})["additionalInitContainers"] = [
+            {**container, "image": retarget(container["image"], registry)} for container in init_containers
+        ]
 
     overlay.setdefault("app", {})["extraEnvVarsCM"] = sources
 
