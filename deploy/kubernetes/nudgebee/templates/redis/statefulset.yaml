@@ -119,18 +119,22 @@ spec:
       terminationGracePeriodSeconds: {{ $master.terminationGracePeriodSeconds | default 30 }}
       # The uid/fsGroup Bitnami ran as (1001 unless overridden) own the files on
       # the existing PVC, so keep them; the official image runs as any non-root uid.
-      # Bitnami's `enabled: false` switches (how OpenShift installs let the
-      # platform assign the uid) still drop the fixed ids.
+      # Setting runAsUser/fsGroup to null (the OpenShift overlay does) drops just
+      # that fixed id so the platform assigns one; the rest of the context stays.
+      # Bitnami's `enabled: false` switch drops the whole context.
       {{- $podSC := $master.podSecurityContext | default (dict) }}
       {{- $ctrSC := $master.containerSecurityContext | default (dict) }}
+      {{- $uid := ternary $ctrSC.runAsUser 1001 (hasKey $ctrSC "runAsUser") }}
+      {{- $gid := ternary $podSC.fsGroup 1001 (hasKey $podSC "fsGroup") }}
       securityContext:
-        {{- if ne (toString $podSC.enabled) "false" }}
-        fsGroup: {{ int (default 1001 $podSC.fsGroup) }}
+        {{- if and (ne (toString $podSC.enabled) "false") $gid }}
+        fsGroup: {{ int $gid }}
         {{- end }}
         {{- if ne (toString $ctrSC.enabled) "false" }}
-        {{- $uid := int (default 1001 $ctrSC.runAsUser) }}
-        runAsUser: {{ $uid }}
-        runAsGroup: {{ $uid }}
+        {{- if $uid }}
+        runAsUser: {{ int $uid }}
+        runAsGroup: {{ int $uid }}
+        {{- end }}
         runAsNonRoot: true
         {{- end }}
         seccompProfile:

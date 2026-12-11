@@ -28,6 +28,7 @@ image:
   pullPolicy: IfNotPresent
   pullSecrets: []
   digest: ''
+  flavor: official
 auth:
   enablePostgresUser: true
   username: ''
@@ -379,4 +380,35 @@ Use: (dict "custom" <map> "root" $)
 {{- define "nudgebee.postgresql.serviceAccountName" -}}
 {{- $sa := (include "nudgebee.postgresql.values" . | fromYaml).serviceAccount -}}
 {{- if $sa.create -}}{{ default (include "nudgebee.postgresql.fullname" .) $sa.name }}{{- else -}}{{ default "default" $sa.name }}{{- end -}}
+{{- end -}}
+
+{{- /*
+Shell prelude for image.flavor=redhat. OpenShift runs the pod as an arbitrary
+uid with no /etc/passwd entry, and PostgreSQL refuses to start without one
+("could not look up effective user ID"). Red Hat's own run-postgresql solves it
+with nss_wrapper; this does the same, writing to the shared run volume so it
+needs no writable home directory. Does nothing when the uid already has an entry.
+*/ -}}
+{{- define "nudgebee.postgresql.redhatPasswd" -}}
+if ! getent passwd "$(id -u)" >/dev/null 2>&1; then
+  grep -v '^postgres:' /etc/passwd > /var/run/postgresql/passwd
+  echo "postgres:x:$(id -u):$(id -g):PostgreSQL Server:/var/run/postgresql:/bin/sh" >> /var/run/postgresql/passwd
+  export LD_PRELOAD=libnss_wrapper.so NSS_WRAPPER_PASSWD=/var/run/postgresql/passwd NSS_WRAPPER_GROUP=/etc/group
+fi
+{{- end -}}
+
+{{- /*
+Preflight for image.flavor=redhat: PostgreSQL refuses a data directory that the
+user it runs as does not own. On an upgrade from the official image the volume is
+owned by the old fixed uid (1001) while OpenShift assigns a new one, and the plain
+failure is easy to misread (the refresh would take the unreadable directory for an
+empty one). Say what is wrong and how to fix it, and stop here.
+*/ -}}
+{{- define "nudgebee.postgresql.redhatOwnerCheck" -}}
+if [ -e "$PGDATA" ] && [ "$(stat -c %u "$PGDATA")" != "$(id -u)" ]; then
+  echo "ERROR: $PGDATA is owned by uid $(stat -c %u "$PGDATA") but this pod runs as uid $(id -u); PostgreSQL will not start on it."
+  echo "This is an existing install whose volume belongs to the old fixed uid. Either keep that uid by adding -f values-openshift-existing.yaml to the upgrade,"
+  echo "or chown the volume to the new uid first (recipe in values-openshift.yaml). Then delete this pod: a StatefulSet does not replace a pod that never became Ready."
+  exit 1
+fi
 {{- end -}}

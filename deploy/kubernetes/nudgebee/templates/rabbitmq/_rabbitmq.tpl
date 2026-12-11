@@ -18,6 +18,7 @@ image:
   pullPolicy: IfNotPresent
   pullSecrets: []
   digest: ''
+  flavor: official
 auth:
   username: user
   password: ''
@@ -239,6 +240,17 @@ customStartupProbe: {}
 command: []
 args: []
 resources: {}
+{{- end -}}
+
+{{/* A securityContext block without the chart's `enabled` switch and without keys set to
+null, so an overlay can drop just a fixed uid or fsGroup (`runAsUser: null`) and keep the
+rest (runAsNonRoot, drop ALL, seccomp). Use: include "nudgebee.rabbitmq.securityContext" $ctrSC */}}
+{{- define "nudgebee.rabbitmq.securityContext" -}}
+{{- $out := dict -}}
+{{- range $k, $v := (omit . "enabled") -}}
+{{- if not (kindIs "invalid" $v) -}}{{- $_ := set $out $k $v -}}{{- end -}}
+{{- end -}}
+{{- toYaml $out -}}
 {{- end -}}
 
 {{/* .Values.rabbitmq merged over the Bitnami defaults. Use: $r := include "nudgebee.rabbitmq.values" . | fromYaml */}}

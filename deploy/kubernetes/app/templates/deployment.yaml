@@ -129,16 +129,37 @@ spec:
         - name: nginx  # Nginx sidecar container
           image: {{ .Values.nginx.image.registry }}/{{ .Values.nginx.image.repository }}:{{ .Values.nginx.image.tag }}
           imagePullPolicy: {{ .Values.nginx.image.pullPolicy }}
+          # Explicit because Red Hat's ubi9/nginx default command only prints usage.
+          command: ['nginx', '-g', 'daemon off;']
+          # The image runs as uid 1001, listens on 8080 and writes only to /tmp
+          # (an emptyDir), so lock that in. No runAsUser: OpenShift assigns one.
+          securityContext:
+            runAsNonRoot: true
+            {{- if eq (base .Values.nginx.image.repository) "nginx" }}
+            # The official nginx image, from an install that still overrides to it,
+            # runs as root unless given a uid; 101 is its nginx user.
+            runAsUser: 101
+            {{- end }}
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           ports:
             - name: web
-              containerPort: 80
+              containerPort: 8080
               protocol: TCP
           volumeMounts:
             - name: nextjs-static
               mountPath: /app
             - name: nginx-config
               mountPath: /etc/nginx/conf.d
-              readOnly: true              
+              readOnly: true
+            - name: nginx-config
+              mountPath: /etc/nginx/nginx.conf
+              subPath: main.cfg
+              readOnly: true
+            - name: nginx-tmp
+              mountPath: /tmp
           resources: {{- toYaml .Values.nginx.resources | nindent 12 }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
@@ -174,4 +195,6 @@ spec:
         {{- end }}
         - name: nginx-config
           configMap:
-            name: {{ include "app.fullname" $ }}-nginx-config        
+            name: {{ include "app.fullname" $ }}-nginx-config
+        - name: nginx-tmp
+          emptyDir: {}

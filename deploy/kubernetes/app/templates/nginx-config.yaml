@@ -5,7 +5,7 @@ metadata:
 data:
   nginx.conf: |
     server {
-      listen 80;
+      listen 8080;
       root /app;
 
       # gzip compression
@@ -86,6 +86,37 @@ data:
         proxy_buffer_size 32k;
         proxy_busy_buffers_size 32k;
       }
+    }
+  # Whole nginx.conf, mounted over /etc/nginx/nginx.conf, so the sidecar does not
+  # depend on which image runs it: Red Hat's ubi9/nginx-126 ignores conf.d and
+  # carries its own default_server, which would answer every request instead of
+  # the server block above. Listens on 8080 (non-root cannot bind 80), and
+  # everything nginx writes goes to /tmp or stdout so the root filesystem can
+  # stay read-only. No `.conf` suffix: the include below must not pick this file up.
+  main.cfg: |
+    worker_processes auto;
+    error_log /dev/stderr notice;
+    pid /tmp/nginx.pid;
+    events {
+      worker_connections 1024;
+    }
+    http {
+      # Same format the stock nginx.conf defines, so the client IP behind the
+      # ingress (X-Forwarded-For) stays in the access log.
+      log_format main '$remote_addr - $remote_user [$time_local] "$request" '
+                      '$status $body_bytes_sent "$http_referer" '
+                      '"$http_user_agent" "$http_x_forwarded_for"';
+      access_log /dev/stdout main;
+      include /etc/nginx/mime.types;
+      default_type application/octet-stream;
+      sendfile on;
+      keepalive_timeout 65;
+      client_body_temp_path /tmp/client_temp;
+      proxy_temp_path /tmp/proxy_temp;
+      fastcgi_temp_path /tmp/fastcgi_temp;
+      uwsgi_temp_path /tmp/uwsgi_temp;
+      scgi_temp_path /tmp/scgi_temp;
+      include /etc/nginx/conf.d/*.conf;
     }
   # Shared proxy settings for the webhook locations above. Deliberately a
   # separate key so the timeout and body limits cannot drift between routes.

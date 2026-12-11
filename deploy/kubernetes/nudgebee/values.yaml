@@ -3,8 +3,8 @@ global:
     registry: 'ghcr.io/nudgebee'
   imagePullSecrets: []
   initImages:
-    # -nb1 rebuilds gosu on a patched Go (clears 1C/14H Go-stdlib CVEs); fully clean.
-    postgres: 'ghcr.io/nudgebee/postgres:16.15-alpine-nb1'
+    # UBI 9 image with the PostgreSQL client tools (pg_isready).
+    postgres: 'ghcr.io/nudgebee/postgres-client:ubi9-nb1'
     curl: 'ghcr.io/nudgebee/curl:8.23.0'
   # `helm test` connection pods only (each service chart's
   # templates/tests/test-connection.yaml). A full ref, like initImages above,
@@ -12,6 +12,10 @@ global:
   # third-party image, so a private-registry install has to mirror it under
   # whatever name that registry uses.
   testImage: 'ghcr.io/nudgebee/busybox:1.37.0'
+  # Program and flags the test pods run before the URL. Empty means `wget`,
+  # which the busybox image above has. An image without wget (Red Hat's
+  # ubi-minimal) sets e.g. ['curl', '-fsS', '-o', '/dev/null', '--max-time', '30'].
+  testCommand: []
   # StorageClass for every PVC the stack creates: postgresql, redis, rabbitmq,
   # clickhouse (bitnami subcharts read this global directly) and qdrant. The
   # bundled nudgebee-agent reads the same global with the same precedence, so
@@ -168,6 +172,10 @@ postgresql:
     # does not implement, so Alpine would silently mis-order text indexes.
     repository: postgres
     tag: '16.15-trixie-nb1'
+    # "official" (docker-library postgres, above) or "redhat" (Red Hat's
+    # rhel9/postgresql-16): which image the start-up script is written for.
+    # values-openshift.yaml sets "redhat" together with that image.
+    flavor: official
   metrics:
     enabled: true
     # postgres-exporter sidecar: measured 16Mi. Bounded so a scrape storm cannot
@@ -394,6 +402,9 @@ rabbitmq:
     # (nudgebee-mirrors/clone-third-party.sh); 0 Critical/High in Grype.
     repository: rabbitmq
     tag: 4.2.9-management-alpine
+    # `redhat` for Red Hat's hi/rabbitmq: it has no wget, so the probes use the
+    # CLI instead of the management API. Everything else is the same.
+    flavor: official
   extraConfiguration: |-
     consumer_timeout = 3600000
   # Ready = the AMQP listener accepts connections (the check the RabbitMQ
@@ -656,7 +667,19 @@ nudgebee-qdrant-server:
     # Patched ghcr mirror of docker.io/qdrant/qdrant, built by
     # deploy/kubernetes/nudgebee-mirrors/qdrant. Also avoids Docker Hub rate limits.
     repository: ghcr.io/nudgebee/qdrant
-    tag: 'v1.19.2-nb1'
+    tag: 'v1.19.2-nb2'
+  # The UBI image (-nb2) runs as uid 1001, but volumes from installs on the old
+  # Debian image (-nb1) hold root-owned files, so the pod crash-looped with
+  # `Wal error: Can't init WAL ... Permission denied` on helm upgrade. fsGroup
+  # makes the volume group-writable. Always, not OnRootMismatch: an interrupted
+  # first walk leaves the root directory correct and files inside it still
+  # root-owned, which OnRootMismatch would then skip. The cost is a recursive
+  # chown on every mount of a large volume. Rolling back to -nb1 is safe: it
+  # runs as root. Storage that ignores fsGroup (hostPath, NFS) is covered by the
+  # subchart's volumePermissions init container.
+  podSecurityContext:
+    fsGroup: 1001
+    fsGroupChangePolicy: Always
 temporal:
   enabled: true
   fullnameOverride: temporal
@@ -682,7 +705,7 @@ temporal:
   admintools:
     image:
       repository: ghcr.io/nudgebee/temporal-admin-tools
-      tag: '1.31.4-nb1'
+      tag: '1.31.4-nb2'
     # Disabled: the admintools Deployment is only a standing shell with the
     # temporal/tctl CLI for operators to exec into — no nudgebee component uses
     # it (workflow-server talks to temporal-frontend:7233 via SDK). Schema
@@ -723,7 +746,7 @@ temporal:
   server:
     image:
       repository: ghcr.io/nudgebee/temporal-server
-      tag: '1.31.4-nb1'
+      tag: '1.31.4-nb2'
     enabled: true
     replicaCount: 1
     # Small-tier resources. Upstream ships no resources for any temporal role, so

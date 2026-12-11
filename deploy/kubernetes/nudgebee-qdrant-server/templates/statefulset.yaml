@@ -27,8 +27,41 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "nudgebee-qdrant-server.serviceAccountName" . }}
+      {{- with .Values.podSecurityContext }}
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if and .Values.persistence.enabled .Values.volumePermissions.enabled }}
+      {{- $uid := coalesce (.Values.securityContext | default dict).runAsUser (.Values.podSecurityContext | default dict).runAsUser 1001 | int }}
+      initContainers:
+        # A failure only warns: the volume may already be writable, and storage that
+        # refuses chown (NFS with root_squash) has to be fixed on the storage side.
+        - name: volume-permissions
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - sh
+            - -c
+            - chown -R {{ $uid }} "$0" || echo "WARNING could not change the owner of $0 to {{ $uid }}; if Qdrant fails with 'Permission denied', run chown -R {{ $uid }} on the volume."
+            - {{ .Values.persistence.mountPath | quote }}
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN, DAC_OVERRIDE]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: storage
+              mountPath: {{ .Values.persistence.mountPath }}
+      {{- end }}
       containers:
         - name: qdrant
           securityContext:

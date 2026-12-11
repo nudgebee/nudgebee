@@ -44,7 +44,7 @@ spec:
       {{- end }}
       {{- if $podSC.enabled }}
       securityContext:
-        {{- toYaml (omit $podSC "enabled") | nindent 8 }}
+        {{- include "nudgebee.rabbitmq.securityContext" $podSC | nindent 8 }}
       {{- end }}
       containers:
         - name: enable-stable-feature-flags
@@ -52,7 +52,7 @@ spec:
           imagePullPolicy: {{ $r.image.pullPolicy }}
           {{- if $ctrSC.enabled }}
           securityContext:
-            {{- toYaml (omit $ctrSC "enabled") | nindent 12 }}
+            {{- include "nudgebee.rabbitmq.securityContext" $ctrSC | nindent 12 }}
           {{- end }}
           env:
             - name: HOME

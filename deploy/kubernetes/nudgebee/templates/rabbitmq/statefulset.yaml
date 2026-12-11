@@ -131,7 +131,7 @@ spec:
       {{- end }}
       {{- if $podSC.enabled }}
       securityContext:
-        {{- toYaml (omit $podSC "enabled") | nindent 8 }}
+        {{- include "nudgebee.rabbitmq.securityContext" $podSC | nindent 8 }}
       {{- end }}
       {{- with $r.dnsPolicy }}
       dnsPolicy: {{ . }}
@@ -163,7 +163,7 @@ spec:
               {{- end }}
           {{- if $ctrSC.enabled }}
           securityContext:
-            {{- toYaml (omit $ctrSC "enabled") | nindent 12 }}
+            {{- include "nudgebee.rabbitmq.securityContext" $ctrSC | nindent 12 }}
           {{- end }}
           volumeMounts:
             - name: home
@@ -185,7 +185,7 @@ spec:
           imagePullPolicy: {{ $r.image.pullPolicy }}
           {{- if $ctrSC.enabled }}
           securityContext:
-            {{- toYaml (omit $ctrSC "enabled") | nindent 12 }}
+            {{- include "nudgebee.rabbitmq.securityContext" $ctrSC | nindent 12 }}
           {{- end }}
           command: ["rabbitmq-server"]
           {{- if $r.lifecycleHooks }}
@@ -296,9 +296,10 @@ spec:
             {{- end }}
           {{- /* Same checks as Bitnami: the management API health endpoints when
                  the management plugin is on (wget, since the official Alpine
-                 image has no curl), else the CLI. Switches, timings and custom
-                 probes are honored. */}}
-          {{- $useCli := or $r.loadDefinition.enabled (not (has "rabbitmq_management" (splitList "," (include "nudgebee.rabbitmq.plugins" .)))) }}
+                 image has no curl), else the CLI. Red Hat's image has neither
+                 wget nor curl, so image.flavor=redhat always uses the CLI.
+                 Switches, timings and custom probes are honored. */}}
+          {{- $useCli := or $r.loadDefinition.enabled (eq (toString $r.image.flavor) "redhat") (not (has "rabbitmq_management" (splitList "," (include "nudgebee.rabbitmq.plugins" .)))) }}
           {{- if $r.customLivenessProbe }}
           livenessProbe:
             {{- include "nudgebee.rabbitmq.tpl" (dict "value" $r.customLivenessProbe "root" $) | nindent 12 }}

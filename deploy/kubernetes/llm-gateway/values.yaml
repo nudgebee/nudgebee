@@ -81,7 +81,7 @@ autoscaling:
 # so this is best-effort.
 initCheckEnabled: false
 initImages:
-  postgres: 'ghcr.io/nudgebee/postgres:16.15-alpine-nb1'
+  postgres: 'ghcr.io/nudgebee/postgres-client:ubi9-nb1'
   redis: 'ghcr.io/nudgebee/redis:7-alpine'
 
 nodeSelector: {}
