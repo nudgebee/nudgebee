@@ -111,8 +111,11 @@ var budgetUserEmail = func(userId string) (string, error) {
 	return email, err
 }
 
-// onBudgetEditorList: no list set -> everyone passes; else only a user whose DB email is listed.
+// onBudgetEditorList: only a user whose DB email is listed passes; no list set -> nobody does.
 func onBudgetEditorList(sc *security.SecurityContext) bool {
+	if sc == nil || strings.TrimSpace(config.Config.BudgetEditors) == "" {
+		return false
+	}
 	editors := map[string]bool{}
 	for _, e := range strings.Split(config.Config.BudgetEditors, ",") {
 		if e = strings.ToLower(strings.TrimSpace(e)); e != "" {
@@ -120,9 +123,6 @@ func onBudgetEditorList(sc *security.SecurityContext) bool {
 		}
 	}
 	if len(editors) == 0 {
-		return true
-	}
-	if sc == nil {
 		return false
 	}
 	email, err := budgetUserEmail(sc.GetUserId())

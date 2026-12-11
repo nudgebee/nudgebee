@@ -23,6 +23,11 @@ import (
 // value in the config list while the usage section kept the old one.
 func TestRequireBudgetAdminTenant(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	// Every caller is on the editor list here, so only the role rules decide.
+	prevList, prevLookup := config.Config.BudgetEditors, budgetUserEmail
+	t.Cleanup(func() { config.Config.BudgetEditors, budgetUserEmail = prevList, prevLookup })
+	config.Config.BudgetEditors = "ops@nudgebee.com"
+	budgetUserEmail = func(string) (string, error) { return "ops@nudgebee.com", nil }
 
 	tests := []struct {
 		name       string
@@ -103,7 +108,8 @@ func TestRequireBudgetAdminTenantEditorList(t *testing.T) {
 	tests := []struct {
 		name, list, wire, wantTenant string
 	}{
-		{"no list: tenant admin allowed as before", "", tenantAdmin("u2"), "t1"},
+		{"no list: tenant admin refused", "", tenantAdmin("u2"), ""},
+		{"no list: super admin refused", "", superAdmin, ""},
 		{"listed user allowed, case and spaces ignored", " ops@nudgebee.com , x@y.com", tenantAdmin("u1"), "t1"},
 		{"unlisted tenant admin refused", "ops@nudgebee.com", tenantAdmin("u2"), ""},
 		{"unlisted super admin refused", "ops@nudgebee.com", superAdmin, ""},
