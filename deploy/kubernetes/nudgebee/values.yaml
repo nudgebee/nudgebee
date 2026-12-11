@@ -675,7 +675,8 @@ nudgebee-qdrant-server:
   # first walk leaves the root directory correct and files inside it still
   # root-owned, which OnRootMismatch would then skip. The cost is a recursive
   # chown on every mount of a large volume. Rolling back to -nb1 is safe: it
-  # runs as root.
+  # runs as root. Storage that ignores fsGroup (hostPath, NFS) is covered by the
+  # subchart's volumePermissions init container.
   podSecurityContext:
     fsGroup: 1001
     fsGroupChangePolicy: Always

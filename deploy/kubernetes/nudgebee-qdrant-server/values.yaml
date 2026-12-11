@@ -29,11 +29,18 @@ podLabels:
 # volume group-writable. Always, not OnRootMismatch: when the volume root already has
 # the group, OnRootMismatch skips the walk and files written later by a root-run image
 # (a rollback to -nb1) stay unwritable for 1001. The cost is a recursive chown on every
-# mount of a large volume. On OpenShift set both to null: restricted-v2 only admits an
+# mount of a large volume. On OpenShift set this to false: restricted-v2 only admits an
 # fsGroup from the namespace range.
 podSecurityContext:
   fsGroup: 1001
   fsGroupChangePolicy: Always
+
+# Root init container that gives the volume to Qdrant's uid. Kubernetes does not apply
+# fsGroup to hostPath volumes (k3s local-path included), and NFS often ignores it, so
+# there the root-owned files above would stay unwritable. Turn it off where pods may not
+# run as root, and chown the volume by hand before upgrading from -nb1 if it needs it.
+volumePermissions:
+  enabled: true
 
 securityContext: { }
 

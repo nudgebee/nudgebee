@@ -156,6 +156,9 @@ rabbitmq:
 nudgebee-qdrant-server:
   # false, not null: older Helm (3.14) does not delete a subchart's default on null.
   podSecurityContext: false
+  # restricted-v2 refuses a root init container; the namespace's fsGroup covers the volume.
+  volumePermissions:
+    enabled: false
 
 temporal:
   server:
