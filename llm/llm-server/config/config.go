@@ -676,6 +676,8 @@ type appConfig struct {
 	// BudgetUsageRollupEnabled: budgets read llm_usage_daily (V990), kept by a leader job it also runs. Off ->
 	// llm_conversation_token_usage directly.
 	BudgetUsageRollupEnabled bool `mapstructure:"llm_server_budget_usage_rollup_enabled"`
+	// BudgetEditors: comma-separated emails; when set, only they may save or delete budgets. Empty: role checks only.
+	BudgetEditors string `mapstructure:"llm_server_budget_editors"`
 
 	// AgentIntegrationPrecheckEnabled: on @<name>, if every tool needs an integration and the account has none, return
 	// "missing integration" instead of letting the planner fail.
@@ -1226,6 +1228,7 @@ func init() {
 	viper.SetDefault("llm_max_daily_count_limit", 500)
 	viper.SetDefault("llm_server_queued_messages_enabled", true)
 	viper.SetDefault("llm_server_budget_usage_rollup_enabled", true)
+	viper.SetDefault("llm_server_budget_editors", "")
 	viper.SetDefault("llm_server_max_queued_messages_per_conversation", 5)
 	viper.SetDefault("llm_memory_ttl_never_used_days", 90)
 	viper.SetDefault("llm_memory_ttl_stale_days", 180)

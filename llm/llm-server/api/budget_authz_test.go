@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"nudgebee/llm/agents/core"
+	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 
 	"github.com/gin-gonic/gin"
@@ -81,6 +82,43 @@ func TestRequireBudgetAdminTenant(t *testing.T) {
 			}
 			if body["message"] == "" {
 				t.Error("error response carries no message")
+			}
+		})
+	}
+}
+
+// With a budget editor list set, only listed users (email from the users table) may save or delete budgets.
+func TestRequireBudgetAdminTenantEditorList(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	prevList, prevLookup := config.Config.BudgetEditors, budgetUserEmail
+	t.Cleanup(func() { config.Config.BudgetEditors, budgetUserEmail = prevList, prevLookup })
+	emails := map[string]string{"u1": "Ops@Nudgebee.com", "u2": "admin@customer.com", "u3": "ops@nudgebee.com"}
+	budgetUserEmail = func(userId string) (string, error) { return emails[userId], nil }
+
+	tenantAdmin := func(user string) string {
+		return `{"TenantId":"t1","UserId":"` + user + `","Roles":["` + security.AUTH_TENANT_ADMIN_ROLE + `"]}`
+	}
+	superAdmin := `{"TenantId":"t1","UserId":"u2","Roles":["` + security.AUTH_SUPER_ADMIN_FULL_ROLE + `"]}`
+
+	tests := []struct {
+		name, list, wire, wantTenant string
+	}{
+		{"no list: tenant admin allowed as before", "", tenantAdmin("u2"), "t1"},
+		{"listed user allowed, case and spaces ignored", " ops@nudgebee.com , x@y.com", tenantAdmin("u1"), "t1"},
+		{"unlisted tenant admin refused", "ops@nudgebee.com", tenantAdmin("u2"), ""},
+		{"unlisted super admin refused", "ops@nudgebee.com", superAdmin, ""},
+		{"call with no user refused", "ops@nudgebee.com", `{"TenantId":"t1","UserId":"","Roles":["` + security.AUTH_TENANT_ADMIN_ROLE + `"]}`, ""},
+		{"listed but not an admin still refused by the role check", "ops@nudgebee.com", `{"TenantId":"t1","UserId":"u3","Roles":[]}`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config.Config.BudgetEditors = tt.list
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			got := requireBudgetAdminTenant(c, authzContext(t, tt.wire))
+			assert.Equal(t, tt.wantTenant, got)
+			if tt.wantTenant == "" {
+				assert.Equal(t, 403, rec.Code)
 			}
 		})
 	}
