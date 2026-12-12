@@ -9,7 +9,7 @@
 #
 # Alpine 3.20 stopped at nginx 1.26.3, which carries unfixed nginx CVEs there, so
 # this follows the current stable line instead of the old Alpine branch.
-ARG OS_PKG_EPOCH=2026-W44
+ARG OS_PKG_EPOCH=2026-W50
 FROM docker.io/library/nginx:stable-alpine3.24-slim
 
 # Re-declare in the build-stage scope (an ARG before FROM is only visible to FROM
