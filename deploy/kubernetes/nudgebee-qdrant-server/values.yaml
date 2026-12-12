@@ -7,7 +7,7 @@ image:
   # UBI 9 rebuild of docker.io/qdrant/qdrant, built by infra-mirrors-image.yaml.
   repository: ghcr.io/nudgebee/qdrant
   pullPolicy: IfNotPresent
-  tag: "v1.19.2-nb2"
+  tag: "v1.19.2-nb2-20261212-145"
 
 imagePullSecrets: [ ]
 nameOverride: ""
