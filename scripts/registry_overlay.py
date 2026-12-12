@@ -247,11 +247,12 @@ def build_overlay(chart_dir, registry, pull_secret, sources):
         overlay["nudgebee-agent"]["runner"]["scannerNodeAccessImages"] = [retarget(ref, registry) for ref in node_access]
 
     # The Temporal subchart takes its init containers as a list, so they are carried over too.
-    init_containers = ((umbrella.get("temporal") or {}).get("server") or {}).get("additionalInitContainers") or []
-    if init_containers:
-        overlay.setdefault("temporal", {}).setdefault("server", {})["additionalInitContainers"] = [
-            {**container, "image": retarget(container["image"], registry)} for container in init_containers
-        ]
+    for component in ("server", "admintools"):
+        init_containers = ((umbrella.get("temporal") or {}).get(component) or {}).get("additionalInitContainers") or []
+        if init_containers:
+            overlay.setdefault("temporal", {}).setdefault(component, {})["additionalInitContainers"] = [
+                {**container, "image": retarget(container["image"], registry)} for container in init_containers
+            ]
 
     overlay.setdefault("app", {})["extraEnvVarsCM"] = sources
 
