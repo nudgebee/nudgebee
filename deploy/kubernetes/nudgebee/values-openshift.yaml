@@ -165,6 +165,29 @@ temporal:
     # false, not null: the chart guards the block with `with`, and older Helm
     # (3.14) does not delete a subchart's default key on null.
     securityContext: false
+    # Same entry as values.yaml with global.initImages.postgres above as the image:
+    # the subchart takes this list as is, so the image has to be repeated here.
+    additionalInitContainers:
+      - name: wait-for-schema
+        image: 'registry.redhat.io/rhel9/postgresql-16:1-1793637208'
+        command: ['sh', '/schema-wait/wait.sh']
+        env:
+          - name: PGPASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: nudgebee-temporal
+                key: password
+        volumeMounts:
+          - name: schema-wait
+            mountPath: /schema-wait
+  admintools:
+    additionalInitContainers:
+      - name: wait-for-postgres
+        image: 'registry.redhat.io/rhel9/postgresql-16:1-1793637208'
+        command: ['sh', '/schema-wait/postgres.sh']
+        volumeMounts:
+          - name: schema-wait
+            mountPath: /schema-wait
 
 # The bundled agent: openshift.enabled makes the agent chart leave the forwarder's
 # uid unset on any render. Detecting the SecurityContextConstraints API does the

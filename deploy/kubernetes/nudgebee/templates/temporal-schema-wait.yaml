@@ -6,13 +6,36 @@ kind: ConfigMap
 metadata:
   name: temporal-schema-wait
 data:
+  postgres.sh: |
+    # Holds the schema Job until Postgres accepts connections. pg_isready needs no
+    # password or database, so it works before the Temporal databases exist. Gives
+    # up after 10 minutes and lets the Job run and report the error.
+    deadline=$(( $(date +%s) + 600 ))
+    wait_for() {
+      until pg_isready -q -t 5 -h "$1" -p "$2"; do
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+          echo "$1:$2: not accepting connections after 10 minutes, starting anyway"
+          return
+        fi
+        echo "$1:$2: waiting for Postgres"
+        sleep 3
+      done
+      echo "$1:$2: Postgres ready"
+    }
+    {{- range $store := keys $versions | sortAlpha }}
+    {{- $sql := (index $persistence.datastores $store).sql }}
+    {{- if and $sql (hasPrefix "postgres" $sql.pluginName) }}
+    {{- $addr := splitList "," $sql.connectAddr | first | trim }}
+    wait_for {{ regexReplaceAll ":[0-9]+$" $addr "" | trimPrefix "[" | trimSuffix "]" | squote }} {{ regexFind "[0-9]+$" $addr | squote }}
+    {{- end }}
+    {{- end }}
   wait.sh: |
     # Holds a Temporal server pod until the schema Job has migrated each store to
     # the version the server requires, since the server exits on an older schema.
     # Only errors that mean "not created yet" are waited on; any other error lets
-    # the server start and report it. Gives up after 5 minutes either way.
+    # the server start and report it. Gives up after 10 minutes either way.
     export PGCONNECT_TIMEOUT=5
-    deadline=$(( $(date +%s) + 300 ))
+    deadline=$(( $(date +%s) + 600 ))
     ready() {
       out=$(psql -h "$1" -p "$2" -U "$3" -d "$4" -tAX -c "SELECT string_to_array(curr_version, '.')::int[] >= string_to_array('$5', '.')::int[] FROM schema_version" 2>&1)
       case "$out" in
@@ -25,7 +48,7 @@ data:
     wait_for() {
       until ready "$@"; do
         if [ "$(date +%s)" -ge "$deadline" ]; then
-          echo "$4: schema still below $5 after 5 minutes, starting anyway"
+          echo "$4: schema still below $5 after 10 minutes, starting anyway"
           return
         fi
         echo "$4: waiting for schema $5"

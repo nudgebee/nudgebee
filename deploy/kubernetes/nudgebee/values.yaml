@@ -714,6 +714,20 @@ temporal:
     # migrations still work. Re-enable ad hoc for tctl debugging:
     #   helm upgrade ... --set temporal.admintools.enabled=true
     enabled: false
+    # Read by the schema Job, which creates the Temporal databases: without it the
+    # Job fails until Postgres is up and then sits in crash backoff while the server
+    # pods wait for it. The image follows the same rule as server.additionalInitContainers.
+    additionalInitContainers:
+      - name: wait-for-postgres
+        image: 'ghcr.io/nudgebee/postgres-client:ubi9-nb1'
+        command: ['sh', '/schema-wait/postgres.sh']
+        volumeMounts:
+          - name: schema-wait
+            mountPath: /schema-wait
+    additionalVolumes:
+      - name: schema-wait
+        configMap:
+          name: temporal-schema-wait
   shims:
     # Disabled: the chart's dockerize / temporal-elasticsearch-tool shims exist
     # only for Temporal 1.29 images ("Set to false if using Temporal 1.30 or
