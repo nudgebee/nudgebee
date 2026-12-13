@@ -27,7 +27,7 @@ RUN chmod +x /app/cost-server
 # Bumping OS_PKG_EPOCH changes this layer's cache key so the registry cache can't serve a
 # stale package layer (same convention as api-server/services).
 FROM registry.access.redhat.com/ubi9 AS rootfs-builder
-ARG OS_PKG_EPOCH=2026-W44
+ARG OS_PKG_EPOCH=2026-W50
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
  && dnf install -y --installroot /rootfs --releasever 9 --setopt=install_weak_deps=false --nodocs \
       ca-certificates tzdata \
