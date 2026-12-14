@@ -182,7 +182,7 @@ const QueryModeSwitcher = ({
       case 'signoz':
         return isMetric
           ? 'Example: sum(rate(signoz_calls_total{service_name="api-server",http_status_code="500"}[5m])) by (service_name)'
-          : 'Example: service.name = my-api AND status >= 500';
+          : 'Example: {"where":{"service.name":{"_eq":"my-api"},"severity_text":{"_eq":"ERROR"}}}';
       case 'datadog':
         return isMetric
           ? 'Example: avg:system.cpu.user{service:web-app,env:prod} by {host}.rollup(avg, 60)'
