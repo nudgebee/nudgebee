@@ -271,6 +271,7 @@ def build_overlay(chart_dir, registry, pull_secret, sources):
         agent.setdefault("opencost", {})["imagePullSecrets"] = secrets
         agent.setdefault("clickhouse", {}).setdefault("image", {})["pullSecrets"] = secrets
         overlay.setdefault("llm-server", {}).setdefault("env", {})["LLM_SERVER_AGENT_CODEAGENT_IMAGE_PULL_SECRET"] = pull_secret
+        overlay.setdefault("workflow-server", {}).setdefault("env", {})["SCRIPT_EXECUTOR_IMAGE_PULL_SECRET"] = pull_secret
     return overlay
 
 
