@@ -113,7 +113,7 @@ func (t *GithubCliTask) Execute(taskCtx types.TaskContext, params map[string]any
 		Script:       command,
 		Language:     "bash", // Use bash to execute the command
 		Env:          githubCLIEnv(apiUrl, githubToken),
-		K8sImage:     config.Config.ScriptExecutorGithubCliImage,
+		K8sImage:     config.Config.ScriptExecutorImage,
 		K8sNamespace: &namespace,
 	}
 
