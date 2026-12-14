@@ -356,3 +356,41 @@ func TestSignozRawQueryToWhereClause(t *testing.T) {
 	assert.Equal(t, time.Unix(1, 0), start)
 	assert.Equal(t, time.Unix(9, 0), end)
 }
+
+func TestSignozQueryItems(t *testing.T) {
+	const items = `[{"key":{"key":"host"},"op":"=","value":"vm-1"}]`
+	encoded, err := json.Marshal(items)
+	require.NoError(t, err)
+	for _, text := range []string{items, string(encoded)} {
+		got, err := signozQueryItems(text)
+		require.NoError(t, err)
+		assert.Len(t, got, 1, text)
+	}
+	got, err := signozQueryItems(`[]`)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+
+	// Text that is not JSON, plain or encoded by the Logs page, and JSON that is no filter list.
+	for _, text := range []string{`service.name = my-api`, `"service.name = my-api"`, `{"service.name":"my-api"}`, `42`} {
+		_, err := signozQueryItems(text)
+		assert.ErrorContains(t, err, "for example: {\"where\"", text)
+	}
+}
+
+// The Logs page JSON-encodes the Code-mode text, so SigNoz's filter items reach the
+// server as one string. They must still go out as a list: a string is a SigNoz 400
+// ("cannot unmarshal string into ... filters.items of type []v3.FilterItem").
+func TestSignozFetchLogRowsEncodedCodeQuery(t *testing.T) {
+	encoded, err := json.Marshal(`[{"key":{"key":"k8s.namespace.name"},"op":"=","value":"nudgebee-oss"}]`)
+	require.NoError(t, err)
+	var sent map[string]any
+	_, err = signozFetchLogRows(FetchLogRequest{Query: string(encoded)}, func(body map[string]any) ([]any, error) {
+		sent = body
+		return nil, nil
+	})
+	require.NoError(t, err)
+	query := sent["compositeQuery"].(map[string]any)["builderQueries"].(map[string]any)["A"].(map[string]any)
+	items, ok := query["filters"].(map[string]any)["items"].([]any)
+	require.True(t, ok, "filters.items must be a list, got %T", query["filters"].(map[string]any)["items"])
+	assert.Len(t, items, 1)
+}

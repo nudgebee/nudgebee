@@ -1,6 +1,7 @@
 package observability
 
 import (
+	"errors"
 	"fmt"
 	"nudgebee/services/common"
 	"sort"
@@ -13,11 +14,11 @@ import (
 // where-clause (signozDNF).
 func signozLogTerms(req FetchLogRequest) ([]any, error) {
 	if req.Query != "" {
-		var parsed any
-		if err := common.UnmarshalJson([]byte(req.Query), &parsed); err != nil {
-			return nil, fmt.Errorf("failed to parse Query JSON for signoz: %w", err)
+		items, err := signozQueryItems(req.Query)
+		if err != nil {
+			return nil, err
 		}
-		return []any{parsed}, nil
+		return []any{items}, nil
 	}
 	terms, err := signozDNF(req.QueryRequest.Where)
 	if err != nil {
@@ -28,6 +29,27 @@ func signozLogTerms(req FetchLogRequest) ([]any, error) {
 		items[i] = t
 	}
 	return items, nil
+}
+
+// signozQueryItems decodes a query typed by hand: SigNoz's own filter items. The
+// {"where": …} form never gets here, shiftCanonicalQueryToWhere has taken it. The
+// Logs page JSON-encodes what the user typed, so a query can arrive encoded twice.
+func signozQueryItems(text string) ([]any, error) {
+	var parsed any
+	err := common.UnmarshalJson([]byte(text), &parsed)
+	if inner, ok := parsed.(string); ok {
+		parsed = nil
+		err = common.UnmarshalJson([]byte(inner), &parsed)
+	}
+	if err == nil {
+		switch items := parsed.(type) {
+		case nil:
+			return []any{}, nil
+		case []any:
+			return items, nil
+		}
+	}
+	return nil, errors.New(`SigNoz log queries are written as JSON, for example: {"where": {"service.name": {"_eq": "my-api"}, "severity_text": {"_eq": "ERROR"}}}`)
 }
 
 // signozQueryName names the i-th builder query: A, B, … Z, then A1, B1, ….
