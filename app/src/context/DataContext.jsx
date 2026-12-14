@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import apiAccount from '@api1/account';
 
 const DataContext = createContext();
 
@@ -13,6 +14,13 @@ export const DataProvider = ({ children }) => {
   const [autoOptimizeName, setAutoOptimizeName] = useState('');
   const [allCluster, setAllCluster] = useState(null);
   const [providerCapabilities, setProviderCapabilities] = useState([]);
+  // The account this context's providerCapabilities belongs to, so a consumer that needs
+  // them can ask without every mounted page re-fetching for an account nothing on it reads.
+  // null on failure, so a transient error can be retried by a later ensure() call.
+  const fetchedCapabilitiesAccountRef = useRef(null);
+  // Guards against an older account's fetch resolving after a newer one started (e.g. A -> B
+  // -> A fast enough for A's first response to land last) from overwriting fresher data.
+  const capabilitiesRequestRef = useRef(0);
 
   // Stable references so the useMemo below only recomputes when state changes,
   // not on every parent re-render (e.g. route navigation). 47 components consume this context.
@@ -34,6 +42,28 @@ export const DataProvider = ({ children }) => {
     setAllCluster(clusters);
   }, []);
 
+  // Fetches provider capabilities for accountId, skipping if already fetched for it. Called
+  // by the handful of components that actually read providerCapabilities (traces/service-map/
+  // log-pattern tabs), not globally on cluster selection — most pages never need this.
+  const ensureProviderCapabilities = useCallback((accountId) => {
+    if (!accountId || fetchedCapabilitiesAccountRef.current === accountId) return;
+    fetchedCapabilitiesAccountRef.current = accountId;
+    const requestId = ++capabilitiesRequestRef.current;
+    setProviderCapabilities([]);
+    apiAccount
+      .listProviderCapabilities({ account_id: accountId })
+      .then((res) => {
+        if (requestId !== capabilitiesRequestRef.current) return;
+        const entries = res?.data?.data?.observability_list_provider_capabilities ?? [];
+        setProviderCapabilities(entries);
+      })
+      .catch(() => {
+        if (requestId !== capabilitiesRequestRef.current) return;
+        fetchedCapabilitiesAccountRef.current = null;
+        setProviderCapabilities([]);
+      });
+  }, []);
+
   const value = useMemo(
     () => ({
       autoOptimizeName,
@@ -45,7 +75,7 @@ export const DataProvider = ({ children }) => {
       setAllCluster: setAllClusterGlobal,
       allCluster,
       providerCapabilities,
-      setProviderCapabilities,
+      ensureProviderCapabilities,
     }),
     [
       autoOptimizeName,
@@ -57,7 +87,7 @@ export const DataProvider = ({ children }) => {
       setAllClusterGlobal,
       allCluster,
       providerCapabilities,
-      setProviderCapabilities,
+      ensureProviderCapabilities,
     ]
   );
 
