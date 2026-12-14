@@ -74,7 +74,10 @@ const KubernetesTracesGroupListing: React.FC<KubernetesTracesGroupListingProps> 
   const [spanType, setSpanType] = useState('http');
   const selectedK8sAccount = router.query?.KubernetesDetails;
   const [recordsPerPage, setRecordsPerPage] = useState(apiUser.getUserPreferencesTablePageSize());
-  const { providerCapabilities } = useData();
+  const { providerCapabilities, ensureProviderCapabilities } = useData();
+  useEffect(() => {
+    ensureProviderCapabilities(selectedK8sAccount as string);
+  }, [selectedK8sAccount, ensureProviderCapabilities]);
   const tracesProvider = providerCapabilities.find((e: any) => e.provider_type === 'traces');
   const tracesCaps = tracesProvider?.capabilities;
   const tracesProviderName = tracesProvider?.provider;

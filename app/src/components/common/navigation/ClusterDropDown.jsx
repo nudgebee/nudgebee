@@ -4,7 +4,6 @@ import { useSession } from 'next-auth/react';
 import PropTypes from 'prop-types';
 import homeApi, { isCloudAccountsLoadFailure } from '@api1/home';
 import userApi, { PREFERENCE_LAST_ACCOUNT_ID } from '@api1/user';
-import apiAccount from '@api1/account';
 import { useData } from '@context/DataContext';
 import { transformClusters } from '@shared/layout/UpdateDataContext';
 import CustomDropdown from '@shared/CustomDropdown';
@@ -77,21 +76,8 @@ const ClusterDropdown = ({ onChange, onClusterDataLoaded, disableRouteChanges = 
   const router = useRouter();
   const { data: session } = useSession();
   const tenantId = session?.tenant?.id;
-  const { selectedCluster, setSelectedCluster, allCluster, setAllCluster, setProviderCapabilities } = useData();
+  const { selectedCluster, setSelectedCluster, allCluster, setAllCluster } = useData();
 
-  const fetchProviderCapabilities = React.useCallback(
-    (accountId) => {
-      if (!accountId) return;
-      apiAccount
-        .listProviderCapabilities({ account_id: accountId })
-        .then((res) => {
-          const entries = res?.data?.data?.observability_list_provider_capabilities ?? [];
-          setProviderCapabilities(entries);
-        })
-        .catch(() => setProviderCapabilities([]));
-    },
-    [setProviderCapabilities]
-  );
   const { isLoading, fetchClusters } = useClusterData(allCluster, setAllCluster);
 
   const [clusterValue, setClusterValue] = React.useState('');
@@ -130,9 +116,8 @@ const ClusterDropdown = ({ onChange, onClusterDataLoaded, disableRouteChanges = 
       if (newClusterObj?.cloud_provider) {
         userApi.setLastAccountIdForProvider(newClusterObj.cloud_provider, initialId, tenantId);
       }
-      fetchProviderCapabilities(initialId);
     },
-    [disableRouteChanges, router, urlAccountId, setSelectedCluster, tenantId, fetchProviderCapabilities]
+    [disableRouteChanges, router, urlAccountId, setSelectedCluster, tenantId]
   );
 
   React.useEffect(() => {
@@ -232,13 +217,12 @@ const ClusterDropdown = ({ onChange, onClusterDataLoaded, disableRouteChanges = 
       if (newClusterObj) {
         // 4. Trigger Parent Callback & Context Note: We check `newClusterObj` existence to be safe
         setSelectedCluster(newClusterObj);
-        fetchProviderCapabilities(newValue);
         if (onChange) {
           onChange(newClusterObj);
         }
       }
     },
-    [allCluster, disableRouteChanges, router, onChange, setSelectedCluster, fetchProviderCapabilities, tenantId, urlAccountId]
+    [allCluster, disableRouteChanges, router, onChange, setSelectedCluster, tenantId, urlAccountId]
   );
 
   return (

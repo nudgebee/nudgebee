@@ -64,7 +64,10 @@ const KubernetesTracesCrossZoneListing: React.FC<KubernetesTracesCrossZoneListin
   });
 
   const selectedK8sAccount = router.query?.KubernetesDetails;
-  const { providerCapabilities } = useData();
+  const { providerCapabilities, ensureProviderCapabilities } = useData();
+  useEffect(() => {
+    ensureProviderCapabilities(selectedK8sAccount as string);
+  }, [selectedK8sAccount, ensureProviderCapabilities]);
   const tracesProvider = providerCapabilities.find((e: any) => e.provider_type === 'traces');
   const tracesCaps = tracesProvider?.capabilities;
   const tracesProviderName = tracesProvider?.provider;

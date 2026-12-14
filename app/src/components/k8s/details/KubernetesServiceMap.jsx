@@ -380,7 +380,10 @@ const KubernetesServiceMap = ({ accountId, appName, namespaceName, dateRange, sh
   const [selectedEdge, setSelectedEdge] = useState({});
   const [showTraces, setShowTraces] = useState(false);
   const [highlightedEdges, setHighlightedEdges] = useState([]);
-  const { providerCapabilities } = useData();
+  const { providerCapabilities, ensureProviderCapabilities } = useData();
+  useEffect(() => {
+    ensureProviderCapabilities(accountId);
+  }, [accountId, ensureProviderCapabilities]);
   const tracesProvider = providerCapabilities.find((e) => e.provider_type === 'traces');
   const tracesCaps = tracesProvider?.capabilities;
   const tracesProviderName = tracesProvider?.provider;
