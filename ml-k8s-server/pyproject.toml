@@ -52,6 +52,7 @@ Brotli = ">=1.2.0"
 "jaraco.context" = ">=6.1.0"
 wheel = ">=0.46.2"
 msgpack = ">=1.2.1"
+oauthlib = ">=4.0.1"
 # setuptools floor 83.0.0 for CVE-2026-59890. The old `<81` cap guarded a boot
 # crash ("No module named 'pkg_resources'") caused by
 # opentelemetry-instrumentation-system-metrics 0.48b0 importing pkg_resources at
