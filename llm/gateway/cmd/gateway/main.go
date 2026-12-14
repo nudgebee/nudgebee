@@ -41,6 +41,15 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
+// registerPprof mounts /debug/pprof behind the service token; with no token it is not mounted,
+// since the public ingress routes every path to the gateway (SR-067).
+func registerPprof(r *gin.Engine, token string) {
+	if token == "" {
+		return
+	}
+	pprof.RouteRegister(r.Group("", rpc.ServiceToken(token)))
+}
+
 func logLevel() slog.Level {
 	switch strings.ToLower(config.Config.LogLevel) {
 	case "debug":
@@ -125,11 +134,11 @@ func main() {
 
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
-	pprof.Register(r)
 	r.Use(gin.Recovery())
 	r.Use(sloggin.NewWithFilters(logger, sloggin.IgnorePath("/health")))
 	r.Use(otelgin.Middleware(config.SERVICE_NAME))
 	r.Use(traceResponseHeaderMiddleware())
+	registerPprof(r, config.Config.GatewayActionToken)
 
 	tracer := otel.Tracer(config.SERVICE_NAME)
 	_ = tracer // reserved for handler wiring (metering spans)
