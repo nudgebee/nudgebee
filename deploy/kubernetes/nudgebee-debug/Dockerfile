@@ -7,7 +7,7 @@
 #   containerd v1.7.24 and docker/cli v25 (both with fixed CVEs). Current helm v3
 #   no longer depends on either. A source build also sidesteps get.helm.sh, which
 #   the self-hosted CI runner's egress cannot reach.
-FROM ghcr.io/nudgebee/golang:1.26.10 AS go-builder
+FROM ghcr.io/nudgebee/golang:1.26.12 AS go-builder
 ENV CGO_ENABLED=0
 ENV GOTOOLCHAIN=local
 RUN SQLCMD_VERSION="v1.10.0" && \
@@ -19,9 +19,14 @@ RUN HELM_VERSION="v3.22.1" && \
 
 # glab, for the GitLab CLI step. Own stage because glab v1.122+ needs Go 1.27; keep the
 # version in lockstep with llm/llm-server and llm/code-analysis.
-FROM ghcr.io/nudgebee/golang:1.27.3 AS glab-builder
+FROM ghcr.io/nudgebee/golang:1.27.5 AS glab-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
-RUN go install gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0
+# Built through a throwaway module, not `go install`, which would keep the release's own
+# golang.org/x versions and the CVEs fixed since.
+RUN mkdir /tmp/glab && cd /tmp/glab && go mod init glab-build \
+    && go get gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0 golang.org/x/net@v0.64.0 golang.org/x/crypto@v0.60.0 \
+    && go build -trimpath -ldflags="-s -w -X main.version=v1.126.0" -o /go/bin/glab gitlab.com/gitlab-org/cli/cmd/glab \
+    && rm -rf /tmp/glab
 
 # PostgreSQL 17 client tools (psql, pg_dump, pg_restore, pg_isready, ...), built from the
 # official source: UBI ships only the end-of-life 13 client and no postgresql module. An

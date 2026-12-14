@@ -237,7 +237,7 @@ nginx:
     # the chart supplies the whole nginx.conf (listening on 8080) and the command.
     registry: 'registry.access.redhat.com'
     repository: ubi9/nginx-126
-    tag: '1-1793639981'
+    tag: '1-1796906318'
     pullPolicy: IfNotPresent
   # The sidecar was BestEffort (no requests, no limits), so it was first in line
   # for eviction under node pressure — and it fronts the whole UI. Measured

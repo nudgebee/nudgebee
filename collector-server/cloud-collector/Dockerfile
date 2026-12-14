@@ -59,12 +59,14 @@ WORKDIR /app
 # stale package layer (same convention as api-server/services).
 # W44 pulls ca-certificates 20261020, which drops the distrusted emSign ECC Root CA - G3.
 # microdnf has no --security flag, so this is a full upgrade. The base leaves USER 1001,
-# so switch to root for the upgrade and back below.
+# so switch to root for the upgrade and back below. The semver floor repeats the base's,
+# for base tags built before it was added there.
 ARG OS_PKG_EPOCH=2026-W52
 USER 0
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
     && microdnf -y upgrade --refresh \
-    && microdnf clean all && rm -rf /var/cache/yum /var/cache/dnf
+    && microdnf clean all && rm -rf /var/cache/yum /var/cache/dnf \
+    && /opt/azure-cli-venv/bin/python -m pip install --no-cache-dir "semver>=3.1.3,<4"
 
 # tini (PID 1 init, see the base image Dockerfile) reaps orphans of the CLI tools this
 # server spawns (az, gcloud, ...); without it they become permanent zombies (#36530).

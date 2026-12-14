@@ -3,7 +3,7 @@
 # which has no package manager (the pattern Keycloak's container image uses). The image
 # runs as a random non-root UID with group 0, as OpenShift assigns.
 
-FROM ghcr.io/nudgebee/golang:1.26.10 AS builder
+FROM ghcr.io/nudgebee/golang:1.26.12 AS builder
 
 WORKDIR /app
 
@@ -68,17 +68,21 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # static CGO-free binaries, so building them on a newer toolchain than the shipped
 # /usr/local/go is safe, unlike golangci-lint, which must match the toolchain it
 # analyses with.
-FROM ghcr.io/nudgebee/golang:1.27.3 AS scm-cli-builder
+FROM ghcr.io/nudgebee/golang:1.27.5 AS scm-cli-builder
 ENV GOTOOLCHAIN=local
+# Built through a throwaway module, not `go install`, which would keep the release's own
+# golang.org/x versions and the CVEs fixed since. Same for nbctl above.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux GOBIN=/usr/local/bin \
-    go install gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0
+    mkdir /tmp/glab && cd /tmp/glab && go mod init glab-build \
+    && go get gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0 golang.org/x/net@v0.64.0 golang.org/x/crypto@v0.60.0 \
+    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=v1.126.0" -o /usr/local/bin/glab gitlab.com/gitlab-org/cli/cmd/glab \
+    && rm -rf /tmp/glab
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     git clone --depth 1 --branch v2.103.3 https://github.com/cli/cli.git /tmp/gh-src \
     && cd /tmp/gh-src \
-    && go get golang.org/x/net@v0.62.0 \
+    && go get golang.org/x/net@v0.64.0 golang.org/x/crypto@v0.60.0 go.opentelemetry.io/otel@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 \
     && mkdir -p /out/gh \
     && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X github.com/cli/cli/v2/internal/build.Version=v2.103.3" -o /out/gh/gh ./cmd/gh \
     && rm -rf /tmp/gh-src
