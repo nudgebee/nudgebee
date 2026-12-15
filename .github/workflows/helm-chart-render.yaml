@@ -68,10 +68,10 @@ jobs:
             echo "::error::values-openshift-existing.yaml must keep PostgreSQL on uid 1001."
             exit 1
           fi
-          # The Temporal subchart pins uid/fsGroup 1000, which restricted-v2 rejects.
+          # Temporal pins uid/fsGroup 1000 and Qdrant fsGroup 1001, which restricted-v2 rejects.
           if helm template nudgebee . -n nudgebee "${required[@]}" -f values.yaml -f values-openshift.yaml 2>/dev/null \
-            | grep -E -q '(runAsUser|fsGroup): 1000$'; then
-            echo "::error::values-openshift.yaml must leave Temporal without a fixed uid or fsGroup (1000)."
+            | grep -E -q '(runAsUser|fsGroup): 100[01]$'; then
+            echo "::error::values-openshift.yaml must leave every pod without a fixed uid or fsGroup (1000, 1001)."
             exit 1
           fi
           # Keep the monitoring render last: the check below reads its output.
