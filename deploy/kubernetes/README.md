@@ -122,6 +122,8 @@ Equivalents for the other bundled subcharts:
 
 If you manage the `nudgebee` Secret yourself (`existingSecretName`), add `QDRANT_URL: http://nudgebee-qdrant-server:6333` to it even with the bundled Qdrant. That host is the bundled Qdrant's Service name with the default `nudgebee-qdrant-server.fullnameOverride`; if you change or clear that override, use the Service's new name (`kubectl get svc -n <namespace>`). Without `QDRANT_URL`, rag-server keeps its index on the pod's own disk and loses it on every restart.
 
+Upgrading from a chart that did not set `QDRANT_URL`: the bundled Qdrant starts empty. rag-server reloads the built-in documents when it restarts. Press **Sync** on each knowledge base you added yourself to index it again.
+
 ### Postgres user permissions for Nubi's database tools
 
 Nubi's database tools (events, anomaly, recommendations, resolutions, security) run the SQL the AI writes as a read-only role, `nb_llm_sql_tools`, that can read only the current account's rows of the views in schema `nb_llm_tools`. Migrations create the schema and views; the role needs these permissions:
