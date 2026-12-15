@@ -86,7 +86,7 @@
 global:
   initImages:
     # Waits for Postgres with pg_isready; the same Red Hat image as the database.
-    postgres: 'registry.redhat.io/rhel9/postgresql-16:1-1793637208'
+    postgres: 'registry.redhat.io/rhel9/postgresql-16:1-1796911014'
   # `helm test` pods. ubi-minimal has curl but no wget.
   testImage: 'registry.access.redhat.com/ubi9/ubi-minimal:9.8-1794186349'
   testCommand: ['curl', '-fsS', '-o', '/dev/null', '--max-time', '30']
@@ -104,7 +104,7 @@ postgresql:
   image:
     registry: 'registry.redhat.io'
     repository: rhel9/postgresql-16
-    tag: '1-1793637208'
+    tag: '1-1796911014'
     # Selects the StatefulSet's start-up for Red Hat's image (it has no
     # docker-entrypoint.sh). Existing data in PGDATA is kept.
     flavor: redhat
@@ -124,7 +124,7 @@ redis:
   image:
     registry: 'registry.redhat.io'
     repository: rhel9/redis-7
-    tag: '1-1793707271'
+    tag: '1-1796900674'
   master:
     podSecurityContext:
       fsGroup: null
@@ -169,7 +169,7 @@ temporal:
     # the subchart takes this list as is, so the image has to be repeated here.
     additionalInitContainers:
       - name: wait-for-schema
-        image: 'registry.redhat.io/rhel9/postgresql-16:1-1793637208'
+        image: 'registry.redhat.io/rhel9/postgresql-16:1-1796911014'
         command: ['sh', '/schema-wait/wait.sh']
         env:
           - name: PGPASSWORD
@@ -183,7 +183,7 @@ temporal:
   admintools:
     additionalInitContainers:
       - name: wait-for-postgres
-        image: 'registry.redhat.io/rhel9/postgresql-16:1-1793637208'
+        image: 'registry.redhat.io/rhel9/postgresql-16:1-1796911014'
         command: ['sh', '/schema-wait/postgres.sh']
         volumeMounts:
           - name: schema-wait
