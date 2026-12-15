@@ -141,6 +141,13 @@ RUN dnf install -y python3.12 python3.12-pip nodejs npm \
  && python3.12 -m pip install --no-cache-dir --root /rootfs --prefix /usr requests \
  && npm install -g --prefix /rootfs/usr/local yarn pnpm
 
+# Some Python packages (filelock, platformdirs) ship a CycloneDX SBOM that lists no
+# components, and Red Hat's image scanner rejects the whole image because of one. Only
+# those are removed: the others list real bundled libraries. The tools above are not
+# pinned, so the files are found by content and not by package name.
+RUN find /rootfs -type f -path '*/sboms/*.json' -print0 \
+  | xargs -0 -r python3.12 -I -c 'import json, os, sys; [(print("removing empty SBOM", f), os.remove(f)) for f in sys.argv[1:] if (d := json.load(open(f))).get("bomFormat") == "CycloneDX" and not d.get("components")]'
+
 # Patch pnpm's vendored node-tar.
 # pnpm vendors its own copy of node-tar, and 11.17.0 shipped tar 7.5.20 carrying
 # GHSA-r292-9mhp-454m (uncontrolled recursion in mapHas/filesFilter -> uncatchable
