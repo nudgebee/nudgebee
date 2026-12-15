@@ -93,6 +93,8 @@ var promSelfWindowedKeys = map[UtilisationKey]bool{
 	KeyCPUReal:     true,
 	KeyP50CPU:      true,
 	KeyP90CPU:      true,
+	KeyP50Mem:      true,
+	KeyP90Mem:      true,
 	KeyMaxUsageCPU: true,
 	KeyMaxUsageMem: true,
 }

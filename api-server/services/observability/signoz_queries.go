@@ -174,20 +174,11 @@ func buildSignozUtilisationQueries(meta RequestMetadata, metrics []string) map[s
 			if meta.Namespace == "" {
 				queries[m] = fmt.Sprintf("sum(%s)", signozSelector("k8s.node.allocatable_memory"))
 			}
-		// CPU percentiles and both peaks are over the request's window, like the
-		// Prometheus keys of the same name (self-windowed, so no aggregate is re-applied).
-		case KeyP90CPU, KeyP50CPU, KeyMaxUsageCPU, KeyMaxUsageMem:
+		// Percentiles and peaks are over the request's window, like the Prometheus keys
+		// of the same name (self-windowed, so no aggregate is re-applied).
+		case KeyP90CPU, KeyP50CPU, KeyMaxUsageCPU, KeyP90Mem, KeyP50Mem, KeyMaxUsageMem:
 			if meta.Namespace == "" && meta.RangeWindow != "" && meta.Step != "" {
 				queries[m] = signozClusterOverTime(UtilisationKey(m), meta.RangeWindow, meta.Step)
-			}
-		// Memory percentiles are ACROSS nodes at each instant, as on Prometheus.
-		case KeyP90Mem, KeyP50Mem:
-			if meta.Namespace == "" {
-				q := "0.9"
-				if UtilisationKey(m) == KeyP50Mem {
-					q = "0.5"
-				}
-				queries[m] = fmt.Sprintf("quantile(%s, sum by (%s) (%s))", q, signozLabelNode, signozSelector(signozNodeMemory))
 			}
 		}
 	}
@@ -195,17 +186,18 @@ func buildSignozUtilisationQueries(meta RequestMetadata, metrics []string) map[s
 	return queries
 }
 
-// signozClusterOverTime renders a cluster CPU percentile or peak key over [window:step].
+// signozClusterOverTime renders a cluster percentile or peak key over [window:step].
 func signozClusterOverTime(key UtilisationKey, window, step string) string {
 	metric := signozNodeCPU
-	if key == KeyMaxUsageMem {
+	switch key {
+	case KeyP90Mem, KeyP50Mem, KeyMaxUsageMem:
 		metric = signozNodeMemory
 	}
 	sub := fmt.Sprintf("sum(%s)[%s:%s]", signozSelector(metric), window, step)
 	switch key {
-	case KeyP90CPU:
+	case KeyP90CPU, KeyP90Mem:
 		return fmt.Sprintf("quantile_over_time(0.9, %s)", sub)
-	case KeyP50CPU:
+	case KeyP50CPU, KeyP50Mem:
 		return fmt.Sprintf("quantile_over_time(0.5, %s)", sub)
 	default:
 		return fmt.Sprintf("max_over_time(%s)", sub)
