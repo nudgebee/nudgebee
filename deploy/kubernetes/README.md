@@ -120,7 +120,7 @@ Equivalents for the other bundled subcharts:
 | ClickHouse | `CLICKHOUSE_HOST` / `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD`          |
 | Qdrant    | `QDRANT_URL` (e.g. `http://qdrant.example:6333`)                        |
 
-If you manage the `nudgebee` Secret yourself (`existingSecretName`), add `QDRANT_URL: http://nudgebee-qdrant-server:6333` to it even with the bundled Qdrant. Without it, rag-server keeps its index on the pod's own disk and loses it on every restart.
+If you manage the `nudgebee` Secret yourself (`existingSecretName`), add `QDRANT_URL: http://nudgebee-qdrant-server:6333` to it even with the bundled Qdrant. That host is the bundled Qdrant's Service name with the default `nudgebee-qdrant-server.fullnameOverride`; if you change or clear that override, use the Service's new name (`kubectl get svc -n <namespace>`). Without `QDRANT_URL`, rag-server keeps its index on the pod's own disk and loses it on every restart.
 
 ### Postgres user permissions for Nubi's database tools
 

@@ -55,6 +55,28 @@ If rabbitmq.auth.existingPasswordSecret is set, use that. Otherwise, use the def
 {{- define "nudgebee.rabbitmqSecretName" -}}
 {{- .Values.rabbitmq.auth.existingPasswordSecret | default "rabbitmq" -}}
 {{- end -}}
+
+{{/*
+URL of the bundled Qdrant's Service. The host is built the way
+"nudgebee-qdrant-server.fullname" builds the Service name, so it stays right
+when fullnameOverride is cleared or nameOverride / the release name change.
+*/}}
+{{- define "nudgebee.qdrantURL" -}}
+{{- $q := index .Values "nudgebee-qdrant-server" | default dict -}}
+{{- $host := "" -}}
+{{- if $q.fullnameOverride -}}
+{{- $host = $q.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $name := default "nudgebee-qdrant-server" $q.nameOverride -}}
+{{- if contains $name .Release.Name -}}
+{{- $host = .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $host = printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+{{- printf "http://%s:%v" $host (dig "service" "httpPort" 6333 $q) -}}
+{{- end -}}
+
 {{/*
 Fail an upgrade that renders against the previous chart's defaults.
 `helm upgrade --reuse-values` replaces this chart's values.yaml with the last
