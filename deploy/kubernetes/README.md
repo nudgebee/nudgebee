@@ -118,7 +118,9 @@ Equivalents for the other bundled subcharts:
 | RabbitMQ  | `RABBIT_MQ_HOST` / `_PORT` / `_USERNAME` / `_PASSWORD`                  |
 | Redis     | `REDIS_SERVER_HOST` / `_PORT` / `REDIS_USER_NAME` / `REDIS_USER_PASSWORD` |
 | ClickHouse | `CLICKHOUSE_HOST` / `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD`          |
-| Qdrant    | (set the Qdrant client URL via the relevant service's env)              |
+| Qdrant    | `QDRANT_URL` (e.g. `http://qdrant.example:6333`)                        |
+
+If you manage the `nudgebee` Secret yourself (`existingSecretName`), add `QDRANT_URL: http://nudgebee-qdrant-server:6333` to it even with the bundled Qdrant. Without it, rag-server keeps its index on the pod's own disk and loses it on every restart.
 
 ### Postgres user permissions for Nubi's database tools
 
