@@ -61,6 +61,28 @@ func TestValidateAgent_WrongSecretDoesNotLockOutRealAgent(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// A wrong-secret attempt after the real agent logged in must not evict its
+// cached success: the real agent's next login still skips the database.
+func TestValidateAgent_WrongSecretDoesNotEvictCachedSuccess(t *testing.T) {
+	store, mock := newMockStore(t)
+	ctx := context.Background()
+	expectAgentRow(t, mock, "key-1", "real-secret")
+	expectAgentRow(t, mock, "key-1", "real-secret")
+
+	ok, _, _, _, err := store.ValidateAgent(ctx, "key-1", "real-secret")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	ok, _, _, _, err = store.ValidateAgent(ctx, "key-1", "guessed-secret")
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	ok, _, _, _, err = store.ValidateAgent(ctx, "key-1", "real-secret")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 // Repeating the same wrong secret, or an unknown access key, is answered from
 // the cache without another bcrypt or DB round-trip.
 func TestValidateAgent_RepeatedFailureServedFromCache(t *testing.T) {

@@ -243,12 +243,21 @@ func (p *pgStore) decrypt(value string) (string, error) {
 func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (bool, string, string, string, error) {
 	// 1) cache hit for this same secret?
 	sum := sha256.Sum256([]byte(secret))
+	keepSuccess := false
 	if v, ok := p.agentCache.Load(accessKey); ok {
 		ace := v.(agentCacheEntry)
 		if !time.Now().Before(ace.Expires) {
 			p.agentCache.Delete(accessKey)
 		} else if subtle.ConstantTimeCompare(ace.SecretSum[:], sum[:]) == 1 {
 			return ace.Valid, ace.AccountID, ace.AgentType, ace.AgentID, nil
+		} else {
+			keepSuccess = ace.Valid
+		}
+	}
+	// A failure for another secret must not evict the real agent's success.
+	cacheFailure := func() {
+		if !keepSuccess {
+			p.agentCache.Store(accessKey, agentCacheEntry{SecretSum: sum, Expires: time.Now().Add(1 * time.Minute)})
 		}
 	}
 
@@ -266,8 +275,7 @@ func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (
     `, accessKey)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			// cache failure short‐term
-			p.agentCache.Store(accessKey, agentCacheEntry{SecretSum: sum, Expires: time.Now().Add(1 * time.Minute)})
+			cacheFailure()
 			return false, "", "", "", nil
 		}
 		return false, "", "", "", err
@@ -282,8 +290,7 @@ func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (
 		}
 	}
 	if !ok {
-		// cache failure short‐term
-		p.agentCache.Store(accessKey, agentCacheEntry{SecretSum: sum, Expires: time.Now().Add(1 * time.Minute)})
+		cacheFailure()
 		return false, "", "", "", nil
 	}
 
