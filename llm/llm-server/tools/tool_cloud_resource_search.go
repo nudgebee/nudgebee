@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -203,6 +204,11 @@ func (r CloudResourceSearchTool) Call(nbRequestContext core.NbToolContext, input
 		`
 		args = append(args, tenantId, pq.Array(readable))
 	} else {
+		// One account: the caller still needs to read its cloud data.
+		if !security.ToolPathAccountAccess(nbRequestContext.Ctx, nbRequestContext.AccountId, "cloud", security.SecurityAccessTypeRead) {
+			err := errors.New("cloud_resource_search: no access to this account's cloud resources")
+			return core.NBToolResponse{Data: err.Error(), Status: core.NBToolResponseStatusError}, err
+		}
 		query = `
 			SELECT cr.name, cr.resourse_id AS resource_id, cr.type, cr.service_name as service, cr.region, cr.account as account_id, ca.account_name
 			FROM cloud_resourses cr
