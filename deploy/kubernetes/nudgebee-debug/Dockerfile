@@ -79,7 +79,7 @@ ARG YAJL_VERSION=2.1.0
 ARG PWSH_VERSION=7.6.11
 
 # Bump (ISO week) to re-run the dnf layer and pick up current security updates.
-ARG OS_PKG_EPOCH=2026-W50
+ARG OS_PKG_EPOCH=2026-W51
 
 # Node is installed from pinned, signature-verified RPM files: since 2026-11-30 the UBI
 # AppStream repodata lists no Node 24 package (`dnf install nodejs` finds Node 16 only),
