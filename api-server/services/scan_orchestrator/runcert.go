@@ -109,6 +109,9 @@ func fetchCertManagerCertificates(accountID string) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if certManagerNotInstalled(resp) {
+		return nil, nil
+	}
 	data, ok := resp["data"].(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("get_resource: response missing data: %+v", resp)
@@ -143,6 +146,18 @@ func fetchCertManagerCertificates(accountID string) ([]map[string]any, error) {
 		return nil, fmt.Errorf("get_resource: parse items: %w", err)
 	}
 	return items, nil
+}
+
+// certManagerNotInstalled reports whether the agent's get_resource failed
+// because the cluster does not serve cert-manager's Certificate type: the CRD
+// is not installed, so there are no certificates to check. The API server
+// answers 404 with this message; the agent passes it on in data.error, prefixed
+// with the list it failed ("list certificates: ..."), and relay.Execute returns
+// that reply without an error.
+func certManagerNotInstalled(resp map[string]any) bool {
+	data, _ := resp["data"].(map[string]any)
+	message, _ := data["error"].(string)
+	return strings.Contains(message, "certificates: the server could not find the requested resource")
 }
 
 // persistCertificates archives the previous scan's certificate_expiry rows

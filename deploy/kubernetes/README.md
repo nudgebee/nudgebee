@@ -353,6 +353,8 @@ The datastore already exists (StatefulSet or data volume) but the Secret holding
 **Pods stuck `Pending` because of pull-secret errors**
 Set `global.imagePullSecrets` and provide credentials via `nudgebee_registry_secret`, or pre-create the pull secret in the `nudgebee` namespace and reference it by name.
 
+`global.imagePullSecrets` takes the usual Kubernetes form, `- name: my-pull-secret`; the platform services copy it as is. The bundled Postgres, Redis and RabbitMQ read it too, and their own `image.pullSecrets` take either that form or a plain name.
+
 **App shows wrong OAuth redirect / email links**
 `nudgebee_secret.BASE_URL` doesn't match the ingress host. Update + re-run `helm upgrade`.
 

@@ -47,12 +47,7 @@ spec:
       serviceAccountName: {{ $fullname }}
       automountServiceAccountToken: false
       {{- $pullSecrets := concat (.Values.global.imagePullSecrets | default (list)) (.Values.redis.image.pullSecrets | default (list)) }}
-      {{- with $pullSecrets }}
-      imagePullSecrets:
-        {{- range . | uniq }}
-        - name: {{ . }}
-        {{- end }}
-      {{- end }}
+      {{- include "nudgebee.imagePullSecrets" $pullSecrets | nindent 6 }}
       {{- with $master.priorityClassName }}
       priorityClassName: {{ . | quote }}
       {{- end }}
