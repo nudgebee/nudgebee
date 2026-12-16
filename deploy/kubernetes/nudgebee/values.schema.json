@@ -1,0 +1,228 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Nudgebee chart values",
+  "description": "Covers the settings an installer is expected to change. Everything else is passed through to the bundled components unchecked, so a value this file does not mention is never rejected.",
+  "type": "object",
+  "properties": {
+    "global": {
+      "type": "object",
+      "properties": {
+        "image": {
+          "type": "object",
+          "properties": {
+            "registry": {
+              "type": "string"
+            }
+          }
+        },
+        "imagePullSecrets": {
+          "type": "array"
+        },
+        "storageClass": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "testImage": {
+          "type": "string"
+        },
+        "existingNudgebeeSecretName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "nudgebee_registry_secret": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "existingSecretName": {
+          "type": "string"
+        }
+      }
+    },
+    "nudgebee_secret": {
+      "type": "object",
+      "properties": {
+        "BASE_URL": {
+          "type": "string"
+        },
+        "APP_DATABASE_URL": {
+          "type": "string"
+        },
+        "EMAIL_FROM": {
+          "type": "string"
+        },
+        "EMAIL_FROM_NAME": {
+          "type": "string"
+        },
+        "EMAIL_SERVER_HOST": {
+          "type": "string"
+        },
+        "EMAIL_SERVER_USER": {
+          "type": "string"
+        },
+        "EMAIL_SERVER_PASSWORD": {
+          "type": "string"
+        },
+        "EMAIL_SERVER_TLS": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "ssl",
+            "starttls",
+            "none"
+          ]
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "clusterName": {
+          "type": "string"
+        },
+        "accessKey": {
+          "type": "string"
+        },
+        "accessSecret": {
+          "type": "string"
+        }
+      }
+    },
+    "postgresql": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "redis": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "rabbitmq": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "clickhouse": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "temporal": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "notifications": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ticket-server": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "llm-server": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "rag-server": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "cloud-collector-server": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "nudgebee-qdrant-server": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "workflow-server": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "cost-server": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "llm-gateway": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ml-k8s-server": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}
