@@ -49,6 +49,16 @@ type ConversationTimeAggregatesResponse struct {
 	TotalAgentActiveTimeSeconds float64 `json:"total_agent_active_time_seconds"`
 	TotalToolTimeSeconds        float64 `json:"total_tool_time_seconds"`
 
+	// What the completed conversations did with SOPs, how long their first run took, and the thumbs given on
+	// alert investigations: see ConversationTimeAggregates.
+	SopFoundCount         int     `json:"sop_found_count"`
+	SopFollowedCount      int     `json:"sop_followed_count"`
+	MedianSecondsToSop    float64 `json:"median_seconds_to_sop"`
+	FirstRunMeasuredCount int     `json:"first_run_measured_count"`
+	MedianFirstRunSeconds float64 `json:"median_first_run_seconds"`
+	HelpfulVotes          int     `json:"helpful_votes"`
+	NotHelpfulVotes       int     `json:"not_helpful_votes"`
+
 	// ManualBaselineMinutes is the assumed time a human investigator would
 	// spend per task; productivity = (baseline - avg AI time) / baseline.
 	ManualBaselineMinutes int `json:"manual_baseline_minutes"`
@@ -99,6 +109,13 @@ func HandleConversationTimeAggregatesApi(ctx *security.RequestContext, request C
 		TotalWallTimeSeconds:        aggregates.TotalWallTimeSeconds,
 		TotalAgentActiveTimeSeconds: aggregates.TotalAgentActiveTimeSeconds,
 		TotalToolTimeSeconds:        aggregates.TotalToolTimeSeconds,
+		SopFoundCount:               aggregates.SopFoundCount,
+		SopFollowedCount:            aggregates.SopFollowedCount,
+		MedianSecondsToSop:          aggregates.MedianSecondsToSop,
+		FirstRunMeasuredCount:       aggregates.FirstRunMeasuredCount,
+		MedianFirstRunSeconds:       aggregates.MedianFirstRunSeconds,
+		HelpfulVotes:                aggregates.HelpfulVotes,
+		NotHelpfulVotes:             aggregates.NotHelpfulVotes,
 		ManualBaselineMinutes:       config.Config.ProductivityManualBaselineMinutes,
 		EngineerHourlyRateUsd:       config.Config.ProductivityEngineerHourlyRateUsd,
 	}, nil

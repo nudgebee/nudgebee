@@ -11,6 +11,7 @@ import { Card } from '@ui/Card';
 import TimeSeriesChart from '@components/common/charts/TimeSeriesChart';
 import { useBriefingWindow } from '@components/troubleshoot/briefing/useBriefingData';
 import { resolveTimeSaved } from '@components/troubleshoot/analytics/timeSaved';
+import { formatDuration, percentOf, resolveInvestigationSteps } from '@components/troubleshoot/analytics/investigationSteps';
 import { appliedIsCurrent, offersNumber, recommendationTypeOf } from '@components/triage/thresholdVerdict';
 import { useRouter } from 'next/router';
 import { ds } from 'src/utils/colors';
@@ -274,6 +275,13 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
           total_agent_active_time_seconds: num(row.total_agent_active_time_seconds),
           manual_baseline_minutes: num(row.manual_baseline_minutes),
           engineer_hourly_rate_usd: num(row.engineer_hourly_rate_usd),
+          sop_found_count: num(row.sop_found_count),
+          sop_followed_count: num(row.sop_followed_count),
+          median_seconds_to_sop: num(row.median_seconds_to_sop),
+          first_run_measured_count: num(row.first_run_measured_count),
+          median_first_run_seconds: num(row.median_first_run_seconds),
+          helpful_votes: num(row.helpful_votes),
+          not_helpful_votes: num(row.not_helpful_votes),
         });
       })
       .catch(() => {
@@ -705,6 +713,87 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
           })()}
         </Box>
       </Box>
+
+      {/* How the finished investigations went. Same backend row, accounts and
+          window as "Investigations finished", so every share below is out of
+          that tile's count. A dash means nothing to report, never zero. */}
+      {(() => {
+        const steps = resolveInvestigationSteps(effort);
+        const foundPct = percentOf(steps.sopFound, steps.completed);
+        const followedPct = percentOf(steps.sopFollowed, steps.completed);
+        const helpfulPct = percentOf(steps.helpful, steps.rated);
+        return (
+          <Box data-testid='analytics-investigation-steps'>
+            <SectionHeading>How investigations went</SectionHeading>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', lg: 'repeat(5, 1fr)' }, gap: 'var(--ds-space-3)' }}>
+              <Card sx={CARD_SX}>
+                <Stat
+                  size='md'
+                  label='Found an SOP'
+                  value={foundPct === null ? '—' : `${foundPct}%`}
+                  sub={`${steps.sopFound.toLocaleString()} of ${steps.completed.toLocaleString()} finished investigations`}
+                  info={{
+                    tooltip:
+                      'Investigations that had at least one SOP (a knowledge base document marked as a procedure) offered to them or opened during the run.',
+                  }}
+                />
+              </Card>
+              <Card sx={CARD_SX}>
+                <Stat
+                  size='md'
+                  label='Followed an SOP'
+                  value={followedPct === null ? '—' : `${followedPct}%`}
+                  sub={`${steps.sopFollowed.toLocaleString()} of ${steps.completed.toLocaleString()} finished investigations`}
+                  info={{
+                    tooltip:
+                      'Investigations where the agent opened an SOP and read it, the procedures an investigation lists as followed. It does not check that every step of the SOP was carried out.',
+                  }}
+                />
+              </Card>
+              <Card sx={CARD_SX}>
+                <Stat
+                  size='md'
+                  label='Time to find the SOP'
+                  value={steps.secondsToSop === null ? '—' : formatDuration(steps.secondsToSop)}
+                  sub={
+                    steps.secondsToSop === null
+                      ? 'too few investigations found an SOP to give a typical time'
+                      : `typical time from the start of a run, across ${steps.sopFound.toLocaleString()}`
+                  }
+                />
+              </Card>
+              <Card sx={CARD_SX}>
+                <Stat
+                  size='md'
+                  label='Time to investigate'
+                  value={steps.secondsPerRun === null ? '—' : formatDuration(steps.secondsPerRun)}
+                  sub={
+                    steps.secondsPerRun === null
+                      ? 'too few finished runs to give a typical time'
+                      : `typical first run, start to last answer, across ${steps.runsMeasured.toLocaleString()}`
+                  }
+                  info={{
+                    tooltip:
+                      'From the start of an investigation to its last answer, for its first run only. Follow-up questions in the same chat are not counted.',
+                  }}
+                />
+              </Card>
+              <Card sx={CARD_SX}>
+                <Stat
+                  size='md'
+                  label='Rated helpful'
+                  value={helpfulPct === null ? '—' : `${helpfulPct}%`}
+                  sub={steps.rated > 0 ? `${steps.helpful.toLocaleString()} of ${steps.rated.toLocaleString()} ratings` : 'no ratings in this window'}
+                  info={{
+                    tooltip:
+                      'Thumbs up and down people gave on alert investigations in this window, one per person and alert. Only investigations someone rated are counted.',
+                  }}
+                />
+              </Card>
+            </Box>
+          </Box>
+        );
+      })()}
 
       <Box>
         <SectionHeading>Are we improving?</SectionHeading>

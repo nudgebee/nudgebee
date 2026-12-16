@@ -522,6 +522,25 @@ type ConversationTimeAggregates struct {
 	TotalWallTimeSeconds        float64 `json:"total_wall_time_seconds"`
 	TotalAgentActiveTimeSeconds float64 `json:"total_agent_active_time_seconds"`
 	TotalToolTimeSeconds        float64 `json:"total_tool_time_seconds"`
+
+	// SopFoundCount is the completed conversations that had at least one SOP (a knowledge document marked as a
+	// procedure) put in front of the agent, offered before the run or loaded during it. SopFollowedCount is the
+	// part of those where the agent loaded the SOP itself with load_skills: the "procedures followed" the
+	// investigation names (core.FollowedProcedureTitles). Same predicate as splitProcedureRefs.
+	SopFoundCount    int `json:"sop_found_count"`
+	SopFollowedCount int `json:"sop_followed_count"`
+	// MedianSecondsToSop is the median, over the SopFoundCount conversations, of the time from the start of the
+	// run that first recorded an SOP to that record. 0 when there is none.
+	MedianSecondsToSop float64 `json:"median_seconds_to_sop"`
+	// FirstRunMeasuredCount is the completed conversations whose first run finished with a response time;
+	// MedianFirstRunSeconds is the median time that run took, from its first message to the last answer of the
+	// same run (its investigation stages share one investigation_run_id).
+	FirstRunMeasuredCount int     `json:"first_run_measured_count"`
+	MedianFirstRunSeconds float64 `json:"median_first_run_seconds"`
+	// HelpfulVotes / NotHelpfulVotes are the thumbs given on alert investigations (llm_conversation_feedback,
+	// module investigate) on these accounts, last changed in the window: one vote per person and alert.
+	HelpfulVotes    int `json:"helpful_votes"`
+	NotHelpfulVotes int `json:"not_helpful_votes"`
 }
 
 // GetConversationLifecycleStorageCost returns the total per-hour storage cost
@@ -867,13 +886,85 @@ func (chat *Store) GetConversationTimeAggregates(filter ConversationTimeAggregat
 			SELECT
 				(SELECT COUNT(*) FROM completed_conversations) AS completed_count,
 				(SELECT COUNT(*) FROM filtered_conversations) AS total_count
+		),
+		-- SOP records: the predicate of core.splitProcedureRefs. via = load_skills is a load by the agent itself;
+		-- anything else was offered to it (the knowledge pre-step).
+		sop_refs AS (
+			SELECT r.conversation_id, r.message_id, r.created_at, r.metadata->>'via' = 'load_skills' AS loaded
+			FROM llm_conversation_references r
+			WHERE r.conversation_id IN (SELECT id::text FROM completed_conversations)
+				AND r.reference_type = 'knowledge_base'
+				AND r.metadata->>'kind' IN ('kb_document', 'skill')
+				AND r.metadata->>'purpose' = 'procedure'
+				AND COALESCE(r.metadata->>'kb_id', '') <> ''
+				AND COALESCE(r.metadata->>'document_id', '') <> ''
+		),
+		-- Each conversation's first SOP record, timed from the start of the run (its message) that recorded it.
+		-- Both columns are written by the database's now(), so the subtraction needs no time-zone handling.
+		sop_first AS (
+			SELECT DISTINCT ON (s.conversation_id) s.conversation_id,
+				EXTRACT(EPOCH FROM (s.created_at - m.created_at)) AS seconds
+			FROM sop_refs s
+			JOIN llm_conversation_messages m
+				ON m.id = CASE WHEN s.message_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN s.message_id::uuid END
+			ORDER BY s.conversation_id, s.created_at
+		),
+		sop AS (
+			SELECT
+				(SELECT COUNT(DISTINCT conversation_id) FROM sop_refs) AS found,
+				(SELECT COUNT(DISTINCT conversation_id) FROM sop_refs WHERE loaded) AS followed,
+				(SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY GREATEST(seconds, 0)) FROM sop_first) AS median_seconds
+		),
+		-- The first run of each conversation: its first message, and the stage messages of the same
+		-- investigation run when it has one.
+		first_message AS (
+			SELECT DISTINCT ON (m.conversation_id) m.conversation_id, m.id, m.created_at, m.status,
+				m.metadata->>'investigation_run_id' AS run_id
+			FROM llm_conversation_messages m
+			WHERE m.conversation_id IN (SELECT id FROM completed_conversations)
+				AND m.message_type = 'generation'
+				AND m.role = 'human'
+			ORDER BY m.conversation_id, m.created_at, m.id
+		),
+		first_run AS (
+			SELECT f.conversation_id, EXTRACT(EPOCH FROM (MAX(m.responded_at) - f.created_at)) AS seconds
+			FROM first_message f
+			JOIN llm_conversation_messages m
+				ON m.conversation_id = f.conversation_id
+				AND m.message_type = 'generation'
+				AND m.role = 'human'
+				AND (m.id = f.id OR (f.run_id IS NOT NULL AND m.metadata->>'investigation_run_id' = f.run_id))
+			WHERE f.status = 'COMPLETED'
+			GROUP BY f.conversation_id, f.created_at
+			HAVING bool_and(m.responded_at IS NOT NULL)
+		),
+		run_time AS (
+			SELECT COUNT(*) AS measured, percentile_cont(0.5) WITHIN GROUP (ORDER BY GREATEST(seconds, 0)) AS median_seconds
+			FROM first_run
+		),
+		feedback AS (
+			SELECT
+				COUNT(*) FILTER (WHERE f.useful) AS helpful,
+				COUNT(*) FILTER (WHERE f.useful = false) AS not_helpful
+			FROM llm_conversation_feedback f
+			WHERE f.module = 'investigate'
+				AND f.cloud_account_id = ANY($1::uuid[])
+				AND f.updated_at >= $2
+				AND f.updated_at <= $3
 		)
 		SELECT
 			(SELECT completed_count FROM counts) AS completed_count,
 			(SELECT total_count FROM counts) AS total_count,
 			(SELECT seconds FROM wall_time) AS wall_time,
 			(SELECT seconds FROM agent_time) AS agent_time,
-			(SELECT seconds FROM tool_time) AS tool_time;`,
+			(SELECT seconds FROM tool_time) AS tool_time,
+			(SELECT found FROM sop) AS sop_found,
+			(SELECT followed FROM sop) AS sop_followed,
+			COALESCE((SELECT median_seconds FROM sop), 0) AS median_seconds_to_sop,
+			(SELECT measured FROM run_time) AS first_run_measured,
+			COALESCE((SELECT median_seconds FROM run_time), 0) AS median_first_run_seconds,
+			(SELECT helpful FROM feedback) AS helpful_votes,
+			(SELECT not_helpful FROM feedback) AS not_helpful_votes;`,
 		sourceClause, excludedTitleClause, eventScopedClause, MaxMeasuredDurationSeconds)
 
 	var result struct {
@@ -882,6 +973,13 @@ func (chat *Store) GetConversationTimeAggregates(filter ConversationTimeAggregat
 		WallTime       float64 `db:"wall_time"`
 		AgentTime      float64 `db:"agent_time"`
 		ToolTime       float64 `db:"tool_time"`
+		SopFound       int     `db:"sop_found"`
+		SopFollowed    int     `db:"sop_followed"`
+		SecondsToSop   float64 `db:"median_seconds_to_sop"`
+		RunMeasured    int     `db:"first_run_measured"`
+		RunSeconds     float64 `db:"median_first_run_seconds"`
+		HelpfulVotes   int     `db:"helpful_votes"`
+		NotHelpful     int     `db:"not_helpful_votes"`
 	}
 
 	if err := chat.dbManager.Db.Get(&result, query, args...); err != nil {
@@ -895,5 +993,12 @@ func (chat *Store) GetConversationTimeAggregates(filter ConversationTimeAggregat
 		TotalWallTimeSeconds:        result.WallTime,
 		TotalAgentActiveTimeSeconds: result.AgentTime,
 		TotalToolTimeSeconds:        result.ToolTime,
+		SopFoundCount:               result.SopFound,
+		SopFollowedCount:            result.SopFollowed,
+		MedianSecondsToSop:          result.SecondsToSop,
+		FirstRunMeasuredCount:       result.RunMeasured,
+		MedianFirstRunSeconds:       result.RunSeconds,
+		HelpfulVotes:                result.HelpfulVotes,
+		NotHelpfulVotes:             result.NotHelpful,
 	}, nil
 }
