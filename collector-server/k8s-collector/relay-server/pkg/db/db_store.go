@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -169,7 +171,10 @@ type pgStore struct {
 }
 
 type agentCacheEntry struct {
-	Valid     bool
+	Valid bool
+	// SecretSum is the SHA-256 of the secret this answer was decided for; the
+	// answer is reused only for that same secret.
+	SecretSum [sha256.Size]byte
 	AccountID string
 	AgentType string
 	AgentID   string
@@ -236,13 +241,15 @@ func (p *pgStore) decrypt(value string) (string, error) {
 }
 
 func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (bool, string, string, string, error) {
-	// 1) cache hit?
+	// 1) cache hit for this same secret?
+	sum := sha256.Sum256([]byte(secret))
 	if v, ok := p.agentCache.Load(accessKey); ok {
 		ace := v.(agentCacheEntry)
-		if time.Now().Before(ace.Expires) {
+		if !time.Now().Before(ace.Expires) {
+			p.agentCache.Delete(accessKey)
+		} else if subtle.ConstantTimeCompare(ace.SecretSum[:], sum[:]) == 1 {
 			return ace.Valid, ace.AccountID, ace.AgentType, ace.AgentID, nil
 		}
-		p.agentCache.Delete(accessKey)
 	}
 
 	// 2) query DB
@@ -260,7 +267,7 @@ func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			// cache failure short‐term
-			p.agentCache.Store(accessKey, agentCacheEntry{Expires: time.Now().Add(1 * time.Minute)})
+			p.agentCache.Store(accessKey, agentCacheEntry{SecretSum: sum, Expires: time.Now().Add(1 * time.Minute)})
 			return false, "", "", "", nil
 		}
 		return false, "", "", "", err
@@ -276,13 +283,14 @@ func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (
 	}
 	if !ok {
 		// cache failure short‐term
-		p.agentCache.Store(accessKey, agentCacheEntry{Expires: time.Now().Add(1 * time.Minute)})
+		p.agentCache.Store(accessKey, agentCacheEntry{SecretSum: sum, Expires: time.Now().Add(1 * time.Minute)})
 		return false, "", "", "", nil
 	}
 
 	// 4) cache success
 	p.agentCache.Store(accessKey, agentCacheEntry{
 		Valid:     true,
+		SecretSum: sum,
 		AccountID: row.AccountID,
 		AgentType: row.AgentType,
 		AgentID:   row.AgentID,
