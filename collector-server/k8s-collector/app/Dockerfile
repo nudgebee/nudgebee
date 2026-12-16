@@ -57,7 +57,7 @@ USER 0
 # can't serve a stale package layer (same convention as api-server/services). A full
 # upgrade rather than --security: Red Hat publishes some fixed RPMs (brotli, libX11,
 # python3-urllib3) before attaching an advisory to them, and --security skips those.
-ARG OS_PKG_EPOCH=2026-W44
+ARG OS_PKG_EPOCH=2026-W51
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
     && microdnf -y upgrade --refresh \
     && microdnf clean all && rm -rf /var/cache/dnf /var/cache/yum

@@ -64,7 +64,7 @@ ENV TZ=Etc/UTC
 # cache key so BuildKit re-runs the upgrade and pulls current security patches --
 # a registry cache otherwise serves a stale package layer forever.
 # Committed (not a build-arg) so each refresh is a reviewable, revertable diff.
-ARG OS_PKG_EPOCH=2026-W44
+ARG OS_PKG_EPOCH=2026-W51
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" && \
     microdnf -y upgrade --refresh --nodocs && \
     microdnf -y install --nodocs --setopt=install_weak_deps=0 bash postgresql python3 ca-certificates tzdata gawk sed && \

@@ -38,7 +38,7 @@ FROM registry.access.redhat.com/ubi9 AS rootfs-builder
 # so BuildKit re-runs the dnf install and pulls current security patches instead of a
 # stale cached layer. Committed (not a build-arg) so each refresh is a reviewable,
 # revertable diff; bump it together with the epoch in the other images.
-ARG OS_PKG_EPOCH=2026-W44
+ARG OS_PKG_EPOCH=2026-W51
 ARG BROWSER_LIBS="nss atk at-spi2-atk cups-libs libdrm libxkbcommon libXcomposite libXdamage libXfixes libXrandr mesa-libgbm pango alsa-lib cairo libX11 libxcb libXext fontconfig dbus-libs glib2 systemd-libs"
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
     && dnf install -y --installroot /rootfs --releasever 9 \

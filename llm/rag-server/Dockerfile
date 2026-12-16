@@ -58,7 +58,7 @@ USER 0
 # no --security flag, and Red Hat publishes some fixed RPMs before attaching an advisory.
 # libgomp: OpenMP runtime the numpy/torch/onnxruntime wheels dlopen. file-libs: libmagic,
 # which `unstructured` loads through python-magic for file-type detection.
-ARG OS_PKG_EPOCH=2026-W44
+ARG OS_PKG_EPOCH=2026-W51
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
     && microdnf -y upgrade --refresh \
     && microdnf -y install --setopt=install_weak_deps=0 --nodocs libgomp file-libs \
