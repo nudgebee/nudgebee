@@ -4,6 +4,15 @@
   "description": "Covers the settings an installer is expected to change. Everything else is passed through to the bundled components unchecked, so a value this file does not mention is never rejected.",
   "type": "object",
   "properties": {
+    "admin": {
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Required. The first admin, who signs in with this address."
+        }
+      }
+    },
     "global": {
       "type": "object",
       "properties": {
@@ -55,6 +64,10 @@
     "nudgebee_secret": {
       "type": "object",
       "properties": {
+        "NUDGEBEE_ENCRYPTION_KEY": {
+          "type": "string",
+          "description": "Required, unless an existing Secret is used. 64 hex characters from: openssl rand -hex 32. Keep it safe: every upgrade needs the same key."
+        },
         "BASE_URL": {
           "type": "string"
         },

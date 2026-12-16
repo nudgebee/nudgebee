@@ -22,9 +22,8 @@
 # volume group-writable, so on a cluster whose default policy does not assign the
 # uid range and the volume group (plain Kubernetes, most others) the data
 # directory can be unwritable and PostgreSQL's initdb fails. Those clusters
-# should keep the fixed uids: delete the `null` uid/fsGroup overrides below (or
-# set them back to 1001). The pull-secret note above is only about registry
-# access, not a statement that the overlay works elsewhere.
+# should keep the fixed uids: set global.fixedUserIds to true. The pull-secret note
+# above is only about registry access, not a statement that the overlay works elsewhere.
 #
 # Fresh install: use this file as it is.
 #
@@ -84,6 +83,8 @@
 # postgres-exporter), which have no Red Hat catalog entry yet.
 
 global:
+  # PostgreSQL, Redis and RabbitMQ run as the uid and fsGroup OpenShift assigns.
+  fixedUserIds: false
   initImages:
     # Waits for Postgres with pg_isready; the same Red Hat image as the database.
     postgres: 'registry.redhat.io/rhel9/postgresql-16:1-1796911014'
@@ -108,11 +109,6 @@ postgresql:
     # Selects the StatefulSet's start-up for Red Hat's image (it has no
     # docker-entrypoint.sh). Existing data in PGDATA is kept.
     flavor: redhat
-  primary:
-    podSecurityContext:
-      fsGroup: null
-    containerSecurityContext:
-      runAsUser: null
   # The postgres-exporter sidecar has no Red Hat catalog image, and the chart
   # check needs every image to be certified, so the OpenShift install runs
   # without it. That drops the PostgreSQL metrics (and the alert rules built on
@@ -125,15 +121,7 @@ redis:
     registry: 'registry.redhat.io'
     repository: rhel9/redis-7
     tag: '1-1796900674'
-  master:
-    podSecurityContext:
-      fsGroup: null
-    containerSecurityContext:
-      runAsUser: null
 
-# Drop the fixed uids (rabbitmq 1001, temporal 1000) so OpenShift's default
-# restricted-v2 policy can assign the namespace's uid range. Temporal is not on
-# a Red Hat image yet.
 rabbitmq:
   image:
     registry: 'registry.access.redhat.com'
@@ -141,11 +129,6 @@ rabbitmq:
     tag: '4.2.9-1794278677'
     # No wget in this image, so the probes use the CLI.
     flavor: redhat
-  # Only the fixed ids go; runAsNonRoot, drop ALL and seccomp stay.
-  podSecurityContext:
-    fsGroup: null
-  containerSecurityContext:
-    runAsUser: null
 
 # Qdrant: the default values.yaml sets fsGroup 1001 so volumes left root-owned
 # by the old Debian image stay writable. restricted-v2 only admits an fsGroup

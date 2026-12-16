@@ -5,6 +5,7 @@ type: application
 version: '0.2'
 appVersion: 'V0.2'
 home: https://nudgebee.com
+icon: https://docs.nudgebee.com/img/logo.svg
 sources:
   - https://github.com/nudgebee/nudgebee
 keywords:

@@ -108,10 +108,14 @@ service:
   sessionAffinityConfig: {}
 podSecurityContext:
   enabled: true
+{{- if ne (toString .Values.global.fixedUserIds) "false" }}
   fsGroup: 1001
+{{- end }}
 containerSecurityContext:
   enabled: true
+{{- if ne (toString .Values.global.fixedUserIds) "false" }}
   runAsUser: 1001
+{{- end }}
   runAsNonRoot: true
   allowPrivilegeEscalation: false
   capabilities:
