@@ -51,7 +51,7 @@ The chart's `$knownKeys` validator (in `nudgebee/templates/secrets-nudgebee.yaml
 
 | Value                                       | Why required                                                                         |
 |---------------------------------------------|--------------------------------------------------------------------------------------|
-| `nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY`   | 32-byte hex (`openssl rand -hex 32`). Encrypts integration credentials at rest. **Losing it makes previously encrypted DB rows unreadable** — generate once, store in your secret manager. The chart `fail`s if empty or left as `__REPLACE__`. |
+| `nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY`   | 32-byte hex (`openssl rand -hex 32`). Encrypts integration credentials at rest. **Losing it makes previously encrypted DB rows unreadable** — generate once, store in your secret manager. The chart `fail`s if empty, left as `__REPLACE__`, or not 64 hex characters. |
 | `nudgebee_secret.BASE_URL`                  | Public URL the app is reachable at (e.g. `https://nudgebee.acme.io`). Used as the OAuth redirect base and in email links. |
 
 `NEXTAUTH_SECRET`, `ACTION_API_SERVER_TOKEN`, `CLOUD_COLLECTOR_SERVER_TOKEN`, `LLM_SERVER_TOKEN` and `LLM_SERVER_JWT_SECRET` are **auto-generated** by the chart on fresh installs (lookup-or-generate pattern) and reused on upgrade — you don't need to set them for a chart-managed Secret. The service tokens are distinct per destination. GitOps users who do offline render (Argo CD, Flux) must set these values explicitly or use an externally managed Secret that contains them, because `lookup` returns empty during offline rendering.

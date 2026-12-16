@@ -50,7 +50,7 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/render.yaml"
           # The two values an install must supply; placeholders only.
-          required=(--set nudgebee_secret.NUDGEBEE_LICENSE=ci --set nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef)
+          required=(--set nudgebee_secret.NUDGEBEE_LICENSE=ci --set nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)
           render() { echo "helm template $*"; helm template nudgebee . -n nudgebee "${required[@]}" "$@" > "$out"; }
           render
           for tier in small medium large; do render -f values.yaml -f "values-$tier.yaml"; done
@@ -92,7 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/render-enc.yaml"
-          required=(--set nudgebee_secret.NUDGEBEE_LICENSE=ci --set nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef)
+          required=(--set nudgebee_secret.NUDGEBEE_LICENSE=ci --set nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)
           prev=--set-string=nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY_PREVIOUS=1111111111111111111111111111111111111111111111111111111111111111
           render() { echo "helm template $*"; helm template nudgebee . -n nudgebee "${required[@]}" "$@" > "$out"; }
           must_fail() {
