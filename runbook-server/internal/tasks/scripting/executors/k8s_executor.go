@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	nudgebeeConfig "nudgebee/runbook/config"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	taskTypes "nudgebee/runbook/internal/tasks/types"
@@ -16,10 +18,11 @@ import (
 	"github.com/google/uuid"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors" // Import for error checking
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -29,7 +32,38 @@ import (
 type KubernetesExecutor struct {
 	Client    kubernetes.Interface
 	Namespace string
+
+	platform *platformDetector
 }
+
+// platformDetector remembers whether the cluster is OpenShift. Only a
+// successful lookup is kept, so a failed one is retried on the next run.
+type platformDetector struct {
+	mu        sync.Mutex
+	known     bool
+	openShift bool
+}
+
+func (d *platformDetector) isOpenShift(client discovery.ServerResourcesInterface) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.known {
+		return d.openShift, nil
+	}
+	openShift, err := isOpenShift(client)
+	if err != nil {
+		return false, err
+	}
+	d.openShift, d.known = openShift, true
+	return openShift, nil
+}
+
+// clusterPlatform is shared because an executor is created for every run.
+var clusterPlatform = &platformDetector{}
+
+// scriptRunnerEntrypoint gives the container's UID a passwd entry. A container's
+// Command replaces the image's ENTRYPOINT, so it has to be named explicitly.
+const scriptRunnerEntrypoint = "/usr/local/bin/entrypoint.sh"
 
 const scriptPodWorkloadLabel = "nudgebee.io/workload"
 const scriptPodWorkloadValue = "workflow-script"
@@ -69,7 +103,26 @@ func NewKubernetesExecutor() (*KubernetesExecutor, error) {
 	return &KubernetesExecutor{
 		Client:    clientset,
 		Namespace: namespace,
+		platform:  clusterPlatform,
 	}, nil
+}
+
+// isOpenShift reports whether the cluster is OpenShift, detected by the
+// presence of its SecurityContextConstraints API.
+func isOpenShift(client discovery.ServerResourcesInterface) (bool, error) {
+	resources, err := client.ServerResourcesForGroupVersion("security.openshift.io/v1")
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if resources == nil {
+		return false, nil
+	}
+	return slices.ContainsFunc(resources.APIResources, func(r metav1.APIResource) bool {
+		return r.Name == "securitycontextconstraints"
+	}), nil
 }
 
 func (e *KubernetesExecutor) Execute(taskCtx taskTypes.TaskContext, executionConfig ExecutionConfig) (string, error) {
@@ -89,26 +142,41 @@ func (e *KubernetesExecutor) Execute(taskCtx taskTypes.TaskContext, executionCon
 	var command []string
 	var scriptFileName string
 
+	// OpenShift's restricted-v2 SCC rejects a container that pins a RunAsUser
+	// outside the range it assigns the namespace, so the pod below leaves the
+	// user unset there.
+	if e.Client == nil {
+		return "", fmt.Errorf("kubernetes client is not initialized")
+	}
+	platform := e.platform
+	if platform == nil {
+		platform = &platformDetector{}
+	}
+	openShift, osErr := platform.isOpenShift(e.Client.Discovery())
+	if osErr != nil {
+		slog.Warn("K8sExecutor: could not determine whether the cluster is OpenShift; assuming it is not", "error", osErr)
+	}
+
 	switch executionConfig.Language {
 	case "bash":
 		scriptFileName = "script.sh"
-		image = nudgebeeConfig.Config.LlmServerShellImage
+		image = nudgebeeConfig.Config.ScriptExecutorImage
 		command = []string{"bash", "/workspace/" + scriptFileName}
 	case "sh":
 		scriptFileName = "script.sh"
-		image = nudgebeeConfig.Config.LlmServerShellImage
+		image = nudgebeeConfig.Config.ScriptExecutorImage
 		command = []string{"sh", "/workspace/" + scriptFileName}
 	case "javascript":
 		scriptFileName = "script.js"
-		image = nudgebeeConfig.Config.ScriptExecutorNodeImage
+		image = nudgebeeConfig.Config.ScriptExecutorImage
 		command = []string{"node", "/workspace/" + scriptFileName}
 	case "python":
 		scriptFileName = "script.py"
-		image = nudgebeeConfig.Config.LlmServerShellImage
+		image = nudgebeeConfig.Config.ScriptExecutorImage
 		command = []string{"python3", "/workspace/" + scriptFileName}
 	case "powershell":
 		scriptFileName = "script.ps1"
-		image = nudgebeeConfig.Config.ScriptExecutorPowerShellImage
+		image = nudgebeeConfig.Config.ScriptExecutorImage
 		command = []string{"pwsh", "-NoProfile", "-File", "/workspace/" + scriptFileName}
 	default:
 		return "", fmt.Errorf("unsupported language: %s", executionConfig.Language)
@@ -134,6 +202,11 @@ func (e *KubernetesExecutor) Execute(taskCtx taskTypes.TaskContext, executionCon
 		case "powershell":
 			command = []string{"pwsh", "-NoProfile", "-File", scriptPath}
 		}
+	}
+
+	// User-supplied images do not carry the entrypoint.
+	if image == nudgebeeConfig.Config.ScriptExecutorImage {
+		command = append([]string{scriptRunnerEntrypoint}, command...)
 	}
 
 	// Append arguments
@@ -243,21 +316,35 @@ func (e *KubernetesExecutor) Execute(taskCtx taskTypes.TaskContext, executionCon
 		// Actually, defer is fine to call Delete on Secret/CM. If they are already deleted by GC, it just errors 404 which is ignored.
 		// So we can keep these for safety.
 		if err := e.Client.CoreV1().ConfigMaps(namespaceName).Delete(context.Background(), configMapName, metav1.DeleteOptions{}); err != nil {
-			if !errors.IsNotFound(err) {
+			if !apierrors.IsNotFound(err) {
 				slog.Warn("K8sExecutor: Failed to delete ConfigMap", "name", configMapName, "namespace", namespaceName, "error", err)
 			}
 		}
 		if err := e.Client.CoreV1().Secrets(namespaceName).Delete(context.Background(), secretName, metav1.DeleteOptions{}); err != nil {
-			if !errors.IsNotFound(err) {
+			if !apierrors.IsNotFound(err) {
 				slog.Warn("K8sExecutor: Failed to delete Secret", "name", secretName, "namespace", namespaceName, "error", err)
 			}
 		}
 	}()
 
 	// Security Context
-	nonRoot := int64(1000)
+	// On OpenShift leave RunAsUser unset so the restricted-v2 SCC assigns a UID
+	// from the namespace's range; pinning 1000 there gets the pod rejected.
+	var runAsUser *int64
+	if !openShift {
+		uid := int64(1000)
+		runAsUser = &uid
+	}
 	falseValue := false
 	readOnlyRoot := true
+
+	// The Job is not rendered by Helm, so global.imagePullSecrets never reaches it.
+	var imagePullSecrets []corev1.LocalObjectReference
+	if nudgebeeConfig.Config.ScriptExecutorImagePullSecret != "" {
+		imagePullSecrets = []corev1.LocalObjectReference{
+			{Name: nudgebeeConfig.Config.ScriptExecutorImagePullSecret},
+		}
+	}
 
 	// Calculate ActiveDeadlineSeconds from Context Deadline
 	var activeDeadlineSeconds *int64
@@ -288,6 +375,7 @@ func (e *KubernetesExecutor) Execute(taskCtx taskTypes.TaskContext, executionCon
 				},
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyNever,
+					ImagePullSecrets:             imagePullSecrets,
 					AutomountServiceAccountToken: &falseValue,
 					EnableServiceLinks:           &falseValue,
 					HostNetwork:                  false,
@@ -331,7 +419,7 @@ func (e *KubernetesExecutor) Execute(taskCtx taskTypes.TaskContext, executionCon
 								},
 							},
 							SecurityContext: &corev1.SecurityContext{
-								RunAsUser:                &nonRoot,
+								RunAsUser:                runAsUser,
 								AllowPrivilegeEscalation: &falseValue,
 								ReadOnlyRootFilesystem:   &readOnlyRoot,
 								Capabilities: &corev1.Capabilities{
@@ -378,8 +466,10 @@ func (e *KubernetesExecutor) Execute(taskCtx taskTypes.TaskContext, executionCon
 	patchCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	// No blockOwnerDeletion: OpenShift refuses it without rights on the Job's finalizers,
+	// and garbage collection does not need it.
 	// Construct the patch manually to avoid struct marshalling complexity for a simple merge patch
-	patchData := []byte(fmt.Sprintf(`{"metadata":{"ownerReferences":[{"apiVersion":"batch/v1","kind":"Job","name":"%s","uid":"%s","blockOwnerDeletion":true,"controller":true}]}}`, createdJob.Name, createdJob.UID))
+	patchData := []byte(fmt.Sprintf(`{"metadata":{"ownerReferences":[{"apiVersion":"batch/v1","kind":"Job","name":"%s","uid":"%s","controller":true}]}}`, createdJob.Name, createdJob.UID))
 
 	if _, err := e.Client.CoreV1().Secrets(namespaceName).Patch(patchCtx, secretName, types.StrategicMergePatchType, patchData, metav1.PatchOptions{}); err != nil {
 		slog.Warn("K8sExecutor: Failed to patch Secret with OwnerReference", "secretName", secretName, "error", err)

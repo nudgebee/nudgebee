@@ -103,7 +103,7 @@ func (t *GitlabCliTask) Execute(taskCtx types.TaskContext, params map[string]any
 		Script:       command,
 		Language:     "sh",
 		Env:          env,
-		K8sImage:     "registry.gitlab.com/gitlab-org/cli:v1.90.0",
+		K8sImage:     config.Config.ScriptExecutorImage,
 		K8sNamespace: &namespace,
 	}
 

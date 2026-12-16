@@ -320,9 +320,11 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 
 func int64Ptr(v int64) *int64 { return &v }
 
-// kubeBenchVolumes returns the 11 hostPath volumes kube-bench reads to assess
+// kubeBenchVolumes returns the hostPath volumes kube-bench reads to assess
 // CIS compliance. Read-only; the agent enforces namespace/TTL clamps so the
-// blast radius stays bounded.
+// blast radius stays bounded. /opt/cni/bin is left out: no kube-bench check
+// reads it, and on OpenShift nodes /opt/cni is a dangling symlink, so mounting
+// it stops the container from starting.
 func kubeBenchVolumes() []map[string]any {
 	mounts := []struct{ name, path string }{
 		{"var-lib-etcd", "/var/lib/etcd"},
@@ -335,7 +337,6 @@ func kubeBenchVolumes() []map[string]any {
 		{"etc-kubernetes", "/etc/kubernetes"},
 		{"usr-bin", "/usr/local/mount-from-host/bin"},
 		{"etc-cni-netd", "/etc/cni/net.d/"},
-		{"opt-cni-bin", "/opt/cni/bin/"},
 	}
 	out := make([]map[string]any, 0, len(mounts))
 	for _, m := range mounts {
@@ -359,7 +360,6 @@ func kubeBenchVolumeMounts() []map[string]any {
 		{"etc-kubernetes", "/etc/kubernetes"},
 		{"usr-bin", "/usr/local/mount-from-host/bin"},
 		{"etc-cni-netd", "/etc/cni/net.d/"},
-		{"opt-cni-bin", "/opt/cni/bin/"},
 	}
 	out := make([]map[string]any, 0, len(mounts))
 	for _, m := range mounts {

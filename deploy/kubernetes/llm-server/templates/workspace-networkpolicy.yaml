@@ -65,6 +65,20 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+    # OpenShift's DNS pods listen on 5353, and the policy is checked against the
+    # pod's port, not the Service's 53. No other cluster has this namespace.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+          podSelector:
+            matchLabels:
+              dns.operator.openshift.io/daemonset-dns: default
+      ports:
+        - protocol: UDP
+          port: 5353
+        - protocol: TCP
+          port: 5353
     # Egress back to llm-server for agent callbacks (code-analysis reports,
     # stream endpoints, etc.).
     - to:

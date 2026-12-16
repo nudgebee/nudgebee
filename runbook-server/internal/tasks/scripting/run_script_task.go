@@ -404,7 +404,7 @@ func (t *RunScriptTask) InputSchema() *types.Schema {
 			},
 			"image": {
 				Type:        types.PropertyTypeString,
-				Description: "Override the container image for execution. Defaults: bash/python use nudgebee-debug, javascript uses node:22-alpine, powershell uses mcr.microsoft.com/powershell:lts-alpine-3.17.",
+				Description: "Override the container image for execution. Defaults: nudgebee-debug, except that the agent executor uses node:22-alpine for javascript and mcr.microsoft.com/powershell:lts-alpine-3.17 for powershell.",
 				Required:    false,
 				Title:       "Docker Image",
 				Order:       14,

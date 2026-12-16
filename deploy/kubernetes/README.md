@@ -118,7 +118,11 @@ Equivalents for the other bundled subcharts:
 | RabbitMQ  | `RABBIT_MQ_HOST` / `_PORT` / `_USERNAME` / `_PASSWORD`                  |
 | Redis     | `REDIS_SERVER_HOST` / `_PORT` / `REDIS_USER_NAME` / `REDIS_USER_PASSWORD` |
 | ClickHouse | `CLICKHOUSE_HOST` / `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD`          |
-| Qdrant    | (set the Qdrant client URL via the relevant service's env)              |
+| Qdrant    | `QDRANT_URL` (e.g. `http://qdrant.example:6333`)                        |
+
+If you manage the `nudgebee` Secret yourself (`existingSecretName`), add `QDRANT_URL: http://nudgebee-qdrant-server:6333` to it even with the bundled Qdrant. That host is the bundled Qdrant's Service name with the default `nudgebee-qdrant-server.fullnameOverride`; if you change or clear that override, use the Service's new name (`kubectl get svc -n <namespace>`). Without `QDRANT_URL`, rag-server keeps its index on the pod's own disk and loses it on every restart.
+
+Upgrading from a chart that did not set `QDRANT_URL`: the bundled Qdrant starts empty. rag-server reloads the built-in documents when it restarts. Press **Sync** on each knowledge base you added yourself to index it again.
 
 ### Postgres user permissions for Nubi's database tools
 

@@ -15,5 +15,5 @@ spec:
     - name: wget
       image: {{ .Values.global.testImage }}
       command: {{ toJson (.Values.global.testCommand | default (list "wget")) }}
-      args: ['{{ include "notification.fullname" . }}:{{ .Values.service.port }}']
+      args: ['{{ include "notification.fullname" . }}:{{ .Values.service.port }}/health']
   restartPolicy: Never

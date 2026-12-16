@@ -572,7 +572,11 @@ func (w *workspaceManager) CreateWorkspace(ctx *security.RequestContext, account
 			RestartPolicy: corev1.RestartPolicyAlways, // Server should restart
 		},
 	}
-	applyWorkspaceSecurityDefaults(pod)
+	openShift, err := clusterPlatform.isOpenShift(clientset.Discovery())
+	if err != nil {
+		logger.Warn("workspace: could not check for OpenShift, using the fixed user id", "error", err)
+	}
+	applyWorkspaceSecurityDefaults(pod, openShift)
 
 	// Pass only required secret keys as env vars instead of mounting the entire secret
 	if config.Config.LlmServerCodeAgentSecret != "" {
@@ -612,7 +616,9 @@ func hasCurrentWorkspaceSpec(pod *corev1.Pod) bool {
 // applyWorkspaceSecurityDefaults establishes the portable baseline for every
 // workspace container. Runtime writes are confined to the explicit emptyDir
 // mounts returned by workspaceWritableLayout.
-func applyWorkspaceSecurityDefaults(pod *corev1.Pod) {
+// On OpenShift the user and group are left unset: its restricted-v2 policy
+// rejects ids outside the range it assigns to the namespace.
+func applyWorkspaceSecurityDefaults(pod *corev1.Pod, openShift bool) {
 	runAsUser := int64(1000)
 	runAsGroup := int64(3000)
 	runAsNonRoot := true
@@ -623,8 +629,10 @@ func applyWorkspaceSecurityDefaults(pod *corev1.Pod) {
 	if pod.Spec.SecurityContext == nil {
 		pod.Spec.SecurityContext = &corev1.PodSecurityContext{}
 	}
-	pod.Spec.SecurityContext.RunAsUser = &runAsUser
-	pod.Spec.SecurityContext.RunAsGroup = &runAsGroup
+	if !openShift {
+		pod.Spec.SecurityContext.RunAsUser = &runAsUser
+		pod.Spec.SecurityContext.RunAsGroup = &runAsGroup
+	}
 	pod.Spec.SecurityContext.RunAsNonRoot = &runAsNonRoot
 	pod.Spec.SecurityContext.SeccompProfile = &corev1.SeccompProfile{
 		Type: corev1.SeccompProfileTypeRuntimeDefault,

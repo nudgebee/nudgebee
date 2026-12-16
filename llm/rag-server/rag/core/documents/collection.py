@@ -1,4 +1,6 @@
 import logging
+import os
+import time
 from typing import List, Any
 from urllib.parse import unquote_plus, urlsplit
 
@@ -38,6 +40,42 @@ def has_collections() -> bool:
     except Exception as e:
         logger.error(f"Error checking collections existence: {e}")
         return False
+
+
+def wait_for_qdrant(max_wait_seconds: int = 600, interval_seconds: int = 5) -> bool:
+    """Wait for the Qdrant server to answer; True when it does.
+
+    On a fresh install Qdrant can come up after this pod. Startup loads the
+    documents only once, so without the wait they would stay missing until the
+    next restart. Embedded mode (no QDRANT_URL) has nothing to wait for.
+    """
+    if not os.getenv("QDRANT_URL"):
+        return True
+    deadline = time.monotonic() + max_wait_seconds
+    while True:
+        try:
+            get_qdrant_client().get_collections()
+            return True
+        except Exception as e:
+            if time.monotonic() >= deadline:
+                logger.warning(f"Qdrant did not answer within {max_wait_seconds}s: {e}")
+                return False
+            logger.info(f"Waiting for Qdrant: {e}")
+        time.sleep(interval_seconds)
+
+
+def forget_cached_collections() -> None:
+    """Drop the cached collection list and metadata.
+
+    The cache can live in Redis and outlive the store. After Qdrant starts
+    empty, loads would trust the old list, skip creating their collection and
+    retry against a missing one.
+    """
+    from rag.core.cache import get_collection_list_cache
+    from rag.core.metadata_cache import get_metadata_cache
+
+    get_collection_list_cache().invalidate()
+    get_metadata_cache().invalidate()
 
 
 def _should_include_collection(collection: Any, module: str | None) -> bool:

@@ -1,12 +1,16 @@
 package workspace
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/rest"
 )
 
 func TestApplyWorkspaceSecurityDefaults(t *testing.T) {
@@ -19,7 +23,7 @@ func TestApplyWorkspaceSecurityDefaults(t *testing.T) {
 		},
 	}
 
-	applyWorkspaceSecurityDefaults(pod)
+	applyWorkspaceSecurityDefaults(pod, false)
 
 	require.NotNil(t, pod.Spec.AutomountServiceAccountToken)
 	require.False(t, *pod.Spec.AutomountServiceAccountToken)
@@ -52,6 +56,83 @@ func TestApplyWorkspaceSecurityDefaults(t *testing.T) {
 	require.Equal(t, []corev1.Capability{"ALL"}, initSecurityContext.Capabilities.Drop)
 	require.NotNil(t, initSecurityContext.ReadOnlyRootFilesystem)
 	require.True(t, *initSecurityContext.ReadOnlyRootFilesystem)
+}
+
+func TestApplyWorkspaceSecurityDefaultsOnOpenShift(t *testing.T) {
+	t.Parallel()
+
+	pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "workspace-server"}}}}
+
+	applyWorkspaceSecurityDefaults(pod, true)
+
+	require.Nil(t, pod.Spec.SecurityContext.RunAsUser)
+	require.Nil(t, pod.Spec.SecurityContext.RunAsGroup)
+	require.True(t, *pod.Spec.SecurityContext.RunAsNonRoot)
+	require.Equal(t, corev1.SeccompProfileTypeRuntimeDefault, pod.Spec.SecurityContext.SeccompProfile.Type)
+	require.Equal(t, []corev1.Capability{"ALL"}, pod.Spec.Containers[0].SecurityContext.Capabilities.Drop)
+}
+
+func TestIsOpenShift(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		want    bool
+		wantErr bool
+	}{
+		{"openshift", http.StatusOK, `{"kind":"APIResourceList","groupVersion":"security.openshift.io/v1","resources":[{"name":"securitycontextconstraints","kind":"SecurityContextConstraints"}]}`, true, false},
+		{"api group without the policy", http.StatusOK, `{"kind":"APIResourceList","groupVersion":"security.openshift.io/v1","resources":[{"name":"rangeallocations","kind":"RangeAllocation"}]}`, false, false},
+		{"kubernetes", http.StatusNotFound, `{"kind":"Status","status":"Failure","reason":"NotFound","code":404}`, false, false},
+		{"discovery denied", http.StatusForbidden, `{"kind":"Status","status":"Failure","reason":"Forbidden","code":403}`, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, "/apis/security.openshift.io/v1", r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			detector := &platformDetector{}
+			got, err := detector.isOpenShift(discovery.NewDiscoveryClientForConfigOrDie(&rest.Config{Host: server.URL}))
+
+			require.Equal(t, tt.wantErr, err != nil)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestPlatformDetectorRetriesOnlyAfterAFailure(t *testing.T) {
+	t.Parallel()
+
+	lookups := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		lookups++
+		w.Header().Set("Content-Type", "application/json")
+		if lookups == 1 {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"kind":"Status","status":"Failure","reason":"Forbidden","code":403}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"kind":"APIResourceList","groupVersion":"security.openshift.io/v1","resources":[{"name":"securitycontextconstraints","kind":"SecurityContextConstraints"}]}`))
+	}))
+	defer server.Close()
+	client := discovery.NewDiscoveryClientForConfigOrDie(&rest.Config{Host: server.URL})
+	detector := &platformDetector{}
+
+	_, err := detector.isOpenShift(client)
+	require.Error(t, err)
+	for range 3 {
+		openShift, err := detector.isOpenShift(client)
+		require.NoError(t, err)
+		require.True(t, openShift)
+	}
+	require.Equal(t, 2, lookups)
 }
 
 func TestWorkspaceWritableLayout(t *testing.T) {
@@ -89,7 +170,7 @@ func TestApplyWorkspaceSecurityDefaultsPreservesUnrelatedContainerSettings(t *te
 		},
 	}}}}
 
-	applyWorkspaceSecurityDefaults(pod)
+	applyWorkspaceSecurityDefaults(pod, false)
 
 	securityContext := pod.Spec.Containers[0].SecurityContext
 	require.True(t, *securityContext.ReadOnlyRootFilesystem)
@@ -112,7 +193,7 @@ func TestApplyWorkspaceSecurityDefaultsPreservesUnrelatedPodSettings(t *testing.
 		Containers: []corev1.Container{{Name: "workspace-server"}},
 	}}
 
-	applyWorkspaceSecurityDefaults(pod)
+	applyWorkspaceSecurityDefaults(pod, false)
 
 	require.Equal(t, int64(4000), *pod.Spec.SecurityContext.FSGroup)
 	require.Equal(t, []int64{5000}, pod.Spec.SecurityContext.SupplementalGroups)

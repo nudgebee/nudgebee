@@ -15,5 +15,5 @@ spec:
     - name: wget
       image: {{ .Values.global.testImage }}
       command: {{ toJson (.Values.global.testCommand | default (list "wget")) }}
-      args: ['{{ include "cloud-collector-server.fullname" . }}:{{ .Values.service.port }}']
+      args: ['{{ include "cloud-collector-server.fullname" . }}:{{ .Values.service.port }}/health']
   restartPolicy: Never

@@ -41,6 +41,10 @@ RUN --mount=type=cache,target=/tmp/poetry-cache \
         echo "poetry install attempt $i failed, retrying in $((i*5))s"; sleep $((i*5)); \
     done; exit 1
 
+# filelock ships an SBOM that lists no components, and Red Hat's image scanner rejects the
+# whole image because of it. Removed here, not in the final stage, so no layer contains it.
+RUN rm -f /opt/app-root/lib/python3.*/site-packages/filelock-*.dist-info/sboms/filelock.cdx.json
+
 FROM registry.access.redhat.com/ubi9/python-312-minimal AS production
 ARG IMAGE_VERSION=0.0.0
 ARG IMAGE_RELEASE=1

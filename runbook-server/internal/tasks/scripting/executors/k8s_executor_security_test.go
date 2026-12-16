@@ -1,19 +1,109 @@
 package executors_test
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
+	"nudgebee/runbook/config"
 	"nudgebee/runbook/internal/tasks/scripting/executors"
 	"nudgebee/runbook/internal/tasks/testutils"
 
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
 )
+
+// runAndCaptureJob runs Execute against a fake cluster that stops at Job
+// creation and returns the captured Job. openShift marks the cluster as
+// OpenShift by advertising its SecurityContextConstraints API in discovery.
+func runAndCaptureJob(t *testing.T, openShift bool) *batchv1.Job {
+	t.Helper()
+	return captureJob(t, openShift, executors.ExecutionConfig{Script: "echo ok", Language: "bash"})
+}
+
+func captureJob(t *testing.T, openShift bool, cfg executors.ExecutionConfig) *batchv1.Job {
+	t.Helper()
+	client := fake.NewSimpleClientset()
+	if openShift {
+		client.Discovery().(*fakediscovery.FakeDiscovery).Resources = []*metav1.APIResourceList{{
+			GroupVersion: "security.openshift.io/v1",
+			APIResources: []metav1.APIResource{{Name: "securitycontextconstraints"}},
+		}}
+	}
+	stop := errors.New("job spec captured")
+	var job *batchv1.Job
+	client.PrependReactor("create", "jobs", func(action ktesting.Action) (bool, runtime.Object, error) {
+		job = action.(ktesting.CreateAction).GetObject().(*batchv1.Job)
+		return true, nil, stop
+	})
+	executor := &executors.KubernetesExecutor{Client: client, Namespace: "nudgebee"}
+	ctx := testutils.NewTestTaskContext("tenant", "account", "user", slog.Default())
+	_, err := executor.Execute(ctx, cfg)
+	require.ErrorIs(t, err, stop)
+	require.NotNil(t, job)
+	return job
+}
+
+// On vanilla Kubernetes the container pins the non-root UID 1000.
+func TestKubernetesExecutorPinsRunAsUserOffOpenShift(t *testing.T) {
+	sc := runAndCaptureJob(t, false).Spec.Template.Spec.Containers[0].SecurityContext
+	require.NotNil(t, sc.RunAsUser)
+	require.Equal(t, int64(1000), *sc.RunAsUser)
+}
+
+// On OpenShift the UID is left unset: restricted-v2 assigns one from the
+// namespace range and rejects a pod that pins a UID outside it. The rest of the
+// hardening must stay in place.
+func TestKubernetesExecutorOmitsRunAsUserOnOpenShift(t *testing.T) {
+	sc := runAndCaptureJob(t, true).Spec.Template.Spec.Containers[0].SecurityContext
+	require.Nil(t, sc.RunAsUser)
+	require.NotNil(t, sc.AllowPrivilegeEscalation)
+	require.False(t, *sc.AllowPrivilegeEscalation)
+	require.NotNil(t, sc.ReadOnlyRootFilesystem)
+	require.True(t, *sc.ReadOnlyRootFilesystem)
+	require.Contains(t, sc.Capabilities.Drop, corev1.Capability("ALL"))
+}
+
+func TestKubernetesExecutorImagePullSecret(t *testing.T) {
+	original := config.Config.ScriptExecutorImagePullSecret
+	t.Cleanup(func() { config.Config.ScriptExecutorImagePullSecret = original })
+
+	config.Config.ScriptExecutorImagePullSecret = ""
+	require.Empty(t, runAndCaptureJob(t, false).Spec.Template.Spec.ImagePullSecrets)
+
+	config.Config.ScriptExecutorImagePullSecret = "nudgebee-registry-secret"
+	require.Equal(t,
+		[]corev1.LocalObjectReference{{Name: "nudgebee-registry-secret"}},
+		runAndCaptureJob(t, false).Spec.Template.Spec.ImagePullSecrets)
+}
+
+// A container's Command replaces the image's ENTRYPOINT, so the runner's
+// entrypoint has to be named in it. Other images do not have that file.
+func TestKubernetesExecutorRunsThroughRunnerEntrypoint(t *testing.T) {
+	original := config.Config.ScriptExecutorImage
+	t.Cleanup(func() { config.Config.ScriptExecutorImage = original })
+	config.Config.ScriptExecutorImage = "registry.example.com/nudgebee-debug:1"
+
+	script := []string{"bash", "/workspace/script.sh"}
+	viaEntrypoint := append([]string{"/usr/local/bin/entrypoint.sh"}, script...)
+	for image, want := range map[string][]string{
+		"":                                      viaEntrypoint,
+		"registry.example.com/nudgebee-debug:1": viaEntrypoint,
+		"registry.example.com/custom:1":         script,
+	} {
+		job := captureJob(t, false, executors.ExecutionConfig{Script: "echo ok", Language: "bash", K8sImage: image})
+		require.Equal(t, want, job.Spec.Template.Spec.Containers[0].Command, "image %q", image)
+	}
+}
 
 func TestKubernetesExecutorJobHasNoAmbientCredentials(t *testing.T) {
 	client := fake.NewSimpleClientset()
@@ -55,4 +145,41 @@ func TestKubernetesExecutorJobHasNoAmbientCredentials(t *testing.T) {
 	require.NotEmpty(t, pod.Containers[0].EnvFrom)
 	require.NotNil(t, pod.Containers[0].EnvFrom[0].SecretRef)
 	require.NotEmpty(t, pod.Containers[0].EnvFrom[0].SecretRef.Name)
+}
+
+// OpenShift refuses an owner reference that sets blockOwnerDeletion unless the
+// caller may update the owner's finalizers, which the chart's role may not.
+func TestKubernetesExecutorOwnerReferenceNeedsNoFinalizerRights(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client := fake.NewSimpleClientset()
+	client.PrependReactor("create", "jobs", func(action ktesting.Action) (bool, runtime.Object, error) {
+		job := action.(ktesting.CreateAction).GetObject().(*batchv1.Job)
+		job.UID = "job-uid"
+		return true, job, nil
+	})
+	owners := map[string][]metav1.OwnerReference{}
+	client.PrependReactor("patch", "*", func(action ktesting.Action) (bool, runtime.Object, error) {
+		patch := action.(ktesting.PatchAction)
+		var body metav1.PartialObjectMetadata
+		require.NoError(t, json.Unmarshal(patch.GetPatch(), &body))
+		owners[patch.GetResource().Resource] = body.OwnerReferences
+		if len(owners) == 2 {
+			cancel()
+		}
+		return false, nil, nil
+	})
+
+	executor := &executors.KubernetesExecutor{Client: client, Namespace: "nudgebee"}
+	taskCtx := testutils.NewTestTaskContextWithContext(ctx, "tenant", "account", "user", slog.Default())
+	_, err := executor.Execute(taskCtx, executors.ExecutionConfig{Script: "echo ok", Language: "bash"})
+	require.ErrorIs(t, err, context.Canceled)
+
+	for _, resource := range []string{"secrets", "configmaps"} {
+		require.Len(t, owners[resource], 1, resource)
+		owner := owners[resource][0]
+		require.Equal(t, "Job", owner.Kind)
+		require.EqualValues(t, "job-uid", owner.UID)
+		require.Nil(t, owner.BlockOwnerDeletion, resource)
+	}
 }

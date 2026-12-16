@@ -130,9 +130,10 @@ type appConfig struct {
 	CacheRedisServerPort    int    `mapstructure:"redis_server_port"`
 
 	LlmServerShellImage           string `mapstructure:"llm_server_tool_shell_image"`
+	ScriptExecutorImage           string `mapstructure:"script_executor_image"`
+	ScriptExecutorImagePullSecret string `mapstructure:"script_executor_image_pull_secret"`
 	ScriptExecutorNodeImage       string `mapstructure:"script_executor_node_image"`
 	ScriptExecutorPowerShellImage string `mapstructure:"script_executor_powershell_image"`
-	ScriptExecutorGithubCliImage  string `mapstructure:"script_executor_github_cli_image"`
 
 	ServerName string `mapstructure:"runbook_server_name"`
 
@@ -245,12 +246,16 @@ func init() {
 	viper.SetDefault("rabbit_mq_event_investigate_completed_queue", "runbook_server_event_investigate_completed")
 	viper.SetDefault("rabbit_mq_event_investigate_completed_routing_key", "llm_server_event_investigate_completed")
 
-	viper.SetDefault("LLM_SERVER_TOOL_SHELL_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.3.12")
+	viper.SetDefault("LLM_SERVER_TOOL_SHELL_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.5.2")
+	// SCRIPT_EXECUTOR_IMAGE is what the direct Kubernetes executor and the GitHub and
+	// GitLab CLI steps run in, with the customer's tokens, so it must stay a first-party,
+	// versioned image. Needs nudgebee-debug 0.5.0 or later (node, pwsh, entrypoint.sh).
+	viper.SetDefault("SCRIPT_EXECUTOR_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.5.2")
+	viper.SetDefault("SCRIPT_EXECUTOR_IMAGE_PULL_SECRET", "")
+	// SCRIPT_EXECUTOR_NODE_IMAGE / _POWERSHELL_IMAGE are only used by the agent
+	// (relay) executor, which runs script pods in the customer's own cluster.
 	viper.SetDefault("SCRIPT_EXECUTOR_NODE_IMAGE", "node:22-alpine")
 	viper.SetDefault("SCRIPT_EXECUTOR_POWERSHELL_IMAGE", "mcr.microsoft.com/powershell:lts-alpine-3.17")
-	// nudgebee-debug ships a pinned gh; the GitHub CLI step runs in it with the
-	// customer's GitHub token, so it must stay a first-party, versioned image.
-	viper.SetDefault("SCRIPT_EXECUTOR_GITHUB_CLI_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.3.13")
 
 	viper.SetDefault("notification_service_url", "http://notifications:8080")
 	viper.SetDefault("notification_server_token", "")

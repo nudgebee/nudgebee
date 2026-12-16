@@ -169,7 +169,7 @@ func main() {
 		converter.GetDefaultDataConverter(),
 		codecs...,
 	)
-	temporalClient, err := client.Dial(client.Options{
+	temporalOptions := client.Options{
 		HostPort:      temporalGRPCAddress,
 		DataConverter: dc,
 		// Route Temporal SDK logs through the service's structured slog logger
@@ -185,9 +185,13 @@ func main() {
 				grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(64 * 1024 * 1024)),
 			},
 		},
-	})
+	}
+	temporalClient, err := waitForTemporal(temporalStartupWait, time.Second,
+		func() (client.Client, error) { return client.Dial(temporalOptions) },
+		namespaceReady(temporalOptions.Namespace),
+	)
 	if err != nil {
-		slog.Error("unable to create Temporal client", "error", err)
+		slog.Error("unable to create Temporal client", "waited", temporalStartupWait, "error", err)
 		os.Exit(1)
 	}
 	defer temporalClient.Close()

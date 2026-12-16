@@ -122,6 +122,15 @@ def post_startup_task():
         logger.info("Acquired lock for startup document loading")
 
         try:
+            document_collection.wait_for_qdrant()
+
+            logger.info("Checking if collections exist...")
+            has_collections = document_collection.has_collections()
+            logger.info(f"Collection existence check completed - exists: {has_collections}")
+            if not has_collections:
+                # Before the cache warmer starts, or it reads the old list back.
+                document_collection.forget_cached_collections()
+
             # Warm collection list cache asynchronously to avoid blocking startup
             def warm_cache_async():
                 try:
@@ -135,10 +144,6 @@ def post_startup_task():
 
             threading.Thread(target=warm_cache_async, daemon=True, name="cache-warmer").start()
             logger.info("Started background cache warming thread")
-
-            logger.info("Checking if collections exist...")
-            has_collections = document_collection.has_collections()
-            logger.info(f"Collection existence check completed - exists: {has_collections}")
 
             # Retag any legacy ``docs`` / ``nudgebee_docs`` collections to
             # ``knowledge_base`` BEFORE deciding to load docs. Running it first
