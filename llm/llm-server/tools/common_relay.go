@@ -41,6 +41,7 @@ func sshShellQuote(s string) string {
 // have unit tests that vet the same metacharacter set.
 var sshHostRe = regexp.MustCompile(`^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
 var sshUserRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,31}$`)
+var oracleServiceNameRe = regexp.MustCompile(`[^a-zA-Z0-9._\-$]`)
 
 type RelayJob string
 
@@ -911,7 +912,7 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 		if dbName, ok := configs["database"]; ok {
 			if dbNameStr, ok := dbName.(string); ok && dbNameStr != "" {
 				// Sanitize service name: only allow alphanumeric, dot, underscore, hyphen, dollar
-				oracleService = regexp.MustCompile(`[^a-zA-Z0-9._\-$]`).ReplaceAllString(dbNameStr, "")
+				oracleService = common.ShellEscape(oracleServiceNameRe.ReplaceAllString(dbNameStr, ""))
 			}
 		}
 
@@ -921,7 +922,7 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 			parsed := extractOracleWorkspaceCommand(query)
 			query = parsed.SQL
 			if parsed.Database != "" && oracleService == "$ORACLE_SERVICE" {
-				oracleService = regexp.MustCompile(`[^a-zA-Z0-9._\-$]`).ReplaceAllString(parsed.Database, "")
+				oracleService = common.ShellEscape(oracleServiceNameRe.ReplaceAllString(parsed.Database, ""))
 			}
 		}
 
@@ -972,7 +973,7 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 				}
 			case "database":
 				if cfg.Value != "" {
-					chDatabase = cfg.Value
+					chDatabase = common.ShellEscape(cfg.Value)
 				}
 			case "secret_user_key":
 				if cfg.Value != "" {
@@ -994,7 +995,7 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 
 		if dbName, ok := configs["database"]; ok {
 			if dbNameStr, ok := dbName.(string); ok && dbNameStr != "" {
-				chDatabase = dbName.(string)
+				chDatabase = common.ShellEscape(dbNameStr)
 			}
 		}
 
