@@ -1,4 +1,8 @@
 global:
+  # Run PostgreSQL, Redis and RabbitMQ as uid and fsGroup 1001, the owner of their
+  # files on existing volumes. false leaves both unset so the platform assigns them;
+  # values-openshift.yaml sets that. An explicit runAsUser or fsGroup still wins.
+  fixedUserIds: true
   image:
     registry: 'ghcr.io/nudgebee'
   imagePullSecrets: []
