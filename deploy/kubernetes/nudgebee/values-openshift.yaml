@@ -198,3 +198,8 @@ temporal:
 nudgebee-agent:
   openshift:
     enabled: true
+    # Image vulnerability scans and the CIS node check (kube-bench) run as root, which
+    # OpenShift refuses, so their results stay empty. Set this to true to allow them. It
+    # creates a SecurityContextConstraints that lets the agent's accounts run privileged
+    # containers with access to the node's files and processes.
+    # createPrivilegedScc: true

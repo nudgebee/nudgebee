@@ -389,6 +389,12 @@ jobs:
             .chartDefaultsVersion = strenv(VERSION)
           ' deploy/kubernetes/nudgebee/values.yaml
 
+          # llm-server starts the code agent itself, so its image is an env
+          # value and not a subchart the loop above reaches.
+          REF="${REGISTRY}/${NS}/code-analysis-agent:${VERSION}" yq -i '
+            .llm-server.env.LLM_SERVER_AGENT_CODEAGENT_IMAGE = strenv(REF)
+          ' deploy/kubernetes/nudgebee/values.yaml
+
           first_party=(
             services-server migrations app ticket-server
             llm-gateway llm-server rag-server ml-k8s-server
@@ -498,6 +504,17 @@ jobs:
           helm package deploy/kubernetes/nudgebee -d dist/
           ls -la dist/
 
+      # Red Hat's catalog already lists the enterprise chart as `nudgebee`, so
+      # the same chart is published a second time under the name listed there.
+      - name: Package the Red Hat catalog copy (nudgebee-oss)
+        run: |
+          set -euo pipefail
+          copy="$(mktemp -d)"
+          tar -xzf "dist/nudgebee-${VERSION}.tgz" -C "$copy"
+          yq -i '.name = "nudgebee-oss"' "$copy/nudgebee/Chart.yaml"
+          mv "$copy/nudgebee" "$copy/nudgebee-oss"
+          helm package "$copy/nudgebee-oss" -d dist/
+
       - name: Push subcharts to GHCR (oci://ghcr.io/<org>/charts)
         run: |
           set -euo pipefail
@@ -509,6 +526,8 @@ jobs:
       - name: Push umbrella chart to GHCR
         run: |
           helm push "dist/nudgebee-${VERSION}.tgz" \
+            "oci://${REGISTRY}/${ORG}/charts"
+          helm push "dist/nudgebee-oss-${VERSION}.tgz" \
             "oci://${REGISTRY}/${ORG}/charts"
 
       - name: Collect all chart tarballs for release
@@ -574,7 +593,7 @@ jobs:
 
             ## Helm chart
 
-            The umbrella `nudgebee` chart bundles every first-party subchart and is published to `oci://ghcr.io/${{ env.ORG }}/charts`. Each subchart is also pushed individually to the same path.
+            The umbrella `nudgebee` chart bundles every first-party subchart and is published to `oci://ghcr.io/${{ env.ORG }}/charts`. Each subchart is also pushed individually to the same path. `nudgebee-oss` is the same chart under the name listed in Red Hat's catalog.
 
             ```
             helm install nudgebee \
