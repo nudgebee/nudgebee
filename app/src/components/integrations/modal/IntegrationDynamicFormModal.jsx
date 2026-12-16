@@ -14,6 +14,7 @@ import apiUser from '@api1/user';
 import { Modal } from '@ui/Modal';
 import { Button } from '@ui/Button';
 import { Link } from '@ui/Link';
+import { Callout } from '@ui/Callout';
 import apiIntegrations from '@api1/integrations';
 import observability from '@api1/observability';
 import { ENCRYPTED_MASK } from '@api1/integrations/helpers';
@@ -2072,6 +2073,11 @@ const IntegrationDynamicFormModal = ({
         url: docsUrl('/docs/integrations/Webhooks/azure_monitor_webhook/'),
         text: 'how to configure Azure Monitor Webhook',
       },
+      // Azure's plain webhook can't set headers, so the token stays in the URL.
+      // Secure Webhook adds a Microsoft Entra token that the server checks once
+      // the Entra fields are saved (azure_secure_webhook.go).
+      secureHint:
+        'To accept only alerts that really come from your Azure action groups, use a Secure Webhook action in Azure with this URL, then edit this integration and fill in the Secure Webhook Entra tenant ID and application ID.',
     },
     gcp_monitoring_webhook: {
       endpoint: 'gcp-monitoring',
@@ -2187,10 +2193,18 @@ const IntegrationDynamicFormModal = ({
     workflow_webhook: {
       endpoint: 'workflow',
       message: 'Point your external system at the following URL to trigger the associated automation',
+      headerAuth: {
+        format: 'header',
+        message: 'Recommended: POST to the URL below with an Authorization header set to this value:',
+      },
     },
     event_webhook: {
       endpoint: 'event',
       message: 'POST alerts as JSON to the following URL from any tool that can send a webhook',
+      headerAuth: {
+        format: 'header',
+        message: 'Recommended: POST to the URL below with an Authorization header set to this value:',
+      },
       template: EVENT_WEBHOOK_EXAMPLE,
       templateMessage:
         'Send one alert, or {"events": [...]} with up to 100. Required: id (one occurrence), fingerprint (same on every occurrence), status (firing or resolved), title, rule_name. A resolve closes the alert with the same id and must carry the same labels. Optional: severity (critical, high, medium, low, info), description, starts_at / ends_at (RFC 3339), subject, source_tool, url, labels (string values only). An invalid request is rejected with the reason.',
@@ -2456,6 +2470,12 @@ const IntegrationDynamicFormModal = ({
         </Box>
 
         {config.headerAuth && <Box sx={{ mb: ds.space[4] }}>{renderHeaderAuth(integrationName, response.value, 'new-webhook-header-auth')}</Box>}
+
+        {config.secureHint && (
+          <Box sx={{ mb: ds.space[4] }}>
+            <Callout tone='info' message={config.secureHint} data-testid='new-webhook-secure-hint' />
+          </Box>
+        )}
 
         {template && (
           <>

@@ -256,8 +256,7 @@ func extractWebhookQueryLabels(requestUrl string) map[string]string {
 		return out
 	}
 	for k, v := range u.Query() {
-		switch strings.ToLower(k) {
-		case "token", "authorization":
+		if isWebhookCredentialKey(k) {
 			continue
 		}
 		if len(v) > 0 && v[0] != "" {
@@ -265,6 +264,38 @@ func extractWebhookQueryLabels(requestUrl string) map[string]string {
 		}
 	}
 	return out
+}
+
+// isWebhookCredentialKey reports whether a query key carries the webhook's
+// credential, which never becomes a label and is never stored.
+func isWebhookCredentialKey(key string) bool {
+	switch strings.ToLower(key) {
+	case "token", "authorization":
+		return true
+	}
+	return false
+}
+
+// webhookURLForStorage returns requestUrl as it is stored with the delivery:
+// the credential values replaced by REDACTED, every other byte kept, so the
+// labels read back from it are the same as from the live URL.
+func webhookURLForStorage(requestUrl string) string {
+	base, query, ok := strings.Cut(requestUrl, "?")
+	if !ok {
+		return requestUrl
+	}
+	pairs := strings.Split(query, "&")
+	for i, pair := range pairs {
+		key, _, hasValue := strings.Cut(pair, "=")
+		name, err := url.QueryUnescape(key)
+		if err != nil {
+			name = key
+		}
+		if hasValue && isWebhookCredentialKey(name) {
+			pairs[i] = key + "=REDACTED"
+		}
+	}
+	return base + "?" + strings.Join(pairs, "&")
 }
 
 // mergeWebhookQueryLabels applies extractWebhookQueryLabels output to the
@@ -490,13 +521,23 @@ func ValidateAndStoreWebhook(sc *security.RequestContext, requestUrl string, req
 		return "", fmt.Errorf("integrations: failed to get database manager: %w", err)
 	}
 
+	if err := verifyWebhookSignature(dbms, info, requestHeaders, webhookPayload, time.Now()); err != nil {
+		var rejected *WebhookSignatureError
+		if errors.As(err, &rejected) {
+			storeRejectedWebhook(dbms, info, requestUrl, rejected)
+		}
+		return "", err
+	}
+
 	validationErr := validateWebhookPayload(info, webhookPayload)
 
+	// The URL is kept for its query labels; a ?token= in it is stored as
+	// REDACTED, so a copy of the token doesn't sit in every row.
 	rowID := uuid.NewString()
 	_, err = dbms.Db.Exec(`INSERT INTO event_incoming_webhooks(id, tenant_id, account_id, integration_id, integration_type, webhook_id, event_type, event_id, event_url, event_status, event_priority, event_created_at, event_title, event_description, raw, processing_status, request_url)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
 		rowID, info.TenantID, nullableAccountID(info.AccountID), info.IntegrationID, info.IntegrationType,
-		"", "", "", "", "", "", time.Now(), "", "", webhookPayload, "pending", requestUrl)
+		"", "", "", "", "", "", time.Now(), "", "", webhookPayload, "pending", webhookURLForStorage(requestUrl))
 	if err != nil {
 		return "", fmt.Errorf("integrations: failed to store webhook for async processing: %w", err)
 	}
@@ -792,7 +833,7 @@ func ProcessEventWebook(sc *security.RequestContext, requestUrl string, requestH
 
 		_, err = dbms.Exec(`insert into event_incoming_webhooks(id, tenant_id, account_id, integration_id, integration_type, webhook_id, event_type, event_id, event_url, event_status, event_priority, event_created_at, event_title, event_description, raw, request_url)
 								values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
-			uuid.NewString(), tenantId, nullableAccountID(eventAccountId), integrationId, integrationType, e.WebhookId, e.EventType, e.EventId, e.EventUrl, e.EventStatus, e.EventPriority, e.EventCreatedAt, e.EventTitle, e.EventDescription, webhookPayload, requestUrl,
+			uuid.NewString(), tenantId, nullableAccountID(eventAccountId), integrationId, integrationType, e.WebhookId, e.EventType, e.EventId, e.EventUrl, e.EventStatus, e.EventPriority, e.EventCreatedAt, e.EventTitle, e.EventDescription, webhookPayload, webhookURLForStorage(requestUrl),
 		)
 		if err != nil {
 			if saveErr := storeUnprocessedWebhook(integrationId, tenantId, eventAccountId, integrationType, webhookPayload); saveErr != nil {

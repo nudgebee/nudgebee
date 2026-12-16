@@ -174,12 +174,52 @@ func (m AzureMonitorWebhook) ConfigSchema() core.IntegrationSchema {
 				AutoGenerateFunc: "",
 				Priority:         70,
 			},
+			AzureMonitorConfigEntraTenantID: {
+				Type:        core.ToolSchemaTypeString,
+				DisplayName: "Secure Webhook: Entra tenant ID",
+				Description: "Optional. To accept only Azure Secure Webhook deliveries, enter the Directory (tenant) ID of " +
+					"the Microsoft Entra tenant that holds your app registration, and the application ID below. " +
+					"Deliveries without a valid Microsoft token are then rejected. Keep ?token= in the webhook URL.",
+				Default:  "",
+				Priority: 60,
+			},
+			AzureMonitorConfigEntraAppID: {
+				Type:        core.ToolSchemaTypeString,
+				DisplayName: "Secure Webhook: application ID",
+				Description: "Application (client) ID of the app registration selected in the Secure Webhook action. " +
+					"Run Microsoft's action-group setup script for it first; then use Test action group in Azure to check.",
+				Default:  "",
+				Priority: 59,
+			},
+			AzureMonitorConfigEntraAppIDURI: {
+				Type:        core.ToolSchemaTypeString,
+				DisplayName: "Secure Webhook: application ID URI",
+				Description: "Optional. The app's Application ID URI, if it is not the default api://<application ID>.",
+				Default:     "",
+				Priority:    58,
+			},
 		},
 	}
 }
 
 func (m AzureMonitorWebhook) ValidateConfig(sc *security.SecurityContext, config []core.IntegrationConfigValue, accountId string) []error {
-	return []error{}
+	tenantID := strings.TrimSpace(core.ConfigValue(config, AzureMonitorConfigEntraTenantID))
+	appID := strings.TrimSpace(core.ConfigValue(config, AzureMonitorConfigEntraAppID))
+	appIDURI := strings.TrimSpace(core.ConfigValue(config, AzureMonitorConfigEntraAppIDURI))
+	if tenantID == "" && appID == "" {
+		if appIDURI != "" {
+			return []error{fmt.Errorf("%s needs %s and %s", AzureMonitorConfigEntraAppIDURI, AzureMonitorConfigEntraTenantID, AzureMonitorConfigEntraAppID)}
+		}
+		return []error{}
+	}
+	var errs []error
+	if !guidPattern.MatchString(tenantID) {
+		errs = append(errs, fmt.Errorf("%s must be the Directory (tenant) ID, a GUID", AzureMonitorConfigEntraTenantID))
+	}
+	if !guidPattern.MatchString(appID) {
+		errs = append(errs, fmt.Errorf("%s must be the Application (client) ID, a GUID", AzureMonitorConfigEntraAppID))
+	}
+	return errs
 }
 
 func (m AzureMonitorWebhook) MergeEventWebhooks(sc *security.RequestContext, previous core.EventIncomingWebhook, new core.EventIncomingWebhook) (core.EventIncomingWebhook, error) {

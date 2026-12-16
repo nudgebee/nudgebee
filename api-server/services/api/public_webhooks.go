@@ -123,11 +123,22 @@ func genericWebhookHandler(webhookName string, tracer *trace.Tracer, meter *metr
 			c.JSON(401, common.ErrorActionBadRequest("webhook token missing or unknown"))
 			return
 		}
+		var signatureErr *core.WebhookSignatureError
+		if errors.As(err, &signatureErr) {
+			common.MetricsApiRequestsFailedTotal(c.Request.Context(), metricName, "invalid_signature")
+			logger.Info("integration: webhook signature rejected", "webhook", webhookName, "reason", signatureErr.Reason)
+			c.JSON(401, common.ErrorActionBadRequest("webhook signature rejected: "+signatureErr.Reason))
+			return
+		}
 		if err != nil {
+			// Payload, token and signature problems are answered above; what is
+			// left could not be checked or stored (a database failure, or
+			// Microsoft's Entra signing keys unreachable). 503 lets the sender
+			// retry it instead of dropping it as a bad request.
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), metricName, "validate_webhook_failed")
-			logger.Warn("integration: webhook validation failed",
+			logger.Error("integration: webhook could not be stored",
 				"webhook", webhookName, "url", common.RedactURLSecrets(requestUrl), "error", err)
-			c.JSON(400, common.ErrorActionBadRequest("webhook validation failed"))
+			c.JSON(503, common.ErrorActionInternal("webhook could not be stored, retry later"))
 			return
 		}
 

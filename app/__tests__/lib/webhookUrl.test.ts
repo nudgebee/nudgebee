@@ -4,6 +4,7 @@ import {
   buildHeaderAuthValue,
   buildScienceLogicSnippet,
   buildWebhookBaseUrl,
+  buildWebhookCurlExample,
   buildWebhookUrl,
   getWebhookToken,
 } from '@lib/webhookUrl';
@@ -20,6 +21,19 @@ describe('buildHeaderAuthValue', () => {
   // Datadog's Custom Headers box takes a JSON object.
   it('gives a JSON headers object that parses back to the Authorization header', () => {
     expect(JSON.parse(buildHeaderAuthValue('json', 'to"k'))).toEqual({ Authorization: 'Bearer to"k' });
+  });
+});
+
+describe('buildWebhookCurlExample', () => {
+  it('POSTs the JSON body with the token in the Authorization header, not in the URL', () => {
+    expect(buildWebhookCurlExample('https://nb.example/api/webhooks/workflow', 'tok', '{"action": "opened"}')).toBe(
+      [
+        "curl -X POST 'https://nb.example/api/webhooks/workflow' \\",
+        "  -H 'Authorization: Bearer tok' \\",
+        "  -H 'Content-Type: application/json' \\",
+        `  -d '{"action": "opened"}'`,
+      ].join('\n')
+    );
   });
 });
 
