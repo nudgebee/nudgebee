@@ -1,0 +1,30 @@
+{{- /*
+`helm test`: the web UI answers on its Service. The name follows the app
+subchart's own fullname rule (release name when it already contains the chart
+name, otherwise <release>-<name>), because a subchart's helper is not callable
+from the umbrella.
+*/ -}}
+{{- $name := default "app" .Values.app.nameOverride }}
+{{- $app := .Values.app.fullnameOverride | default (ternary .Release.Name (printf "%s-%s" .Release.Name $name) (contains $name .Release.Name)) | trunc 63 | trimSuffix "-" }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ printf "%s-test-app" .Release.Name | trunc 63 | trimSuffix "-" }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  {{- with .Values.global.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: wget
+      image: {{ .Values.global.testImage }}
+      # Overridable like the subcharts' test pods: an image without wget sets global.testCommand.
+      command: {{ toJson (.Values.global.testCommand | default (list "wget" "-q" "-O" "/dev/null" "-T" "30")) }}
+      args: ['{{ $app }}:{{ default 80 .Values.app.service.port }}']
+  restartPolicy: Never
