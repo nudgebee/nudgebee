@@ -246,11 +246,11 @@ func init() {
 	viper.SetDefault("rabbit_mq_event_investigate_completed_queue", "runbook_server_event_investigate_completed")
 	viper.SetDefault("rabbit_mq_event_investigate_completed_routing_key", "llm_server_event_investigate_completed")
 
-	viper.SetDefault("LLM_SERVER_TOOL_SHELL_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.5.1")
+	viper.SetDefault("LLM_SERVER_TOOL_SHELL_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.5.2")
 	// SCRIPT_EXECUTOR_IMAGE is what the direct Kubernetes executor and the GitHub and
 	// GitLab CLI steps run in, with the customer's tokens, so it must stay a first-party,
 	// versioned image. Needs nudgebee-debug 0.5.0 or later (node, pwsh, entrypoint.sh).
-	viper.SetDefault("SCRIPT_EXECUTOR_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.5.1")
+	viper.SetDefault("SCRIPT_EXECUTOR_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.5.2")
 	viper.SetDefault("SCRIPT_EXECUTOR_IMAGE_PULL_SECRET", "")
 	// SCRIPT_EXECUTOR_NODE_IMAGE / _POWERSHELL_IMAGE are only used by the agent
 	// (relay) executor, which runs script pods in the customer's own cluster.
