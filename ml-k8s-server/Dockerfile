@@ -61,7 +61,7 @@ USER 0
 # with the epoch in the other images. A full upgrade rather than --security: Red Hat
 # publishes some fixed RPMs (brotli, python3-urllib3) before attaching an advisory to them,
 # and --security skips those, leaving fixable HIGHs in the image.
-ARG OS_PKG_EPOCH=2026-W44
+ARG OS_PKG_EPOCH=2026-W51
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
     && microdnf -y upgrade --refresh \
     && microdnf clean all && rm -rf /var/cache/dnf /var/cache/yum

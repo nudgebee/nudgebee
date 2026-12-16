@@ -51,7 +51,7 @@ USER 0
 # upgrade rather than --security: Red Hat publishes some fixed RPMs (brotli, libX11,
 # python3-urllib3) before attaching an advisory to them, and --security skips those.
 # graphviz provides the `dot` CLI the python `graphviz` package shells out to.
-ARG OS_PKG_EPOCH=2026-W44
+ARG OS_PKG_EPOCH=2026-W51
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
     && microdnf -y upgrade --refresh \
     && microdnf -y install --setopt=install_weak_deps=0 --nodocs graphviz \

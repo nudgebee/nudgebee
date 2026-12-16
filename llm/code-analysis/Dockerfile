@@ -45,11 +45,15 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # from source so the image builds for either architecture. v0.0.4 has
 # logs query -o json as one object ({logs, series, truncated, partial, total});
 # llm-server's nbctl shell hint describes that shape, so bump the two together.
+# Built through a throwaway module, not `go install`, which would keep the release's own
+# golang.org/x versions and the CVEs fixed since.
 ARG NBCTL_VERSION=v0.0.4
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux GOBIN=/usr/local/bin \
-    go install github.com/nudgebee/nbctl@${NBCTL_VERSION}
+    mkdir /tmp/nbctl && cd /tmp/nbctl && go mod init nbctl-build \
+    && go get github.com/nudgebee/nbctl@${NBCTL_VERSION} golang.org/x/net@v0.64.0 golang.org/x/crypto@v0.60.0 \
+    && CGO_ENABLED=0 GOOS=linux go build -o /usr/local/bin/nbctl github.com/nudgebee/nbctl \
+    && rm -rf /tmp/nbctl
 
 # glab and gh are Go binaries with no UBI package, so they are built from source on the
 # patched toolchain, at the versions llm-server's base image builds (keep them in
@@ -87,7 +91,7 @@ ARG TREE_VERSION=2.1.3
 # so BuildKit re-runs the dnf install and pulls current security patches instead of a
 # stale cached layer. Committed (not a build-arg) so each refresh is a reviewable,
 # revertable diff; bump it together with the epoch in the other images.
-ARG OS_PKG_EPOCH=2026-W44
+ARG OS_PKG_EPOCH=2026-W51
 # Runtime dependencies for the agent and the commands it runs on cloned repositories:
 # git, curl, openssh-clients, bind-utils (dig), iputils (ping), net-tools (netstat),
 # nmap-ncat (nc), jq, grep, findutils, coreutils, sed, gawk, tar, unzip, procps-ng,
@@ -154,14 +158,15 @@ RUN find /rootfs -type f -path '*/sboms/*.json' -print0 \
 # stack-overflow DoS when extracting a crafted tarball). pnpm is a supported build
 # runner here (orchestrator_agent.go offers `pnpm lint/build/test` on cloned
 # repos), so overwrite whatever vendored copies the installed pnpm ships.
-# tar is pure JS and this is a patch-level bump, so pnpm's usage is unaffected.
+# Keep TAR_VERSION on the major pnpm itself ships (8 since pnpm 12) and no older than
+# its copy: this step overwrites that copy, so a stale pin puts fixed CVEs back.
 #
 # The copies are discovered, not hardcoded: pnpm used to bundle a second one under
 # artifacts/exe/dist/ and dropped it in 11.24.0, which broke the earlier fixed-path
 # check and failed the release build. Finding zero copies is a pass (nothing
 # vendored means nothing vulnerable); every copy that is found must report
 # TAR_VERSION afterwards. Bump TAR_VERSION when the Trivy scan flags it again.
-ARG TAR_VERSION=7.5.22
+ARG TAR_VERSION=8.1.8
 RUN npm install --no-save --prefix /tmp/tarfix "tar@${TAR_VERSION}" \
     && for d in $(find /rootfs/usr/local/lib/node_modules/pnpm \
                     -type d -path '*/node_modules/tar' -prune -print); do \

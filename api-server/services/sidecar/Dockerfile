@@ -15,7 +15,7 @@ LABEL name="nudgebee-services-sidecar" \
 # cache key so BuildKit re-runs the install and pulls current security patches
 # instead of a stale cached layer. Committed (not a build-arg) so each refresh is
 # a reviewable, revertable diff; bump when the Trivy scan flags a stale package.
-ARG OS_PKG_EPOCH=2026-W44
+ARG OS_PKG_EPOCH=2026-W51
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
     && microdnf -y upgrade --refresh --nodocs \
     && microdnf -y install --nodocs --setopt=install_weak_deps=0 bc gawk openssh-clients \
