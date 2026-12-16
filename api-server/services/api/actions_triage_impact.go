@@ -33,6 +33,51 @@ var (
 	rsHashSuffix  = regexp.MustCompile(`-[a-f0-9]{6,10}$`)
 )
 
+// retainReadableImpact drops dependents the reader may not see: the blast
+// radius walks every account of the tenant, while this view shows only
+// accounts the reader can read and the event's account may reach. The FinOps
+// safety band calls GetImpactedServices directly and keeps counting them all.
+func retainReadableImpact(db *sqlx.DB, tenantID, eventAccountID string, scope kgAccountScope, impact *core.ImpactSummary) error {
+	var ids []string
+	for _, list := range [][]core.ImpactedService{impact.Dependents, impact.DownstreamDependencies, impact.InfrastructureDependents, impact.HostedWorkloads} {
+		for _, d := range list {
+			if d.NodeID != "" {
+				ids = append(ids, d.NodeID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var rows []struct {
+		ID        string `db:"id"`
+		AccountID string `db:"account_id"`
+	}
+	if err := db.Select(&rows, `SELECT id::text AS id, COALESCE(cloud_account_id::text, '') AS account_id
+		FROM knowledge_graph_node WHERE id = ANY($1::uuid[]) AND tenant_id = $2::uuid`, pq.Array(ids), tenantID); err != nil {
+		return err
+	}
+	accountOf := make(map[string]string, len(rows))
+	for _, r := range rows {
+		accountOf[r.ID] = r.AccountID
+	}
+	from := scope.account(eventAccountID)
+	impact.RetainNodes(func(nodeID string) bool {
+		// A hosted workload with no graph node comes from pod placement on the
+		// seed itself, so it is in the event's own account.
+		if nodeID == "" {
+			return true
+		}
+		acc, found := accountOf[nodeID]
+		if !found {
+			return false
+		}
+		acc = scope.account(acc)
+		return acc == "" || (scope.canRead(acc) && scope.mayCross(from, acc))
+	})
+	return nil
+}
+
 func derefStr(p *string) string {
 	if p == nil {
 		return ""
@@ -502,6 +547,9 @@ func handleEventGetImpact(h *ActionRequest, c *gin.Context, ctx *security.Reques
 	seed["node_id"] = nodeID
 
 	impact, err := kg.GetImpactedServices(tenantID, nodeID, nil, 0)
+	if err == nil && impact != nil {
+		err = retainReadableImpact(dbms.Db, tenantID, accountID, newKGAccountScope(ctx), impact)
+	}
 	if err != nil || impact == nil {
 		ctx.GetLogger().Error("Failed to compute blast radius", "error", err, "event_id", eventID, "node_id", nodeID)
 		c.JSON(500, common.ErrorActionInternal("failed to compute blast radius"))
