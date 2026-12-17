@@ -39,3 +39,13 @@ func TestTerminationCheckUnderTargetAccount(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, terminated, "stopping the conversation still stops the sub-agent")
 }
+
+func TestTerminationCheckStopsKilledMessage(t *testing.T) {
+	previous := GetConversationDao()
+	t.Cleanup(func() { SetConversationDao(previous) })
+
+	SetConversationDao(targetAccountMessageDao{status: ConversationStatusKilled})
+	terminated, err := CheckMessageTerminationStatus(uuid.NewString(), "target-account", "conversation")
+	require.NoError(t, err)
+	require.True(t, terminated, "a turn the hourly sweep marked KILLED stops like a stopped one")
+}

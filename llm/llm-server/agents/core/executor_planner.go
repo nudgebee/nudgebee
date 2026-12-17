@@ -184,7 +184,7 @@ func CheckMessageTerminationStatus(messageId, accountId, conversationId string) 
 		return false, err
 	}
 
-	isTerminated := status == ConversationStatusTerminated
+	isTerminated := status == ConversationStatusTerminated || status == ConversationStatusKilled
 
 	// Cache the result.
 	// If terminated, we can cache it for longer as it's a final state.
