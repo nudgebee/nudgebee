@@ -3443,18 +3443,13 @@ func isQuotaError(err error) bool {
 		strings.Contains(errMsg, "resource exhausted")
 }
 
-// isOutOfCreditError matches provider billing exhaustion (Anthropic, OpenAI, OpenRouter wording).
+// isOutOfCreditError matches provider billing exhaustion, including OpenRouter's in-flight credit reservation.
 func isOutOfCreditError(err error) bool {
 	if err == nil {
 		return false
 	}
-	errMsg := strings.ToLower(safeError(err))
-	for _, p := range []string{"credit balance is too low", "no credits remaining", "more credits", "available credits", "insufficient_quota"} {
-		if strings.Contains(errMsg, p) {
-			return true
-		}
-	}
-	return false
+	return classifyLLMFailure(err) == LLMFailureOutOfCredits ||
+		containsAny(strings.ToLower(safeError(err)), transientCreditMarkers)
 }
 
 // isTransientError checks if the error is temporary and might succeed on retry
