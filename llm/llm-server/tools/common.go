@@ -190,12 +190,17 @@ var dbErrorToolSpecs = map[string]dbErrorToolSpec{
 	},
 }
 
+var proxyDatasourceNotFoundRe = regexp.MustCompile(`db_query error: datasource \S+ not found`)
+
 func dbTargetUnavailableHint(rawError, targetLabel string) string {
 	lower := strings.ToLower(rawError)
+	if targetLabel == "" {
+		targetLabel = "database"
+	}
+	if proxyDatasourceNotFoundRe.MatchString(lower) {
+		return fmt.Sprintf("This %[1]s connection isn't registered on its Nudgebee proxy agent, so every query on it fails, whatever `database` you pass and whether or not you pass `instance`. Do not call this tool again for this connection and do not run `--help`. Report that this %[1]s database is unavailable for inspection; only if the task names another configured %[1]s connection, run on that one with `instance`.", targetLabel)
+	}
 	if strings.Contains(lower, "agent not connected") || strings.Contains(lower, "has no integration for") {
-		if targetLabel == "" {
-			targetLabel = "database"
-		}
 		return fmt.Sprintf("This %s target is unavailable (its Nudgebee proxy agent is not connected or no %s integration is configured for the target). Do not retry this target or run `--help` — report that the target is unavailable for inspection.", targetLabel, targetLabel)
 	}
 	return ""

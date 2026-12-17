@@ -112,6 +112,19 @@ func TestWrapPostgresError_EnvelopeShape(t *testing.T) {
 		assert.Equal(t, raw, env["original_error"])
 	})
 
+	t.Run("datasource not registered on the proxy agent: non-retryable hint, no psql --help", func(t *testing.T) {
+		raw := `Error: Server returned 500: {"error":"proxy db_query error: datasource 3f2b9c1e-0000-4000-8000-000000000001 not found","result":""}`
+		wrapped := wrapPostgresError(raw)
+		var env map[string]string
+		require.NoError(t, json.Unmarshal([]byte(wrapped), &env))
+		assert.Contains(t, env["error_hint"], "isn't registered on its Nudgebee proxy agent")
+		assert.Contains(t, env["error_hint"], "Do not call this tool again for this connection")
+		assert.Contains(t, env["error_hint"], "`instance`")
+		assert.NotContains(t, env["error_hint"], "psql --help")
+		assert.NotContains(t, env["error_hint"], "Correct THIS command")
+		assert.Equal(t, raw, env["original_error"])
+	})
+
 	t.Run("no specific pattern match: generic CLI-recovery fallback fires when raw has CLI signal", func(t *testing.T) {
 		// After wiring the generic fallback into wrapPostgresError, an
 		// unrecognized error that still carries CLI signal (`error:`, `not a

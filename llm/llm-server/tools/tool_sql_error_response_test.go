@@ -84,6 +84,7 @@ func TestWrapDbErrorAndExtractSqlCallArgsAcrossTools(t *testing.T) {
 	}
 
 	disconnectedRaw := "agent not connected: the Nudgebee agent that serves this target is not connected, so no command can run on it. Report that this target is unavailable for inspection."
+	notRegisteredRaw := `Error: Server returned 500: {"error":"proxy db_query error: datasource 3f2b9c1e-0000-4000-8000-000000000001 not found","result":""}`
 	cliSignalRaw := "ERROR: syntax error near 'FROM'"
 	opaqueRaw := "connection reset by peer"
 
@@ -97,6 +98,14 @@ func TestWrapDbErrorAndExtractSqlCallArgsAcrossTools(t *testing.T) {
 			assert.Contains(t, env["error_hint"], tc.targetName)
 			assert.NotContains(t, env["error_hint"], "Correct THIS command")
 			assert.Equal(t, disconnectedRaw, env["original_error"])
+
+			wrappedNotRegistered := wrapDbError(notRegisteredRaw, tc.toolName)
+			env = nil
+			require.NoError(t, json.Unmarshal([]byte(wrappedNotRegistered), &env))
+			assert.Contains(t, env["error_hint"], "isn't registered on its Nudgebee proxy agent")
+			assert.Contains(t, env["error_hint"], tc.targetName)
+			assert.NotContains(t, env["error_hint"], tc.wantHelp)
+			assert.Equal(t, notRegisteredRaw, env["original_error"])
 
 			// 2. CLI-signal error gets the tool's specific help syntax
 			wrappedSignal := wrapDbError(cliSignalRaw, tc.toolName)
