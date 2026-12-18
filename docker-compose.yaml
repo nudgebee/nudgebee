@@ -242,12 +242,11 @@ services:
         repo: .
     restart: unless-stopped
     networks: [nudgebee]
-    environment:
-      # Checked on inbound calls (and sent to api-server); the callers send the same value.
-      ACTION_API_SERVER_TOKEN: ${ACTION_API_SERVER_TOKEN:-dev-action-token-change-me}
     ports:
       - "8001:8000"
     environment:
+      # ACTION_API_SERVER_TOKEN (in app-common) is checked on inbound calls and
+      # sent to api-server; the callers send the same value.
       <<: *app-common
       APP_DATABASE_URL: *db-url
       PORT: '8000'
