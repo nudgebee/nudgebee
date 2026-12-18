@@ -15,7 +15,7 @@ A revocation recorded at logout keeps the token revoked whatever Redis does, inc
 
 ## Design: Postgres only
 
-Redis in front of Postgres was considered and rejected (see the [design note on #43454](https://github.com/nudgebee/nudgebee-enterprise/issues/43454#issuecomment-6685435254)):
+Redis in front of Postgres was considered and rejected (see the design note on #43454):
 - the app stops waiting for the check after 1s, before a Redis-error fallback to Postgres could answer;
 - detecting a wiped cache needs a marker key and a reload protocol, which adds concurrency windows to security code;
 - the check is already an HTTP round trip with a 247ms p99, so a ~1ms primary-key lookup costs little.

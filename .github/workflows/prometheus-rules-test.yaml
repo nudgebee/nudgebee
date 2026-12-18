@@ -15,7 +15,7 @@ concurrency:
 jobs:
   promtool:
     name: Render chart alert rules and run promtool tests
-    runs-on: [self-hosted, X64]
+    runs-on: ubuntu-latest
     env:
       PROMETHEUS_VERSION: 3.11.2
     steps:

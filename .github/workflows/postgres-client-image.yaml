@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: [self-hosted, X64]
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write # push the image to ghcr.io/nudgebee

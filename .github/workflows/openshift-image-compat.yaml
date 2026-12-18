@@ -2,7 +2,7 @@ name: OpenShift image compatibility
 
 # Builds each service image (no push) and checks it against what Red Hat
 # certification and an OpenShift restricted-v2 cluster require. Tracks the
-# Red Hat / OpenShift spike nudgebee-enterprise#40132 and the BasedOnUbi audit
+# Red Hat / OpenShift spike #40132 and the BasedOnUbi audit
 # in #40411.
 #
 # Two layers per image:
@@ -47,7 +47,7 @@ env:
 jobs:
   plan:
     name: select images
-    runs-on: [self-hosted, X64]
+    runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
@@ -84,7 +84,7 @@ jobs:
     name: ${{ matrix.name }}
     needs: plan
     if: needs.plan.outputs.matrix != '[]'
-    runs-on: [self-hosted, X64]
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false

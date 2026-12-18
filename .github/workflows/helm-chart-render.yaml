@@ -28,7 +28,7 @@ concurrency:
 jobs:
   render:
     name: Render nudgebee chart
-    runs-on: [self-hosted, X64]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
