@@ -89,7 +89,7 @@ func canAutoExecuteForVM(ctx playbooks.PlaybookActionContext) bool {
 	}
 	requestCtx := security.NewRequestContextForTenantAdmin(ctx.GetTenantId(), ctx.GetLogger(), nil, nil)
 	provider, err := vmMetricsProvider(requestCtx, ctx.GetAccountId())
-	return err == nil && vmMetricsSupported(provider)
+	return err == nil && vmHostCardSupported(provider)
 }
 
 func isHostSubjectType(subjectType string) bool {
@@ -183,8 +183,8 @@ func (a *observabilityMetricsAction) autoExecuteByVM(ctx playbooks.PlaybookActio
 		logger.Info("metrics action: no host metrics, provider unknown", "error", err)
 		return nil, nil
 	}
-	if !vmMetricsSupported(provider) {
-		logger.Info("metrics action: no host metrics, provider has no VM queries", "provider", provider)
+	if !vmHostCardSupported(provider) {
+		logger.Info("metrics action: no host metrics card for this provider", "provider", provider)
 		return nil, nil
 	}
 

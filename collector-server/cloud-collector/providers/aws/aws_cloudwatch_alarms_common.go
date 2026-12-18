@@ -526,11 +526,13 @@ func metricAlarmEvent(ctx providers.CloudProviderContext, alarm types.MetricAlar
 	// Use the shared enrichment function for namespace mapping,
 	// dimension matching, label building, and metric filter resolution.
 	enrichment := EnrichCloudWatchAlarm(ctx.GetContext(), CloudWatchAlarmInfo{
-		AlarmName:        alarmName,
-		MetricName:       metricName,
-		MetricNamespace:  metricNamespace,
-		Statistic:        statistic,
-		Threshold:        threshold,
+		AlarmName:       alarmName,
+		MetricName:      metricName,
+		MetricNamespace: metricNamespace,
+		Statistic:       statistic,
+		Threshold:       threshold,
+		// Only an alarm with an expression is metric math; one can name a single
+		// metric through Metrics with no expression.
 		MetricExpression: alarmHasExpression(alarm),
 		Region:           region,
 		AccountNumber:    account.AccountNumber,
