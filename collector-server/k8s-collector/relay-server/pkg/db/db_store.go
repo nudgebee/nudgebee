@@ -15,6 +15,7 @@ import (
 	"nudgebee/relay-server/pkg/utils"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -160,6 +161,12 @@ type pgStore struct {
 	agentCache sync.Map    // map[accessKey]agentCacheEntry
 	wsCache    cache.Cache // shared cache (Redis or in-memory) for agent connection status
 
+	// agentCacheLen counts agentCache entries. Failures are cached only below
+	// agentCacheMaxEntries, so random access keys cannot grow the map without
+	// bound; agentCacheSweptAt (unix nanos) throttles the expiry sweep.
+	agentCacheLen     atomic.Int64
+	agentCacheSweptAt atomic.Int64
+
 	// ownerCache maps accountID+"\x00"+datasourceKey → ownerCacheEntry, so
 	// routing a proxy request does not cost a DB round-trip per call.
 	ownerCache sync.Map
@@ -200,7 +207,13 @@ type wsCacheEntry struct {
 const (
 	// agentCacheTTL is short so a key deleted or rotated in api-server stops
 	// working on every relay pod within a minute (#40807).
-	agentCacheTTL          = 1 * time.Minute
+	agentCacheTTL = 1 * time.Minute
+	// agentCacheMaxEntries caps the login cache. Successes are bounded by the
+	// number of real agents; past the cap, failures are not cached and fall
+	// through to the indexed DB lookup.
+	agentCacheMaxEntries = 10000
+	// agentCacheSweepEvery is the least time between two expiry sweeps.
+	agentCacheSweepEvery   = 10 * time.Second
 	wsCacheTTL             = 30 * time.Minute
 	wsNotConnectedCacheTTL = 2 * time.Minute
 	// ownerCacheTTL bounds how long a datasource → agent routing answer is
@@ -247,7 +260,7 @@ func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (
 	if v, ok := p.agentCache.Load(accessKey); ok {
 		ace := v.(agentCacheEntry)
 		if !time.Now().Before(ace.Expires) {
-			p.agentCache.Delete(accessKey)
+			p.deleteAgentCache(accessKey, v)
 		} else if subtle.ConstantTimeCompare(ace.SecretSum[:], sum[:]) == 1 {
 			return ace.Valid, ace.AccountID, ace.AgentType, ace.AgentID, nil
 		} else {
@@ -256,8 +269,8 @@ func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (
 	}
 	// A failure for another secret must not evict the real agent's success.
 	cacheFailure := func() {
-		if !keepSuccess {
-			p.agentCache.Store(accessKey, agentCacheEntry{SecretSum: sum, Expires: time.Now().Add(1 * time.Minute)})
+		if !keepSuccess && p.agentCacheHasRoom() {
+			p.storeAgentCache(accessKey, agentCacheEntry{SecretSum: sum, Expires: time.Now().Add(1 * time.Minute)})
 		}
 	}
 
@@ -295,7 +308,7 @@ func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (
 	}
 
 	// 4) cache success
-	p.agentCache.Store(accessKey, agentCacheEntry{
+	p.storeAgentCache(accessKey, agentCacheEntry{
 		Valid:     true,
 		SecretSum: sum,
 		AccountID: row.AccountID,
@@ -304,6 +317,39 @@ func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (
 		Expires:   time.Now().Add(agentCacheTTL),
 	})
 	return true, row.AccountID, row.AgentType, row.AgentID, nil
+}
+
+func (p *pgStore) storeAgentCache(accessKey string, e agentCacheEntry) {
+	if _, loaded := p.agentCache.Swap(accessKey, e); !loaded {
+		p.agentCacheLen.Add(1)
+	}
+}
+
+func (p *pgStore) deleteAgentCache(accessKey string, old any) {
+	if p.agentCache.CompareAndDelete(accessKey, old) {
+		p.agentCacheLen.Add(-1)
+	}
+}
+
+// agentCacheHasRoom reports whether another entry fits under
+// agentCacheMaxEntries. When full, it first drops expired entries, at most once
+// per agentCacheSweepEvery: entries are otherwise removed only when their own
+// key is looked up again, which a key sent once never is.
+func (p *pgStore) agentCacheHasRoom() bool {
+	if p.agentCacheLen.Load() < agentCacheMaxEntries {
+		return true
+	}
+	now := time.Now()
+	last := p.agentCacheSweptAt.Load()
+	if now.Sub(time.Unix(0, last)) >= agentCacheSweepEvery && p.agentCacheSweptAt.CompareAndSwap(last, now.UnixNano()) {
+		p.agentCache.Range(func(k, v any) bool {
+			if !now.Before(v.(agentCacheEntry).Expires) {
+				p.deleteAgentCache(k.(string), v)
+			}
+			return true
+		})
+	}
+	return p.agentCacheLen.Load() < agentCacheMaxEntries
 }
 
 // wsCacheKey builds a composite cache key for account + agent type.
