@@ -1335,8 +1335,10 @@ func (p *pgStore) GetDatasourceAgentID(ctx context.Context, accountID, datasourc
 // updateDatasourceLabelsSQL writes an integration's labels only when they
 // differ, and reports both how many rows matched and how many changed: the
 // caller retries on zero matches (the row does not exist yet) and invalidates
-// downstream caches only on a real change. Args: $1 labels JSON, $2 name,
-// $3 tenant.
+// downstream caches only on a real change. Only integrations linked to the
+// reporting agent's account match, so an agent cannot rewrite the labels of
+// another account's integration in the same tenant. Args: $1 labels JSON,
+// $2 name, $3 tenant, $4 datasource key, $5 account.
 const updateDatasourceLabelsSQL = `
 	WITH target AS (
 		SELECT id, labels::jsonb AS old_labels FROM integrations i
@@ -1347,6 +1349,10 @@ const updateDatasourceLabelsSQL = `
 				WHERE v.integration_id = i.id AND v.name = 'datasource_key' AND v.value = $4
 			)
 			OR i.name = $2
+		)
+		AND EXISTS (
+			SELECT 1 FROM integrations_cloud_accounts ica
+			WHERE ica.integration_id = i.id AND ica.cloud_account_id = $5
 		)
 	), upd AS (
 		UPDATE integrations i
@@ -1406,7 +1412,7 @@ func (p *pgStore) UpdateDatasourceMetadata(ctx context.Context, accountID, agent
 		}
 
 		var matched, updated int64
-		if err := p.db.QueryRowxContext(ctx, updateDatasourceLabelsSQL, string(metaJSON), dsName, tenantID, dsID).Scan(&matched, &updated); err != nil {
+		if err := p.db.QueryRowxContext(ctx, updateDatasourceLabelsSQL, string(metaJSON), dsName, tenantID, dsID, accountID).Scan(&matched, &updated); err != nil {
 			return notFound, changed, fmt.Errorf("failed to update metadata for datasource %s: %w", dsName, err)
 		}
 		if matched == 0 {

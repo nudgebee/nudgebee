@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -634,6 +635,11 @@ func RegisterHandler(
 		// —— reader: demultiplex replies from client, handle unsolicited agent messages ——
 		eg.Go(func() error {
 			var dispatch datasourceDispatch
+			// Health updates are saved by one goroutine per connection; a tick that
+			// arrives while one is being saved replaces any tick still waiting, so
+			// the newest state is saved next and a burst costs no extra goroutines.
+			var healthBusy atomic.Bool
+			var healthNext atomic.Pointer[[]byte]
 			for {
 				extendReadDeadline()
 				raw, over, err := readAgentMessage(ws, maxMessageBytes, extendReadDeadline)
@@ -666,9 +672,30 @@ func RegisterHandler(
 					continue
 				}
 
-				// Handle unsolicited agent messages (no request_id, has action)
+				// Handle unsolicited agent messages (no request_id, has action).
+				// Only proxy agents report datasources; from any other agent the
+				// message is ignored.
+				if isDatasourceAction(msg.Action) && agentType != db.AgentTypeProxy {
+					logger.Warn("ignoring datasource message from a non-proxy agent", "account_id", accountID, "agent_type", agentType, "action", msg.Action)
+					continue
+				}
 				if msg.Action == "datasource_health_update" {
-					go handleDatasourceHealthUpdate(egCtx, store, accountID, agentType, agentID, agentSession, raw, logger)
+					healthNext.Store(&raw)
+					if healthBusy.CompareAndSwap(false, true) {
+						go func() {
+							for {
+								for next := healthNext.Swap(nil); next != nil; next = healthNext.Swap(nil) {
+									handleDatasourceHealthUpdate(egCtx, store, accountID, agentType, agentID, agentSession, *next, logger)
+								}
+								healthBusy.Store(false)
+								// A tick stored after the last Swap but before the Store
+								// above found the flag still set; take it here.
+								if healthNext.Load() == nil || !healthBusy.CompareAndSwap(false, true) {
+									return
+								}
+							}
+						}()
+					}
 					continue
 				}
 				if msg.Action == "datasource_inventory" {
@@ -1065,6 +1092,16 @@ func RegisterHandler(
 			}
 		}
 	}
+}
+
+// isDatasourceAction reports whether action is one of the unsolicited messages
+// in which a proxy agent reports its datasources.
+func isDatasourceAction(action string) bool {
+	switch action {
+	case "datasource_health_update", "datasource_inventory", "datasource_metadata":
+		return true
+	}
+	return false
 }
 
 // datasourceDispatch orders each kind of message and makes metadata wait for
