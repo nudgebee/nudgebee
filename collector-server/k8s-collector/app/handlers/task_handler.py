@@ -58,11 +58,20 @@ def get_agent_tasks(tenant_id: str, cloud_account_id: str, agent_id: str) -> Tup
     return tasks, rem_tasks_count
 
 
-def save_task_status(tenant_id: str, cloud_account_id: str, agent_id: str, task_id: str, data=None):
+def save_task_status(tenant_id: str, cloud_account_id: str, agent_id: str, task_id: str, data=None) -> bool:
+    """Store a task's result. False when the task does not exist in the caller's account.
+
+    Scoped to the caller's tenant and account: by id alone, any agent key could
+    overwrite another tenant's task result.
+    """
     if data is None:
         data = {}
     status = TaskStatus.COMPLETED.name
     if not data["success"]:
         status = TaskStatus.FAILED.name
-    update_query = sql.SQL("update agent_task set status = %s , response = %s where id = %s")
-    database.run_query(update_query, values=[status, json.dumps(data), task_id])
+    update_query = sql.SQL(
+        "update agent_task set status = %s, response = %s where id = %s and tenant = %s and cloud_account_id = %s "
+        "returning id"
+    )
+    rows = database.run_query(update_query, values=[status, json.dumps(data), task_id, tenant_id, cloud_account_id])
+    return bool(rows)

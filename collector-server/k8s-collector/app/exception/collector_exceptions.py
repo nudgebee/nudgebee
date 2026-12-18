@@ -16,6 +16,11 @@ class BadRequestError(HTTPException):
     name = "BadRequestError"
 
 
+class NotFoundError(HTTPException):
+    code = 404
+    name = "NotFoundError"
+
+
 class InternalServerError(HTTPException):
     code = 500
     name = "InternalServerError"
