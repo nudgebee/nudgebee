@@ -15,7 +15,8 @@ jest.mock('@api1/autoPilot', () => ({
 }));
 jest.mock('@components/autopilot/AutoPilotApprovalStatusListingModal', () => () => null);
 jest.mock('@shared/buttons/DownloadButton', () => () => null);
-jest.mock('@shared/tables/CustomTable', () => ({ headers, tableData }) => (
+// OSS's listing table still renders through CustomTable2 (same props), not CustomTable as in EE.
+jest.mock('@shared/tables/CustomTable2', () => ({ headers, tableData }) => (
   <table>
     <thead>
       <tr>

@@ -33,6 +33,16 @@ jest.mock('@ui/Chart', () => ({
   },
 }));
 jest.mock('@components/k8s/common/KubernetesTable', () => () => null);
+// OSS's QueryMetrics still draws through LineCharts and KubernetesTable2, not
+// Chart.Line and KubernetesTable as in EE; the props are the same.
+jest.mock('@shared/charts/LineCharts', () => ({
+  __esModule: true,
+  default: (props: any) => {
+    mockLine(props);
+    return null;
+  },
+}));
+jest.mock('@components/k8s/common/KubernetesTable2', () => () => null);
 jest.mock('@components/k8s/KubernetesClusterSummary', () => ({ SummaryBlock: () => null }));
 jest.mock('@shared/widgets/CustomDateTimeRangePicker', () => () => null);
 jest.mock('@shared/widgets/UserHistory', () => () => null);
