@@ -53,7 +53,7 @@ else
 	# requires a non-placeholder encryption key, so set a throwaway one.
 	render() {
 		helm install nudgebee-notes-check "$CHART_DIR" --dry-run=client --namespace nudgebee \
-			--set nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY=acceptance-check-only "$@" 2>&1
+			--set nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY="$(openssl rand -hex 32)" "$@" 2>&1
 	}
 	if render | grep -q 'WARNING: NEXTAUTH_DUMMY_CREDS_ENABLED'; then
 		pass "default values render the dummy-creds WARNING block"
