@@ -20,7 +20,9 @@ export const HTML_EVIDENCE_POLICY = "default-src 'none'; img-src data:; style-sr
 
 // A doctype may follow comments or an XML declaration (saved and exported mail
 // often starts with one) and still set the rendering mode, so those are skipped.
-const DOCTYPE = /^(?:\s*(?:<!--[\s\S]*?-->|<\?xml[^>]*>))*\s*<!doctype[^>]*>/i;
+// A comment's body stops at its first "-->": letting it run on to a later one
+// gives a long run of comments exponentially many readings (ReDoS).
+const DOCTYPE = /^(?:\s*(?:<!--(?:(?!-->)[\s\S])*-->|<\?xml[^>]*>))*\s*<!doctype[^>]*>/i;
 
 // buildHtmlEvidenceDocument returns the srcdoc for one card: the email as sent,
 // with the policy in front of it. Nothing in the email is rewritten, because
