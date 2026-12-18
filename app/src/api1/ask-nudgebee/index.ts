@@ -1301,6 +1301,7 @@ const api = {
     endDate: string;
     sources?: string[];
     eventScoped?: boolean;
+    timeZone?: string;
   }) {
     if (data.accountIds?.includes('demo')) return null;
     const query = `mutation GetConversationTimeAggregates(
@@ -1309,13 +1310,15 @@ const api = {
       $endDate: String!
       $sources: [String!]
       $eventScoped: Boolean
+      $timeZone: String
     ) {
       ai_get_conversation_time_aggregates(request: {
         account_ids: $accountIds,
         start_date: $startDate,
         end_date: $endDate,
         sources: $sources,
-        event_scoped: $eventScoped
+        event_scoped: $eventScoped,
+        time_zone: $timeZone
       }) {
         data
       }
@@ -1327,6 +1330,7 @@ const api = {
       endDate: data.endDate,
       sources: data.sources ?? null,
       eventScoped: data.eventScoped ?? null,
+      timeZone: data.timeZone ?? null,
     });
 
     return response?.data?.data?.ai_get_conversation_time_aggregates?.data;

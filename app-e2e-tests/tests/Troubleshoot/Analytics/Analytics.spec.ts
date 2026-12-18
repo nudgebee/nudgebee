@@ -119,17 +119,25 @@ test(
         const tile = locators.statTile(label);
         await expect(tile).toBeVisible();
         await expect(tile).toHaveText(/\d/);
-        // DeltaStat always renders "vs previous <n>" as the delta's period line, whether the
-        // number moved or not — so its absence means the comparison was not computed.
-        await expect(tile).toContainText(/vs previous/);
+        // DeltaStat renders "vs previous <n>" as the delta's period line, whether the number
+        // moved or not, or says why there is no fair comparison (the previous window starts
+        // before the accounts were connected, or holds too few problems). One of the two.
+        await expect(tile).toContainText(/vs previous|No comparison:/);
       }
     });
 
-    await test.step("The recurrence tile states a percentage and the counts behind it", async () => {
+    await test.step("The recurrence tile states a percentage and the counts behind it, or why it waits", async () => {
       const tile = locators.statTile(RECURRENCE_TILE);
       await expect(tile).toBeVisible();
-      await expect(tile).toHaveText(/\d+%/);
-      await expect(tile).toContainText(/of the .* had happened before/);
+      // Wait for one of the two settled shapes before branching: count() does not wait.
+      await expect(tile).toContainText(/needs \d+ days of history|had happened before/);
+      // Accounts first connected less than 30 days ago show a dash and the days of history they have.
+      if (await tile.getByText(/needs \d+ days of history/).count()) {
+        await expect(tile).toContainText(/connected \d+ days ago/);
+      } else {
+        await expect(tile).toHaveText(/\d+%/);
+        await expect(tile).toContainText(/of the .* had happened before/);
+      }
     });
 
     await test.step("The row names the window it compared against", async () => {

@@ -3,15 +3,26 @@ import { Box, Typography } from '@mui/material';
 import apiKubernetes1 from '@api1/kubernetes1';
 import apiTriage from '@api1/triage';
 import apiAskNudgebee from '@api1/ask-nudgebee';
+import apiDashboard from '@api1/home';
 import { digestsList, digestGet, type Digest } from '@api1/digests';
 import { Skeleton } from '@ui/Skeleton';
+import ThreeDotLoader from '@shared/ThreeDotLoader';
 import { Banner } from '@ui/Banner';
-import { Stat, type DeltaTone } from '@ui/Stat';
+import { Stat, type DeltaTone, type StatProps } from '@ui/Stat';
 import { Card } from '@ui/Card';
 import TimeSeriesChart from '@components/common/charts/TimeSeriesChart';
 import { useBriefingWindow } from '@components/troubleshoot/briefing/useBriefingData';
 import { resolveTimeSaved } from '@components/troubleshoot/analytics/timeSaved';
-import { formatDuration, percentOf, resolveInvestigationSteps } from '@components/troubleshoot/analytics/investigationSteps';
+import {
+  formatDuration,
+  formatRatio,
+  percentOf,
+  resolveInvestigationSteps,
+  resolveNoise,
+  resolveRunsAndFixes,
+  resolveThoroughness,
+} from '@components/troubleshoot/analytics/investigationSteps';
+import { MIN_HISTORY_DAYS, firstConnectedAt, historyDays, noComparisonReason } from '@components/troubleshoot/analytics/baseline';
 import { appliedIsCurrent, offersNumber, recommendationTypeOf } from '@components/triage/thresholdVerdict';
 import { useRouter } from 'next/router';
 import { ds } from 'src/utils/colors';
@@ -50,7 +61,6 @@ interface Props {
 interface Row {
   created_at?: string;
   count_analysed_issues?: number;
-  minutes_to_first_analysis?: number;
   latest_computed_priority?: string;
   count_subject_name?: number;
   distinct_subject_name?: string;
@@ -119,6 +129,18 @@ const ageLabel = (days: number | null): string => {
 // The padding keeps WidgetCard's 16px 24px, so moving to Card doesn't shift the layout.
 const CARD_SX = { padding: 'var(--ds-space-4) var(--ds-space-5)', boxShadow: '0 1px 3px rgba(16, 24, 40, 0.08)' } as const;
 
+// A figure still on its way shows moving dots. A dash means "nothing to report", so showing one before
+// the read returns would say that about data that has not arrived yet. The dots draw left of their box.
+const LOADING_VALUE = (
+  <Box role='status' aria-label='Loading' sx={{ display: 'flex', alignItems: 'center', height: '1.2em', paddingLeft: 'var(--ds-space-4)' }}>
+    <ThreeDotLoader />
+  </Box>
+);
+
+// A tile's Stat that shows only its label and the dots while the read it depends on is loading.
+const TileStat = ({ loading, ...props }: StatProps & { loading: boolean }) =>
+  loading ? <Stat size={props.size} label={props.label} value={LOADING_VALUE} /> : <Stat {...props} />;
+
 // `action` is an optional right-aligned slot on the heading row — used to sit the
 // Viewing/Account/date filters parallel to the "Overview" title inside the panel.
 const SectionHeading = ({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) => (
@@ -161,13 +183,19 @@ export const DeltaStat = ({
   value,
   previous,
   betterWhenDown = true,
+  noComparison = null,
   onClick,
+  loading = false,
 }: {
   label: string;
   value: number;
   previous: number;
   betterWhenDown?: boolean;
+  // Why the previous period is no baseline (noComparisonReason). Set, the tile
+  // shows the number with this line in place of an arrow that would mislead.
+  noComparison?: string | null;
   onClick?: () => void;
+  loading?: boolean;
 }) => {
   const delta = value - previous;
   const pct = previous > 0 ? Math.round((delta / previous) * 100) : null;
@@ -192,17 +220,23 @@ export const DeltaStat = ({
         '&:hover': onClick ? { borderColor: ds.blue[500] } : {},
       }}
     >
-      <Stat
-        size='md'
-        label={label}
-        value={value.toLocaleString()}
-        delta={{
-          value: flat ? 'no change' : pct === null ? 'new' : `${Math.abs(delta).toLocaleString()} (${Math.abs(pct)}%)`,
-          period,
-          tone,
-          direction,
-        }}
-      />
+      {loading ? (
+        <Stat size='md' label={label} value={LOADING_VALUE} />
+      ) : noComparison ? (
+        <Stat size='md' label={label} value={value.toLocaleString()} sub={noComparison} />
+      ) : (
+        <Stat
+          size='md'
+          label={label}
+          value={value.toLocaleString()}
+          delta={{
+            value: flat ? 'no change' : pct === null ? 'new' : `${Math.abs(delta).toLocaleString()} (${Math.abs(pct)}%)`,
+            period,
+            tone,
+            direction,
+          }}
+        />
+      )}
     </Card>
   );
 };
@@ -232,11 +266,14 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router.isReady, router.query.start_time, router.query.end_time]);
 
-  const [state, setState] = useState<{ loading: boolean; error: boolean; data: any; suggestions: any[] }>({
+  // connectedAt is when the first account in view was connected: the deltas and
+  // the recurrence tile read it, so it loads with the aggregates they come from.
+  const [state, setState] = useState<{ loading: boolean; error: boolean; data: any; suggestions: any[]; connectedAt: string | null }>({
     loading: true,
     error: false,
     data: null,
     suggestions: [],
+    connectedAt: null,
   });
 
   // The weekly digest is fetched separately and rendered in its own section.
@@ -254,17 +291,28 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
   // which is the difference between a value claim you can defend and one you
   // cannot.
   const [effort, setEffort] = useState<any>(null);
+  const [effortLoading, setEffortLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
     // Empty accountIds means tenant-wide here, not "no results".
     const startDate = new Date(window.startMs).toISOString();
     const endDate = new Date(window.endMs).toISOString();
+    setEffortLoading(true);
 
     apiAskNudgebee
-      .getConversationTimeAggregates({ accountIds, startDate, endDate, sources: ['Investigation'], eventScoped: true })
+      .getConversationTimeAggregates({
+        accountIds,
+        startDate,
+        endDate,
+        sources: ['Investigation'],
+        eventScoped: true,
+        // Off-hours are the viewer's: there is no tenant time zone.
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      })
       .then((row: any) => {
         if (cancelled) return;
+        setEffortLoading(false);
         if (!row) {
           setEffort(null);
           return;
@@ -282,10 +330,45 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
           median_first_run_seconds: num(row.median_first_run_seconds),
           helpful_votes: num(row.helpful_votes),
           not_helpful_votes: num(row.not_helpful_votes),
+          fix_proposed_count: num(row.fix_proposed_count),
+          pickup_measured_count: num(row.pickup_measured_count),
+          median_pickup_seconds: num(row.median_pickup_seconds),
+          root_cause_measured_count: num(row.root_cause_measured_count),
+          median_root_cause_seconds: num(row.median_root_cause_seconds),
+          alerts_received: num(row.alerts_received),
+          alerts_duplicate: num(row.alerts_duplicate),
+          alerts_low_priority: num(row.alerts_low_priority),
+          // Kept missing when the server sent none, so the tile says "not available" rather than "no incidents".
+          incidents_opened: typeof row.incidents_opened === 'number' ? row.incidents_opened : undefined,
+          checks_total: num(row.checks_total),
+          median_checks: num(row.median_checks),
+          sources_two_plus: num(row.sources_two_plus),
+          sources_three_plus: num(row.sources_three_plus),
+          off_hours_count: num(row.off_hours_count),
+          off_hours_time_zone: typeof row.off_hours_time_zone === 'string' ? row.off_hours_time_zone : '',
+          failed_count: num(row.failed_count),
+          interrupted_count: num(row.interrupted_count),
+          lapsed_count: num(row.lapsed_count),
+          failure_reasons: Array.isArray(row.failure_reasons) ? row.failure_reasons : [],
+          runs_automatic: num(row.runs_automatic),
+          runs_on_view: num(row.runs_on_view),
+          runs_rerun: num(row.runs_rerun),
+          runs_runbook: num(row.runs_runbook),
+          runs_total: num(row.runs_total),
+          fix_steps_run: num(row.fix_steps_run),
+          fix_steps_succeeded: num(row.fix_steps_succeeded),
+          fix_verdict_fixed: num(row.fix_verdict_fixed),
+          fix_verdict_not_fixed: num(row.fix_verdict_not_fixed),
+          fix_verdict_unclear: num(row.fix_verdict_unclear),
+          fix_verdict_cleared_before: num(row.fix_verdict_cleared_before),
+          fix_prs_raised: num(row.fix_prs_raised),
+          fix_prs_merged: num(row.fix_prs_merged),
         });
       })
       .catch(() => {
-        if (!cancelled) setEffort(null);
+        if (cancelled) return;
+        setEffortLoading(false);
+        setEffort(null);
       });
 
     return () => {
@@ -349,15 +432,23 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
         accountId: accountIds,
       }),
       suggestions,
+      // Soft: without it the deltas fall back to the previous-count rule alone.
+      apiDashboard.getCloudAccounts().catch(() => null),
     ])
-      .then(([response, thresholdSuggestions]: any[]) => {
+      .then(([response, thresholdSuggestions, accounts]: any[]) => {
         if (cancelled) return;
-        setState({ loading: false, error: false, data: response?.data?.data ?? {}, suggestions: thresholdSuggestions });
+        setState({
+          loading: false,
+          error: false,
+          data: response?.data?.data ?? {},
+          suggestions: thresholdSuggestions,
+          connectedAt: firstConnectedAt(accounts, accountIds),
+        });
       })
       .catch((error: unknown) => {
         if (cancelled) return;
         console.error('Failed to load troubleshoot analytics:', error);
-        setState({ loading: false, error: true, data: null, suggestions: [] });
+        setState({ loading: false, error: true, data: null, suggestions: [], connectedAt: null });
       });
 
     return () => {
@@ -383,8 +474,8 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
   );
 
   const model = useMemo(() => {
-    const data = state.data;
-    if (!data) return null;
+    // Empty until the first read lands: the tiles show their loaders meanwhile.
+    const data = state.data ?? {};
 
     const sumRanks = (block: any, ranks: string[]) =>
       rowsOf(block)
@@ -396,13 +487,11 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
     // the same distinct-fingerprint unit — the pairing is what stops the
     // per-event-over-per-chain mismatch that produced a 1.4% figure earlier
     // where the real one was 55%.
-    const analysedIssues = num(rowsOf(data.window_issues)[0]?.count_analysed_issues);
     // Coverage is reported over the population auto-analysis actually targets,
     // not every problem seen. Both come back so the tile can name the narrower
     // denominator instead of implying it covers everything.
     const eligibleIssues = num(rowsOf(data.eligible_issues)[0]?.event_count);
     const eligibleAnalysed = num(rowsOf(data.eligible_issues)[0]?.count_analysed_issues);
-    const mttuMinutes = num(rowsOf(data.window_issues)[0]?.minutes_to_first_analysis);
     const prevIssues = first(data.prev_issues);
     const urgent = sumRanks(data.by_rank, ['P0', 'P1']);
     const prevUrgent = sumRanks(data.prev_by_rank, ['P0', 'P1']);
@@ -535,10 +624,8 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
 
     return {
       issues,
-      analysedIssues,
       eligibleIssues,
       eligibleAnalysed,
-      mttuMinutes,
       prevIssues,
       urgent,
       prevUrgent,
@@ -569,32 +656,11 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
     );
   }
 
-  if (state.loading || !model) {
-    return (
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-4)' }}>
-        {filtersRow}
-        <Skeleton shape='rect' height={120} />
-        <Skeleton shape='rect' height={280} />
-      </Box>
-    );
-  }
+  // The cards stay on the page while the event aggregates load, each with its own loader.
+  const eventsLoading = state.loading;
 
-  const {
-    issues,
-    analysedIssues,
-    eligibleIssues,
-    eligibleAnalysed,
-    mttuMinutes,
-    prevIssues,
-    urgent,
-    prevUrgent,
-    volumeRows,
-    chains,
-    recurring,
-    recurrenceRate,
-    worst,
-    findings,
-  } = model;
+  const { issues, eligibleIssues, eligibleAnalysed, prevIssues, urgent, prevUrgent, volumeRows, chains, recurring, recurrenceRate, worst, findings } =
+    model;
 
   // Writes the same URL params the range picker owns, so the whole page — this
   // tab and the briefing on All Events — moves together and the control still
@@ -635,7 +701,8 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
         <SectionHeading action={filters}>Overview</SectionHeading>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', lg: 'repeat(4, 1fr)' }, gap: 'var(--ds-space-3)' }}>
           <Card sx={CARD_SX}>
-            <Stat
+            <TileStat
+              loading={effortLoading}
               size='md'
               label='Investigations finished'
               value={effort?.completed_count ? num(effort.completed_count).toLocaleString() : '—'}
@@ -647,12 +714,13 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
               sub='finished in this window'
             />
           </Card>
-          {/* Coverage and MTTU come from the same aggregate row, so the numerator,
-              the denominator and the clock all share one unit. Shown together on
-              purpose: a fast MTTU next to low coverage says "quick on the few we
-              do", which is the honest reading — either number alone flatters. */}
+          {/* Coverage shares one aggregate row, so its numerator and denominator
+              share one unit. It sits next to the time to root cause on purpose: a
+              fast time next to low coverage says "quick on the few we do", which is
+              the honest reading — either number alone flatters. */}
           <Card sx={CARD_SX}>
-            <Stat
+            <TileStat
+              loading={eventsLoading}
               size='md'
               label='Problems we explained'
               value={eligibleIssues > 0 ? `${Math.round((eligibleAnalysed / eligibleIssues) * 100)}%` : '—'}
@@ -673,24 +741,39 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
             />
           </Card>
           <Card sx={CARD_SX}>
-            <Stat
-              size='md'
-              label='Time to explain a problem'
-              // One or two samples is not a median. Below that the tile says so
-              // rather than printing a number a reader would take as typical.
-              value={analysedIssues >= 5 && mttuMinutes > 0 ? `${mttuMinutes.toFixed(1)} min` : '—'}
-              sub={
-                analysedIssues >= 5 && mttuMinutes > 0
-                  ? `typical wait, across ${analysedIssues.toLocaleString()} problems`
-                  : 'too few explained to give a typical time'
-              }
-            />
+            {/* Alert to root cause, not to the first analysis row: that one is
+                written when the run starts, so it measured pick-up (seconds) and
+                read as an explanation nobody would believe. One or two samples is
+                not a median, so below five the tile says so. */}
+            {(() => {
+              const rootCauseAlerts = num(effort?.root_cause_measured_count);
+              const rootCauseSeconds = num(effort?.median_root_cause_seconds);
+              const known = rootCauseAlerts >= 5 && rootCauseSeconds > 0;
+              return (
+                <TileStat
+                  loading={effortLoading}
+                  size='md'
+                  label='Time to root cause'
+                  value={known ? formatDuration(rootCauseSeconds) : '—'}
+                  sub={
+                    known
+                      ? `typical time from alert to root cause, across ${rootCauseAlerts.toLocaleString()} alerts`
+                      : 'too few automatic investigations to give a typical time'
+                  }
+                  info={{
+                    tooltip:
+                      'From the moment an alert arrived to the moment its automatic investigation had a root cause, once per alert. Alerts whose latest analysis a person started are left out.',
+                  }}
+                />
+              );
+            })()}
           </Card>
           {(() => {
             const { completed, savedHours, savedCost, measurable } = resolveTimeSaved(effort);
             return (
               <Card sx={CARD_SX}>
-                <Stat
+                <TileStat
+                  loading={effortLoading}
                   size='md'
                   label='Engineer time saved'
                   value={measurable ? `${savedHours.toFixed(1)} hrs` : '—'}
@@ -721,13 +804,33 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
         const steps = resolveInvestigationSteps(effort);
         const foundPct = percentOf(steps.sopFound, steps.completed);
         const followedPct = percentOf(steps.sopFollowed, steps.completed);
-        const helpfulPct = percentOf(steps.helpful, steps.rated);
+        // A share of a handful of ratings is noise, so it waits for 20.
+        const helpfulPct = steps.rated >= 20 ? percentOf(steps.helpful, steps.rated) : null;
+        const fixPct = percentOf(steps.fixProposed, steps.completed);
         return (
           <Box data-testid='analytics-investigation-steps'>
             <SectionHeading>How investigations went</SectionHeading>
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', lg: 'repeat(5, 1fr)' }, gap: 'var(--ds-space-3)' }}>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', lg: 'repeat(4, 1fr)' }, gap: 'var(--ds-space-3)' }}>
               <Card sx={CARD_SX}>
-                <Stat
+                <TileStat
+                  loading={effortLoading}
+                  size='md'
+                  label='Time to pick up'
+                  value={steps.secondsToPickup === null ? '—' : formatDuration(steps.secondsToPickup)}
+                  sub={
+                    steps.secondsToPickup === null
+                      ? 'too few automatic investigations to give a typical time'
+                      : `typical time from alert to start, across ${steps.pickupsMeasured.toLocaleString()} alerts`
+                  }
+                  info={{
+                    tooltip:
+                      "From the moment an alert arrived to the start of its automatic investigation, once per alert. Alerts whose latest analysis a person started (by opening the alert, re-running it or from a runbook) are left out, because that wait is the person's.",
+                  }}
+                />
+              </Card>
+              <Card sx={CARD_SX}>
+                <TileStat
+                  loading={effortLoading}
                   size='md'
                   label='Found an SOP'
                   value={foundPct === null ? '—' : `${foundPct}%`}
@@ -739,7 +842,8 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
                 />
               </Card>
               <Card sx={CARD_SX}>
-                <Stat
+                <TileStat
+                  loading={effortLoading}
                   size='md'
                   label='Followed an SOP'
                   value={followedPct === null ? '—' : `${followedPct}%`}
@@ -751,26 +855,28 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
                 />
               </Card>
               <Card sx={CARD_SX}>
-                <Stat
+                <TileStat
+                  loading={effortLoading}
                   size='md'
                   label='Time to find the SOP'
                   value={steps.secondsToSop === null ? '—' : formatDuration(steps.secondsToSop)}
                   sub={
                     steps.secondsToSop === null
                       ? 'too few investigations found an SOP to give a typical time'
-                      : `typical time from the start of a run, across ${steps.sopFound.toLocaleString()}`
+                      : `typical time from the start of a run, across ${steps.sopFound.toLocaleString()} investigations`
                   }
                 />
               </Card>
               <Card sx={CARD_SX}>
-                <Stat
+                <TileStat
+                  loading={effortLoading}
                   size='md'
                   label='Time to investigate'
                   value={steps.secondsPerRun === null ? '—' : formatDuration(steps.secondsPerRun)}
                   sub={
                     steps.secondsPerRun === null
                       ? 'too few finished runs to give a typical time'
-                      : `typical first run, start to last answer, across ${steps.runsMeasured.toLocaleString()}`
+                      : `typical first run, start to last answer, across ${steps.runsMeasured.toLocaleString()} investigations`
                   }
                   info={{
                     tooltip:
@@ -779,11 +885,31 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
                 />
               </Card>
               <Card sx={CARD_SX}>
-                <Stat
+                <TileStat
+                  loading={effortLoading}
+                  size='md'
+                  label='Fix proposed'
+                  value={fixPct === null ? '—' : `${fixPct}%`}
+                  sub={`${steps.fixProposed.toLocaleString()} of ${steps.completed.toLocaleString()} finished investigations`}
+                  info={{
+                    tooltip:
+                      'Investigations whose alert has a fix plan with at least one step, the plan the Remediation tab shows. A plan that says no step would help does not count.',
+                  }}
+                />
+              </Card>
+              <Card sx={CARD_SX}>
+                <TileStat
+                  loading={effortLoading}
                   size='md'
                   label='Rated helpful'
                   value={helpfulPct === null ? '—' : `${helpfulPct}%`}
-                  sub={steps.rated > 0 ? `${steps.helpful.toLocaleString()} of ${steps.rated.toLocaleString()} ratings` : 'no ratings in this window'}
+                  sub={
+                    steps.rated === 0
+                      ? 'no ratings in this window'
+                      : steps.rated < 20
+                      ? `${steps.helpful.toLocaleString()} of ${steps.rated.toLocaleString()} rated helpful, too few to give a share`
+                      : `${steps.helpful.toLocaleString()} of ${steps.rated.toLocaleString()} rated helpful`
+                  }
                   info={{
                     tooltip:
                       'Thumbs up and down people gave on alert investigations in this window, one per person and alert. Only investigations someone rated are counted.',
@@ -795,31 +921,218 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
         );
       })()}
 
+      {/* What happened around the investigations. Each tile counts its own unit
+          and its caption names it: started investigations, investigation runs,
+          fix steps, pull requests. Same accounts and window as the row above. */}
+      {(() => {
+        const runs = resolveRunsAndFixes(effort);
+        const autoPct = percentOf(runs.runsAutomatic, runs.runsTotal);
+        const unfinishedPct = percentOf(runs.unfinished, runs.started);
+        const workedPct = percentOf(runs.fixed, runs.judged);
+        const reasons = runs.failureReasons.map((item) => `${item.reason} (${item.count.toLocaleString()})`).join('; ');
+        return (
+          <Box data-testid='analytics-runs-and-fixes'>
+            <SectionHeading>Runs and fixes</SectionHeading>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', lg: 'repeat(5, 1fr)' }, gap: 'var(--ds-space-3)' }}>
+              <Card sx={CARD_SX}>
+                <TileStat
+                  loading={effortLoading}
+                  size='md'
+                  label='Started automatically'
+                  value={autoPct === null ? '—' : `${autoPct}%`}
+                  sub={`${runs.runsAutomatic.toLocaleString()} of ${runs.runsTotal.toLocaleString()} investigation runs`}
+                  info={{
+                    tooltip: `The rest a person started: ${runs.runsOnView.toLocaleString()} by opening the alert, ${runs.runsRerun.toLocaleString()} by re-running it, ${runs.runsRunbook.toLocaleString()} from a runbook. Every run counts, re-runs of the same alert included.`,
+                  }}
+                />
+              </Card>
+              <Card sx={CARD_SX}>
+                <TileStat
+                  loading={effortLoading}
+                  size='md'
+                  label="Didn't finish"
+                  value={unfinishedPct === null ? '—' : `${unfinishedPct}%`}
+                  sub={`${runs.unfinished.toLocaleString()} of ${runs.started.toLocaleString()} started investigations`}
+                  info={{
+                    tooltip:
+                      `${runs.failed.toLocaleString()} failed with an error, ${runs.interrupted.toLocaleString()} were interrupted, ${runs.lapsed.toLocaleString()} stopped after a question went unanswered.` +
+                      (reasons ? ` Most common errors: ${reasons}.` : ''),
+                  }}
+                />
+              </Card>
+              <Card sx={CARD_SX}>
+                <TileStat
+                  loading={effortLoading}
+                  size='md'
+                  label='Fix steps run'
+                  value={runs.stepsRun.toLocaleString()}
+                  sub={`${runs.stepsSucceeded.toLocaleString()} succeeded`}
+                  info={{
+                    tooltip:
+                      "Steps of a fix plan that were run on these accounts' alerts in this window. Steps someone declined, and steps that undid an earlier one, are not counted.",
+                  }}
+                />
+              </Card>
+              <Card sx={CARD_SX}>
+                <TileStat
+                  loading={effortLoading}
+                  size='md'
+                  label='Fix worked'
+                  value={workedPct === null ? '—' : `${workedPct}%`}
+                  sub={
+                    runs.judged > 0
+                      ? `${runs.fixed.toLocaleString()} of ${runs.judged.toLocaleString()} checked fix steps`
+                      : 'no fix step has been checked yet'
+                  }
+                  info={{
+                    tooltip:
+                      `The check the Remediation tab shows after a fix step: fixed when the alert cleared after the change and stayed clear. ${runs.notFixed.toLocaleString()} not fixed, ${runs.unclear.toLocaleString()} could not be confirmed.` +
+                      (runs.clearedBefore > 0 ? ` ${runs.clearedBefore.toLocaleString()} more cleared before the change and are not counted.` : ''),
+                  }}
+                />
+              </Card>
+              <Card sx={CARD_SX}>
+                <TileStat
+                  loading={effortLoading}
+                  size='md'
+                  label='Fix PRs raised'
+                  value={runs.prsRaised.toLocaleString()}
+                  sub={`${runs.prsMerged.toLocaleString()} merged`}
+                  info={{ tooltip: "Pull requests the agent opened with a code or config fix for these accounts' alerts in this window." }}
+                />
+              </Card>
+            </Box>
+          </Box>
+        );
+      })()}
+
+      {/* What the finished investigations looked at, and when they ran. Same
+          backend row as "How investigations went", same denominator. */}
+      {(() => {
+        const thorough = resolveThoroughness(effort);
+        const twoPlusPct = percentOf(thorough.twoPlus, thorough.completed);
+        const threePlusPct = percentOf(thorough.threePlus, thorough.completed);
+        const offHoursPct = percentOf(thorough.offHours, thorough.completed);
+        return (
+          <Box data-testid='analytics-thoroughness'>
+            <SectionHeading>How thorough</SectionHeading>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', lg: 'repeat(3, 1fr)' }, gap: 'var(--ds-space-3)' }}>
+              <Card sx={CARD_SX}>
+                <TileStat
+                  loading={effortLoading}
+                  size='md'
+                  label='Checks per investigation'
+                  value={thorough.medianChecks === null ? '—' : Math.round(thorough.medianChecks).toLocaleString()}
+                  sub={
+                    thorough.medianChecks === null
+                      ? 'too few finished investigations to give a typical count'
+                      : `typical; ${thorough.checksTotal.toLocaleString()} checks across ${thorough.completed.toLocaleString()} investigations`
+                  }
+                  info={{
+                    tooltip:
+                      'Reads of the environment an investigation made itself: cluster, cloud, logs, metrics, traces, code and database queries. Notes, procedure loading, self-review and local data processing are not counted.',
+                  }}
+                />
+              </Card>
+              <Card sx={CARD_SX}>
+                <TileStat
+                  loading={effortLoading}
+                  size='md'
+                  label='Cross-checked sources'
+                  value={twoPlusPct === null ? '—' : `${twoPlusPct}%`}
+                  sub={`${thorough.twoPlus.toLocaleString()} of ${thorough.completed.toLocaleString()} read 2 or more kinds of source${
+                    threePlusPct === null ? '' : `; ${threePlusPct}% read 3 or more`
+                  }`}
+                  info={{ tooltip: 'Kinds of source: Kubernetes, cloud, logs, metrics, traces, code and databases.' }}
+                />
+              </Card>
+              <Card sx={CARD_SX}>
+                <TileStat
+                  loading={effortLoading}
+                  size='md'
+                  label='Ran outside working hours'
+                  value={offHoursPct === null ? '—' : `${offHoursPct}%`}
+                  sub={`${thorough.offHours.toLocaleString()} of ${thorough.completed.toLocaleString()} started before 9:00, after 18:00 or at the weekend`}
+                  info={{ tooltip: `Working hours are 9:00 to 18:00, Monday to Friday, in ${thorough.timeZone}.` }}
+                />
+              </Card>
+            </Box>
+          </Box>
+        );
+      })()}
+
       <Box>
         <SectionHeading>Are we improving?</SectionHeading>
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', lg: 'repeat(3, 1fr)' }, gap: 'var(--ds-space-3)' }}>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', lg: 'repeat(4, 1fr)' }, gap: 'var(--ds-space-3)' }}>
           <DeltaStat
+            loading={eventsLoading}
             label='Distinct problems'
             value={issues}
             previous={prevIssues}
+            noComparison={noComparisonReason(prevIssues, window.startMs - (window.endMs - window.startMs), state.connectedAt)}
             onClick={() => onDrillDown({ status: 'ALL', ...scope, eventsView: 'unique' })}
           />
           <DeltaStat
+            loading={eventsLoading}
             label='Problems we rated urgent'
             value={urgent}
             previous={prevUrgent}
+            noComparison={noComparisonReason(prevUrgent, window.startMs - (window.endMs - window.startMs), state.connectedAt)}
             onClick={() => onDrillDown({ status: 'ALL', ...scope, eventComputedPriority: 'P0,P1', eventsView: 'unique' })}
           />
           {/* No previous-period comparison, so no delta — but it sits in a row with
               two that do, so the same Card + Stat keeps its sizing aligned. */}
-          <Card sx={CARD_SX}>
-            <Stat
-              size='md'
-              label='Problems we have seen before'
-              value={`${recurrenceRate}%`}
-              sub={`${recurring.length.toLocaleString()} of the ${chains.length.toLocaleString()} busiest had happened before`}
-            />
-          </Card>
+          {/* On young accounts almost nothing can have happened before, so a low
+              share says "new account", not "learns nothing". It waits for 30 days. */}
+          {(() => {
+            const days = historyDays(window.endMs, state.connectedAt);
+            const young = days !== null && days < MIN_HISTORY_DAYS;
+            return (
+              <Card sx={CARD_SX}>
+                <TileStat
+                  loading={eventsLoading}
+                  size='md'
+                  label='Problems we have seen before'
+                  value={young ? '—' : `${recurrenceRate}%`}
+                  sub={
+                    young
+                      ? `needs ${MIN_HISTORY_DAYS} days of history; the first of these accounts was connected ${days} days ago`
+                      : `${recurring.length.toLocaleString()} of the ${chains.length.toLocaleString()} busiest had happened before`
+                  }
+                />
+              </Card>
+            );
+          })()}
+          {/* Alerts per incident, with what happened to the rest in the tooltip:
+              the ratio alone would read as every alert being handled, when most
+              were duplicates or low-priority alerts left in the inbox. */}
+          {(() => {
+            const noise = resolveNoise(effort);
+            return (
+              <Card sx={CARD_SX}>
+                <TileStat
+                  loading={effortLoading}
+                  size='md'
+                  label='Alerts to incidents'
+                  value={noise.ratio === null ? '—' : formatRatio(noise.ratio)}
+                  sub={
+                    !noise.available
+                      ? 'not available for this view'
+                      : noise.ratio === null
+                      ? 'no incidents opened in this window'
+                      : `${noise.alerts.toLocaleString()} alerts, ${noise.incidents.toLocaleString()} incidents opened`
+                  }
+                  info={
+                    noise.ratio === null
+                      ? undefined
+                      : {
+                          tooltip: `Of the alerts, ${noise.duplicates.toLocaleString()} were duplicates of another alert, and ${noise.lowPriority.toLocaleString()} more were rated P2 or P3: on their own those do not open an incident, only when they fire together with related alerts. Counts the accounts that had an incident open in this window.`,
+                        }
+                  }
+                />
+              </Card>
+            );
+          })()}
         </Box>
         <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600], marginTop: 'var(--ds-space-2)' }}>
           Compared against the {Math.max(1, Math.round((window.endMs - window.startMs) / 3600000))} hours immediately before this window.
@@ -1080,172 +1393,184 @@ export default function TroubleshootAnalytics({ onDrillDown, filters }: Props) {
         </Box>
       )}
 
-      {findings.length > 0 && (
-        <Box>
-          <SectionHeading>What should we do this week?</SectionHeading>
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-3)' }}>
-            {findings.map((finding) => (
-              // Card with CARD_SX (not variant='accent') keeps the same shadow as
-              // every other card on this tab; the blue left-edge stays as an sx
-              // accent so the whole surface reads as one shadow system.
-              <Card
-                key={finding.key}
-                sx={{
-                  ...CARD_SX,
-                  borderLeft: `3px solid ${ds.blue[500]}`,
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  justifyContent: 'space-between',
-                  gap: 'var(--ds-space-4)',
-                }}
-              >
-                <Box sx={{ minWidth: 0 }}>
-                  <Typography sx={{ fontSize: 'var(--ds-text-body)', fontWeight: 'var(--ds-font-weight-semibold)', color: ds.gray[700] }}>
-                    {finding.headline}
-                  </Typography>
-                  {/* Every finding shows the arithmetic behind it so a reader can
-                      disagree with the rule rather than take it on faith. */}
-                  <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>{finding.evidence}</Typography>
-                </Box>
-                <Box
-                  role='button'
-                  tabIndex={0}
-                  onClick={finding.action}
-                  onKeyDown={(event: React.KeyboardEvent) => {
-                    if (event.key === 'Enter' || event.key === ' ') finding.action();
-                  }}
-                  sx={{
-                    flexShrink: 0,
-                    cursor: 'pointer',
-                    color: ds.blue[500],
-                    fontSize: 'var(--ds-text-small)',
-                    fontWeight: 'var(--ds-font-weight-medium)',
-                    whiteSpace: 'nowrap',
-                    '&:hover': { textDecoration: 'underline' },
-                  }}
-                >
-                  {finding.actionText} →
-                </Box>
-              </Card>
-            ))}
-          </Box>
-        </Box>
-      )}
-
-      <Box>
-        <SectionHeading>What keeps coming back?</SectionHeading>
-        <Panel
-          title='Issues that will fire again unless something changes'
-          definition='Ranked by how many times each has fired. These are single issues, not alert volume — the count is how often this same problem recurred.'
-        >
-          {worst.length === 0 ? (
-            <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>
-              Nothing in this window has fired more than once. Widen the range to see recurring problems.
-            </Typography>
-          ) : (
-            <Box sx={{ display: 'flex', flexDirection: 'column' }}>
-              {worst.map((chain) => (
-                <Box
-                  key={chain.fingerprint}
-                  role='button'
-                  tabIndex={0}
-                  onClick={() => onDrillDown({ status: 'ALL', ...scope, eventAggregationKey: chain.aggregationKey })}
-                  onKeyDown={(event: React.KeyboardEvent) => {
-                    if (event.key === 'Enter' || event.key === ' ')
-                      onDrillDown({ status: 'ALL', ...scope, eventAggregationKey: chain.aggregationKey });
-                  }}
-                  sx={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 'var(--ds-space-3)',
-                    padding: 'var(--ds-space-2)',
-                    borderRadius: 'var(--ds-radius-sm)',
-                    borderBottom: `1px solid ${ds.gray[100]}`,
-                    cursor: 'pointer',
-                    '&:hover': { background: ds.gray[100] },
-                  }}
-                >
-                  <Box sx={{ minWidth: 0 }}>
-                    <Typography
-                      sx={{
-                        fontSize: 'var(--ds-text-small)',
-                        color: ds.gray[700],
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                      title={chain.aggregationKey}
-                    >
-                      {chain.aggregationKey}
-                    </Typography>
-                    <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>
-                      {chain.workloads > 1 ? `${chain.workloads} workloads · ` : chain.subject ? `${chain.subject} · ` : ''}
-                      {ageLabel(chain.ageDays)}
-                      {chain.priority ? ` · ${chain.priority}` : ''}
-                    </Typography>
-                  </Box>
-                  <Typography
-                    sx={{ fontSize: 'var(--ds-text-small)', fontWeight: 'var(--ds-font-weight-semibold)', color: ds.gray[700], whiteSpace: 'nowrap' }}
+      {/* The chart and lists below are not cards, so they keep a placeholder until the aggregates land. */}
+      {eventsLoading ? (
+        <Skeleton shape='rect' height={280} />
+      ) : (
+        <>
+          {findings.length > 0 && (
+            <Box>
+              <SectionHeading>What should we do this week?</SectionHeading>
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-3)' }}>
+                {findings.map((finding) => (
+                  // Card with CARD_SX (not variant='accent') keeps the same shadow as
+                  // every other card on this tab; the blue left-edge stays as an sx
+                  // accent so the whole surface reads as one shadow system.
+                  <Card
+                    key={finding.key}
+                    sx={{
+                      ...CARD_SX,
+                      borderLeft: `3px solid ${ds.blue[500]}`,
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      justifyContent: 'space-between',
+                      gap: 'var(--ds-space-4)',
+                    }}
                   >
-                    {chain.occurrences.toLocaleString()}×
-                  </Typography>
-                </Box>
-              ))}
+                    <Box sx={{ minWidth: 0 }}>
+                      <Typography sx={{ fontSize: 'var(--ds-text-body)', fontWeight: 'var(--ds-font-weight-semibold)', color: ds.gray[700] }}>
+                        {finding.headline}
+                      </Typography>
+                      {/* Every finding shows the arithmetic behind it so a reader can
+                      disagree with the rule rather than take it on faith. */}
+                      <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>{finding.evidence}</Typography>
+                    </Box>
+                    <Box
+                      role='button'
+                      tabIndex={0}
+                      onClick={finding.action}
+                      onKeyDown={(event: React.KeyboardEvent) => {
+                        if (event.key === 'Enter' || event.key === ' ') finding.action();
+                      }}
+                      sx={{
+                        flexShrink: 0,
+                        cursor: 'pointer',
+                        color: ds.blue[500],
+                        fontSize: 'var(--ds-text-small)',
+                        fontWeight: 'var(--ds-font-weight-medium)',
+                        whiteSpace: 'nowrap',
+                        '&:hover': { textDecoration: 'underline' },
+                      }}
+                    >
+                      {finding.actionText} →
+                    </Box>
+                  </Card>
+                ))}
+              </Box>
             </Box>
           )}
-        </Panel>
-      </Box>
 
-      <Box>
-        <SectionHeading>Issue volume</SectionHeading>
-        <Panel title='New issues per day' definition={`Counted once per recurring alert. ${issues.toLocaleString()} issues over this window.`}>
-          {enoughHistory ? (
-            <TimeSeriesChart
-              id='analytics-issue-volume'
-              labels={volumeRows.map((row) => dayLabel(row.key))}
-              series={[{ key: 'Issues', data: volumeRows.map((row) => row.value) }]}
-              shape='bar'
-              integerY
-              showLegend={false}
-              height={220}
-              format={(value) => Math.round(value).toLocaleString()}
-              compactFormat={(value) => Math.round(value).toLocaleString()}
-              onSelectPoint={(_label, index) => drillToDay(index)}
-            />
-          ) : (
-            <Box>
-              <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>
-                Only {volumeRows.length} {volumeRows.length === 1 ? 'day' : 'days'} in this window — not enough to show a trend.
-              </Typography>
-              {/* The page range drives this tab and defaults to 24h, which is two
+          <Box>
+            <SectionHeading>What keeps coming back?</SectionHeading>
+            <Panel
+              title='Issues that will fire again unless something changes'
+              definition='Ranked by how many times each has fired. These are single issues, not alert volume — the count is how often this same problem recurred.'
+            >
+              {worst.length === 0 ? (
+                <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>
+                  Nothing in this window has fired more than once. Widen the range to see recurring problems.
+                </Typography>
+              ) : (
+                <Box sx={{ display: 'flex', flexDirection: 'column' }}>
+                  {worst.map((chain) => (
+                    <Box
+                      key={chain.fingerprint}
+                      role='button'
+                      tabIndex={0}
+                      onClick={() => onDrillDown({ status: 'ALL', ...scope, eventAggregationKey: chain.aggregationKey })}
+                      onKeyDown={(event: React.KeyboardEvent) => {
+                        if (event.key === 'Enter' || event.key === ' ')
+                          onDrillDown({ status: 'ALL', ...scope, eventAggregationKey: chain.aggregationKey });
+                      }}
+                      sx={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 'var(--ds-space-3)',
+                        padding: 'var(--ds-space-2)',
+                        borderRadius: 'var(--ds-radius-sm)',
+                        borderBottom: `1px solid ${ds.gray[100]}`,
+                        cursor: 'pointer',
+                        '&:hover': { background: ds.gray[100] },
+                      }}
+                    >
+                      <Box sx={{ minWidth: 0 }}>
+                        <Typography
+                          sx={{
+                            fontSize: 'var(--ds-text-small)',
+                            color: ds.gray[700],
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                          title={chain.aggregationKey}
+                        >
+                          {chain.aggregationKey}
+                        </Typography>
+                        <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>
+                          {chain.workloads > 1 ? `${chain.workloads} workloads · ` : chain.subject ? `${chain.subject} · ` : ''}
+                          {ageLabel(chain.ageDays)}
+                          {chain.priority ? ` · ${chain.priority}` : ''}
+                        </Typography>
+                      </Box>
+                      <Typography
+                        sx={{
+                          fontSize: 'var(--ds-text-small)',
+                          fontWeight: 'var(--ds-font-weight-semibold)',
+                          color: ds.gray[700],
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {chain.occurrences.toLocaleString()}×
+                      </Typography>
+                    </Box>
+                  ))}
+                </Box>
+              )}
+            </Panel>
+          </Box>
+
+          <Box>
+            <SectionHeading>Issue volume</SectionHeading>
+            <Panel title='New issues per day' definition={`Counted once per recurring alert. ${issues.toLocaleString()} issues over this window.`}>
+              {enoughHistory ? (
+                <TimeSeriesChart
+                  id='analytics-issue-volume'
+                  labels={volumeRows.map((row) => dayLabel(row.key))}
+                  series={[{ key: 'Issues', data: volumeRows.map((row) => row.value) }]}
+                  shape='bar'
+                  integerY
+                  showLegend={false}
+                  height={220}
+                  format={(value) => Math.round(value).toLocaleString()}
+                  compactFormat={(value) => Math.round(value).toLocaleString()}
+                  onSelectPoint={(_label, index) => drillToDay(index)}
+                />
+              ) : (
+                <Box>
+                  <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>
+                    Only {volumeRows.length} {volumeRows.length === 1 ? 'day' : 'days'} in this window — not enough to show a trend.
+                  </Typography>
+                  {/* The page range drives this tab and defaults to 24h, which is two
                   day-buckets. Telling the reader to "widen the range" and leaving
                   them to find the control is a worse answer than doing it for
                   them; this writes the same start_time/end_time the picker does,
                   so the picker stays the single source of truth. */}
-              <Box
-                role='button'
-                tabIndex={0}
-                onClick={switchToSevenDays}
-                onKeyDown={(event: React.KeyboardEvent) => {
-                  if (event.key === 'Enter' || event.key === ' ') switchToSevenDays();
-                }}
-                sx={{
-                  display: 'inline-block',
-                  marginTop: 'var(--ds-space-2)',
-                  cursor: 'pointer',
-                  color: ds.blue[500],
-                  fontSize: 'var(--ds-text-small)',
-                  fontWeight: 'var(--ds-font-weight-medium)',
-                  '&:hover': { textDecoration: 'underline' },
-                }}
-              >
-                Switch to the last 7 days →
-              </Box>
-            </Box>
-          )}
-        </Panel>
-      </Box>
+                  <Box
+                    role='button'
+                    tabIndex={0}
+                    onClick={switchToSevenDays}
+                    onKeyDown={(event: React.KeyboardEvent) => {
+                      if (event.key === 'Enter' || event.key === ' ') switchToSevenDays();
+                    }}
+                    sx={{
+                      display: 'inline-block',
+                      marginTop: 'var(--ds-space-2)',
+                      cursor: 'pointer',
+                      color: ds.blue[500],
+                      fontSize: 'var(--ds-text-small)',
+                      fontWeight: 'var(--ds-font-weight-medium)',
+                      '&:hover': { textDecoration: 'underline' },
+                    }}
+                  >
+                    Switch to the last 7 days →
+                  </Box>
+                </Box>
+              )}
+            </Panel>
+          </Box>
+        </>
+      )}
     </Box>
   );
 }

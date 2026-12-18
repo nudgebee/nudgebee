@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -510,6 +511,12 @@ type ConversationTimeAggregatesFilter struct {
 	ExcludedTitles        []string
 	ExcludedTitlePrefixes []string
 	EventScoped           bool
+	// TimeZone is the IANA zone the off-hours share is read in (the viewer's). Unknown to the database, or
+	// empty, it is UTC.
+	TimeZone string
+	// TenantID is the caller's tenant: every account above is in it. The events read is pinned to it so it
+	// stays on the (tenant, account, created_at) index.
+	TenantID string
 }
 
 // ConversationTimeAggregates rolls up TimeBreakdown numbers across many
@@ -541,6 +548,65 @@ type ConversationTimeAggregates struct {
 	// module investigate) on these accounts, last changed in the window: one vote per person and alert.
 	HelpfulVotes    int `json:"helpful_votes"`
 	NotHelpfulVotes int `json:"not_helpful_votes"`
+	// FixProposedCount is the completed conversations whose alert's current remediation plan has at least one
+	// action. PickupMeasuredCount is their alerts whose current analysis ran automatically, each once, and
+	// MedianPickupSeconds the median time from the alert's arrival to the start of that run.
+	FixProposedCount    int     `json:"fix_proposed_count"`
+	PickupMeasuredCount int     `json:"pickup_measured_count"`
+	MedianPickupSeconds float64 `json:"median_pickup_seconds"`
+	// RootCauseMeasuredCount is the same alerts whose automatic investigation finished its root-cause stage, and
+	// MedianRootCauseSeconds the median time from the alert's arrival to that.
+	RootCauseMeasuredCount int     `json:"root_cause_measured_count"`
+	MedianRootCauseSeconds float64 `json:"median_root_cause_seconds"`
+	// Over the completed conversations: ChecksTotal is their top-level tool calls that read a data source (k8s,
+	// cloud, logs, metrics, traces, code, databases), MedianChecks the median per conversation, and SourcesTwoPlus /
+	// SourcesThreePlus the conversations that read at least two / three kinds of source. OffHoursCount is the ones
+	// started outside 09:00-18:00 Monday to Friday in OffHoursTimeZone (the requested zone, or UTC).
+	ChecksTotal      int     `json:"checks_total"`
+	MedianChecks     float64 `json:"median_checks"`
+	SourcesTwoPlus   int     `json:"sources_two_plus"`
+	SourcesThreePlus int     `json:"sources_three_plus"`
+	OffHoursCount    int     `json:"off_hours_count"`
+	OffHoursTimeZone string  `json:"off_hours_time_zone"`
+	// Noise reduction, on the accounts with an incident open during the window: AlertsReceived arrived in the
+	// window, AlertsDuplicate of them were folded into another alert, AlertsLowPriority were other P2/P3 alerts
+	// (an incident only when they fire with related alerts), and IncidentsOpened is the incidents opened in the
+	// window, merged ones left out.
+	AlertsReceived    int `json:"alerts_received"`
+	AlertsDuplicate   int `json:"alerts_duplicate"`
+	AlertsLowPriority int `json:"alerts_low_priority"`
+	IncidentsOpened   int `json:"incidents_opened"`
+
+	// Of the conversations started in the window (TotalCount): FailedCount ended in an error, InterruptedCount
+	// were cut off (KILLED) and LapsedCount closed after a question went unanswered (TERMINATED). FailureReasons
+	// are the most common errors of the failed ones, at most three.
+	FailedCount      int             `json:"failed_count"`
+	InterruptedCount int             `json:"interrupted_count"`
+	LapsedCount      int             `json:"lapsed_count"`
+	FailureReasons   []FailureReason `json:"failure_reasons"`
+	// Investigation runs started in the window on these accounts, by how they started (one event_log_analysis
+	// log_analysis row per run). Not limited to the conversation filters: a run is counted whatever its chat.
+	RunsAutomatic int `json:"runs_automatic"`
+	RunsOnView    int `json:"runs_on_view"`
+	RunsRerun     int `json:"runs_rerun"`
+	RunsRunbook   int `json:"runs_runbook"`
+	RunsTotal     int `json:"runs_total"`
+	// Fixes recorded in the window on these accounts' alerts (event_resolution): fix-plan steps run and the ones
+	// that succeeded, the verdict on each step, and the pull requests the agent raised and the merged ones.
+	FixStepsRun             int `json:"fix_steps_run"`
+	FixStepsSucceeded       int `json:"fix_steps_succeeded"`
+	FixVerdictFixed         int `json:"fix_verdict_fixed"`
+	FixVerdictNotFixed      int `json:"fix_verdict_not_fixed"`
+	FixVerdictUnclear       int `json:"fix_verdict_unclear"`
+	FixVerdictClearedBefore int `json:"fix_verdict_cleared_before"`
+	FixPRsRaised            int `json:"fix_prs_raised"`
+	FixPRsMerged            int `json:"fix_prs_merged"`
+}
+
+// FailureReason is one error the failed investigations ended with, and how many did.
+type FailureReason struct {
+	Reason string `json:"reason"`
+	Count  int    `json:"count"`
 }
 
 // GetConversationLifecycleStorageCost returns the total per-hour storage cost
@@ -834,6 +900,14 @@ func (chat *Store) GetConversationTimeAggregates(filter ConversationTimeAggregat
 		eventScopedClause = ` AND c.title ~ '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'`
 	}
 
+	// The off-hours zone is the query's last parameter.
+	args = append(args, filter.TimeZone)
+	timeZoneArg := len(args)
+
+	// The caller's tenant follows it.
+	args = append(args, filter.TenantID)
+	tenantArg := len(args)
+
 	// All three time CTEs scope to COMPLETED conversations to keep the
 	// numerator/denominator semantics consistent: any caller doing
 	// `wall|agent|tool / completed_count` gets a true average over finished
@@ -844,7 +918,7 @@ func (chat *Store) GetConversationTimeAggregates(filter ConversationTimeAggregat
 	// the lookup.
 	query := fmt.Sprintf(`
 		WITH filtered_conversations AS (
-			SELECT c.id, c.status, c.created_at, c.updated_at
+			SELECT c.id, c.status, c.created_at, c.updated_at, c.title
 			FROM llm_conversations c
 			WHERE c.account_id = ANY($1::uuid[])
 				AND c.created_at >= $2
@@ -857,7 +931,7 @@ func (chat *Store) GetConversationTimeAggregates(filter ConversationTimeAggregat
 				)%s%s%s
 		),
 		completed_conversations AS (
-			SELECT id, created_at, updated_at
+			SELECT id, created_at, updated_at, title
 			FROM filtered_conversations
 			WHERE status = 'COMPLETED'
 		),
@@ -942,6 +1016,216 @@ func (chat *Store) GetConversationTimeAggregates(filter ConversationTimeAggregat
 			SELECT COUNT(*) AS measured, percentile_cont(0.5) WITHIN GROUP (ORDER BY GREATEST(seconds, 0)) AS median_seconds
 			FROM first_run
 		),
+		-- The alert an investigation ran for: its title names the event ("Event details - <event id>").
+		conversation_event AS (
+			SELECT id, substring(title FROM '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')::uuid AS event_id
+			FROM completed_conversations
+			WHERE title ~ '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+		),
+		-- A fix was proposed when the alert's current remediation plan, the one the Remediation tab shows
+		-- (event_analysis_mapping), has at least one action. Matched as text, not cast to jsonb, so one
+		-- malformed row cannot fail the whole read.
+		fix AS (
+			SELECT COUNT(DISTINCT ce.id) AS proposed
+			FROM conversation_event ce
+			JOIN event_analysis_mapping mp ON mp.event_id = ce.event_id AND mp.analysis_type = 'remediation'
+			JOIN event_log_analysis a ON a.id = mp.analysis_id
+			WHERE a.status = 'COMPLETED'
+				AND a.analysis ~ '"actions"\s*:\s*\[\s*\{'
+		),
+		-- Noise reduction, on the accounts with an incident open during the window: the alerts that arrived in the
+		-- window against the incidents opened in it. Of the alerts, duplicates were folded into another alert, and a
+		-- P2/P3 alert opens an incident only when it fires together with related alerts (triage openLoneIncident).
+		-- Pinned to the caller's tenant (every requested account is in it) to stay on the (tenant, account,
+		-- created_at) index; without one, the accounts' tenant.
+		noise_alerts AS (
+			SELECT
+				COUNT(*) AS total,
+				COUNT(*) FILTER (WHERE e.nb_status = 'DUPLICATE') AS duplicates,
+				COUNT(*) FILTER (WHERE e.nb_status IS DISTINCT FROM 'DUPLICATE' AND e.computed_priority IN ('P2', 'P3')) AS low_priority
+			FROM events e
+			WHERE e.tenant = COALESCE(NULLIF($%[6]d::text, '')::uuid,
+					(SELECT ca.tenant FROM cloud_accounts ca WHERE ca.id = ANY($1::uuid[]) ORDER BY ca.tenant LIMIT 1))
+				AND e.cloud_account_id = ANY($1::uuid[])
+				AND e.created_at >= $2
+				AND e.created_at <= $3
+				AND EXISTS (
+					SELECT 1 FROM incidents i
+					WHERE i.cloud_account_id = e.cloud_account_id AND i.status <> 'merged'
+						AND i.started_at <= $3 AND (i.closed_at IS NULL OR i.closed_at >= $2)
+				)
+		),
+		noise_incidents AS (
+			SELECT COUNT(*) AS opened
+			FROM incidents i
+			WHERE i.cloud_account_id = ANY($1::uuid[])
+				AND i.status <> 'merged'
+				AND i.started_at >= $2
+				AND i.started_at <= $3
+		),
+		-- Root cause ready: from the alert's arrival to its automatic investigation's finished root-cause stage (the
+		-- mapped 'investigation' row), once per alert, on the same alerts as pick-up.
+		root_cause AS (
+			SELECT COUNT(*) AS measured, percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds) AS median_seconds
+			FROM (
+				SELECT ce.event_id, MIN(EXTRACT(EPOCH FROM (COALESCE(i.updated_at, i.recorded_at) - e.created_at))) AS seconds
+				FROM conversation_event ce
+				JOIN event_analysis_mapping mp ON mp.event_id = ce.event_id AND mp.analysis_type = 'log_analysis'
+				JOIN event_log_analysis a ON a.id = mp.analysis_id
+				JOIN event_analysis_mapping mi ON mi.event_id = ce.event_id AND mi.analysis_type = 'investigation'
+				JOIN event_log_analysis i ON i.id = mi.analysis_id
+				JOIN events e ON e.id = ce.event_id
+				WHERE a.trigger = 'automatic' AND a.started_at IS NOT NULL AND i.status = 'COMPLETED'
+				GROUP BY ce.event_id
+			) rc
+			WHERE seconds >= 0
+		),
+		-- Checks: an investigation's own top-level tool calls that read a data source, by source. The source is the
+		-- tool, or for a shell command its program (after an optional VAR=$( wrapper; nbctl by its subcommand).
+		-- Local work (python3, jq, cat, ls), notes, SOP loading and critique are not checks. A question handed to a
+		-- source's agent (logs, metrics, traces, code_analyzer, github, postgres) is one check of that source.
+		check_calls AS (
+			SELECT tc.conversation_id,
+				CASE
+					WHEN tc.tool_name IN ('kubectl_execute') OR cmd.word IN ('kubectl', 'helm') THEN 'k8s'
+					WHEN tc.tool_name IN ('aws_execute', 'gcloud_execute', 'azure_execute', 'resource_search_execute',
+						'cloud_resource_search_execute', 'vm_execute', 'vm_list_execute', 'server_command_executor')
+						OR cmd.word IN ('aws', 'gcloud', 'gsutil', 'bq', 'az') THEN 'cloud'
+					WHEN tc.tool_name IN ('logs_execute_v2', 'fetch_logs_direct', 'logs') OR cmd.word = 'nbctl logs' THEN 'logs'
+					WHEN tc.tool_name IN ('prometheus_execute', 'analyze_metric_series', 'metrics_list', 'metrics', 'metrics_label_values',
+						'metrics_series_match', 'metrics_labels_list', 'datadog_metrics_execute', 'promql_query', 'search_metrics',
+						'site24x7_metrics', 'sciencelogic_metrics', 'anomaly_execute')
+						OR cmd.word = 'nbctl metrics' THEN 'metrics'
+					WHEN tc.tool_name IN ('traces_execute', 'traces', 'datadog_traces_execute') OR cmd.word = 'nbctl traces' THEN 'traces'
+					WHEN tc.tool_name IN ('code_analyzer', 'cli', 'file_view', 'rg', 'file_find', 'git', 'repo_clone', 'github_execute',
+						'gh', 'glab', 'git_fetch', 'load_repo_context', 'github')
+						OR cmd.word IN ('gh', 'git', 'glab') THEN 'code'
+					WHEN tc.tool_name IN ('postgres_query_execute', 'postgres') OR cmd.word IN ('psql', 'mysql', 'redis-cli') THEN 'databases'
+				END AS source
+			FROM llm_conversation_tool_calls tc
+			CROSS JOIN LATERAL (
+				SELECT CASE WHEN tc.tool_name = 'shell_execute' THEN
+					substring(tc.parameters FROM '"command"\s*:\s*"\s*(?:[A-Za-z_]+=\$\()?(nbctl\s+(?:logs|metrics|traces)|[a-z0-9_-]+)')
+				END AS raw
+			) w
+			CROSS JOIN LATERAL (SELECT regexp_replace(w.raw, '\s+', ' ', 'g') AS word) cmd
+			WHERE tc.conversation_id IN (SELECT id FROM completed_conversations)
+				AND tc.metadata->>'parent_tool_call_id' IS NULL
+		),
+		checks_per_conversation AS (
+			SELECT cc.id, COUNT(k.source) AS checks, COUNT(DISTINCT k.source) AS sources
+			FROM completed_conversations cc
+			LEFT JOIN check_calls k ON k.conversation_id = cc.id AND k.source IS NOT NULL
+			GROUP BY cc.id
+		),
+		checks AS (
+			SELECT
+				COALESCE(SUM(checks), 0) AS total,
+				percentile_cont(0.5) WITHIN GROUP (ORDER BY checks) AS median,
+				COUNT(*) FILTER (WHERE sources >= 2) AS two_plus,
+				COUNT(*) FILTER (WHERE sources >= 3) AS three_plus
+			FROM checks_per_conversation
+		),
+		-- Off-hours: finished investigations that started outside 09:00-18:00 Monday to Friday in the viewer's zone.
+		-- A zone the database does not know is read as UTC rather than failing the whole read.
+		off_hours_zone AS (
+			SELECT COALESCE((SELECT name FROM pg_timezone_names WHERE name = $%[5]d::text LIMIT 1), 'UTC') AS name
+		),
+		off_hours AS (
+			SELECT COUNT(*) FILTER (WHERE EXTRACT(ISODOW FROM t) IN (6, 7) OR EXTRACT(HOUR FROM t) < 9 OR EXTRACT(HOUR FROM t) >= 18) AS count
+			FROM (
+				SELECT (cc.created_at AT TIME ZONE 'UTC') AT TIME ZONE (SELECT name FROM off_hours_zone) AS t
+				FROM completed_conversations cc
+			) local
+		),
+		-- Pick-up: from the alert's arrival to the start of its automatic run, once per alert. Alerts whose
+		-- current analysis a person started (on view, re-run, runbook) are left out: that wait is the
+		-- person's. A run that predates the event was reused from an earlier firing and is not this
+		-- alert's wait.
+		pickup AS (
+			SELECT COUNT(*) AS measured, percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds) AS median_seconds
+			FROM (
+				SELECT DISTINCT ce.event_id, EXTRACT(EPOCH FROM (a.started_at - e.created_at)) AS seconds
+				FROM conversation_event ce
+				JOIN event_analysis_mapping mp ON mp.event_id = ce.event_id AND mp.analysis_type = 'log_analysis'
+				JOIN event_log_analysis a ON a.id = mp.analysis_id
+				JOIN events e ON e.id = ce.event_id
+				WHERE a.trigger = 'automatic' AND a.started_at IS NOT NULL
+			) p
+			WHERE seconds >= 0
+		),
+		-- Started investigations that did not finish: FAILED (an error), KILLED (interrupted, the worker stopped
+		-- mid-run) and TERMINATED (closed after a question it asked went unanswered). Still-running ones are neither.
+		unfinished AS (
+			SELECT
+				COUNT(*) FILTER (WHERE status = 'FAILED') AS failed,
+				COUNT(*) FILTER (WHERE status = 'KILLED') AS interrupted,
+				COUNT(*) FILTER (WHERE status = 'TERMINATED') AS lapsed
+			FROM filtered_conversations
+		),
+		-- The most common errors of the failed ones: the first line of the last run's answer, which is the error the
+		-- chat shows.
+		failure_reasons AS (
+			SELECT reason, COUNT(*) AS count
+			FROM (
+				SELECT left(split_part(COALESCE(l.response, ''), E'\n', 1), 160) AS reason
+				FROM filtered_conversations f
+				JOIN LATERAL (
+					SELECT m.response FROM llm_conversation_messages m
+					WHERE m.conversation_id = f.id AND m.role = 'human' AND m.message_type = 'generation'
+					ORDER BY m.created_at DESC LIMIT 1
+				) l ON true
+				WHERE f.status = 'FAILED'
+			) r
+			WHERE reason <> ''
+			GROUP BY reason
+			ORDER BY count DESC, reason
+			LIMIT 3
+		),
+		-- How each investigation run started, one row per run (a re-run claims a new row and keeps the old one).
+		-- Rows from before the trigger was recorded have none and are left out.
+		runs AS (
+			SELECT
+				COUNT(*) FILTER (WHERE a.trigger = 'automatic') AS automatic,
+				COUNT(*) FILTER (WHERE a.trigger = 'on_view') AS on_view,
+				COUNT(*) FILTER (WHERE a.trigger = 'rerun') AS rerun,
+				COUNT(*) FILTER (WHERE a.trigger = 'runbook') AS runbook,
+				COUNT(*) AS total
+			FROM event_log_analysis a
+			WHERE a.cloud_account_id = ANY($1::uuid[])
+				AND a.analysis_type = 'log_analysis'
+				AND a.trigger IS NOT NULL
+				AND a.started_at >= $2
+				AND a.started_at <= $3
+		),
+		-- Fixes recorded on these accounts' alerts in the window (event_resolution, the Remediation tab's record):
+		-- steps of a fix plan a person ran (declined ones were not run), the verdict the tab shows for each, and the
+		-- pull requests the agent raised. A step that undid an earlier one is a rollback, never a fix: the verdict's
+		-- own rule (remediation_verdict.go rollback).
+		fix_records AS (
+			SELECT r.type, r.status, r.resolver_type, r.pr_lifecycle_state, r.data,
+				r.type = 'CommandExecution' AND r.data ? 'plan_version'
+					AND NOT (lower(COALESCE(r.data->>'slot', '')) = 'rollback' OR COALESCE(r.data->>'step', '') LIKE '%%:rollback')
+					AS plan_step
+			FROM event_resolution r
+			JOIN events e ON e.id = r.event_id
+			WHERE e.cloud_account_id = ANY($1::uuid[])
+				AND r.created_at >= $2
+				AND r.created_at <= $3
+				AND r.type IN ('CommandExecution', 'PullRequest')
+		),
+		fixes AS (
+			SELECT
+				COUNT(*) FILTER (WHERE plan_step AND status <> 'Declined') AS steps_run,
+				COUNT(*) FILTER (WHERE plan_step AND status = 'Success') AS steps_succeeded,
+				COUNT(*) FILTER (WHERE plan_step AND data->'followup'->>'verdict' = 'fixed') AS fixed,
+				COUNT(*) FILTER (WHERE plan_step AND data->'followup'->>'verdict' = 'not_fixed') AS not_fixed,
+				COUNT(*) FILTER (WHERE plan_step AND data->'followup'->>'verdict' = 'unclear') AS unclear,
+				COUNT(*) FILTER (WHERE plan_step AND data->'followup'->>'verdict' = 'cleared_before_change') AS cleared_before,
+				COUNT(*) FILTER (WHERE type = 'PullRequest' AND resolver_type = 'NBLLM') AS prs_raised,
+				COUNT(*) FILTER (WHERE type = 'PullRequest' AND resolver_type = 'NBLLM' AND pr_lifecycle_state = 'merged') AS prs_merged
+			FROM fix_records
+		),
 		feedback AS (
 			SELECT
 				COUNT(*) FILTER (WHERE f.useful) AS helpful,
@@ -964,8 +1248,40 @@ func (chat *Store) GetConversationTimeAggregates(filter ConversationTimeAggregat
 			(SELECT measured FROM run_time) AS first_run_measured,
 			COALESCE((SELECT median_seconds FROM run_time), 0) AS median_first_run_seconds,
 			(SELECT helpful FROM feedback) AS helpful_votes,
-			(SELECT not_helpful FROM feedback) AS not_helpful_votes;`,
-		sourceClause, excludedTitleClause, eventScopedClause, MaxMeasuredDurationSeconds)
+			(SELECT not_helpful FROM feedback) AS not_helpful_votes,
+			(SELECT proposed FROM fix) AS fix_proposed,
+			(SELECT measured FROM pickup) AS pickup_measured,
+			COALESCE((SELECT median_seconds FROM pickup), 0) AS median_pickup_seconds,
+			(SELECT measured FROM root_cause) AS root_cause_measured,
+			COALESCE((SELECT median_seconds FROM root_cause), 0) AS median_root_cause_seconds,
+			(SELECT failed FROM unfinished) AS failed,
+			(SELECT interrupted FROM unfinished) AS interrupted,
+			(SELECT lapsed FROM unfinished) AS lapsed,
+			COALESCE((SELECT json_agg(json_build_object('reason', reason, 'count', count) ORDER BY count DESC, reason) FROM failure_reasons), '[]')::text AS failure_reasons,
+			(SELECT automatic FROM runs) AS runs_automatic,
+			(SELECT on_view FROM runs) AS runs_on_view,
+			(SELECT rerun FROM runs) AS runs_rerun,
+			(SELECT runbook FROM runs) AS runs_runbook,
+			(SELECT total FROM runs) AS runs_total,
+			(SELECT steps_run FROM fixes) AS fix_steps_run,
+			(SELECT steps_succeeded FROM fixes) AS fix_steps_succeeded,
+			(SELECT fixed FROM fixes) AS fix_verdict_fixed,
+			(SELECT not_fixed FROM fixes) AS fix_verdict_not_fixed,
+			(SELECT unclear FROM fixes) AS fix_verdict_unclear,
+			(SELECT cleared_before FROM fixes) AS fix_verdict_cleared_before,
+			(SELECT prs_raised FROM fixes) AS fix_prs_raised,
+			(SELECT prs_merged FROM fixes) AS fix_prs_merged,
+			(SELECT total FROM checks) AS checks_total,
+			COALESCE((SELECT median FROM checks), 0) AS median_checks,
+			(SELECT two_plus FROM checks) AS sources_two_plus,
+			(SELECT three_plus FROM checks) AS sources_three_plus,
+			(SELECT count FROM off_hours) AS off_hours,
+			(SELECT name FROM off_hours_zone) AS off_hours_zone,
+			(SELECT total FROM noise_alerts) AS noise_alerts,
+			(SELECT duplicates FROM noise_alerts) AS noise_duplicates,
+			(SELECT low_priority FROM noise_alerts) AS noise_low_priority,
+			(SELECT opened FROM noise_incidents) AS noise_incidents;`,
+		sourceClause, excludedTitleClause, eventScopedClause, MaxMeasuredDurationSeconds, timeZoneArg, tenantArg)
 
 	var result struct {
 		CompletedCount int     `db:"completed_count"`
@@ -980,11 +1296,48 @@ func (chat *Store) GetConversationTimeAggregates(filter ConversationTimeAggregat
 		RunSeconds     float64 `db:"median_first_run_seconds"`
 		HelpfulVotes   int     `db:"helpful_votes"`
 		NotHelpful     int     `db:"not_helpful_votes"`
+		FixProposed    int     `db:"fix_proposed"`
+		PickupMeasured int     `db:"pickup_measured"`
+		PickupSeconds  float64 `db:"median_pickup_seconds"`
+		RootCauseCount int     `db:"root_cause_measured"`
+		RootCauseSecs  float64 `db:"median_root_cause_seconds"`
+		ChecksTotal    int     `db:"checks_total"`
+		MedianChecks   float64 `db:"median_checks"`
+		SourcesTwo     int     `db:"sources_two_plus"`
+		SourcesThree   int     `db:"sources_three_plus"`
+		OffHours       int     `db:"off_hours"`
+		OffHoursZone   string  `db:"off_hours_zone"`
+		NoiseAlerts    int     `db:"noise_alerts"`
+		NoiseDupes     int     `db:"noise_duplicates"`
+		NoiseLow       int     `db:"noise_low_priority"`
+		NoiseIncidents int     `db:"noise_incidents"`
+		Failed         int     `db:"failed"`
+		Interrupted    int     `db:"interrupted"`
+		Lapsed         int     `db:"lapsed"`
+		FailureReasons string  `db:"failure_reasons"`
+		RunsAutomatic  int     `db:"runs_automatic"`
+		RunsOnView     int     `db:"runs_on_view"`
+		RunsRerun      int     `db:"runs_rerun"`
+		RunsRunbook    int     `db:"runs_runbook"`
+		RunsTotal      int     `db:"runs_total"`
+		StepsRun       int     `db:"fix_steps_run"`
+		StepsSucceeded int     `db:"fix_steps_succeeded"`
+		Fixed          int     `db:"fix_verdict_fixed"`
+		NotFixed       int     `db:"fix_verdict_not_fixed"`
+		Unclear        int     `db:"fix_verdict_unclear"`
+		ClearedBefore  int     `db:"fix_verdict_cleared_before"`
+		PRsRaised      int     `db:"fix_prs_raised"`
+		PRsMerged      int     `db:"fix_prs_merged"`
 	}
 
 	if err := chat.dbManager.Db.Get(&result, query, args...); err != nil {
 		slog.Error("GetConversationTimeAggregates: query failed", "error", err, "account_ids", filter.AccountIDs)
 		return ConversationTimeAggregates{}, fmt.Errorf("GetConversationTimeAggregates: %w", err)
+	}
+
+	var reasons []FailureReason
+	if err := json.Unmarshal([]byte(result.FailureReasons), &reasons); err != nil {
+		return ConversationTimeAggregates{}, fmt.Errorf("GetConversationTimeAggregates: failure reasons: %w", err)
 	}
 
 	return ConversationTimeAggregates{
@@ -1000,5 +1353,37 @@ func (chat *Store) GetConversationTimeAggregates(filter ConversationTimeAggregat
 		MedianFirstRunSeconds:       result.RunSeconds,
 		HelpfulVotes:                result.HelpfulVotes,
 		NotHelpfulVotes:             result.NotHelpful,
+		FixProposedCount:            result.FixProposed,
+		PickupMeasuredCount:         result.PickupMeasured,
+		MedianPickupSeconds:         result.PickupSeconds,
+		RootCauseMeasuredCount:      result.RootCauseCount,
+		MedianRootCauseSeconds:      result.RootCauseSecs,
+		ChecksTotal:                 result.ChecksTotal,
+		MedianChecks:                result.MedianChecks,
+		SourcesTwoPlus:              result.SourcesTwo,
+		SourcesThreePlus:            result.SourcesThree,
+		OffHoursCount:               result.OffHours,
+		OffHoursTimeZone:            result.OffHoursZone,
+		AlertsReceived:              result.NoiseAlerts,
+		AlertsDuplicate:             result.NoiseDupes,
+		AlertsLowPriority:           result.NoiseLow,
+		IncidentsOpened:             result.NoiseIncidents,
+		FailedCount:                 result.Failed,
+		InterruptedCount:            result.Interrupted,
+		LapsedCount:                 result.Lapsed,
+		FailureReasons:              reasons,
+		RunsAutomatic:               result.RunsAutomatic,
+		RunsOnView:                  result.RunsOnView,
+		RunsRerun:                   result.RunsRerun,
+		RunsRunbook:                 result.RunsRunbook,
+		RunsTotal:                   result.RunsTotal,
+		FixStepsRun:                 result.StepsRun,
+		FixStepsSucceeded:           result.StepsSucceeded,
+		FixVerdictFixed:             result.Fixed,
+		FixVerdictNotFixed:          result.NotFixed,
+		FixVerdictUnclear:           result.Unclear,
+		FixVerdictClearedBefore:     result.ClearedBefore,
+		FixPRsRaised:                result.PRsRaised,
+		FixPRsMerged:                result.PRsMerged,
 	}, nil
 }

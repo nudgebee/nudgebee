@@ -5548,6 +5548,7 @@ input AIGetConversationTimeAggregatesRequest {
   end_date: String!
   sources: [String!]
   event_scoped: Boolean
+  time_zone: String
 }
 
 input TraceServiceMapLabelFilter {

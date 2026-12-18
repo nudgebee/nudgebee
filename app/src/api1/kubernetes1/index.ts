@@ -2431,12 +2431,10 @@ const apiKubernetes1 = {
     const ANALYTICS_AGGREGATES = `
     query TroubleshootAnalyticsAggregates {
       window_issues: event_groupings_v2(
-        where: __WHERE__, group_by: [], column_transformations: ${DISTINCT_ISSUES}, columns: ["event_count", "count_analysed_issues", "minutes_to_first_analysis"]
+        where: __WHERE__, group_by: [], column_transformations: ${DISTINCT_ISSUES}, columns: ["event_count"]
       ) {
         rows {
           event_count
-          count_analysed_issues
-          minutes_to_first_analysis
         }
       }
 
