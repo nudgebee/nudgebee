@@ -114,6 +114,26 @@ def _start_kb_title_fill():
         logger.exception(f"Could not start KB title fill (non-fatal): {fill_exc}")
 
 
+def _catch_up_missed_kb_refresh():
+    """Reload integration knowledge bases that missed a refresh.
+
+    Split out of post_startup_task to keep it within flake8's complexity limit.
+    """
+    # Collections existing is not the same as being current: a pod
+    # that died partway through the daily refresh leaves the ones it
+    # never reached stale until the next day. Catch those up.
+    due = integration_kbs_due_for_catchup(Config.kb_catchup_window_hours, Config.kb_catchup_backoff_minutes)
+    if due:
+        logger.info(f"{len(due)} integration knowledge base(s) missed a refresh - catching up")
+        # Recorded before the load, so a pod that dies early still
+        # leaves an attempt and the next one waits out the backoff.
+        mark_kb_catchup_attempt(due)
+        result = load_module_docs(module="knowledge_base", account_ids=None)
+        logger.info(f"Catch-up loading result: {result}")
+    else:
+        logger.info("Found existing collections and no missed refresh - skipping document loading")
+
+
 def post_startup_task():
     """Background task to load documents on startup if needed."""
     logger.info("Post startup task running - loading documents")
@@ -176,19 +196,7 @@ def post_startup_task():
                 result = load_module_docs(module=None, account_ids=None)
                 logger.info(f"Document loading result: {result}")
             else:
-                # Collections existing is not the same as being current: a pod
-                # that died partway through the daily refresh leaves the ones it
-                # never reached stale until the next day. Catch those up.
-                due = integration_kbs_due_for_catchup(Config.kb_catchup_window_hours, Config.kb_catchup_backoff_minutes)
-                if due:
-                    logger.info(f"{len(due)} integration knowledge base(s) missed a refresh - catching up")
-                    # Recorded before the load, so a pod that dies early still
-                    # leaves an attempt and the next one waits out the backoff.
-                    mark_kb_catchup_attempt(due)
-                    result = load_module_docs(module="knowledge_base", account_ids=None)
-                    logger.info(f"Catch-up loading result: {result}")
-                else:
-                    logger.info("Found existing collections and no missed refresh - skipping document loading")
+                _catch_up_missed_kb_refresh()
 
             # Rebuild collections whose vectors came from a different embedding
             # model. Started last and on a background thread: registering is
