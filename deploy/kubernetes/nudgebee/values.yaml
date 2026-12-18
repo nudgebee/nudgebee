@@ -708,13 +708,13 @@ services-server:
     TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb2'
     POPEYE_IMAGE: 'ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.2'
     KUBE_BENCH_IMAGE: 'ghcr.io/nudgebee/kube-bench:v0.16.0-nb2'
-    LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.3.12'
+    LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
 k8s-collector:
   fullnameOverride: k8s-collector
 relay-server:
   fullnameOverride: relay-server
   env:
-    RELAY_WORKSPACE_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.3.12'
+    RELAY_WORKSPACE_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
     # Set to 'true' only if this cluster's network blocks the agent's websocket.
     # The relay then calls the agent over HTTP at the address the agent reports,
     # with no address checks, so leave it off otherwise.
@@ -772,7 +772,7 @@ llm-server:
   env:
     LLM_SERVER_AGENT_CODEAGENT_IMAGE: 'ghcr.io/nudgebee/code-analysis-agent:latest'
     LLM_SERVER_AGENT_CODEAGENT_IMAGE_PULL_SECRET: ''
-    LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.3.12'
+    LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
 rag-server:
   enabled: true
   fullnameOverride: rag-server
@@ -1077,10 +1077,10 @@ workflow-server:
   enabled: true
   fullnameOverride: workflow-server
   env:
-    LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.3.12'
+    LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
     SCRIPT_EXECUTOR_NODE_IMAGE: 'node:22-alpine'
     SCRIPT_EXECUTOR_POWERSHELL_IMAGE: 'mcr.microsoft.com/powershell:lts-alpine-3.17'
-    SCRIPT_EXECUTOR_GITHUB_CLI_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.3.13'
+    SCRIPT_EXECUTOR_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
 cost-server:
   enabled: true
   fullnameOverride: cost-server
