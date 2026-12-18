@@ -1,10 +1,14 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"sync/atomic"
 	"testing"
+
+	"nudgebee/services/security"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
@@ -163,6 +167,16 @@ func TestResolveSubjectNameViaAgent_KeepsSameRegionName(t *testing.T) {
 	assert.Equal(t, "shop-web-ca", labels["service"])
 }
 
+// OSS refuses the learned-mapping lookup for a caller with no tenant
+// (subject_resolution: tenantId is empty), so the two tests below, which
+// expect that lookup to run, use a tenant-scoped caller.
+func newTenantTestRequestContext(t *testing.T) *security.RequestContext {
+	t.Helper()
+	var sc security.SecurityContext
+	require.NoError(t, json.Unmarshal([]byte(`{"TenantId":"tenant-1","Roles":["tenant_admin"]}`), &sc))
+	return security.NewRequestContext(context.Background(), &sc, slog.Default(), nil, nil)
+}
+
 // A learned title->service row is how a wrong pick would repeat on every later
 // firing without the agent being asked. One in another region is not reused.
 func TestResolveSubjectNameViaAgent_LearnedServiceInAnotherRegionAsksAgent(t *testing.T) {
@@ -172,7 +186,7 @@ func TestResolveSubjectNameViaAgent_LearnedServiceInAnotherRegionAsksAgent(t *te
 	calls := serveExtractor(t, "Not Found")
 
 	labels := map[string]string{"service.name": "prod_ca_shop-web"}
-	name := ResolveSubjectNameViaAgent(newTestRequestContext(), "acct-1", "prod_ca_shop-web error rate above 5%", "", "", labels)
+	name := ResolveSubjectNameViaAgent(newTenantTestRequestContext(t), "acct-1", "prod_ca_shop-web error rate above 5%", "", "", labels)
 
 	assert.Equal(t, "", name)
 	assert.Equal(t, int32(1), calls.Load(), "the agent must be asked instead")
@@ -187,7 +201,7 @@ func TestResolveSubjectNameViaAgent_LearnedServiceInSameRegionSkipsAgent(t *test
 	calls := serveExtractor(t, "Not Found")
 
 	labels := map[string]string{"service.name": "prod_ca_shop-web"}
-	name := ResolveSubjectNameViaAgent(newTestRequestContext(), "acct-1", "prod_ca_shop-web error rate above 5%", "", "", labels)
+	name := ResolveSubjectNameViaAgent(newTenantTestRequestContext(t), "acct-1", "prod_ca_shop-web error rate above 5%", "", "", labels)
 
 	assert.Equal(t, "shop-web-ca", name)
 	assert.Equal(t, int32(0), calls.Load())
