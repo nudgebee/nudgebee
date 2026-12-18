@@ -107,7 +107,8 @@ describe('welcome card dismissal', () => {
     render(<FirstLoginTour />);
     fireEvent.click(screen.getByRole('button', { name: /let’s go/i }));
 
-    expect(startTour).toHaveBeenCalledWith('app-overview');
+    // The card counts as step 1 of the tour, so the start says it was shown.
+    expect(startTour).toHaveBeenCalledWith('app-overview', { welcomeShown: true });
     expect(storedPrefs()[PREFERENCE_APP_TOUR_SEEN]).toBe(true);
   });
 

@@ -13,8 +13,9 @@ describe('executionAutomationLabel', () => {
     expect(executionAutomationLabel(undefined, 'inline-group-1')).toBe('Inline');
   });
 
-  it('falls back to the id when a real automation has no resolved name', () => {
-    expect(executionAutomationLabel(undefined, 'd44166cb-9676-466d-9607-936401874fdc')).toBe('d44166cb-9676-466d-9607-936401874fdc');
+  // An id with no `workflows` row is a deleted automation; it no longer prints the raw id (#41481).
+  it('reads "Deleted automation" when a real automation has no resolved name', () => {
+    expect(executionAutomationLabel(undefined, 'd44166cb-9676-466d-9607-936401874fdc')).toBe('Deleted automation');
   });
 });
 

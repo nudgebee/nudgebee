@@ -199,6 +199,7 @@ jest.mock('@hooks/useTenantBranding', () => ({
   // The modal white-labels its help text through this. The mock predates the export,
   // and only started biting once a section the suite renders began calling it.
   getBrandTitle: () => 'Nudgebee',
+  getAssistantName: () => 'nubi',
 }));
 
 const defaultSchemaResponse = {
