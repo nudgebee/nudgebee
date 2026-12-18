@@ -10,6 +10,7 @@ import (
 
 	"nudgebee/services/common"
 	"nudgebee/services/config"
+	"nudgebee/services/observability"
 	"nudgebee/services/security"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -271,4 +272,12 @@ func TestTriggerInitialScans_RightsizingScansOnLookupFailure(t *testing.T) {
 	require.Len(t, *bodies, 1)
 	assert.NotContains(t, (*bodies)[0], "metrics_provider")
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// SL1 has no per-container series: a scan would read nothing and replace the
+// account's recommendations, so it is refused with the reason.
+func TestCheckRightsizingProvider_RefusesScienceLogic(t *testing.T) {
+	err := checkRightsizingProvider(nil, "acct", "sciencelogic")
+	require.ErrorIs(t, err, observability.ErrSL1NoContainerMetrics)
+	assert.NoError(t, checkRightsizingProvider(nil, "acct", "prometheus"))
 }
