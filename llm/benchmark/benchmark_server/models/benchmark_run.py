@@ -35,9 +35,13 @@ class BenchmarkRun(Base):
 
     # LLM config
     tool_config = Column(String(64), nullable=True)
-    # Per-request log backend pin forwarded to the llm-server chat config
-    # (e.g. "k8s" forces kubectl logs). Persisted so rerun/restart honour it.
-    log_provider_override = Column(String(32), nullable=True)
+    # Per-request K8s orchestrator mode forwarded to the llm-server chat
+    # config (e.g. "native" selects the kubectl-first k8s_orchestrator_native
+    # variant). Persisted so rerun/restart honour it. Renamed from
+    # log_provider_override — the old field carried "k8s" to pin the log
+    # backend, superseded by the mode signal that now selects the whole
+    # orchestrator variant. See _apply_migrations for the DB rename.
+    k8s_orchestrator_mode = Column(String(32), nullable=True)
 
     # Which configured LLM slot every call in the run resolves through, as
     # {layer}:{scope}[:{name}] (env:global, db:<uuid>:tier:summary, ...). Pins
