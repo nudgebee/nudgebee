@@ -153,7 +153,7 @@ func redirectRunsCode(r *syntax.Redirect) bool {
 		}
 		_, literal := literalWord(r.Hdoc)
 		return !literal // an unquoted here-doc expands $( ) in its body
-	case syntax.RdrOut, syntax.AppOut, syntax.ClbOut, syntax.RdrAll, syntax.AppAll:
+	case syntax.RdrOut, syntax.AppOut, syntax.RdrClob, syntax.RdrAll, syntax.AppAll:
 		return target != "/dev/null"
 	case syntax.DplIn, syntax.DplOut:
 		return strings.Trim(target, "0123456789-") != "" // >&2 or >&- , not >&file
