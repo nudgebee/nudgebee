@@ -1,5 +1,5 @@
 # Upstream github.com/opencost/opencost is public, so no GOPRIVATE/token is needed.
-FROM ghcr.io/nudgebee/golang:1.27.3-alpine AS build-stage
+FROM ghcr.io/nudgebee/golang:1.27.5-alpine AS build-stage
 
 # Use the builder image's bundled Go toolchain, never an auto-downloaded one.
 # Pins the compile to the base's Go and gives the build layer a distinct cache
