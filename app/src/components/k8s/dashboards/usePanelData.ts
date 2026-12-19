@@ -5,7 +5,8 @@ import { draftFromQuery, findTable, renderEntityQuery, type EntityColumnFormat, 
 import { runTracePanel } from './traceQuery';
 import { panelQueryAccounts, resolvePanelAccounts } from './panelAccounts';
 import { ES_PROVIDER, metricsProviderFields } from './panelProviders';
-import { accountPrefixed, alignSeries, toRawSeries, type RawSeries } from './panelSeries';
+import { accountPrefixed, alignSeries, combineOf, toRawSeries, type RawSeries } from './panelSeries';
+import { entityPanelData } from './entityPanelData';
 import { acquirePanelSlot } from './panelQueue';
 import { accountCappedWarning, capSeriesByAccount, MAX_CHART_SERIES, MAX_TABLE_SERIES, PANEL_TIMEOUT_MS, panelStep } from './panelBounds';
 import { breachingLinePreference, linePreferenceKey } from './panelThresholds';
@@ -89,6 +90,8 @@ export interface PanelData {
    * so in the hover, since a line it never drew is a line it never judged.
    */
   capped?: { shown: number; total: number };
+  /** The query stopped at its row limit, so a chart or stat built from its rows shows part of the data. */
+  truncated?: boolean;
 }
 
 interface Options {
@@ -382,7 +385,20 @@ export function usePanelData({
           }
           // Headers as the builder's labels, and datetime columns marked so the
           // renderer can use the same Datetime component the listings do.
-          setData({ labels: [], series: [], table: labelEntityColumns(res.data, draftFromQuery(query)) });
+          const draft = draftFromQuery(query, targets[0]?.time_column);
+          if (panel.type === 'table') {
+            setData({ labels: [], series: [], table: labelEntityColumns(res.data, draft) });
+            return;
+          }
+          // A stat or a chart: the rows become the series those renderers draw.
+          const built = entityPanelData(res.data, draft, panel.type, combineOf(panel));
+          if ('problem' in built) {
+            setError({ kind: 'config', message: built.problem });
+            setData(null);
+            return;
+          }
+          if (built.data.truncated) setWarning('Showing part of the data: the query reached its row limit. Narrow the time range or the filters.');
+          setData(built.data);
         })
         // An abort rejects rather than resolving with `errors`; after the
         // deadline or a cleanup it is already accounted for.
@@ -628,12 +644,15 @@ export function usePanelData({
     filteredOut,
     panel.account_type,
     panel.type,
+    // A platform-data stat combines its rows itself, so the choice refetches.
+    panel.options?.combine,
     panel.datasource,
     // The provider is sent on the request, so changing it in the editor has to
     // refetch — without this the preview would keep showing the previous
     // provider's answer under the new provider's name.
     panel.provider,
     panel.provider_index,
+    panel.region,
     // Same for the integration: a new pin is a different database.
     panel.integration_id,
     targetsKey,

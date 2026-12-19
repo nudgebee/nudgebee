@@ -138,3 +138,24 @@ func TestReadChecksFailClosedWithoutASecurityContext(t *testing.T) {
 		t.Fatal("a nil security context must fail closed")
 	}
 }
+
+func TestIsTenantWideReader(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sc   *SecurityContext
+		want bool
+	}{
+		"super admin":            {&SecurityContext{roles: []string{AUTH_SUPER_ADMIN_FULL_ROLE}}, true},
+		"read-only super admin":  {&SecurityContext{roles: []string{AUTH_SUPER_ADMIN_READONLY_ROLE}}, true},
+		"tenant admin":           {&SecurityContext{roles: []string{AUTH_TENANT_ADMIN_ROLE}}, true},
+		"read-only tenant admin": {&SecurityContext{roles: []string{AUTH_TENANT_READ_ADMIN_ROLE}}, true},
+		"tenant-wide grant":      {&SecurityContext{customPermissions: map[string]bool{"ai_conversations:Read": true}}, true},
+		"other module's grant":   {&SecurityContext{customPermissions: map[string]bool{"ai_tools:Read": true}}, false},
+		"account admin":          {&SecurityContext{roles: []string{AUTH_ACCOUNT_ADMIN_ROLE}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := tc.sc.IsTenantWideReader("ai_conversations"); got != tc.want {
+				t.Fatalf("IsTenantWideReader = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

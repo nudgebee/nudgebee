@@ -54,7 +54,7 @@ const METRICS_STEP_ALIASES: Record<string, string> = {
   splunk_metrics_query: 'SPLUNK_ENTERPRISE',
 };
 
-const metricsProviderOf = (metadata: unknown): string | undefined => {
+export const metricsProviderOf = (metadata: unknown): string | undefined => {
   let parsed = metadata;
   if (typeof metadata === 'string') {
     try {

@@ -2,10 +2,14 @@ package observability
 
 import (
 	"math"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"nudgebee/services/security"
 )
 
 // The OTel family is a GAUGE in cores; cAdvisor's is a counter in seconds. Swapping the
@@ -210,4 +214,163 @@ func TestOOReducePerPod_EmptySeriesKeepsBothSlicesEmpty(t *testing.T) {
 	// The series that does have data is unaffected.
 	assert.Equal(t, []float64{4}, got[1].Values)
 	assert.Len(t, got[1].Timestamps, 1)
+}
+
+// ooUseDistinctPerPodFamilies swaps the probe list for names that do not overlap. The real
+// ones do (container_cpu_usage is a prefix of container_cpu_usage_seconds_total), and the
+// stub picks its answer by substring.
+func ooUseDistinctPerPodFamilies(t *testing.T) {
+	t.Helper()
+	family := func(name string) openObservePerPodCandidate {
+		return openObservePerPodCandidate{Family: name, Namespace: "namespace", Pod: "pod", Container: "container"}
+	}
+	orig := OpenObservePerPodCandidates
+	OpenObservePerPodCandidates = map[openObservePerPodRole][]openObservePerPodCandidate{
+		ooRolePodCPUUsage: {family("cpu_first"), family("cpu_second")},
+		ooRolePodMemWSet:  {family("mem_only")},
+	}
+	t.Cleanup(func() { OpenObservePerPodCandidates = orig })
+}
+
+func ooFetchPerPod(t *testing.T, url string, keys ...string) map[string]QueryResult {
+	t.Helper()
+	patches := patchOpenObserve(t, url)
+	t.Cleanup(patches.Reset)
+
+	now := time.Now()
+	out, err := fetchOpenObservePerPod(mockRequestContext(), GetUtilisationTrendRequest{
+		AccountId: "test",
+		StartTime: now.Add(-time.Hour).UnixMilli(),
+		EndTime:   now.UnixMilli(),
+	}, RequestMetadata{Namespace: "ns", Name: "wl"}, "user", keys)
+	require.NoError(t, err)
+	require.Len(t, out, len(keys), "every key asked for gets one entry")
+
+	byKey := make(map[string]QueryResult, len(out))
+	for _, r := range out {
+		byKey[r.QueryKey] = r
+	}
+	require.Len(t, byKey, len(keys), "each entry must carry the caller's key, not a probe's")
+	return byKey
+}
+
+// A failed probe never answered, so it says nothing about whether the family is published.
+// Reading it as unpublished is how an outage looks like a workload with no history.
+func TestOpenObservePerPod_OutageIsNotAnUnpublishedFamily(t *testing.T) {
+	url := ooFallbackBackend(t, map[string]func(http.ResponseWriter){
+		"container": ooAnswerStatus(http.StatusServiceUnavailable, "no querier online"),
+	})
+	keys := []string{"cpu_usage", "memory_usage", "container_cpu_usage_by_pod", "container_memory_working_set_by_pod", "pod_count"}
+
+	got := ooFetchPerPod(t, url, keys...)
+
+	for _, key := range keys {
+		r := got[key]
+		require.NotNil(t, r.Error, "%s must report the failure", key)
+		assert.Contains(t, *r.Error, "status 503", key)
+		assert.Contains(t, r.Note, *r.Error, "the Note must give the real reason for %s", key)
+		assert.NotContains(t, r.Note, "published none", key)
+		assert.NotEmpty(t, r.Query, "%s must say which query failed", key)
+		assert.NotNil(t, r.Payload, "%s must stay an empty list on the wire", key)
+		assert.Empty(t, r.Payload, key)
+	}
+}
+
+func TestOpenObservePerPod_CandidateOutcomes(t *testing.T) {
+	fail := ooAnswerStatus(http.StatusServiceUnavailable, "second failed")
+
+	t.Run("an empty candidate does not excuse one that failed", func(t *testing.T) {
+		ooUseDistinctPerPodFamilies(t)
+		url := ooFallbackBackend(t, map[string]func(http.ResponseWriter){"cpu_first": ooAnswerEmpty, "cpu_second": fail})
+
+		got := ooFetchPerPod(t, url, "cpu_usage")["cpu_usage"]
+
+		require.NotNil(t, got.Error)
+		assert.Contains(t, *got.Error, "second failed")
+		assert.Contains(t, got.Query, "cpu_second", "the query shown is the one that failed")
+	})
+
+	t.Run("the first failure in probe order is the one reported", func(t *testing.T) {
+		ooUseDistinctPerPodFamilies(t)
+		url := ooFallbackBackend(t, map[string]func(http.ResponseWriter){
+			"cpu_first":  ooAnswerStatus(http.StatusBadGateway, "first failed"),
+			"cpu_second": fail,
+		})
+
+		got := ooFetchPerPod(t, url, "cpu_usage")["cpu_usage"]
+
+		require.NotNil(t, got.Error)
+		assert.Contains(t, *got.Error, "first failed")
+		assert.Contains(t, got.Query, "cpu_first")
+	})
+
+	t.Run("an answer from another candidate beats a failure", func(t *testing.T) {
+		ooUseDistinctPerPodFamilies(t)
+		url := ooFallbackBackend(t, map[string]func(http.ResponseWriter){"cpu_first": fail, "cpu_second": ooAnswerSamples})
+
+		got := ooFetchPerPod(t, url, "cpu_usage")["cpu_usage"]
+
+		assert.Nil(t, got.Error)
+		assert.Empty(t, got.Note)
+		assert.Contains(t, got.Query, "cpu_second")
+		require.Len(t, got.Payload, 1)
+	})
+
+	t.Run("every candidate empty stays an unpublished family", func(t *testing.T) {
+		ooUseDistinctPerPodFamilies(t)
+		url := ooFallbackBackend(t, map[string]func(http.ResponseWriter){"cpu_first": ooAnswerEmpty, "cpu_second": ooAnswerEmpty})
+
+		got := ooFetchPerPod(t, url, "cpu_usage")["cpu_usage"]
+
+		assert.Nil(t, got.Error, "a family nobody publishes is a fact, not a failure")
+		assert.Contains(t, got.Note, "published none")
+		assert.Contains(t, got.Note, "cpu_first, cpu_second")
+	})
+
+	t.Run("one role failing leaves the other role's key alone", func(t *testing.T) {
+		ooUseDistinctPerPodFamilies(t)
+		url := ooFallbackBackend(t, map[string]func(http.ResponseWriter){
+			"cpu_first": fail, "cpu_second": fail, "mem_only": ooAnswerSamples,
+		})
+
+		got := ooFetchPerPod(t, url, "cpu_usage", "memory_usage")
+
+		require.NotNil(t, got["cpu_usage"].Error)
+		assert.Nil(t, got["memory_usage"].Error)
+		assert.Len(t, got["memory_usage"].Payload, 1)
+	})
+}
+
+// These are the keys rightsizing refuses to proceed without. It can only refuse on an
+// Error: a Note reads as a workload with no history, which falls out of the keep-set.
+func TestOpenObserveUtilisation_RequiredRightsizingKeysReportAnOutage(t *testing.T) {
+	url := ooFallbackBackend(t, map[string]func(http.ResponseWriter){
+		"container": ooAnswerStatus(http.StatusServiceUnavailable, "no querier online"),
+	})
+	patches := patchOpenObserve(t, url)
+	t.Cleanup(patches.Reset)
+	orig := utilisationProviderForAccount
+	utilisationProviderForAccount = func(*security.RequestContext, string, string, string, string) (string, string, error) {
+		return "openobserve", "user", nil
+	}
+	t.Cleanup(func() { utilisationProviderForAccount = orig })
+
+	now := time.Now()
+	out, err := FetchMetricUtilisation(mockRequestContext(), GetUtilisationTrendRequest{
+		AccountId: "test",
+		StartTime: now.Add(-time.Hour).UnixMilli(),
+		EndTime:   now.UnixMilli(),
+		Request: map[string]any{
+			"workload_namespace": "ns",
+			"workload_name":      "wl",
+			"kind":               "deployment",
+			"metrics":            []any{"container_cpu_usage_by_pod", "container_memory_working_set_by_pod"},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, out.Results, 2)
+	for _, r := range out.Results {
+		require.NotNil(t, r.Error, r.QueryKey)
+		assert.Contains(t, *r.Error, "status 503", r.QueryKey)
+	}
 }

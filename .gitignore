@@ -203,3 +203,6 @@ blob-report/
 docs/onboarding-setup-center-spec.md
 docs/setup-center-build-spec.md
 docs/setup-center-known-issues.md
+
+# air (hot-reload) build output, see scripts/dev-run.sh
+tmp/

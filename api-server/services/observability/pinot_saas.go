@@ -205,7 +205,7 @@ func fetchPinotSchemaDirect(accountId string, cfg *PinotConfig) (*pinotSchemaRes
 // readPinotResponse reads the HTTP response body and returns an error for non-200 responses.
 func readPinotResponse(resp *http.Response, operation string) ([]byte, error) {
 	defer func() { _ = resp.Body.Close() }()
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readProviderBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read pinot %s response: %w", operation, err)
 	}

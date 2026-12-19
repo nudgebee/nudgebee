@@ -33,7 +33,7 @@ const WEBHOOKS = [
 
 const TEAMS_SEPARATOR = '/';
 
-const PLATFORM_LABELS: Record<string, string> = {
+export const PLATFORM_LABELS: Record<string, string> = {
   slack: 'Slack',
   ms_teams: 'Teams',
   google_chat: 'Google Chat',

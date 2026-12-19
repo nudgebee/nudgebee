@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -31,10 +30,23 @@ func setCancelOnDisconnect(t *testing.T, on bool) {
 // useMetastore points the query executor at db for one test.
 func useMetastore(t *testing.T, db *sqlx.DB) {
 	t.Helper()
-	database.RegisterDatabaseManagerHook(database.Metastore, func() (*database.DatabaseManager, error) {
+	useMetastoreHook(t, func() (*database.DatabaseManager, error) {
 		return &database.DatabaseManager{Db: db}, nil
 	})
-	t.Cleanup(func() { database.RegisterDatabaseManagerHook(database.Metastore, nil) })
+}
+
+// useMetastoreHook installs hook as both metastores for one test: table queries
+// run on database.MetastoreReadOnly, other lookups on database.Metastore. A mock
+// installed this way skips the read-only connector, which has its own tests.
+func useMetastoreHook(t *testing.T, hook func() (*database.DatabaseManager, error)) {
+	t.Helper()
+	for _, source := range []database.DatabaseManagerType{database.Metastore, database.MetastoreReadOnly} {
+		database.RegisterDatabaseManagerHook(source, hook)
+	}
+	t.Cleanup(func() {
+		database.RegisterDatabaseManagerHook(database.Metastore, nil)
+		database.RegisterDatabaseManagerHook(database.MetastoreReadOnly, nil)
+	})
 }
 
 func TestSqlQueryParent(t *testing.T) {
@@ -154,24 +166,10 @@ func TestExecuteQueryReturnsCancellation(t *testing.T) {
 // TestExecuteSqlQueryCancelStopsPostgres_DB checks the part no mock can: that
 // lib/pq really cancels the statement on the server, that the error it returns
 // for that is still classified as a cancellation, and that the pool keeps working
-// afterwards. DB-gated: skips when no database is reachable.
+// afterwards. It runs through the read-only metastore, as production does.
+// DB-gated: skips when no database is reachable.
 func TestExecuteSqlQueryCancelStopsPostgres_DB(t *testing.T) {
-	url := os.Getenv("APP_DATABASE_URL")
-	if url == "" {
-		if os.Getenv("REQUIRE_DB_TESTS") == "true" {
-			t.Fatal("REQUIRE_DB_TESTS is set but APP_DATABASE_URL is empty")
-		}
-		t.Skip("skipping: APP_DATABASE_URL is not set")
-	}
-	db, err := sqlx.Connect("postgres", url)
-	if err != nil {
-		if os.Getenv("REQUIRE_DB_TESTS") == "true" {
-			t.Fatalf("REQUIRE_DB_TESTS is set but the database is not accessible: %v", err)
-		}
-		t.Skipf("skipping: database not accessible: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	useMetastore(t, db)
+	db := connectTestMetastore(t)
 	setCancelOnDisconnect(t, true)
 
 	// A marker only this run's statement carries, to find it in pg_stat_activity.

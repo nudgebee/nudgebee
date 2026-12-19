@@ -23,33 +23,6 @@ func TestMetricLabelClauseQuoting(t *testing.T) {
 	assert.Equal(t, `metric.labels.code="5xx"`, metricLabelClause("code", "5xx"))
 }
 
-// TestContainsMetricLabelClauseBoundary proves the whole-term check for
-// unquoted numeric clauses: =500 inside =5000 must NOT count as a match
-// (a substring probe would falsely suppress the recommendation), while
-// legitimate placements — end of filter, followed by a space or paren — do.
-func TestContainsMetricLabelClauseBoundary(t *testing.T) {
-	clause := metricLabelClause("response_code_class", "500") // …=500 unquoted
-
-	assert.False(t, containsMetricLabelClause(
-		`metric.type="x" AND metric.labels.response_code_class=5000`, clause),
-		"=5000 must not satisfy a =500 pin")
-	assert.True(t, containsMetricLabelClause(
-		`metric.type="x" AND metric.labels.response_code_class=500`, clause),
-		"match at end of filter")
-	assert.True(t, containsMetricLabelClause(
-		`metric.labels.response_code_class=500 AND resource.type="https_lb_rule"`, clause),
-		"match followed by a space")
-	// a later legitimate occurrence after an early longer-number decoy
-	assert.True(t, containsMetricLabelClause(
-		`metric.labels.other=5001 AND metric.labels.response_code_class=500`, clause),
-		"scan must continue past a boundary-failing occurrence")
-
-	// quoted clauses are unaffected (closing quote is its own boundary)
-	quoted := metricLabelClause("status", "error")
-	assert.True(t, containsMetricLabelClause(`metric.labels.status="error"`, quoted))
-	assert.False(t, containsMetricLabelClause(`metric.labels.status="error2"`, quoted))
-}
-
 func TestLoadLBAlarmTemplates(t *testing.T) {
 	templates, err := LoadGCPAlarmTemplates(ServiceNameCloudLoadBalancing)
 	require.NoError(t, err)
@@ -96,6 +69,7 @@ func lbTestForwardingRule(name, target string) providers.Resource {
 		Region:      "global",
 		Tags:        map[string][]string{"team": {"payments"}},
 		Meta: map[string]interface{}{
+			"AlertPolicies":         []interface{}{},
 			"target":                target,
 			"load_balancing_scheme": "EXTERNAL_MANAGED",
 		},

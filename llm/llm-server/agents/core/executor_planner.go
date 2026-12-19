@@ -35,14 +35,10 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-var ExecutePlannerWorkerPool *common.WorkerPool
-
 // MessageTerminationCacheNamespace is the namespace used for caching termination status.
 const MessageTerminationCacheNamespace = "message_termination"
 
 func init() {
-	ExecutePlannerWorkerPool = common.NewWorkerPool("execute_planner", config.Config.AsyncPlanExecutionWorkerCount, 50)
-
 	// Register the termination cache namespace with a default TTL from config
 	common.CacheCreateNamespace(MessageTerminationCacheNamespace,
 		common.CacheNamespaceWithExpiration(time.Duration(config.Config.LlmServerMessageTerminationCacheTTLSeconds)*time.Second),
@@ -437,7 +433,6 @@ type plannerExecutor struct {
 	currentAction       []NBAgentPlannerToolAction
 	stepKeys            map[string]bool
 	summaryToolName     string
-	semaphore           chan struct{}
 	toolCallCache       turnToolCallCache // Normalized cache for tool results, persists across plan regeneration within a turn
 	// pausedOn holds, per paused tool call, the followup it paused on. Unmarshal
 	// fills it before dropping the WAITING steps, so the resume pass can tell an
@@ -693,6 +688,23 @@ func (e *plannerExecutor) Call(ctx context.Context, inputValues map[string]any, 
 // rather than a delegated sub-agent.
 func (e *plannerExecutor) isTopLevel() bool {
 	return e.agentRequest.ParentAgentId == "" || e.agentRequest.ParentAgentId == e.agentRequest.AgentId
+}
+
+// planContext carries the run's remaining step budget to the planner, which
+// tells the model when it is nearly spent (finalIterationsNote) so it writes
+// the final answer itself instead of being cut off by the cap. Every run gets
+// it, critiqued or not: a chat or sub-agent that hits the cap otherwise ends
+// without the model ever knowing it was about to (#40199).
+func (e *plannerExecutor) planContext(ctx context.Context) context.Context {
+	if e.maxIterations <= 0 {
+		return ctx // no budget known: say nothing rather than "0 steps left"
+	}
+	left := max(e.maxIterations-e.currentIteration, 0)
+	if left <= finalIterationsWarning {
+		e.ctx.GetLogger().Info("plannerexecutor: step budget nearly spent, telling the planner",
+			"agent", e.agent.GetName(), "iterationsLeft", left, "maxIterations", e.maxIterations)
+	}
+	return context.WithValue(ctx, llmruntime.ContextKeyIterationsLeft, left)
 }
 
 // critiqueApplies mirrors the planners' gate for critiquing a final answer:
@@ -1115,11 +1127,7 @@ func (e *plannerExecutor) doIteration(
 		_, span = e.ctx.GetTracer().Start(e.ctx.GetContext(), "Agent:Plan")
 		e.ctx.GetLogger().Info("plannerexecutor: generating plan", "agent", e.agent.GetName(), "iteration", e.currentIteration)
 		planStart := time.Now()
-		planCtx := ctx
-		if e.critiqueApplies() {
-			planCtx = context.WithValue(ctx, llmruntime.ContextKeyIterationsLeft, e.maxIterations-e.currentIteration)
-		}
-		actions, finish, err = e.agentPlanner.Plan(planCtx, previousIterationSteps, input["input"])
+		actions, finish, err = e.agentPlanner.Plan(e.planContext(ctx), previousIterationSteps, input["input"])
 		span.End() // End plan span immediately after planning
 		e.ctx.GetLogger().Info("plannerexecutor: plan generation complete", "duration", time.Since(planStart).String(), "actions", len(actions), "hasFinish", finish != nil)
 
@@ -1444,6 +1452,23 @@ func (e *plannerExecutor) doIterationSequential(
 // producerWg.Wait() (see doIterationParallel), so plain `resultsChan <- n`
 // from any worker is panic-safe.
 
+// goParallelAction runs one parallel action in its own goroutine. Parallel actions don't go through a shared worker
+// pool: a sub-agent action (an agent-type tool or delegate_agent) waits on its own parallel actions, so a bounded pool
+// shared by parents and children deadlocks once waiting parents hold every worker (#43347). Each plan still runs at
+// most LLMServerAgentMaxParallel actions at once. task recovers its own panics; the recover here is a last resort.
+func goParallelAction(logger *slog.Logger, task func()) {
+	common.PlannerActionsInFlight.Add(1)
+	go func() {
+		defer common.PlannerActionsInFlight.Add(-1)
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Error("plannerexecutor: parallel action goroutine panicked", "panic", r, "stack", string(debug.Stack()))
+			}
+		}()
+		task()
+	}()
+}
+
 func (e *plannerExecutor) doIterationParallel(
 	ctx context.Context,
 	previousIterationSteps []NBAgentPlannerToolActionStep,
@@ -1483,7 +1508,10 @@ func (e *plannerExecutor) doIterationParallel(
 	if maxParallel < 1 {
 		maxParallel = 1
 	}
-	e.semaphore = make(chan struct{}, maxParallel)
+	// A local per call, not a field: an action still running from an earlier call that returned early must release
+	// its permit into that call's channel. Released into this call's channel instead, it took one of this call's
+	// permits, and one of this call's actions then blocked forever releasing its own.
+	semaphore := make(chan struct{}, maxParallel)
 	resultsChan := make(chan *ActionNode, len(nodes))
 	var followupFinish *NBAgentPlannerFinishAction     // retained for terminal/client-tool single followup
 	var waitingFollowups []*NBAgentPlannerFinishAction // collects ALL waiting followups from parallel goroutines (#28141)
@@ -1602,7 +1630,7 @@ func (e *plannerExecutor) doIterationParallel(
 				// parent cancel (e.g. "terminate conversation") is not
 				// delayed by a saturated semaphore.
 				select {
-				case e.semaphore <- struct{}{}:
+				case semaphore <- struct{}{}:
 				case <-workCtx.Done():
 					return
 				}
@@ -1611,7 +1639,7 @@ func (e *plannerExecutor) doIterationParallel(
 				// hand the permit back rather than dispatching a worker that would
 				// immediately skip itself.
 				if workCtx.Err() != nil {
-					<-e.semaphore
+					<-semaphore
 					return
 				}
 				// The lock is deliberately not held across the acquire above:
@@ -1622,25 +1650,29 @@ func (e *plannerExecutor) doIterationParallel(
 				mu.Unlock()
 				n := node
 				e.ctx.GetLogger().Info("plannerexecutor: submitting tool for parallel execution", "tool", n.Action.Tool, "toolId", n.Action.ToolID)
-				// Create a new variable to track whether to release the permit
-				releasePermit := true
-				// Add to producerWg BEFORE Submit so cleanup() never sees a moment
-				// where a goroutine is in flight but not yet counted.
+				// Add to producerWg BEFORE starting the goroutine so cleanup() never sees a
+				// moment where a goroutine is in flight but not yet counted.
 				producerWg.Add(1)
-				// ctx carries no deadline on the async resume path, so a
-				// saturated pool would otherwise block Submit forever (#36378).
-				// Bounds only the enqueue wait — workCtx below still governs
-				// the task's own cancellation once accepted.
-				submitTimeout := time.Duration(config.Config.PlannerWorkerPoolSubmitTimeoutSeconds) * time.Second
-				if submitTimeout <= 0 {
-					submitTimeout = 30 * time.Second // unset/overflowed config must not fail every submission instantly
-				}
-				submitCtx, cancelSubmit := context.WithTimeout(ctx, submitTimeout)
-				err := ExecutePlannerWorkerPool.Submit(submitCtx, func() {
+				goParallelAction(e.ctx.GetLogger(), func() {
 					defer producerWg.Done()
+					defer func() { <-semaphore }() // release the permit when done
+					// Registered last so it runs first on a panic: it reports the action
+					// as failed before the permit and producerWg are released, because
+					// cleanup() closes resultsChan once producerWg reaches zero.
 					defer func() {
-						if releasePermit {
-							<-e.semaphore // Release permit when done
+						if r := recover(); r != nil {
+							e.ctx.GetLogger().Error("plannerexecutor: parallel action panicked", "tool", n.Action.Tool, "toolId", n.Action.ToolID, "panic", r, "stack", string(debug.Stack()))
+							// mu is free here: the one section of this action that does real work
+							// under mu unlocks it with defer, and the others only assign fields.
+							mu.Lock()
+							n.Result = NBAgentPlannerToolActionStep{
+								Action:      n.Action,
+								Observation: fmt.Sprintf("Action failed with an internal error: %v", r),
+								Status:      ToolStatusFailure,
+							}
+							n.Status = "failed"
+							mu.Unlock()
+							resultsChan <- n
 						}
 					}()
 					// Check for cancellation via workCtx so cleanup() can short-circuit
@@ -1662,53 +1694,19 @@ func (e *plannerExecutor) doIterationParallel(
 					// Build context from dependencies and gather available steps for condition evaluation
 					var ctxBuilder strings.Builder
 					allAvailableStepsForCondition := make([]NBAgentPlannerToolActionStep, 0, len(previousIterationSteps)+len(n.Action.Dependency))
-					mu.Lock()
-					// Include previousIterationSteps only if its summary tool && deps are 0
-					// this edge scenario, should not happen often
-					// but in case user configures summary tool as first tool in the plan
-					// we want to include previous context
-					if n.Action.Tool == e.summaryToolName && len(n.Action.Dependency) == 0 {
-						for _, s := range previousIterationSteps {
-							if s.Status == ToolStatusSuccess || s.Status == ToolStatusEmptyResult {
-								ctxBuilder.WriteString(strPlanId)
-								ctxBuilder.WriteString(s.Action.ToolID)
-								ctxBuilder.WriteString(strToolName)
-								ctxBuilder.WriteString(s.Action.Tool)
-								ctxBuilder.WriteString(strQuestion)
-								ctxBuilder.WriteString(sanitizeToolOutput(s.Action.ToolInput))
-								ctxBuilder.WriteString(strAnswer)
-								ctxBuilder.WriteString(sanitizeToolOutput(s.Observation))
-								ctxBuilder.WriteByte('\n')
-							}
-						}
-					}
-					allAvailableStepsForCondition = append(allAvailableStepsForCondition, previousIterationSteps...)
-					// Include completedSteps from current iteration, including failed/skipped actions
-					for _, dep := range n.Action.Dependency {
-						if step, ok := completedSteps[dep]; ok {
-							statusMarker := ""
-							if nodes[dep].Status == "failed" {
-								statusMarker = "[FAILED] "
-							}
-							if nodes[dep].Status == "skipped" {
-								statusMarker = "[SKIPPED] "
-							}
-							ctxBuilder.WriteString(strPlanId)
-							ctxBuilder.WriteString(step.Action.ToolID)
-							ctxBuilder.WriteString(strToolName)
-							ctxBuilder.WriteString(step.Action.Tool)
-							ctxBuilder.WriteString(strQuestion)
-							ctxBuilder.WriteString(sanitizeToolOutput(step.Action.ToolInput))
-							ctxBuilder.WriteString(strAnswer)
-							ctxBuilder.WriteString(statusMarker)
-							ctxBuilder.WriteString(sanitizeToolOutput(step.Observation))
-							ctxBuilder.WriteByte('\n')
-							// Always include, even if failed/skipped
-							allAvailableStepsForCondition = append(allAvailableStepsForCondition, step)
-						} else {
-							// If not in current batch, check previous iterations
+					// Built in a closure that unlocks mu on the way out, so a panic here still leaves mu free
+					// for the recover above to report the action.
+					var previousContext string
+					alreadyDone := func() bool {
+						mu.Lock()
+						defer mu.Unlock()
+						// Include previousIterationSteps only if its summary tool && deps are 0
+						// this edge scenario, should not happen often
+						// but in case user configures summary tool as first tool in the plan
+						// we want to include previous context
+						if n.Action.Tool == e.summaryToolName && len(n.Action.Dependency) == 0 {
 							for _, s := range previousIterationSteps {
-								if s.Action.ToolID == dep {
+								if s.Status == ToolStatusSuccess || s.Status == ToolStatusEmptyResult {
 									ctxBuilder.WriteString(strPlanId)
 									ctxBuilder.WriteString(s.Action.ToolID)
 									ctxBuilder.WriteString(strToolName)
@@ -1718,33 +1716,75 @@ func (e *plannerExecutor) doIterationParallel(
 									ctxBuilder.WriteString(strAnswer)
 									ctxBuilder.WriteString(sanitizeToolOutput(s.Observation))
 									ctxBuilder.WriteByte('\n')
-									break
 								}
 							}
 						}
-					}
-					previousContext := ctxBuilder.String()
-
-					// CRITICAL: Check if this action already has a result in history
-					var alreadyCompletedStep *NBAgentPlannerToolActionStep
-					for i := range allAvailableStepsForCondition {
-						s := allAvailableStepsForCondition[i]
-						if s.Action.ToolID == n.Action.ToolID && s.Status == ToolStatusSuccess {
-							alreadyCompletedStep = &s
-							break
+						allAvailableStepsForCondition = append(allAvailableStepsForCondition, previousIterationSteps...)
+						// Include completedSteps from current iteration, including failed/skipped actions
+						for _, dep := range n.Action.Dependency {
+							if step, ok := completedSteps[dep]; ok {
+								statusMarker := ""
+								if nodes[dep].Status == "failed" {
+									statusMarker = "[FAILED] "
+								}
+								if nodes[dep].Status == "skipped" {
+									statusMarker = "[SKIPPED] "
+								}
+								ctxBuilder.WriteString(strPlanId)
+								ctxBuilder.WriteString(step.Action.ToolID)
+								ctxBuilder.WriteString(strToolName)
+								ctxBuilder.WriteString(step.Action.Tool)
+								ctxBuilder.WriteString(strQuestion)
+								ctxBuilder.WriteString(sanitizeToolOutput(step.Action.ToolInput))
+								ctxBuilder.WriteString(strAnswer)
+								ctxBuilder.WriteString(statusMarker)
+								ctxBuilder.WriteString(sanitizeToolOutput(step.Observation))
+								ctxBuilder.WriteByte('\n')
+								// Always include, even if failed/skipped
+								allAvailableStepsForCondition = append(allAvailableStepsForCondition, step)
+							} else {
+								// If not in current batch, check previous iterations
+								for _, s := range previousIterationSteps {
+									if s.Action.ToolID == dep {
+										ctxBuilder.WriteString(strPlanId)
+										ctxBuilder.WriteString(s.Action.ToolID)
+										ctxBuilder.WriteString(strToolName)
+										ctxBuilder.WriteString(s.Action.Tool)
+										ctxBuilder.WriteString(strQuestion)
+										ctxBuilder.WriteString(sanitizeToolOutput(s.Action.ToolInput))
+										ctxBuilder.WriteString(strAnswer)
+										ctxBuilder.WriteString(sanitizeToolOutput(s.Observation))
+										ctxBuilder.WriteByte('\n')
+										break
+									}
+								}
+							}
 						}
-					}
-					if alreadyCompletedStep != nil {
-						e.ctx.GetLogger().Info("plannerexecutor: skipping parallel tool as already completed", "toolId", n.Action.ToolID)
-						n.Result = *alreadyCompletedStep
-						n.Status = "completed"
-						completedSteps[n.Action.ToolID] = n.Result
-						mu.Unlock()
+						previousContext = ctxBuilder.String()
+
+						// CRITICAL: Check if this action already has a result in history
+						var alreadyCompletedStep *NBAgentPlannerToolActionStep
+						for i := range allAvailableStepsForCondition {
+							s := allAvailableStepsForCondition[i]
+							if s.Action.ToolID == n.Action.ToolID && s.Status == ToolStatusSuccess {
+								alreadyCompletedStep = &s
+								break
+							}
+						}
+						if alreadyCompletedStep != nil {
+							e.ctx.GetLogger().Info("plannerexecutor: skipping parallel tool as already completed", "toolId", n.Action.ToolID)
+							n.Result = *alreadyCompletedStep
+							n.Status = "completed"
+							completedSteps[n.Action.ToolID] = n.Result
+							return true
+						}
+
+						return false
+					}()
+					if alreadyDone {
 						resultsChan <- n
 						return
 					}
-
-					mu.Unlock()
 					shouldExecute, evalErr := e.evaluateConditions(n.Action, allAvailableStepsForCondition)
 					if evalErr != nil {
 						failedStep := e.recordFailedActionStep(n.Action, "condition evaluation failed", evalErr)
@@ -1809,27 +1849,6 @@ func (e *plannerExecutor) doIterationParallel(
 					mu.Unlock()
 					resultsChan <- n
 				})
-				cancelSubmit() // release once Submit returns; nothing left to bound
-				if err != nil {
-					// Submit failed: the worker goroutine never ran, so its deferred
-					// producerWg.Done() will never fire. Cancel the Add(1) here so
-					// producerWg.Wait() can complete.
-					producerWg.Done()
-					releasePermit = false
-					<-e.semaphore // Release permit immediately to avoid leak
-					// Worker pool is full or failed, mark as skipped and send to resultsChan
-					skippedStep := NBAgentPlannerToolActionStep{
-						Action:      n.Action,
-						Observation: "Action skipped due to worker pool starvation or failure: " + err.Error(),
-						Status:      ToolStatusFailure,
-					}
-					mu.Lock()
-					n.Result = skippedStep
-					n.Status = "skipped"
-					completedSteps[n.Action.ToolID] = skippedStep
-					mu.Unlock()
-					resultsChan <- n
-				}
 			}
 		}
 	}
@@ -2206,6 +2225,31 @@ func shellTargetUnresolved(owner toolcore.NBTool, action NBAgentPlannerToolActio
 	return err != nil || requested == ""
 }
 
+// isEmptyToolInput reports a tool input that carries no value: blank, or a JSON
+// object whose every value is null or a blank string.
+func isEmptyToolInput(input string) bool {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" {
+		return true
+	}
+	if !strings.HasPrefix(trimmed, "{") {
+		return false
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return false
+	}
+	for _, v := range parsed {
+		if v == nil {
+			continue
+		}
+		if s, ok := v.(string); !ok || strings.TrimSpace(s) != "" {
+			return false
+		}
+	}
+	return true
+}
+
 // recordRefusedCall writes the tool-call row for a call refused before it ran
 // (no target named in an unattended run, an ambiguous or unsupported target, a
 // run-policy refusal). The planner sees the refusal as an observation; without
@@ -2250,6 +2294,14 @@ func prepareDelegatedActionInput(tool toolcore.NBTool, target *toolcore.Executio
 		// while the child reports it as the target's. Refuse unless the tool
 		// reads no account data or the target is the conversation's account.
 		if target.AccountID != originAccountID && !toolcore.IsTargetNeutral(tool.Name()) {
+			if toolcore.BuildsForTarget(tool.Name()) {
+				input, err := tools.AddDelegatedTargetToBrief(action.ToolInput, target)
+				if err != nil {
+					return action, err
+				}
+				action.ToolInput = input
+				return action, nil
+			}
 			return action, fmt.Errorf("%s cannot run against the %s %q: it only reads this conversation's own account, so its result would not describe %q. Use a tool that accepts the target, or state that this was not checked on %q", tool.Name(), target.Kind(), target.Name, target.Name, target.Name)
 		}
 		return action, nil
@@ -2303,6 +2355,14 @@ func confirmationQuestionForAction(tool toolcore.NBTool, action NBAgentPlannerTo
 func confirmationRejected(confirmations map[string]string, key string) bool {
 	_, found := confirmations[key]
 	return found && !isToolConfirmationApproved(confirmations, key)
+}
+
+// isWriteRequest reports whether requestType changes something.
+func isWriteRequest(requestType *toolcore.ToolRequestType) bool {
+	if requestType == nil || *requestType == "" {
+		return false
+	}
+	return *requestType != toolcore.ToolRequestTypeRead
 }
 
 // writeConfirmationRequired reports whether a write (create/update/delete) tool needs user confirmation.
@@ -2622,6 +2682,22 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 		}, nil, nil
 	}
 
+	// A call with nothing in it cannot be judged as a read or a write, and the
+	// unknown-type fallback would ask a person to approve an empty command
+	// (#37692). Send it back to the model instead. Tools that never ask for
+	// approval keep running: some read empty input as "list everything".
+	if tool.GetType() == toolcore.NBToolTypeTool && toolcore.ApprovalMode(tool) != toolcore.ToolApprovalNever && len(tool.InputSchema().Required) > 0 && isEmptyToolInput(action.ToolInput) {
+		e.ctx.GetLogger().Warn("plannerexecutor: tool called with empty input", "tool", action.Tool, "toolId", action.ToolID)
+		common.MetricsToolOperationsTotal(toolcore.ImplTypeFor(tool), toolName, "fail_validation", accountID)
+		step := NBAgentPlannerToolActionStep{
+			Action:      action,
+			Observation: fmt.Sprintf("%s was called with empty input, so nothing was run. Call it again with %s filled in.", action.Tool, strings.Join(tool.InputSchema().Required, ", ")),
+			Status:      ToolStatusFailure,
+		}
+		e.recordRefusedCall(step)
+		return step, nil, nil
+	}
+
 	var targetErr error
 	action, targetErr = prepareDelegatedActionInput(tool, e.agentRequest.QueryConfig.DelegatedTarget, e.agentRequest.AccountId, action)
 	if targetErr != nil {
@@ -2680,6 +2756,23 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 	toolResolveDur := time.Since(start)
 	e.ctx.GetLogger().Info("plannerexecutor: tool resolved", "tool", action.Tool, "resolve_duration", toolResolveDur.String())
 	e.ctx.GetLogger().Debug("plannerexecutor: identified request-type", logRequestType, requestType, "request", egressfilter.LazyRedact(action.ToolInput), "tool", action.Tool)
+
+	// A read-only tenant refuses every write here, before asking which
+	// integration to use, the run policy, an approval prompt or a recorded
+	// approval is consulted. watch_resource only sets up a Nudgebee watch, so
+	// it still runs.
+	if isReadOnlyTenant(e.ctx) && tool.GetType() == toolcore.NBToolTypeTool && isWriteRequest(requestType) &&
+		!strings.EqualFold(action.Tool, tools.ToolWatchResource) {
+		e.ctx.GetLogger().Info("plannerexecutor: write refused, tenant AI is read-only", "tool", action.Tool, "toolId", action.ToolID, logRequestType, requestType)
+		common.MetricsToolOperationsTotal(toolcore.ImplTypeFor(tool), tool.Name(), "read_only_refused", e.agentRequest.AccountId)
+		step := NBAgentPlannerToolActionStep{
+			Action:      action,
+			Observation: e.readOnlyTenantObservation(*requestType),
+			Status:      ToolStatusFailure,
+		}
+		e.recordRefusedCall(step)
+		return step, nil, nil
+	}
 
 	// Shell targets resolve before execution/confirmation; preserve action identity for resume.
 	if strings.EqualFold(tool.Name(), toolcore.ToolExecuteShellCommand) {
@@ -2822,13 +2915,25 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 			// default rendering shows the raw tool input, which for id-driven
 			// tools describes nothing the approver can judge.
 			destination := e.destinationOf(tool, action, target)
-			question := confirmationQuestionForAction(tool, action, e.agentRequest.AccountId, e.agentRequest.UserId)
+			// Show the tool's own resolved command, not the LLM's raw input,
+			// when the tool implements it.
+			displayAction := action
+			if resolver, ok := tool.(toolcore.ApprovalInputTool); ok {
+				displayAction.ToolInput = resolver.ApprovalInput(action.ToolInput)
+			}
+			question := confirmationQuestionForAction(tool, displayAction, e.agentRequest.AccountId, e.agentRequest.UserId)
 			if question == "" && runsSkillCode(e.agentRequest.AccountId, e.agentRequest.ConversationId, action.Tool, action.ToolInput) {
 				// Asked only because the conversation holds a skill's scripts:
 				// "update resources on cluster X" would mislead.
 				question = tools.SkillConversationQuestion(action.ToolInput)
 			}
-			confirmationQuestion := confirmationQuestionWithTarget(question, action, *requestType, destination)
+			confirmationQuestion := confirmationQuestionWithTarget(question, displayAction, *requestType, destination)
+			if confirmationQuestion == "" && displayAction.ToolInput != action.ToolInput {
+				// No destination resolved either, so confirmationQuestionWithTarget
+				// returned "": the generic fallback below would otherwise rebuild
+				// from the LLM's raw input and lose the resolved command.
+				confirmationQuestion = genericConfirmationQuestion(displayAction, *requestType)
+			}
 			// The card a person approves this write on, and the approval it is
 			// recorded under once they did.
 			write := e.approvedWriteFor(tool, action, confirmationKey, target, destination)
@@ -2878,13 +2983,21 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 			// alert investigation): refuse the write now rather than wait on a
 			// prompt nobody sees, and tell the model how to carry on. An answer
 			// already recorded above is used as before.
-			if !isFollowupFound && IsReadOnlyRun(e.ctx) {
-				refusals := e.countReadOnlyRefusal()
-				e.ctx.GetLogger().Info("plannerexecutor: write refused in read-only run", "tool", action.Tool, "toolId", action.ToolID, logRequestType, requestType, "refusals", refusals)
-				common.MetricsToolOperationsTotal(toolcore.ImplTypeFor(tool), tool.Name(), "read_only_refused", e.agentRequest.AccountId)
+			if !isFollowupFound && IsUnattendedRun(e.ctx) {
+				// A read-only run refuses the write itself and keeps its own
+				// wording and repeat count. An automation refuses only because
+				// nobody can answer the approval it would raise.
+				readOnly := IsReadOnlyRun(e.ctx)
+				observation, outcome := unattendedWriteRefusal(*requestType), "unattended_refused"
+				if readOnly {
+					refusals := e.countReadOnlyRefusal()
+					observation, outcome = readOnlyRefusal(*requestType, refusals), "read_only_refused"
+				}
+				e.ctx.GetLogger().Info("plannerexecutor: approval cannot be answered in this run", "tool", action.Tool, "toolId", action.ToolID, logRequestType, requestType, "read_only", readOnly)
+				common.MetricsToolOperationsTotal(toolcore.ImplTypeFor(tool), tool.Name(), outcome, e.agentRequest.AccountId)
 				step := NBAgentPlannerToolActionStep{
 					Action:      action,
-					Observation: readOnlyRefusal(*requestType, refusals),
+					Observation: observation,
 					Status:      ToolStatusFailure,
 				}
 				e.recordRefusedCall(step)
@@ -2906,11 +3019,10 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 			// a rule only removes the prompt, it never permits a write in a run
 			// that must not change anything.
 			if !isFollowupFound && config.Config.LlmServerToolApprovalPolicyEnabled {
-				// Policy matching and its audit fingerprint use the same normalized
-				// payload Call() will receive. Keep action.ToolInput unchanged here:
-				// manual confirmation keys intentionally use the original input so
-				// historical resumes do not re-prompt after scalar-array repair.
-				policyInput, _ := toolcore.CoerceScalarArrays(tool, action.ToolInput)
+				// Match on displayAction's resolved input (see above), not action's:
+				// manual confirmation keys keep the original input so historical
+				// resumes don't re-prompt after scalar-array repair.
+				policyInput, _ := toolcore.CoerceScalarArrays(tool, displayAction.ToolInput)
 				policyTarget := e.toolApprovalTarget(tool, action)
 				if match := matchToolApprovalRule(e, action, tool.Name(), policyInput, policyTarget); match != nil {
 					isFollowupFound = true
@@ -4086,11 +4198,11 @@ func (e *plannerExecutor) followupForMultipleToolConfigs(tool toolcore.NBTool, a
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(followupRequest.Question) > 0 && IsReadOnlyRun(e.ctx) {
-		e.ctx.GetLogger().Info("plannerexecutor: configuration choice not asked in read-only run", "tool", tool.Name(), "options", len(followupRequest.FollowupOptions))
+	if len(followupRequest.Question) > 0 && IsUnattendedRun(e.ctx) {
+		e.ctx.GetLogger().Info("plannerexecutor: configuration choice not asked, nobody to answer", "tool", tool.Name(), "options", len(followupRequest.FollowupOptions), "read_only", IsReadOnlyRun(e.ctx))
 		return []NBAgentPlannerToolActionStep{{
 			Action:      action,
-			Observation: ReadOnlyChoiceRefusal("configuration of "+tool.Name(), followupRequest.FollowupOptions),
+			Observation: choiceNotAsked(e.ctx, "configuration of "+tool.Name(), followupRequest.FollowupOptions),
 			Status:      ToolStatusFailure,
 		}}, nil, nil
 	}
@@ -4148,11 +4260,11 @@ func (e *plannerExecutor) followupForTargetIntegration(tool toolcore.NBTool, act
 	if len(names) < 2 {
 		return nil, nil, nil
 	}
-	if IsReadOnlyRun(e.ctx) {
-		e.ctx.GetLogger().Info("plannerexecutor: target integration choice not asked in read-only run", "tool", tool.Name(), "options", len(names))
+	if IsUnattendedRun(e.ctx) {
+		e.ctx.GetLogger().Info("plannerexecutor: target integration choice not asked, nobody to answer", "tool", tool.Name(), "options", len(names), "read_only", IsReadOnlyRun(e.ctx))
 		return []NBAgentPlannerToolActionStep{{
 			Action:      action,
-			Observation: ReadOnlyChoiceRefusal(fmt.Sprintf("%s integration for %s %s", tool.Name(), target.Kind(), target.Name), names),
+			Observation: choiceNotAsked(e.ctx, fmt.Sprintf("%s integration for %s %s", tool.Name(), target.Kind(), target.Name), names),
 			Status:      ToolStatusFailure,
 		}}, nil, nil
 	}
@@ -4212,6 +4324,15 @@ func approvedByPerson(ctx *security.RequestContext) bool {
 	}
 	userId := strings.TrimSpace(ctx.GetSecurityContext().GetUserId())
 	return userId != "" && userId != security.GetSystemUserId()
+}
+
+// readOnlyTenantObservation is the refusal for a read-only tenant's write. A
+// read-only run on that tenant keeps its own guidance and repeat count.
+func (e *plannerExecutor) readOnlyTenantObservation(requestType toolcore.ToolRequestType) string {
+	if IsReadOnlyRun(e.ctx) {
+		return readOnlyRefusal(requestType, e.countReadOnlyRefusal())
+	}
+	return readOnlyTenantRefusal(requestType)
 }
 
 // countReadOnlyRefusal records one more write refused in this read-only run
@@ -5103,6 +5224,7 @@ func callNbTool(nbRequestContext *security.RequestContext, agentRequest NBAgentR
 			account = toolContext.TargetAccountId
 		}
 		pending.call.BoundIntegrationType = toolcore.BoundIntegrationType(tool, toolContext.ToolConfig)
+		pending.call.BoundIntegrationID = toolContext.ToolConfig.Id
 		if start := policyFor(nbRequestContext).StartToolCall(nbRequestContext, pending.call, account); !start.Run {
 			nbRequestContext.GetLogger().Info("plannerexecutor: run policy did not run the call", "tool", tool.Name(), "account_id", account)
 			return toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusError, Data: start.Observation}, nil

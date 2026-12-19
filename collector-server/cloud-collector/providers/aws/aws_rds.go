@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
+	rdstypes "github.com/aws/aws-sdk-go-v2/service/rds/types"
 	"github.com/samber/lo"
 )
 
@@ -1127,16 +1128,29 @@ func (a *amazonRds) GetRecommendations(ctx providers.CloudProviderContext, accou
 		regionalCfg := cfg.Copy()
 		regionalCfg.Region = region
 		svc := rds.NewFromConfig(regionalCfg)
-		reservedInstances, err := svc.DescribeReservedDBInstances(context.TODO(), &rds.DescribeReservedDBInstancesInput{})
-		if err != nil {
-			ctx.GetLogger().Error("failed to fetch rds reserved instances", "error", err, "accountNumber", account.AccountNumber, "region", region)
+		// Read every page: a partial list would under-count reservations and
+		// raise "no reserved instances" for a region that has them, so a page
+		// error skips the region as a first-page error always did.
+		var reservedDBInstances []rdstypes.ReservedDBInstance
+		var reservedErr error
+		reservedPaginator := rds.NewDescribeReservedDBInstancesPaginator(svc, &rds.DescribeReservedDBInstancesInput{})
+		for reservedPaginator.HasMorePages() {
+			page, err := reservedPaginator.NextPage(ctx.GetContext())
+			if err != nil {
+				reservedErr = err
+				break
+			}
+			reservedDBInstances = append(reservedDBInstances, page.ReservedDBInstances...)
+		}
+		if reservedErr != nil {
+			ctx.GetLogger().Error("failed to fetch rds reserved instances", "error", reservedErr, "accountNumber", account.AccountNumber, "region", region)
 			continue
 		}
 
 		// Unused RDS Reserved Instances
 		count := 0
 		reservedInsatanceTypes := []string{}
-		for _, reservedInstance := range reservedInstances.ReservedDBInstances {
+		for _, reservedInstance := range reservedDBInstances {
 			if reservedInstance.State != nil && *reservedInstance.State == "active" {
 				if reservedInstance.DBInstanceCount != nil {
 					count += int(*reservedInstance.DBInstanceCount)

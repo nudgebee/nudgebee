@@ -22,6 +22,7 @@ import (
 	bigcache_store "github.com/allegro/bigcache/v3"
 	"github.com/eko/gocache/lib/v4/cache"
 	"github.com/eko/gocache/store/bigcache/v4"
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 	"github.com/samber/lo"
@@ -41,6 +42,9 @@ const FEATURE_ANOMALY_DETECTION_ERROR_RATE = "ANOMALY_DETECTION_ERROR_RATE"
 // FEATURE_TRIAGE_LLM_SCORING gates the LLM-assisted per-class triage scoring path (real P0–P3)
 // vs the legacy severity×environment formula. On by default; switched per tenant in Tenant Settings.
 const FEATURE_TRIAGE_LLM_SCORING = "TRIAGE_LLM_SCORING"
+
+// FEATURE_INCIDENT_RECORD gates the incident record and the Incidents tab, per tenant. Off by default.
+const FEATURE_INCIDENT_RECORD = "INCIDENT_RECORD"
 const FEATURE_WEBHOOK_LLM_RESOLUTION = "WEBHOOK_LLM_RESOLUTION"
 
 // FEATURE_EVENT_REMEDIATION_LOOP turns the alert remediation loop on for a tenant (tenant-wide row only; off
@@ -381,7 +385,7 @@ func sendTenantWelcomeEmail(ctx *security.RequestContext, tenantName, userId str
 			"setup_url": fmt.Sprintf("%s/setup", strings.TrimRight(config.Config.BaseUrl, "/")),
 		},
 	}
-	if pubErr := common.MqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message, common.MqPublishWithContext(ctx.GetContext())); pubErr != nil {
+	if pubErr := common.MqPublishNotification(ctx.GetContext(), message); pubErr != nil {
 		ctx.GetLogger().Error("welcome email: error publishing message to queue", "error", pubErr)
 	}
 }
@@ -2127,6 +2131,9 @@ func UpdateNotificationChannelMapping(ctx *security.RequestContext, request Noti
 	if err != nil {
 		return NotificationChannelMappingUpdateResponse{}, err
 	}
+	if err := requireTenantAccounts(ctx.GetSecurityContext(), request.AccountId); err != nil {
+		return NotificationChannelMappingUpdateResponse{}, err
+	}
 
 	manager, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
@@ -2378,6 +2385,19 @@ func UpsertCloudResourceAttributes(ctx *security.RequestContext, request CloudRe
 	}
 
 	tenantId := ctx.GetSecurityContext().GetTenantId()
+
+	// The account check above is on the caller-supplied account_id only. The
+	// upsert conflicts on (resource_id, name), so without this a resource of
+	// another account or tenant would have its attributes overwritten in place
+	// (they pick the repository auto-fix PRs are opened against).
+	if err := verifyResourcesInAccounts(manager.Db, tenantId, request.Objects); err != nil {
+		if !errors.Is(err, errResourceNotInAccount) {
+			ctx.GetLogger().Error("Error checking cloud resource ownership", "error", err)
+			return CloudResourceAttributesUpsertResponse{}, common.ErrorInternal("Error upserting cloud resource attribute")
+		}
+		return CloudResourceAttributesUpsertResponse{}, common.ErrorUnauthorized("Not Allowed")
+	}
+
 	affectedRows := 0
 
 	for _, obj := range request.Objects {
@@ -2385,7 +2405,8 @@ func UpsertCloudResourceAttributes(ctx *security.RequestContext, request CloudRe
 			`INSERT INTO cloud_resource_attributes (resource_id, account_id, name, value, labels, tenant_id)
 			 VALUES ($1, $2, $3, $4, $5::jsonb, $6)
 			 ON CONFLICT ON CONSTRAINT cloudresourceattributes_resourceid_source
-			 DO UPDATE SET value = $4, last_seen_at = now()`,
+			 DO UPDATE SET value = $4, last_seen_at = now()
+			 WHERE cloud_resource_attributes.tenant_id = EXCLUDED.tenant_id`,
 			obj.ResourceId, obj.AccountId, obj.Name, obj.Value, obj.Labels, tenantId,
 		)
 		if err != nil {
@@ -2399,7 +2420,67 @@ func UpsertCloudResourceAttributes(ctx *security.RequestContext, request CloudRe
 	return CloudResourceAttributesUpsertResponse{AffectedRows: affectedRows}, nil
 }
 
+var errResourceNotInAccount = errors.New("resource does not belong to the given account")
+
+// verifyResourcesInAccounts checks, in one query, that every object's
+// resource_id is a resource of its account_id in tenantId.
+func verifyResourcesInAccounts(db *sqlx.DB, tenantId string, objects []CloudResourceAttributeItem) error {
+	type pair struct{ resource, account string }
+	seen := map[pair]bool{}
+	var resourceIds, accountIds []string
+	for _, obj := range objects {
+		// Canonical form, so pairs dedupe whatever case or format was sent
+		// and Postgres always accepts the cast.
+		resource, errRes := uuid.Parse(obj.ResourceId)
+		account, errAcc := uuid.Parse(obj.AccountId)
+		if errRes != nil || errAcc != nil {
+			return errResourceNotInAccount
+		}
+		p := pair{resource.String(), account.String()}
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		resourceIds = append(resourceIds, p.resource)
+		accountIds = append(accountIds, p.account)
+	}
+	if len(resourceIds) == 0 {
+		return nil
+	}
+
+	var matched int
+	err := db.Get(&matched,
+		`SELECT count(*) FROM unnest($1::uuid[], $2::uuid[]) AS req(resource_id, account_id)
+		 JOIN cloud_resourses cr ON cr.id = req.resource_id AND cr.account = req.account_id AND cr.tenant = $3::uuid`,
+		pq.Array(resourceIds), pq.Array(accountIds), tenantId,
+	)
+	if err != nil {
+		return err
+	}
+	if matched != len(resourceIds) {
+		return errResourceNotInAccount
+	}
+	return nil
+}
+
 // Priority 4: Tenant Onboarding operations (used during signup, no user auth required)
+
+const (
+	// A re-signup clears the email's previous attempt, except one an approver
+	// still owes a decision on or has made (#43871): deleting it would drop the
+	// request from the approver's queue and let the caller re-send approval mail.
+	// The match ignores case like the lookup below: onboarding lower-cases the
+	// email, so two rows differing only in case would both onboard the same user,
+	// each with a new tenant.
+	deleteTenantOnboardingSQL = `DELETE FROM tenant_onboarding WHERE lower(username) = lower($1) AND verification_status NOT IN ('awaiting_approval', 'approved', 'rejected')`
+
+	// $4 (approval token) is kept when empty; $5 (expected status) makes the
+	// update a compare-and-set when non-empty.
+	updateTenantOnboardingStatusSQL = `UPDATE tenant_onboarding SET verification_status = $1, updated_at = $2, approval_token = COALESCE(NULLIF($4, ''), approval_token) WHERE id = $3 AND ($5 = '' OR verification_status = $5)`
+
+	getTenantOnboardingByUsernameSQL      = `SELECT id, verification_status, verification_token_expiration, username, tenant_name, user_displayname, created_at, updated_at FROM tenant_onboarding WHERE lower(username) = lower($1)`
+	getTenantOnboardingByApprovalTokenSQL = `SELECT id, verification_status, verification_token_expiration, username, tenant_name, user_displayname, created_at, updated_at FROM tenant_onboarding WHERE approval_token = $1`
+)
 
 func DeleteTenantOnboardingByUsername(ctx *security.RequestContext, request TenantOnboardingDeleteByUsernameRequest) (TenantOnboardingDeleteByUsernameResponse, error) {
 	err := common.ValidateStruct(request)
@@ -2412,7 +2493,7 @@ func DeleteTenantOnboardingByUsername(ctx *security.RequestContext, request Tena
 		return TenantOnboardingDeleteByUsernameResponse{}, err
 	}
 
-	result, err := manager.Db.Exec(`DELETE FROM tenant_onboarding WHERE username = $1`, request.Username)
+	result, err := manager.Db.Exec(deleteTenantOnboardingSQL, request.Username)
 	if err != nil {
 		ctx.GetLogger().Error("Error deleting tenant onboarding records", "error", err)
 		return TenantOnboardingDeleteByUsernameResponse{}, common.ErrorInternal("Error deleting tenant onboarding records")
@@ -2457,16 +2538,45 @@ func UpdateTenantOnboardingStatus(ctx *security.RequestContext, request TenantOn
 		return TenantOnboardingUpdateStatusResponse{}, err
 	}
 
-	_, err = manager.Db.Exec(
-		`UPDATE tenant_onboarding SET verification_status = $1, updated_at = $2 WHERE id = $3`,
-		request.Status, request.UpdatedAt, request.Id,
+	result, err := manager.Db.Exec(updateTenantOnboardingStatusSQL,
+		request.Status, request.UpdatedAt, request.Id, request.ApprovalToken, request.ExpectedStatus,
 	)
 	if err != nil {
 		ctx.GetLogger().Error("Error updating tenant onboarding status", "error", err)
 		return TenantOnboardingUpdateStatusResponse{}, common.ErrorInternal("Error updating tenant onboarding status")
 	}
 
-	return TenantOnboardingUpdateStatusResponse{Id: request.Id}, nil
+	rows, _ := result.RowsAffected()
+	return TenantOnboardingUpdateStatusResponse{Id: request.Id, AffectedRows: int(rows)}, nil
+}
+
+// GetTenantOnboarding returns the onboarding row for one email or one approval
+// token (exactly one must be given). It never returns either token. The
+// approval token arrives already hashed: the column holds sha256(token), never
+// the link's token itself (#43871). The email
+// match ignores case, so Foo@x.com cannot slip past a pending foo@x.com.
+func GetTenantOnboarding(ctx *security.RequestContext, request TenantOnboardingGetRequest) ([]TenantOnboardingRecord, error) {
+	if (request.Username == "") == (request.ApprovalToken == "") {
+		return nil, common.ErrorBadRequest("exactly one of username or approval_token is required")
+	}
+
+	manager, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return nil, err
+	}
+
+	query, value := getTenantOnboardingByUsernameSQL, request.Username
+	if request.ApprovalToken != "" {
+		query, value = getTenantOnboardingByApprovalTokenSQL, request.ApprovalToken
+	}
+	var records []TenantOnboardingRecord
+	err = manager.Db.Select(&records, query, value)
+	if err != nil {
+		ctx.GetLogger().Error("Error querying tenant onboarding", "error", err)
+		return nil, common.ErrorInternal("Error querying tenant onboarding records")
+	}
+
+	return records, nil
 }
 
 func GetTenantOnboardingByToken(ctx *security.RequestContext, request TenantOnboardingGetByTokenRequest) ([]TenantOnboardingRecord, error) {
@@ -2482,7 +2592,7 @@ func GetTenantOnboardingByToken(ctx *security.RequestContext, request TenantOnbo
 
 	var records []TenantOnboardingRecord
 	err = manager.Db.Select(&records,
-		`SELECT id, verification_status, verification_token_expiration, username, tenant_name, user_displayname FROM tenant_onboarding WHERE verification_token = $1`,
+		`SELECT id, verification_status, verification_token_expiration, username, tenant_name, user_displayname, updated_at FROM tenant_onboarding WHERE verification_token = $1`,
 		request.Token,
 	)
 	if err != nil {
@@ -2593,6 +2703,10 @@ func DeleteTenant(ctx *security.RequestContext, request TenantDeleteRequest) (Te
 		return TenantDeleteResponse{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// The TENANT_DELETE event covers every link this removes.
+	if err := audit.SkipTxAudit(tx); err != nil {
+		return TenantDeleteResponse{}, fmt.Errorf("delete tenant: %w", err)
+	}
 
 	// Delete from tenant-specific tables in dependency order
 	// All tables with FK constraints to the tenant table must be deleted before tenant itself

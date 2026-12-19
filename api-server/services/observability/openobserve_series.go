@@ -3,7 +3,6 @@ package observability
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	neturl "net/url"
 	"nudgebee/services/common"
@@ -294,7 +293,7 @@ func fetchOpenObserveMetricStreamSchemas(cfg integrations.OpenObserveConfig) (ma
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := readProviderBody(resp.Body)
 		return nil, fmt.Errorf("OpenObserve stream listing returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
@@ -306,7 +305,7 @@ func fetchOpenObserveMetricStreamSchemas(cfg integrations.OpenObserveConfig) (ma
 			} `json:"schema"`
 		} `json:"list"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(cappedProviderBody(resp.Body)).Decode(&payload); err != nil {
 		return nil, fmt.Errorf("failed to decode OpenObserve stream listing: %w", err)
 	}
 

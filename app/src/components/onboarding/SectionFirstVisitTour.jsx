@@ -17,9 +17,10 @@ import TourWelcomeDialog from './TourWelcomeDialog';
 /**
  * Section-scoped "first visit" tours. The first time a user lands on a section's
  * view we offer that view's guided tour once — the same welcome-card → "Let's
- * go" flow as the first-login app overview ([[FirstLoginTour]]), but keyed to the
- * route (and, for tabbed pages like Troubleshoot, the top-level hash fragment)
- * with its own localStorage flag.
+ * go" / "Skip" flow as the first-login app overview ([[FirstLoginTour]]),
+ * but keyed to the route (and, for tabbed pages like Troubleshoot, the top-level
+ * hash fragment) with its own localStorage flag. Either answer sets that flag, so
+ * a view offers its card exactly once.
  *
  * Rendered once inside the persistent sidebar layout, so it survives client-side
  * navigation and reacts to route/hash changes. Renders nothing until a view
@@ -143,8 +144,10 @@ const SectionFirstVisitTour = () => {
   useBrandingConfig();
   const [pending, setPending] = useState(null);
   const [flagsReady, setFlagsReady] = useState(false);
-  // Offer each view at most once per session, so Snooze (which leaves the flag
-  // unset) doesn't re-prompt every time the user returns to it.
+  // Offer each view at most once per session. Both answers persist the view's
+  // flag, so this only matters when localStorage is unavailable and the write
+  // silently no-ops — without it, a declined card would re-prompt every time the
+  // user navigated back to the view.
   const offeredRef = useRef(new Set());
 
   const pathname = router.pathname;
@@ -227,9 +230,20 @@ const SectionFirstVisitTour = () => {
     start(section.tourId);
   };
 
-  const handleSnooze = () => {
-    // Leave the flag unset → the welcome returns on the next session.
+  const handleSkip = () => {
+    if (!pending) {
+      return;
+    }
+    // Same flag "Let's go" sets: the card is offered once per view either way,
+    // and declining it just means the guide is only ever started deliberately
+    // (Guides menu, or the view's own "How to ..." button).
+    const section = pending;
     setPending(null);
+    try {
+      apiUser.storeUserPreferences(section.pref, true);
+    } catch {
+      // localStorage unavailable — offeredRef still suppresses it this session.
+    }
   };
 
   if (!pending) {
@@ -242,7 +256,7 @@ const SectionFirstVisitTour = () => {
       title={brandText(pending.welcome.title)}
       description={brandText(pending.welcome.description)}
       onStart={handleStart}
-      onSnooze={handleSnooze}
+      onSkip={handleSkip}
     />
   );
 };

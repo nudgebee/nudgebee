@@ -77,10 +77,9 @@ type FollowupTarget struct {
 }
 
 func FollowupRequestForToolOperationConfirmation(ctx *security.RequestContext, query NBAgentRequest, agent NBAgent, action NBAgentPlannerToolAction, toolRequestType toolcore.ToolRequestType, confirmationKey string, questionOverride string) (FollowupRequest, error) {
-	input := confirmationDisplayInput(action.ToolInput)
-	question := fmt.Sprintf("Tool(%s) is trying to %s cluster resources. Do you want to continue?\nCommand - %s", action.Tool, toolRequestType, input)
-	if questionOverride != "" {
-		question = questionOverride
+	question := questionOverride
+	if question == "" {
+		question = genericConfirmationQuestion(action, toolRequestType)
 	}
 	followUpRequest := FollowupRequest{
 		Question:     question,
@@ -96,6 +95,65 @@ func FollowupRequestForToolOperationConfirmation(ctx *security.RequestContext, q
 		ConfirmationKey: confirmationKey,
 	}
 	return followUpRequest, nil
+}
+
+// genericConfirmationQuestion is the default card text used when no
+// tool-specific prompt or destination applies.
+func genericConfirmationQuestion(action NBAgentPlannerToolAction, toolRequestType toolcore.ToolRequestType) string {
+	return writeCardQuestion(action, toolRequestType, "")
+}
+
+// maxCardReasonRunes caps the assistant's reason on an approval card so the
+// command stays in view.
+const maxCardReasonRunes = 200
+
+// writeCardQuestion is the default approval card for a write: what it does and
+// where, the assistant's own reason for the call, then the command. The facts
+// come first and the reason is labelled as the assistant's, because it is
+// model-written. The "Command - " tail is parsed by the audit
+// (GetPendingFollowupInfo) and the app's approvals history; keep it last.
+func writeCardQuestion(action NBAgentPlannerToolAction, requestType toolcore.ToolRequestType, where string) string {
+	var sb strings.Builder
+	sb.WriteString("Allow this change? It will ")
+	sb.WriteString(string(requestType))
+	sb.WriteString(" resources")
+	if where != "" {
+		sb.WriteString(" on ")
+		sb.WriteString(where)
+	}
+	sb.WriteString(".")
+	if reason := cardReason(action.Log); reason != "" {
+		sb.WriteString("\nAssistant's reason: ")
+		sb.WriteString(reason)
+	}
+	sb.WriteString("\nCommand - ")
+	sb.WriteString(confirmationDisplayInput(action.ToolInput))
+	return sb.String()
+}
+
+// cardReason is the first line of the planner's per-call thought, capped. The
+// thought is meant to be one sentence, but falls back to the turn's prose when
+// the model gives none. The prompt planner's "Invoking: <tool> with <args>" log
+// is not a reason and would put the internal tool name back on the card, so it
+// is dropped. A "Command - " inside the reason is neutralised: the card would
+// otherwise show a second, model-written command line above the real one.
+func cardReason(thought string) string {
+	for rest := thought; rest != ""; {
+		var line string
+		line, rest, _ = strings.Cut(rest, "\n")
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "Invoking: ") {
+			return ""
+		}
+		line = strings.ReplaceAll(line, "Command - ", "Command: ")
+		if r := []rune(line); len(r) > maxCardReasonRunes {
+			return strings.TrimSpace(string(r[:maxCardReasonRunes])) + "…"
+		}
+		return line
+	}
+	return ""
 }
 
 // ConfirmationDisplayInput is the command text an approval card shows for a
@@ -300,7 +358,7 @@ func GetPendingFollowupInfo(agentId, accountId, conversationId string) (*Pending
 				info.IsToolConfirmation = true
 				info.ToolName = followupReq.ToolName
 				info.ToolId = followupReq.ToolId
-				// Confirmation prompt is "Tool(x) is trying to ... Command - <cmd>"; take
+				// Confirmation prompt ends with "Command - <cmd>"; take
 				// the tail and unwrap a JSON-wrapped command so the audit shows the bare command.
 				command := followupReq.Question
 				if idx := strings.LastIndex(command, "Command - "); idx != -1 {

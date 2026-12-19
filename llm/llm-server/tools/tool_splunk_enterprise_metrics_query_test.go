@@ -1,6 +1,10 @@
 package tools
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"nudgebee/llm/config"
+	"nudgebee/llm/tools/core"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -105,4 +109,29 @@ func TestNormaliseSplunkMetricsCommand(t *testing.T) {
 			assert.Equal(t, spl, normaliseSplunkMetricsCommand(tc.input))
 		})
 	}
+}
+
+// A Splunk query's step is its source: the Query Metrics tab cannot run SPL, so the
+// sources popover opens the step (its SPL and what came back) instead.
+func TestSplunkMetricsQueryTool_AddsStepSource(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{"query_key":"k","payload":[{"metric":{"k8s.pod.name":"web-1"},"timestamps":[1762750000000,1762750060000],"values":[0.4,0.6]}]}]}`))
+	}))
+	defer srv.Close()
+	prev := config.Config.ServiceEndpoint
+	config.Config.ServiceEndpoint = srv.URL
+	defer func() { config.Config.ServiceEndpoint = prev }()
+
+	spl := `| mstats avg(k8s.pod.cpu.usage) AS nb_value WHERE index="otel_metrics" span=1m BY k8s.pod.name`
+	resp, err := SplunkMetricsQueryTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Command: spl})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+	var steps []core.NBToolResponseReference
+	for _, r := range resp.References {
+		if r.Type == core.ReferenceTypeStep {
+			steps = append(steps, r)
+		}
+	}
+	require.Len(t, steps, 1)
+	assert.Contains(t, steps[0].Query, "mstats avg(k8s.pod.cpu.usage)")
 }

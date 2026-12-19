@@ -209,7 +209,7 @@ const ConversationLoader = ({ query, startedAt = null, label = '' }) => {
             width: ds.space[5],
             height: ds.space[5],
             borderRadius: 'var(--ds-radius-pill)',
-            border: `${ds.space[0]} solid var(--ds-yellow-600)`,
+            border: `${ds.space[0]} solid var(--ds-accent-strong)`,
             animation: 'cl-ripple 2s ease-in-out infinite',
           },
           '&::after': {
@@ -220,7 +220,7 @@ const ConversationLoader = ({ query, startedAt = null, label = '' }) => {
             width: ds.space.mul(0, 7),
             height: ds.space.mul(0, 7),
             borderRadius: 'var(--ds-radius-pill)',
-            backgroundColor: 'var(--ds-yellow-500)',
+            backgroundColor: 'var(--ds-accent)',
             animation: 'cl-pulse 2s ease-in-out infinite',
           },
           '@media (prefers-reduced-motion: reduce)': {

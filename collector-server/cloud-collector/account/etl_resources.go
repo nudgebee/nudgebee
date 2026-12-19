@@ -30,6 +30,12 @@ import (
 // inactive keeps whatever status it has.
 const notYetArchived = `(is_active IS NOT FALSE)`
 
+// notRolledUp keeps the billing archive off the cost sync's roll-up rows
+// (usage_report_derive.go runLines): no API lists an "EBS snapshots" or
+// "<cluster> tasks" resource, so without it every resource sync would mark
+// them Deleted and the next cost sync would set them active again.
+const notRolledUp = `(meta->>'nb_rollup' IS DISTINCT FROM 'true')`
+
 // gcpRegionShape matches a real GCP regional value (geo-direction-number, e.g.
 // us-central1, asia-south1). It deliberately rejects "global" and multi-region
 // codes ("us", "eu", "asia") that also appear in cloud_resourses.region for
@@ -61,14 +67,42 @@ func getResourcesInternal(ctx *security.RequestContext, accountId string, reques
 	if !ok {
 		return providers.ListResourcesResponse{}, providers.Account{}, fmt.Errorf("provider not found")
 	}
-	resources, err := cloudProvider.ListResources(ctx, account, request)
+	// Providers mark the tracker where they turn a failed list call into a shorter
+	// list; the result then says it is incomplete so archival can be skipped.
+	trackedCtx, tracker := providers.WithCrawlTracker(ctx.GetContext())
+	trackedRC := security.NewRequestContext(trackedCtx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
+	resources, err := cloudProvider.ListResources(trackedRC, account, request)
+	// A cancelled or expired context (the post-report time budget) turns every
+	// remaining list call into a swallowed error, so whatever the providers did or
+	// did not mark, nothing can be concluded from what was missing.
+	if cerr := ctx.GetContext().Err(); cerr != nil {
+		providers.MarkCrawlIncomplete(trackedCtx, "crawl context ended: "+cerr.Error())
+	}
+	if incomplete, reasons := tracker.Incomplete(); incomplete {
+		resources.Incomplete = true
+		resources.IncompleteReasons = reasons
+	}
 	return resources, account, err
 }
 
-// this function results in deadlocks :P as its called from both cost discovery and event discovery
-// this is current workaround to avoid deadlocks,
-// i guess eventually its better to have mu based on accountId + serviceName + region to avoid unnecessary locks
-var storeResourcesMutex sync.Mutex
+// storeResourcesLocks serialises storeResourcesInsert per account. Cost
+// discovery and event discovery both store resources for the same account, and
+// their archive + upsert transactions deadlock if they overlap. Every row that
+// transaction reads or writes is scoped to one account (all unique keys on
+// cloud_resourses lead with account, and id is a random UUID), so different
+// accounts never contend and need not wait on each other. The lock stays
+// account-wide rather than per service because reconcileExternalResourceIds and
+// the (account, external_resource_id) key span services within an account.
+//
+// Entries are never removed: one small mutex per account the pod has synced.
+var storeResourcesLocks sync.Map // accountId -> *sync.Mutex
+
+func lockStoreResources(accountId string) func() {
+	mu, _ := storeResourcesLocks.LoadOrStore(accountId, &sync.Mutex{})
+	m := mu.(*sync.Mutex)
+	m.Lock()
+	return m.Unlock
+}
 
 var providerDefaultServices = map[string][]string{
 	"aws": {
@@ -159,11 +193,21 @@ var providerDefaultServices = map[string][]string{
 		"microsoft.cdn/profiles",
 		"microsoft.network/networksecuritygroups",
 		"microsoft.network/networkinterfaces",
+		// Private endpoints place a PaaS resource's private callers on a subnet:
+		// the KG's private-endpoint edges and the data-plane caller sources need
+		// them as nodes (#43472).
+		"microsoft.network/privateendpoints",
 		"microsoft.recoveryservices/vaults",
 		"microsoft.web/serverfarms",
 		"microsoft.network/networkwatchers",
 		"microsoft.compute/sshpublickeys",
 		"microsoft.managedidentity/userassignedidentities",
+		// Monitoring inventory, gated by azure_monitoring_inventory_enabled (off:
+		// the services report ErrUnsupported and nothing is stored or archived).
+		"microsoft.network/networkwatchers/flowlogs",
+		"microsoft.insights/datacollectionrules",
+		"microsoft.insights/components",
+		"microsoft.monitor/accounts",
 	},
 	"gcp":          {"Compute Engine", "Cloud Storage", "BigQuery", "Cloud SQL", "Kubernetes Engine", "Cloud Pub/Sub", "Cloud Functions", "Cloud Run", "Cloud Monitoring", "Networking", "VM Manager", "Vertex AI", "Gemini API", "Cloud Load Balancing", "compute.googleapis.com/Disk", "compute.googleapis.com/NetworkInterface"},
 	"cloudfoundry": {"apps", "spaces", "organizations", "routes", "service_instances", "builds", "deployments", "tasks", "service_credential_bindings"},
@@ -172,7 +216,9 @@ var providerDefaultServices = map[string][]string{
 func discoverAndStoreResources(ctx *security.RequestContext, account providers.Account, accountId string) {
 	for _, serviceName := range providerDefaultServices[strings.ToLower(account.CloudProvider)] {
 		_, err := StoreResources(ctx, accountId, serviceName)
-		if err != nil {
+		if errors.Is(err, errors.ErrUnsupported) {
+			ctx.GetLogger().Debug("service resources not collected", "error", err, "service", serviceName)
+		} else if err != nil {
 			ctx.GetLogger().Error("unable to discover service resources", "error", err, "service", serviceName)
 		}
 	}
@@ -520,6 +566,19 @@ func StoreResources(ctx *security.RequestContext, accountId string, serviceName 
 		}, err
 	}
 	ctx.GetLogger().Info("pulled resources", "time", time.Since(t0).String(), "count", len(resources.Items), "regions_queried", len(regions))
+	if resources.Incomplete {
+		ctx.GetLogger().Warn("crawl incomplete: refreshing seen resources, skipping archival of unseen ones",
+			"service", serviceName,
+			"account", accountId,
+			"reasons", resources.IncompleteReasons)
+	}
+	if len(resources.Items) == 0 && resources.Incomplete {
+		return StoreResourcesResponse{
+			Count:    0,
+			Arns:     []string{},
+			Duration: time.Since(t0),
+		}, nil
+	}
 	if len(resources.Items) == 0 {
 		// SAFEGUARD: Only archive if we actually queried specific regions OR it's a known global/regionless service.
 		// When regions=[] and provider self-discovered regions but returned 0 items, a provider-level
@@ -595,10 +654,10 @@ func StoreResources(ctx *security.RequestContext, accountId string, serviceName 
 			for i := range archiveScopeRegions {
 				bPlaceholders[i] = fmt.Sprintf("$%d", i+3)
 			}
-			billingArchiveQuery = fmt.Sprintf(`update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and `+notYetArchived+` and meta->>'nb_source' = 'billing' and region in (%s)`, strings.Join(bPlaceholders, ", "))
+			billingArchiveQuery = fmt.Sprintf(`update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and `+notYetArchived+` and meta->>'nb_source' = 'billing' and `+notRolledUp+` and region in (%s)`, strings.Join(bPlaceholders, ", "))
 			billingArgs = append([]any{accountId, strings.ToLower(serviceName)}, lo.ToAnySlice(archiveScopeRegions)...)
 		} else {
-			billingArchiveQuery = `update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and ` + notYetArchived + ` and meta->>'nb_source' = 'billing'`
+			billingArchiveQuery = `update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and ` + notYetArchived + ` and meta->>'nb_source' = 'billing' and ` + notRolledUp
 			billingArgs = []any{accountId, strings.ToLower(serviceName)}
 		}
 		if billingResult, billingErr := dbms.Exec(billingArchiveQuery, billingArgs...); billingErr != nil {
@@ -707,7 +766,7 @@ func StoreResources(ctx *security.RequestContext, accountId string, serviceName 
 	// Skipped regions are excluded from the archival scope; if that empties the
 	// list, storeResourcesInsert falls back to the regions actually present in
 	// resourceMap (never to unscoped archival for non-global services).
-	err = storeResourcesInsert(ctx, dbms, accountId, serviceName, resourceMap, archivableRegions(resolveArchiveRegions(regions, archiveRegions), resources.SkippedRegions))
+	err = storeResourcesInsert(ctx, dbms, accountId, serviceName, resourceMap, archivableRegions(resolveArchiveRegions(regions, archiveRegions), resources.SkippedRegions), !resources.Incomplete)
 	if err != nil {
 		ctx.GetLogger().Error("unable to insert resources", "error", err)
 		return StoreResourcesResponse{
@@ -724,12 +783,12 @@ func StoreResources(ctx *security.RequestContext, accountId string, serviceName 
 	}, nil
 }
 
-func storeResourcesInsert(ctx *security.RequestContext, dbms *common.DatabaseManager, accountId string, serviceName string, resourceMap map[string]map[string]any, regions []string) error {
+func storeResourcesInsert(ctx *security.RequestContext, dbms *common.DatabaseManager, accountId string, serviceName string, resourceMap map[string]map[string]any, regions []string, archive bool) error {
 	if len(resourceMap) == 0 {
 		return nil
 	}
-	storeResourcesMutex.Lock()
-	defer storeResourcesMutex.Unlock()
+	unlock := lockStoreResources(accountId)
+	defer unlock()
 
 	// Collect all unique regions from the resourceMap to handle region-specific archiving.
 	// For services flagged as global (IAM, S3, Route53, CloudFront, WAF, etc.) the API
@@ -753,46 +812,50 @@ func storeResourcesInsert(ctx *security.RequestContext, dbms *common.DatabaseMan
 	}
 
 	_, err := dbms.DoInTransaction(func(tx common.DatabaseManagerTx) (any, error) {
-		// Archive resources for this service and account (and regions if applicable)
-		// This marks ALL resources for the service/account/region(s) as deleted
-		// The subsequent UPSERT will reactivate only the resources that currently exist in AWS
-		var archiveResourcesQuery string
-		var archiveArgs []any
+		// archive is false when the crawl was incomplete: the upsert still refreshes what
+		// was seen, but nothing is retired off a result that did not see everything.
+		if archive {
+			// Archive resources for this service and account (and regions if applicable)
+			// This marks ALL resources for the service/account/region(s) as deleted
+			// The subsequent UPSERT will reactivate only the resources that currently exist in AWS
+			var archiveResourcesQuery string
+			var archiveArgs []any
 
-		if len(allRegions) > 0 {
-			// Region-specific archiving: only archive resources in the regions being synced
-			// This prevents marking resources in other regions as deleted
-			placeholders := make([]string, len(allRegions))
-			for i := range allRegions {
-				placeholders[i] = fmt.Sprintf("$%d", i+3) // $3, $4, $5...
+			if len(allRegions) > 0 {
+				// Region-specific archiving: only archive resources in the regions being synced
+				// This prevents marking resources in other regions as deleted
+				placeholders := make([]string, len(allRegions))
+				for i := range allRegions {
+					placeholders[i] = fmt.Sprintf("$%d", i+3) // $3, $4, $5...
+				}
+				inClause := strings.Join(placeholders, ", ")
+				archiveResourcesQuery = fmt.Sprintf(`update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and `+notYetArchived+` and (meta->>'nb_source' IS NULL OR meta->>'nb_source' != 'billing') and region in (%s)`, inClause)
+				archiveArgs = []any{accountId, strings.ToLower(serviceName)}
+				for _, region := range allRegions {
+					archiveArgs = append(archiveArgs, region)
+				}
+			} else {
+				// No regions in resourceMap (e.g., global services like IAM, S3)
+				// Archive all resources for this service/account
+				archiveResourcesQuery = `update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and ` + notYetArchived + ` and (meta->>'nb_source' IS NULL OR meta->>'nb_source' != 'billing')`
+				archiveArgs = []any{accountId, strings.ToLower(serviceName)}
 			}
-			inClause := strings.Join(placeholders, ", ")
-			archiveResourcesQuery = fmt.Sprintf(`update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and `+notYetArchived+` and (meta->>'nb_source' IS NULL OR meta->>'nb_source' != 'billing') and region in (%s)`, inClause)
-			archiveArgs = []any{accountId, strings.ToLower(serviceName)}
-			for _, region := range allRegions {
-				archiveArgs = append(archiveArgs, region)
+
+			// Execute archiveResourcesQuery inside the transaction
+			result, err := tx.Exec(archiveResourcesQuery, archiveArgs...)
+			if err != nil {
+				return nil, err
 			}
-		} else {
-			// No regions in resourceMap (e.g., global services like IAM, S3)
-			// Archive all resources for this service/account
-			archiveResourcesQuery = `update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and ` + notYetArchived + ` and (meta->>'nb_source' IS NULL OR meta->>'nb_source' != 'billing')`
-			archiveArgs = []any{accountId, strings.ToLower(serviceName)}
-		}
 
-		// Execute archiveResourcesQuery inside the transaction
-		result, err := tx.Exec(archiveResourcesQuery, archiveArgs...)
-		if err != nil {
-			return nil, err
-		}
-
-		if rowsAffected, err := result.RowsAffected(); err == nil {
-			// Note: This log will show the count of resources marked as deleted
-			// Some of these will be reactivated by the subsequent UPSERT if they still exist
-			ctx.GetLogger().Info("Archived resources before UPSERT",
-				"service", serviceName,
-				"account", accountId,
-				"regions", allRegions,
-				"archived_count", rowsAffected)
+			if rowsAffected, err := result.RowsAffected(); err == nil {
+				// Note: This log will show the count of resources marked as deleted
+				// Some of these will be reactivated by the subsequent UPSERT if they still exist
+				ctx.GetLogger().Info("Archived resources before UPSERT",
+					"service", serviceName,
+					"account", accountId,
+					"regions", allRegions,
+					"archived_count", rowsAffected)
+			}
 		}
 
 		batches := lo.Chunk(maps.Values(resourceMap), 100)
@@ -865,7 +928,7 @@ func storeResourcesInsert(ctx *security.RequestContext, dbms *common.DatabaseMan
 			}
 			query := baseQuery + conflictClause
 
-			_, err = tx.NamedExec(query, maps.Values(batchMap))
+			_, err := tx.NamedExec(query, maps.Values(batchMap))
 			if err != nil {
 				return nil, err
 			}
@@ -904,7 +967,7 @@ func storeResourcesInsert(ctx *security.RequestContext, dbms *common.DatabaseMan
 				fetchedIDs = append(fetchedIDs, id)
 			}
 		}
-		if len(fetchedIDs) > 0 {
+		if archive && len(fetchedIDs) > 0 {
 			var billingReconcileQuery string
 			var billingReconcileArgs []any
 			if len(allRegions) > 0 {
@@ -917,7 +980,7 @@ func storeResourcesInsert(ctx *security.RequestContext, dbms *common.DatabaseMan
 					idPlaceholders[i] = fmt.Sprintf("$%d", len(allRegions)+3+i)
 				}
 				billingReconcileQuery = fmt.Sprintf(
-					`update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and status != 'Deleted' and meta->>'nb_source' = 'billing' and region in (%s) and resourse_id not in (%s)`,
+					`update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and status != 'Deleted' and meta->>'nb_source' = 'billing' and `+notRolledUp+` and region in (%s) and resourse_id not in (%s)`,
 					strings.Join(regionPlaceholders, ", "),
 					strings.Join(idPlaceholders, ", "),
 				)
@@ -934,7 +997,7 @@ func storeResourcesInsert(ctx *security.RequestContext, dbms *common.DatabaseMan
 					idPlaceholders[i] = fmt.Sprintf("$%d", i+3)
 				}
 				billingReconcileQuery = fmt.Sprintf(
-					`update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and status != 'Deleted' and meta->>'nb_source' = 'billing' and resourse_id not in (%s)`,
+					`update cloud_resourses set is_active = false, status = 'Deleted' where account = $1 and lower(service_name) = $2 and status != 'Deleted' and meta->>'nb_source' = 'billing' and `+notRolledUp+` and resourse_id not in (%s)`,
 					strings.Join(idPlaceholders, ", "),
 				)
 				billingReconcileArgs = []any{accountId, strings.ToLower(serviceName)}

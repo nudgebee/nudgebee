@@ -2,10 +2,12 @@ package gcloud
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"nudgebee/collector/cloud/common"
 	"nudgebee/collector/cloud/providers"
 	"nudgebee/collector/cloud/providers/constants"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,7 +72,7 @@ func (s *computeEngineService) GetResources(ctx providers.CloudProviderContext, 
 		}
 		if err != nil {
 			RecordGCPPermissionError(ctx, err)
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping Compute instances — Compute Engine API disabled or permission denied", "error", err)
 				return []providers.Resource{}, nil
 			}
@@ -121,11 +123,12 @@ zoneLoop:
 			}
 			if err != nil {
 				RecordGCPPermissionError(ctx, err)
-				if isGCPPermissionOrNotFoundError(err) {
+				if swallowGCPListError(ctx, err) {
 					ctx.GetLogger().Warn("skipping Compute instances — API disabled or permission denied", "error", err, "zone", zone)
 					break zoneLoop
 				}
 				ctx.GetLogger().Error("failed to list instances", "error", err, "zone", zone)
+				markGCPListIncomplete(ctx, err)
 				break
 			}
 
@@ -241,6 +244,16 @@ func (s *computeEngineService) GetRecommendations(ctx providers.CloudProviderCon
 		computeAlarmTemplates = []providers.AlarmTemplate{} // Continue with other recommendations
 	}
 
+	// Uptime checks are not per-instance metrics, so that template is judged on its own.
+	uptimeTemplate := slices.IndexFunc(computeAlarmTemplates, func(t providers.AlarmTemplate) bool {
+		return t.Name == computeUptimeTemplateName
+	})
+	if uptimeTemplate >= 0 {
+		recommendations = append(recommendations, computeUptimeRecommendations(ctx, account, computeAlarmTemplates[uptimeTemplate], existingResources, func() (computeUptimeCoverage, error) {
+			return listComputeUptimeCoverage(ctx, account)
+		})...)
+	}
+
 	for _, resource := range existingResources {
 		if resource.ServiceName != ServiceNameCompute {
 			continue
@@ -248,16 +261,18 @@ func (s *computeEngineService) GetRecommendations(ctx providers.CloudProviderCon
 
 		// Check for missing Cloud Monitoring alert policies
 		for _, template := range computeAlarmTemplates {
+			if template.Name == computeUptimeTemplateName {
+				continue
+			}
+
 			// Check if alarm is missing
 			// GCP uses numeric instance_id (not the instance name) for gce_instance resources
-			instanceID := ""
-			if id, ok := resource.Meta["id"]; ok {
-				instanceID = fmt.Sprintf("%.0f", id)
-			} else {
-				instanceID = resource.Name
-			}
-			resourceFilter := fmt.Sprintf("resource.type=\"gce_instance\" AND resource.labels.instance_id=\"%s\"", instanceID)
+			resourceFilter := fmt.Sprintf("resource.type=\"gce_instance\" AND resource.labels.instance_id=\"%s\"", resource.Id)
 			isMissing, err := IsAlarmMissing(resource, template, resourceFilter)
+			if errors.Is(err, ErrAlertPoliciesUnknown) {
+				recommendations = append(recommendations, providers.UnevaluatedRecommendation(template.Name, providers.RecommendationCategoryConfiguration, resource))
+				continue
+			}
 			if err != nil {
 				ctx.GetLogger().Warn("Failed to check if alarm is missing", "error", err, "template", template.Name)
 				continue
@@ -273,34 +288,12 @@ func (s *computeEngineService) GetRecommendations(ctx providers.CloudProviderCon
 
 			// Build alarm configuration for the recommendation data
 			alarmConfig := buildGCPAlarmConfig(resource, template, threshold, []providers.AlarmDimension{
-				{Name: "instance_id", Value: instanceID},
+				{Name: "instance_id", Value: resource.Id},
 			})
 
 			// Create recommendation
-			recommendation := providers.Recommendation{
-				CategoryName: providers.RecommendationCategoryConfiguration,
-				RuleName:     template.Name,
-				Severity:     providers.RecommendationSeverityFromString(template.Severity),
-				Savings:      0,
-				Data: map[string]any{
-					"instance_id":     resource.Id,
-					"instance_name":   resource.Name,
-					"instance_region": resource.Region,
-					"machine_type":    resource.Meta["machineType"],
-					"metric_name":     template.Configuration.MetricName,
-					"threshold":       threshold,
-					"alarm_config":    alarmConfig,
-					"alarm_type":      template.AlarmType,
-					"reason":          template.Description,
-					"metric_type":     template.MetricType,
-					"project_id":      account.AccountNumber,
-				},
-				Action:              providers.RecommendationActionModify,
-				ResourceServiceName: resource.ServiceName,
-				ResourceId:          resource.Id,
-				ResourceType:        resource.Type,
-				ResourceRegion:      resource.Region,
-			}
+			recommendation := computeAlarmRecommendation(resource, account, template, threshold)
+			recommendation.Data["alarm_config"] = alarmConfig
 			recommendations = append(recommendations, recommendation)
 		}
 
@@ -368,6 +361,34 @@ func (s *computeEngineService) GetRecommendations(ctx providers.CloudProviderCon
 	}
 
 	return recommendations, nil
+}
+
+// computeAlarmRecommendation builds an alarm finding without alarm_config; the
+// caller adds it when Create Alarm can act on the finding.
+func computeAlarmRecommendation(resource providers.Resource, account providers.Account, template providers.AlarmTemplate, threshold float64) providers.Recommendation {
+	return providers.Recommendation{
+		CategoryName: providers.RecommendationCategoryConfiguration,
+		RuleName:     template.Name,
+		Severity:     providers.RecommendationSeverityFromString(template.Severity),
+		Savings:      0,
+		Data: map[string]any{
+			"instance_id":     resource.Id,
+			"instance_name":   resource.Name,
+			"instance_region": resource.Region,
+			"machine_type":    resource.Meta["machineType"],
+			"metric_name":     template.Configuration.MetricName,
+			"threshold":       threshold,
+			"alarm_type":      template.AlarmType,
+			"reason":          template.Description,
+			"metric_type":     template.MetricType,
+			"project_id":      account.AccountNumber,
+		},
+		Action:              providers.RecommendationActionModify,
+		ResourceServiceName: resource.ServiceName,
+		ResourceId:          resource.Id,
+		ResourceType:        resource.Type,
+		ResourceRegion:      resource.Region,
+	}
 }
 
 func (s *computeEngineService) ApplyRecommendation(ctx providers.CloudProviderContext, account providers.Account, recommendation providers.Recommendation) error {

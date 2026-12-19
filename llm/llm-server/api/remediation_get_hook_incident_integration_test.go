@@ -38,7 +38,7 @@ func incidentDB(t *testing.T) *sqlx.DB {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close(); _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE"); _ = admin.Close() })
 	_, err = db.Exec(`
-		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, fingerprint text, nb_status text, created_at timestamp NOT NULL);
+		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, fingerprint text, nb_status text, created_at timestamp NOT NULL, finding_type text);
 		CREATE TABLE llm_conversations (id uuid PRIMARY KEY, account_id uuid NOT NULL, session_id text NOT NULL, status text NOT NULL DEFAULT 'WAITING');
 		CREATE TABLE llm_conversation_messages (id uuid PRIMARY KEY, conversation_id uuid NOT NULL, message_type text, status text,
 			message_config text, message_context text, response text, created_at timestamp NOT NULL, updated_at timestamp NOT NULL,

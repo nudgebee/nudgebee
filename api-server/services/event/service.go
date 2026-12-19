@@ -19,6 +19,7 @@ import (
 	eventtypes "nudgebee/services/event/types"
 	"nudgebee/services/eventrule"
 	"nudgebee/services/eventrule/playbooks"
+	"nudgebee/services/hpa"
 	integrationcore "nudgebee/services/integrations/core"
 	"nudgebee/services/internal/annotations"
 	"nudgebee/services/internal/database"
@@ -36,6 +37,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 	"github.com/samber/lo"
 	"gopkg.in/yaml.v2"
@@ -727,29 +729,11 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 				if containerName == "" {
 					return EventRecommendationApplyResponse{}, fmt.Errorf("resolution: container name cannot be empty; the workload has no single container with a CPU limit")
 				}
-				recommendationRequest = adapter.ApplyRecommendationRequest{
-					Data: query.Data.(map[string]any),
-					Recommendation: models.Recommendation{
-						Category:       "EventResolution",
-						RuleName:       *r.AggregationKey,
-						Id:             r.Id,
-						CloudAccountId: *r.CloudAccountId,
-						TenantId:       *r.Tenant,
-						Recommendation: models.NewJsonObject(map[string]any{
-							"account_id":  *r.CloudAccountId,
-							"action_name": "rightsizing_resource",
-							"action_params": map[string]any{
-								"name":       r.SubjectOwner,
-								"namespace":  r.SubjectNamespace,
-								"kind":       workloadKindName(r.SubjectOwnerKind),
-								"containers": []map[string]any{{"cpu_limit": size, "container_name": containerName}},
-							},
-						}),
-						AccountObjectId: &query.EventId,
-					},
-					Resource:       cr,
-					ProviderConfig: query.ProviderConfig,
+				limitRequest, err := limitFixRequest(ctx, r, cr, query, containerName, "cpu", size)
+				if err != nil {
+					return EventRecommendationApplyResponse{}, err
 				}
+				recommendationRequest = limitRequest
 			} else if increaseReplicas != "" {
 				recommendationRequest = adapter.ApplyRecommendationRequest{
 					Data: query.Data.(map[string]any),
@@ -851,29 +835,11 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 				if containerName == "" {
 					return EventRecommendationApplyResponse{}, fmt.Errorf("resolution: container name cannot be empty; the workload has no single container with a memory limit")
 				}
-				recommendationRequest = adapter.ApplyRecommendationRequest{
-					Data: query.Data.(map[string]any),
-					Recommendation: models.Recommendation{
-						Category:       "EventResolution",
-						RuleName:       *r.AggregationKey,
-						Id:             r.Id,
-						CloudAccountId: *r.CloudAccountId,
-						TenantId:       *r.Tenant,
-						Recommendation: models.NewJsonObject(map[string]any{
-							"account_id":  *r.CloudAccountId,
-							"action_name": "rightsizing_resource",
-							"action_params": map[string]any{
-								"name":       r.SubjectOwner,
-								"namespace":  r.SubjectNamespace,
-								"kind":       workloadKindName(r.SubjectOwnerKind),
-								"containers": []map[string]any{{"memory_limit": size, "container_name": containerName}},
-							},
-						}),
-						AccountObjectId: &query.EventId,
-					},
-					Resource:       cr,
-					ProviderConfig: query.ProviderConfig,
+				limitRequest, err := limitFixRequest(ctx, r, cr, query, containerName, "memory", size)
+				if err != nil {
+					return EventRecommendationApplyResponse{}, err
 				}
+				recommendationRequest = limitRequest
 			} else if increaseReplicas != "" {
 				recommendationRequest = adapter.ApplyRecommendationRequest{
 					Data: query.Data.(map[string]any),
@@ -1352,6 +1318,7 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 		}
 		return EventRecommendationApplyResponse{}, err
 	}
+	adapter.RecordWithheld(ctx, adapter.EventResolutionTable, resolution.Id, resp)
 
 	ctx.GetLogger().Info("Recommendation applied", "response", slog.AnyValue(resp.Data))
 
@@ -1384,6 +1351,48 @@ func ApplyEventResolution(ctx *security.RequestContext, query EventRecommendatio
 		Status:     models.RecommendationStatus(string(recommendationStatus)),
 	}, nil
 
+}
+
+// loadWorkloadHold reads the workload row a limit fix takes its current values from.
+var loadWorkloadHold = hpa.LoadHold
+
+// limitFixRequest is the apply request for the fix that changes one limit on one
+// container of the event's workload.
+func limitFixRequest(ctx *security.RequestContext, r models.Event, cr models.Resource, query EventRecommendationApplyRequest, containerName, resource, size string) (adapter.ApplyRecommendationRequest, error) {
+	if cr.Id == "" {
+		return adapter.ApplyRecommendationRequest{}, common.ErrorBadRequest("resolution: this alert is not linked to its workload, so the workload's other requests and limits can't be read and kept")
+	}
+	hold, err := loadWorkloadHold(ctx.GetContext(), *r.Tenant, *r.CloudAccountId, cr.Id)
+	if err != nil {
+		return adapter.ApplyRecommendationRequest{}, err
+	}
+	container, err := adapter.LimitChange(hold, containerName, resource, size)
+	if err != nil {
+		return adapter.ApplyRecommendationRequest{}, err
+	}
+	return adapter.ApplyRecommendationRequest{
+		Data: query.Data.(map[string]any),
+		Recommendation: models.Recommendation{
+			Category:       "EventResolution",
+			RuleName:       *r.AggregationKey,
+			Id:             r.Id,
+			CloudAccountId: *r.CloudAccountId,
+			TenantId:       *r.Tenant,
+			Recommendation: models.NewJsonObject(map[string]any{
+				"account_id":  *r.CloudAccountId,
+				"action_name": "rightsizing_resource",
+				"action_params": map[string]any{
+					"name":       r.SubjectOwner,
+					"namespace":  r.SubjectNamespace,
+					"kind":       workloadKindName(r.SubjectOwnerKind),
+					"containers": []map[string]any{container},
+				},
+			}),
+			AccountObjectId: &query.EventId,
+		},
+		Resource:       cr,
+		ProviderConfig: query.ProviderConfig,
+	}, nil
 }
 
 // restartActionFor decides how "Restart" is carried out for an event.
@@ -2584,6 +2593,12 @@ func UpdateResolutionStatus(ctx *security.RequestContext) error {
 		ctx.GetLogger().Error("error failing stale workflow execution resolutions", "error", err)
 	}
 
+	// A timed-out agent task can still report success after its resolution was
+	// settled Failed; the query below reads only InProgress rows and never sees it.
+	if err := settleLateAgentReports(ctx, dbms); err != nil {
+		ctx.GetLogger().Error("error settling late agent reports", "error", err)
+	}
+
 	// only check resolutions that are in progress and are user resolutions. A remediation run
 	// (CommandExecution) is settled by llm-server, which sent it; it has no adapter here.
 	// An automation run (WorkflowExecution) is settled by runbook-server, so it is skipped too;
@@ -2944,6 +2959,35 @@ func isPointInTime(findingType string, startsAt, endsAt *time.Time) bool {
 	return startsAt != nil && endsAt != nil && !endsAt.After(*startsAt)
 }
 
+// dbTimePtr is eventtypes.DBTime for an optional time. It returns a new pointer
+// so the caller's value is left as it was.
+func dbTimePtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := eventtypes.DBTime(*t)
+	return &u
+}
+
+// defaultEventTimes defaults created_at to now, and starts_at to created_at,
+// when the producer left them unset (#44687). Events from the investigate path
+// (trigger_investigation) carry no start time, and a NULL starts_at hides the
+// event from every starts_at-filtered read (the LLM events tools, triage
+// dedupe/correlation/chronic). It reports whether the caller set starts_at, so
+// an update without one keeps the stored value instead of overwriting it.
+func defaultEventTimes(event *Event) (startsAtGiven bool) {
+	if event.CreatedAt == nil {
+		t0 := time.Now().UTC()
+		event.CreatedAt = &t0
+	}
+	if event.StartsAt != nil {
+		return true
+	}
+	t := *event.CreatedAt
+	event.StartsAt = &t
+	return false
+}
+
 func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 	var cfg insertConfig
 	for _, o := range opts {
@@ -3007,7 +3051,13 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 		}
 	}
 
-	query := `INSERT INTO events ("id", "finding_id", "title", "description", "source", "aggregation_key", "priority", "subject_type", "subject_name", "subject_namespace", "subject_node", "service_key", "fingerprint", "evidences", "tenant", "cloud_account_id", "status", "finding_type","cluster", "starts_at", "labels", "updated_at", "ends_at", "cloud_resource_id", "category", "created_at", "urgency", "subject_owner", "subject_owner_kind", "nb_status")
+	// The state row is written by the same statement as the event (#43441), so an
+	// event can never be stored without the record that its post-processing is
+	// owed. Only a genuine insert gets one: an update has been through the
+	// pipeline already. A deferred (asynchronously enriched) event is not ready
+	// until the enrichment consumer says so.
+	query := `WITH ev AS (
+			INSERT INTO events ("id", "finding_id", "title", "description", "source", "aggregation_key", "priority", "subject_type", "subject_name", "subject_namespace", "subject_node", "service_key", "fingerprint", "evidences", "tenant", "cloud_account_id", "status", "finding_type","cluster", "starts_at", "labels", "updated_at", "ends_at", "cloud_resource_id", "category", "created_at", "urgency", "subject_owner", "subject_owner_kind", "nb_status")
 			 VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
 			 ON CONFLICT (tenant, cloud_account_id, finding_id)
 			 DO UPDATE SET
@@ -3018,7 +3068,7 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 				, subject_namespace = EXCLUDED.subject_namespace
 				, subject_name = EXCLUDED.subject_name
 				, status = EXCLUDED.status
-				, starts_at = EXCLUDED.starts_at
+				, starts_at = CASE WHEN $32 THEN EXCLUDED.starts_at ELSE COALESCE(events.starts_at, EXCLUDED.starts_at) END
 				, source = EXCLUDED.source
 				, service_key = EXCLUDED.service_key
 				, priority = EXCLUDED.priority
@@ -3035,7 +3085,13 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 				, urgency = EXCLUDED.urgency
 				, subject_owner = EXCLUDED.subject_owner
 				, subject_owner_kind = EXCLUDED.subject_owner_kind
-			 RETURNING id, (xmax = 0) AS is_insert`
+			 RETURNING id, (xmax = 0) AS is_insert
+		), state AS (
+			INSERT INTO event_post_process_state (event_id, ready_at)
+			SELECT id, CASE WHEN $31 THEN NULL ELSE now() END FROM ev WHERE is_insert
+			ON CONFLICT (event_id) DO NOTHING
+		)
+		SELECT id, is_insert FROM ev`
 
 	if id == "" {
 		id = common.GenerateUUID()
@@ -3063,10 +3119,12 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 		Valid:  event.CloudResourceId != "",
 	}
 
-	if event.CreatedAt == nil {
-		t0 := time.Now().UTC()
-		event.CreatedAt = &t0
-	}
+	startsAtGiven := defaultEventTimes(&event)
+	// Stored in UTC whatever offset the sender used, so a resolve's end time and
+	// every other stored start compare on one clock (eventtypes.DBTime).
+	event.StartsAt = dbTimePtr(event.StartsAt)
+	event.EndsAt = dbTimePtr(event.EndsAt)
+	event.CreatedAt = dbTimePtr(event.CreatedAt)
 
 	// Default urgency to LOW if not specified
 	if event.Urgency == "" {
@@ -3083,7 +3141,7 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 	// otherwise be handed, and publish, an id that names no event (#40181).
 	var storedId string
 	var isInsert bool
-	err = dbms.Db.QueryRow(query, id, event.FindingId, event.Title, event.Description, event.Source, event.AggregationKey, event.Priority, event.SubjectType, event.SubjectName, event.SubjectNamespace, event.SubjectNode, event.ServiceKey, event.Fingerprint, evidences, event.Tenant, event.AccountId, event.Status, event.FindingType, event.Cluster, event.StartsAt, labels, time.Now().UTC(), event.EndsAt, nullableCloudResourceId, event.Category, event.CreatedAt, event.Urgency, event.SubjectOwner, event.SubjectOwnerKind, nbStatus).Scan(&storedId, &isInsert)
+	err = dbms.Db.QueryRow(query, id, event.FindingId, event.Title, event.Description, event.Source, event.AggregationKey, event.Priority, event.SubjectType, event.SubjectName, event.SubjectNamespace, event.SubjectNode, event.ServiceKey, event.Fingerprint, evidences, event.Tenant, event.AccountId, event.Status, event.FindingType, event.Cluster, event.StartsAt, labels, time.Now().UTC(), event.EndsAt, nullableCloudResourceId, event.Category, event.CreatedAt, event.Urgency, event.SubjectOwner, event.SubjectOwnerKind, nbStatus, cfg.deferPostProcess != nil, startsAtGiven).Scan(&storedId, &isInsert)
 	if err != nil {
 		slog.Error("event: failed to insert event", "error", err)
 		return id, err
@@ -3135,6 +3193,14 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 		// pass through FIRING, so they need their own re-fire path here too —
 		// otherwise a second occurrence of the same finding_id goes silent to
 		// event-trigger workflows.
+		// The incident record must see this firing too, or a steady alert reads as quiet.
+		refireCtx := cfg.publishCtx
+		if refireCtx == nil { // the scheduled jobs pass none
+			refireCtx = context.Background()
+		}
+		if err := triage.TouchIncidentMemberRefire(refireCtx, dbms.Db, event.Tenant, event.AccountId, id); err != nil {
+			slog.WarnContext(refireCtx, "event: failed to record incident re-fire", "error", err, "event_id", id)
+		}
 		_ = common.MqPublish(
 			config.Config.RabbitMqEventPostProcessExchange,
 			config.Config.RabbitMqEventPostProcessQueue,
@@ -3480,6 +3546,8 @@ func InvestigateEvent(sc *security.RequestContext, webhookEvent Event, id string
 				return "", err
 			}
 			publishResolved(sc.GetContext(), closed)
+		} else if err := triage.TouchIncidentMemberRefire(sc.GetContext(), dbms.Db, tenantId, accountId, existingEventId); err != nil { // or a steady alert reads as quiet
+			sc.GetLogger().Warn("event: failed to record incident re-fire", "error", err, "event_id", existingEventId)
 		}
 
 		oldSubjectEmpty := !existingSubjectName.Valid || existingSubjectName.String == ""
@@ -3586,9 +3654,10 @@ func publishEventEnrichment(sc *security.RequestContext, eventId, tenantId, acco
 		config.Config.RabbitMqEventEnrichExchange,
 		config.Config.RabbitMqEventEnrichQueue,
 		eventtypes.EventEnrichmentMessage{
-			EventID:   eventId,
-			TenantID:  tenantId,
-			AccountID: accountId,
+			EventID:      eventId,
+			TenantID:     tenantId,
+			AccountID:    accountId,
+			EnqueuedAtMs: time.Now().UnixMilli(),
 		},
 		common.MqPublishWithPersistentDelivery(),
 		common.MqPublishWithBackgroundRetry(),
@@ -4046,11 +4115,13 @@ func retainEvidenceOnRefresh(evidence map[string]any, regeneratedActions map[str
 	// actual_action_name — and keying on the stamp alone quietly deleted those on
 	// the next refresh, minutes after the author watched the card appear. Both
 	// are written server-side, so neither can be spoofed to retain enricher output.
+	// html cards carry their own key (see authoredHtmlEvidenceRenderer), and are
+	// kept the same way.
 	if _, fromWorkflow := additionalInfo[evidenceSourceWorkflowKey].(map[string]any); fromWorkflow {
 		return true
 	}
 	actualActionName, _ := additionalInfo["actual_action_name"].(string)
-	if actualActionName == authoredEvidenceRenderer {
+	if actualActionName == authoredEvidenceRenderer || actualActionName == authoredHtmlEvidenceRenderer {
 		return true
 	}
 
@@ -4653,11 +4724,32 @@ func linkRelatedWorkloads(sc *security.RequestContext, dbms *database.DatabaseMa
 	}
 }
 
-// linkCloudResourceId resolves the cloud_resource_id for an event by extracting
-// resource_id/resource_arn from cloud_resource evidence and looking up the UUID
-// in the cloud_resourses table.
+// resourceLinkLabel is set by the cloud collector to the outcome of its own
+// resource lookup for the event. "tie" means several inventory rows fit equally
+// well and it left the event unlinked on purpose; "none" means the event names
+// no resource (an alarm with no resource dimension, named by the alarm itself).
+// The fallback below must not override either.
+const resourceLinkLabel = "nb_resource_link"
+
+// linkCloudResourceId links an event the collector did not link to the
+// inventory row its cloud_resource evidence describes. It is a fallback: the
+// collector's lookup runs first and decides, and its refusals stand.
 func linkCloudResourceId(webhookEvent *Event, evidenceResponse []eventrule.PlaybookActionExecutionResponse) {
+	linkCloudResourceIdWith(func() (*sqlx.DB, error) {
+		dbms, err := database.GetDatabaseManager(database.Metastore)
+		if err != nil {
+			return nil, err
+		}
+		return dbms.Db, nil
+	}, webhookEvent, evidenceResponse)
+}
+
+func linkCloudResourceIdWith(getDB func() (*sqlx.DB, error), webhookEvent *Event, evidenceResponse []eventrule.PlaybookActionExecutionResponse) {
 	if webhookEvent.CloudResourceId != "" || webhookEvent.AccountId == "" {
+		return
+	}
+	switch webhookEvent.Labels[resourceLinkLabel] {
+	case "tie", "none":
 		return
 	}
 	for _, e := range evidenceResponse {
@@ -4672,25 +4764,42 @@ func linkCloudResourceId(webhookEvent *Event, evidenceResponse []eventrule.Playb
 			continue
 		}
 		labels := labelExtractor.ExtractLabels()
+		rowId, _ := labels["resource_row_id"].(string)
 		resourceId, _ := labels["resource_id"].(string)
 		resourceArn, _ := labels["resource_arn"].(string)
-		if resourceId == "" && resourceArn == "" {
+		serviceName, _ := labels["resource_service_name"].(string)
+		if rowId == "" && resourceId == "" && resourceArn == "" {
 			continue
 		}
-		dbms, err := database.GetDatabaseManager(database.Metastore)
+		db, err := getDB()
 		if err != nil {
 			return
 		}
 		var cloudResourceUUID string
-		err = dbms.Db.QueryRowx(
-			// Both the bulk sync and the realtime EventBridge path store the real ARN in
-			// arn, so a resource that historically got a row from each matches twice here.
-			// Order so a live row always wins over an archived one before LIMIT 1 picks,
-			// otherwise the event can be attached to a tombstone at random.
-			"SELECT id FROM cloud_resourses WHERE account = $1 AND (resourse_id = $2 OR arn = $3) "+
-				"ORDER BY is_active DESC, last_seen DESC LIMIT 1",
-			webhookEvent.AccountId, resourceId, resourceArn,
-		).Scan(&cloudResourceUUID)
+		if rowId != "" {
+			// The card was read from the inventory: link that very row, if it is
+			// one of this event's account.
+			err = db.QueryRowx(
+				"SELECT id FROM cloud_resourses WHERE id = $1 AND account = $2",
+				rowId, webhookEvent.AccountId,
+			).Scan(&cloudResourceUUID)
+		} else {
+			// The card came from the provider's API, which has no row id. Look the
+			// row up by id or ARN within the card's own service: the same id is
+			// also the id of Systems Manager, Compute Optimizer and cost-report
+			// rows of the resource. Both the bulk sync and the realtime EventBridge
+			// path store the real ARN in arn, so a resource that historically got
+			// a row from each matches twice here; order so a live row always wins
+			// over an archived one before LIMIT 1 picks. An empty id or ARN on the
+			// card matches nothing: many rows have an empty arn.
+			err = db.QueryRowx(
+				"SELECT id FROM cloud_resourses WHERE account = $1 "+
+					"AND (($2 <> '' AND resourse_id = $2) OR ($3 <> '' AND arn = $3)) "+
+					"AND ($4 = '' OR lower(service_name) = lower($4)) "+
+					"ORDER BY COALESCE(is_active, false) DESC, last_seen DESC LIMIT 1",
+				webhookEvent.AccountId, resourceId, resourceArn, serviceName,
+			).Scan(&cloudResourceUUID)
+		}
 		if err == nil && cloudResourceUUID != "" {
 			webhookEvent.CloudResourceId = cloudResourceUUID
 		}
@@ -4782,21 +4891,22 @@ func processTriage(ctx *security.RequestContext, newEvent map[string]any) error 
 	}
 
 	// Fetch the full event from database
+	// Failing to read the event stops the pipeline (ErrEventUnavailable): an
+	// event must not be notified without triage, and the post-process consumer
+	// leaves it for the recovery sweep to run again.
 	event, err := GetEvent(ctx, eventId)
 	if err != nil {
-		ctx.GetLogger().Error("triage: failed to fetch event", "error", err, "event_id", eventId)
-		return nil // Don't fail the entire pipeline
+		return fmt.Errorf("%w: triage: failed to fetch event: %w", ErrEventUnavailable, err)
 	}
 
 	// Get database connection
 	dbms, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
-		ctx.GetLogger().Error("triage: failed to get database manager", "error", err)
-		return nil
+		return fmt.Errorf("%w: triage: failed to get database manager: %w", ErrEventUnavailable, err)
 	}
 
 	// Process triage
-	err = triage.ProcessEvent(ctx.GetContext(), dbms.Db, &event)
+	err = triage.ProcessNewEvent(ctx.GetContext(), dbms.Db, &event)
 	if err != nil {
 		ctx.GetLogger().Error("triage: processing failed", "error", err, "event_id", eventId)
 		return nil // Don't fail the entire pipeline
@@ -4838,6 +4948,26 @@ func processTriage(ctx *security.RequestContext, newEvent map[string]any) error 
 	}
 
 	return nil
+}
+
+// incidentAnalysisHook asks for a fresh analysis of the event's open incident.
+func incidentAnalysisHook(ctx *security.RequestContext, event map[string]any) error {
+	tenantID, _ := event["tenant"].(string)
+	accountID, _ := event["cloud_account_id"].(string)
+	alert, _ := event["aggregation_key"].(string)
+	subject, _ := event["subject_name"].(string)
+	namespace, _ := event["subject_namespace"].(string)
+	owner, _ := event["subject_owner"].(string)
+	if tenantID == "" || accountID == "" {
+		return nil
+	}
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return fmt.Errorf("incident_analysis: failed to get database manager: %w", err)
+	}
+	return triage.RequestIncidentAnalysis(ctx.GetContext(), dbms.Db, tenantID, accountID, &models.Event{
+		AggregationKey: &alert, SubjectName: &subject, SubjectNamespace: &namespace, SubjectOwner: &owner,
+	})
 }
 
 func processPagerDutyComment(ctx *security.RequestContext, newEvent map[string]any) error {
@@ -4922,6 +5052,10 @@ func processPagerDutyComment(ctx *security.RequestContext, newEvent map[string]a
 // to PRODUCE the lifecycle phases (triage sets nb_status; llm enqueues the
 // investigation). See package event/lifecycle.
 func init() {
+	// Every payload published to automations carries the alert group it belongs
+	// to, so an automation can key one external ticket per group.
+	lifecycle.RegisterWorkflowEnricher("group_leader", addGroupLeader)
+
 	// notification fires at creation and is never gated on the LLM — the
 	// primary alert must be instant and reliable (augment, don't gate).
 	lifecycle.RegisterLifecycleHook(lifecycle.PhaseEventCreated, "notification", notification.ProcessEvent)
@@ -4938,6 +5072,10 @@ func init() {
 	// investigation.completed — this is the api-server-side trigger that replaced
 	// llm-server's former post-RCA signal. It self-gates on source/tenant/severity.
 	lifecycle.RegisterLifecycleHook(lifecycle.PhaseInvestigationCompleted, "rca_writeback", rcaWritebackHook)
+
+	// incident_analysis marks the alert's open incident for a new analysis. It only sets
+	// a request. A cron runs the agent, so this consumer never waits on an LLM.
+	lifecycle.RegisterLifecycleHook(lifecycle.PhaseInvestigationCompleted, "incident_analysis", incidentAnalysisHook)
 
 	// workflow is intentionally NOT an in-process hook: lifecycle.Emit publishes
 	// the event to the runbook event exchange for every workflow-eligible phase
@@ -4972,10 +5110,14 @@ var recordOnlySources = map[string]bool{
 	"GCP_Metric_Alert":     true,
 }
 
-// isRecordOnly reads recordOnlyLabel from the event's labels, in any of the
-// shapes the post-process map carries them in, for an event from one of
+// isRecordOnly is true for an event too old to act on
+// (eventtypes.AnalysisSkippedTooOld, see analysisSkipped), and reads
+// recordOnlyLabel from the event's labels for an event from one of
 // recordOnlySources.
 func isRecordOnly(event map[string]any) bool {
+	if analysisSkipped(event) == eventtypes.AnalysisSkippedTooOld {
+		return true
+	}
 	source, _ := event["source"].(string)
 	return hasRecordOnlyLabel(source, event["labels"])
 }
@@ -4984,23 +5126,34 @@ func isRecordOnly(event map[string]any) bool {
 // the post-process map carries them in, for an event from one of
 // recordOnlySources.
 func hasRecordOnlyLabel(source string, labels any) bool {
-	if !recordOnlySources[source] {
+	if integrationcore.IsWebhookAnalysisSource(source) || !recordOnlySources[source] {
 		return false
 	}
-	switch labels := labels.(type) {
-	case map[string]any:
-		v, _ := labels[recordOnlyLabel].(string)
-		return v == "true"
-	case map[string]string:
-		return labels[recordOnlyLabel] == "true"
-	case string:
-		var m map[string]any
-		if json.Unmarshal([]byte(labels), &m) == nil {
-			v, _ := m[recordOnlyLabel].(string)
-			return v == "true"
-		}
+	return eventtypes.LabelValue(labels, recordOnlyLabel) == "true"
+}
+
+// PostProcessLateKey is set on the event map by the post-process consumer, to
+// an eventtypes.AnalysisSkipped* value, when the event is post-processed late
+// after it became ready (#43441). An in-memory key, not a label, so no payload
+// can set it.
+const PostProcessLateKey = "_post_process_late"
+
+// analysisSkipped is why the event is not investigated, or "": the
+// PostProcessLateKey the consumer set, or the eventtypes.AnalysisSkippedLabel of
+// a webhook processed late after it arrived. Webhook ingestion sets the label
+// and strips it from payloads; other sources' labels are the customer's, so the
+// label is read only for webhook sources. AnalysisSkippedTooOld wins over
+// AnalysisSkippedTooLate.
+func analysisSkipped(event map[string]any) string {
+	late, _ := event[PostProcessLateKey].(string)
+	var label string
+	if source, _ := event["source"].(string); integrationcore.IsWebhookAnalysisSource(source) {
+		label = eventtypes.LabelValue(event["labels"], eventtypes.AnalysisSkippedLabel)
 	}
-	return false
+	if late == eventtypes.AnalysisSkippedTooOld || label == "" {
+		return late
+	}
+	return label
 }
 
 // Pipeline-step / emit seams. PostProcessEvent calls these indirectly so the
@@ -5013,7 +5166,10 @@ var (
 	emitWorkflowOnly = lifecycle.PublishToWorkflows
 )
 
-func PostProcessEvent(ctx *security.RequestContext, newEvent map[string]any) {
+// PostProcessEvent returns ErrEventUnavailable, having run nothing after
+// triage, when triage could not read the event. Every other step's error is
+// logged and the pipeline continues.
+func PostProcessEvent(ctx *security.RequestContext, newEvent map[string]any) error {
 
 	if newEvent["priority"] == nil {
 		newEvent["priority"] = EventPriorityInfo
@@ -5032,7 +5188,11 @@ func PostProcessEvent(ctx *security.RequestContext, newEvent map[string]any) {
 	// before any hook or workflow sees it: downstream gates such as
 	// notification's priority/suppressed check and llm's suppressed-skip depend
 	// on it. triage produces the classification carried by event.created.
-	runStep(ctx, "triage", triageStep, newEvent)
+	if err := triageStep(ctx, newEvent); errors.Is(err, ErrEventUnavailable) {
+		return err
+	} else if err != nil {
+		ctx.GetLogger().Error("Error processing event by", "processor", "triage", "error", err)
+	}
 
 	// A record-only event is history, not an alert: the cloud collector sends an
 	// alarm firing that started and cleared between two of its polls this way,
@@ -5043,19 +5203,25 @@ func PostProcessEvent(ctx *security.RequestContext, newEvent map[string]any) {
 	if isRecordOnly(newEvent) {
 		ctx.GetLogger().Info("event: record-only, not investigated or notified",
 			"event_id", newEvent["id"], "source", newEvent["source"], recordOnlyLabel, "true")
-		return
+		return nil
 	}
 
 	// llm runs next: it decides eligibility and, when it enqueues an
 	// investigation, sets llm.EventInvestigationEnqueuedKey. event.created
 	// (below) observes that marker so pagerduty_comment defers to
 	// investigation.completed for investigated events.
-	runStep(ctx, "llm", llmStep, newEvent)
+	if skipped := analysisSkipped(newEvent); skipped != "" {
+		ctx.GetLogger().Info("event: not investigated, processed too late after it arrived",
+			"event_id", newEvent["id"], "source", newEvent["source"], eventtypes.AnalysisSkippedLabel, skipped)
+	} else {
+		runStep(ctx, "llm", llmStep, newEvent)
+	}
 
 	// event.created: the new event is classified and ready. Fans out to the
 	// created-phase hooks (notification, pagerduty-if-not-investigated) and
 	// publishes to the runbook exchange for on=event.created workflows.
 	emitLifecycle(ctx, lifecycle.PhaseEventCreated, newEvent, nil)
+	return nil
 }
 
 // ReEmitForWorkflows re-delivers an already-post-processed event to the runbook
@@ -5070,6 +5236,42 @@ func PostProcessEvent(ctx *security.RequestContext, newEvent map[string]any) {
 // duplicate.
 func ReEmitForWorkflows(ctx *security.RequestContext, newEvent map[string]any) {
 	emitWorkflowOnly(ctx, lifecycle.PhaseEventCreated, newEvent)
+}
+
+// groupLeaderLookupTimeout bounds the group lookup on the workflow publish path.
+const groupLeaderLookupTimeout = 2 * time.Second
+
+// groupLeaderDB is the database the group lookup reads; a variable for tests.
+var groupLeaderDB = func() (sqlx.QueryerContext, error) {
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return nil, err
+	}
+	return dbms.Db, nil
+}
+
+// addGroupLeader sets group_leader_event_id on a workflow payload: the leader of
+// the event's alert group, or the event itself when it is in none. On a failed
+// lookup the field is left out rather than guessed.
+func addGroupLeader(ctx *security.RequestContext, payload map[string]any) {
+	eventID, _ := payload["id"].(string)
+	accountID, _ := payload["cloud_account_id"].(string)
+	if eventID == "" || accountID == "" {
+		return
+	}
+	db, err := groupLeaderDB()
+	if err != nil {
+		ctx.GetLogger().Warn("workflow payload: no database for the group lookup", "event_id", eventID, "error", err)
+		return
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx.GetContext(), groupLeaderLookupTimeout)
+	defer cancel()
+	leader, err := triage.GroupLeader(lookupCtx, db, accountID, eventID)
+	if err != nil {
+		ctx.GetLogger().Warn("workflow payload: group lookup failed", "event_id", eventID, "error", err)
+		return
+	}
+	payload["group_leader_event_id"] = leader
 }
 
 // runStep runs a single pipeline step (triage / llm), logging any error and

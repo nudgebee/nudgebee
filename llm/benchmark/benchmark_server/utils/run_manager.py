@@ -12,6 +12,7 @@ Lifecycle phases:
 import concurrent.futures
 import logging
 import os
+import socket
 import subprocess
 import threading
 import time
@@ -20,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import NamedTuple, Optional
 
-from sqlalchemy import func, text
+from sqlalchemy import bindparam, func, text
 
 from benchmark_server.models.benchmark_run import BenchmarkRun, BenchmarkTestResult
 from llm.agents.common.eval_markers import (
@@ -79,9 +80,14 @@ def recover_orphaned_runs():
     if not db:
         return
     try:
+        # Runs with an owner are heartbeat-tracked; resume_orphaned_runs
+        # handles those.
         orphaned = (
             db.query(BenchmarkRun)
-            .filter(BenchmarkRun.state.in_([RunState.RUNNING, RunState.PAUSED]))
+            .filter(
+                BenchmarkRun.state.in_([RunState.RUNNING, RunState.PAUSED]),
+                BenchmarkRun.owner_id.is_(None),
+            )
             .all()
         )
         orphan_ids = [r.run_id for r in orphaned]
@@ -150,24 +156,7 @@ def recover_orphaned_runs():
 
             # Nothing recoverable — quarantine the run and clean up its
             # leaked scenario namespaces.
-            run.state = RunState.FAILED
-            run.phase = RunPhase.DONE
-            run.completed_at = datetime.now()
-            if run.started_at:
-                run.duration_seconds = round(
-                    (datetime.now() - run.started_at).total_seconds(), 2
-                )
-            errors = list(run.errors or [])
-            errors.append(
-                {
-                    "time": datetime.now().isoformat(),
-                    "message": "Server restarted — run was orphaned",
-                }
-            )
-            run.errors = errors
-            _mark_running_tests(
-                db, run.run_id, "error", "Server restarted — run was orphaned"
-            )
+            _quarantine_run(db, run, "Server restarted — run was orphaned")
             _cleanup_run_namespaces(run_id)
             logger.warning(
                 "Orphan recovery: marked run %s FAILED and cleaned namespaces",
@@ -179,6 +168,400 @@ def recover_orphaned_runs():
         logger.exception("Failed to finalize orphan recovery")
     finally:
         db.close()
+
+
+def _quarantine_run(db, run: BenchmarkRun, message: str) -> None:
+    """Mark ``run`` FAILED and its in-flight tests errored. Does not commit."""
+    run.state = RunState.FAILED
+    run.phase = RunPhase.DONE
+    run.completed_at = datetime.now()
+    if run.started_at:
+        run.duration_seconds = round(
+            (datetime.now() - run.started_at).total_seconds(), 2
+        )
+    errors = list(run.errors or [])
+    errors.append({"time": datetime.now().isoformat(), "message": message})
+    run.errors = errors
+    _mark_running_tests(db, run.run_id, "error", message)
+
+
+# ---------------------------------------------------------------------------
+# Run ownership and auto-resume
+# ---------------------------------------------------------------------------
+#
+# The process executing a run records itself as the run's owner and refreshes
+# heartbeat_at every HEARTBEAT_SEC. When the process dies (pod restart, spot
+# reclaim, OOM) the heartbeat stops; any other worker's sweeper claims the run
+# with one atomic UPDATE and re-runs only the tests that never got submitted.
+# The run stays RUNNING throughout, so pollers never see a transient failure.
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+HEARTBEAT_SEC = _env_int("BENCHMARK_HEARTBEAT_SEC", 30)
+ORPHAN_STALE_SEC = _env_int("BENCHMARK_ORPHAN_STALE_SEC", 180)
+MAX_AUTO_RESUMES = _env_int("BENCHMARK_MAX_AUTO_RESUMES", 10)
+
+_ACTIVE_STATES = (RunState.RUNNING.value, RunState.PAUSED.value)
+_OWNER_ID: Optional[str] = None
+_OWNER_PID: Optional[int] = None
+_OWNER_ID_LOCK = threading.Lock()
+_OWNED_RUNS: set = set()
+_LOST_RUNS: set = set()
+_OWNED_LOCK = threading.Lock()
+_HEARTBEAT_THREAD: Optional[threading.Thread] = None
+_HEARTBEAT_STOP = threading.Event()
+_RESUME_LAUNCHER = None
+
+
+def process_owner_id() -> str:
+    """Identity of this server process, unique across pods and restarts."""
+    global _OWNER_ID, _OWNER_PID
+    pid = os.getpid()
+    with _OWNER_ID_LOCK:
+        if _OWNER_ID is None or _OWNER_PID != pid:
+            _OWNER_ID = f"{socket.gethostname()}:{pid}:{uuid.uuid4().hex[:8]}"
+            _OWNER_PID = pid
+        return _OWNER_ID
+
+
+def set_resume_launcher(launcher) -> None:
+    """Register the callable that restarts a run from a resume plan.
+
+    Lives in the controller (it owns run_agent_benchmark_and_notify); until it
+    registers, resume_orphaned_runs leaves orphans alone.
+    """
+    global _RESUME_LAUNCHER
+    _RESUME_LAUNCHER = launcher
+
+
+def _heartbeat_loop() -> None:
+    # Never let the thread die: a dead heartbeat gets every run on this
+    # process taken over while it keeps executing them.
+    while not _HEARTBEAT_STOP.wait(HEARTBEAT_SEC):
+        try:
+            _heartbeat_once()
+        except Exception:
+            logger.exception("heartbeat: iteration crashed")
+
+
+def _heartbeat_once() -> None:
+    with _OWNED_LOCK:
+        run_ids = list(_OWNED_RUNS)
+    if not run_ids:
+        return
+    db = get_db()
+    if not db:
+        return
+    try:
+        rows = db.execute(
+            text(
+                "UPDATE llm_benchmark_runs SET heartbeat_at = (now() AT TIME ZONE 'utc') "
+                "WHERE owner_id = :owner AND run_id IN :run_ids "
+                "RETURNING run_id, state"
+            ).bindparams(bindparam("run_ids", expanding=True)),
+            {"owner": process_owner_id(), "run_ids": run_ids},
+        ).fetchall()
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("heartbeat: update failed for %s", run_ids)
+        return
+    finally:
+        db.close()
+    _settle_owned_runs(run_ids, {r[0]: r[1] for r in rows})
+
+
+def _settle_owned_runs(run_ids: list, still_ours: dict) -> None:
+    """Drop runs that finished, and flag runs another worker took over.
+
+    A run missing from ``still_ours`` was claimed by another worker after our
+    heartbeat lapsed (DB outage, node freeze); this process must stop working
+    on it so the run is not executed twice.
+    """
+    with _OWNED_LOCK:
+        for run_id in run_ids:
+            state = still_ours.get(run_id)
+            if state is None:
+                # Released (finished) while the heartbeat was in flight: not lost.
+                if run_id not in _OWNED_RUNS:
+                    continue
+                _OWNED_RUNS.discard(run_id)
+                _LOST_RUNS.add(run_id)
+                logger.warning("Run %s was taken over by another worker", run_id)
+            elif state not in _ACTIVE_STATES:
+                _OWNED_RUNS.discard(run_id)
+
+
+def lost_ownership(run_id: str) -> bool:
+    """True once another worker has taken ``run_id`` over from this process."""
+    with _OWNED_LOCK:
+        return run_id in _LOST_RUNS
+
+
+def _ensure_heartbeat_thread() -> None:
+    global _HEARTBEAT_THREAD
+    with _OWNED_LOCK:
+        if _HEARTBEAT_THREAD and _HEARTBEAT_THREAD.is_alive():
+            return
+        _HEARTBEAT_STOP.clear()
+        _HEARTBEAT_THREAD = threading.Thread(
+            target=_heartbeat_loop, name="benchmark-run-heartbeat", daemon=True
+        )
+        _HEARTBEAT_THREAD.start()
+
+
+def take_ownership(run_id: str) -> None:
+    """Record this process as the executor of ``run_id`` and keep it alive."""
+    db = get_db()
+    if not db:
+        return
+    try:
+        db.execute(
+            text(
+                "UPDATE llm_benchmark_runs SET owner_id = :owner, "
+                "heartbeat_at = (now() AT TIME ZONE 'utc') WHERE run_id = :run_id"
+            ),
+            {"owner": process_owner_id(), "run_id": run_id},
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to take ownership of run %s", run_id)
+        return
+    finally:
+        db.close()
+    with _OWNED_LOCK:
+        _OWNED_RUNS.add(run_id)
+        _LOST_RUNS.discard(run_id)
+    _ensure_heartbeat_thread()
+
+
+def release_ownership(run_id: str) -> None:
+    """Stop heartbeating ``run_id``; a run left RUNNING (waiting on followups)
+    falls back to recover_orphaned_runs' reconcile path."""
+    with _OWNED_LOCK:
+        _OWNED_RUNS.discard(run_id)
+        _LOST_RUNS.discard(run_id)
+    # Called from a finally block: never raise, or the run's real error is lost.
+    try:
+        db = get_db()
+    except Exception:
+        logger.exception("Failed to release ownership of run %s", run_id)
+        return
+    if not db:
+        return
+    try:
+        db.execute(
+            text(
+                "UPDATE llm_benchmark_runs SET owner_id = NULL, heartbeat_at = NULL "
+                "WHERE run_id = :run_id AND owner_id = :owner"
+            ),
+            {"owner": process_owner_id(), "run_id": run_id},
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to release ownership of run %s", run_id)
+    finally:
+        db.close()
+
+
+def _claim_orphaned_run(run_id: str) -> Optional[int]:
+    """Atomically take over ``run_id`` if its owner stopped heartbeating.
+
+    Returns the run's auto-resume attempt number, or None when another worker
+    claimed it first or the owner is alive again.
+    """
+    db = get_db()
+    if not db:
+        return None
+    try:
+        row = db.execute(
+            text(
+                "UPDATE llm_benchmark_runs SET owner_id = :owner, "
+                "heartbeat_at = (now() AT TIME ZONE 'utc'), updated_at = now(), "
+                "auto_resume_count = COALESCE(auto_resume_count, 0) + 1 "
+                "WHERE run_id = :run_id AND state IN :states "
+                "AND owner_id IS NOT NULL AND owner_id <> :owner "
+                "AND heartbeat_at < (now() AT TIME ZONE 'utc') - (:stale * interval '1 second') "
+                "RETURNING auto_resume_count"
+            ).bindparams(bindparam("states", expanding=True)),
+            {
+                "owner": process_owner_id(),
+                "run_id": run_id,
+                "states": list(_ACTIVE_STATES),
+                "stale": ORPHAN_STALE_SEC,
+            },
+        ).first()
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to claim orphaned run %s", run_id)
+        return None
+    finally:
+        db.close()
+    if row is None:
+        return None
+    with _OWNED_LOCK:
+        _OWNED_RUNS.add(run_id)
+        _LOST_RUNS.discard(run_id)
+    _ensure_heartbeat_thread()
+    return int(row[0])
+
+
+def fail_orphaned_run(run_id: str, message: str) -> None:
+    """Give up on a claimed orphan: fail it as the startup sweep would."""
+    # Ownership is released whatever happens, or the run stays heartbeated
+    # by this process and no worker ever looks at it again.
+    try:
+        db = get_db()
+        if db:
+            try:
+                run = _get_run(db, run_id)
+                if run and run.state in _ACTIVE_STATES:
+                    _quarantine_run(db, run, message)
+                    db.commit()
+            except Exception:
+                db.rollback()
+                logger.exception("Failed to fail orphaned run %s", run_id)
+            finally:
+                db.close()
+        _cleanup_run_namespaces(run_id)
+    finally:
+        release_ownership(run_id)
+    logger.warning("Auto-resume: marked run %s FAILED: %s", run_id, message)
+
+
+def _prepare_resume(run_id: str, attempt: int) -> Optional[dict]:
+    """Put a claimed orphan's tests in order and return its resume plan.
+
+    Tests with a conversation_id are left for the reconciler, which re-attaches
+    to the llm-server conversation; tests that never got submitted go back to
+    ``pending`` so the resumed orchestrator runs them. Everything not pending is
+    skipped. Returns None if the run is no longer active.
+    """
+    try:
+        reconcile_waiting_tests(run_id)
+    except Exception:
+        logger.exception("Auto-resume: reconcile failed for %s", run_id)
+
+    db = get_db()
+    if not db:
+        return None
+    try:
+        run = _get_run(db, run_id)
+        if not run or run.state not in _ACTIVE_STATES:
+            release_ownership(run_id)
+            return None
+        rows = (
+            db.query(BenchmarkTestResult)
+            .filter(BenchmarkTestResult.run_id == run_id)
+            .all()
+        )
+        for r in rows:
+            if r.status in ("running", "waiting", "detached") and not r.conversation_id:
+                r.status = "pending"
+                r.error_message = ""
+                r.error_category = ""
+        pending = [r for r in rows if r.status == "pending"]
+        skip = sorted(r.test_index for r in rows if r.status != "pending")
+        errors = list(run.errors or [])
+        errors.append(
+            {
+                "time": datetime.now().isoformat(),
+                "message": (
+                    f"Server restarted — resumed automatically (attempt {attempt} "
+                    f"of {MAX_AUTO_RESUMES}), {len(pending)} test(s) left to run"
+                ),
+            }
+        )
+        run.errors = errors
+        db.commit()
+
+        plan = _run_config(run)
+        plan["skip_indices"] = ",".join(str(i) for i in skip) or None
+        plan["progress_base"] = min(
+            max((run.progress_total or 0) - len(pending), 0), len(rows) - len(pending)
+        )
+        plan["test_ids_by_index"] = {r.test_index: r.test_id for r in rows}
+        return plan
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def _orphaned_run_ids() -> list:
+    """Active runs owned by another process that stopped heartbeating."""
+    db = get_db()
+    if not db:
+        return []
+    try:
+        rows = db.execute(
+            text(
+                "SELECT run_id FROM llm_benchmark_runs "
+                "WHERE state IN :states AND owner_id IS NOT NULL "
+                "AND owner_id <> :owner "
+                "AND heartbeat_at < (now() AT TIME ZONE 'utc') - (:stale * interval '1 second')"
+            ).bindparams(bindparam("states", expanding=True)),
+            {
+                "states": list(_ACTIVE_STATES),
+                "owner": process_owner_id(),
+                "stale": ORPHAN_STALE_SEC,
+            },
+        ).fetchall()
+        return [r[0] for r in rows]
+    except Exception:
+        logger.exception("Auto-resume: failed to list orphaned runs")
+        return []
+    finally:
+        db.close()
+
+
+def resume_orphaned_runs() -> int:
+    """Claim and restart every run whose owner stopped heartbeating.
+
+    Safe to call from every worker: the claim is a single conditional UPDATE,
+    so exactly one worker wins each orphan. Returns the number resumed.
+    """
+    launcher = _RESUME_LAUNCHER
+    if launcher is None:
+        return 0
+    resumed = 0
+    for run_id in _orphaned_run_ids():
+        attempt = _claim_orphaned_run(run_id)
+        if attempt is None:
+            continue
+        if attempt > MAX_AUTO_RESUMES:
+            fail_orphaned_run(
+                run_id,
+                f"Server restarted {attempt} times during this run — "
+                "stopped resuming it",
+            )
+            continue
+        try:
+            plan = _prepare_resume(run_id, attempt)
+            if plan is None:
+                continue
+            launcher(plan)
+            resumed += 1
+            logger.info(
+                "Auto-resume: resumed run %s (attempt %d, skipping %s)",
+                run_id,
+                attempt,
+                plan["skip_indices"] or "nothing",
+            )
+        except Exception as e:
+            logger.exception("Auto-resume: could not resume run %s", run_id)
+            fail_orphaned_run(run_id, f"Server restarted — could not resume: {e}")
+    return resumed
 
 
 # ---------------------------------------------------------------------------
@@ -204,6 +587,7 @@ def create_run(
     llm_provider: str = None,
     llm_model_name: str = None,
     llm_tier_models: dict = None,
+    idempotency_key: str = None,
 ) -> str:
     """Create a new benchmark run and return its ID."""
     run_id = uuid.uuid4().hex[:12]
@@ -237,6 +621,7 @@ def create_run(
             llm_provider=llm_provider,
             llm_model_name=llm_model_name,
             llm_tier_models=llm_tier_models,
+            idempotency_key=idempotency_key,
             errors=[],
         )
         db.add(run)
@@ -248,6 +633,28 @@ def create_run(
     finally:
         db.close()
     return run_id
+
+
+def find_run_by_idempotency_key(key: str, tenant_id: str) -> Optional[str]:
+    """Run id previously created with ``key`` in ``tenant_id``, if any."""
+    if not key:
+        return None
+    db = get_db()
+    if not db:
+        return None
+    try:
+        return (
+            db.query(BenchmarkRun.run_id)
+            .filter(
+                BenchmarkRun.idempotency_key == key,
+                BenchmarkRun.tenant_id == tenant_id,
+            )
+            .order_by(BenchmarkRun.created_at)
+            .limit(1)
+            .scalar()
+        )
+    finally:
+        db.close()
 
 
 def _get_run(db, run_id: str) -> BenchmarkRun:
@@ -1025,6 +1432,7 @@ def _sweeper_loop():
                 except Exception:
                     logger.exception("sweeper: reconcile failed for %s", rid)
             clear_pending_verdicts()
+            resume_orphaned_runs()
         except Exception:
             logger.exception("sweeper: iteration crashed")
         # Responsive to stop signal without tight loop.
@@ -2795,6 +3203,8 @@ def should_proceed(
     """
     if not run_id:
         return True
+    if lost_ownership(run_id):
+        return False
 
     paused_since = None
 

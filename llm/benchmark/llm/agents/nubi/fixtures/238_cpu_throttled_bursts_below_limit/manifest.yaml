@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout-api
+  namespace: namespace-238
+  labels: {app: checkout-api}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: checkout-api}}
+  template:
+    metadata:
+      labels: {app: checkout-api}
+    spec:
+      containers:
+      - name: checkout-api
+        image: python:3.11-slim
+        command: ["python", "-u", "-c"]
+        args:
+        - |
+          import time
+          # Each "request" is a 60ms CPU burst once a second: ~0.06 cores on
+          # average, 60% of the 100m limit. But CFS hands out the quota per 100ms
+          # period (10ms here), so every burst is throttled across ~6 periods.
+          n = 0
+          while True:
+              start = time.monotonic()
+              end = time.process_time() + 0.06
+              while time.process_time() < end:
+                  pass
+              n += 1
+              took = (time.monotonic() - start) * 1000
+              if n % 10 == 0:
+                  print(f"handled request {n} in {took:.0f}ms (expected ~60ms)", flush=True)
+              time.sleep(max(0.0, 1.0 - (time.monotonic() - start)))
+        resources:
+          requests: {memory: "64Mi", cpu: "50m"}
+          limits: {memory: "128Mi", cpu: "100m"}

@@ -238,7 +238,7 @@ func lokiRequestViaForager(ctx context.Context, method, rawURL, body, contentTyp
 // is what makes a bad LogQL query look like "no logs found".
 func readLokiResponse(resp *http.Response, operation string) ([]byte, error) {
 	defer func() { _ = resp.Body.Close() }()
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readProviderBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read loki %s response: %w", operation, err)
 	}
@@ -380,6 +380,12 @@ func (s *LokiSaasSource) QueryLabelValues(ctx *security.RequestContext, fetchLog
 		query = lokiTimeRangeParams(fetchLogRequest.StartTime, fetchLogRequest.EndTime)
 	}
 
+	if len(fetchLogRequest.CurrentFilters) > 0 {
+		if query, err = lokiScopedLabelValuesQuery(query, fetchLogRequest.CurrentFilters); err != nil {
+			return nil, err
+		}
+	}
+
 	path := "/loki/api/v1/label/" + neturl.PathEscape(fetchLogRequest.LabelName) + "/values"
 	if params := sanitizeLokiQueryParams(query); params != "" {
 		path += "?" + params
@@ -471,3 +477,5 @@ func (s *LokiSaasSource) GenerateQuery(ctx playbooks.PlaybookActionContext) (str
 func (s *LokiSaasSource) withLineFilter(query, pattern string) (string, bool) {
 	return s.shared.withLineFilter(query, pattern)
 }
+
+func (s *LokiSaasSource) LabelValuesApplyCurrentFilters() {}

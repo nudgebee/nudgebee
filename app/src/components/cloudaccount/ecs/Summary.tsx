@@ -62,7 +62,6 @@ const ECSUtilizationAndHealth = ({ accountId, clusterSummary = {}, serviceName }
 
   const handleOptimizeClick = () => {
     const url = new URL(window.location.href);
-    url.searchParams.set('subtab', '1');
     const currentHash = url.hash.split('/')[0] || '';
     url.hash = currentHash.replace('#', '') + '/optimize';
     router.push(url.toString());

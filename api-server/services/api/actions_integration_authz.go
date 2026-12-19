@@ -27,7 +27,7 @@ var integrationActionClass = map[string]string{
 	"integrations_create_config":           "Write",
 	"integrations_delete_config":           "Write",
 	"integrations_update_status":           "Write",
-	"integrations_update_mcp_write_tools":  "Write",
+	"integrations_update_mcp_approval":     "Write",
 	"integrations_upsert_discovery_target": "Write",
 	"integrations_check_llm_defaults":      "Read",
 	"integrations_get_schema":              "Read",

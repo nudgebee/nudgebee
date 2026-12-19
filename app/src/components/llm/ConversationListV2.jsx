@@ -838,7 +838,7 @@ const ConversationList = ({
                   onClick={() => handleSelectConversation(item.data)}
                   onMouseEnter={() => setHoveredItemId(item.data.id)}
                   onMouseLeave={() => setHoveredItemId(null)}
-                  selected={selectedId === item.data.sessionId}
+                  selected={selectedId === item.data.sessionId || selectedId === item.data.id}
                   sx={{
                     p: `${ds.space[1]} ${ds.space[3]}`,
                     mx: ds.space[2],
@@ -898,6 +898,10 @@ const ConversationList = ({
                               lightIcon={'var(--ds-blue-500)'}
                               menuWidth='137px'
                               data={item.data}
+                              // Panel root is transformed, so it is the containing block for this menu's fixed-position
+                              // Modal: inline, the paper lands outside the panel and its backdrop, and reaching for it
+                              // leaves the row, clears `hoveredItemId` and unmounts this trigger mid-interaction.
+                              disablePortal={false}
                             />
                           </Box>
                         )}

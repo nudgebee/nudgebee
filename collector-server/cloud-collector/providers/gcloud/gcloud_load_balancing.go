@@ -1,6 +1,7 @@
 package gcloud
 
 import (
+	"errors"
 	"fmt"
 	"nudgebee/collector/cloud/providers"
 	"nudgebee/collector/cloud/providers/constants"
@@ -37,7 +38,7 @@ func (s *cloudLoadBalancingService) GetResources(ctx providers.CloudProviderCont
 	logLBError := func(msg string, err error, keyvals ...interface{}) {
 		RecordGCPPermissionError(ctx, err)
 		args := append([]interface{}{"error", err}, keyvals...)
-		if isGCPPermissionOrNotFoundError(err) {
+		if swallowGCPListError(ctx, err) {
 			ctx.GetLogger().Warn("skipping "+msg+" — API disabled or permission denied", args...)
 		} else {
 			ctx.GetLogger().Error("failed to list "+msg, args...)
@@ -1159,6 +1160,10 @@ func (s *cloudLoadBalancingService) getForwardingRuleAlarmRecommendations(ctx pr
 	resourceFilter := GetResourceFilterForService(ServiceNameCloudLoadBalancing, resource.Name)
 	for _, template := range templates {
 		isMissing, err := IsAlarmMissing(resource, template, resourceFilter)
+		if errors.Is(err, ErrAlertPoliciesUnknown) {
+			recommendations = append(recommendations, providers.UnevaluatedRecommendation(template.Name, providers.RecommendationCategoryConfiguration, resource))
+			continue
+		}
 		if err != nil {
 			ctx.GetLogger().Warn("Failed to check if alarm is missing", "error", err, "template", template.Name)
 			continue

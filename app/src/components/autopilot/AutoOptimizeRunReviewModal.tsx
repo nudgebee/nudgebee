@@ -5,18 +5,20 @@ import { Modal } from '@ui/Modal';
 import { Button } from '@ui/Button';
 import { Banner } from '@ui/Banner';
 import { Input } from '@ui/Input';
+import { Label } from '@ui/Label';
 import CustomTable from '@shared/tables/CustomTable';
 import Datetime from '@shared/format/Datetime';
 import { toast as snackbar } from '@ui/Toast';
 import { ds } from '@utils/colors';
-import { parseRecommendationMeta } from '@components/autopilot/taskChanges';
+import { parseRecommendationMeta, plannedChangeRows } from '@components/autopilot/taskChanges';
+import { approvalTaskIds } from '@components/autopilot/approvalLabels';
 import { decisionsRecord } from '@api1/memory';
 
 export interface RunApproval {
   id: string;
   autopilot_id: string;
   created_at: string;
-  attributes?: { task_ids?: string[]; expires_at?: string };
+  attributes?: { task_ids?: string[]; skipped_task_ids?: string[]; expires_at?: string };
 }
 
 interface AutoOptimizeRunReviewModalProps {
@@ -27,7 +29,7 @@ interface AutoOptimizeRunReviewModalProps {
   onClose: (decided: boolean) => void;
 }
 
-type Cell = { text?: React.ReactNode; component?: React.ReactNode };
+type Cell = { text?: React.ReactNode; component?: React.ReactNode; status?: string; detail?: string } | null;
 
 const workloadLabel = (task: any) => {
   const rf = task?.resource_filter && Object.keys(task.resource_filter).length ? task.resource_filter : task?.meta ?? {};
@@ -35,19 +37,32 @@ const workloadLabel = (task: any) => {
   return [rf.namespace, kind, rf.name].filter(Boolean).join('/') || task?.name || '-';
 };
 
-const ChangeList: React.FC<{ meta: any; reason?: string }> = ({ meta, reason }) => {
-  const rows: Cell[][] = parseRecommendationMeta(meta);
+const ChangeList: React.FC<{ task: any }> = ({ task }) => {
+  const planned = task?.attributes?.planned_changes;
+  const rows: Cell[][] = planned?.length ? plannedChangeRows(planned) : parseRecommendationMeta(task?.meta);
   if (!rows.length) {
-    return <Typography sx={{ fontSize: ds.text.body, color: ds.gray[600] }}>{reason || '-'}</Typography>;
+    return <Typography sx={{ fontSize: ds.text.body, color: ds.gray[600] }}>{task?.reason || '-'}</Typography>;
   }
   return (
     <Stack gap={ds.space[1]}>
       {rows.map((row, i) => (
-        <Box key={i} sx={{ display: 'flex', gap: ds.space[2], fontSize: ds.text.body, color: ds.gray[700] }}>
-          <Box sx={{ minWidth: 140, color: ds.gray[500] }}>{row[0]?.text}</Box>
-          <Box>{row[1]?.component ?? row[1]?.text}</Box>
-          <Box sx={{ color: ds.gray[400] }}>→</Box>
-          <Box sx={{ fontWeight: ds.weight.medium }}>{row[2]?.component ?? row[2]?.text}</Box>
+        <Box key={i}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2], fontSize: ds.text.body, color: ds.gray[700] }}>
+            <Box sx={{ minWidth: 140, color: ds.gray[500] }}>{row[0]?.text}</Box>
+            <Box>{row[1]?.component ?? row[1]?.text}</Box>
+            {row[2] && (
+              <>
+                <Box sx={{ color: ds.gray[400] }}>→</Box>
+                <Box sx={{ fontWeight: ds.weight.medium }}>{row[2].component ?? row[2].text}</Box>
+              </>
+            )}
+            {row[3]?.status && (
+              <Label tone='neutral' textTransform='none'>
+                {row[3].status}
+              </Label>
+            )}
+          </Box>
+          {row[3]?.detail && <Typography sx={{ fontSize: ds.text.small, color: ds.gray[600], whiteSpace: 'pre-line' }}>{row[3].detail}</Typography>}
         </Box>
       ))}
     </Stack>
@@ -68,7 +83,7 @@ const AutoOptimizeRunReviewModal: React.FC<AutoOptimizeRunReviewModalProps> = ({
     setCommentError('');
     setLoading(true);
     apiAutoPilot
-      .getApprovalTasks(approval.attributes?.task_ids ?? [])
+      .getApprovalTasks(approvalTaskIds(approval.attributes))
       .then((rows: any[]) => {
         if (!cancelled) setTasks(rows);
       })
@@ -109,10 +124,11 @@ const AutoOptimizeRunReviewModal: React.FC<AutoOptimizeRunReviewModalProps> = ({
     }
   };
 
-  const tableData: Cell[][] = tasks.map((task) => [
-    { text: workloadLabel(task) },
-    { component: <ChangeList meta={task?.meta} reason={task?.reason} /> },
-  ]);
+  const skippedIds = approval?.attributes?.skipped_task_ids ?? [];
+  const skippedTasks = tasks.filter((task) => skippedIds.includes(task.id));
+  const tableData: Cell[][] = tasks
+    .filter((task) => !skippedIds.includes(task.id))
+    .map((task) => [{ text: workloadLabel(task) }, { component: <ChangeList task={task} /> }]);
   const count = approval?.attributes?.task_ids?.length ?? 0;
 
   return (
@@ -160,6 +176,18 @@ const AutoOptimizeRunReviewModal: React.FC<AutoOptimizeRunReviewModalProps> = ({
           loading={loading}
           rowsPerPage={tableData.length || 10}
         />
+        {skippedTasks.length > 0 && (
+          <Box id='auto-optimize-run-review-skipped'>
+            <Typography sx={{ fontSize: ds.text.body, fontWeight: ds.weight.medium, color: ds.gray[700] }}>{skippedTasks.length} skipped</Typography>
+            <Stack gap={ds.space[2]} sx={{ mt: ds.space[1], maxHeight: 200, overflowY: 'auto' }}>
+              {skippedTasks.map((task) => (
+                <Typography key={task.id} sx={{ fontSize: ds.text.body, color: ds.gray[600], whiteSpace: 'pre-line' }}>
+                  {workloadLabel(task)}: {task.reason || '-'}
+                </Typography>
+              ))}
+            </Stack>
+          </Box>
+        )}
         <Input
           type='textarea'
           label='Comment'

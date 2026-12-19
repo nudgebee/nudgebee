@@ -23,7 +23,7 @@ import CustomLink from '@shared/CustomLink';
 import { Card } from '@ui/Card';
 import { Stat } from '@ui/Stat';
 import { ds } from 'src/utils/colors';
-import RefreshIcon from '@mui/icons-material/Refresh';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import Divider from '@ui/Divider';
 
 const SEVERITY_TO_DS_LEVEL = {
@@ -204,9 +204,14 @@ const KubernetesHelmUpgradeRecommendation = ({ accountId, showUpdatedEmptyData =
   };
 
   const triggerRecommendationJob = () => {
-    recommendationApi.createRecommendationJob(accountId, 'helm_chart_upgrade').then(() => {
-      alert('Scan Triggered Successfully, Data will be updated in Sometime');
-    });
+    recommendationApi
+      .createRecommendationJob(accountId, 'helm_chart_upgrade')
+      .then(() => {
+        alert('Scan Triggered Successfully, Data will be updated in Sometime');
+      })
+      .catch((error) => {
+        snackbar.error('Scan not started', { description: error.message });
+      });
   };
 
   return (
@@ -259,15 +264,7 @@ const KubernetesHelmUpgradeRecommendation = ({ accountId, showUpdatedEmptyData =
               <RecommendationJobDetails jobName={'k8s_version_upgrade'} />
               <Divider orientation='vertical' color={'var(--ds-gray-200)'} sx={{ mx: 'var(--ds-space-2)', my: 1 }} />
               <DownloadButton onClick={() => ({ tableId: kubernetesHelmUpgradeTable })} />
-              <DsButton
-                tone='secondary'
-                size='md'
-                composition='icon-only'
-                icon={<RefreshIcon fontSize='small' />}
-                aria-label='Refresh'
-                loading={loading}
-                onClick={() => listHelmUpgradeRecommendation()}
-              />
+              <RefreshButton id='helm-upgrade-refresh' size='md' onRefresh={listHelmUpgradeRecommendation} loading={loading} />
               <DsButton id='triggerRecommendation' tone='primary' size='md' onClick={triggerRecommendationJob}>
                 Generate
               </DsButton>

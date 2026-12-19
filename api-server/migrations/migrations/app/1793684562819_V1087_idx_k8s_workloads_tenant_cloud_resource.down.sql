@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS idx_k8s_workloads_tenant_cloud_resource;

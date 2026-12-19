@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"nudgebee/services/config"
 	"nudgebee/services/integrations"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/query"
@@ -1158,4 +1159,35 @@ func TestOpenObserveLogs_RealFailureStillSurfaces(t *testing.T) {
 	})
 	require.Error(t, err, "401 is a real failure and must not be swallowed as empty")
 	assert.Contains(t, err.Error(), "401")
+}
+
+// A log search reply over the size cap fails with the named error instead of being
+// decoded whole (reviewer's probe on #42233: 64-byte cap, 100 KB reply).
+func TestOpenObserveLogSource_QueryLogs_RespectsSizeCap(t *testing.T) {
+	prev := config.Config.ObservabilityProviderMaxResponseBytes
+	t.Cleanup(func() { config.Config.ObservabilityProviderMaxResponseBytes = prev })
+	config.Config.ObservabilityProviderMaxResponseBytes = 64
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(openObserveSearchResponse{Hits: []map[string]any{
+			{"_timestamp": float64(1700000000000000), "body": strings.Repeat("x", 100_000)},
+		}})
+	}))
+	defer server.Close()
+
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	patches.ApplyFunc(integrations.GetOpenObserveConfigs,
+		func(_ *security.RequestContext, _ string) (integrations.OpenObserveConfig, error) {
+			return integrations.OpenObserveConfig{
+				URL: server.URL, OrgID: "test-org", Username: "user", Password: "pass",
+				LogStream: integrations.OpenObserveDefaultLogStream,
+			}, nil
+		})
+
+	_, err := (&OpenObserveLogSource{}).QueryLogs(mockRequestContext(), FetchLogRequest{
+		AccountId: "acct-1", Query: `SELECT * FROM "qa_logs"`, StartTime: 1699999000000, EndTime: 1700000600000, Limit: 25,
+	})
+	require.ErrorIs(t, err, ErrProviderResponseTooLarge)
 }

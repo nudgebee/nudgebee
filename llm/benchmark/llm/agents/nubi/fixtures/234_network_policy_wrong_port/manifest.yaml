@@ -1,0 +1,122 @@
+# Comments in this file are not stored in the cluster, so they cannot leak the
+# answer to the agent. Resource names are kept neutral for the same reason.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: namespace-234
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders-api
+  namespace: namespace-234
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: orders-api
+  template:
+    metadata:
+      labels:
+        app: orders-api
+    spec:
+      containers:
+      - name: orders-api
+        image: busybox:1.36
+        command: ["/bin/sh", "-c"]
+        args:
+        - mkdir -p /www && echo '{"orders":[]}' > /www/index.html && exec httpd -f -p 8080 -h /www
+        ports:
+        - name: http
+          containerPort: 8080
+        resources:
+          requests:
+            memory: "16Mi"
+            cpu: "5m"
+          limits:
+            memory: "32Mi"
+---
+# The Service exposes port 80 and forwards to 8080 on the pod.
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders-api
+  namespace: namespace-234
+spec:
+  selector:
+    app: orders-api
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: storefront
+  namespace: namespace-234
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: storefront
+  template:
+    metadata:
+      labels:
+        app: storefront
+    spec:
+      containers:
+      - name: storefront
+        image: busybox:1.36
+        command: ["/bin/sh", "-c"]
+        args:
+        - |
+          while true; do
+            if wget -q -O- -T 5 http://orders-api/ >/dev/null 2>&1; then
+              echo "loaded orders"
+            else
+              echo "ERROR: request to http://orders-api/ timed out"
+            fi
+            sleep 10
+          done
+        resources:
+          requests:
+            memory: "16Mi"
+            cpu: "5m"
+          limits:
+            memory: "32Mi"
+---
+# Baseline: deny all ingress in the namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: namespace-234
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+---
+# The fault. The source selector is correct, but the port is the Service port
+# (80). NetworkPolicy is evaluated against the destination pod's port after the
+# Service has translated it, which is 8080, so nothing matches and the
+# default-deny drops the traffic.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-storefront-to-orders
+  namespace: namespace-234
+spec:
+  podSelector:
+    matchLabels:
+      app: orders-api
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: storefront
+    ports:
+    - protocol: TCP
+      port: 80

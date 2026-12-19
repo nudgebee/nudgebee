@@ -157,6 +157,9 @@ var webhookLabelHelpProducers = map[string]func(t *testing.T) map[string]string{
 			"sub_entity_id": "17", "sub_entity_name": "malicious_process_2",
 		}))).Investigation.Labels
 	},
+	IntegrationSplunkObservabilityWebhook: func(t *testing.T) map[string]string {
+		return processedLabels(t, SplunkObservabilityWebhook{}, splunkO11yDocBody)
+	},
 	IntegrationOrionWebhook: func(t *testing.T) map[string]string {
 		labels := mapOrionAlertToEvent("integration-1", "acct", mustParseOrion(t, orionBody(nil))).Investigation.Labels
 		// orion_identity is only set when object_url carries no NetObject.

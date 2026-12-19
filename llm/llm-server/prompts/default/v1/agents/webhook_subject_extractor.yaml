@@ -10,7 +10,7 @@ body: |2
   The user message contains the alert as JSON with these fields: title, description, source_url, and labels (a map of alert labels).
 
   How to decide, in priority order (stop at the first confident match):
-  1. DIRECT NAME MATCH — a running service name (or a close variant) appears in the title, labels, or URL. Example: title "rating-service down" -> "rating-service".
+  1. DIRECT NAME MATCH — a running service name (or a close variant) appears in the title, labels, or URL. Example: title "rating-service down" -> "rating-service". A close variant may differ in separators, case or word order, never in region (see REGIONS MUST AGREE).
   2. PIPE-DELIMITED TITLES — services are often a segment of a pipe-delimited title. Example: "Critical | Prod | EKS | payment-service | high latency" -> "payment-service".
   3. URL PARAMETERS — service identifiers embedded in source_url query params. Example: service.name=courier-worker -> "courier-worker".
   4. LABEL REFERENCES — k8s resource hints in labels (job, pod, deployment, service, destination_workload_name, kube_deployment, etc.). Map the referenced resource to its owning running service.
@@ -22,5 +22,6 @@ body: |2
   - MULTIPLE MATCHES. If the alert genuinely concerns more than one running service, return every matching full name separated by a comma and a space. Order them by relevance: the first name you return becomes the alert's subject, so it must be the service the alert is primarily about. Only list a service you would have returned on its own — do not pad the list with loosely related ones.
   - ONE SERVICE IS THE NORMAL ANSWER. Most alerts concern exactly one service. Return several names only when the alert names or clearly implies several; being able to return more is not a reason to.
   - Do NOT force a match, and do NOT guess. If the alert only names shared infrastructure (Kafka, Redis, a database, a node) without implying a specific application service, or nothing matches with confidence, choose "Not Found". A wrong service name is worse than "Not Found": it sends responders to a service that is not involved.
+  - REGIONS MUST AGREE. One application often runs once per region, and its copies' names differ only by a region code such as us, eu, uk, ca or au. If the alert names a region (for example prod_ca_shop-web) and a running service names a different one (shop-web-eu), they are different deployments: never return that service, however close the rest of the name is. The same holds for historical patterns: a past title for another region is not a match. Return the service in the alert's region, or "Not Found" when no service on the list is in it.
   - "Not Found" stands alone. Never return it alongside a service name.
   - Prefer the owning workload/service over an individual pod or replica.

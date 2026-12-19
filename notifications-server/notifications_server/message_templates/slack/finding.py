@@ -97,6 +97,11 @@ def process_evidences(blocks, data, type_, is_cloud):
     if type_ in {"markdown", "header"}:
         add_text_evidences(blocks, data)
 
+    elif type_ == "html":
+        # A whole HTML document (an alert email as sent) is for the event page only.
+        # Falling through would append the raw string as a block, up to 1 MiB of it.
+        LOG.debug("Skipping html evidence in Slack message")
+
     elif type_ in {"file", "gz"} or "filename" in data:
         LOG.debug("Disabled file log attachments")
         # FindingMessageBuilder.add_log_attachment(evidence, blocks, data, type_)

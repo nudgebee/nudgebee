@@ -4,7 +4,9 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"nudgebee/tickets-server/common"
+	"strings"
 	"sync"
 
 	"github.com/jmoiron/sqlx"
@@ -35,10 +37,12 @@ func newDatabaseManager() (*DatabaseManager, error) {
 		return nil, fmt.Errorf("ServiceDBUrl is not configured")
 	}
 
-	db, err := sqlx.Connect("postgres", dbUrl)
+	db, err := sqlx.Connect("postgres", withFallbackAppName(dbUrl, common.SERVICE_NAME))
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
+	db.SetMaxOpenConns(common.Config.ServiceDBMaxConnection)
+	db.SetMaxIdleConns(common.Config.ServiceDBMinConnection)
 
 	// Test the connection
 	if err := db.Ping(); err != nil {
@@ -78,4 +82,23 @@ func (d *DatabaseManager) Select(dest interface{}, query string, args ...interfa
 // Close closes the database connection
 func (d *DatabaseManager) Close() error {
 	return d.Db.Close()
+}
+
+// withFallbackAppName names this pool's connections in pg_stat_activity
+// (application_name) so connection use can be attributed per service. It is
+// only a fallback: an application_name in the DSN, or PGAPPNAME, wins. It is
+// set on this DSN rather than through PGAPPNAME so the other Postgres
+// connections the process opens (to customer databases) are not tagged.
+func withFallbackAppName(dsn, name string) string {
+	if dsn == "" || strings.Contains(dsn, "fallback_application_name=") {
+		return dsn
+	}
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		return dsn + sep + "fallback_application_name=" + url.QueryEscape(name)
+	}
+	return dsn + " fallback_application_name=" + name
 }

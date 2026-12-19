@@ -1,0 +1,11 @@
+user_prompt: "What is our year-to-date spend per account?"
+expected_output:
+  - |
+    The agent should call spend_forecast with scope=all_accounts and
+    with_ytd=true and present each account's ytd_spend in its billing currency,
+    plus the per-currency total from `totals`, never adding currencies
+    together. Cite [spend_forecast].
+tags:
+  - spend
+  - ytd
+  - finops

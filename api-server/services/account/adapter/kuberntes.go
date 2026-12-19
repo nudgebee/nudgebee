@@ -243,12 +243,12 @@ func generateAgentTaskWithStatus(ctx AccountAdapterContext, recommendation model
 	return taskId, nil
 }
 
-// abandonedScaleParams names the workload an abandoned_resource scale-down
-// targets. The resource row is the workload itself, so its own name and type
+// WorkloadScaleParams names the workload a replica write targets, with a count of
+// 0 for callers to change. The resource row is the workload itself, so its own name and type
 // are the target; the pod-shaped meta keys are read first for rows that carry
 // them. A task without a name or namespace is refused here rather than queued,
 // because the agent rejects it and the resolution then sits In Progress.
-func abandonedScaleParams(resource models.Resource) (map[string]any, error) {
+func WorkloadScaleParams(resource models.Resource) (map[string]any, error) {
 	meta, _ := resource.Meta.Object().(map[string]any)
 	str := func(v any) string {
 		s, _ := v.(string)
@@ -264,7 +264,7 @@ func abandonedScaleParams(resource models.Resource) (map[string]any, error) {
 	}
 	namespace := str(meta["namespace"])
 	if name == "" || namespace == "" {
-		return nil, fmt.Errorf("abandoned_resource: workload name and namespace are required, got name=%q namespace=%q", name, namespace)
+		return nil, fmt.Errorf("replica write: workload name and namespace are required, got name=%q namespace=%q", name, namespace)
 	}
 	return map[string]any{
 		"name":          name,
@@ -283,6 +283,10 @@ type podRightSizingPlan struct {
 	// submitted holds one line per container with the values as they arrived,
 	// logged when the apply goes ahead.
 	submitted []string
+	// applied is the payload without the resources an HPA holds, and withheld says
+	// which those were.
+	applied  map[string]any
+	withheld []WithheldResource
 }
 
 // buildPodRightSizingPlan turns the request into that plan, or returns the
@@ -298,7 +302,12 @@ func buildPodRightSizingPlan(ctx AccountAdapterContext, request ApplyRecommendat
 	resourceMeta["controller"] = lo.FromPtr(request.Resource.Name)
 	containerAnnotations := []map[string]string{}
 	submitted := []string{}
-	for key, value := range request.Data {
+	hold, err := loadHold(ctx, request)
+	if err != nil {
+		return podRightSizingPlan{}, fmt.Errorf("recommendation apply rejected: %w", err)
+	}
+	applied, withheld := withoutHeld(request, hold)
+	for key, value := range applied.Data {
 		resourceData, ok := value.(map[string]any)
 		if !ok {
 			continue
@@ -360,9 +369,17 @@ func buildPodRightSizingPlan(ctx AccountAdapterContext, request ApplyRecommendat
 		allocatedMemLimit := applyMemoryUnit(memAllocated["limit"])
 		allocatedCpuRequest := applyMemoryUnit(cpuAllocated["request"])
 		allocatedCpuLimit := applyMemoryUnit(cpuAllocated["limit"])
+		cpuRequest, cpuLimit, err := keepOmitted(hold, key, "cpu", cpuData, cpuData["request"], cpuData["limit"])
+		if err != nil {
+			return podRightSizingPlan{}, err
+		}
+		memRequest, memLimit, err = keepOmitted(hold, key, "memory", memData, memRequest, memLimit)
+		if err != nil {
+			return podRightSizingPlan{}, err
+		}
 		annotation := map[string]any{
-			"cpu_request":         cpuData["request"],
-			"cpu_limit":           cpuData["limit"],
+			"cpu_request":         cpuRequest,
+			"cpu_limit":           cpuLimit,
 			"prev_cpu_request":    allocatedCpuRequest,
 			"prev_cpu_limit":      allocatedCpuLimit,
 			"memory_request":      memRequest,
@@ -373,8 +390,8 @@ func buildPodRightSizingPlan(ctx AccountAdapterContext, request ApplyRecommendat
 		contianerAnnotation := getAnnotationDict(key, annotation)
 		containerAnnotations = append(containerAnnotations, contianerAnnotation)
 		containers = append(containers, map[string]any{
-			"cpu_limit":      cpuData["limit"],
-			"cpu_request":    cpuData["request"],
+			"cpu_limit":      cpuLimit,
+			"cpu_request":    cpuRequest,
 			"memory_limit":   memLimit,
 			"container_name": key,
 			"memory_request": memRequest,
@@ -385,6 +402,9 @@ func buildPodRightSizingPlan(ctx AccountAdapterContext, request ApplyRecommendat
 	// it continue would create a no-op agent task while the recommendation
 	// goes InProgress and looks resolved. Reject it instead.
 	if len(containers) == 0 {
+		if len(withheld) > 0 {
+			return podRightSizingPlan{}, errAllHeld(hold)
+		}
 		return podRightSizingPlan{}, fmt.Errorf("recommendation apply rejected: payload contains no container resource changes")
 	}
 	// Reject a physically implausible apply (e.g. a value mangled by a unit
@@ -415,13 +435,18 @@ func buildPodRightSizingPlan(ctx AccountAdapterContext, request ApplyRecommendat
 		containers:           containers,
 		containerAnnotations: containerAnnotations,
 		submitted:            submitted,
+		applied:              applied.Data,
+		withheld:             withheld,
 	}, nil
 }
 
 // PrecheckApply reports a refusal the adapter can see before anything is
-// recorded or queued. Only a pod_right_sizing apply has such refusals today;
-// every other rule passes straight through.
+// recorded or queued. A pod_right_sizing apply and a replica write have such
+// refusals; every other rule passes straight through.
 func (k *kuberntesAdapter) PrecheckApply(ctx AccountAdapterContext, request ApplyRecommendationRequest) error {
+	if err := refuseAgentReplicaWrite(ctx, request); err != nil {
+		return err
+	}
 	if request.Recommendation.RuleName != "pod_right_sizing" {
 		return nil
 	}
@@ -430,13 +455,16 @@ func (k *kuberntesAdapter) PrecheckApply(ctx AccountAdapterContext, request Appl
 }
 
 func (k *kuberntesAdapter) ApplyRecommendation(ctx AccountAdapterContext, request ApplyRecommendationRequest, existingRecommendations []models.RecommendationResolution, recommendResolutionId string) (ApplyRecommendationResponse, error) {
+	if err := refuseAgentReplicaWrite(ctx, request); err != nil {
+		return ApplyRecommendationResponse{}, err
+	}
 	recommendationSource := "recommendation"
 	if request.ProviderConfig["recommendation_source"] != nil {
 		recommendationSource = request.ProviderConfig["recommendation_source"].(string)
 	}
 	switch {
 	case request.Recommendation.Category == "RightSizing" && request.Recommendation.RuleName == "abandoned_resource":
-		params, err := abandonedScaleParams(request.Resource)
+		params, err := WorkloadScaleParams(request.Resource)
 		if err != nil {
 			return ApplyRecommendationResponse{}, err
 		}
@@ -505,11 +533,12 @@ func (k *kuberntesAdapter) ApplyRecommendation(ctx AccountAdapterContext, reques
 			logger := ctx.GetLogger()
 			go runInPlaceRightsizing(logger, accountId, taskId, kind, name, ns, containers)
 			return ApplyRecommendationResponse{
-				Data:                     request.Data,
+				Data:                     plan.applied,
 				Status:                   RecommendationResolutionStatusInProgress,
 				ResolutionType:           RecommendationResolutionTypeDeploymentChange,
 				ResolutionTypeRefrenceId: taskId,
-				StatusMessage:            "Applying in-place (no restart)",
+				StatusMessage:            withheldMessage(plan.withheld, "Applying in-place (no restart)"),
+				Withheld:                 plan.withheld,
 			}, nil
 		}
 
@@ -518,10 +547,12 @@ func (k *kuberntesAdapter) ApplyRecommendation(ctx AccountAdapterContext, reques
 			return ApplyRecommendationResponse{}, fmt.Errorf("failed to generate agent task: %w", err)
 		}
 		return ApplyRecommendationResponse{
-			Data:                     request.Data,
+			Data:                     plan.applied,
 			Status:                   RecommendationResolutionStatusInProgress,
 			ResolutionType:           RecommendationResolutionTypeDeploymentChange,
 			ResolutionTypeRefrenceId: taskId,
+			StatusMessage:            withheldMessage(plan.withheld, ""),
+			Withheld:                 plan.withheld,
 		}, nil
 
 	case request.Recommendation.Category == "RightSizing" && request.Recommendation.RuleName == "unused_pvc":
@@ -664,22 +695,49 @@ func (k *kuberntesAdapter) GetRecommendationResolutionStatus(ctx AccountAdapterC
 	if messagePtr != nil {
 		message = *messagePtr
 	}
-	resolutionStatus := RecommendationResolutionStatusInProgress
-	switch status {
-	case "COMPLETED":
-		resolutionStatus = RecommendationResolutionStatusSuccess
-		message = "Recommendation applied successfully"
-	case "FAILED":
-		resolutionStatus = RecommendationResolutionStatusFailed
-		message = agentFailureMessage(message)
-	case "TODO":
-		resolutionStatus = RecommendationResolutionStatusInProgress
-	}
-
+	resolutionStatus, message := agentTaskResolution(status, message)
 	return GetRecommendationResolutionStatusResponse{
 		Status:        resolutionStatus,
 		StatusMessage: message,
 	}, nil
+}
+
+// agentTaskResolution maps an agent_task status (and its stored response) to the
+// recommendation resolution status and the message shown for it. Any status not
+// listed (TODO, PROCESSING) is still in progress.
+func agentTaskResolution(status, message string) (RecommendationResolutionStatus, string) {
+	switch status {
+	case "COMPLETED":
+		return RecommendationResolutionStatusSuccess, "Recommendation applied successfully"
+	case "FAILED":
+		return RecommendationResolutionStatusFailed, agentFailureMessage(message)
+	case "TIMEOUT":
+		// Written by the cleanup job when the agent never picked the task up or never
+		// reported back. Without this case the task read as in progress forever.
+		if agentTaskTimedOutAfterPickup(message) {
+			return RecommendationResolutionStatusFailed, agentTaskNoReportMessage
+		}
+		return RecommendationResolutionStatusFailed, agentTaskNotPickedUpMessage
+	}
+	return RecommendationResolutionStatusInProgress, message
+}
+
+// Messages for an agent task that timed out (status TIMEOUT). The cleanup job marks
+// a task the agent had already picked up with timed_out_after_pickup: that change
+// may have been applied, and a late report from the agent still settles it
+// (SettleLateAgentReports). One never picked up was not applied.
+const (
+	agentTaskNotPickedUpMessage = "The cluster agent did not pick up this change in time, so it was not applied. Check that the agent is connected, then try again."
+	agentTaskNoReportMessage    = "The cluster agent started applying this change but did not report back in time. Check whether it was applied before retrying; if the agent reports later, this status updates on its own."
+)
+
+// agentTaskTimedOutAfterPickup reports whether a TIMEOUT task's response carries
+// the cleanup job's timed_out_after_pickup marker.
+func agentTaskTimedOutAfterPickup(response string) bool {
+	var parsed struct {
+		TimedOutAfterPickup bool `json:"timed_out_after_pickup"`
+	}
+	return json.Unmarshal([]byte(response), &parsed) == nil && parsed.TimedOutAfterPickup
 }
 
 // agentFailureMessage returns the reason out of a failed agent task's response. The agent answers

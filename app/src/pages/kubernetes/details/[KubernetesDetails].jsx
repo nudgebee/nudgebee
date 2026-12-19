@@ -155,6 +155,8 @@ import apiRecommendations from '@api1/recommendation';
 import { EmptyState } from '@ui/EmptyState';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { isCloudProvider, isSelfHostedProvider } from '@components/overview/providers';
+import { setTenantSwitchRedirectTarget } from '@lib/tenantSwitch';
+import { withAccountGuard } from '@shared/AccountGuard';
 
 const KubernetesLogs = dynamic(() => import('@components/k8s/details/KubernetesLogs'), {
   ssr: false,
@@ -417,6 +419,16 @@ const KubernetesDetails = () => {
       router.replace(`/cloud-account/details/${kubeId}#summary`);
     }
   }, [kubeId, selectedCluster, router]);
+
+  // This page's own canonical URL — set explicitly from the known path
+  // segment rather than left to be read from window.location at
+  // tenant-switch time. See @lib/tenantSwitch.
+  useEffect(() => {
+    if (!kubeId) return undefined;
+    const hash = window.location.hash;
+    setTenantSwitchRedirectTarget(`/kubernetes/details/${kubeId}${hash}`);
+    return () => setTenantSwitchRedirectTarget(null);
+  }, [kubeId]);
 
   const [clusterSummary, setClusterSummary] = useState({});
   const [selectedTab, setSelectedTab] = useState(null);
@@ -1379,4 +1391,4 @@ const KubernetesDetails = () => {
   );
 };
 
-export default KubernetesDetails;
+export default withAccountGuard(KubernetesDetails, { hideContent: true, getAccountId: (query) => query.KubernetesDetails });

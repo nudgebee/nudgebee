@@ -30,6 +30,7 @@ import MoreVertIcon from '@mui/icons-material/MoreVert';
 import ConfirmationNumberOutlinedIcon from '@mui/icons-material/ConfirmationNumberOutlined';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import { ScanRefreshButton } from './ScanRefreshButton';
+import RefreshButton from '@shared/buttons/RefreshButton';
 
 const BEST_PRACTICES_HEADER = [
   { name: 'Name', width: '10%' },
@@ -489,6 +490,7 @@ const KubernetesBestPractices = ({ enabledSummary = true, enabledFilters = true,
                   />
                 }
               />
+              {!isOptimisePage && <RefreshButton id='bp-refresh' onRefresh={listBestPracticesRecommendations} loading={loading} />}
             </>
           }
         >

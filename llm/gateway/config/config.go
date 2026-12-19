@@ -175,6 +175,10 @@ type Configuration struct {
 	// call, so parallel requests can't overrun a cap. Off = refuse only once at cap.
 	QuotaHolds bool `mapstructure:"gateway_quota_holds"`
 
+	// CostLimitFailOpen: allow requests through a cost limit while Redis is unreachable.
+	// Off (default) refuses them with 503, so an outage can't bypass a spend cap.
+	CostLimitFailOpen bool `mapstructure:"gateway_cost_limit_fail_open"`
+
 	// Routing. Path to a JSON routing-rules config file (global/default rules);
 	// empty = passthrough only. Per-tenant rules come from the metastore table
 	// llm_gateway_routing_rules, refreshed every RoutingRefreshSeconds.
@@ -211,7 +215,7 @@ var keyDefaults = map[string]any{
 	"gateway_huggingface_api_key":           "",
 	"gateway_allow_private_endpoints":       false,
 	"gateway_db_url":                        "",
-	"gateway_db_max_connections":            20,
+	"gateway_db_max_connections":            5, // per pod, HPA up to 20 pods; see "Postgres connection budget" in docs/sizing-and-tiers.md
 	"gateway_db_min_connections":            2,
 	"gateway_db_idle_minutes":               5,
 	"gateway_metering_sink":                 SinkPostgres,
@@ -247,6 +251,7 @@ var keyDefaults = map[string]any{
 	"gateway_default_user_cost_limit":       0.0,   // per-user cost guardrail; 0 = disabled
 	"gateway_default_user_cost_period":      "day", // minute|hour|day|month
 	"gateway_quota_holds":                   true,
+	"gateway_cost_limit_fail_open":          false,
 	"gateway_egress_filter_mode":            "", // off|detect|enforce|redact (outbound secret scan)
 	"gateway_capture_body":                  false,
 	"gateway_body_max_bytes":                1048576, // 1 MiB per body
@@ -258,8 +263,12 @@ var keyDefaults = map[string]any{
 
 	"otel_exporter_otlp_traces_endpoint":  "",
 	"otel_exporter_otlp_metrics_endpoint": "",
-	"otel_grpc_timeout_seconds":           10,
-	"otel_grpc_max_msg_size":              16777216,
+	// Shared keys in every service's env secret; llm-server reads the same
+	// pair. Used as the fallback for the per-signal keys above.
+	"otel_exporter":               "",
+	"otel_exporter_otlp_endpoint": "",
+	"otel_grpc_timeout_seconds":   10,
+	"otel_grpc_max_msg_size":      16777216,
 
 	"gateway_upstream_max_retries":              2, // 0 = off; clamped 0..5
 	"gateway_upstream_retry_backoff_initial_ms": 1000,
@@ -291,5 +300,25 @@ func init() {
 	if err := viper.Unmarshal(&Config); err != nil {
 		fmt.Fprintf(os.Stderr, "config: failed to unmarshal configuration: %v\n", err)
 		os.Exit(1)
+	}
+	applyOtelFallback(&Config, viper.GetString("otel_exporter"), viper.GetString("otel_exporter_otlp_endpoint"))
+}
+
+// applyOtelFallback fills the traces/metrics exporters and endpoints from the shared
+// OTEL_EXPORTER / OTEL_EXPORTER_OTLP_ENDPOINT keys when the gateway-specific ones are
+// unset, as llm-server does. The deployed env secret carries only the shared keys, so
+// without this the gateway exported neither traces nor metrics (#43346).
+func applyOtelFallback(c *Configuration, exporter, endpoint string) {
+	if c.OtelTracesExporter == "" {
+		c.OtelTracesExporter = exporter
+	}
+	if c.OtelMetricsExporter == "" {
+		c.OtelMetricsExporter = exporter
+	}
+	if c.OtelExporterOtlpTracesEndpoint == "" {
+		c.OtelExporterOtlpTracesEndpoint = endpoint
+	}
+	if c.OtelExporterOtlpMetricsEndpoint == "" {
+		c.OtelExporterOtlpMetricsEndpoint = endpoint
 	}
 }

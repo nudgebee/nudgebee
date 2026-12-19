@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	agentcore "nudgebee/llm/agents/core"
 	"nudgebee/llm/audit"
 	"nudgebee/llm/cloud"
 	"nudgebee/llm/common"
@@ -92,6 +93,19 @@ func handleWorkspaceFiles(c *gin.Context, tracer trace.Tracer, meter metric.Mete
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, common.ErrorActionBadRequest(err.Error()))
 		return
+	}
+
+	// A workspace token's own conversation is the run that holds the token. A
+	// gateway action already runs as the person (extractWorkspacePayloadAndContext).
+	if conversationId, _ := payload["conversation_id"].(string); conversationId != "" && conversationId != c.GetString("workspace_conversation_id") {
+		if err := agentcore.RequireConversationVisible(ctx.GetSecurityContext(), conversationId); err != nil {
+			if errors.Is(err, agentcore.ErrConversationNotFound) {
+				c.JSON(http.StatusNotFound, common.ErrorActionBadRequest(err.Error()))
+			} else {
+				c.JSON(http.StatusInternalServerError, common.ErrorActionInternal(err.Error()))
+			}
+			return
+		}
 	}
 
 	switch actionName {

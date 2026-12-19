@@ -218,9 +218,10 @@ func TestOutlookLine(t *testing.T) {
 			not:  []string{"Likely", "Yes"},
 		},
 		{
-			// #44095: Alertmanager re-sent a still-firing alert; every re-send is an event with the alert's start.
+			// #44095: Alertmanager re-sent a still-firing alert; every re-send is an event with the alert's start. Read
+			// through readFiringHistory, the investigation's path, which collapses the re-sends before counting.
 			name: "one firing re-sent is not called the first of its re-sends",
-			h:    readFirings(firingsAt(10, 10, 10), now),
+			h:    readFiringHistory([]events.Firing{{StartsAt: outlookAt(10)}, {StartsAt: outlookAt(10)}, {StartsAt: outlookAt(10)}}, now),
 			want: []string{"Not known.", "This is the only firing on this workload in 30 days: it started Oct 20 10:00 UTC and has been sent 3 times."},
 			not:  []string{"first firing"},
 		},
@@ -269,6 +270,183 @@ func TestOutlookLine(t *testing.T) {
 			}
 		})
 	}
+}
+
+// firingRows are firings from "MM-DD hh:mm:ss" pairs in 2026 UTC, an empty end
+// for one still open.
+func firingRows(t *testing.T, rows ...[2]string) []events.Firing {
+	t.Helper()
+	at := func(s string) time.Time {
+		v, err := time.Parse("2006 01-02 15:04:05", "2026 "+s)
+		require.NoError(t, err)
+		return v
+	}
+	out := make([]events.Firing, len(rows))
+	for i, r := range rows {
+		out[i].StartsAt = at(r[0])
+		if r[1] != "" {
+			end := at(r[1])
+			out[i].EndsAt = &end
+		}
+	}
+	return out
+}
+
+// cycling is n firings from start, each open for open then closed for closed;
+// the latest still open.
+func cycling(start time.Time, open, closed time.Duration, n int) []events.Firing {
+	out := make([]events.Firing, n)
+	for i := range out {
+		out[i].StartsAt = start.Add(time.Duration(i) * (open + closed))
+		if i < n-1 {
+			end := out[i].StartsAt.Add(open)
+			out[i].EndsAt = &end
+		}
+	}
+	return out
+}
+
+// shippingQuotes is KubePodCrashLooping on demo/shipping-quotes on dev, the 30
+// days up to its firing at Nov 13 07:36:31 (event a57b82c0). The pod crash
+// looped without a break from Nov 5 15:00; the alert closed for a few minutes
+// at a time. The firings before Nov 5 15:21 were an earlier copy of the
+// Deployment.
+var shippingQuotes = [][2]string{
+	{"11-04 17:25:00", "11-04 17:30:03"}, {"11-04 17:35:00", "11-04 17:40:04"}, {"11-04 18:35:01", "11-04 18:36:11"},
+	{"11-05 10:09:46", "11-05 10:14:51"}, {"11-05 14:03:30", "11-05 14:33:35"}, {"11-05 14:38:30", "11-05 14:43:32"},
+	{"11-05 15:21:31", "11-05 15:26:32"}, {"11-05 15:31:30", "11-05 16:36:31"}, {"11-05 16:41:30", "11-05 17:01:33"},
+	{"11-05 17:11:30", "11-07 08:01:33"}, {"11-07 08:06:31", "11-11 08:06:35"}, {"11-11 08:26:15", "11-11 14:31:18"},
+	{"11-11 14:36:16", "11-11 18:31:18"}, {"11-11 18:36:16", "11-11 20:31:21"}, {"11-11 20:36:16", "11-12 01:31:17"},
+	{"11-12 01:36:16", "11-12 08:11:17"}, {"11-12 08:28:16", "11-12 09:33:20"}, {"11-12 09:38:15", "11-12 10:28:21"},
+	{"11-12 10:43:15", "11-12 10:58:17"}, {"11-12 11:18:15", "11-12 11:28:17"}, {"11-12 11:33:16", "11-12 13:58:21"},
+	{"11-12 14:03:15", "11-12 14:23:17"}, {"11-12 14:28:15", "11-12 14:33:16"}, {"11-12 14:43:16", "11-12 15:03:18"},
+	{"11-12 15:08:16", "11-12 15:13:17"}, {"11-12 15:18:16", "11-12 18:08:22"}, {"11-12 18:23:46", "11-12 20:33:48"},
+	{"11-12 20:38:45", "11-13 00:18:47"}, {"11-13 00:31:30", "11-13 00:36:32"}, {"11-13 00:41:30", "11-13 03:31:34"},
+	{"11-13 03:36:31", "11-13 07:01:34"}, {"11-13 07:06:31", "11-13 07:31:45"}, {"11-13 07:36:31", ""},
+}
+
+func TestReadFiringHistoryOpenRun(t *testing.T) {
+	investigated := time.Date(2026, 11, 13, 7, 39, 0, 0, time.UTC)
+	base := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	withoutEnds := func(fs []events.Firing) []events.Firing {
+		out := slices.Clone(fs)
+		for i := range out {
+			out[i].EndsAt = nil
+		}
+		return out
+	}
+	tests := []struct {
+		name    string
+		firings []events.Firing
+		now     time.Time
+		pattern firingPattern
+		check   func(t *testing.T, h firingHistory)
+	}{
+		{
+			name: "a crash loop the alert kept closing and re-opening on has not cleared", firings: firingRows(t, shippingQuotes...), now: investigated, pattern: firingOpen,
+			check: func(t *testing.T, h firingHistory) {
+				assert.Equal(t, time.Date(2026, 11, 5, 15, 21, 31, 0, time.UTC), h.open.since, "the 38-minute close before it ends the run")
+				assert.False(t, h.open.atLeast)
+				assert.Equal(t, 27, h.count)
+				assert.Equal(t, 19*time.Minute+58*time.Second, h.open.longest)
+				assert.Equal(t, "5 min", closedSpan(h.open.usualClosed))
+			},
+		},
+		{
+			name: "without end times it reads as before: bursts", firings: withoutEnds(firingRows(t, shippingQuotes...)), now: investigated, pattern: firingBurst,
+			check: func(t *testing.T, h firingHistory) {
+				assert.Equal(t, "3.9 hours, 3.1 hours, 3.5 hours, 30 min", firingGaps(h.gaps))
+			},
+		},
+		{
+			name: "re-sends of one firing are one firing, ending at the latest end", now: base.Add(8 * time.Hour), pattern: firingOpen,
+			firings: func() []events.Firing {
+				fs := cycling(base, 2*time.Hour, 5*time.Minute, 4)
+				early := fs[1]
+				end := fs[1].EndsAt.Add(-time.Hour) // alone, this end would leave a 65-minute close
+				early.EndsAt = &end
+				return slices.Insert(fs, 1, early)
+			}(),
+			check: func(t *testing.T, h firingHistory) {
+				assert.Equal(t, 4, h.count)
+				assert.Equal(t, 5*time.Minute, h.open.longest)
+			},
+		},
+		{
+			name: "a re-send still open leaves its firing open, which ends the run", now: base.Add(8 * time.Hour), pattern: firingRegular,
+			firings: func() []events.Firing {
+				fs := cycling(base, 2*time.Hour, 5*time.Minute, 4)
+				resent := fs[1]
+				resent.EndsAt = nil
+				return slices.Insert(fs, 1, resent)
+			}(),
+		},
+		{
+			name: "firings that overlap end the run", now: base.Add(8 * time.Hour), pattern: firingRegular,
+			firings: func() []events.Firing {
+				fs := cycling(base, 2*time.Hour, 5*time.Minute, 4)
+				end := fs[2].StartsAt.Add(time.Minute) // the second ends after the third starts
+				fs[1].EndsAt = &end
+				return fs
+			}(),
+		},
+		{
+			name: "an earlier firing still open ends the run", now: base.Add(8 * time.Hour), pattern: firingRegular,
+			firings: func() []events.Firing {
+				fs := cycling(base, 2*time.Hour, 5*time.Minute, 4)
+				fs[1].EndsAt = nil
+				return fs
+			}(),
+		},
+		{
+			name: "closed more than a tenth of the time is not a run", firings: cycling(base, 5*time.Minute, 25*time.Minute, 20), now: base.Add(10 * time.Hour),
+			check: func(t *testing.T, h firingHistory) { assert.NotEqual(t, firingOpen, h.pattern) },
+		},
+		{
+			name: "under 6 hours is not a run", firings: cycling(base, 30*time.Minute, 5*time.Minute, 6), now: base.Add(4 * time.Hour),
+			check: func(t *testing.T, h firingHistory) { assert.NotEqual(t, firingOpen, h.pattern) },
+		},
+		{
+			name: "closed for longer than the re-open gap: it cleared", now: base.Add(8*time.Hour + 6*time.Hour + 20*time.Minute + 31*time.Minute), pattern: firingRegular,
+			firings: func() []events.Firing {
+				fs := cycling(base, 2*time.Hour, 5*time.Minute, 4)
+				end := fs[3].StartsAt.Add(2 * time.Hour)
+				fs[3].EndsAt = &end
+				return fs
+			}(),
+		},
+		{
+			name: "a run that reaches the oldest firing read may have started earlier", firings: cycling(base, 2*time.Hour, 5*time.Minute, 4), now: base.Add(7 * time.Hour), pattern: firingOpen,
+			check: func(t *testing.T, h firingHistory) {
+				assert.True(t, h.open.atLeast)
+				assert.Equal(t, base, h.open.since)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := readFiringHistory(tt.firings, tt.now)
+			if tt.pattern != "" {
+				assert.Equal(t, tt.pattern, h.pattern)
+			}
+			if tt.check != nil {
+				tt.check(t, h)
+			}
+		})
+	}
+}
+
+func TestOutlookLineOpenRun(t *testing.T) {
+	now := time.Date(2026, 11, 13, 7, 39, 0, 0, time.UTC)
+	h := readFiringHistory(firingRows(t, shippingQuotes...), now)
+	got := outlookLine(h, nil, now)
+	assert.Equal(t, "- **Will it happen again:** Yes. It has not cleared since Nov 5 15:21 UTC: each time it closed it re-opened within 20 min (usually 5 min). (as of Nov 13 07:39 UTC)", got)
+
+	h.open.atLeast, h.open.longest, h.open.usualClosed = true, 40*time.Second, 20*time.Second
+	got = outlookLine(h, &memoryHeadroom{container: "api", limitMiB: 128, currentPct: 30}, now)
+	assert.Contains(t, got, "Yes. Container api's hourly memory peaks are at 30% of its 128 MiB limit")
+	assert.Contains(t, got, "It has not cleared since at least Nov 5 15:21 UTC: each time it closed it re-opened within a minute.")
+	assert.NotContains(t, got, "usually")
 }
 
 func TestWithOutlookLine(t *testing.T) {

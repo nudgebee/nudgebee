@@ -113,7 +113,9 @@ func WSHandler(
 			c.JSON(http.StatusInternalServerError, utils.BuildError(500, "invalid agent response"))
 			return
 		}
-		_, err = c.Writer.Write([]byte(ar.Data))
+		// WriteString, not Write([]byte(ar.Data)): the conversion would copy
+		// the whole reply once more.
+		_, err = c.Writer.WriteString(ar.Data)
 		if err != nil {
 			logger.Error("failed to write response body", "request_id", reqID, "error", err)
 			c.JSON(http.StatusInternalServerError, utils.BuildError(500, "failed to send response"))

@@ -1,0 +1,165 @@
+# orders-db: Postgres whose WAL archive target was dropped from the pod spec. The
+# archive_command still copies to /wal-archive, which no longer exists, so every WAL
+# segment is kept in pg_wal and the data volume fills at the rate order-service writes.
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders-db
+  labels:
+    app: orders-db
+    app.kubernetes.io/part-of: orders
+spec:
+  clusterIP: None
+  selector:
+    app: orders-db
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: orders-db
+  labels:
+    app: orders-db
+    app.kubernetes.io/part-of: orders
+spec:
+  serviceName: orders-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: orders-db
+  template:
+    metadata:
+      labels:
+        app: orders-db
+        app.kubernetes.io/part-of: orders
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:16.4
+          args:
+            - -c
+            - shared_buffers=128MB
+            - -c
+            - max_wal_size=1GB
+            - -c
+            - checkpoint_timeout=15min
+            - -c
+            - archive_mode=on
+            - -c
+            - archive_command=test ! -f /wal-archive/%f && cp %p /wal-archive/%f
+          env:
+            - name: POSTGRES_DB
+              value: orders
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: orders-db-credentials
+                  key: password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: postgres
+              containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-d", "orders"]
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app: orders-db
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi
+---
+# order-service: steady order traffic into orders-db, busy afternoons and quiet nights
+# (UTC), steered to ~1300 MiB of WAL a day: about 13% of the 10Gi volume per day.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service
+  labels:
+    app: order-service
+    app.kubernetes.io/part-of: orders
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: order-service
+  template:
+    metadata:
+      labels:
+        app: order-service
+        app.kubernetes.io/part-of: orders
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: order-service
+          image: postgres:16.4
+          command: ["sh", "/app/order-traffic.sh"]
+          env:
+            - name: PGHOST
+              value: orders-db
+            - name: PGUSER
+              value: postgres
+            - name: PGDATABASE
+              value: orders
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: orders-db-credentials
+                  key: password
+            - name: TARGET_WAL_MIB_PER_DAY
+              value: "1300"
+            - name: START_TPS
+              value: "20"
+            - name: PAUSE_AT_DISK_PCT
+              value: "93"
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: app
+              mountPath: /app
+      volumes:
+        - name: app
+          configMap:
+            name: order-service-app

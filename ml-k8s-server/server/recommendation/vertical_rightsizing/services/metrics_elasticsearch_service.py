@@ -210,14 +210,10 @@ class ElasticsearchMetricsService(MetricsService):
             "count": {"value_count": {"field": CONTAINER_MEMORY_WORKINGSET}},
         }
 
-        try:
-            cpu_data, mem_data = await asyncio.gather(
-                self._async_search(self._per_pod_body(object, period, CONTAINER_CPU_NANOCORES, cpu_aggs)),
-                self._async_search(self._per_pod_body(object, period, CONTAINER_MEMORY_WORKINGSET, mem_aggs)),
-            )
-        except Exception as e:
-            logger.error(f"Elasticsearch rightsizing query failed for {object}: {e}")
-            return {key: {} for key in strategy.metrics}
+        cpu_data, mem_data = await asyncio.gather(
+            self._async_search(self._per_pod_body(object, period, CONTAINER_CPU_NANOCORES, cpu_aggs)),
+            self._async_search(self._per_pod_body(object, period, CONTAINER_MEMORY_WORKINGSET, mem_aggs)),
+        )
 
         cpu_pods = pod_aggregates(cpu_data)
         mem_pods = pod_aggregates(mem_data)

@@ -23,6 +23,7 @@ from flask import Flask
 from server.anomaly.anomaly_algo import get_anomaly_algo
 from server.anomaly.anomaly_algo.abstract import AnomalyType, get_metric_spec
 from server.controllers.anomaly import app as anomaly_blueprint
+from server.metrics.api_server_metrics import ApiServerMetricsError
 from server.metrics.prometheus_queries import MetricsInput
 from tests.anomaly.conftest import AlgorithmFactory
 
@@ -558,3 +559,45 @@ def test_detect_endpoint_passes_tenant_to_fetch_metrics(mock_fetch, client, synt
 
     assert resp.status_code == 200, resp.get_data(as_text=True)
     assert mock_fetch.call_args.kwargs["tenant_id"] == tenant
+
+
+# --- 7. A failed read, through the real fetch_metrics -------------------------------------
+
+
+@patch("server.metrics.prometheus_metrics._entries_for", side_effect=ApiServerMetricsError("api-server said 500", 500))
+def test_anomaly_endpoint_skips_the_run_when_the_read_fails(_entries, client):
+    # api-server reads a 500 here as "no anomalies" anyway, so a 500 buys only a traceback.
+    resp = client.post(
+        "/anomaly",
+        json={
+            "namespace": "test-ns",
+            "deployment": "test-dep",
+            "tenant": str(uuid.uuid4()),
+            "account": str(uuid.uuid4()),
+            "type": "memory",
+            "evaluation_period": 60,
+            "algo": "ZSCORE",
+        },
+    )
+
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    assert resp.get_json() == []
+
+
+@patch("server.metrics.prometheus_metrics._entries_for", side_effect=ApiServerMetricsError("api-server said 500", 500))
+def test_detect_endpoint_fails_when_the_read_fails(_entries, client):
+    # The event-rule enricher reads [] as "checked, nothing anomalous", so a failed read
+    # has to stay an error on this route.
+    resp = client.post(
+        "/anomaly/detect",
+        json={
+            "account": str(uuid.uuid4()),
+            "tenant": str(uuid.uuid4()),
+            "query": "container_memory_working_set_bytes{ __CLUSTER__ }",
+            "analysis_start_time": "2026-09-11T10:00:00Z",
+            "analysis_end_time": "2026-09-11T11:00:00Z",
+            "historical_window_hours": 24,
+        },
+    )
+
+    assert resp.status_code == 500

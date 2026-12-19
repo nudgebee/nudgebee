@@ -50,11 +50,11 @@ func TestTryFailoverUnary_NoAttemptWhenIneligible(t *testing.T) {
 
 	// Not retryable, even with a fallback configured.
 	rm := &reqMeta{decision: routing.Decision{RequestedProvider: "anthropic", Fallbacks: []routing.Endpoint{{Provider: "gemini", Model: "g"}}}}
-	assert.False(t, h.tryFailoverUnary(c, bctx, rm, 400))
+	assert.False(t, h.tryFailoverUnary(c, bctx, rm, schemas.Anthropic, 400))
 
 	// Retryable, but no fallbacks configured.
 	rm = &reqMeta{decision: routing.Decision{RequestedProvider: "anthropic"}}
-	assert.False(t, h.tryFailoverUnary(c, bctx, rm, 429))
+	assert.False(t, h.tryFailoverUnary(c, bctx, rm, schemas.Anthropic, 429))
 
 	assert.Empty(t, sink.Events(), "an ineligible failover must not meter anything")
 }
@@ -85,7 +85,7 @@ func TestTryFailoverUnary_AllFallbacksFailNoWrite(t *testing.T) {
 	// The single fallback dispatches to an unconfigured provider and fails; failover
 	// returns false so the caller surfaces the original primary error. A failed
 	// attempt writes nothing and meters nothing (only a served fallback would).
-	assert.False(t, h.tryFailoverUnary(c, bctx, rm, 429))
+	assert.False(t, h.tryFailoverUnary(c, bctx, rm, schemas.Anthropic, 429))
 	assert.Empty(t, rec.Body.String(), "a failed fallback attempt must not write a response")
 	assert.Empty(t, sink.Events(), "a failed fallback attempt must not meter")
 }

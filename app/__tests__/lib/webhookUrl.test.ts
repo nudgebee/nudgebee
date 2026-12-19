@@ -1,5 +1,27 @@
 import { load } from 'js-yaml';
-import { buildAlertmanagerReceiverSnippet, buildScienceLogicSnippet, buildWebhookBaseUrl, buildWebhookUrl, getWebhookToken } from '@lib/webhookUrl';
+import {
+  buildAlertmanagerReceiverSnippet,
+  buildHeaderAuthValue,
+  buildScienceLogicSnippet,
+  buildWebhookBaseUrl,
+  buildWebhookUrl,
+  getWebhookToken,
+} from '@lib/webhookUrl';
+
+describe('buildHeaderAuthValue', () => {
+  it('gives the bare token to a sender with its own Bearer field', () => {
+    expect(buildHeaderAuthValue('token', 'tok')).toBe('tok');
+  });
+
+  it('gives the Authorization header value', () => {
+    expect(buildHeaderAuthValue('header', 'tok')).toBe('Bearer tok');
+  });
+
+  // Datadog's Custom Headers box takes a JSON object.
+  it('gives a JSON headers object that parses back to the Authorization header', () => {
+    expect(JSON.parse(buildHeaderAuthValue('json', 'to"k'))).toEqual({ Authorization: 'Bearer to"k' });
+  });
+});
 
 describe('getWebhookToken', () => {
   it('returns the token value from the config-values array', () => {
@@ -36,6 +58,7 @@ describe('buildWebhookUrl', () => {
     ['newrelic_webhook', 'newrelic'],
     ['dynatrace_webhook', 'dynatrace'],
     ['splunk_webhook', 'splunk'],
+    ['splunk_observability_webhook', 'splunk-observability'],
     ['grafana_webhook', 'grafana'],
     ['solarwinds_webhook', 'solarwinds'],
     ['elasticsearch_webhook', 'elasticsearch'],

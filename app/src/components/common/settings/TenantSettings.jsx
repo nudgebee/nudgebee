@@ -193,7 +193,7 @@ const featureRecommendedContent = (baseTitle, assistantName) => ({
     why: 'Analysis is most useful during the incident, in the place the incident is being run. The trade-off is channel volume.',
   },
   AI_COST_REPORT: {
-    description: 'A daily and month-to-date digest of your AI and LLM spend, delivered to Slack and shown on the Accounts tab.',
+    description: 'A daily and month-to-date digest of your AI and LLM spend, delivered to Slack and shown on the Cost Report tab of LLM Analyser.',
     whenToTurnOn: 'Someone owns the AI budget and wants the number without opening the dashboard.',
     why: `Model usage is the one ${baseTitle} cost that moves with how much you use it. The digest makes that visible daily rather than at invoice time.`,
   },
@@ -245,7 +245,7 @@ const FEATURE_TABLE_HEADERS = [
 // Where a flag surfaces once it's on: `route` for a plain in-app path, or `path`/`reason` when it needs context this modal doesn't have.
 const FEATURE_NAVIGATION = {
   LLM_ANALYSER: { route: '/optimise#llm-analyser' },
-  AI_COST_REPORT: { route: '/optimise#llm-analyser' },
+  AI_COST_REPORT: { route: '/optimise#llm-analyser/cost-report' },
   CUSTOM_ROLES: { route: '/user-management#access-users/roles' },
   WORKER_BEES: { route: '/bees' },
   CHANNEL_AWARENESS: { route: '/user-management#integrations' },
@@ -804,7 +804,7 @@ const TenantSettings = () => {
       // Search only the description actually shown in the row (buildFeatureRow uses the same fallback) --
       // matching the other one too would filter rows in on text nobody can see.
       const displayedDescription = content?.description || f.description;
-      const extra = [f.value, displayedDescription, f.category_label].filter(Boolean).join(' ').toLowerCase();
+      const extra = [f.value, displayedDescription].filter(Boolean).join(' ').toLowerCase();
       const full = extra ? `${label} ${extra}` : label;
       const rank = rankFeatureSearchMatch(label, full, query, queryTokens);
       if (rank !== null) {
@@ -1060,7 +1060,7 @@ const TenantSettings = () => {
                       size='sm'
                       value={featureSearch}
                       onChange={setFeatureSearch}
-                      placeholder='Search feature flags...'
+                      placeholder='Search by name, id, or description...'
                       leadingIcon={<SearchIcon sx={{ fontSize: 16 }} />}
                     />
                   </Box>

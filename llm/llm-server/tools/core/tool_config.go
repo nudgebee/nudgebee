@@ -64,6 +64,9 @@ type AccountConfigSummary struct {
 	// resolver (ListToolConfigs / ToolConfigSourceTicket(All)) is tenant-scoped —
 	// so their visibility gate must match.
 	TenantIntegrationTypes map[string]bool
+	// UnlinkedIntegrationTypes is TENANT-scoped: enabled integration types with
+	// an integration linked to no account (the tenant's own).
+	UnlinkedIntegrationTypes map[string]bool
 	// CloudProviders is ACCOUNT-scoped. A provider active on another account in
 	// the tenant must not enable cloud tools for this account.
 	CloudProviders map[string]bool
@@ -124,16 +127,18 @@ func GetAccountConfigSummary(ctx *security.RequestContext, accountId string) (Ac
 	}
 
 	summary := AccountConfigSummary{
-		IntegrationTypes:       make(map[string]bool),
-		TenantIntegrationTypes: make(map[string]bool),
-		CloudProviders:         make(map[string]bool),
+		IntegrationTypes:         make(map[string]bool),
+		TenantIntegrationTypes:   make(map[string]bool),
+		UnlinkedIntegrationTypes: make(map[string]bool),
+		CloudProviders:           make(map[string]bool),
 	}
 
 	// Level 2: Shared cache (marshaled JSON).
 	// v3: CloudProviders changed from tenant scope to account scope. Ignore v2
 	// entries so a provider active on a sibling account cannot remain authorized
 	// from cache after this fix is deployed.
-	cacheKey := "account_config_summary:v3:" + accountId
+	// v4: adds UnlinkedIntegrationTypes.
+	cacheKey := "account_config_summary:v4:" + accountId
 	if cachedData, found := common.CacheGet(CacheNamespaceLlmToolConfig, cacheKey); found {
 		if err := common.UnmarshalJson(cachedData, &summary); err == nil {
 			accountConfigSummaryCacheInstance.set(accountId, summary)
@@ -203,9 +208,10 @@ func GetAccountConfigSummary(ctx *security.RequestContext, accountId string) (Ac
 			return errors.New("tools: tenantId is required")
 		}
 		tenantIntegrationRows, err := dbms.Query(`
-		SELECT DISTINCT i.type
+		SELECT i.type, bool_or(NOT EXISTS (SELECT 1 FROM integrations_cloud_accounts ia WHERE ia.integration_id = i.id))
 		FROM integrations i
-		WHERE i.tenant_id = $1 AND i.status = 'enabled'`, tenantId)
+		WHERE i.tenant_id = $1 AND i.status = 'enabled'
+		GROUP BY i.type`, tenantId)
 		if err != nil {
 			ctx.GetLogger().Error("tools: failed to query tenant integrations", "error", err, "tenant_id", tenantId)
 			return err
@@ -217,9 +223,15 @@ func GetAccountConfigSummary(ctx *security.RequestContext, accountId string) (Ac
 		}()
 		for tenantIntegrationRows.Next() {
 			var t string
-			if err := tenantIntegrationRows.Scan(&t); err == nil {
+			var unlinked bool
+			if err := tenantIntegrationRows.Scan(&t, &unlinked); err != nil {
+				ctx.GetLogger().Error("tools: failed to scan tenant integration row", "error", err, "tenant_id", tenantId)
+			} else {
 				mu.Lock()
 				summary.TenantIntegrationTypes[strings.ToLower(t)] = true
+				if unlinked {
+					summary.UnlinkedIntegrationTypes[strings.ToLower(t)] = true
+				}
 				mu.Unlock()
 			}
 		}
@@ -329,14 +341,14 @@ func isToolConfigured(ctx *security.RequestContext, accountId string, tool NBToo
 		// Single-platform ticket tool (e.g. github). Tenant-scoped to match the
 		// resolver (ListToolConfigs / ToolConfigSourceTicket), which lists the
 		// integration at tenant scope with no account link.
-		return summary.TenantIntegrationTypes[configType]
+		return ticketTypeUsable(ctx, accountId, summary, configType)
 	case ToolConfigSourceTicketAll:
 		// Any ticket-type integration on the tenant. Tenant-scoped to match the
 		// resolver (ListToolConfigs / ToolConfigSourceTicketAll), which lists every
 		// enabled ticket integration on the tenant regardless of account link.
 		ticketTypes := []string{"jira", "github", "gitlab", "servicenow", "pagerduty", "zenduty", "freshdesk"}
 		for _, t := range ticketTypes {
-			if summary.TenantIntegrationTypes[t] {
+			if ticketTypeUsable(ctx, accountId, summary, t) {
 				return true
 			}
 		}
@@ -579,7 +591,7 @@ func ListToolConfigs(context *security.RequestContext, accountId string, tool NB
 			JOIN integration_config_values icv ON i.id = icv.integration_id
 			WHERE i.tenant_id IN (SELECT tenant FROM cloud_accounts WHERE id = $1)
 			  AND i.status = 'enabled'
-			  AND i.type IN ('jira', 'github', 'gitlab', 'servicenow', 'pagerduty', 'zenduty', 'freshdesk')
+			  AND i.type IN ('jira', 'github', 'gitlab', 'servicenow', 'pagerduty', 'zenduty', 'freshdesk')`+ticketIntegrationAccountScope+`
 			GROUP BY i.id, i.name, i.type
 		`, accountId)
 		if err != nil {
@@ -676,7 +688,7 @@ func ListToolConfigs(context *security.RequestContext, accountId string, tool NB
 			JOIN integration_config_values icv ON i.id = icv.integration_id
 			WHERE i.tenant_id IN (SELECT tenant FROM cloud_accounts WHERE id = $1)
 			  AND i.status = 'enabled'
-			  AND i.type = $2
+			  AND i.type = $2`+ticketIntegrationAccountScope+`
 			GROUP BY i.id, i.name
 		`, accountId, toolConfigSchema.ConfigType)
 		if err != nil {
@@ -1211,3 +1223,32 @@ func githubAppValues(appID, encryptedKey *string) ([]ToolConfigValue, error) {
 	}
 	return []ToolConfigValue{{Name: "app_id", Value: *appID}, {Name: "private_key", Value: key}}, nil
 }
+
+// ticketTypeUsable reports whether an integration of configType enables
+// ticket tools on accountId: one linked to the account or to no account always
+// does; one linked only to other accounts only while cross-account access is on
+// (the flag is read only then), matching ticketIntegrationAccountScope.
+func ticketTypeUsable(context *security.RequestContext, accountId string, summary AccountConfigSummary, configType string) bool {
+	if summary.IntegrationTypes[configType] || summary.UnlinkedIntegrationTypes[configType] {
+		return true
+	}
+	if !summary.TenantIntegrationTypes[configType] {
+		return false
+	}
+	tenantID := ""
+	if context != nil && context.GetSecurityContext() != nil {
+		tenantID = context.GetSecurityContext().GetTenantId()
+	}
+	allowed, err := common.CrossAccountAllowedFor(tenantID, accountId)
+	return err == nil && allowed
+}
+
+// ticketIntegrationAccountScope narrows a ticket-integration query (alias i,
+// the calling account bound to $1): an integration linked only to other
+// accounts is listed only while its tenant has not turned cross-account access
+// off. The flag is read in SQL, so a tenant with it on needs no extra lookup.
+const ticketIntegrationAccountScope = `
+			  AND (NOT EXISTS (SELECT 1 FROM integrations_cloud_accounts ia WHERE ia.integration_id = i.id AND ia.cloud_account_id <> $1)
+			       OR EXISTS (SELECT 1 FROM integrations_cloud_accounts ia WHERE ia.integration_id = i.id AND ia.cloud_account_id = $1)
+			       OR NOT EXISTS (SELECT 1 FROM feature_flag ff WHERE ff.feature_id = '` + common.FeatureCrossAccountAccess + `'
+			                      AND ff.tenant_id = i.tenant_id AND ff.account_id IS NULL AND ff.status = 'disabled'))`

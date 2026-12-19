@@ -1,0 +1,3 @@
+-- No down step: the archived rows can't be told apart from rows that were
+-- already Archive, so reopening them here would reopen findings that were
+-- correctly closed. See the header of the .up.sql for reopening by hand.

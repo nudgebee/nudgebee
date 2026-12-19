@@ -26,6 +26,8 @@ func TestLLMEnvKeysAreRegisteredWithViper(t *testing.T) {
 
 	for _, key := range []string{
 		"llm_disable_thinking",
+		"rabbit_mq_memory_maintenance_queue",
+		"llm_memory_maintenance_concurrency",
 		"llm_auth_type",
 		"llm_oauth_token_url",
 		"llm_oauth_client_id",
@@ -44,7 +46,11 @@ func TestLLMEnvKeysAreRegisteredWithViper(t *testing.T) {
 		"llm_server_watch_max_origin_per_tenant",
 		"llm_server_watch_max_origin_duration_sec",
 		"llm_server_relay_max_output_bytes",
+		"llm_kb_rerank_max_kept",
+		"llm_server_fetch_logs_count_mode_enabled",
 		"llm_server_agent_sql_scoped_role",
+		"llm_server_alert_playbook_excluded_keys",
+		"llm_server_alert_playbook_excluded_namespaces",
 	} {
 		assert.True(t, known[key],
 			"%s has no viper.SetDefault, so its environment variable will never reach Config", key)

@@ -163,8 +163,9 @@ func handleEventRuleAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 			return
 		}
 		// The PromQL probe runs against this account's Prometheus. The action is
-		// open to read-only and tenant_usage roles, so check only the tenant.
-		if relayAPIRequest.CloudAccountId != "" && !ctx.GetSecurityContext().IsTenantAccount(relayAPIRequest.CloudAccountId) {
+		// open to read-only and tenant_usage roles: a role or grant that reads the
+		// account, or tenant_usage on an account of the tenant.
+		if relayAPIRequest.CloudAccountId != "" && !ctx.GetSecurityContext().CanReadAccountOrTenantUsage(relayAPIRequest.CloudAccountId) {
 			c.JSON(403, common.ErrorActionForbidden("access denied for account: "+relayAPIRequest.CloudAccountId))
 			return
 		}

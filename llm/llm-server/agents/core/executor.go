@@ -455,6 +455,9 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 	if name := request.QueryConfig.ReadOnlyAgent; name != "" {
 		ctx = withReadOnlyAgent(ctx, name)
 	}
+	if tenantReadOnly(ctx, accountID) {
+		ctx = withReadOnlyTenant(ctx)
+	}
 
 	// get history and use it as context - PARALLELIZED
 	var messageHistoryFomatter []prompts.MessageFormatter
@@ -670,6 +673,7 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 	// name in InheritSkillsFromAgents (#40899).
 	request.AgentInstructions, request.AlwaysLoadedKBIDs = resolveAgentInstructions(ctx, request.AccountId, ownSkillNames, request.InheritSkillsFromAgents)
 	applyAIDryRunPolicy(ctx, &request)
+	applyReadOnlyTenantRule(ctx, &request)
 
 	knowledgeMode := AgentKnowledgeDisabled
 	switch agent.GetPlannerType() {
@@ -697,7 +701,6 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 	}
 	// Used up here; it must not travel with anything built from this request.
 	request.TopLevelResume = false
-	turnRequest.RecentHistory = RecentHistoryTail(historyStr, MemoryPrestepMaxHistory)
 
 	kbChan := make(chan kbAssemblyResult, 1)
 	go func(prompt NBAgentPrompt) {
@@ -758,13 +761,11 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 		// every injected memory the authority of the agent's own prior
 		// findings. The planner frames it as <user_memory>; the notebook
 		// starts empty. Style is rendered as its own block before <question>.
-		parts := <-memV2Chan
+		parts := waitForMemoryParts(ctx, memV2Chan)
 		request.MemoryContext = parts.Memory
 		request.UserStyle = parts.Style
-		<-memChan // drain
 	} else {
-		initialNotebook = <-memChan
-		<-memV2Chan // drain
+		initialNotebook = waitForMemoryNotebook(ctx, memChan)
 	}
 	ctx.GetLogger().Info("agentexecutor: KB and memory retrieval complete", "duration", time.Since(kbStart).String(), "memory_module_active", memoryModuleActive, "agent_memory_enabled", memoryEnabled)
 
@@ -792,7 +793,7 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 	effectivePlannerType := resolveEffectivePlannerType(agent.GetPlannerType())
 	var systemPrompt NBAgentPrompt
 	systemPrompt, request = moveRAGExamplesToHumanMessage(basePrompt, request, effectivePlannerType)
-	systemMessage, sysFmtErr := GetPromptTemplate(systemPrompt, request, effectivePlannerType).Format(map[string]any{"history": messageFormatterToString(messageHistoryFomatter)})
+	systemMessage, sysFmtErr := GetPromptTemplateWithRunbookSteps(systemPrompt, request, effectivePlannerType, isReActStylePlanner(effectivePlannerType) && knowledge.RunbookStepsEnabled(ctx.GetLogger(), ctx.GetSecurityContext().GetTenantId(), request.AccountId)).Format(map[string]any{"history": messageFormatterToString(messageHistoryFomatter)})
 	// Surface template-render failures: a Format error here yields an empty system prompt, which Bedrock Converse rejects with a 400 (issue #30120).
 	if sysFmtErr != nil {
 		ctx.GetLogger().Warn("agentexecutor: system prompt template render failed; system message will be empty", "error", sysFmtErr, "agent", agent.GetName())
@@ -974,7 +975,9 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 	// Moved here from executeAgentPlanner to avoid race conditions with the main DB update
 	// and to ensure the main response is returned to the user as quickly as possible.
 	isSummaryTask := strings.EqualFold(agent.GetName(), llmruntime.ToolLlm) && request.ParentAgentId != "" && request.ParentAgentId != uuid.Nil.String()
-	if dbErr == nil && finalDbStatus == AgentExecutionStatusSuccess && !isSummaryTask && (agent.GetPlannerType() == AgentPlannerTypeCustom || isReActStylePlanner(agent.GetPlannerType())) && len(response.Response) > 50 && agentId != uuid.Nil {
+	// A single-shot classifier's answer is read by a program, never shown as a
+	// step, so it gets no one-line summary either.
+	if dbErr == nil && finalDbStatus == AgentExecutionStatusSuccess && !isSummaryTask && !isSingleShotClassifier(agent) && (agent.GetPlannerType() == AgentPlannerTypeCustom || isReActStylePlanner(agent.GetPlannerType())) && len(response.Response) > 50 && agentId != uuid.Nil {
 		// Generate 1 liner summary asynchronously
 		bgCtx := security.NewRequestContext(
 			context.Background(),
@@ -997,10 +1000,11 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 	if response.Followup.Question != "" && (agentStatus == AgentExecutionStatusWaiting || strings.EqualFold(string(agentStatus), string(AgentExecutionStatusWaiting))) {
 		// CRITICAL: Ensure the followup request points to THIS agent (the parent)
 		// so that the next user turn correctly resumes this agent instead of jumping to the child.
+		raisedBy := response.Followup.AgentId
 		response.Followup.AgentId = agentId
 		response.Followup.AgentName = agent.GetName()
 
-		syncAgentFollowupMessage(ctx, GetConversationDao(), request, agent.GetName(), response.Followup)
+		syncAgentFollowupMessage(ctx, GetConversationDao(), request, agent.GetName(), response.Followup, raisedBy)
 	}
 
 	var conversationStatus ConversationStatus
@@ -1114,7 +1118,7 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 // covering this would otherwise have to swap the package-global, which races
 // with the fire-and-forget goroutines other tests leave running (caught by
 // -race in CI).
-func syncAgentFollowupMessage(ctx *security.RequestContext, dao IConversationDao, request NBAgentRequest, agentName string, followUpRequest FollowupRequest) {
+func syncAgentFollowupMessage(ctx *security.RequestContext, dao IConversationDao, request NBAgentRequest, agentName string, followUpRequest FollowupRequest, raisedBy uuid.UUID) {
 	agents, err := dao.ListConversationAgents("", followUpRequest.AgentId.String())
 	if err == nil && len(agents) > 0 {
 		existingAgent := agents[0]
@@ -1122,6 +1126,16 @@ func syncAgentFollowupMessage(ctx *security.RequestContext, dao IConversationDao
 			// Agent already has a followup message - check if it's currently waiting
 			fmsg, fErr := dao.GetConversationMessage(existingAgent.FollowupMessageID.String(), request.AccountId, request.ConversationId)
 			if fErr == nil && fmsg.Status != ConversationStatusCompleted {
+				// A sub-agent's question passing up: the sub-agent already saved it with
+				// its own tool call id. Overwriting it with this agent's call id makes the
+				// user's answer land on this agent's call instead of the sub-agent's (#33492).
+				if raisedBy != uuid.Nil && raisedBy != followUpRequest.AgentId {
+					ctx.GetLogger().Info("followup: sub-agent already saved this followup, keeping its config",
+						"agentId", followUpRequest.AgentId.String(),
+						"raisedBy", raisedBy.String(),
+						"followupMessageId", existingAgent.FollowupMessageID)
+					return
+				}
 				ctx.GetLogger().Info("followup: agent already has an active followup message, updating config",
 					"agentId", followUpRequest.AgentId.String(),
 					"followupMessageId", existingAgent.FollowupMessageID)
@@ -1802,6 +1816,53 @@ func composeMemoryV2Into(ctx *security.RequestContext, ch chan<- MemoryPromptPar
 		}
 	}()
 	ch <- ComposeMemoryV2BlockFn(ctx, request, agent)
+}
+
+// defaultMemoryComposeTimeout bounds the wait for the memory block when the
+// setting is unset or nonsensical. Mirrors llm_memory_compose_timeout_ms.
+const defaultMemoryComposeTimeout = 30 * time.Second
+
+// memoryWaitDeadline is how long a turn waits for either memory builder. Unset
+// or nonsensical falls back to the default: waiting forever is the defect being
+// fixed, so it is not an option the config can ask for.
+func memoryWaitDeadline() time.Duration {
+	timeout := time.Duration(config.Config.MemoryComposeTimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = defaultMemoryComposeTimeout
+	}
+	return timeout
+}
+
+// waitForMemory returns what the builder produced, or the zero value once it
+// outstays the deadline or the caller goes away: the turn is then answered
+// without that memory instead of waiting on it, which is what used to hold a
+// turn open indefinitely. Each channel is buffered, so a late builder still has
+// somewhere to land and no goroutine is leaked.
+func waitForMemory[T any](ctx *security.RequestContext, ch <-chan T, lateMsg string) T {
+	timeout := memoryWaitDeadline()
+	started := time.Now()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	var zero T
+	select {
+	case v := <-ch:
+		return v
+	case <-ctx.GetContext().Done():
+		// The caller has gone; no point holding this goroutine for the
+		// remainder of the deadline.
+		return zero
+	case <-timer.C:
+		ctx.GetLogger().Warn(lateMsg, "timeout", timeout.String(), "waited", time.Since(started).String())
+		return zero
+	}
+}
+
+func waitForMemoryParts(ctx *security.RequestContext, ch <-chan MemoryPromptParts) MemoryPromptParts {
+	return waitForMemory(ctx, ch, "agentexecutor: memory compose outstayed its deadline; answering without memory")
+}
+
+func waitForMemoryNotebook(ctx *security.RequestContext, ch <-chan string) string {
+	return waitForMemory(ctx, ch, "agentexecutor: memory notebook outstayed its deadline; answering without it")
 }
 
 // buildMemoryNotebookInto sends the legacy memory notebook on ch, with the same

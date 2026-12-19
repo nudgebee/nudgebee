@@ -92,7 +92,7 @@ func TestThreadOptionsWhilePicking(t *testing.T) {
 	assert.Equal(t, "### Fix options · v2\n**Root cause:** bad image tag", options.Text, "the cause in one line; the options are sections")
 	require.Len(t, options.Sections, 3, "one section per option")
 	assert.Equal(t, "**1 · Roll back the image** · _fix_\n`kubectl rollout undo deployment/web -n shop`", options.Sections[0].Text)
-	assert.Equal(t, "**2 · Pin the tag** · _code_\npin the tag in chart/values.yaml (example/web)", options.Sections[1].Text)
+	assert.Equal(t, "**2 · Pin the tag** · _code_\npin the tag in chart/values.yaml (https://github.com/example/web)", options.Sections[1].Text)
 	assert.Equal(t, "**3 · Raise the quota** · _infrastructure change_\nraise it in the project quota", options.Sections[2].Text)
 	assert.Equal(t, threadButton{Kind: "pick", Label: "Use this fix", Option: 1, Style: "primary"}, *options.Sections[0].Button)
 	assert.Equal(t, threadButton{Kind: "pr", Label: "Raise a PR", Option: 2}, *options.Sections[1].Button)
@@ -295,7 +295,7 @@ func newThreadDBFixture(t *testing.T) *threadDBFixture {
 	t.Helper()
 	db := remediationScratchDB(t, "thread", `CREATE TABLE event_resolution (LIKE public.event_resolution INCLUDING ALL);
 		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, fingerprint text, nb_status text,
-			nb_status_changed_at timestamp, labels jsonb, created_at timestamp NOT NULL DEFAULT LOCALTIMESTAMP);
+			nb_status_changed_at timestamp, labels jsonb, created_at timestamp NOT NULL DEFAULT LOCALTIMESTAMP, finding_type text);
 		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant uuid);
 		CREATE SEQUENCE remediation_thread_state_seq`)
 	f := &threadDBFixture{t: t, db: db, account: uuid.NewString(), tenant: uuid.NewString(), main: uuid.NewString()}

@@ -142,7 +142,7 @@ func TestRelateMembers(t *testing.T) {
 	}
 
 	t.Run("the three kinds of evidence", func(t *testing.T) {
-		related, capped := relateMembers(shopGraph(), seed, false, []*alertMember{
+		related, capped := relateMembers(shopGraph(), seed, []*alertMember{
 			recent(member("same-subject", "payment", decideNow)),
 			recent(member("neighbour", "order", decideNow)),
 			recent(member("two-hops", "inventory", decideNow)),
@@ -159,7 +159,7 @@ func TestRelateMembers(t *testing.T) {
 	})
 
 	t.Run("an older alert counts only while firing, and only on something the seed depends on", func(t *testing.T) {
-		related, _ := relateMembers(shopGraph(), seed, false, []*alertMember{
+		related, _ := relateMembers(shopGraph(), seed, []*alertMember{
 			stale(member("db-recovered", "database", old), false),
 			stale(member("caller-still-alerting", "order", old), true),
 			stale(member("same-subject-standing", "payment", old), true),
@@ -170,13 +170,15 @@ func TestRelateMembers(t *testing.T) {
 
 	t.Run("a change joins an alert still firing on its own object", func(t *testing.T) {
 		standing := stale(member("db-down", "payment", old), true)
-		related, _ := relateMembers(nil, seed, true, []*alertMember{standing})
+		change := seed
+		change.IsChange = true
+		related, _ := relateMembers(nil, change, []*alertMember{standing})
 		require.Len(t, related, 1)
 		assert.Equal(t, relSameSubject, related[0].Relation)
 	})
 
 	t.Run("without a service map only the subject relates", func(t *testing.T) {
-		related, _ := relateMembers(nil, seed, false, []*alertMember{
+		related, _ := relateMembers(nil, seed, []*alertMember{
 			recent(member("same-subject", "payment", decideNow)),
 			recent(member("neighbour", "order", decideNow)),
 		})
@@ -192,7 +194,7 @@ func TestRelateMembers(t *testing.T) {
 			g.ReverseEdges["shop/payment"] = append(g.ReverseEdges["shop/payment"], "shop/"+name)
 			ms = append(ms, recent(member("fp-"+name, name, decideNow)))
 		}
-		related, capped := relateMembers(g, seed, false, ms)
+		related, capped := relateMembers(g, seed, ms)
 		assert.True(t, capped)
 		assert.Len(t, related, incidentGroupSubjectCap, "the cap stops adding rather than growing an estate-wide group")
 	})
@@ -450,7 +452,7 @@ func simulate(t *testing.T, graph *DependencyGraph, alerts []simAlert, order []i
 			m := member(o.fp, o.subject, decideNow.Add(o.start))
 			members = append(members, &m)
 		}
-		related, _ := relateMembers(graph, seed, false, members)
+		related, _ := relateMembers(graph, seed, members)
 		links := groupLinks{parent: parent, leads: leads}
 		in := decideInput{Seed: seed, SeedKey: seed.SubjectKey, Related: related, TakeoverEnabled: true,
 			DependedOnBy: countDependents(graph, seed, related), Noisy: map[string]bool{}, HeadStarts: map[string]time.Time{}}

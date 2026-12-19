@@ -7,7 +7,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
@@ -34,6 +37,9 @@ func callSpendForecast(t *testing.T, ctx core.NbToolContext, args map[string]any
 	t.Helper()
 	var gotInput map[string]any
 	cleanup := startQueryStub(t, func(table string, input map[string]any) (int, string) {
+		if table == "accounts_list" {
+			return http.StatusOK, finopsActiveAccountsStub
+		}
 		assert.Equal(t, "spend_windows_v2", table)
 		gotInput = input
 		return http.StatusOK, `{"rows":` + rows + `}`
@@ -43,6 +49,39 @@ func callSpendForecast(t *testing.T, ctx core.NbToolContext, args map[string]any
 	require.NoError(t, err)
 	return resp, gotInput
 }
+
+// callSpendForecastByService answers the service read with serviceRows and the
+// account-grain read with accountRows, and returns both queries.
+func callSpendForecastByService(t *testing.T, ctx core.NbToolContext, args map[string]any, serviceRows, accountRows string) (core.NBToolResponse, map[string]any, map[string]any) {
+	t.Helper()
+	var serviceInput, accountInput map[string]any
+	cleanup := startQueryStub(t, func(table string, input map[string]any) (int, string) {
+		if table == "accounts_list" {
+			return http.StatusOK, finopsActiveAccountsStub
+		}
+		assert.Equal(t, "spend_windows_v2", table)
+		if columns, _ := input["columns"].([]any); slices.Contains(columns, any("resource_service_name")) {
+			serviceInput = input
+			return http.StatusOK, `{"rows":` + serviceRows + `}`
+		}
+		accountInput = input
+		return http.StatusOK, `{"rows":` + accountRows + `}`
+	})
+	defer cleanup()
+	args["by_service"] = true
+	resp, err := SpendForecastTool{}.Call(ctx, core.NBToolCallRequest{Arguments: args})
+	require.NoError(t, err)
+	return resp, serviceInput, accountInput
+}
+
+// finopsActiveAccountsStub is the user's active accounts; a disabled acc-9
+// still has billing rows but is never listed.
+const finopsActiveAccountsStub = `{"rows":[
+	{"id":"acc-1","account_name":"aws-prod","cloud_provider":"AWS"},
+	{"id":"acc-2","account_name":"gcp-dev","cloud_provider":"GCP"},
+	{"id":"acc-3","account_name":"aws-dev","cloud_provider":"AWS"},
+	{"id":"acc-4","account_name":"k8s-prod","cloud_provider":"K8s"}
+]}`
 
 func TestSpendForecast(t *testing.T) {
 	accountTargets.Add("acc-1", core.ExecutionTarget{Name: "aws-prod", AccountID: "acc-1"})
@@ -145,14 +184,15 @@ func TestSpendForecast(t *testing.T) {
 		assert.Equal(t, 10.0, *totals[0].ProjectedVsLastMonthPct, "1,100 against the same account's 1,000, not against 1,500")
 	})
 
-	t.Run("all_accounts sends no account filter, so the engine limits rows to what the user can read", func(t *testing.T) {
+	t.Run("all_accounts reads the user's active accounts, as the tab lists them", func(t *testing.T) {
 		resp, input := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"scope": "all_accounts"}, `[
 			{"account_id":"acc-1","currency_type":"USD","mtd_spend":100},
 			{"account_id":"acc-2","currency_type":"INR","mtd_spend":9000}
 		]`)
 		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
-		assert.Empty(t, input["where"])
-		assert.NotContains(t, input["columns"], "ytd_spend", "year to date across every account is the slow scan")
+		assert.Equal(t, map[string]any{"account_id": map[string]any{"_in": []any{"acc-1", "acc-2", "acc-3", "acc-4"}}}, input["where"],
+			"a disabled account keeps its billing rows, so the engine is never asked for every account")
+		assert.NotContains(t, input["columns"], "ytd_spend", "year to date across every account is read only when asked for")
 
 		var out spendForecastResult
 		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
@@ -161,8 +201,8 @@ func TestSpendForecast(t *testing.T) {
 	})
 
 	t.Run("by_service asks for each account's top five services by spend and by change", func(t *testing.T) {
-		resp, input := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"by_service": true},
-			`[{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonEC2","service_rank":1,"share_of_account_pct":38.2}]`)
+		resp, input, _ := callSpendForecastByService(t, spendForecastContext(t, "user-1", false), map[string]any{},
+			`[{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonEC2","service_rank":1,"share_of_account_pct":38.2}]`, `[]`)
 		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
 		where := input["where"].(map[string]any)
 		assert.Equal(t, []any{
@@ -179,19 +219,90 @@ func TestSpendForecast(t *testing.T) {
 		assert.Equal(t, "service", out.Grain)
 		assert.Equal(t, "AmazonEC2", out.Rows[0]["resource_service_name"])
 
-		resp, _ = callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"by_service": true, "scope": "all_accounts"},
-			`[{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonEC2","service_rank":1,"mtd_spend":10}]`)
+		out = spendForecastResult{}
+		resp, _, _ = callSpendForecastByService(t, spendForecastContext(t, "user-1", false), map[string]any{"scope": "all_accounts"},
+			`[{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonEC2","service_rank":1,"mtd_spend":10}]`,
+			`[{"account_id":"acc-1","currency_type":"USD","mtd_spend":40}]`)
 		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
-		assert.Empty(t, out.Totals, "top services are not summed")
+		require.Len(t, out.Totals, 1)
+		assert.Equal(t, 40.0, out.Totals[0].MtdSpend, "totals add up the accounts, never the top services")
+	})
+
+	t.Run("by_service returns the account's own figures, read at account grain, ahead of its services", func(t *testing.T) {
+		resp, _, accountInput := callSpendForecastByService(t, spendForecastContext(t, "user-1", false), map[string]any{}, `[
+			{"account_id":"acc-1","currency_type":"INR","data_through":"2026-11-06","resource_service_name":"Gemini API","service_rank":1,"mover_rank":3,
+			 "mtd_spend":115763.97,"lm_full_spend":602906.92,"projected_month_end":493756.26,"mtd_change":17311.2},
+			{"account_id":"acc-1","currency_type":"INR","data_through":"2026-11-06","resource_service_name":"Vertex AI","service_rank":2,"mover_rank":1,
+			 "mtd_spend":86634.41,"lm_full_spend":860312.15,"projected_month_end":433122.02,"mtd_change":-189490.1}
+		]`, `[
+			{"account_id":"acc-1","currency_type":"INR","data_through":"2026-11-06","mtd_spend":333335.5196,"lm_same_period_spend":638466.3858,
+			 "lm_full_spend":2265285.7562,"change_vs_same_period_pct":-47.7912,"run_rate_daily":50000,"projected_month_end":1545615.7899,"ytd_spend":9000000}
+		]`)
+		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+
+		require.NotNil(t, accountInput, "the account's own figures are read")
+		assert.NotContains(t, accountInput["columns"], "resource_service_name")
+		assert.Contains(t, accountInput["columns"], "ytd_spend", "year to date is cheap for one account")
+		where := accountInput["where"].(map[string]any)
+		assert.NotContains(t, where, "_or")
+		assert.Equal(t, map[string]any{"_eq": "acc-1"}, where["account_id"])
+
+		var out spendForecastResult
+		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+		require.Len(t, out.AccountTotals, 1)
+		account := out.AccountTotals[0]
+		assert.Equal(t, 1545615.79, account["projected_month_end"], "the Spend tab's account projection, not a sum of its services")
+		assert.Equal(t, 2265285.76, account["lm_full_spend"])
+		assert.Equal(t, -31.8, account["projected_vs_last_month_pct"], "compared with the account's own last month")
+		assert.Equal(t, 9000000.0, account["ytd_spend"])
+		assert.Equal(t, "aws-prod", account["account_name"])
+		assert.NotContains(t, account, "resource_service_name")
+		assert.Equal(t, -18.1, out.Rows[0]["projected_vs_last_month_pct"], "a service row keeps its own change")
+		assert.Empty(t, out.Totals, "totals are for all_accounts only")
+		assert.Len(t, out.AccountsRead, 1)
+		assert.Contains(t, out.Note, "never a sum of service rows and never one service's change")
+		assert.Less(t, strings.Index(resp.Data, `"account_totals"`), strings.Index(resp.Data, `"rows"`), "the account's figures are read first")
+	})
+
+	t.Run("by_service fails rather than answer without the account's own figures", func(t *testing.T) {
+		cleanup := startQueryStub(t, func(_ string, input map[string]any) (int, string) {
+			if columns, _ := input["columns"].([]any); slices.Contains(columns, any("resource_service_name")) {
+				return http.StatusOK, `{"rows":[{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonEC2","service_rank":1,"mtd_spend":10}]}`
+			}
+			return http.StatusInternalServerError, `{"message":"engine timeout"}`
+		})
+		defer cleanup()
+		resp, err := SpendForecastTool{}.Call(spendForecastContext(t, "user-1", false), core.NBToolCallRequest{Arguments: map[string]any{"by_service": true}})
+		require.NoError(t, err)
+		assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
+		assert.Contains(t, resp.Data, "could not read spend")
+	})
+
+	t.Run("by_service for a past month projects nothing for the account either", func(t *testing.T) {
+		resp, _, accountInput := callSpendForecastByService(t, spendForecastContext(t, "user-1", false), map[string]any{"month": "2026-09"},
+			`[{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonEC2","service_rank":1,"projected_month_end":5}]`,
+			`[{"account_id":"acc-1","currency_type":"USD","mtd_spend":900,"lm_full_spend":800,"run_rate_daily":30,"projected_month_end":900}]`)
+		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+		assert.Equal(t, map[string]any{"_eq": "2026-09"}, accountInput["where"].(map[string]any)["month"])
+		var out spendForecastResult
+		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+		require.Len(t, out.AccountTotals, 1)
+		assert.NotContains(t, out.AccountTotals[0], "projected_month_end")
+		assert.NotContains(t, out.AccountTotals[0], "run_rate_daily")
+		assert.NotContains(t, out.Note, "too early to project")
 	})
 
 	t.Run("movers name a service that grew most even when it is not among the top spenders", func(t *testing.T) {
-		resp, _ := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"by_service": true, "scope": "all_accounts"}, `[
+		resp, _, _ := callSpendForecastByService(t, spendForecastContext(t, "user-1", false), map[string]any{"scope": "all_accounts"}, `[
 			{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonEC2","service_rank":1,"mover_rank":2,"mtd_spend":3000,"mtd_change":-120.5},
 			{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonRDS","service_rank":2,"mover_rank":null,"mtd_spend":900,"mtd_change":0},
 			{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AWSLambda","service_rank":9,"mover_rank":1,"mtd_spend":410,"mtd_change":395.25},
 			{"account_id":"acc-2","currency_type":"USD","resource_service_name":"AmazonS3","service_rank":1,"mover_rank":1,"mtd_spend":200,"mtd_change":120.5},
 			{"account_id":"acc-2","currency_type":"INR","resource_service_name":"Gemini API","service_rank":1,"mover_rank":1,"mtd_spend":310700,"mtd_change":310700}
+		]`, `[
+			{"account_id":"acc-1","currency_type":"USD","mtd_spend":4310},
+			{"account_id":"acc-2","currency_type":"USD","mtd_spend":200},
+			{"account_id":"acc-2","currency_type":"INR","mtd_spend":310700}
 		]`)
 		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
 
@@ -223,8 +334,9 @@ func TestSpendForecast(t *testing.T) {
 	})
 
 	t.Run("says so when no service changed, rather than leaving movers to be guessed", func(t *testing.T) {
-		resp, _ := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"by_service": true},
-			`[{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonEC2","service_rank":1,"mover_rank":null,"mtd_change":0}]`)
+		resp, _, _ := callSpendForecastByService(t, spendForecastContext(t, "user-1", false), map[string]any{},
+			`[{"account_id":"acc-1","currency_type":"USD","resource_service_name":"AmazonEC2","service_rank":1,"mover_rank":null,"mtd_change":0}]`,
+			`[{"account_id":"acc-1","currency_type":"USD","mtd_spend":100}]`)
 		assert.NotContains(t, resp.Data, `"movers"`)
 		assert.Contains(t, resp.Data, "there are no movers")
 	})
@@ -304,7 +416,10 @@ func TestSpendForecast(t *testing.T) {
 	})
 
 	t.Run("says when the engine cut the list", func(t *testing.T) {
-		cleanup := startQueryStub(t, func(string, map[string]any) (int, string) {
+		cleanup := startQueryStub(t, func(table string, _ map[string]any) (int, string) {
+			if table == "accounts_list" {
+				return http.StatusOK, finopsActiveAccountsStub
+			}
 			return http.StatusOK, `{"rows":[{"account_id":"acc-1","currency_type":"USD","mtd_spend":1}],"has_more":true}`
 		})
 		defer cleanup()
@@ -325,6 +440,54 @@ func TestSpendForecast(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
 		assert.Contains(t, resp.Data, "target")
+	})
+
+	t.Run("a past month reads that month and projects nothing", func(t *testing.T) {
+		resp, input := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"scope": "all_accounts", "month": "2026-09"}, `[
+			{"account_id":"acc-1","currency_type":"USD","data_through":"2026-09-30","mtd_spend":900,"lm_same_period_spend":800,
+			 "lm_full_spend":800,"run_rate_daily":30,"projected_month_end":900}
+		]`)
+		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+		where, _ := input["where"].(map[string]any)
+		assert.Equal(t, map[string]any{"_eq": "2026-09"}, where["month"])
+
+		var out spendForecastResult
+		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+		assert.Equal(t, "2026-09", out.Month)
+		assert.NotContains(t, out.Rows[0], "projected_month_end", "a closed month has nothing left to project")
+		assert.NotContains(t, out.Rows[0], "run_rate_daily")
+		require.Len(t, out.Totals, 1)
+		assert.Nil(t, out.Totals[0].ProjectedMonthEnd)
+		assert.Contains(t, out.Note, "2026-09, a closed month")
+		assert.NotContains(t, out.Note, spendForecastPartialProjectionNote, "no projection caveat for a closed month")
+	})
+
+	t.Run("the current month reads as no month", func(t *testing.T) {
+		_, input := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"month": time.Now().UTC().Format("2006-01")}, `[]`)
+		where, _ := input["where"].(map[string]any)
+		assert.NotContains(t, where, "month")
+	})
+
+	t.Run("with_ytd adds year to date for every account and sums it per currency", func(t *testing.T) {
+		resp, input := callSpendForecast(t, spendForecastContext(t, "user-1", false), map[string]any{"scope": "all_accounts", "with_ytd": true}, `[
+			{"account_id":"acc-1","currency_type":"USD","mtd_spend":100,"ytd_spend":1000.004},
+			{"account_id":"acc-3","currency_type":"USD","mtd_spend":50,"ytd_spend":500}
+		]`)
+		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+		assert.Contains(t, input["columns"], "ytd_spend")
+		var out spendForecastResult
+		require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+		require.Len(t, out.Totals, 1)
+		require.NotNil(t, out.Totals[0].YtdSpend)
+		assert.Equal(t, 1500.0, *out.Totals[0].YtdSpend)
+		assert.Equal(t, 1000.0, out.Rows[0]["ytd_spend"])
+	})
+
+	t.Run("refuses a month that is not YYYY-MM", func(t *testing.T) {
+		resp, err := SpendForecastTool{}.Call(spendForecastContext(t, "user-1", false), core.NBToolCallRequest{Arguments: map[string]any{"month": "October"}})
+		require.NoError(t, err)
+		assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
+		assert.Contains(t, resp.Data, "YYYY-MM")
 	})
 
 	t.Run("rejects an unknown scope", func(t *testing.T) {

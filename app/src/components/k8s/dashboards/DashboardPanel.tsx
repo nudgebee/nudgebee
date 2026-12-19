@@ -5,7 +5,7 @@ import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import LinkIcon from '@mui/icons-material/Link';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import Chart from '@ui/Chart';
-import { SERIES_PALETTE } from '@shared/charts/chartPlugins';
+import { seriesPalette } from '@shared/charts/chartPlugins';
 import { formatStat } from '@shared/charts/legendChips';
 import { Banner } from '@ui/Banner';
 import { Chip } from '@ui/Chip';
@@ -577,6 +577,18 @@ const DashboardPanel: React.FC<Props> = React.memo(function DashboardPanel({
         : panelBreaches(panel, stat, shownAccounts),
     [panel, data, stat, shownAccounts, startTime, endTime]
   );
+  /**
+   * Where the card lists its accounts, worked out from the body's measured height
+   * here rather than inside the drawing. The height changes on every frame of a
+   * resize or drag; these two placements change only when a row stops or starts
+   * fitting, and they — not the height — are what the drawing depends on.
+   */
+  const fitAllPlacement = React.useMemo(() => (stat ? breakdownPlacement(panel, stat.rows.length, bodyHeight) : null), [panel, stat, bodyHeight]);
+  const fitBreachedPlacement = React.useMemo(() => {
+    if (!stat || stat.rows.length < 2) return null;
+    const breached = stat.rows.filter((r) => breaches.rows.has(r.account)).length;
+    return breachedPlacement(panel, breached, bodyHeight);
+  }, [panel, stat, breaches, bodyHeight]);
   /** Breaches this chart's range holds that are over; the badge above only speaks for now. */
   const earlier = React.useMemo(
     () => pastBreaches(panel, data?.series || [], data?.timestamps, shownAccounts, { start: startTime, end: endTime }),
@@ -739,12 +751,12 @@ const DashboardPanel: React.FC<Props> = React.memo(function DashboardPanel({
             </Box>
           );
           // The View modal has the room the grid cell does not, so it lists every account.
-          const placement = expanded ? (stat.rows.length > 1 ? 'under' : null) : breakdownPlacement(panel, stat.rows.length, bodyHeight);
+          const placement = expanded ? (stat.rows.length > 1 ? 'under' : null) : fitAllPlacement;
           const listed = placement !== null;
           // A card that cannot list every account still lists the ones over a
           // threshold: they are the rows the list exists for.
           const shownRows = listed ? rows : rows.filter((r) => flagged.has(r.account));
-          const shownPlacement = listed ? placement : stat.rows.length > 1 ? breachedPlacement(panel, shownRows.length, bodyHeight) : null;
+          const shownPlacement = listed ? placement : fitBreachedPlacement;
           const breakdownList = shownPlacement && (
             <PanelAccountBreakdown
               rows={shownRows}
@@ -838,6 +850,7 @@ const DashboardPanel: React.FC<Props> = React.memo(function DashboardPanel({
           // A slice cannot be negative, so non-positive values are dropped — said
           // out loud below, the way the cap warning names the series it left out.
           const omitted = data.series.length - slices.length;
+          const palette = seriesPalette();
           if (slices.length === 0) {
             return (
               <Box sx={{ height: '100%' }}>
@@ -882,7 +895,7 @@ const DashboardPanel: React.FC<Props> = React.memo(function DashboardPanel({
                   <Chart.Doughnut
                     values={slices.map((sl) => sl.value)}
                     labels={slices.map((sl) => sl.label)}
-                    colors={SERIES_PALETTE}
+                    colors={palette}
                     cutout='0%'
                     size='fill'
                     displayLegend={false}
@@ -909,7 +922,7 @@ const DashboardPanel: React.FC<Props> = React.memo(function DashboardPanel({
                           width: ds.space[2],
                           height: ds.space[2],
                           borderRadius: ds.radius.sm,
-                          background: SERIES_PALETTE[i % SERIES_PALETTE.length],
+                          background: palette[i % palette.length],
                           flexShrink: 0,
                         }}
                       />
@@ -1010,7 +1023,7 @@ const DashboardPanel: React.FC<Props> = React.memo(function DashboardPanel({
         }
       }
     },
-    [panel, data, stat, breaches, thresholdPlugin, filtering, hasDataLinks, handlePointClick, bodyHeight]
+    [panel, data, stat, breaches, thresholdPlugin, filtering, hasDataLinks, handlePointClick, fitAllPlacement, fitBreachedPlacement]
   );
   const drawing = React.useMemo(() => renderDrawing(CHART_HEIGHT), [renderDrawing]);
   // Built only while the modal is open, so a closed one costs no second chart.

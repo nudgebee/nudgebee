@@ -69,9 +69,3 @@ func azureKeyParts(resourceID, rowName string) (resourceGroup, keyName string) {
 	}
 	return resourceGroup, parents + "/" + keyName
 }
-
-// normalizeAzureRegion folds the spellings the collector stores for one region
-// ("South Central US", "southcentralus") into the region code.
-func normalizeAzureRegion(region string) string {
-	return strings.ToLower(strings.ReplaceAll(region, " ", ""))
-}

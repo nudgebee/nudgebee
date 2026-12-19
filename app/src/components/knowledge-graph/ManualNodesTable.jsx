@@ -59,7 +59,14 @@ const formatWhere = (row, accountNames) => {
   return qualifiers ? `${where} · ${qualifiers}` : where;
 };
 
-const ManualNodesTable = ({ rows, accountNames, onEditClick, onMergeClick, onDeleteClick }) => {
+const ManualNodesTable = ({ rows, filtered = false, accountNames, onEditClick, onMergeClick, onDeleteClick }) => {
+  if (!rows.length && filtered) {
+    return (
+      <Typography sx={{ textAlign: 'center', py: ds.space[7], fontSize: ds.text.small, color: ds.gray[500] }}>
+        No nodes match these filters.
+      </Typography>
+    );
+  }
   if (!rows.length) {
     return (
       <Box sx={{ textAlign: 'center', py: ds.space[7] }}>
@@ -146,6 +153,8 @@ const ManualNodesTable = ({ rows, accountNames, onEditClick, onMergeClick, onDel
 
 ManualNodesTable.propTypes = {
   rows: PropTypes.array.isRequired,
+  // The rows were narrowed by a filter: an empty list is "no match", not "none yet".
+  filtered: PropTypes.bool,
   accountNames: PropTypes.object.isRequired,
   onEditClick: PropTypes.func.isRequired,
   onMergeClick: PropTypes.func.isRequired,

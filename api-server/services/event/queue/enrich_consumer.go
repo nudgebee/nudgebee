@@ -69,6 +69,8 @@ func init() {
 // event_post_process. Enrichment is best-effort; triage, notification and the LLM
 // summary are not, and an event that never reaches them is invisible to the user.
 func processEventEnrichment(msgCtx context.Context, data []byte) error {
+	// Taken before any work so the queue wait excludes our own processing time.
+	receivedAt := time.Now()
 	var msg eventtypes.EventEnrichmentMessage
 	if err := json.Unmarshal(data, &msg); err != nil {
 		slog.Error("event_enrich_queue: failed to unmarshal message, dropping", "error", err, "data", string(data))
@@ -148,6 +150,10 @@ func processEventEnrichment(msgCtx context.Context, data []byte) error {
 	outcome, err := enrichEventFn(sc, eventID, deadline)
 	duration := time.Since(start).Seconds()
 	common.MetricsEventEnrichmentDuration(msgCtx, duration, "", msg.TenantID, msg.AccountID, outcome)
+	// Recorded here, beside the duration, not on receipt: consumers start before the
+	// metrics provider is set up, so a backlog drained at pod start would otherwise
+	// lose exactly the samples that show it.
+	recordEnrichQueueWait(msgCtx, msg, receivedAt)
 
 	if err != nil {
 		// Could not read or write the row. Retry a bounded number of times, then
@@ -171,11 +177,40 @@ func processEventEnrichment(msgCtx context.Context, data []byte) error {
 	return nil
 }
 
+// recordEnrichQueueWait records how long this delivery waited in the queue before
+// a worker picked it up. Enrichment duration alone cannot show one tenant's burst
+// delaying another: the delayed alert enriches quickly, it just starts late.
+func recordEnrichQueueWait(ctx context.Context, msg eventtypes.EventEnrichmentMessage, now time.Time) {
+	if wait, ok := enrichQueueWaitSeconds(msg.EnqueuedAtMs, now); ok {
+		common.MetricsEventEnrichQueueWait(ctx, wait, config.Config.RabbitMqEventEnrichQueue, msg.TenantID, msg.AccountID)
+	}
+}
+
+// enrichQueueWaitSeconds turns a publish stamp into a wait. ok is false for an
+// unstamped message. Publisher and consumer run on different pods, so a small
+// clock skew can put the stamp in the future; that counts as no wait.
+func enrichQueueWaitSeconds(enqueuedAtMs int64, now time.Time) (wait float64, ok bool) {
+	if enqueuedAtMs <= 0 {
+		return 0, false
+	}
+	wait = now.Sub(time.UnixMilli(enqueuedAtMs)).Seconds()
+	if wait < 0 {
+		wait = 0
+	}
+	return wait, true
+}
+
 // publishPostProcessForEnrichedEvent hands the enriched event to the existing
 // post-process pipeline. Published rather than called directly so triage and the
 // LLM step keep running on their own queue's workers instead of occupying an
 // enrichment slot.
+//
+// The event is marked ready first: until then the recovery sweep leaves it to
+// enrichment, and from then on a lost publish is re-driven like any other.
 func publishPostProcessForEnrichedEvent(msgCtx context.Context, msg eventtypes.EventEnrichmentMessage, logger *slog.Logger) {
+	if err := event.MarkPostProcessReady(msgCtx, msg.EventID); err != nil {
+		logger.Error("event_enrich_queue: failed to mark event ready for post-process", "error", err)
+	}
 	err := common.MqPublish(
 		config.Config.RabbitMqEventPostProcessExchange,
 		config.Config.RabbitMqEventPostProcessQueue,
@@ -202,6 +237,7 @@ func republishEnrichment(msgCtx context.Context, msg eventtypes.EventEnrichmentM
 	}
 
 	msg.Attempt++
+	msg.EnqueuedAtMs = time.Now().UnixMilli()
 	err := common.MqPublish(
 		config.Config.RabbitMqEventEnrichExchange,
 		config.Config.RabbitMqEventEnrichQueue,

@@ -37,6 +37,9 @@ type AnomalyProcessingMessage struct {
 	EndTime                 time.Time   `json:"end_time"`
 	EvaluationPeriodMinutes *int        `json:"evaluation_period_minutes"`
 	AnomalyType             AnomalyType `json:"anomaly_type"`
+	// Deadline is when this check stops being worth running. Zero on messages
+	// published before it existed, which are processed as before.
+	Deadline time.Time `json:"deadline,omitempty"`
 }
 
 func init() {
@@ -57,6 +60,15 @@ func init() {
 			// downstream calls share the trace_id, without a throwaway allocation.
 			ctx := security.NewRequestContext(msgCtx, security.NewSecurityContextForTenantAdmin(request.TenantId), slog.Default(), nil, nil)
 
+			if isExpired(request, time.Now()) {
+				// Counted by the log line: one per expired check, by tenant.
+				ctx.GetLogger().Warn("anomaly: work item expired before processing",
+					"tenantId", request.TenantId, "accountId", request.AccountId,
+					"application", request.ApplicationName, "namespace", request.ApplicationNamespace,
+					"anomalyType", request.AnomalyType, "deadline", request.Deadline,
+					"lateBySeconds", int(time.Since(request.Deadline).Seconds()))
+				return nil
+			}
 			ProcessAnomaly(ctx, request)
 			return nil
 		},
@@ -128,7 +140,7 @@ func Execute(context *security.RequestContext) error {
 		return fmt.Errorf("anomaly: iterating account rows: %w", err)
 	}
 
-	return executeForAccountPairs(context, pairs, true)
+	return executeForAccountPairs(context, pairs, true, config.Config.NBAnomalyHourlyBudget)
 }
 
 // ExecuteForAccount runs anomaly detection for a specific account.
@@ -164,14 +176,16 @@ func ExecuteForAccount(context *security.RequestContext, accountId string) error
 		return fmt.Errorf("anomaly detection feature is not enabled for tenant %s", tenantId)
 	}
 
-	return executeForAccountPairs(context, []accountTenantPair{{AccountID: accountId, TenantID: tenantId}}, false)
+	// A manual trigger checks the whole account now, so it is not capped.
+	return executeForAccountPairs(context, []accountTenantPair{{AccountID: accountId, TenantID: tenantId}}, false, 0)
 }
 
 // executeForAccountPairs processes anomaly detection for the given account-tenant pairs.
 // This is the shared implementation used by both Execute() and ExecuteForAccount().
 // When checkFeatureEnabled is true, it skips accounts where the feature is not enabled (used by Execute for batch processing).
 // When false, feature check should be done by the caller before calling this function.
-func executeForAccountPairs(ctx *security.RequestContext, pairs []accountTenantPair, checkFeatureEnabled bool) error {
+// budget caps the checks enqueued, split fairly across tenants (0 = no cap).
+func executeForAccountPairs(ctx *security.RequestContext, pairs []accountTenantPair, checkFeatureEnabled bool, budget int) error {
 	allAnomalyConfigs, err := readJSONFile()
 	if err != nil {
 		slog.Error("anomaly: failed to read anomaly_template.json", "error", err)
@@ -195,6 +209,11 @@ func executeForAccountPairs(ctx *security.RequestContext, pairs []accountTenantP
 
 		eligibleAccountIds = append(eligibleAccountIds, pair.AccountID)
 		for _, app := range apps {
+			// Filtered here, not only at publish, so skipped apps don't use up
+			// the tenant's share below.
+			if !isAppEligibleForAnomaly(app) {
+				continue
+			}
 			for _, cfg := range allAnomalyConfigs {
 				workItems = append(workItems, processingWorkItem{
 					TenantID:      pair.TenantID,
@@ -217,15 +236,25 @@ func executeForAccountPairs(ctx *security.RequestContext, pairs []accountTenantP
 	// instead of running a COUNT(*) per (app × anomaly_type) inside the loop.
 	existingAnomalyCounts := fetchExistingAnomalyCounts(eligibleAccountIds)
 
-	// Shuffle the workItems slice to distribute load
-	source := rand.NewSource(time.Now().UnixNano())
-	randomizer := rand.New(source)
-	randomizer.Shuffle(len(workItems), func(i, j int) {
-		workItems[i], workItems[j] = workItems[j], workItems[i]
-	})
-
+	// Cap each tenant's share of the run, rotating the rest into later runs,
+	// and interleave tenants so no one tenant's work fills the hour.
 	processingStartTime := time.Now()
-	slog.Info("anomaly: starting processing for work items", "count", len(workItems))
+	randomizer := rand.New(rand.NewSource(processingStartTime.UnixNano()))
+	run := processingStartTime.Unix() / int64(anomalyDetectionInterval.Seconds())
+	eligibleCount := len(workItems)
+	workItems, tenantStats := fairShareWorkItems(workItems, budget, run, randomizer)
+	for _, st := range tenantStats {
+		slog.Info("anomaly: tenant share for this run", "tenantId", st.TenantID,
+			"eligible", st.Eligible, "enqueued", st.Enqueued, "deferred", st.Deferred)
+	}
+	// 0 or less means no deadline: only the broker TTL bounds the message.
+	var deadline time.Time
+	if config.Config.NBAnomalyWorkItemDeadlineMinutes > 0 {
+		deadline = processingStartTime.Add(time.Duration(config.Config.NBAnomalyWorkItemDeadlineMinutes) * time.Minute)
+	}
+
+	slog.Info("anomaly: starting processing for work items", "count", len(workItems),
+		"eligible", eligibleCount, "budget", budget, "deadline", deadline)
 
 	for _, item := range workItems {
 		slog.Info("anomaly: processing work item",
@@ -237,7 +266,7 @@ func executeForAccountPairs(ctx *security.RequestContext, pairs []accountTenantP
 		if typeCounts, ok := existingAnomalyCounts[item.AccountID]; ok {
 			existingCount = typeCounts[item.AnomalyConfig.AnomalyType]
 		}
-		processingErr := processSingleApplicationMlAsync(ctx, item.AnomalyConfig, item.TenantID, item.AccountID, item.Application, existingCount)
+		processingErr := processSingleApplicationMlAsync(ctx, item.AnomalyConfig, item.TenantID, item.AccountID, item.Application, existingCount, deadline)
 
 		if processingErr != nil {
 			slog.Error("anomaly: failed to process work item", "error", processingErr,
@@ -501,6 +530,7 @@ func processSingleApplicationMlAsync(
 	accountId string,
 	app application.Application, // Single application
 	existingAnomalyCount int, // pre-fetched count of existing anomalies for (accountId, anomalyType)
+	deadline time.Time, // when the queued check stops being worth running
 ) error {
 	slog.Debug("anomaly: processing ML config for single application",
 		"accountId", accountId, "tenantId", tenantId, "app", app.Name, "namespace", app.K8sNamespace, "anomalyType", anomalyConfig.AnomalyType)
@@ -528,15 +558,9 @@ func processSingleApplicationMlAsync(
 		evaluationPeriodMinutes = scheduledJobMinutes
 	}
 
-	// Skip non-relevant kinds for the given app
-	if !strings.EqualFold(app.K8sKind, "Deployment") && !strings.EqualFold(app.K8sKind, "StatefulSet") {
-		slog.Debug("anomaly: ML processing skipped for app, kind not supported", "app", app.Name, "kind", app.K8sKind)
-		return nil
-	}
-
-	// do not scan if there are no ready pods for the given app
-	if app.ReadyPods == nil || *app.ReadyPods == 0 {
-		slog.Debug("anomaly: ML processing skipped for app, no ready pods", "app", app.Name)
+	// Only Deployments and StatefulSets with ready pods are scanned.
+	if !isAppEligibleForAnomaly(app) {
+		slog.Debug("anomaly: ML processing skipped for app, kind not supported or no ready pods", "app", app.Name, "kind", app.K8sKind)
 		return nil
 	}
 
@@ -552,7 +576,8 @@ func processSingleApplicationMlAsync(
 		EndTime:                 endTime,
 		EvaluationPeriodMinutes: &evaluationPeriodMinutes,
 		AnomalyType:             anomalyConfig.AnomalyType,
-	}, common.MqPublishWithExpiration(time.Hour*1), common.MqPublishWithContext(ctx.GetContext()))
+		Deadline:                deadline,
+	}, common.MqPublishWithExpiration(anomalyDetectionInterval), common.MqPublishWithContext(ctx.GetContext()))
 
 	if err != nil {
 		slog.Error("anomaly: unable to publish ML message to anomaly processing queue", "error", err, "app", app.Name, "accountId", accountId)

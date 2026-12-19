@@ -943,6 +943,7 @@ const api = {
     const query: any = {};
     query.account_id = data.accountId;
     if (data.includeSwitchedOff) query.include_switched_off = true;
+    if (data.includeInternal) query.include_internal = true;
     try {
       const response = await queryGraphQL(LIST_AGENTS.replaceAll('__WHERE__', gqlStringify(query)), 'ListAgents', {});
       // An agent that belongs to an extension (a Worker Bee's) runs only inside
@@ -1181,18 +1182,21 @@ const api = {
     });
     return response;
   },
-  async getConversationUsageMetrics(accountId: string, conversationId: string) {
+  // Pass `conversationId` (the conversation's own id) when known: it is sent alone and the backend reads
+  // account + session from the conversation. Otherwise `sessionId` + `accountId` identify it.
+  async getConversationUsageMetrics(accountId: string, sessionId?: string | null, conversationId?: string | null) {
     if (accountId === 'demo') return null;
-    const query = `mutation GetConversationUsageMetrics($accountId:String!, $conversationId: String!) {
-      ai_get_conversation_usage_metrics(request: {account_id: $accountId, conversation_id: $conversationId}) {
+    const query = `mutation GetConversationUsageMetrics($conversationId: String, $sessionId: String, $accountId: String) {
+      ai_get_conversation_usage_metrics(request: {conversation_id: $conversationId, session_id: $sessionId, account_id: $accountId}) {
         data
       }
     }
     `;
-    const response = await queryGraphQL(query, 'GetConversationUsageMetrics', {
-      accountId: accountId,
-      conversationId: conversationId,
-    });
+    const response = await queryGraphQL(
+      query,
+      'GetConversationUsageMetrics',
+      conversationId ? { conversationId, sessionId: null, accountId: null } : { conversationId: null, sessionId: sessionId ?? null, accountId }
+    );
 
     return response?.data?.data?.ai_get_conversation_usage_metrics?.data;
   },
@@ -1812,6 +1816,31 @@ const api = {
       };
     } catch (error) {
       console.error('failed to list model pricing-', error);
+      return { data: {}, errors: [error] };
+    }
+  },
+  // Eval-tested model catalog for one provider: the reviewed list built into
+  // llm-server (not a live query of the provider), with Bedrock names expanded
+  // for the config's region. decision=false selects the main-tier list.
+  async listEvalTestedModels({ provider, region }: { provider: string; region?: string }) {
+    const LIST_EVAL_TESTED_MODELS = `
+    query ListEvalTestedModels($request: AIListEvalTestedModelsRequest!) {
+      ai_list_eval_tested_models(request: $request) {
+        data
+        errors
+      }
+    }
+    `;
+    try {
+      const response = await queryGraphQL(LIST_EVAL_TESTED_MODELS, 'ListEvalTestedModels', {
+        request: { provider, region: region || '', decision: false },
+      });
+      return {
+        data: response.data?.data?.ai_list_eval_tested_models?.data || {},
+        errors: response.data?.data?.ai_list_eval_tested_models?.errors || response.data?.errors || [],
+      };
+    } catch (error) {
+      console.error('failed to list eval-tested models-', error);
       return { data: {}, errors: [error] };
     }
   },

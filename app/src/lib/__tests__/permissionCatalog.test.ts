@@ -53,6 +53,7 @@ describe('permissionCatalog', () => {
     'signup_complete',
     'signup_create',
     'signup_delete',
+    'signup_get',
     'signup_update_status',
     // userauths: NextAuth account-link plumbing, called by the auth callbacks.
     'userauths_create',
@@ -69,19 +70,22 @@ describe('permissionCatalog', () => {
     'roles_list',
     'userroles_sync',
     'userroles_upsert_account_group',
+    'userroles_upsert_account_user',
     'userroles_upsert_group',
     'userroles_upsert_k8s_namespace_group',
     // customroles WRITES: authoring a role and assigning it are the same
     // privilege administration as the userroles_* actions above — a
     // customroles:Write grant would let its holder tick every module on the very
-    // role that carries it. Excluded by NAME so the module stays grantable at
-    // Read, which IS honoured (canReadCustomRoles) and gives a read-only Roles tab.
+    // role that carries it. Refused by class (READ_ONLY_GRANTABLE_MODULES) so the
+    // module stays grantable at Read, which IS honoured (canReadCustomRoles) and
+    // gives a read-only Roles tab.
     'customroles_create',
     'customroles_update',
     'customroles_delete',
     'customroles_update_user_assignments',
     'customroles_update_group_assignments',
     'customroles_update_group_account_assignments',
+    'customroles_update_user_account_assignments',
     // tenant_list_all: cross-tenant enumeration, super-admin only. Excluded by
     // name (its module `tenants` stays grantable for tenant-scoped reads).
     'tenant_list_all',
@@ -120,6 +124,9 @@ describe('permissionCatalog', () => {
     // above; the handler is tenant-admin only.
     'bees_install',
     'bees_uninstall',
+    // diagnostics: install-wide server logs; super admin or single-tenant admin only.
+    'diagnostics_generate_bundle',
+    'diagnostics_list_agents',
     // Sign-in internals the app server calls as super admin. Their tables have
     // no tenant column, so a users:Read / tenants:Read grant read any tenant's
     // credential hashes, roles and tenants.
@@ -128,15 +135,23 @@ describe('permissionCatalog', () => {
     'users_get_super_admin_role',
     'tenant_by_user_v2',
     'users_get_details',
-    // Creating or deleting a bee's principal, or the user behind it, is the same
-    // privilege administration.
+    // Creating, changing or deleting a bee's principal, or the user behind it, is
+    // the same privilege administration.
     'bees_create_principal',
+    'bees_update_principal',
     'bees_delete_principal',
     'users_create_bee',
-    // Changing an installed bee's dial and previewing an install are tenant-admin
-    // only in runbook-server.
+    'bees_create_dashboard',
+    'bees_delete_dashboards',
+    // Changing an installed bee's dial or its accounts, and previewing an install,
+    // are tenant-admin only in runbook-server.
     'bees_update_modes',
+    'bees_update_install',
     'bees_check_install',
+    // Connecting the tenant's own bee repository decides which bees its admins
+    // can install: tenant-admin only in runbook-server.
+    'bees_upsert_source',
+    'bees_delete_source',
     // Reloads the shared system templates for every tenant.
     'workflow_sync_templates',
     // Trace aggregates whose tables have no tenant column.
@@ -182,6 +197,9 @@ describe('permissionCatalog', () => {
       'customroles_update_user_assignments',
       'customroles_update_group_assignments',
       'customroles_update_group_account_assignments',
+      'customroles_update_user_account_assignments',
+      // A write added later is refused by its class, not by being listed.
+      'customroles_create_something_new',
     ]) {
       expect(classifyAction(write)).toBeNull();
     }

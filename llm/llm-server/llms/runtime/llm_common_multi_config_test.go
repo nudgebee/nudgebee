@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -10,12 +12,23 @@ import (
 	"nudgebee/llm/common"
 )
 
+// leftoverNamedParam finds a ":name" left in a query after sqlx has bound the
+// named parameters. sqlx reads "::" as an escaped ":", so a Postgres "::text"
+// cast reaches the database as ":text" and fails there.
+var leftoverNamedParam = regexp.MustCompile(`(?:^|[^:])(:[A-Za-z_]\w*)`)
+
 // mockLLMConfigDB returns a DatabaseManager backed by sqlmock so the LLM
-// integration-config queries run against canned rows. The default sqlmock
-// matcher is regexp, so query expectations match on substrings.
+// integration-config queries run against canned rows. Expectations match on
+// substrings (regexp), and a query Postgres would reject for a leftover
+// ":name" fails the test.
 func mockLLMConfigDB(t *testing.T) (*common.DatabaseManager, sqlmock.Sqlmock) {
 	t.Helper()
-	db, mock, err := sqlmock.New()
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(expected, actual string) error {
+		if m := leftoverNamedParam.FindStringSubmatch(actual); m != nil {
+			return fmt.Errorf("query reaches the database with an unbound %q: %s", m[1], actual)
+		}
+		return sqlmock.QueryMatcherRegexp.Match(expected, actual)
+	})))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	return &common.DatabaseManager{Db: sqlx.NewDb(db, "postgresql")}, mock
@@ -33,9 +46,9 @@ func expectSelect(mock sqlmock.Sqlmock, candidates ...[4]any) {
 
 // expectConfig queues the config-value query (step 2) for a single integration.
 func expectConfig(mock sqlmock.Sqlmock, integrationId string, kv ...[2]string) {
-	rows := sqlmock.NewRows([]string{"id", "name", "value", "is_encrypted"})
+	rows := sqlmock.NewRows([]string{"id", "name", "value", "is_encrypted", "version"})
 	for _, pair := range kv {
-		rows.AddRow(integrationId, pair[0], pair[1], false)
+		rows.AddRow(integrationId, pair[0], pair[1], false, "2026-11-01 10:00:00.123456")
 	}
 	mock.ExpectQuery("integration_config_values").WillReturnRows(rows)
 }
@@ -122,6 +135,31 @@ func TestFetchLLMIntegrationConfigByAccount_UnlinkedTenantDefaultIsUsed(t *testi
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// With cross-account access off, the tenant default still works from every
+// account, even one it is not linked to; a non-default config linked only to
+// other accounts stays out of the picker.
+func TestFetchLLMIntegrationConfigByAccount_CrossAccountOffKeepsTenantDefault(t *testing.T) {
+	t.Cleanup(common.StubCrossAccountReader(func(string) (bool, error) { return false, nil }))
+	t.Cleanup(common.StubAccountTenant(func(string) (string, error) { return "tenant-1", nil }))
+
+	dbManager, mock := mockLLMConfigDB(t)
+	expectSelect(mock, [4]any{"int-a", false, false, false}, [4]any{"int-t", false, false, true})
+	expectConfig(mock, "int-t",
+		[2]string{"llm_provider", "googleai"},
+		[2]string{"llm_provider_api_key", "key-google"})
+
+	cfg, err := fetchLLMIntegrationConfigByAccount(nil, dbManager, "acct-unlinked")
+
+	require.NoError(t, err)
+	require.Equal(t, "googleai", cfg["llm_provider"], "the tenant default is used on an account it is not linked to")
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	require.True(t, llmPickableForAccount(llmCandidate{TenantDefault: true, HasAccounts: true}), "tenant default linked elsewhere")
+	require.False(t, llmPickableForAccount(llmCandidate{HasAccounts: true}), "non-default linked only elsewhere")
+	require.True(t, llmPickableForAccount(llmCandidate{}), "non-default linked to no account")
+	require.True(t, llmPickableForAccount(llmCandidate{Linked: true, HasAccounts: true}), "non-default linked here")
+}
+
 // The account's own default beats the tenant default, so changing the tenant
 // default never re-routes an account that picked a provider.
 func TestFetchLLMIntegrationConfigByAccount_AccountDefaultBeatsTenantDefault(t *testing.T) {
@@ -175,17 +213,17 @@ func TestFetchLLMIntegrationConfigByAccount_NoIntegrations(t *testing.T) {
 func TestExecLLMIntegrationConfigQuery_RefusesToBlendTwoIntegrations(t *testing.T) {
 	dbManager, mock := mockLLMConfigDB(t)
 
-	rows := sqlmock.NewRows([]string{"id", "name", "value", "is_encrypted"}).
-		AddRow("int-a", "llm_provider", "googleai", false).
-		AddRow("int-a", "llm_provider_api_key", "key-google", false).
-		AddRow("int-b", "llm_provider", "huggingface", false).
-		AddRow("int-b", "llm_provider_api_endpoint", "https://example.endpoints.huggingface.cloud", false)
+	rows := sqlmock.NewRows([]string{"id", "name", "value", "is_encrypted", "version"}).
+		AddRow("int-a", "llm_provider", "googleai", false, "").
+		AddRow("int-a", "llm_provider_api_key", "key-google", false, "").
+		AddRow("int-b", "llm_provider", "huggingface", false, "").
+		AddRow("int-b", "llm_provider_api_endpoint", "https://example.endpoints.huggingface.cloud", false, "")
 	mock.ExpectQuery("integration_config_values").WillReturnRows(rows)
 
 	// Mirrors the real reader's query. sqlmock never parses this, but a query
 	// that wouldn't run against Postgres would misrepresent what is under test.
-	cfg, err := execLLMIntegrationConfigQuery(nil, dbManager,
-		`SELECT i.id, icv.name, icv.value, icv.is_encrypted FROM integrations i
+	cfg, _, err := execLLMIntegrationConfigQuery(nil, dbManager,
+		`SELECT i.id, icv.name, icv.value, icv.is_encrypted, COALESCE(CAST(i.updated_at AS text), '') FROM integrations i
 		 JOIN integration_config_values icv ON i.id = icv.integration_id`,
 		map[string]any{}, "acct-blend")
 

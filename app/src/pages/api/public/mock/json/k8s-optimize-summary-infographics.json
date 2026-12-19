@@ -48,13 +48,6 @@
         }
       }
     },
-    "spends_aggregate": {
-      "aggregate": {
-        "sum": {
-          "amount": 4480.536739999981
-        }
-      }
-    },
     "count_recommendations": 6188,
     "count_optimize_recommendations": 259
   }

@@ -1,11 +1,11 @@
 """
 Tests for verify_action_token's optional-token contract.
 
-The contract being defended (issue #31313):
-  - The X-ACTION-TOKEN is OPTIONAL: when NOTIFICATION_SERVER_TOKEN is not
-    configured server-side, verification is disabled and every request is
-    allowed.
-  - Once NOTIFICATION_SERVER_TOKEN is configured, it is ENFORCED on every gated
+The contract being defended (#43750, fail closed):
+  - The check fails closed: when NOTIFICATION_SERVER_TOKEN is not configured
+    server-side, every gated request is REJECTED (401), not allowed. The chart
+    always provisions the token, so an unset token means a misconfiguration.
+  - When NOTIFICATION_SERVER_TOKEN is configured, it is ENFORCED on every gated
     endpoint: a request must present a matching X-ACTION-TOKEN, otherwise it is
     rejected (a missing token and a wrong token both 401).
 """
@@ -53,14 +53,18 @@ def test_rejects_missing_token_when_configured():
     assert exc.value.status_code == 401
 
 
-# --- not configured → verification disabled ----------------------------------
+# --- not configured → fail closed (reject) -----------------------------------
 
 
-def test_allows_missing_token_when_not_configured():
+def test_rejects_missing_token_when_not_configured():
     settings.notification_server_token = ""
-    verify_action_token(_request_with_token(None))  # no raise
+    with pytest.raises(HTTPException) as exc:
+        verify_action_token(_request_with_token(None))
+    assert exc.value.status_code == 401
 
 
-def test_allows_any_token_when_not_configured():
+def test_rejects_any_token_when_not_configured():
     settings.notification_server_token = ""
-    verify_action_token(_request_with_token("anything"))  # no raise
+    with pytest.raises(HTTPException) as exc:
+        verify_action_token(_request_with_token("anything"))
+    assert exc.value.status_code == 401

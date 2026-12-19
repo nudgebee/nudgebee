@@ -54,6 +54,11 @@ export const AWS_METRICS_PROVIDER = 'aws_cloudwatch';
  */
 export const ES_PROVIDER = 'ES';
 
+/** Same pattern as the server's ValidateDefinition: us-east-1, us-gov-west-1. */
+export function isAwsRegion(region: string): boolean {
+  return /^[a-z]{2}(-[a-z]+)+-[0-9]+$/.test(region);
+}
+
 /** usePanelData reads this too, so the row and the request can never disagree. */
 export function isAwsAccount(account: AccountOption): boolean {
   return (account.cloud_provider || '').toLowerCase() === 'aws';
@@ -97,7 +102,7 @@ export function providerLabel(provider: string): string {
  * default: an author who picked Prometheus meant it.
  */
 export function metricsProviderFields(
-  source: { provider?: string; provider_index?: string },
+  source: { provider?: string; provider_index?: string; region?: string },
   account: AccountOption
 ): { cloudwatch: boolean; fields: Record<string, unknown> } {
   const provider = source.provider || (isAwsAccount(account) ? AWS_METRICS_PROVIDER : '');
@@ -113,6 +118,8 @@ export function metricsProviderFields(
       // The ES metrics path reads its index out of `metric_name` — the slot the
       // request contract gives it, per resolveESMetricsIndex. Not a mistake here.
       ...(provider === ES_PROVIDER && source.provider_index ? { request: { metric_name: source.provider_index } } : {}),
+      // CloudWatch reads the region from the request; without one it uses the account's own.
+      ...(cloudwatch && source.region ? { request: { region: source.region } } : {}),
     },
   };
 }

@@ -32,7 +32,7 @@ func TestRunNotStartedResponseWordsEachRefusal(t *testing.T) {
 		want   string
 	}{
 		{"paused", http.StatusForbidden, gateBody("not_active"), "it is not ACTIVE (it is paused or disabled)"},
-		{"not opted in", http.StatusForbidden, gateBody("not_opted_in"), "not enabled for the AI assistant"},
+		{"not opted in", http.StatusForbidden, gateBody("not_opted_in"), "which the assistant cannot change. To allow it, someone who can edit the automation turns on \"Allow the AI assistant to run this automation\" in its settings"},
 		{"feature off", http.StatusForbidden, gateBody("not_enabled"), "not enabled for this account"},
 		{"no manual trigger", http.StatusForbidden, gateBody("no_manual_trigger"), "no manual trigger"},
 		{"no user", http.StatusForbidden, gateBody("no_user"), "no identified user"},

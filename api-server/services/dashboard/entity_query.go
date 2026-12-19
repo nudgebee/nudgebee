@@ -9,6 +9,7 @@ import (
 
 	"nudgebee/services/query"
 	"nudgebee/services/security"
+	"nudgebee/services/tenant"
 )
 
 /*
@@ -77,6 +78,28 @@ var entityQueryTables = map[string]map[string]bool{
 
 // IsEntityDatasource reports whether a panel's data comes from the internal
 // query engine rather than from a provider or a relay command.
+// entityTableFeature is the tenant feature a table needs, for tables added with
+// AllowEntityTable; such a table is refused to a tenant without it.
+var entityTableFeature = map[string]string{}
+
+// AllowEntityTable lets panels of datasource query a table registered with the
+// query engine elsewhere (query.RegisterTable). feature, when set, is the
+// tenant feature it needs. Call it from an init().
+func AllowEntityTable(datasource, table, feature string) {
+	if entityQueryTables[datasource] == nil {
+		entityQueryTables[datasource] = map[string]bool{}
+	}
+	entityQueryTables[datasource][table] = true
+	if feature != "" {
+		entityTableFeature[table] = feature
+	}
+}
+
+// featureEnabled is the tenant feature lookup; a variable so tests can stub it.
+var featureEnabled = func(ctx *security.RequestContext, tenantID, feature string) bool {
+	return tenant.IsFeatureExplicitlyEnabled(ctx, tenantID, feature)
+}
+
 func IsEntityDatasource(datasource string) bool {
 	_, ok := entityQueryTables[datasource]
 	return ok
@@ -100,6 +123,44 @@ const (
 	defaultEntityQueryLimit = 100
 	maxEntityQueryLimit     = 500
 )
+
+// entityPanelTypes are the visualisations a nudgebee panel can be: its rows,
+// or a number or series the browser builds from them.
+var entityPanelTypes = map[string]bool{VizTable: true, VizStat: true, VizGauge: true, VizTimeseries: true, VizBar: true}
+
+// bucketUnits are the periods a datetime column can be bucketed into. The unit
+// is written into the SQL, so only these reach the engine.
+var bucketUnits = map[string]bool{"hour": true, "day": true, "week": true, "month": true}
+
+// snapshotOf is the levels-per-period declaration of a query-engine table;
+// a variable so tests can declare one.
+var snapshotOf = func(table string) *query.SnapshotColumn {
+	def, ok := query.GetTableMetadata(table)
+	if !ok {
+		return nil
+	}
+	return def.Snapshot
+}
+
+// checkSnapshotBucket refuses a stat or chart on a table of levels per period
+// that does not bucket the table's own column by its own period: anything else
+// would add several periods' levels together.
+func checkSnapshotBucket(datasource string, raw map[string]any) error {
+	q, err := decodeEntityQuery(datasource, raw)
+	if err != nil {
+		return err
+	}
+	snap := snapshotOf(q.Table)
+	if snap == nil {
+		return nil
+	}
+	for _, c := range q.Columns {
+		if c.Name == snap.Column && c.Expr == "date_unit" && len(c.Args) == 1 && c.Args[0] == snap.Unit {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s holds levels per %s; a stat or chart on it needs a %s bucket on %s", q.Table, snap.Unit, snap.Unit, snap.Column)
+}
 
 // ValidateEntityQuery accepts only a query this feature can actually run. Used
 // at save; ExecuteEntityQuery repeats it, since a stored panel and a direct
@@ -135,6 +196,17 @@ func decodeEntityQuery(datasource string, raw map[string]any) (query.QueryReques
 	if len(q.Columns) == 0 {
 		return q, fmt.Errorf("select at least one column")
 	}
+	for _, c := range q.Columns {
+		switch c.Expr {
+		case "":
+		case "date_unit":
+			if len(c.Args) != 1 || !bucketUnits[c.Args[0]] {
+				return q, fmt.Errorf("column %q: a time bucket is hour, day, week or month", c.Name)
+			}
+		default:
+			return q, fmt.Errorf("column %q: %q is not a column expression a panel can use", c.Name, c.Expr)
+		}
+	}
 	return q, nil
 }
 
@@ -153,6 +225,9 @@ func ExecuteEntityQuery(ctx *security.RequestContext, req EntityQueryRequest) (*
 	q, err := decodeEntityQuery(req.Datasource, req.Query)
 	if err != nil {
 		return nil, err
+	}
+	if feature := entityTableFeature[q.Table]; feature != "" && !featureEnabled(ctx, ctx.GetSecurityContext().GetTenantId(), feature) {
+		return nil, fmt.Errorf("%q is not available to this tenant", q.Table)
 	}
 	if q.Limit <= 0 || q.Limit > maxEntityQueryLimit {
 		q.Limit = defaultEntityQueryLimit
@@ -175,7 +250,11 @@ func ExecuteEntityQuery(ctx *security.RequestContext, req EntityQueryRequest) (*
 	if len(resp.Errors) > 0 {
 		return nil, fmt.Errorf("%s", resp.Errors[0].Message)
 	}
-	return rowsToQueryResult(q.Columns, resp.Rows), nil
+	result := rowsToQueryResult(q.Columns, resp.Rows)
+	// The engine stopped at the limit: say so, or a chart would end early and
+	// read as complete.
+	result.Truncated = result.Truncated || resp.HasMore
+	return result, nil
 }
 
 /*

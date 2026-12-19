@@ -48,6 +48,7 @@ func memorystoreTestInstance(name string) providers.Resource {
 		Region:      "us-central1",
 		Tags:        map[string][]string{"team": {"payments"}},
 		Meta: map[string]interface{}{
+			"AlertPolicies":  []interface{}{},
 			"selfLink":       fullPath,
 			"tier":           "STANDARD_HA",
 			"memory_size_gb": int32(4),

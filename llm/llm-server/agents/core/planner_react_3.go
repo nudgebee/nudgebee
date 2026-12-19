@@ -15,6 +15,7 @@ import (
 	llmruntime "nudgebee/llm/llms/runtime"
 	nbprompts "nudgebee/llm/prompts"
 	"nudgebee/llm/security"
+	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
 
 	"github.com/google/uuid"
@@ -776,6 +777,14 @@ func (o *NBReActPlanner3) resolveObservation(step NBAgentPlannerToolActionStep) 
 		obs = "[SUCCESS-NO-OUTPUT] This action completed successfully (exit code 0, empty output). " +
 			"For write/mutation commands this IS success, not a failure or missing data. " +
 			"Do NOT retry this exact command and do NOT report it as failed.\n" +
+			obs
+	}
+	// A script that ran on past a failed command exits 0; the shell tool names
+	// those commands in its output (#43627). Same marker in both paths as above.
+	if step.Status == ToolStatusSuccess && strings.Contains(obs, `"`+tools.ShellFailedCommandsKey+`":`) {
+		obs = "[PART-FAILED] Some commands in this script failed (see " + tools.ShellFailedCommandsKey + "). " +
+			"Report each as failed with the reason its output gives (e.g. not found, access denied, bad argument); " +
+			"do NOT present that output as a result such as an empty result or 0 rows.\n" +
 			obs
 	}
 	return obs

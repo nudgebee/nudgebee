@@ -18,7 +18,12 @@ from slack_sdk.errors import SlackApiError
 
 from notifications_server.message_templates.blocks import BaseBlock, MarkdownBlock, SlackFileImageBlock
 from notifications_server.utils.code_fence import render_code_fence, split_code_fence_segments
-from notifications_server.utils.markdown_table import render_table, split_table_segments
+from notifications_server.utils.markdown_table import (
+    render_table,
+    split_ascii_table_segments,
+    split_table_segments,
+    strip_ascii_border_lines,
+)
 from notifications_server.utils.mermaid_chart import (
     ImageUploader,
     is_graph_diagram,
@@ -123,6 +128,29 @@ def _render_non_mermaid_segment(
             continue
         for fence_segment in split_code_fence_segments(nb_segment.text):
             if fence_segment.is_code_fence:
+                # An ASCII/box-drawing table is never a legitimate fenced
+                # "code example" (unlike a GFM pipe table, which a doc might
+                # show on purpose - see render_ascii_table's docstring) - an
+                # LLM wraps one in a fence purely to get Slack's monospace
+                # font for alignment, so unwrap and render it as a real
+                # table instead of leaving it as flat, unreadable text.
+                # Split rather than render-the-whole-fence-as-one-table: a
+                # caption/title commonly sits next to the table inside the
+                # same fence (e.g. "TOP 3 DEVELOPER ACTION ITEMS" above the
+                # data rows) and must survive as plain text, not get
+                # silently dropped just because it isn't tabular itself.
+                ascii_segments = split_ascii_table_segments(fence_segment.text)
+                if any(seg.is_table for seg in ascii_segments):
+                    for ascii_segment in ascii_segments:
+                        if ascii_segment.is_table:
+                            table_blocks = render_table(ascii_segment.text, view_url)
+                            if table_blocks:
+                                groups.append(to_slack_dicts(table_blocks))
+                                continue
+                        groups.extend(
+                            [block] for block in render_plain_text(strip_ascii_border_lines(ascii_segment.text))
+                        )
+                    continue
                 # Never handed to the chunkers below, which split by line/char length with no idea a fence is open.
                 groups.append(to_slack_dicts(render_code_fence(fence_segment.text)))
                 continue

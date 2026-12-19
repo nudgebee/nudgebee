@@ -71,6 +71,8 @@ type planEventFacts struct {
 	CreatedAt   time.Time  `db:"created_at"`
 	Alert       string     `db:"alert"`
 	Fingerprint string     `db:"fingerprint"`
+	// FindingType is the event's kind of finding; a failed CI job is "github_workflow_job".
+	FindingType string     `db:"finding_type"`
 	PlanAt      *time.Time `db:"plan_at"`
 	Now         time.Time  `db:"now"`
 	// The incident's newest later firing, when there is one: the newest event after this one with its
@@ -97,7 +99,8 @@ const incidentFiringsOf = `d.cloud_account_id = e.cloud_account_id AND (d.id = e
 var readIncidentFacts = func(ctx context.Context, db *sqlx.DB, accountId, eventId string) (*planEventFacts, error) {
 	var ev planEventFacts
 	err := db.GetContext(ctx, &ev, `SELECT COALESCE(e.status, '') AS status, COALESCE(e.nb_status, '') AS nb_status, e.starts_at, e.ends_at,
-		       e.nb_status_changed_at, e.created_at, COALESCE(NULLIF(e.fingerprint, ''), e.id::text) AS alert, COALESCE(e.fingerprint, '') AS fingerprint, LOCALTIMESTAMP AS now,
+		       e.nb_status_changed_at, e.created_at, COALESCE(NULLIF(e.fingerprint, ''), e.id::text) AS alert, COALESCE(e.fingerprint, '') AS fingerprint,
+		       COALESCE(e.finding_type, '') AS finding_type, LOCALTIMESTAMP AS now,
 		       (SELECT COALESCE(a.updated_at, a.recorded_at) FROM event_log_analysis a
 		         WHERE a.event_id = e.id AND a.cloud_account_id = e.cloud_account_id AND a.analysis_type = $3
 		         ORDER BY COALESCE(a.updated_at, a.recorded_at) DESC LIMIT 1) AS plan_at,

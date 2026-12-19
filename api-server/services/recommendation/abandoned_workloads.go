@@ -3,10 +3,12 @@ package recommendation
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/observability"
 	"nudgebee/services/security"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +17,10 @@ import (
 // maxAbandonedFetchConcurrency bounds concurrent live metric fetches so a many-workload account
 // completes within the background-task timeout without overwhelming the relay/agent.
 const maxAbandonedFetchConcurrency = 10
+
+// fetchNetworkUtilisation is observability.FetchMetricUtilisation, indirected so a test can
+// answer for the provider.
+var fetchNetworkUtilisation = observability.FetchMetricUtilisation
 
 // abandonedWorkload holds the DB-sourced facts about an eligible workload. Network traffic is
 // NOT read from the DB — it is fetched live from the account's metrics provider (see below).
@@ -40,13 +46,19 @@ type abandonedWorkload struct {
 // Returned rows match the shape the recommendation builder in processAbandonedRecommendations
 // expects: tenant_id, cloud_resource_id, cloud_account_id, name, namespace, kind, avg_rate,
 // date_diff, amount.
-func findAbandonedWorkloads(ctx *security.RequestContext, dbms *database.DatabaseManager, accountId string, observationDays, networkThreshold int) ([]map[string]any, error) {
+//
+// unread lists the cloud_resource_id of every workload the provider gave no answer for, whose
+// existing recommendations must stay as they are. A workload that answered with no data is not
+// unread: it has no series, so nothing supports a finding on it. That only holds if the provider
+// is up, and a source that drops a backend error looks exactly the same, so when no workload at
+// all returned data the scan proves nothing and fails.
+func findAbandonedWorkloads(ctx *security.RequestContext, dbms *database.DatabaseManager, accountId string, observationDays, networkThreshold int) ([]map[string]any, []string, error) {
 	if accountId == "" {
-		return nil, fmt.Errorf("findAbandonedWorkloads: accountId is required")
+		return nil, nil, fmt.Errorf("findAbandonedWorkloads: accountId is required")
 	}
 	tenantId := ctx.GetSecurityContext().GetTenantId()
 	if tenantId == "" {
-		return nil, fmt.Errorf("findAbandonedWorkloads: tenantId is required")
+		return nil, nil, fmt.Errorf("findAbandonedWorkloads: tenantId is required")
 	}
 
 	// Eligible workloads + their average spend amount, scoped by both tenant_id and the
@@ -72,11 +84,11 @@ func findAbandonedWorkloads(ctx *security.RequestContext, dbms *database.Databas
 		GROUP BY ksw.tenant_id, ksw.cloud_resource_id, ksw.cloud_account_id, ksw.name, ksw.namespace, ksw.kind
 	`, accountId, tenantId)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list eligible workloads: %w", err)
+		return nil, nil, fmt.Errorf("failed to list eligible workloads: %w", err)
 	}
 	if len(workloads) == 0 {
 		ctx.GetLogger().Info("abandoned scan: no eligible workloads", "account_id", accountId)
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	now := time.Now()
@@ -91,7 +103,13 @@ func findAbandonedWorkloads(ctx *security.RequestContext, dbms *database.Databas
 		mu        sync.Mutex
 		abandoned = make([]map[string]any, 0)
 		sem       = make(chan struct{}, maxAbandonedFetchConcurrency)
+		// Every workload starts unread, so one the scan never reached counts as unread too.
+		unread  = make(map[string]struct{}, len(workloads))
+		gotData bool
 	)
+	for _, wl := range workloads {
+		unread[wl.CloudResourceId] = struct{}{}
+	}
 
 	for _, wl := range workloads {
 		if ctx.GetContext().Err() != nil {
@@ -110,7 +128,7 @@ func findAbandonedWorkloads(ctx *security.RequestContext, dbms *database.Databas
 			fetchCtx, cancel := context.WithTimeout(ctx.GetContext(), 30*time.Second)
 			defer cancel()
 			reqCtx := security.NewRequestContext(fetchCtx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
-			out, fetchErr := observability.FetchMetricUtilisation(reqCtx, observability.GetUtilisationTrendRequest{
+			out, fetchErr := fetchNetworkUtilisation(reqCtx, observability.GetUtilisationTrendRequest{
 				AccountId: accountId,
 				StartTime: fromMs,
 				EndTime:   toMs,
@@ -126,18 +144,24 @@ func findAbandonedWorkloads(ctx *security.RequestContext, dbms *database.Databas
 					"workload", wl.Name, "namespace", wl.Namespace, "account_id", accountId, "error", fetchErr)
 				return
 			}
+			if networkReadFailed(out) {
+				return
+			}
 
 			avgRate, daySpan, ok := computeWorkloadNetworkRate(out)
+			mu.Lock()
+			defer mu.Unlock()
+			delete(unread, wl.CloudResourceId)
 			if !ok {
 				return
 			}
+			gotData = true
 			// date_diff > 5 (legacy gate): require enough observed history so brand-new workloads are
 			// not flagged on a thin window. avg_rate < threshold: the actual "abandoned" condition.
 			if daySpan <= 5 || avgRate >= float64(networkThreshold) {
 				return
 			}
 
-			mu.Lock()
 			abandoned = append(abandoned, map[string]any{
 				"tenant_id":         wl.TenantId,
 				"cloud_resource_id": wl.CloudResourceId,
@@ -149,12 +173,33 @@ func findAbandonedWorkloads(ctx *security.RequestContext, dbms *database.Databas
 				"date_diff":         float64(daySpan),
 				"amount":            wl.Amount,
 			})
-			mu.Unlock()
 		}(wl)
 	}
 	wg.Wait()
 
-	return abandoned, nil
+	if !gotData {
+		return nil, nil, fmt.Errorf("abandoned scan: no workload returned network data, keeping existing recommendations (eligible=%d unread=%d empty=%d)",
+			len(workloads), len(unread), len(workloads)-len(unread))
+	}
+	if len(unread) > 0 {
+		ctx.GetLogger().Warn("abandoned scan: keeping recommendations of workloads with no answer",
+			"account_id", accountId, "eligible", len(workloads), "unread", len(unread))
+	}
+	return abandoned, slices.Collect(maps.Keys(unread)), nil
+}
+
+// networkReadFailed reports whether out leaves the workload's traffic unknown: a key failed, or
+// no key was answered. A Note on an empty key says why it was not, such as no provider resolving
+// for the account, which reaches us without an Error.
+func networkReadFailed(out observability.OutputMetricQuery) bool {
+	answered := false
+	for _, qr := range out.Results {
+		if qr.Error != nil && *qr.Error != "" {
+			return true
+		}
+		answered = answered || qr.Note == ""
+	}
+	return !answered
 }
 
 // computeWorkloadNetworkRate aggregates the receive + transmit byte-rate series returned by

@@ -3,7 +3,6 @@ package audit
 import (
 	"bytes"
 	"encoding/json"
-	"regexp"
 	"strings"
 )
 
@@ -54,20 +53,9 @@ var sensitiveTerminalSegments = map[string]bool{
 	"credentials":   true,
 }
 
-// valueScrubbers redact high-confidence secret shapes found inside a *value*
-// string (not its key) — the residual leak class for free-text carriers such as
-// CLI command output. Deliberately limited to near-zero-false-positive patterns.
-// NOTE: arbitrary secrets in free-text that match no pattern and sit under a
-// non-sensitive key are NOT covered — key-based redaction is the primary control
-// and value scrubbing is only a backstop.
-var valueScrubbers = []*regexp.Regexp{
-	// AWS access key IDs (AKIA/ASIA/…). The 40-char secret access key has no
-	// distinctive shape and is intentionally not pattern-matched here; the
-	// JSON-in-string recursion covers the common `{"SecretAccessKey":...}` shape.
-	regexp.MustCompile(`\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA)[0-9A-Z]{16}\b`),
-	// PEM private key blocks.
-	regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`),
-}
+// Secrets inside values (free text such as CLI commands and output) are found
+// by scrubValue in redact_rules.go. Key-based redaction stays the primary
+// control: a secret under an ordinary key in a shape no rule knows is missed.
 
 // normalizeKey lowercases a key and strips non-alphanumeric characters so
 // "access_secret", "AccessSecret" and "access-secret" all collapse to
@@ -174,16 +162,16 @@ func isSensitiveKey(key string) bool {
 // uniformly, and the caller's original value is never mutated. UseNumber keeps
 // integers exact across the round-trip (no float64 precision loss).
 //
-// If the value cannot be JSON-encoded the original is returned unchanged: there
-// is nothing to leak (it could not have been serialized into the audit either)
-// and the existing marshal-error handling in CreateAudit still applies.
+// A value that cannot be JSON-encoded (a NaN, a channel) cannot be redacted, so
+// it is replaced by the placeholder. Returning it unchanged leaked it: the
+// caller logs a value it fails to marshal, secrets and all.
 func redactValue(v any) any {
 	if v == nil {
 		return nil
 	}
-	data, err := json.Marshal(v)
+	data, err := json.Marshal(decodeBytes(v))
 	if err != nil {
-		return v
+		return redactedPlaceholder
 	}
 	return redactGeneric(decodeGeneric(data))
 }
@@ -207,10 +195,14 @@ func decodeGeneric(data []byte) any {
 func redactGeneric(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
+		redactSensitivePair(t)
 		for k, val := range t {
-			if isSensitiveKey(k) {
+			switch {
+			case isSensitiveKey(k):
 				t[k] = redactedPlaceholder
-			} else {
+			case envKeys[normalizeKey(k)]:
+				t[k] = redactEnvValues(val)
+			default:
 				t[k] = redactGeneric(val)
 			}
 		}
@@ -262,15 +254,9 @@ func decodeJSONContainer(s string) (any, bool) {
 	return nil, false
 }
 
-func scrubValue(s string) string {
-	for _, re := range valueScrubbers {
-		s = re.ReplaceAllString(s, redactedPlaceholder)
-	}
-	return s
-}
-
 // redactEventAttr returns a redacted copy of an event_attr map, leaving the
-// caller's original map untouched. Nil/unredactable input is returned as-is.
+// caller's original map untouched. Nil stays nil; a map that cannot be encoded
+// cannot be redacted, so it is dropped (empty), never returned as it was.
 func redactEventAttr(attr map[string]any) map[string]any {
 	if attr == nil {
 		return nil
@@ -278,5 +264,5 @@ func redactEventAttr(attr map[string]any) map[string]any {
 	if red, ok := redactValue(attr).(map[string]any); ok {
 		return red
 	}
-	return attr
+	return map[string]any{}
 }

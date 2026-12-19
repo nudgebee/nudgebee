@@ -2,6 +2,7 @@ package user
 
 import (
 	"context"
+	"errors"
 	core "nudgebee/services/integrations/core"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
@@ -164,7 +165,11 @@ func syncIntegration(fetchCtx context.Context, tctx *security.RequestContext, db
 	fetchTimeoutCtx, cancel := context.WithTimeout(fetchCtx, 25*time.Second)
 	defer cancel()
 	accounts, err := lister.ListUsers(fetchTimeoutCtx, intg.Configs)
-	if err != nil {
+	// An incomplete listing (safety cap hit, a scope unreadable) still carries the
+	// users it did fetch: upsert them, but skip reconcile below so users missing
+	// only because the list was cut short are not pruned.
+	incomplete := errors.Is(err, core.ErrIncompleteUserList)
+	if err != nil && !incomplete {
 		log.Warn("identity sync: fetch failed", "fetch_ms", time.Since(fetchStart).Milliseconds(), "error", err)
 		return 0
 	}
@@ -174,9 +179,14 @@ func syncIntegration(fetchCtx context.Context, tctx *security.RequestContext, db
 	upserted, seen := upsertAccounts(tctx, db, tenantId, integType, intg.Id, accountIds, accounts)
 	log.Info("identity sync: upserted accounts", "rows", upserted, "scoped_accounts", len(accountIds), "upsert_ms", time.Since(upsertStart).Milliseconds())
 
+	if incomplete {
+		log.Warn("identity sync: user list incomplete, skipping reconcile", "users", len(accounts), "error", err)
+		return upserted
+	}
+
 	// Prune accounts removed at source for this integration (manual -> tombstone,
 	// others -> delete). Safe: reconcileIntegration no-ops on an empty fetch, and we
-	// only reach here on a successful fetch.
+	// only reach here on a complete, successful fetch.
 	if err := reconcileIntegration(db, tenantId, intg.Id, seen); err != nil {
 		log.Warn("identity sync: reconcile failed", "error", err)
 	}

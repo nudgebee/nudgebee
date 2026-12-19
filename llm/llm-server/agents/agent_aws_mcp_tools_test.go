@@ -11,6 +11,8 @@ import (
 
 func TestAwsDebug_IncludesMCPIntegrationTools(t *testing.T) {
 	const testAccountId = "test-aws-mcp-tools"
+	// Declared mode; on demand (the default) is covered by mcp_on_demand_test.go.
+	withMCPToolsOnDemand(t, false)
 
 	mockTools := []tocore.NBTool{
 		mockMCPTool{name: "mcp_test_server_echo"},

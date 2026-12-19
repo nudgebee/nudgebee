@@ -56,25 +56,45 @@ func markFailover(c *gin.Context, rm *reqMeta, target schemas.ModelProvider, mod
 		fmt.Sprintf("%s->%s", rm.decision.RequestedProvider, target))
 }
 
-// tryFailoverUnary attempts each configured fallback for a native unary request whose
-// primary failed transiently, translating the client request to the fallback target
-// and re-encoding the response to the client's native shape. Returns true if a
-// fallback succeeded (response written + metered). The primary is left untouched.
-func (h *handler) tryFailoverUnary(c *gin.Context, bctx *schemas.BifrostContext, rm *reqMeta, primaryStatus int) bool {
+// tryFailoverUnary attempts each configured fallback for a unary request whose primary
+// failed transiently, translating the client request to the fallback target and
+// re-encoding the response to the client's shape (client: the native provider, or OpenAI
+// for /v1). Returns true if a fallback succeeded (response written + metered). The
+// primary is left untouched.
+func (h *handler) tryFailoverUnary(c *gin.Context, bctx *schemas.BifrostContext, rm *reqMeta, client schemas.ModelProvider, primaryStatus int) bool {
 	if !isRetryable(primaryStatus) || len(rm.decision.Fallbacks) == 0 {
 		return false
 	}
-	client := schemas.ModelProvider(rm.decision.RequestedProvider)
 	for _, fb := range rm.decision.Fallbacks {
 		target, model := failoverTarget(rm.decision.RequestedProvider, fb)
 		if model == "" {
 			continue
 		}
-		if h.attemptTranslatedUnary(c, bctx, rm, client, target, model, primaryStatus) {
+		served, ok := h.bindFallbackCredential(c, bctx, rm, target, model)
+		if !ok {
+			continue
+		}
+		if h.attemptTranslatedUnary(c, bctx, rm, client, target, served, primaryStatus) {
 			return true
 		}
 	}
 	return false
+}
+
+// bindFallbackCredential binds the credential for one fallback target in place of the one
+// the primary bound, so an attempt never carries another target's key or endpoint. Same
+// order as the resolver stage: the tenant's exact model mapping (only when it maps to the
+// target provider the policy judged), then the tenant's provider key, then the operator
+// default. Returns the model to send, and false when the target has no credential at all.
+func (h *handler) bindFallbackCredential(c *gin.Context, bctx *schemas.BifrostContext, rm *reqMeta, target schemas.ModelProvider, model string) (string, bool) {
+	if mp, key, served, path, ok := resolveModelMapping(rm.identity.TenantID, model); ok && mp == target {
+		bindMappedKey(bctx, key, path)
+		return served, true
+	}
+	if !bindProviderCredential(c.Request.Context(), bctx, h.creds, rm.identity, target) {
+		return "", false
+	}
+	return model, true
 }
 
 // attemptTranslatedUnary runs ONE fallback attempt via the unified engine and writes
@@ -126,19 +146,22 @@ func (h *handler) attemptTranslatedUnary(c *gin.Context, bctx *schemas.BifrostCo
 	return true
 }
 
-// tryFailoverStream attempts a fallback for a native streaming request whose primary
-// failed BEFORE any bytes were sent (a stream can't fail over once the 200 header is
-// out). It reuses the streaming translate path for the first usable fallback and
-// returns true if it took over (the delegated path writes + meters). Streaming
-// commits to one fallback: once its stream opens, we can't peel back to the next.
-func (h *handler) tryFailoverStream(c *gin.Context, bctx *schemas.BifrostContext, cancel func(), rm *reqMeta, primaryStatus int) bool {
+// tryFailoverStream attempts a fallback for a streaming request whose primary failed
+// BEFORE any bytes were sent (a stream can't fail over once the 200 header is out). It
+// reuses the streaming translate path for the first usable fallback and returns true if
+// it took over (the delegated path writes + meters). Streaming commits to one fallback:
+// once its stream opens, we can't peel back to the next.
+func (h *handler) tryFailoverStream(c *gin.Context, bctx *schemas.BifrostContext, cancel func(), rm *reqMeta, client schemas.ModelProvider, primaryStatus int) bool {
 	if !isRetryable(primaryStatus) || len(rm.decision.Fallbacks) == 0 {
 		return false
 	}
-	client := schemas.ModelProvider(rm.decision.RequestedProvider)
 	for _, fb := range rm.decision.Fallbacks {
 		target, model := failoverTarget(rm.decision.RequestedProvider, fb)
 		if model == "" {
+			continue
+		}
+		served, ok := h.bindFallbackCredential(c, bctx, rm, target, model)
+		if !ok {
 			continue
 		}
 		rc := &RequestContext{Gin: c, Ctx: c.Request.Context(), Bctx: bctx, Provider: client, Body: rm.body, Streaming: true}
@@ -149,17 +172,17 @@ func (h *handler) tryFailoverStream(c *gin.Context, bctx *schemas.BifrostContext
 				continue
 			}
 			breq := engineChatRequest(bctx, &oaiReq)
-			breq.Provider, breq.Model = target, model
-			markFailover(c, rm, target, model, primaryStatus)
-			h.streamChatWith(c, bctx, cancel, rm, breq)
+			breq.Provider, breq.Model = target, served
+			markFailover(c, rm, target, served, primaryStatus)
+			h.streamChatWith(c, bctx, cancel, rm, breq, false) // a fallback never fails over again
 			return true
 		}
 		breq, ok := parseToResponses(client, rm.body, bctx)
 		if !ok {
 			continue
 		}
-		breq.Provider, breq.Model = target, model
-		markFailover(c, rm, target, model, primaryStatus)
+		breq.Provider, breq.Model = target, served
+		markFailover(c, rm, target, served, primaryStatus)
 		h.streamResponses(c, bctx, cancel, rc, rm, breq)
 		return true
 	}

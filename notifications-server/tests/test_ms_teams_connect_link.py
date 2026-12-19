@@ -897,7 +897,6 @@ def test_no_connect_card_in_a_personal_chat():
 def _user_info(workspaces, email):
     service = CommonService.__new__(CommonService)
     service.session = mock.Mock()
-    service.session.query.return_value.filter.return_value.first.return_value = None
     with (
         mock.patch.object(common_module, "eligible", return_value=workspaces),
         mock.patch.object(common_module, "sender_email", mock.AsyncMock(return_value=email)),

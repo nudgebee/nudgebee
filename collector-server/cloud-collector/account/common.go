@@ -273,7 +273,12 @@ func normalizeCloudProviderName(provider string) string {
 }
 
 func getAgentJobStatus(ctx *security.RequestContext, dbms *common.DatabaseManager, accountId string) (map[string]any, error) {
-	query := `select connection_status from agent where cloud_account_id = $1 and status = 'CONNECTED' and connection_status is not null`
+	// Not limited to CONNECTED agents: an account whose credentials were rejected
+	// is often DISCONNECTED by the cost sync, and the events poll still needs its
+	// last window end to resume without a gap. Same row as
+	// previousEventsAuthFailures reads.
+	query := `select connection_status from agent where cloud_account_id = $1 and type != 'proxy' and connection_status is not null
+		order by updated_at desc limit 1`
 	connectionStatuses := []string{}
 	err := dbms.QueryAndScan(&connectionStatuses, query, accountId)
 	if err != nil {

@@ -1,0 +1,228 @@
+{
+ "name": "deploy_two_hops_from_memory_alert",
+ "story": "Recorded on dev 2026-11-04 (events 13575ab5, 94d33647). A Helm rollout of services-server, then 71 seconds later a temporal-history memory alert that had been climbing for hours. The two are two undirected hops apart only through pprof-mcp, which calls both; neither depends on the other. The alert was filed as a duplicate under the rollout. A change on another subject is part of an alert's incident only when the alert's service depends on it or it calls the alert's service directly; a sibling reached through a shared caller is not.",
+ "namespace": "nudgebee",
+ "shape": "tagged",
+ "maps": {
+  "temporal-history": [
+   [
+    "app-dev",
+    "llm-gateway"
+   ],
+   [
+    "app-dev",
+    "llm-server"
+   ],
+   [
+    "app-dev",
+    "relay-server"
+   ],
+   [
+    "app-dev",
+    "services-server"
+   ],
+   [
+    "app-dev",
+    "temporal-frontend"
+   ],
+   [
+    "app-dev",
+    "ticket-server"
+   ],
+   [
+    "app-dev",
+    "workflow-server"
+   ],
+   [
+    "cloud-collector-server",
+    "services-server"
+   ],
+   [
+    "llm-server",
+    "cloud-collector-server"
+   ],
+   [
+    "llm-server",
+    "relay-server"
+   ],
+   [
+    "llm-server",
+    "services-server"
+   ],
+   [
+    "llm-server",
+    "workflow-server"
+   ],
+   [
+    "pprof-mcp",
+    "cloud-collector-server"
+   ],
+   [
+    "pprof-mcp",
+    "llm-gateway"
+   ],
+   [
+    "pprof-mcp",
+    "llm-server"
+   ],
+   [
+    "pprof-mcp",
+    "services-server"
+   ],
+   [
+    "pprof-mcp",
+    "temporal-history"
+   ],
+   [
+    "pprof-mcp",
+    "ticket-server"
+   ],
+   [
+    "pprof-mcp",
+    "workflow-server"
+   ],
+   [
+    "relay-server",
+    "pprof-mcp"
+   ],
+   [
+    "relay-server",
+    "services-server"
+   ],
+   [
+    "services-server",
+    "cloud-collector-server"
+   ],
+   [
+    "services-server",
+    "llm-server"
+   ],
+   [
+    "services-server",
+    "relay-server"
+   ],
+   [
+    "services-server",
+    "workflow-server"
+   ],
+   [
+    "temporal-admintools",
+    "temporal-frontend"
+   ],
+   [
+    "temporal-frontend",
+    "temporal-history"
+   ],
+   [
+    "temporal-frontend",
+    "temporal-matching"
+   ],
+   [
+    "temporal-frontend",
+    "temporal-worker"
+   ],
+   [
+    "temporal-history",
+    "temporal-frontend"
+   ],
+   [
+    "temporal-history",
+    "temporal-matching"
+   ],
+   [
+    "temporal-history",
+    "temporal-worker"
+   ],
+   [
+    "temporal-matching",
+    "temporal-frontend"
+   ],
+   [
+    "temporal-matching",
+    "temporal-history"
+   ],
+   [
+    "temporal-matching",
+    "temporal-worker"
+   ],
+   [
+    "temporal-web",
+    "temporal-frontend"
+   ],
+   [
+    "temporal-worker",
+    "temporal-frontend"
+   ],
+   [
+    "temporal-worker",
+    "temporal-history"
+   ],
+   [
+    "temporal-worker",
+    "temporal-matching"
+   ],
+   [
+    "ticket-server",
+    "services-server"
+   ],
+   [
+    "workflow-server",
+    "cloud-collector-server"
+   ],
+   [
+    "workflow-server",
+    "llm-server"
+   ],
+   [
+    "workflow-server",
+    "relay-server"
+   ],
+   [
+    "workflow-server",
+    "services-server"
+   ],
+   [
+    "workflow-server",
+    "temporal-frontend"
+   ],
+   [
+    "workflow-server",
+    "ticket-server"
+   ]
+  ]
+ },
+ "expect": {
+  "apart": [
+   [
+    "deploy",
+    "memory"
+   ]
+  ]
+ },
+ "events": [
+  {
+   "id": "deploy",
+   "alert": "ConfigurationChange/KubernetesResource/Change",
+   "kind": "change",
+   "path": "cluster",
+   "subject_type": "deployment",
+   "subject": "services-server",
+   "fingerprint": "fp-services-server-change",
+   "starts_s": 0,
+   "arrives_s": 1,
+   "ends_s": 0
+  },
+  {
+   "id": "memory",
+   "alert": "PodMemoryReachingLimit",
+   "kind": "alert",
+   "path": "webhook",
+   "subject_type": "deployment",
+   "subject": "temporal-history",
+   "fingerprint": "fp-temporal-history-memory",
+   "starts_s": 71,
+   "arrives_s": 75,
+   "service_map": true
+  }
+ ]
+}

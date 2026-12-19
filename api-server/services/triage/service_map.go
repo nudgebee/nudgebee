@@ -141,10 +141,22 @@ var observedSourcesForWeighting = map[string]bool{
 	"newrelic-apm":     true,
 	"elastic-apm":      true,
 	"aws-vpc-flow":     true,
+	"azure-vnet-flow":  true,
 	"cloud":            true, // CentralizedExternalServiceEnricher edges
 	"cloud_enrichment": true,
 	"dns_resolver":     true,
 	"ip_mapper":        true,
+
+	// Cosmos DB data-plane logs: requests observed by the database itself.
+	"azure-cosmos-dataplane": true,
+	// Storage request logs: requests observed by the storage account itself.
+	"azure-storage-dataplane": true,
+	// Azure SQL auditing logs: connections observed by the database itself.
+	"azure-sql-dataplane": true,
+	// MySQL flexible server audit logs: connections observed by the server itself.
+	"azure-mysql-dataplane": true,
+	// PostgreSQL flexible server connection logs: connections observed by the server itself.
+	"azure-postgres-dataplane": true,
 }
 
 // unresolvedVPCAddressSubtype is the subtype of the node the VPC flow source

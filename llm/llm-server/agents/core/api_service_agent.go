@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -59,9 +60,14 @@ type AgentDto struct {
 	// AccountId / AccountName are populated only by ListAgentsForTenant
 	// — the per-account list path leaves them empty (the page already
 	// knows which account it's on). The b-Cortex tenant-wide view uses
-	// them to render an Account column.
+	// them to render an Account column; AccountName is its single owner
+	// for an account-visibility agent.
 	AccountId   string `json:"account_id,omitempty" db:"account_id"`
 	AccountName string `json:"account_name,omitempty" db:"account_name"`
+	// AccountNames is the picked accounts of a selected_accounts agent
+	// (looked up separately — see ListCustomAgentsForTenant). Plural and a
+	// real list on purpose: unlike AccountName, it's never exactly one.
+	AccountNames []string `json:"account_names,omitempty"`
 	// Visibility is account, organisation or selected_accounts (#41073).
 	Visibility string `json:"visibility,omitempty" db:"visibility"`
 	// AccountIds is the selection when creating a selected_accounts agent.
@@ -165,6 +171,10 @@ func ListAgents(context *security.RequestContext, accountId string, allowOnlyEna
 		}
 
 		nbAgent, err := getSystemAgent(agent, accountId)
+		if err == nil && IsInternalAgent(nbAgent) {
+			// Only the platform runs it; not an agent to chat with or route to.
+			continue
+		}
 		if err == nil {
 			tools := []string{}
 			// skip tools for planner as they check across the tools and also take significant tme to load (fix why)
@@ -225,6 +235,12 @@ func CreateCustomAgent(context *security.RequestContext, accountId string, agent
 	if agent.Name == "" {
 		return AgentDto{}, errors.New("agent.name is required")
 	}
+	// GetNBAgent prefers a custom agent to a system agent of the same name, so a
+	// custom agent named like an internal agent would take over the platform's
+	// own calls (alert triage). Not even an explicit override may take one.
+	if isInternalAgentName(agent.Name) {
+		return AgentDto{}, fmt.Errorf("agent %s is reserved for the platform; choose another name", agent.Name)
+	}
 	// check if agent name is already used: an organisation agent may not take
 	// any built-in name; an account agent only one that resolves for its account.
 	builtIn := false
@@ -264,7 +280,7 @@ func CreateCustomAgent(context *security.RequestContext, accountId string, agent
 		return AgentDto{}, errors.New("auth: unauthorized")
 	}
 	if org {
-		executorType, err := validateOrgAgentTools(dbms.Db, tenantId, accountId, agent.Name, agent.Tools)
+		executorType, err := validateOrgAgentTools(dbms.Db, directToolLookup(accountId), tenantId, accountId, agent.Name, agent.Tools, agent.Visibility, agent.AccountIds)
 		if err != nil {
 			return AgentDto{}, err
 		}
@@ -299,7 +315,7 @@ func CreateCustomAgent(context *security.RequestContext, accountId string, agent
 		return AgentDto{}, errors.New("agent.system_prompt is required")
 	}
 	if !extensionManaged(agent.Config) {
-		if err := validateCustomAgentPrompt(agent.SystemPrompt, "", agentToolNames(accountId, agent.Tools), agent.SystemPromptVariables); err != nil {
+		if err := validateCustomAgentPrompt(agent.SystemPrompt, "", agentToolNames(directToolLookup(accountId), agent.Tools), agent.SystemPromptVariables); err != nil {
 			return AgentDto{}, err
 		}
 	}
@@ -441,6 +457,40 @@ func CreateCustomAgent(context *security.RequestContext, accountId string, agent
 	return agentAny.(AgentDto), nil
 }
 
+// isInternalAgentName reports whether name is a system agent only the platform
+// runs (see NBAgentInternalProvider).
+func isInternalAgentName(name string) bool {
+	agent, err := getSystemAgent(name, "")
+	return err == nil && IsInternalAgent(agent)
+}
+
+// ListInternalAgents returns the system agents only the platform runs, which
+// ListAgents leaves out, for settings that name an agent (a per-agent model).
+func ListInternalAgents(context *security.RequestContext, accountId string) []AgentDto {
+	agents := []AgentDto{}
+	for name := range nbSystemAgents {
+		if IsSystemAgentAlias(name) {
+			continue
+		}
+		nbAgent, err := getSystemAgent(name, accountId)
+		if err != nil || !IsInternalAgent(nbAgent) {
+			continue
+		}
+		agents = append(agents, AgentDto{
+			Name:         name,
+			Aliases:      nbAgent.GetNameAliases(),
+			Type:         AgentTypeSystem,
+			Status:       AgentStatusEnabled,
+			Description:  nbAgent.GetDescription(),
+			ExecutorType: nbAgent.GetPlannerType(),
+			Tools:        []string{},
+			Config:       map[string]any{},
+		})
+	}
+	sort.Slice(agents, func(i, j int) bool { return agents[i].Name < agents[j].Name })
+	return agents
+}
+
 // isSystemAgentName reports whether name is a built-in agent (or one of its aliases).
 func isSystemAgentName(name string) bool {
 	for agent := range nbSystemAgents {
@@ -472,11 +522,17 @@ func invalidateOrgAgentCaches(tenantId string, now []string, names ...string) {
 	})
 }
 
-// validateOrgAgentTools checks the tool list of an organisation agent: it must
-// work the same in every account, so it may name built-in tools,
-// organisation-wide tools and agents, and MCP or automation tools of the
-// request account, but not a custom tool or agent that only some accounts have.
-func validateOrgAgentTools(q sqlx.Queryer, tenantId, accountId, selfName string, tools []string) (AgentPlannerType, error) {
+// validateOrgAgentTools checks the tool list of an organisation-wide or
+// selected-accounts agent. An organisation agent must work the same in every
+// account, so it may name built-in tools, organisation-wide tools and agents,
+// and MCP or automation tools of the request account, but not a custom tool
+// or agent that only some accounts have. A selected-accounts agent instead
+// needs each custom tool/agent to reach every account the agent itself
+// reaches (agentAccountIds) — an organisation-wide one trivially does.
+//
+// lookupTool resolves tools for accountId. Callers inside a transaction pass
+// one from prefetchAccountTools so no lookup takes a second pool connection.
+func validateOrgAgentTools(q sqlx.Queryer, lookupTool toolLookup, tenantId, accountId, selfName string, tools []string, agentVisibility string, agentAccountIds []string) (AgentPlannerType, error) {
 	executorType := AgentPlannerTypeReAct
 tools:
 	for _, tool := range tools {
@@ -487,7 +543,7 @@ tools:
 			return "", common.ErrorBadRequest("agent.tools cannot contain name of agent itself")
 		}
 		if toolcore.IsSystemToolName(tool) {
-			if nbTool, ok := toolcore.GetNBTool(accountId, tool); ok && nbTool.GetType() == toolcore.NBToolTypeAgent {
+			if nbTool, ok := lookupTool(tool); ok && nbTool.GetType() == toolcore.NBToolTypeAgent {
 				executorType = AgentPlannerTypeOrchestrating
 			}
 			continue
@@ -505,7 +561,16 @@ tools:
 				continue
 			}
 			if visibilities[0] != toolcore.VisibilityOrganisation {
-				return "", common.ErrorBadRequest(fmt.Sprintf("agent.tools contains %s, which not every account can use; an organisation agent can use built-in, organisation-wide and MCP tools only", tool))
+				if agentVisibility != toolcore.VisibilitySelectedAccounts {
+					return "", common.ErrorBadRequest(fmt.Sprintf("agent.tools contains %s, which not every account can use; an organisation agent can use built-in, organisation-wide and MCP tools only", tool))
+				}
+				itemAccountIds, err := toolcore.TenantItemAccountIds(q, k, tenantId, tool)
+				if err != nil {
+					return "", err
+				}
+				if !isSubset(agentAccountIds, itemAccountIds) {
+					return "", common.ErrorBadRequest(fmt.Sprintf("agent.tools contains %s, which isn't shared with every account this agent uses; add it to the same accounts as the agent first", tool))
+				}
 			}
 			if k.Label == toolcore.OrgAgentKind.Label {
 				executorType = AgentPlannerTypeOrchestrating
@@ -513,7 +578,7 @@ tools:
 			continue tools
 		}
 		if accountId != "" {
-			if nbTool, ok := toolcore.GetNBTool(accountId, tool); ok {
+			if nbTool, ok := lookupTool(tool); ok {
 				if nbTool.GetType() == toolcore.NBToolTypeAgent {
 					executorType = AgentPlannerTypeOrchestrating
 				}
@@ -527,6 +592,20 @@ tools:
 		return "", common.ErrorBadRequest(fmt.Sprintf("agent.tools contains tool %s which does not exist", tool))
 	}
 	return executorType, nil
+}
+
+// isSubset reports whether every element of a is in b.
+func isSubset(a, b []string) bool {
+	set := make(map[string]bool, len(b))
+	for _, x := range b {
+		set[x] = true
+	}
+	for _, x := range a {
+		if !set[x] {
+			return false
+		}
+	}
+	return true
 }
 
 // Define a struct to return both original and updated agent
@@ -738,6 +817,25 @@ func UpdateCustomAgent(context *security.RequestContext, accountId string, agent
 		return AgentUpdateDto{}, handleAgentError(context, err, "agent: failed to get database manager")
 	}
 
+	// Resolve the new tools before the transaction opens; see prefetchAccountTools.
+	lookupTool := directToolLookup(accountId)
+	customAgentExists := map[string]bool{}
+	if agent.Tools != nil {
+		lookupTool = prefetchAccountTools(accountId, agent.Tools)
+		if accountId != "" {
+			for _, tool := range agent.Tools {
+				if _, ok := lookupTool(tool); tool != "" && !ok {
+					_, customAgentExists[tool] = GetCustomNbAgent(context, accountId, tool, AgentStatusEnabled)
+				}
+			}
+		}
+	} else if agent.SystemPrompt != nil && accountId != "" {
+		// A prompt-only update checks tool_usage against the stored tools.
+		if stored, err := readAgentTools(dbms.Db, agent.Id); err == nil {
+			lookupTool = prefetchAccountTools(accountId, stored)
+		}
+	}
+
 	// Execute database operations in a transaction
 	var owner toolcore.OrgItemOwner
 	resultAny, err := dbms.DoInTransaction(func(tx *sqlx.Tx) (any, error) {
@@ -756,7 +854,19 @@ func UpdateCustomAgent(context *security.RequestContext, accountId string, agent
 				return nil, errors.New("auth: unauthorized")
 			}
 			if agent.Tools != nil {
-				executorType, err := validateOrgAgentTools(tx, owner.TenantId, accountId, *agent.Name, agent.Tools)
+				var ownAccountIds []string
+				if owner.Visibility == toolcore.VisibilitySelectedAccounts {
+					switches, err := toolcore.ListOrgItemAccountSwitches(tx, toolcore.OrgAgentKind, owner.Id)
+					if err != nil {
+						return nil, err
+					}
+					for _, s := range switches {
+						if s.Enabled {
+							ownAccountIds = append(ownAccountIds, s.AccountId)
+						}
+					}
+				}
+				executorType, err := validateOrgAgentTools(tx, lookupTool, owner.TenantId, accountId, *agent.Name, agent.Tools, owner.Visibility, ownAccountIds)
 				if err != nil {
 					return nil, err
 				}
@@ -782,10 +892,9 @@ func UpdateCustomAgent(context *security.RequestContext, accountId string, agent
 					if tool == "" {
 						return nil, errors.New("agent.tools cannot contain empty tool names")
 					}
-					nbTool, exists := toolcore.GetNBTool(accountId, tool)
+					nbTool, exists := lookupTool(tool)
 					if !exists {
-						_, existAgent := GetCustomNbAgent(context, accountId, tool, AgentStatusEnabled)
-						if !existAgent {
+						if !customAgentExists[tool] {
 							return nil, fmt.Errorf("agent.tools contains tool %s which does not exist", tool)
 						}
 						executorType = AgentPlannerTypeOrchestrating
@@ -838,7 +947,7 @@ func UpdateCustomAgent(context *security.RequestContext, accountId string, agent
 			if len(variables) == 0 { // an empty list leaves the stored one unchanged
 				variables = originalAgent.SystemPromptVariables
 			}
-			if err := validateCustomAgentPrompt(*agent.SystemPrompt, originalAgent.SystemPrompt, agentToolNames(accountId, tools), variables); err != nil {
+			if err := validateCustomAgentPrompt(*agent.SystemPrompt, originalAgent.SystemPrompt, agentToolNames(lookupTool, tools), variables); err != nil {
 				return AgentUpdateDto{}, err
 			}
 		}
@@ -1209,7 +1318,8 @@ func serializeRowToAgent(context *security.RequestContext, rows *sqlx.Rows) (Age
 // read-only included, or a tenant-wide ai_agents Read/Write grant) see every
 // account's; anyone else sees the account agents of the accounts where
 // CanReadAccountData(account, "ai_agents") holds (a built-in account role or an
-// account-scoped grant), plus the organisation agents of the tenant as before.
+// account-scoped grant), plus the organisation-wide agents of the tenant and the
+// selected-accounts ones switched on for one of those accounts.
 // Each row carries account_id + account_name so the b-Cortex sidebar surface
 // can render an Account column.
 func ListCustomAgentsForTenant(context *security.RequestContext, allowOnlyEnabled bool) []AgentDto {
@@ -1246,9 +1356,10 @@ func ListCustomAgentsForTenant(context *security.RequestContext, allowOnlyEnable
 	seesAllAccountsInTenant := secCtx.CanReadTenantModule("ai_agents")
 
 	var (
-		rows  *sqlx.Rows
-		query string
-		args  []any
+		rows     *sqlx.Rows
+		query    string
+		args     []any
+		readable []string
 	)
 	// Organisation agents have no installation row and no account.
 	orgSelect := ` UNION ALL SELECT lg.*, '' AS account_id, '' AS account_name
@@ -1264,19 +1375,19 @@ func ListCustomAgentsForTenant(context *security.RequestContext, allowOnlyEnable
 		query = baseSelect + statusFilter + orgSelect + statusFilter
 	} else {
 		// GetAccountIds is every account of the tenant, whatever the caller's
-		// role: account agents are limited to the readable ones ($3), while the
-		// organisation agents keep their tenant-wide filter ($4).
+		// role: account agents are limited to the readable ones ($3), and so are
+		// the accounts a selected-accounts agent must be switched on for ($4).
 		accountIDs := secCtx.GetAccountIds()
 		if len(accountIDs) == 0 {
 			return []AgentDto{}
 		}
-		readable := make([]string, 0, len(accountIDs))
+		readable = make([]string, 0, len(accountIDs))
 		for _, accountID := range accountIDs {
 			if secCtx.CanReadAccountData(accountID, "ai_agents") {
 				readable = append(readable, accountID)
 			}
 		}
-		args = []any{AgentTypeCustom, tenantID, pq.Array(readable), pq.Array(accountIDs)}
+		args = []any{AgentTypeCustom, tenantID, pq.Array(readable), pq.Array(readable)}
 		if allowOnlyEnabled {
 			statusFilter = ` AND lg.status = $5`
 			args = append(args, "enabled")
@@ -1309,6 +1420,64 @@ func ListCustomAgentsForTenant(context *security.RequestContext, allowOnlyEnable
 		getLogger(context).Error("ListCustomAgentsForTenant: rows iteration failed", "error", err, "tenant_id", tenantID)
 		return []AgentDto{}
 	}
+
+	// orgSelect above deliberately leaves account_name empty for every
+	// non-account agent: an organisation agent has no useful "which accounts"
+	// to show, but a selected_accounts one does — its picks live in
+	// llm_agent_account_overrides (set by SetOrgItemVisibility), not in a
+	// joinable column on llm_agents. Batch that lookup in one follow-up query
+	// keyed by agent id, rather than joining it into the listing query above
+	// for every org-scoped row.
+	selectedIDs := make([]string, 0)
+	for _, agent := range agents {
+		if agent.Visibility == toolcore.VisibilitySelectedAccounts {
+			selectedIDs = append(selectedIDs, agent.Id)
+		}
+	}
+	if len(selectedIDs) > 0 {
+		// Someone who does not read every account sees the names of the ones they read.
+		namesFilter, namesArgs := "", []any{pq.Array(selectedIDs)}
+		if !seesAllAccountsInTenant {
+			namesFilter, namesArgs = ` AND o.account_id = ANY($2::uuid[])`, append(namesArgs, pq.Array(readable))
+		}
+		nameRows, err := dbms.Db.Queryx(
+			`SELECT o.agent_id, array_agg(ca.account_name ORDER BY ca.account_name) AS names
+			   FROM llm_agent_account_overrides o
+			   JOIN cloud_accounts ca ON ca.id = o.account_id
+			  WHERE o.agent_id = ANY($1::uuid[]) AND o.enabled`+namesFilter+`
+			  GROUP BY o.agent_id`,
+			namesArgs...,
+		)
+		if err != nil {
+			getLogger(context).Error("ListCustomAgentsForTenant: failed to load selected account names", "error", err)
+		} else {
+			defer func() {
+				if closeErr := nameRows.Close(); closeErr != nil {
+					getLogger(context).Error("ListCustomAgentsForTenant: failed to close selected account names rows", "error", closeErr)
+				}
+			}()
+			names := make(map[string][]string, len(selectedIDs))
+			for nameRows.Next() {
+				var agentID string
+				var accountNames pq.StringArray
+				if scanErr := nameRows.Scan(&agentID, &accountNames); scanErr != nil {
+					getLogger(context).Error("ListCustomAgentsForTenant: failed to scan selected account names", "error", scanErr)
+					continue
+				}
+				names[agentID] = []string(accountNames)
+			}
+			if iterErr := nameRows.Err(); iterErr != nil {
+				getLogger(context).Error("ListCustomAgentsForTenant: error iterating selected account names rows", "error", iterErr)
+			} else {
+				for i := range agents {
+					if n, ok := names[agents[i].Id]; ok {
+						agents[i].AccountNames = n
+					}
+				}
+			}
+		}
+	}
+
 	return agents
 }
 
@@ -1328,6 +1497,9 @@ func ListAgentsForTenant(context *security.RequestContext, allowOnlyEnabled bool
 			continue
 		}
 		nbAgent, err := getSystemAgent(agent, "")
+		if err == nil && IsInternalAgent(nbAgent) {
+			continue
+		}
 		if err != nil {
 			agents = append(agents, AgentDto{
 				Name:   agent,

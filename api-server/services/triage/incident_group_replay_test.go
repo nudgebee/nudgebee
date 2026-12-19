@@ -174,9 +174,10 @@ func (o replayOutcome) ok(f replayFixture) bool {
 
 const (
 	replayShapeCloud = "cloud"
-	// replayShapeTagged is a run of cloud alarms on tagged resources, with no
-	// service map: which alarms belong together is stated per event set
-	// (Expect.Together, Expect.Apart).
+	// replayShapeTagged is a run whose expectation is stated per event set
+	// (Expect.Together, Expect.Apart) rather than as one incident: cloud alarms on
+	// tagged resources with no service map, or a run whose point is that two
+	// events must stay apart.
 	replayShapeTagged = "tagged"
 )
 

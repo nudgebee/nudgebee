@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"nudgebee/llm/config"
 	"sync"
+	"sync/atomic"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -58,6 +59,7 @@ var (
 	metricsDBConnectionsMaxOpen metric.Int64ObservableGauge
 	metricsWorkerPoolPending    metric.Int64ObservableGauge
 	metricsWorkerPoolSize       metric.Int64ObservableGauge
+	metricsPlannerActionsActive metric.Int64ObservableGauge
 
 	// Snapshot callbacks supplied by tools/core for the observable
 	// tool-integration gauges. Stored as a slice (not a single function
@@ -468,6 +470,18 @@ func InitMetrics() {
 		if err != nil {
 			slog.Error("metrics: failed to create nb_llm_worker_pool_workers metric", "error", err)
 		}
+		metricsPlannerActionsActive, err = meter.Int64ObservableGauge(
+			"nb_llm_planner_actions_in_flight",
+			metric.WithDescription("Number of parallel planner actions running in this process"),
+		)
+		if err != nil {
+			slog.Error("metrics: failed to create nb_llm_planner_actions_in_flight metric", "error", err)
+		} else if _, err = meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+			o.ObserveInt64(metricsPlannerActionsActive, PlannerActionsInFlight.Load())
+			return nil
+		}, metricsPlannerActionsActive); err != nil {
+			slog.Error("metrics: failed to register planner actions callback", "error", err)
+		}
 		if metricsWorkerPoolPending != nil && metricsWorkerPoolSize != nil {
 			_, err = meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 				for _, s := range GetAllWorkerPoolStats() {
@@ -820,3 +834,7 @@ func metricsReplicaBroadcast(changeType, direction string) {
 		attribute.String("direction", direction),
 	))
 }
+
+// PlannerActionsInFlight counts parallel planner actions running now; agents/core updates it and
+// nb_llm_planner_actions_in_flight reports it.
+var PlannerActionsInFlight atomic.Int64

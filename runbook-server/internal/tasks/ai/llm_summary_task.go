@@ -38,7 +38,7 @@ func (t *LLMSummaryTask) Execute(taskCtx types.TaskContext, params map[string]an
 	if err != nil {
 		return nil, err
 	}
-	requestContext := taskCtx.GetNewRequestContext()
+	requestContext := llmRequestContext(taskCtx)
 	resp, err := llm.ProcessRequest(requestContext, applyWorkflowTrace(taskCtx, sessionScope, llm.LLMRequest{
 		Message:      "@llm " + params["message"].(string),
 		AccountId:    taskCtx.GetAccountID(),

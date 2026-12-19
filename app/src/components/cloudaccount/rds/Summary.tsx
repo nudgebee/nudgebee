@@ -185,7 +185,6 @@ const ClusterSummary = ({ accountId, clusterSummary = {} }: any) => {
 
   useEffect(() => {
     const url = new URL(window.location.href);
-    url.searchParams.set('subtab', '2');
     const currentHash = url.hash.split('/')[0] || '';
     url.hash = currentHash.replace('#', '') + '/instances';
     setInstancesUrl(url.toString());
@@ -397,7 +396,6 @@ const RDSUtilizationAndHealth = ({ accountId, clusterSummary = {}, serviceName }
 
   const handleOptimizeClick = () => {
     const url = new URL(window.location.href);
-    url.searchParams.set('subtab', '1');
     const currentHash = url.hash.split('/')[0] || '';
     url.hash = currentHash.replace('#', '') + '/optimize';
     router.push(url.toString());
@@ -411,9 +409,14 @@ const RDSUtilizationAndHealth = ({ accountId, clusterSummary = {}, serviceName }
             id='rds-summary-fired-alarm-count'
             size='md'
             label='Fired Alarm Count'
-            // Pre-stringified: Stat's number path renders a numeric 0 as '-' (formatNumber),
-            // and the ticket's standard for empty counts is 0.
-            value={String(clusterSummary?.events_aggregate?.aggregate?.count ?? 0)}
+            value={
+              <Box sx={{ display: 'inline-flex', alignItems: 'baseline', gap: ds.space[2] }}>
+                <Box component='span'>{clusterSummary?.events_aggregate?.aggregate?.count ?? 0}</Box>
+                <Typography component='span' sx={{ fontSize: ds.text.caption, color: ds.gray[400], whiteSpace: 'nowrap' }}>
+                  last 7 days
+                </Typography>
+              </Box>
+            }
           />
         </DSCard>
         <DSCard size='md' elevation='flat' header={<SectionTitle>Optimizations</SectionTitle>}>

@@ -242,7 +242,7 @@ func (j Jira) ListUsers(ctx context.Context, values []core.IntegrationConfigValu
 			return nil, fmt.Errorf("jira: list users failed: %w", err)
 		}
 		if len(users) == 0 {
-			break
+			return out, jiraListingEndErr(cloud)
 		}
 		for _, u := range users {
 			if eu, ok := mapJiraUser(u); ok {
@@ -250,10 +250,22 @@ func (j Jira) ListUsers(ctx context.Context, values []core.IntegrationConfigValu
 			}
 		}
 		if len(users) < jiraUserPageSize {
-			break
+			return out, jiraListingEndErr(cloud)
 		}
 	}
-	return out, nil
+	return out, fmt.Errorf("jira: stopped at %d-page safety cap: %w", jiraMaxPages, core.ErrIncompleteUserList)
+}
+
+// jiraListingEndErr is what ListUsers returns once the user search runs out of
+// results. On Cloud that is the end of the list. Server/Data Center's user/search
+// stops at a fixed total and then returns empty pages — 100 users on Jira 10
+// (JRASERVER-78660), 1000 before 8.6.1 (JRASERVER-65089) — which looks exactly like
+// the end, so the list is never treated as complete there and nobody is pruned.
+func jiraListingEndErr(cloud bool) error {
+	if cloud {
+		return nil
+	}
+	return fmt.Errorf("jira: server/data center user search may stop at a fixed total: %w", core.ErrIncompleteUserList)
 }
 
 // jiraIsCloud reports whether the instance is Jira Cloud rather than

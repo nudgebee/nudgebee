@@ -8,6 +8,7 @@ Unauthenticated browser requests are redirected to ``/signin``.
 Unauthenticated API requests receive a ``401`` JSON response.
 """
 
+import hmac
 import logging
 import os
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ from benchmark_server.utils.jwt_keys import load_private_key_tolerant
 logger = logging.getLogger(__name__)
 
 SESSION_COOKIE = "benchmark_session"
+SERVICE_KEY_HEADER = "x-benchmark-service-key"
 
 # Pinned ``iss`` / ``aud`` for benchmark-minted session tokens. Without
 # this, any RS256 JWT signed with the shared NEXTAUTH_PRIVATE_KEY (and
@@ -147,6 +149,18 @@ def _extract_user_from_session(token: str) -> AuthUser:
     )
 
 
+def _extract_user_from_service_key(presented: str) -> Optional[AuthUser]:
+    """Map a valid service key to its configured user, for callers that
+    cannot do the magic-link login (scheduled workflows)."""
+    key = os.environ.get("BENCHMARK_SERVICE_KEY", "").strip()
+    user_id = os.environ.get("BENCHMARK_SERVICE_USER_ID", "").strip()
+    if not key or not user_id:
+        return None
+    if not hmac.compare_digest(presented.encode(), key.encode()):
+        return None
+    return AuthUser(user_id=user_id, display_name="benchmark service key")
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     """Validate the session cookie on every request."""
 
@@ -177,6 +191,16 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     e,
                     path,
                 )
+
+        service_key = request.headers.get(SERVICE_KEY_HEADER)
+        if service_key:
+            service_user = _extract_user_from_service_key(service_key)
+            if service_user is None:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid service key."},
+                )
+            request.state.user = service_user
 
         # Log authenticated request — invaluable for diagnosing why the
         # dashboard sees no data. Authz is not fetched here (would add a

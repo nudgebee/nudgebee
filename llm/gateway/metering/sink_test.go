@@ -1,6 +1,7 @@
 package metering
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -16,6 +17,9 @@ import (
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 // newMockSink wires a dbSink onto a sqlmock-backed DatabaseManager and starts its
@@ -228,15 +232,169 @@ func TestDBSink_RefusedBatchRetriesRowByRow(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
-// An error that is not Postgres refusing a row (DB unreachable) is not retried per row.
-func TestDBSink_UnreachableDBDoesNotRetryPerRow(t *testing.T) {
-	s, mock := newMockSink(t)
+// A refusal that is not Postgres's (e.g. ClickHouse) from a DB that still answers pings is not
+// retried per row or forever: the batch is dropped and counted.
+func TestDBSink_NonPostgresRefusalIsDroppedAndCounted(t *testing.T) {
+	s, mock, reader := newMeteredMockSink(t)
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO llm_gateway_usage")).
-		WillReturnError(errors.New("dial tcp: connection refused"))
+		WillReturnError(errors.New("code: 27, message: Cannot parse input"))
+	mock.ExpectPing()
 
 	for range 3 {
 		s.Record(sampleEvent())
 	}
 	require.NoError(t, s.Close())
 	assert.NoError(t, mock.ExpectationsWereMet())
+	assert.Equal(t, int64(3), droppedCount(t, reader, dropInsertFailed))
+}
+
+// While the sink DB is unreachable the batch is held and written once it is back,
+// instead of being dropped (#43346).
+func TestDBSink_UnreachableDBHoldsBatchUntilBack(t *testing.T) {
+	s, mock, reader := newMeteredMockSink(t)
+	insert := regexp.QuoteMeta("INSERT INTO llm_gateway_usage")
+	mock.ExpectExec(insert).WillReturnError(errors.New("dial tcp: connection refused"))
+	mock.ExpectPing().WillReturnError(errors.New("dial tcp: connection refused"))
+	mock.ExpectExec(insert).WillReturnResult(sqlmock.NewResult(0, 3))
+
+	for range 3 {
+		s.Record(sampleEvent())
+	}
+	require.Eventually(t, func() bool { return s.m.retrying.Load() == 1 }, 5*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil }, 5*time.Second, 50*time.Millisecond)
+	assert.Equal(t, int64(0), s.m.retrying.Load())
+	require.NoError(t, s.Close())
+	assert.Equal(t, int64(0), droppedCount(t, reader, dropShutdown))
+	assert.Equal(t, int64(0), droppedCount(t, reader, dropInsertFailed))
+}
+
+// Stopping while the DB is unreachable makes one last attempt, then counts the batch as lost.
+func TestDBSink_ShutdownWhileUnreachableCountsDrops(t *testing.T) {
+	s, mock, reader := newMeteredMockSink(t)
+	insert := regexp.QuoteMeta("INSERT INTO llm_gateway_usage")
+	refused := errors.New("dial tcp: connection refused")
+	mock.ExpectExec(insert).WillReturnError(refused)
+	mock.ExpectPing().WillReturnError(refused)
+	mock.ExpectExec(insert).WillReturnError(refused)
+
+	for range 3 {
+		s.Record(sampleEvent())
+	}
+	require.NoError(t, s.Close())
+	assert.NoError(t, mock.ExpectationsWereMet())
+	assert.Equal(t, int64(3), droppedCount(t, reader, dropShutdown))
+}
+
+// Once a batch is dropped at shutdown because the DB is unreachable, the rest of the
+// drain is dropped without more pings or inserts, so Close stays bounded.
+func TestDBSink_ShutdownWhileUnreachableStopsRetryingLaterBatches(t *testing.T) {
+	s, mock, reader := newMeteredMockSink(t)
+	insert := regexp.QuoteMeta("INSERT INTO llm_gateway_usage")
+	refused := errors.New("dial tcp: i/o timeout")
+	mock.ExpectExec(insert).WillReturnError(refused)
+	mock.ExpectPing().WillReturnError(refused)
+	mock.ExpectExec(insert).WillReturnError(refused)
+
+	for range batchMaxRows + 50 {
+		s.Record(sampleEvent())
+	}
+	require.NoError(t, s.Close())
+	assert.NoError(t, mock.ExpectationsWereMet())
+	assert.Equal(t, int64(batchMaxRows+50), droppedCount(t, reader, dropShutdown))
+}
+
+// A transient Postgres error (admin shutdown during a failover) holds the batch even
+// though no ping is needed to tell, and the batch is written once the DB is back.
+func TestDBSink_TransientPostgresErrorHoldsBatch(t *testing.T) {
+	s, mock, reader := newMeteredMockSink(t)
+	insert := regexp.QuoteMeta("INSERT INTO llm_gateway_usage")
+	mock.ExpectExec(insert).WillReturnError(&pq.Error{Code: "57P01", Message: "terminating connection due to administrator command"})
+	mock.ExpectExec(insert).WillReturnResult(sqlmock.NewResult(0, 2))
+
+	s.Record(sampleEvent())
+	s.Record(sampleEvent())
+	require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil }, 5*time.Second, 50*time.Millisecond)
+	require.NoError(t, s.Close())
+	assert.Equal(t, int64(0), droppedCount(t, reader, dropRowRefused))
+}
+
+// A pq error without a code must not panic the sink (pq's Class() slices Code[:2]).
+func TestDBSink_PostgresErrorWithoutCodeDoesNotPanic(t *testing.T) {
+	s, mock, _ := newMeteredMockSink(t)
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO llm_gateway_usage")).WillReturnError(&pq.Error{Message: "no code"})
+	mock.ExpectPing()
+
+	s.Record(sampleEvent())
+	require.NoError(t, s.Close())
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A full buffer drops the event without blocking, and counts it.
+func TestDBSink_BufferFullIsCounted(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	s := &dbSink{
+		ch: make(chan UsageEvent, 1),
+		m:  newSinkMetrics(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))),
+	}
+	for range 3 {
+		s.Record(sampleEvent())
+	}
+	assert.Equal(t, int64(2), droppedCount(t, reader, dropBufferFull))
+}
+
+// A row Postgres refuses on its own is counted as row_refused.
+func TestDBSink_RefusedRowIsCounted(t *testing.T) {
+	s, mock, reader := newMeteredMockSink(t)
+	insert := regexp.QuoteMeta("INSERT INTO llm_gateway_usage")
+	refused := &pq.Error{Code: "22P05", Message: "unsupported Unicode escape sequence"}
+	mock.ExpectExec(insert).WillReturnError(refused)
+	mock.ExpectPing()
+	mock.ExpectExec(insert).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(insert).WillReturnError(refused)
+
+	s.Record(sampleEvent())
+	s.Record(sampleEvent())
+	require.NoError(t, s.Close())
+	assert.NoError(t, mock.ExpectationsWereMet())
+	assert.Equal(t, int64(1), droppedCount(t, reader, dropRowRefused))
+}
+
+// newMeteredMockSink is newMockSink with pings checked by the mock and metrics
+// read from a manual reader.
+func newMeteredMockSink(t *testing.T) (*dbSink, sqlmock.Sqlmock, *sdkmetric.ManualReader) {
+	t.Helper()
+	db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
+	require.NoError(t, err)
+	reader := sdkmetric.NewManualReader()
+	s := &dbSink{
+		db:   &common.DatabaseManager{Db: sqlx.NewDb(db, "postgres")},
+		ch:   make(chan UsageEvent, sinkBufferSize),
+		done: make(chan struct{}),
+		m:    newSinkMetrics(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))),
+	}
+	s.wg.Add(1)
+	go s.run()
+	return s, mock, reader
+}
+
+// droppedCount reads nb_gateway_usage_events_dropped for one reason.
+func droppedCount(t *testing.T, reader *sdkmetric.ManualReader, reason string) int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "nb_gateway_usage_events_dropped" {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			require.True(t, ok)
+			for _, dp := range sum.DataPoints {
+				if v, _ := dp.Attributes.Value(attribute.Key("reason")); v.AsString() == reason {
+					return dp.Value
+				}
+			}
+		}
+	}
+	return 0
 }

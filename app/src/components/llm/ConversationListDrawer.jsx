@@ -443,6 +443,9 @@ const ConversationListDrawer = ({
                             lightIcon={'var(--ds-blue-500)'}
                             menuWidth='137px'
                             data={conversation}
+                            // Popper positions this drawer with a transform — same containing-block trap as
+                            // ConversationListV2's rows, so the menu must portal to <body>.
+                            disablePortal={false}
                           />
                         </Box>
                       )}

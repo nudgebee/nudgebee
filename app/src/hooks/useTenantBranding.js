@@ -319,6 +319,9 @@ export const useTenantBranding = () => {
     faviconUrl: brandingConfig.faviconUrl,
     nubiIconUrl: brandingConfig.nubiIconUrl,
     nubiIconLightUrl: brandingConfig.nubiIconLightUrl,
+    // The sidebar rail is a dark surface. A brand with an avatar drawn for it
+    // sets nubiIconRailUrl; every other brand keeps its regular avatar there.
+    nubiIconRailUrl: brandingConfig.nubiIconRailUrl || brandingConfig.nubiIconUrl,
     tenantKey,
     isDefaultTenant,
     loading: brandingConfig.loading,

@@ -36,11 +36,12 @@ import apiUser from '@api1/user';
 import Text from '@shared/format/Text';
 import { parseRecommendationMeta } from '@components/autopilot/taskChanges';
 import LastExecutedTime from '@components/autopilot/LastExecutedTime';
+import { isRunning } from '@components/autopilot/dryRunStatus';
+import AutoOptimizeStatusDialog from '@components/autopilot/AutoOptimizeStatusDialog';
 import { Link } from '@ui/Link';
 import CustomTabs from '@shared/CustomTabs';
 import { hasWriteAccess, hasPermission, hasGrantOnAccount, isGrantsOnlyUser, missingPermissionMessage } from '@lib/auth';
 import { Button } from '@ui/Button';
-import { toast as snackbar } from '@ui/Toast';
 import AutoPilotApprovalStatusListingModal from '@components/autopilot/AutoPilotApprovalStatusListingModal';
 
 import AutoOptimizeVerticalRightSizingSingleConfiguration from '@components/autopilot/form/AutoOptimizeVerticalRightSizingSingleConfiguration';
@@ -631,6 +632,7 @@ const AutoOptimizeDetails = () => {
   const [autoOptimizeData, setAutoOptimizeData] = useState({});
 
   const [disableAutoOptimize, setDisableAutoOptimize] = useState(false);
+  const [goLiveRequested, setGoLiveRequested] = useState(false);
   const [approvalStatusModalOpen, setApprovalStatusModalOpen] = useState(false);
   const [loading, setLoading] = useState(false);
 
@@ -658,7 +660,13 @@ const AutoOptimizeDetails = () => {
 
     const status = item?.status?.toUpperCase();
 
-    if (status === 'ACTIVE') {
+    if (isRunning(item)) {
+      if (item.status === 'Dryrun') {
+        menuItems.push({
+          label: 'Go live',
+          id: 3,
+        });
+      }
       menuItems.push({
         label: 'Disable',
         id: 0,
@@ -733,7 +741,8 @@ const AutoOptimizeDetails = () => {
     }
   };
 
-  const handleToggleStatusClick = () => {
+  const handleToggleStatusClick = (goLive) => {
+    setGoLiveRequested(goLive);
     setDisableAutoOptimize(true);
   };
 
@@ -741,38 +750,7 @@ const AutoOptimizeDetails = () => {
     setApprovalStatusModalOpen(true);
   };
 
-  const handleSubmit = () => {
-    setLoading(true);
-    apiAutoPilot
-      .updateAutoPilotStatus(
-        autoOptimizeData.id,
-        autoOptimizeData?.account_id || router.query?.accountId,
-        autoOptimizeData.status == 'Active' ? 'Disabled' : 'Active'
-      )
-      .then((res) => {
-        if (res?.data.errors) {
-          snackbar.error(
-            `Failed to update ${autoOptimizeData.status == 'Active' ? 'Disabled' : 'Active'} status on autopilot "${autoOptimizeData.name}"`
-          );
-        } else {
-          snackbar.success(`Autopilot "${autoOptimizeData.name}" ${autoOptimizeData.status == 'Active' ? 'disabled' : 'enabled'} Successfully`);
-          // Refresh data
-          apiAutoPilot.listAutoPilot(1, 0, { id: router?.query?.TaskDetails }).then((res) => {
-            setAutoOptimizeData(res?.data?.auto_pilot_listing?.[0]);
-          });
-        }
-        handleCloseAutoOptimizePopUp();
-      })
-      .catch(() => {
-        snackbar.error(
-          `Failed to update ${autoOptimizeData.status == 'Active' ? 'Disabled' : 'Active'} status on autopilot "${autoOptimizeData.name}"`
-        );
-        handleCloseAutoOptimizePopUp();
-      })
-      .finally(() => {
-        setLoading(false);
-      });
-  };
+  const running = isRunning(autoOptimizeData);
 
   const handleCloseAutoOptimizePopUp = () => {
     setDisableAutoOptimize(false);
@@ -801,13 +779,14 @@ const AutoOptimizeDetails = () => {
             );
           } else if (menuItem.id === 0) {
             return (
-              <Button
-                key='toggle'
-                tone={autoOptimizeData.status?.toUpperCase() === 'ACTIVE' ? 'secondary' : 'primary'}
-                size='sm'
-                onClick={handleToggleStatusClick}
-              >
+              <Button key='toggle' tone={running ? 'secondary' : 'primary'} size='sm' onClick={() => handleToggleStatusClick(false)}>
                 {menuItem.label}
+              </Button>
+            );
+          } else if (menuItem.id === 3) {
+            return (
+              <Button key='go-live' id='go-live-autopilot' tone='secondary' size='sm' onClick={() => handleToggleStatusClick(true)}>
+                Go live
               </Button>
             );
           } else if (menuItem.id === 2) {
@@ -839,19 +818,18 @@ const AutoOptimizeDetails = () => {
         handleClose={() => setApprovalStatusModalOpen(false)}
       />
 
-      <Modal
+      <AutoOptimizeStatusDialog
         open={disableAutoOptimize}
-        handleClose={handleCloseAutoOptimizePopUp}
-        title={`${autoOptimizeData?.status == 'Active' ? 'Disable' : 'Enable'} Auto Optimize "${autoOptimizeData?.name}"`}
-        confirmText='Confirm'
-        onConfirm={handleSubmit}
-        loader={loading}
-        confirmDisabled={loading}
-      >
-        <Typography sx={{ fontSize: ds.text.body, color: ds.gray[700] }}>
-          {`Are you sure you want to ${autoOptimizeData?.status == 'Active' ? 'Disable' : 'Enable'} this "${autoOptimizeData?.name}" auto optimize?`}
-        </Typography>
-      </Modal>
+        rule={autoOptimizeData}
+        accountId={router.query?.accountId}
+        goLive={goLiveRequested}
+        onClose={handleCloseAutoOptimizePopUp}
+        onChanged={() => {
+          apiAutoPilot.listAutoPilot(1, 0, { id: router?.query?.TaskDetails }).then((res) => {
+            setAutoOptimizeData(res?.data?.auto_pilot_listing?.[0]);
+          });
+        }}
+      />
       <Modal
         width={openCreateAutoOptimizeType === 'horizontal_rightsize' ? 'lg' : 'md'}
         open={openCreateAutoOptimize}

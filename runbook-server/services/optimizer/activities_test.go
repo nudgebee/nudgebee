@@ -27,6 +27,7 @@ func TestClosesRecommendation(t *testing.T) {
 		{"output not a map", complete, "success", true},
 		{"nil output", complete, nil, true},
 		{"gitops pull request", complete, map[string]any{"status": "resolved"}, false},
+		{"in-place resize keeps it open for recreated pods", complete, map[string]any{"status": "success", "mode": "in_place"}, false},
 		{"dry run", string(model.AutoOptimizeStatusDryrun), map[string]any{"status": "dry_run"}, false},
 		{"skipped", string(model.AutopilotTaskStatusSkipped), map[string]any{"status": "skipped"}, false},
 	}

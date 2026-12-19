@@ -427,6 +427,9 @@ func buildRequestForFilter(filter *kgmodels.KnowledgeGraphTenantFilter, claim *c
 		SaveToDB:    true,
 		TimeRange:   timeRange,
 		Partial:     partial,
+		// Read from the filters JSONB; it is an object, so the string copy
+		// below never hands it to the flow sources as a filter.
+		SwitchedOnFlowSources: core.FilterSwitchedOnFlowSources(filter),
 	}
 
 	// Copy additional filters from JSONB

@@ -20,12 +20,43 @@ class PodData(pd.BaseModel):
 
 
 class HPAData(pd.BaseModel):
-    min_replicas: Optional[int]
-    max_replicas: int
-    current_replicas: Optional[int]
-    desired_replicas: int
-    target_cpu_utilization_percentage: Optional[float]
-    target_memory_utilization_percentage: Optional[float]
+    name: Optional[str] = None
+    min_replicas: Optional[int] = None
+    max_replicas: Optional[int] = None
+    current_replicas: Optional[int] = None
+    desired_replicas: Optional[int] = None
+    target_cpu_utilization_percentage: Optional[float] = None
+    target_memory_utilization_percentage: Optional[float] = None
+    metrics: list[dict] = []
+
+
+def hpa_data_for_container(stored: Optional[dict], container: str) -> Optional[HPAData]:
+    """The HPA as one container sees it, from a k8s_workloads.hpa value.
+
+    A target percentage is set only for a resource this HPA holds on this container.
+    Lowering a request moves the scaling point only for a Utilization target, which is
+    a percentage of the request: a Resource metric sums every container's request, a
+    ContainerResource metric reads one. Absolute targets and custom metrics hold
+    nothing. Keep in sync with Hold.Held in api-server/services/hpa.
+    """
+    if not stored:
+        return None
+    targets: dict[str, float] = {}
+    for metric in stored.get("metrics") or []:
+        if metric.get("target_type") != "Utilization":
+            continue
+        kind = metric.get("type")
+        if kind == "Resource" or (kind == "ContainerResource" and metric.get("container") == container):
+            target = metric.get("target")
+            targets[metric.get("resource")] = float(target) if isinstance(target, (int, float)) else 0.0
+    return HPAData(
+        name=stored.get("name"),
+        min_replicas=stored.get("min"),
+        max_replicas=stored.get("max"),
+        target_cpu_utilization_percentage=targets.get("cpu"),
+        target_memory_utilization_percentage=targets.get("memory"),
+        metrics=stored.get("metrics") or [],
+    )
 
 
 PodWarning = Literal[
@@ -42,6 +73,9 @@ class K8sObjectData(pd.BaseModel):
     container: str
     pods: list[PodData] = []
     hpa: Optional[HPAData]
+    # unknown, present or absent, from fn_k8s_workload_hpa_status. None when the
+    # object did not come from k8s_workloads.
+    hpa_status: Optional[str] = None
     namespace: str
     kind: KindLiteral
     allocations: ResourceAllocations
@@ -101,6 +135,7 @@ class K8sObjectData(pd.BaseModel):
                 container=self.container,
                 pods=batch,
                 hpa=self.hpa,
+                hpa_status=self.hpa_status,
                 namespace=self.namespace,
                 kind=self.kind,
                 allocations=self.allocations,

@@ -41,6 +41,13 @@ const (
 	// kbPrestepMinBaseLen is the part of the cap the question keeps when it and
 	// its hints do not fit together.
 	kbPrestepMinBaseLen = 100
+	// kbConflictGuidance tells the agent how to choose when two retrieved
+	// documents disagree — two runbooks for one alert (#42824) — and to say so,
+	// so the reader can fix the stale one. Only written when more than one
+	// document is offered. Recency only counts where a date is shown: most
+	// documents carry none, and a guessed "newer" is worse than none.
+	kbConflictGuidance = "When two entries give different steps for the same task, follow a Procedure over a Reference; between two of the same kind, follow the one with the later updated date when both show one, and do not guess which is newer when they do not. " +
+		"Say which entry you followed and that the other disagreed, naming both, so the stale one can be fixed."
 )
 
 var resolveManualKnowledgeFn = knowledge.ResolveManualKnowledge
@@ -54,11 +61,8 @@ var queryAccountKnowledgeFn = knowledge.QueryRAGRerankedContext
 // still offers them.
 var queryEventKindKnowledgeFn = func(ctx context.Context, userId, accountId, query, module string, numberOfResults int, conversationID, messageId, agentId string, trackTokenUsage bool) knowledge.RAGSearchResults {
 	return knowledge.QueryRAGRerankedFilteredContext(ctx, userId, accountId, query, module, numberOfResults, conversationID, messageId, agentId, trackTokenUsage,
-		map[string]any{"must_not": []any{map[string]any{"field": "source", "value": productDocsSource}}})
+		knowledge.ExcludeProductDocsFilter())
 }
-
-// productDocsSource is the metadata source of NudgeBee's own product documentation.
-const productDocsSource = "nudgebee_docs"
 
 var queryCollectionKnowledgeFn = knowledge.QueryRAGCollectionReranked
 var judgeKBResultsFn = knowledge.JudgeKBResults
@@ -469,6 +473,9 @@ func buildKnowledgeCandidateMenuCollect(ctx *security.RequestContext, request NB
 			break
 		}
 	}
+	if len(docs) > 1 {
+		sb.WriteString(kbConflictGuidance + "\n")
+	}
 	written := 0
 	for i, doc := range docs {
 		content := strings.TrimSpace(doc.Document)
@@ -505,6 +512,7 @@ func buildKnowledgeCandidateMenuCollect(ctx *security.RequestContext, request NB
 		}
 		if i < len(refs) {
 			candidate.ReferenceID = refs[i].ReferenceID
+			candidate.SourceKBID, _ = refs[i].Metadata["kb_id"].(string)
 		}
 		knowledge.SetKnowledgeDocumentHandle(&candidate, doc)
 		candidate.KBID = knowledge.ManualKnowledgeID(doc)
@@ -519,8 +527,12 @@ func buildKnowledgeCandidateMenuCollect(ctx *security.RequestContext, request NB
 		if candidates != nil {
 			*candidates = append(*candidates, candidate)
 		}
-		fmt.Fprintf(&sb, "id: %s - title: %s - source: %s - purpose: %s - snippet: %s\n",
-			id, escapeTemplateSyntax(candidate.Title), escapeTemplateSyntax(candidate.Source), candidate.Purpose,
+		updated := ""
+		if u := docUpdated(doc); u != "" {
+			updated = " - updated: " + escapeTemplateSyntax(u)
+		}
+		fmt.Fprintf(&sb, "id: %s - title: %s - source: %s - purpose: %s%s - snippet: %s\n",
+			id, escapeTemplateSyntax(candidate.Title), escapeTemplateSyntax(candidate.Source), candidate.Purpose, updated,
 			escapeTemplateSyntax(strings.ReplaceAll(candidate.Snippet, "\n", " ")))
 		written++
 	}
@@ -549,6 +561,16 @@ func kbPrestepTimeout() time.Duration {
 // so both call this rather than each spelling it out.
 func ragDocDedupKey(doc knowledge.RAGSearchResult) string {
 	if exact := knowledge.KnowledgeDocumentIdentity(doc); exact != "" {
+		// That identity is scoped to the collection, so the same page synced
+		// through two integrations kept both copies and they took two slots
+		// (#42824). Ingest derives point ids from the indexed text, so the same
+		// chunk matches across collections, while distinct chunks of one page
+		// keep distinct ids.
+		if knowledge.ManualKnowledgeID(doc) == "" {
+			if id, _ := doc.Metadata["retrieval_id"].(string); id != "" {
+				return "point:" + id
+			}
+		}
 		return exact
 	}
 	if url, _ := doc.Metadata["url"].(string); strings.TrimSpace(url) != "" {
@@ -908,6 +930,8 @@ func attributeKBReferences(ctx *security.RequestContext, accountId string, docs 
 			"kb_id":     kb.Id,
 			"via":       "kb_prestep",
 			"kb_status": kb.Status,
+			// rank is the document's position in the retrieval order (0 is the best match).
+			"rank": len(refs),
 			// kb_type/kb_source let the panel say WHERE a knowledge base's
 			// content came from — a synced Confluence space reads differently to
 			// a hand-written KB, and "Knowledge Base" alone hides that.
@@ -919,6 +943,12 @@ func attributeKBReferences(ctx *security.RequestContext, accountId string, docs 
 		if url, ok := doc.Metadata["url"].(string); ok && strings.TrimSpace(url) != "" {
 			metadata["url"] = url
 		}
+		// document_id and purpose let a later reader (follow-up suggestions) fetch the whole
+		// document and know whether it is a procedure, once the turn-scoped handle is gone.
+		if id, ok := doc.Metadata["retrieval_id"].(string); ok && strings.TrimSpace(id) != "" {
+			metadata["document_id"] = id
+		}
+		metadata["purpose"] = string(knowledge.KnowledgeDocumentPurpose(doc))
 		// Subject: the document's own identity — its title when the source
 		// provides one, else its first line — so the row names the page that
 		// was used, not just the KB it came from.
@@ -1023,6 +1053,9 @@ func formatRetrievedKBBlock(docs knowledge.RAGSearchResults) string {
 			nonEmpty++
 		}
 	}
+	if nonEmpty > 1 {
+		sb.WriteString(kbConflictGuidance + "\n")
+	}
 	remaining := maxLen
 	written := 0
 	for _, doc := range docs {
@@ -1048,10 +1081,24 @@ func formatRetrievedKBBlock(docs knowledge.RAGSearchResults) string {
 			sb.WriteString("---\n")
 		}
 		sb.WriteString(knowledge.KnowledgePurposeGuidance(knowledge.KnowledgeDocumentPurpose(doc)) + "\n")
+		if nonEmpty > 1 {
+			// The conflict guidance asks the agent to name the documents, and a
+			// manual knowledge base has no url to name it by. Same title rule as
+			// the candidate menu.
+			title, _ := doc.Metadata["title"].(string)
+			if strings.TrimSpace(title) == "" {
+				title = firstLine(content, kbRefSubjectMaxChars)
+			}
+			sb.WriteString("Title: " + strings.TrimSpace(title) + "\n")
+		}
 		sb.WriteString(content)
 		if url, ok := doc.Metadata["url"].(string); ok && url != "" {
 			sb.WriteString("\nSource: ")
 			sb.WriteString(url)
+		}
+		if updated := docUpdated(doc); updated != "" {
+			sb.WriteString("\nUpdated: ")
+			sb.WriteString(updated)
 		}
 		sb.WriteString("\n")
 		remaining -= len(content)
@@ -1059,6 +1106,13 @@ func formatRetrievedKBBlock(docs knowledge.RAGSearchResults) string {
 	}
 	sb.WriteString("</retrieved_knowledge>")
 	return sb.String()
+}
+
+// docUpdated is when the source last changed the document, where its loader
+// records it (ServiceNow's last_updated); empty when it is not known.
+func docUpdated(doc knowledge.RAGSearchResult) string {
+	updated, _ := doc.Metadata["last_updated"].(string)
+	return strings.TrimSpace(updated)
 }
 
 // DiscoverKnowledgeCandidates shares the executor's account-wide discovery and

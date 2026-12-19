@@ -286,7 +286,7 @@ func (t GetEventByIdTool) byID(nbCtx core.NbToolContext, eventID string) (core.N
 	}
 
 	et := EventsExecuteTool{}
-	et.enrichData(data) // single row → full-evidence path
+	et.enrichData(nbCtx, data) // single row → full-evidence path
 
 	var overflowRefs []core.NBToolResponseReference
 	for _, row := range data {

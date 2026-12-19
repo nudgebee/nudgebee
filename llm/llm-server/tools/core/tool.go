@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -266,6 +265,8 @@ const (
 	errUnauthorized             = "auth: unauthorized"
 	errToolNameNotValid         = "tool.name doesnt follow naming guidelines"
 	errReadOnlyNeedsTenantAdmin = "tool: only a tenant admin or super admin can mark a write tool as read-only"
+	errContainerToolsDeprecated = "tools: container tools are deprecated and new ones can't be created; use an MCP integration or a workflow tool instead"
+	errSecretNeedsTenantAdmin   = "tool: only a tenant admin or super admin can set a tool's Kubernetes secret, or change the image, command or environment variables of a tool that mounts one"
 	errToolNameTaken            = "tools: a built-in tool or agent already has this name"
 )
 
@@ -660,15 +661,6 @@ func CreateCustomTool(context *security.RequestContext, accountId string, tool T
 			return ToolDto{}, errors.New("tools: tool with same name already exists")
 		}
 	}
-	toolConfigJson := []byte("{}")
-	if len(tool.Config) > 0 {
-		toolConfigJson, err = common.MarshalJson(tool.Config)
-		if err != nil {
-			slog.Error("tools: failed to marshal tool config", "error", err)
-			return ToolDto{}, err
-		}
-	}
-
 	switch tool.ExecutorType {
 	case "":
 		return ToolDto{}, errors.New("tools: executor_type is required for custom tool")
@@ -683,98 +675,12 @@ func CreateCustomTool(context *security.RequestContext, accountId string, tool T
 	case ToolExecutorTypeMCP:
 		return ToolDto{}, errors.New("MCP tools are now managed via integrations, create an MCP integration instead")
 	case ToolExecutorTypeContainer:
-		// Assuming a similar validation function for container type
-		schema, err := customToolContainerValidateConfigAndReturnSchema(tool.Config, accountId)
-		if err != nil {
-			return ToolDto{}, err
-		}
-		tool.InputSchema = schema
+		// Deprecated: existing container tools keep running and stay editable,
+		// but no new ones are created.
+		return ToolDto{}, common.ErrorBadRequest(errContainerToolsDeprecated)
 	default:
 		return ToolDto{}, errors.New("tools: unsupported executor_type for custom tool: " + string(tool.ExecutorType))
 	}
-
-	toolSchemaJson, err := common.MarshalJson(tool.InputSchema)
-	if err != nil {
-		slog.Error("tools: failed to marshal tool schema", "error", err)
-		return ToolDto{}, err
-	}
-
-	if tool.NBToolType == "" { // Set default only if not provided
-		tool.NBToolType = NBToolTypeTool
-	}
-
-	nullableCreatedBy := sql.NullString{String: tool.CreatedBy, Valid: tool.CreatedBy != ""}
-
-	toolAny, err := dbms.DoInTransaction(func(tx *sqlx.Tx) (any, error) {
-		if err := CheckOrgItemName(tx, OrgToolKind, tenantId, tool.Name, "", org); err != nil {
-			return nil, err
-		}
-		_, err = tx.Exec("insert into llm_tools (id, name, description, config, type, status, executor_type, created_by, input_schema, nb_tool_type, tenant_id, visibility) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
-			tool.Id, tool.Name, tool.Description, string(toolConfigJson), tool.Type, tool.Status, tool.ExecutorType, nullableCreatedBy, string(toolSchemaJson), tool.NBToolType, tenantId, tool.Visibility)
-		if err != nil {
-			slog.Error("tools: failed to insert tool", "error", err)
-			return nil, err
-		}
-
-		if org {
-			if tool.Visibility == VisibilitySelectedAccounts {
-				if err := ReplaceOrgItemSelection(tx, OrgToolKind, tool.Id, tenantId, context.GetSecurityContext().GetUserId(), tool.AccountIds); err != nil {
-					return nil, err
-				}
-			}
-			return tool, nil
-		}
-
-		_, err = tx.Exec("insert into llm_tools_installation (tool_id, account_id, id) values ($1, $2, $3)",
-			tool.Id, accountId, uuid.NewString(),
-		)
-		if err != nil {
-			slog.Error("tools: failed to insert tool installation", "error", err)
-			return nil, err
-		}
-
-		return tool, nil
-	})
-	if err != nil {
-		return ToolDto{}, err
-	}
-
-	if err == nil {
-		toolInstance := toolAny.(ToolDto)
-		// Create audit entry for tool creation
-		auditReq := &audit.AuditRequest{
-			Audits: []audit.Audit{
-				{
-					AccountId:     accountId,
-					EventTime:     time.Now().UTC(),
-					EventCategory: "tool",
-					EventType:     "CUSTOM_TOOL_CREATE",
-					EventState:    toolForAudit(toolInstance),
-					EventActor:    audit.EventActor(context.GetSecurityContext().GetUserId()),
-					EventTarget:   toolInstance.Id,
-					EventAction:   audit.EventActionCreate,
-					EventStatus:   audit.EventStatusSuccess,
-					TransactionId: context.GetTraceId(),
-					EventAttr:     map[string]any{"tool_id": toolInstance.Id, "tool_name": toolInstance.Name},
-					TenantId:      context.GetSecurityContext().GetTenantId(),
-					UserId:        context.GetSecurityContext().GetUserId(),
-				},
-			},
-		}
-		auditErr := audit.CreateAudit(context, auditReq)
-		if auditErr != nil {
-			slog.Error("tools: failed to create audit entry for custom tool creation", "error", auditErr, "tool_id", toolInstance.Id)
-			// Do not return auditErr, as the main operation (tool creation) was successful.
-		}
-	}
-
-	toolDto := toolAny.(ToolDto)
-	if org {
-		InvalidateOrgToolCaches(tenantId, accountId)
-	} else {
-		updateToolCache(accountId)
-	}
-	return toolDto, nil
 }
 
 func getCustomToolIdByNameAndAccountId(accountId string, name string) ([]string, error) {
@@ -1030,6 +936,12 @@ func UpdateCustomTool(context *security.RequestContext, accountId, name string, 
 		if CustomToolWrites(previous) && !CustomToolWrites(tool.Config) && !sc.IsTenantAdmin() && !sc.IsSuperAdmin() {
 			return nil, errors.New(errReadOnlyNeedsTenantAdmin)
 		}
+		if err := checkContainerToolSecret(tool.Config); err != nil {
+			return nil, err
+		}
+		if containerSecretNeedsTenantAdmin(previous, tool.Config) && !sc.IsTenantAdmin() && !sc.IsSuperAdmin() {
+			return nil, errors.New(errSecretNeedsTenantAdmin)
+		}
 		if !strings.EqualFold(owner.Name, tool.Name) {
 			if err := CheckOrgItemName(tx, OrgToolKind, owner.TenantId, tool.Name, toolId, owner.IsOrg()); err != nil {
 				return nil, err
@@ -1215,7 +1127,8 @@ func serializeRowToTool(rows *sqlx.Rows) (ToolDto, error) {
 // tenant-wide readers (super/tenant admins, read-only included, or a
 // tenant-wide ai_tools Read/Write grant) see every account's; anyone else sees
 // the account tools of the accounts where CanReadAccountData(account,
-// "ai_tools") holds, plus the organisation tools of the tenant as before. Each
+// "ai_tools") holds, plus the organisation-wide tools of the tenant and the
+// selected-accounts ones switched on for one of those accounts. Each
 // row carries account_id + account_name so the b-Cortex tenant-wide view can
 // render an Account column.
 func ListCustomToolsForTenant(context *security.RequestContext) []ToolDto {
@@ -1256,8 +1169,8 @@ func ListCustomToolsForTenant(context *security.RequestContext) []ToolDto {
 		args = []any{ToolTypeCustom, tenantID}
 	} else {
 		// GetAccountIds is every account of the tenant, whatever the caller's
-		// role: account tools are limited to the readable ones ($3), while the
-		// organisation tools keep their tenant-wide filter ($4).
+		// role: account tools are limited to the readable ones ($3), and so are
+		// the accounts a selected-accounts tool must be switched on for ($4).
 		accountIDs := secCtx.GetAccountIds()
 		if len(accountIDs) == 0 {
 			return []ToolDto{}
@@ -1270,7 +1183,7 @@ func ListCustomToolsForTenant(context *security.RequestContext) []ToolDto {
 		}
 		query = baseSelect + ` AND lti.account_id = ANY($3::uuid[]) UNION ALL ` + orgSelect +
 			` AND (lt.visibility = 'organisation' OR EXISTS (SELECT 1 FROM llm_tool_account_overrides o WHERE o.tool_id = lt.id AND o.enabled AND o.account_id = ANY($4::uuid[])))`
-		args = []any{ToolTypeCustom, tenantID, pq.Array(readable), pq.Array(accountIDs)}
+		args = []any{ToolTypeCustom, tenantID, pq.Array(readable), pq.Array(readable)}
 	}
 
 	rows, err = dbms.Db.Queryx(query, args...)

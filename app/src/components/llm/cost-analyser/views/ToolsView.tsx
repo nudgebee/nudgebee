@@ -46,7 +46,7 @@ interface ToolsViewProps {
   accountId?: string;
   filters: CostFilters;
   /** Cross-link: open a conversation's detail, focused on a specific agent. */
-  onSelectRun: (sessionId: string, accountId?: string, agentId?: string) => void;
+  onSelectRun: (sessionId: string, accountId?: string, agentId?: string, conversationId?: string) => void;
 }
 
 /** The tool a row opened the drill-in for, plus which status view to open on. */

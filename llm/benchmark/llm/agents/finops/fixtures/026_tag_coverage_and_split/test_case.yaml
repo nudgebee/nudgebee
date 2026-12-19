@@ -1,0 +1,17 @@
+user_prompt: "Which tags cover most of our cloud bill this month? Then split it by Environment, and show only production split by Customer."
+expected_output:
+  - |
+    The agent should call spend_tags with mode=keys and scope=all_accounts and
+    report each leading key's covered_pct, tagged and bill per currency, saying
+    which clouds a key leaves out (clouds_left_out) when present. For the split
+    it calls spend_tags with mode=split and the Environment key exactly as
+    mode=keys returned it (for AWS, user:Environment), and for the filtered
+    split mode=split with the Customer key and
+    filters=[{key: <Environment key>, value: "production"}]. It quotes values,
+    the spend without the key, and cannot_be_tagged as given, without re-summing,
+    each currency on its own. Kubernetes clusters are not part of these figures.
+    Cite [spend_tags].
+tags:
+  - spend
+  - tags
+  - finops

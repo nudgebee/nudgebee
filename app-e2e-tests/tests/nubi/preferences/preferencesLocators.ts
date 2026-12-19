@@ -1,6 +1,7 @@
 // Not for OSS
 import { Page, Locator } from "@playwright/test";
 import { CommonLocators } from "../../GlobalLocators";
+import { MemoryUi, memoryTab } from "../memoryUi";
 
 // Nubi > b-Cortex > Preferences > Typed (app/src/ee/components/memory2/PreferencesTab.jsx).
 // `grep -c data-testid` returns 0 for that file, for the row/section helpers it
@@ -15,10 +16,14 @@ import { CommonLocators } from "../../GlobalLocators";
 // same strings the assertions are about, so a wider fallback would let a
 // different element satisfy the very check the test exists to make.
 export class PreferencesLocators extends CommonLocators {
+  readonly ui: MemoryUi;
   readonly preferencesTab: Locator;
   readonly typedTab: Locator;
   readonly inferredTab: Locator;
+  readonly soulTab: Locator;
+  readonly memoriesTab: Locator;
   readonly bCortexDialog: Locator;
+  readonly preferencesSection: Locator;
   readonly personalHeader: Locator;
   readonly tenantHeader: Locator;
   readonly provenanceChip: Locator;
@@ -38,8 +43,9 @@ export class PreferencesLocators extends CommonLocators {
   readonly bCortexDisabledPanel: Locator;
   readonly notificationsRegion: Locator;
 
-  constructor(page: Page) {
+  constructor(page: Page, ui: MemoryUi) {
     super(page);
+    this.ui = ui;
 
     // The Nubi panel entry point and its "b-Cortex" button are not redeclared —
     // tests/nubi/nubiLocators.ts owns them and openPreferencesTab() drives it.
@@ -61,6 +67,9 @@ export class PreferencesLocators extends CommonLocators {
     this.typedTab = page.getByRole("tab", { name: "Typed", exact: true });
     // Sibling sub-tab used to remount Typed (leave and come back).
     this.inferredTab = page.getByRole("tab", { name: "Inferred", exact: true });
+    // v2 has no Preferences group: the form sits under Soul, and Memories is the sibling used to remount it.
+    this.soulTab = memoryTab(page, "Soul");
+    this.memoriesTab = memoryTab(page, "Memories");
 
     // Every locator below scopes to the b-Cortex dialog so a matching string on
     // the page behind the modal cannot satisfy it. Filtered on "Preferences"
@@ -68,34 +77,46 @@ export class PreferencesLocators extends CommonLocators {
     // keeps the anchor stable while tab content is being switched. Deliberately
     // single-rung: this is what everything below scopes to, so a wider fallback
     // here would widen all of them at once.
-    this.bCortexDialog = page.getByRole("dialog").filter({ hasText: "Preferences" }).first();
+    this.bCortexDialog = page.getByRole("dialog").filter({ hasText: ui === "v2" ? "Soul" : "Preferences" }).first();
+    // v2 stacks this form under SoulTab, each with its own Save/Reset; the sibling rung covers builds without the testid.
+    this.preferencesSection =
+      ui === "v2"
+        ? this.bCortexDialog.getByTestId("preferences-tab").or(this.bCortexDialog.locator('[data-testid="soul-tab"] + div'))
+        : this.bCortexDialog;
 
     // TabHeader's title is the one string that separates the two scopes, so it
     // doubles as the assertion that a scope switch took effect. Matched exactly
     // and with no fallback for that reason — a substring match would also hit
     // the tab label and both scopes would look identical.
-    this.personalHeader = this.bCortexDialog.getByText("Preferences — durable facts", { exact: true }).first();
-    this.tenantHeader = this.bCortexDialog.getByText("Preferences — tenant defaults", { exact: true }).first();
+    this.personalHeader = this.preferencesSection
+      .getByText(ui === "v2" ? "Your settings" : "Preferences — durable facts", { exact: true })
+      .first();
+    this.tenantHeader = this.preferencesSection
+      .getByText(ui === "v2" ? "Team settings" : "Preferences — tenant defaults", { exact: true })
+      .first();
 
     // ds/Chip renders a plain span when it is not interactive, so this is a
     // scoped text match by necessity. No fallback: "Explicit" is the whole
     // assertion, and a looser match would find the word in the section copy.
-    this.provenanceChip = this.bCortexDialog.getByText("Explicit", { exact: true }).first();
+    this.provenanceChip = this.preferencesSection.getByText("Explicit", { exact: true }).first();
 
     // ds/ToggleGroup renders role=group with the ariaLabel it is given, and each
     // single-selection option as role=radio carrying aria-checked. The radios
     // are scoped to that group so the aria-checked assertions cannot drift onto
     // another control; a text fallback would match the scope labels in the copy.
+    // v2 drives this form from the one Personal/Team switch in the Soul header, so it is taken dialog-wide.
     this.scopeToggle = this.bCortexDialog.getByRole("group", { name: "Memory scope" }).first();
     this.personalScopeOption = this.scopeToggle.getByRole("radio", { name: "Personal" });
-    this.globalScopeOption = this.scopeToggle.getByRole("radio", { name: "Global" });
+    this.globalScopeOption = this.scopeToggle.getByRole("radio", { name: ui === "v2" ? "Team" : "Global" });
 
     // SectionCard titles, uppercased with CSS text-transform — the DOM text that
     // getByText reads keeps its original casing. Exact and single-rung: each of
     // these words also appears in the surrounding prose.
-    this.workingContextSection = this.bCortexDialog.getByText("Working context", { exact: true }).first();
-    this.manualInputsSection = this.bCortexDialog.getByText("Preference — manual inputs", { exact: true }).first();
-    this.notificationsSection = this.bCortexDialog.getByText("Notifications", { exact: true }).first();
+    this.workingContextSection = this.preferencesSection.getByText("Working context", { exact: true }).first();
+    this.manualInputsSection = this.preferencesSection
+      .getByText(ui === "v2" ? "Always keep in mind" : "Preference — manual inputs", { exact: true })
+      .first();
+    this.notificationsSection = this.preferencesSection.getByText("Notifications", { exact: true }).first();
 
     this.timezoneInput = this.rowControl("Timezone");
     this.defaultNamespaceInput = this.rowControl("Default namespace");
@@ -109,9 +130,9 @@ export class PreferencesLocators extends CommonLocators {
     // The only control on the tab with a unique placeholder, so it needs no
     // container scoping to be unambiguous. The fallback stays inside the dialog,
     // where this is also the only textarea.
-    this.manualInputsTextarea = this.bCortexDialog
+    this.manualInputsTextarea = this.preferencesSection
       .getByPlaceholder("e.g. Always tag me on cost spikes above $200/day.")
-      .or(this.bCortexDialog.locator("textarea"))
+      .or(this.preferencesSection.locator("textarea"))
       .first();
 
     // Save reads "Saving…" while a write is in flight, so exact:true keeps this
@@ -119,8 +140,8 @@ export class PreferencesLocators extends CommonLocators {
     // No fallback: the enabled/disabled state of these two buttons is the whole
     // assertion in three cases, so matching a different button would pass a test
     // that proved nothing.
-    this.saveBtn = this.bCortexDialog.getByRole("button", { name: "Save", exact: true });
-    this.resetBtn = this.bCortexDialog.getByRole("button", { name: "Reset", exact: true });
+    this.saveBtn = this.preferencesSection.getByRole("button", { name: "Save", exact: true });
+    this.resetBtn = this.preferencesSection.getByRole("button", { name: "Reset", exact: true });
 
     // Rendered in place of the whole editor when the tenant's b-Cortex flag is
     // off (BCortexDisabled.jsx). Asserted against so a disabled module reports
@@ -145,7 +166,7 @@ export class PreferencesLocators extends CommonLocators {
   // reordered section cannot silently point a field assertion at another row.
   // Single-rung because this walk is itself the scoping step for rowControl.
   settingRow(label: string): Locator {
-    return this.bCortexDialog.getByText(label, { exact: true }).locator("xpath=../..").first();
+    return this.preferencesSection.getByText(label, { exact: true }).locator("xpath=../..").first();
   }
 
   // The input inside one labelled row. Both rungs are scoped to that row,

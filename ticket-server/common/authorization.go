@@ -39,20 +39,17 @@ type Payload struct {
 }
 
 func (auth *Authorization) HasAccess() bool {
-	payload := Payload{
-		UserID: auth.UserID,
-		Access: []AccessDetail{
-			{
-				TenantID:   auth.TenantID,
-				Permission: auth.Permission,
-				Category:   auth.Category,
-				Args: struct {
-					AccountID string `json:"account_id" mapstructure:"account_id"`
-				}{
-					AccountID: auth.AccountID,
-				},
-			},
-		},
+	return HasAnyAccess(auth.UserID, *auth)
+}
+
+// HasAnyAccess asks validate_access about every check in one request and
+// reports whether any is allowed. It answers each item in order.
+func HasAnyAccess(userID string, checks ...Authorization) bool {
+	payload := Payload{UserID: userID}
+	for _, check := range checks {
+		detail := AccessDetail{TenantID: check.TenantID, Permission: check.Permission, Category: check.Category}
+		detail.Args.AccountID = check.AccountID
+		payload.Access = append(payload.Access, detail)
 	}
 
 	payloadBytes, err := json.Marshal(payload)
@@ -91,9 +88,10 @@ func (auth *Authorization) HasAccess() bool {
 		return false
 	}
 
-	if len(accessResponse.Access) > 0 && accessResponse.Access[0].Allowed {
-		return true
+	for _, access := range accessResponse.Access {
+		if access.Allowed {
+			return true
+		}
 	}
-
 	return false
 }

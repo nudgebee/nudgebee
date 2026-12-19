@@ -140,6 +140,8 @@ func NewInitializedTaskRegistry() *TaskRegistry {
 	tr.RegisterTask(&k8s.PodDeleteTask{})
 	tr.RegisterTask(&k8s.ProfileTask{})
 	tr.RegisterTask(&k8s.WorkloadRestartTask{})
+	tr.RegisterTask(&k8s.ScanImageCandidateTask{})
+	tr.RegisterTask(&k8s.GetImageCandidateScanTask{})
 	tr.RegisterTask(&k8s.NodeGracefulShutdownTask{})
 
 	tr.RegisterTask(&system.VerticalRightsizeGenerateTask{})

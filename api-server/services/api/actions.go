@@ -242,6 +242,18 @@ func handleApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logger
 		handleNbAction(&actionPayload, c, tracer, meter, logger)
 	})
 
+	groupV2.POST("/diagnostics", func(c *gin.Context) {
+		common.MetricsApiRequestsTotal(c.Request.Context(), "diagnostics")
+		var actionPayload ActionRequest
+		err := c.ShouldBindJSON(&actionPayload)
+		if err != nil {
+			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "diagnostics", "invalid_json")
+			RespondError(c, err)
+			return
+		}
+		handleDiagnosticsAction(&actionPayload, c, tracer, meter, logger)
+	})
+
 	groupV2.POST("/cloud", func(c *gin.Context) {
 		common.MetricsApiRequestsTotal(c.Request.Context(), "cloud")
 		var actionPayload ActionRequest
@@ -348,6 +360,17 @@ func handleApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logger
 			return
 		}
 		handleInsights(&actionPayload, c, tracer, meter, logger)
+	})
+
+	groupV2.POST("/reports", func(c *gin.Context) {
+		common.MetricsApiRequestsTotal(c.Request.Context(), "reports")
+		var actionPayload ActionRequest
+		if err := c.ShouldBindJSON(&actionPayload); err != nil {
+			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "reports", "invalid_json")
+			RespondError(c, err)
+			return
+		}
+		handleReportsAction(&actionPayload, c, tracer, meter, logger)
 	})
 
 	groupV2.POST("/product_updates", func(c *gin.Context) {

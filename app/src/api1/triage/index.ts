@@ -281,6 +281,160 @@ mutation EventPreviewTriageRule(
 }
 `;
 
+export interface IncidentMember {
+  incident_id: string;
+  member_key: string;
+  alert_name: string;
+  title: string;
+  subject: string;
+  is_chronic: boolean;
+  firing_count: number;
+  first_seen_at: string;
+  last_seen_at: string;
+  /** The merged incident this alert came in with; '' when it joined directly. */
+  merged_from_incident_id: string;
+  event_id: string;
+  score: number | null;
+  priority: string;
+  workload: string;
+  namespace: string;
+  investigated: boolean;
+}
+
+export interface IncidentAnalysisMember {
+  member_key: string;
+  alert_name: string;
+  subject: string;
+  verdict: 'proven' | 'possibly_related' | 'not_part' | 'not_judged';
+  reason: string;
+  old_report: boolean;
+}
+
+export interface IncidentAnalysis {
+  cause: string;
+  began_at: string;
+  confidence: 'proven' | 'likely' | 'unknown';
+  members: IncidentAnalysisMember[];
+  other_problems: string[];
+  conflicts: string[];
+}
+
+export interface IncidentMergedFrom {
+  id: string;
+  title: string;
+  reason: string;
+  merged_at: string;
+}
+
+export interface IncidentSummary {
+  id: string;
+  cloud_account_id: string;
+  status: string;
+  title: string;
+  started_at: string;
+  closed_at: string | null;
+  analysis: IncidentAnalysis | null;
+  score: number | null;
+  priority: string;
+  priority_member_key: string;
+  /** 'proven': set by a member the analysis proved part of the problem; 'members': by any member. */
+  priority_basis: '' | 'proven' | 'members';
+  workload: string;
+  namespace: string;
+  last_seen_at: string | null;
+  members: IncidentMember[];
+  merged_from: IncidentMergedFrom[];
+}
+
+export interface IncidentListParams {
+  cloud_account_ids?: string[];
+  start_time?: number;
+  end_time?: number;
+  status?: '' | 'open' | 'closed';
+  priorities?: string[];
+  search?: string;
+  sort?: 'priority' | 'recent';
+  limit?: number;
+  offset?: number;
+}
+
+export interface IncidentList {
+  incidents: IncidentSummary[];
+  total: number;
+  open_count: number;
+  closed_count: number;
+}
+
+const INCIDENTS_LIST = `
+mutation IncidentsList(
+  $cloud_account_ids: [String]
+  $start_time: Float
+  $end_time: Float
+  $status: String
+  $priorities: [String]
+  $search: String
+  $sort: String
+  $limit: Int
+  $offset: Int
+) {
+  incidents_list(
+    cloud_account_ids: $cloud_account_ids
+    start_time: $start_time
+    end_time: $end_time
+    status: $status
+    priorities: $priorities
+    search: $search
+    sort: $sort
+    limit: $limit
+    offset: $offset
+  ) {
+    total
+    open_count
+    closed_count
+    incidents {
+      id
+      cloud_account_id
+      status
+      title
+      started_at
+      closed_at
+      analysis
+      score
+      priority
+      priority_member_key
+      priority_basis
+      workload
+      namespace
+      last_seen_at
+      members {
+        incident_id
+        member_key
+        alert_name
+        title
+        subject
+        is_chronic
+        firing_count
+        first_seen_at
+        last_seen_at
+        merged_from_incident_id
+        event_id
+        score
+        priority
+        workload
+        namespace
+        investigated
+      }
+      merged_from {
+        id
+        title
+        reason
+        merged_at
+      }
+    }
+  }
+}
+`;
+
 export const EVENT_GET_TRIAGE_RULES = `
 mutation EventGetTriageRules(
   $cloud_account_id: String
@@ -1033,6 +1187,15 @@ const apiTriage = {
       console.error('Failed to classify event:', error);
       throw error;
     }
+  },
+
+  /**
+   * List incidents for the Incidents tab.
+   */
+  async listIncidents(data: IncidentListParams): Promise<IncidentList> {
+    const response = await queryGraphQL(INCIDENTS_LIST, 'IncidentsList', data);
+    const out = response?.data?.data?.incidents_list;
+    return { incidents: out?.incidents ?? [], total: out?.total ?? 0, open_count: out?.open_count ?? 0, closed_count: out?.closed_count ?? 0 };
   },
 
   /**

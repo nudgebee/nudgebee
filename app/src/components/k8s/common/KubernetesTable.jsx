@@ -34,7 +34,6 @@ const KubernetesDeploymentHistory = dynamic(() => import('./KubernetesDeployment
 import PropTypes from 'prop-types';
 import KubernetesSecurity from '@components/recommendations/KubernetesSecurity';
 import CustomDateTimeRangePicker from '@shared/widgets/CustomDateTimeRangePicker';
-import RefreshIcon from '@mui/icons-material/Refresh';
 import apiKubernetes1 from '@api1/kubernetes1';
 import apiTriage from '@api1/triage';
 import { SeverityIcon } from '@ui/SeverityIcon';
@@ -43,6 +42,7 @@ import RemoveCircleOutlineIcon from '@mui/icons-material/RemoveCircleOutline';
 import Heading from '@components/common/Heading';
 import Text from '@shared/format/Text';
 import DownloadButton from '@shared/buttons/DownloadButton';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import { getNubiIconUrl, toAssistantLabel, useBrandingConfig } from '@hooks/useTenantBranding';
 import Tooltip from '@ui/Tooltip';
 const KubernetesLogs = dynamic(() => import('@components/k8s/details/KubernetesLogs'));
@@ -460,6 +460,11 @@ const processChartData = (podGroupings, cpuLimit, memLimit, cpuReq, memReq, diff
   return { cpuData, memData, diskData };
 };
 
+// The account a chart queries. Callers supply it either as the accountId prop (Knowledge
+// Graph) or inside query (Workloads, Namespace, Pod pages, /grouping), so an undefined prop
+// must not override the query's account: the gateway rejects a request without one (502).
+const chartAccountId = (accountId, query) => accountId || query?.accountId || query?.account_id;
+
 export const KubernetesUtilizationCharts = ({ accountId, query = {}, selectedDateRange, memLimit, cpuLimit }) => {
   return (
     <>
@@ -553,7 +558,7 @@ export const KubernetesUtilizationCharts2 = ({
     try {
       const res = await k8sApi.getK8sPodGroupings2(1000, {
         ...query,
-        accountId: accountId,
+        accountId: chartAccountId(accountId, query),
         startDate: new Date(dateTimeRange.startDate),
         endDate: new Date(dateTimeRange.endDate),
       });
@@ -609,16 +614,7 @@ export const KubernetesUtilizationCharts2 = ({
               }}
               onChange={({ selection }) => handleDateRangeChange(selection)}
             />
-            <DsButton
-              tone='secondary'
-              size='sm'
-              composition='icon-only'
-              icon={<RefreshIcon />}
-              aria-label='Refresh'
-              tooltip='Refresh'
-              onClick={fetchData}
-              loading={showLoading}
-            />
+            <RefreshButton id='utilization-charts-refresh' onRefresh={fetchData} loading={showLoading} />
           </>
         }
       >
@@ -1385,7 +1381,7 @@ export const KubernetesNetwork = ({ accountId, query }) => {
     try {
       const response = await apiKubernetes1.utilisationApi({
         ...query,
-        accountId,
+        accountId: chartAccountId(accountId, query),
         startDate: dateTimeRange.startDate,
         endDate: dateTimeRange.endDate,
         metrics: ['network_receive_packet', 'network_transmit_packets'],
@@ -1457,16 +1453,7 @@ export const KubernetesNetwork = ({ accountId, query }) => {
               }}
               onChange={({ selection }) => handleDateRangeChange(selection)}
             />
-            <DsButton
-              tone='secondary'
-              size='sm'
-              composition='icon-only'
-              icon={<RefreshIcon />}
-              aria-label='Refresh'
-              tooltip='Refresh'
-              onClick={() => void fetchData()}
-              loading={showLoading}
-            />
+            <RefreshButton id='network-chart-refresh' onRefresh={fetchData} loading={showLoading} />
           </>
         }
       />
@@ -1528,7 +1515,7 @@ export const KubernetesDiskIO = ({ accountId, query }) => {
     try {
       const response = await apiKubernetes1.utilisationApi({
         ...query,
-        accountId,
+        accountId: chartAccountId(accountId, query),
         startDate: dateTimeRange.startDate,
         endDate: dateTimeRange.endDate,
         metrics: ['disk_read_bytes', 'disk_write_bytes'],
@@ -1600,16 +1587,7 @@ export const KubernetesDiskIO = ({ accountId, query }) => {
               }}
               onChange={({ selection }) => handleDateRangeChange(selection)}
             />
-            <DsButton
-              tone='secondary'
-              size='sm'
-              composition='icon-only'
-              icon={<RefreshIcon />}
-              aria-label='Refresh'
-              tooltip='Refresh'
-              onClick={() => void fetchData()}
-              loading={showLoading}
-            />
+            <RefreshButton id='disk-io-chart-refresh' onRefresh={fetchData} loading={showLoading} />
           </>
         }
       />
@@ -1665,7 +1643,7 @@ export const KubernetesDiskTrend = ({ accountId, query }) => {
     try {
       const response = await apiKubernetes1.utilisationApi({
         ...query,
-        accountId,
+        accountId: chartAccountId(accountId, query),
         startDate: dateTimeRange.startDate,
         endDate: dateTimeRange.endDate,
         metrics: ['disk_used', 'disk_total'],
@@ -1737,16 +1715,7 @@ export const KubernetesDiskTrend = ({ accountId, query }) => {
               }}
               onChange={({ selection }) => handleDateRangeChange(selection)}
             />
-            <DsButton
-              tone='secondary'
-              size='sm'
-              composition='icon-only'
-              icon={<RefreshIcon />}
-              aria-label='Refresh'
-              tooltip='Refresh'
-              onClick={() => void fetchData()}
-              loading={showLoading}
-            />
+            <RefreshButton id='disk-trend-chart-refresh' onRefresh={fetchData} loading={showLoading} />
           </>
         }
       />
@@ -2007,6 +1976,7 @@ export const KubernetesRequestResponseTrend = ({ accountId, query = {}, selected
     try {
       const response = await apiKubernetes1.utilisationApi({
         ...query,
+        accountId: chartAccountId(accountId, query),
         startDate: dateTimeRange.startDate,
         endDate: dateTimeRange.endDate,
         metrics: ['http_status', 'http_max_response_time'],
@@ -2065,16 +2035,7 @@ export const KubernetesRequestResponseTrend = ({ accountId, query = {}, selected
               }}
               onChange={({ selection }) => handleDateRangeChange(selection)}
             />
-            <DsButton
-              tone='secondary'
-              size='sm'
-              composition='icon-only'
-              icon={<RefreshIcon />}
-              aria-label='Refresh'
-              tooltip='Refresh'
-              onClick={fetchData}
-              loading={showLoading}
-            />
+            <RefreshButton id='request-response-charts-refresh' onRefresh={fetchData} loading={showLoading} />
           </>
         }
       >

@@ -20,6 +20,22 @@ jobs:
     name: Lint and Code Quality
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # The scan-attempt tests write their rows with the real SQL to the shipped migration;
+    # this runs them on Postgres as well as SQLite. A random host port, so it cannot
+    # collide with another job's database on the same runner.
+    services:
+      postgres:
+        image: ghcr.io/nudgebee/postgres:16.10-alpine-nb2
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: appdb
+        ports:
+          - 5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     outputs:
       image_tag: ${{ steps.set-tag.outputs.IMAGE_TAG }}
 
@@ -65,8 +81,10 @@ jobs:
 
       - name: Run Linters and Type Checks
         working-directory: ml-k8s-server
+        env:
+          ML_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/appdb
         run: |
           poetry run black --check .
           poetry run flake8 .
           poetry run mypy server/**/*.py --namespace-packages
-          poetry run pytest tests/test_rabbitmq_consumer.py tests/test_rightsizing_scan_abort.py -q
+          poetry run pytest tests/test_rabbitmq_consumer.py tests/test_rightsizing_scan_abort.py tests/test_rightsizing_semaphore_per_loop.py tests/test_prometheus_metrics_transport.py tests/test_rightsizing_source_failures.py tests/test_volume_rightsizing_read_failures.py tests/test_rightsizing_scan_attempts.py -q

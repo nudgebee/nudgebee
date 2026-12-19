@@ -1,6 +1,8 @@
 import observability from '@api1/observability';
-import type { Panel } from '@api1/dashboards';
+import type { DashboardVariable, Panel } from '@api1/dashboards';
 import { panelStep } from './panelBounds';
+import { variableValues } from './dashboardVariables';
+import { renderTemplate } from './templating';
 
 /**
  * Pieces of the "Generate with AI" option that do not need React: reading the
@@ -12,7 +14,7 @@ import { panelStep } from './panelBounds';
 export interface GeneratedDashboardModel {
   title: string;
   description?: string;
-  definition: { panels: unknown[] };
+  definition: { panels: unknown[]; variables?: unknown[] };
   /** What the agent dropped or changed while checking its own answer. */
   warnings?: string[];
 }
@@ -146,12 +148,22 @@ function gatewayMessage(errors: any): string {
  * Not checked: usePanelData sends an AWS account's metrics to CloudWatch, and
  * this always asks the account's default backend — the generator writes PromQL
  * for that backend only.
+ *
+ * A query using the dashboard's variables is tried with each one as All, which
+ * is what the panel sends until someone picks a value. Sent as written, `$name`
+ * is a regex that matches nothing, and every filtered panel would read as empty.
  */
-export async function checkPanel(panel: Panel, accountId: string, now: number = Date.now()): Promise<PanelCheckResult> {
+export async function checkPanel(
+  panel: Panel,
+  accountId: string,
+  now: number = Date.now(),
+  variables: DashboardVariable[] = []
+): Promise<PanelCheckResult> {
   if (panel.type === 'text') return { status: 'data' };
+  const allValues = variableValues(variables, {});
   const queries: Record<string, string> = {};
   for (const target of panel.targets || []) {
-    if (target.expr?.trim()) queries[target.ref_id] = target.expr;
+    if (target.expr?.trim()) queries[target.ref_id] = renderTemplate(target.expr, allValues);
   }
   if (Object.keys(queries).length === 0) return { status: 'error', reason: 'The panel has no query.' };
 
@@ -184,13 +196,18 @@ export async function checkPanel(panel: Panel, accountId: string, now: number = 
 }
 
 /** Checks every panel, a few at a time, keyed by panel id. */
-export async function checkPanels(panels: Panel[], accountId: string, now: number = Date.now()): Promise<Record<number, PanelCheckResult>> {
+export async function checkPanels(
+  panels: Panel[],
+  accountId: string,
+  now: number = Date.now(),
+  variables: DashboardVariable[] = []
+): Promise<Record<number, PanelCheckResult>> {
   const results: Record<number, PanelCheckResult> = {};
   let next = 0;
   const worker = async (): Promise<void> => {
     while (next < panels.length) {
       const panel = panels[next++];
-      results[panel.id] = await checkPanel(panel, accountId, now);
+      results[panel.id] = await checkPanel(panel, accountId, now, variables);
     }
   };
   await Promise.all(Array.from({ length: Math.min(CHECK_CONCURRENCY, panels.length) }, worker));

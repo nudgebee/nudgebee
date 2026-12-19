@@ -12,6 +12,8 @@ import Tooltip from '@ui/Tooltip';
 import { SeverityIcon, type SeverityLevel } from '@ui/SeverityIcon';
 import { resourceAnchorName, truncateMiddle } from './ResourceLabel';
 import { formatAge, secondaryLine, type InsightItem } from './insights';
+import { FixInProgressChip } from '../FixInProgressMarker';
+import type { FixInProgress } from '../fixInProgress';
 
 /**
  * A single row in the "Do this first" queue at the top of the Summary tab.
@@ -81,9 +83,11 @@ interface PriorityCardProps {
   assistantName?: string;
   /** Renders a thin bottom divider — off for the last row in the list. */
   showDivider?: boolean;
+  /** Set when a submitted fix is still running: replaces the next-step button. */
+  fix?: FixInProgress | null;
 }
 
-const PriorityCard = ({ item, onOpen, onAskNubi, assistantName, showDivider = true }: PriorityCardProps) => {
+const PriorityCard = ({ item, onOpen, onAskNubi, assistantName, showDivider = true, fix }: PriorityCardProps) => {
   const severity = (item.severity || 'info').toLowerCase() as SeverityLevel;
   const detail = secondaryLine(item) || item.summary;
   const isStale = item.ageDays >= STALE_DAYS;
@@ -177,21 +181,23 @@ const PriorityCard = ({ item, onOpen, onAskNubi, assistantName, showDivider = tr
         <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: ds.space[1], flexShrink: 0 }}>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[1] }}>
             {onAskNubi && (
-              <Tooltip title={`Ask ${assistantName || 'Nubi'}`} placement='top'>
+              <Tooltip title={`Ask ${assistantName || 'the assistant'}`} placement='top'>
                 <span>
                   <Button
                     tone='ghost'
                     size='xs'
                     composition='icon-only'
                     icon={<SafeIcon src={getNubiIconUrl()} alt='' width={16} height={16} />}
-                    aria-label={`Ask ${assistantName || 'Nubi'} about ${item.title}`}
+                    aria-label={`Ask ${assistantName || 'the assistant'} about ${item.title}`}
                     id={`priority-ask-nubi-${item.id}`}
                     onClick={() => onAskNubi(item)}
                   />
                 </span>
               </Tooltip>
             )}
-            {item.nextStep.destructive ? (
+            {fix ? (
+              <FixInProgressChip fix={fix} id={`priority-fix-in-progress-${item.id}`} />
+            ) : item.nextStep.destructive ? (
               <Button tone='danger' size='xs' id={`priority-action-${item.id}`} onClick={() => onOpen(item.id)}>
                 {item.nextStep.label}
               </Button>

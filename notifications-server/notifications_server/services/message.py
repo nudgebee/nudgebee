@@ -581,10 +581,9 @@ class NotificationRuleMatcher:
 
 
 class BaseSender:
-    def __init__(self, cache: Cache, slack_app=None, teams_app=None, engine=None):
+    def __init__(self, cache: Cache, slack_app=None, engine=None):
         self.cache = cache
         self.slack_app = slack_app
-        self.teams_app = teams_app
         self.engine = engine
 
     def extract_channels(self, installation: MessagingPlatform) -> List[Dict[str, Any]]:
@@ -852,6 +851,10 @@ def rule_category(type_, payload):
         return (payload or {}).get("source")
 
 
+# A storm refuses alerts by the thousand, so only every this-many-th refusal is logged.
+REFUSED_LOG_EVERY = 100
+
+
 def grouped_unit(index, group_type, item):
     """(key, message type, payload) to match one queued alert of a group. An
     anomaly is queued as its finding, so it is matched as the finding it is.
@@ -886,8 +889,17 @@ class GroupedMessageHandler:
             if not redis_client:
                 return {"status": "ignored"}
 
-            await run_in_cache_thread(redis_client.lpush, key, json.dumps(payload, default=str))
-            await run_in_cache_thread(redis_client.expire, key, settings.notifications.grouped_redis_ttl_seconds)
+            def _push():
+                if redis_client.llen(key) >= settings.notifications.grouped_max_queued_items:
+                    return False
+                with redis_client.pipeline() as pipe:
+                    pipe.lpush(key, json.dumps(payload, default=str))
+                    pipe.expire(key, settings.notifications.grouped_redis_ttl_seconds)
+                    pipe.execute()
+                return True
+
+            if not await run_in_cache_thread(_push):
+                return await self._refuse_over_cap(key)
 
             delay_seconds = settings.notifications.grouped_flush_delay_seconds
             # nx=True: only the alert that creates this key sets its due time,
@@ -921,6 +933,22 @@ class GroupedMessageHandler:
         except Exception as e:
             LOG.error(f"failed to cache messages for grouping due to {e}")
 
+    async def _refuse_over_cap(self, key):
+        """The alerts already queued are kept and this one stays out of the digest. "ignored", not "failed":
+        delivery history still records it, and a retry would only add to the storm."""
+        redis_client = self.cache.redis_client
+
+        def _count():
+            with redis_client.pipeline() as pipe:
+                pipe.incr(f"{key}:refused")
+                pipe.expire(f"{key}:refused", settings.notifications.grouped_redis_ttl_seconds)
+                return pipe.execute()[0]
+
+        refused = await run_in_cache_thread(_count)
+        if refused % REFUSED_LOG_EVERY == 1:
+            LOG.warning("Digest %s is full: refused %d alert(s) so far", key, refused)
+        return {"status": "ignored"}
+
     async def _delayed_flush(self, key, delay_seconds):
         try:
             LOG.debug("Starting delayed flush timer for %s (%d seconds)", key, delay_seconds)
@@ -947,10 +975,26 @@ class GroupedMessageHandler:
 
     @staticmethod
     def _unwrap_entry(raw):
-        """(payload, retry platforms or None, attempts); a brand-new entry has no wrapper."""
+        """(payload, where it is still owed or None, attempts); a brand-new entry has
+        no wrapper. A retry names the channels it is owed to; one queued by an
+        older pod names only platforms."""
         if isinstance(raw, dict) and "payload" in raw and "attempts" in raw:
-            return raw["payload"], raw.get("retry_platforms") or None, raw["attempts"]
+            if raw.get("retry_destinations"):
+                owed = {"destinations": retry_keys(raw["retry_destinations"])}
+            elif raw.get("retry_platforms"):
+                owed = {"platforms": set(raw["retry_platforms"])}
+            else:
+                owed = None
+            return raw["payload"], owed, raw["attempts"]
         return raw, None, 0
+
+    @staticmethod
+    def _still_owed(owed, route_key):
+        if not owed:
+            return True
+        if "destinations" in owed:
+            return route_key in owed["destinations"]
+        return route_key[0] in owed["platforms"]
 
     async def _claim_batch(self, key, claim_key):
         """RENAME atomically moves the batch out of `key`, so a push that
@@ -981,9 +1025,18 @@ class GroupedMessageHandler:
                 redis_client.set, lease_key, now_ts, ex=settings.notifications.grouped_redis_ttl_seconds
             )
 
+        def _rename():
+            # RENAME keeps the list's TTL, which can be shorter than the wait before a stale claim is resumed.
+            # Only here, not on a resume: the TTL is what ends a batch that fails on every attempt.
+            with redis_client.pipeline() as pipe:
+                pipe.rename(key, claim_key)
+                pipe.expire(claim_key, settings.notifications.grouped_redis_ttl_seconds)
+                pipe.delete(f"{key}:refused")  # the list is empty again, so the next storm logs from its first refusal
+                pipe.execute()
+
         if not await run_in_cache_thread(redis_client.exists, claim_key):
             try:
-                await run_in_cache_thread(redis_client.rename, key, claim_key)
+                await run_in_cache_thread(_rename)
             except redis.exceptions.ResponseError:
                 if await run_in_cache_thread(redis_client.exists, claim_key):
                     return None  # another pod's rename won; its lease, leave it
@@ -1046,18 +1099,18 @@ class GroupedMessageHandler:
         return {str(account_id): name for account_id, name in rows if name}
 
     async def _send_batch(self, session, tenant_id, orig_type, batch, routes, installed_platforms, dispatch):
-        """Returns (attempted indexes, {index: still-pending platforms}, raw
-        responses, [(title, attempt, that route's responses), ...] to record once
-        the session this ran in has closed)."""
+        """Returns (attempted indexes, {index: retry keys of the channels still
+        owed it}, raw responses, [(title, attempt, that route's responses), ...]
+        to record once the session this ran in has closed)."""
         attempted_indexes = set()
-        failed_platforms_by_index = defaultdict(set)
+        failed_destinations_by_index = defaultdict(set)
         platform_responses = []
         sent = []
         account_names = await self._batch_account_names(session, tenant_id, batch) if orig_type == "batch" else None
         for ip, channel, indexes in routes:
-            # batch[i][1] is the item's pending-platforms list on a retry;
-            # skip a platform that's already delivered it.
-            effective_indexes = [i for i in indexes if not batch[i][1] or ip.platform in batch[i][1]]
+            route_key = retry_key(ip, channel)
+            # On a retry, skip a channel that already has the item.
+            effective_indexes = [i for i in indexes if self._still_owed(batch[i][1], route_key)]
             if not effective_indexes:
                 continue
             attempted_indexes.update(effective_indexes)
@@ -1085,34 +1138,49 @@ class GroupedMessageHandler:
             dispatch.attempt = max(dispatch.attempt, attempt)
             sent.append((dispatch.title, attempt, responses))
             platform_responses.extend(responses)
-            if any(isinstance(r, dict) and r.get("status") == "failed" for r in responses):
+            failures = [r for r in responses if isinstance(r, dict) and r.get("status") == "failed"]
+            if any(r.get("retryable") is not False for r in failures):
                 for i in effective_indexes:
-                    failed_platforms_by_index[i].add(ip.platform)
+                    failed_destinations_by_index[i].add(route_key)
+            elif failures:
+                LOG.warning("Digest %s not delivered to %s, and sending again cannot help", orig_type, route_key)
         await MessageService._save_stored_cards(session, dispatch, platform_responses)
-        return attempted_indexes, failed_platforms_by_index, platform_responses, sent
+        return attempted_indexes, failed_destinations_by_index, platform_responses, sent
 
     @staticmethod
-    def _build_retry_entries(key, batch, attempted_indexes, failed_platforms_by_index):
-        """Items still owed to a platform, capped at task_retry_count — past that, drop rather than hold forever."""
+    def _build_retry_entries(key, batch, attempted_indexes, failed_destinations_by_index):
+        """Items still owed to a channel, capped at task_retry_count — past that, drop rather than hold forever."""
         retry_entries = []
         for i, (payload, _, attempts) in enumerate(batch):
             if i not in attempted_indexes:
                 continue  # stopped by rules this round, same as before: drop, don't hold
-            still_pending = failed_platforms_by_index.get(i)
+            still_pending = sorted(failed_destinations_by_index.get(i) or (), key=str)
             if not still_pending:
-                continue  # delivered to every platform it was attempted on
+                continue  # delivered to every channel it was attempted on, or failed there for good
+            platforms = sorted({platform for platform, _, _ in still_pending})
             attempts += 1
             if attempts > settings.notifications.task_retry_count:
                 LOG.error(
                     "Dropping grouped alert for %s after %d failed attempts to %s",
                     key,
                     attempts,
-                    sorted(still_pending),
+                    platforms,
                 )
                 continue
+            destinations = [
+                {"platform": platform, "destination_id": destination_id, "channel_id": channel_id}
+                for platform, destination_id, channel_id in still_pending
+            ]
+            # retry_platforms too: a pod still on the older code reads only that.
             retry_entries.append(
                 json.dumps(
-                    {"payload": payload, "retry_platforms": sorted(still_pending), "attempts": attempts}, default=str
+                    {
+                        "payload": payload,
+                        "retry_destinations": destinations,
+                        "retry_platforms": platforms,
+                        "attempts": attempts,
+                    },
+                    default=str,
                 )
             )
         return retry_entries
@@ -1144,7 +1212,7 @@ class GroupedMessageHandler:
 
         LOG.warning(
             "Not all notifications sent successfully for %s (responses: %s), re-queued %d item(s) for the "
-            "failed platform(s) only",
+            "failed channel(s) only",
             key,
             platform_responses,
             len(retry_entries),
@@ -1219,7 +1287,7 @@ class GroupedMessageHandler:
                         await self._release_claim(key, claim_key, due_key)
                         return {"status": "ok"}
 
-                    attempted_indexes, failed_platforms_by_index, platform_responses, sent = await self._send_batch(
+                    attempted_indexes, failed_destinations_by_index, platform_responses, sent = await self._send_batch(
                         session, tenant_id, orig_type, batch, routes, installed_platforms, dispatch
                     )
 
@@ -1230,7 +1298,7 @@ class GroupedMessageHandler:
                         getattr(self.message_service, "engine", None), dispatch, route_responses
                     )
 
-                retry_entries = self._build_retry_entries(key, batch, attempted_indexes, failed_platforms_by_index)
+                retry_entries = self._build_retry_entries(key, batch, attempted_indexes, failed_destinations_by_index)
                 return await self._finalize_flush(key, claim_key, due_key, retry_entries, platform_responses)
 
             except Exception as e:
@@ -1281,9 +1349,8 @@ class GroupedMessageHandler:
 
 
 class MessageService:
-    def __init__(self, engine, slack_app, teams_app):
+    def __init__(self, engine, slack_app):
         self.slack_app = slack_app
-        self.teams_app = teams_app
         self.engine = engine
         self.cache = cache
         self.rules_service = NotificationRulesService(self.engine)
@@ -1501,7 +1568,12 @@ class MessageService:
         digest instead of dropped; every other stop (suppressed, snoozed,
         dropped) returns as resolve_outcome already decided it."""
         if type_ == "finding" and response and response[0].get("status") == "queued":
-            return await self._enqueue_batch_finding(source, tenant_id, parameters) or response
+            queued = await self._enqueue_batch_finding(source, tenant_id, parameters)
+            if queued is None:
+                # Not stored (Redis down or cooling down): fail it so the consumer retries
+                # the message, rather than ack a finding no digest will ever hold.
+                return [failed_response("system", INTERNAL_ERROR, error_code="grouping_failed", retryable=True)]
+            return queued
         return response
 
     async def _enqueue_batch_finding(self, source, tenant_id, parameters):

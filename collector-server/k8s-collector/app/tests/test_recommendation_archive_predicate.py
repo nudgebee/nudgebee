@@ -71,10 +71,6 @@ class TestRecommendationArchivePredicate(unittest.TestCase):
         sql = self._captured_sql(eh.archive_existing_with_rule, "acct", "tenant", "Security", "image_scan")
         self.assertIn("status = 'Open'", sql)
 
-    def test_with_rules_archive_tombstones_open_only(self):
-        sql = self._captured_sql(eh.archive_existing_with_rules, "acct", "tenant", "Configuration", ["a", "b"])
-        self.assertIn("status = 'Open'", sql)
-
     def test_pod_right_sizing_archive_tombstones_open_only(self):
         sql = self._captured_sql(eh.archive_existing_recommendation, "acct", "tenant")
         self.assertIn("status = 'Open'", sql)
@@ -108,6 +104,20 @@ class TestRecommendationArchivePredicate(unittest.TestCase):
         # This helper previously had no status filter at all, so it archived
         # every row for the rule regardless of who owned its state.
         self.assertIn("status = 'Open'", sql)
+
+
+class TestPopeyeReportDropped(unittest.TestCase):
+    """Popeye findings come from the api-server scanner; a report must write nothing."""
+
+    def test_popeye_report_writes_nothing(self):
+        report = {"evidence": [{"data": '[{"score": 80, "data": []}]'}]}
+        with mock.patch.object(eh, "database") as database:
+            eh.handle_popeye_report(report, "tenant", "acct", "name")
+        self.assertEqual(database.mock_calls, [])
+
+    def test_popeye_report_keeps_its_own_handler(self):
+        # An unregistered key falls through to the alert path.
+        self.assertIs(eh.REPORT_HANDLERS["popeye_report"], eh.handle_popeye_report)
 
 
 class TestRecommendationUpsertGuard(unittest.TestCase):

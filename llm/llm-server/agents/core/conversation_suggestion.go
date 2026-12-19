@@ -64,6 +64,16 @@ func conversationSuggestionCallOptions() []llms.CallOption {
 	return []llms.CallOption{llms.WithTemperature(0.7), llms.WithJSONMode(), llmruntime.WithThinkingLevel(llmruntime.ThinkingLevelFastTask)}
 }
 
+// suggestionHumanMessage is the question and answer, followed by the outline of the procedure
+// the answer used when there is one.
+func suggestionHumanMessage(question, answer, procedure string) string {
+	message := fmt.Sprintf("question: %s\nanswer: %s", question, answer)
+	if procedure != "" {
+		message += "\n" + procedure
+	}
+	return message
+}
+
 func HandleConversationSuggestionRequest(ctx *security.RequestContext, request ConversationSuggestionRequest) (ConversationSuggestionResponse, error) {
 	mesasge, err := GetConversationDao().GetConversationMessage(request.MessageId, request.AccountId, request.ConversationId)
 	if err != nil {
@@ -100,10 +110,10 @@ func HandleConversationSuggestionRequest(ctx *security.RequestContext, request C
 		llms.TextParts(llms.ChatMessageTypeSystem, "available_tools:\n"+strings.Join(agents, "\n")),
 		llms.TextParts(
 			llms.ChatMessageTypeHuman,
-			fmt.Sprintf(
-				"question: %s\nanswer: %s",
+			suggestionHumanMessage(
 				mesasge.Message,
 				toolcore.StripChartData(mesasge.Response),
+				procedureContextForSuggestion(ctx, request),
 			),
 		),
 	}

@@ -99,6 +99,14 @@ func (s ratelimitStage) Handle(rc *RequestContext) (bool, error) {
 		return false, nil
 	}
 	rc.ReleaseSlots()
+	if ex.Unavailable {
+		// The cost counter couldn't be read; refuse rather than let spend run unchecked.
+		rc.RejectReason = "quota_unavailable"
+		rc.Gin.Header("Retry-After", strconv.Itoa(heldRetryAfterSecs))
+		edgeerr.Write(rc.Gin, rc.errorShape(), http.StatusServiceUnavailable, "quota_unavailable",
+			fmt.Sprintf("%s limit for %s can't be checked right now; retry shortly", ex.Metric, ex.Scope))
+		return true, nil
+	}
 	rc.RejectReason = "rate_limited"
 	if ex.Held {
 		// At cap only because of holds by requests in flight: budget frees as they settle.
@@ -286,6 +294,32 @@ func resolveModelMapping(tenantID, model string) (schemas.ModelProvider, schemas
 	return modelResolverHook(tenantID, model)
 }
 
+// bindMappedKey binds an exact integration key on bctx, with its vLLM path override when it
+// has one. A previous target's override is cleared so it never carries over.
+func bindMappedKey(bctx *schemas.BifrostContext, key schemas.Key, urlPath string) {
+	bctx.SetValue(schemas.BifrostContextKeyDirectKey, key)
+	if urlPath != "" {
+		bctx.SetValue(schemas.BifrostContextKeyURLPath, urlPath)
+	} else {
+		bctx.ClearValue(schemas.BifrostContextKeyURLPath)
+	}
+}
+
+// bindProviderCredential binds the tenant's key for provider, or clears any bound key so the
+// operator default applies. It reports false when neither exists. Shared by the resolver
+// stage and failover, so a fallback picks its credential exactly as a primary does.
+func bindProviderCredential(ctx context.Context, bctx *schemas.BifrostContext, creds CredResolver, id auth.Identity, provider schemas.ModelProvider) bool {
+	bctx.ClearValue(schemas.BifrostContextKeyURLPath)
+	if creds != nil {
+		if key, ok := creds.Resolve(ctx, provider, id); ok {
+			bctx.SetValue(schemas.BifrostContextKeyDirectKey, key)
+			return true
+		}
+	}
+	bctx.ClearValue(schemas.BifrostContextKeyDirectKey)
+	return operatorCredsHook == nil || operatorCredsHook(provider)
+}
+
 // resolverStage injects the tenant's provider credential for THIS request. When one
 // is found it is set on the Bifrost context under BifrostContextKeyDirectKey, which
 // core honors directly (bypassing the operator key pool); otherwise the request
@@ -307,10 +341,7 @@ func (s resolverStage) Handle(rc *RequestContext) (bool, error) {
 					"embeddings are not supported for this Vertex (OpenAI-compatible) endpoint")
 				return true, nil
 			}
-			rc.Bctx.SetValue(schemas.BifrostContextKeyDirectKey, key)
-			if path != "" {
-				rc.Bctx.SetValue(schemas.BifrostContextKeyURLPath, path)
-			}
+			bindMappedKey(rc.Bctx, key, path)
 			rc.MappedModel = served
 			return false, nil
 		}
@@ -322,25 +353,16 @@ func (s resolverStage) Handle(rc *RequestContext) (bool, error) {
 	// vertex_openai upstream also carries a path override so the vLLM lane dials Vertex's
 	// openapi endpoint instead of the default /v1/chat/completions.
 	if rc.DirectKey != nil && rc.Decision.Reason != routing.ReasonSubstitute {
-		rc.Bctx.SetValue(schemas.BifrostContextKeyDirectKey, *rc.DirectKey)
-		if rc.DirectKeyURLPath != "" {
-			rc.Bctx.SetValue(schemas.BifrostContextKeyURLPath, rc.DirectKeyURLPath)
-		}
+		bindMappedKey(rc.Bctx, *rc.DirectKey, rc.DirectKeyURLPath)
 		return false, nil
 	}
 	provider := rc.Provider
 	if rc.Decision.Reason == routing.ReasonSubstitute {
 		provider = schemas.ModelProvider(rc.Decision.ResolvedProvider)
 	}
-	if key, ok := s.creds.Resolve(rc.Ctx, provider, rc.Identity); ok {
-		rc.Bctx.SetValue(schemas.BifrostContextKeyDirectKey, key)
-		return false, nil
-	}
-	// No per-request (tenant) credential — the request falls back to the operator/
-	// account default. If we can determine that no operator credential exists either,
-	// fail fast with a clear 403 rather than letting core call the provider keyless
-	// (which surfaces to the client as a confusing upstream auth error).
-	if operatorCredsHook != nil && !operatorCredsHook(provider) {
+	// No tenant credential and no operator credential: fail fast with a clear 403 rather
+	// than letting core call the provider keyless (a confusing upstream auth error).
+	if !bindProviderCredential(rc.Ctx, rc.Bctx, s.creds, rc.Identity, provider) {
 		rc.RejectReason = "no_credentials"
 		edgeerr.Write(rc.Gin, string(provider), http.StatusForbidden, "provider_not_configured",
 			fmt.Sprintf("No %s credential is configured for your organization. Ask an administrator to add a %s key in NudgeBee integrations.",

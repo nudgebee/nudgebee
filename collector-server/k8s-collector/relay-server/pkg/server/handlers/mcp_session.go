@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
+	"nudgebee/relay-server/pkg/cache"
 	"nudgebee/relay-server/pkg/config"
 	"nudgebee/relay-server/pkg/db"
 	"nudgebee/relay-server/pkg/server/metrics"
@@ -74,12 +75,8 @@ func InitMCPSessions(cfg *config.Config, store any, logger *slog.Logger) {
 		mcpCredentials = l
 	}
 	if strings.EqualFold(strings.TrimSpace(cfg.MCP.SessionStore), "redis") {
-		addr := fmt.Sprintf("%s:%d", cfg.Cache.Redis.Host, cfg.Cache.Redis.Port)
-		client := redis.NewClient(&redis.Options{
-			Addr:     addr,
-			Username: cfg.Cache.Redis.Username,
-			Password: cfg.Cache.Redis.Password,
-		})
+		client := redis.NewClient(cache.RedisOptions(cfg))
+		addr := client.Options().Addr
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if err := client.Ping(ctx).Err(); err != nil {
 			logger.Error("MCP session store: redis unreachable at startup; calls fall back to per-pod memory until it is",

@@ -121,9 +121,13 @@ describe('C1 run records', () => {
 describe('Raise a PR request', () => {
   it('asks for the PR link first, in the same words as the server', () => {
     const action = { action: 'x', required_change: { where: 'code', target: 't', change: 'c', repo: 'example-org/web' } };
-    expect(prRequestText({ index: 1, res: { version: 2 }, action })).toBe(
-      `Raise a PR for option 1 of plan v2: c in t (repo example-org/web). ${PR_REPLY_ASK}`
+    expect(prRequestText({ index: 1, res: { version: 2 }, action, repo: 'https://github.com/example-org/web' })).toBe(
+      `Raise a PR for option 1 of plan v2: c in t (repo https://github.com/example-org/web). ${PR_REPLY_ASK}`
     );
+  });
+  it('names only the repository the PR goes to, never the one the plan wrote (#42887)', () => {
+    const action = { action: 'x', required_change: { where: 'code', target: 't', change: 'c', repo: 'example-org/unrelated' } };
+    expect(prRequestText({ index: 1, res: { version: 2 }, action })).toBe(`Raise a PR for option 1 of plan v2: c in t. ${PR_REPLY_ASK}`);
   });
 });
 
@@ -139,10 +143,7 @@ describe('how an option is carried out (llm-server pickMode and optionRepos)', (
   });
   it('one click only for the workload’s own repository', () => {
     const loop = {
-      option_repos: [
-        { option: 1, repo: 'https://github.com/org/web', known: 'workload' },
-        { option: 2, repo: 'org/infra', known: 'integration' },
-      ],
+      option_repos: [{ option: 1, repo: 'https://github.com/org/web', known: 'workload' }],
     };
     expect(optionMode(change('code', 'org/web'), optionRepoOf(loop, 1))).toBe('pr');
     expect(optionMode(change('deployment_source', 'org/infra'), optionRepoOf(loop, 2))).toBe('pr_pick');
@@ -562,6 +563,24 @@ describe('steps in order (after)', () => {
     const res = { plan_version: 'pv', actions: aws };
     const row = { id: 'r1', type: 'CommandExecution', status: 'Failed', created_at: '2026-10-27T23:26:00Z', data: { option: 1, plan_version: 'pv' } };
     expect(attemptsOf(res, [row])[0].title).toBe('Step 1 of 6 · Step instance-state');
+    // The card shows a step by its number, not as "Attempt 1", which reads like a retry.
+    expect(timelineOf({ res, rows: [row], loop: {} }).find((t) => t.type === 'attempt').step).toBe('Step 1 of 6');
+  });
+
+  it('a step run again says which try it is; other attempts are numbered without the steps', () => {
+    const res = { plan_version: 'pv', actions: aws };
+    const at = (m) => `2026-10-27T23:${m}:00Z`;
+    const rows = [
+      { id: 'r1', type: 'CommandExecution', status: 'Failed', created_at: at(10), data: { option: 1, plan_version: 'pv' } },
+      { id: 'r2', type: 'CommandExecution', status: 'Success', created_at: at(20), data: { option: 1, plan_version: 'pv' } },
+      { id: 'r3', type: 'CommandExecution', status: 'Success', created_at: at(30), data: { slot: 'rollback', plan_version: 'pv' } },
+    ];
+    const attempts = timelineOf({ res, rows, loop: {} }).filter((t) => t.type === 'attempt');
+    expect(attempts.map((a) => [a.title, a.step ? '' : a.k])).toEqual([
+      ['Step 1 of 6 · Step instance-state', ''],
+      ['Step 1 of 6 · try 2 · Step instance-state', ''],
+      ['Rollback', 1],
+    ]);
   });
 });
 
@@ -582,5 +601,26 @@ describe('an alert re-sent while it keeps firing (#44095)', () => {
     const spread = firings.map((f, i) => ({ ...f, starts_at: new Date(Date.parse(f.starts_at) + i * 600000).toISOString() }));
     const fired = timelineOf({ res: {}, rows: [], loop: { firings: spread } }).find((t) => t.type === 'alert' && t.kind === 'fired');
     expect(fired.text).toBe(`Alert fired · still firing, 10 alerts ${clockOnly(spread[0].starts_at)}–${clockOnly(spread[9].starts_at)}`);
+  });
+});
+
+describe('a run with no recorded result (#42888)', () => {
+  const res = { plan_version: 'pv1', actions: [{ action: 'Raise the timeout', execute_command: 'gcloud run services update api --timeout 60' }] };
+  const row = {
+    id: 'r1',
+    type: 'CommandExecution',
+    status: 'Unknown',
+    status_message: 'No result was recorded. The command may have run.',
+    created_at: '2026-10-30T07:53:02Z',
+    updated_at: '2026-10-30T08:08:33Z',
+    data: { command: 'gcloud run services update api --timeout 60', option: 1, plan_version: 'pv1', step: '0:apply', reaped: true },
+  };
+  it('reads "Outcome unknown" at the approval time, never "Ran" when the server gave up on it', () => {
+    const ran = timelineOf({ res, rows: [row], loop: {}, assistant: 'Nubi' })
+      .flatMap((it) => it.steps || [])
+      .find((st) => st.key === 'ran');
+    expect(ran.text).toMatch(/^Outcome unknown /);
+    expect(ran.detail).toBe('No result was recorded. The command may have run.');
+    expect(ran.at).toBe('2026-10-30T07:53:02Z');
   });
 });

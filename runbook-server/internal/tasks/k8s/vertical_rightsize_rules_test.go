@@ -224,3 +224,25 @@ func TestRightsizeRules_Constraints(t *testing.T) {
 		assert.Nil(t, req)
 	})
 }
+
+func TestRightsizeRules_HeldByHPAChangesNothing(t *testing.T) {
+	rules := &RightsizeRules{
+		CPU:    map[string]any{"algo": "P99"},
+		Memory: map[string]any{"algo": "nb_algo"},
+	}
+	allocated := map[string]any{"request": "500m", "limit": "1"}
+	recommendation := map[string]any{
+		"recommended": map[string]any{"request": 0.2, "limit": 0.4},
+		"add_info":    map[string]any{"held_by_hpa": true, "cpu_percentile_99": 0.1},
+	}
+
+	req, lim, errs := rules.ApplyCPURules("app", recommendation, allocated)
+	assert.Nil(t, req)
+	assert.Nil(t, lim)
+	assert.Equal(t, []string{"[CPU] app: held by its HPA"}, errs)
+
+	req, lim, errs = rules.ApplyMemoryRules("app", recommendation, allocated)
+	assert.Nil(t, req)
+	assert.Nil(t, lim)
+	assert.Equal(t, []string{"[Memory] app: held by its HPA"}, errs)
+}

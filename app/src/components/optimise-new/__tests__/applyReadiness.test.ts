@@ -36,6 +36,7 @@ describe('applyReadiness', () => {
   it('names the in-place path when it is on, without promising no restart everywhere', () => {
     const r = applyReadiness(rec('risky', { dependent_count: 1, production_dependents: 1, safety_reason: 'x' }), true);
     expect(r?.message).toContain('Kubernetes 1.35+');
+    expect(r?.message).toContain('until they are next recreated');
     expect(r?.message).toContain('older clusters roll pods one at a time');
   });
 

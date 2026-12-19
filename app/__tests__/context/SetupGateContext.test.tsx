@@ -255,6 +255,67 @@ describe('an agent outage on an established account is not "still connecting" (h
   });
 });
 
+// #44698: a tenant that finished onboarding but has no `setup_completed` (e.g.
+// the save behind "Go to dashboard" failed) was locked on /setup the moment its
+// only account dropped — and "Go to dashboard" needs a connected account, so
+// there was no way out. An account that was set up and has since dropped now
+// keeps the tenant open; one still being installed does not.
+describe('a tenant whose account dropped after setup is not locked (#44698)', () => {
+  const dayAgo = (n: number) => new Date(Date.now() - n * 24 * 60 * 60 * 1000).toISOString();
+
+  it('does not lock or redirect a tenant whose established K8s account lost its agent', async () => {
+    mockGetAllAccount.mockResolvedValue(accounts([account({ cloud_provider: 'k8s', created_at: dayAgo(5) })]));
+    mockListK8sAccAgentHealth.mockResolvedValue(agentHealth(['a1'], 'DISCONNECTED'));
+    renderGate();
+    await waitFor(() => expect(screen.getByTestId('probe')).toHaveTextContent('OPEN'));
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it('does not lock a tenant whose established account was deactivated', async () => {
+    mockGetAllAccount.mockResolvedValue(accounts([account({ cloud_provider: 'AWS', status: 'inactive', created_at: dayAgo(5) })]));
+    renderGate();
+    await waitFor(() => expect(screen.getByTestId('probe')).toHaveTextContent('OPEN'));
+  });
+
+  it('does not lock when one account dropped even though another is connected', async () => {
+    mockGetAllAccount.mockResolvedValue(
+      accounts([account({ cloud_provider: 'k8s', created_at: dayAgo(5) }), account({ id: 'a2', cloud_provider: 'AWS', created_at: dayAgo(0) })])
+    );
+    mockListK8sAccAgentHealth.mockResolvedValue(agentHealth(['a1'], 'DISCONNECTED'));
+    renderGate();
+    await waitFor(() => expect(screen.getByTestId('probe')).toHaveTextContent('OPEN'));
+  });
+
+  it('still locks a tenant whose account was added under a day ago and is still installing', async () => {
+    mockGetAllAccount.mockResolvedValue(accounts([account({ cloud_provider: 'k8s', created_at: dayAgo(0) })]));
+    mockListK8sAccAgentHealth.mockResolvedValue(agentHealth(['a1'], 'PENDING'));
+    renderGate();
+    await waitFor(() => expect(screen.getByTestId('probe')).toHaveTextContent('GATED'));
+  });
+
+  it('still locks a tenant whose established account says by its own status it is still connecting', async () => {
+    mockGetAllAccount.mockResolvedValue(accounts([account({ cloud_provider: 'k8s', status: 'connecting', created_at: dayAgo(5) })]));
+    mockListK8sAccAgentHealth.mockResolvedValue(agentHealth([]));
+    renderGate();
+    await waitFor(() => expect(screen.getByTestId('probe')).toHaveTextContent('GATED'));
+  });
+
+  // #9 is unchanged: a connected account the admin never pressed "Go to
+  // dashboard" for still lands on /setup, where that button works.
+  it('still locks a tenant whose established account is connected', async () => {
+    mockGetAllAccount.mockResolvedValue(accounts([account({ cloud_provider: 'k8s', created_at: dayAgo(5) })]));
+    mockListK8sAccAgentHealth.mockResolvedValue(agentHealth(['a1'], 'CONNECTED'));
+    renderGate();
+    await waitFor(() => expect(screen.getByTestId('probe')).toHaveTextContent('GATED'));
+  });
+
+  it('still locks when the account lookup itself fails — unknown is not evidence of a past setup', async () => {
+    mockGetAllAccount.mockResolvedValue(new Error('boom'));
+    renderGate();
+    await waitFor(() => expect(screen.getByTestId('probe')).toHaveTextContent('GATED'));
+  });
+});
+
 describe('locking requires positive evidence', () => {
   // An incorrect unlock shows someone an empty dashboard they can navigate out
   // of. An incorrect lock takes a paying customer's product away.

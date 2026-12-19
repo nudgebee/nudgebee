@@ -6,9 +6,14 @@ import (
 	"testing"
 	"time"
 
+	"nudgebee/llm/common"
 	llmruntime "nudgebee/llm/llms/runtime"
+	"nudgebee/llm/security"
 
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestModelUsageStatsCalculation(t *testing.T) {
@@ -364,4 +369,220 @@ func TestMergedApiTimeCalculation_NoValidRecords(t *testing.T) {
 	merged := calculateMergedApiTimeSeconds(records)
 
 	assert.Nil(t, merged)
+}
+
+// A conversation id is a primary key, so the detail calls use it without guessing, and
+// the account comes from the stored conversation, not the client.
+func TestConversationScope(t *testing.T) {
+	const (
+		conversationId = "3196ea8e-bee1-4361-9329-0a1b2c3d4e5f"
+		session        = "event-parent"
+		acct           = "11111111-1111-1111-1111-111111111111"
+		query          = "SELECT COALESCE\\(account_id::text, ''\\) AS account_id, COALESCE\\(session_id, ''\\) AS session_id FROM llm_conversations WHERE id = \\$1"
+	)
+	newStore := func(t *testing.T) (*Store, sqlmock.Sqlmock) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		return &Store{dbManager: &common.DatabaseManager{Db: sqlx.NewDb(db, "postgres")}}, mock
+	}
+	cols := []string{"account_id", "session_id"}
+
+	t.Run("returns the conversation's own account and session", func(t *testing.T) {
+		st, mock := newStore(t)
+		mock.ExpectQuery(query).WithArgs(conversationId).WillReturnRows(sqlmock.NewRows(cols).AddRow(acct, session))
+		gotAcct, gotSession, err := st.ConversationScope(conversationId)
+		require.NoError(t, err)
+		assert.Equal(t, acct, gotAcct)
+		assert.Equal(t, session, gotSession)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("a missing conversation is not found", func(t *testing.T) {
+		st, mock := newStore(t)
+		mock.ExpectQuery(query).WithArgs(conversationId).WillReturnRows(sqlmock.NewRows(cols))
+		_, _, err := st.ConversationScope(conversationId)
+		assert.ErrorIs(t, err, ErrConversationNotFound)
+	})
+
+	t.Run("a conversation with no account or no session is not found", func(t *testing.T) {
+		for name, rows := range map[string]*sqlmock.Rows{
+			"no account": sqlmock.NewRows(cols).AddRow("", session),
+			"no session": sqlmock.NewRows(cols).AddRow(acct, ""),
+		} {
+			st, mock := newStore(t)
+			mock.ExpectQuery(query).WithArgs(conversationId).WillReturnRows(rows)
+			_, _, err := st.ConversationScope(conversationId)
+			assert.ErrorIs(t, err, ErrConversationNotFound, name)
+		}
+	})
+
+	t.Run("a value that is not a UUID is not found without a query", func(t *testing.T) {
+		st, mock := newStore(t)
+		_, _, err := st.ConversationScope("event-abc123")
+		assert.ErrorIs(t, err, ErrConversationNotFound)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("a database error is not reported as not found", func(t *testing.T) {
+		st, mock := newStore(t)
+		mock.ExpectQuery(query).WithArgs(conversationId).WillReturnError(errors.New("connection reset"))
+		_, _, err := st.ConversationScope(conversationId)
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrConversationNotFound)
+	})
+}
+
+// The caller is authorized on the stored conversation's own account. A conversation in an
+// account the caller cannot read must be indistinguishable from a missing one, so ids cannot
+// be probed across accounts, and nothing from it may be returned to that caller.
+func TestAuthorizeConversation(t *testing.T) {
+	const (
+		conversationId = "3196ea8e-bee1-4361-9329-0a1b2c3d4e5f"
+		session        = "event-parent"
+		allowedAcct    = "00000000-0000-0000-0000-000000000001"
+		forbiddenAcct  = "11111111-1111-1111-1111-111111111111"
+		query          = "SELECT COALESCE\\(account_id::text, ''\\) AS account_id, COALESCE\\(session_id, ''\\) AS session_id FROM llm_conversations WHERE id = \\$1"
+	)
+	ctx := security.NewRequestContextForTenantAccountAdmin(
+		"00000000-0000-0000-0000-000000000000",
+		"00000000-0000-0000-0000-000000000099",
+		[]string{allowedAcct},
+	)
+	newStore := func(t *testing.T, acct string, found bool) *Store {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		rows := sqlmock.NewRows([]string{"account_id", "session_id"})
+		if found {
+			rows.AddRow(acct, session)
+		}
+		mock.ExpectQuery(query).WithArgs(conversationId).WillReturnRows(rows)
+		return &Store{dbManager: &common.DatabaseManager{Db: sqlx.NewDb(db, "postgres")}}
+	}
+
+	t.Run("a conversation in a readable account returns its account and session", func(t *testing.T) {
+		gotAcct, gotSession, err := newStore(t, allowedAcct, true).authorizeConversation(ctx, conversationId, "ai_conversations")
+		require.NoError(t, err)
+		assert.Equal(t, allowedAcct, gotAcct)
+		assert.Equal(t, session, gotSession)
+	})
+
+	t.Run("a conversation in an account the caller cannot read looks exactly like a missing one", func(t *testing.T) {
+		gotAcct, gotSession, forbiddenErr := newStore(t, forbiddenAcct, true).authorizeConversation(ctx, conversationId, "ai_conversations")
+		_, _, missingErr := newStore(t, "", false).authorizeConversation(ctx, conversationId, "ai_conversations")
+
+		assert.ErrorIs(t, forbiddenErr, ErrConversationNotFound)
+		assert.ErrorIs(t, missingErr, ErrConversationNotFound)
+		assert.Equal(t, missingErr.Error(), forbiddenErr.Error())
+		assert.Empty(t, gotAcct)
+		assert.Empty(t, gotSession)
+	})
+}
+
+// resolveConversationScope picks the lookup by what the request carries: conversation_id
+// (authorized on the stored account) wins, otherwise session_id and account_id are both
+// required and used as sent, with no guessing.
+func TestResolveConversationScope(t *testing.T) {
+	const (
+		conversationId = "3196ea8e-bee1-4361-9329-0a1b2c3d4e5f"
+		session        = "event-parent"
+		allowedAcct    = "00000000-0000-0000-0000-000000000001"
+		forbiddenAcct  = "11111111-1111-1111-1111-111111111111"
+		query          = "SELECT COALESCE\\(account_id::text, ''\\) AS account_id, COALESCE\\(session_id, ''\\) AS session_id FROM llm_conversations WHERE id = \\$1"
+	)
+	ctx := security.NewRequestContextForTenantAccountAdmin(
+		"00000000-0000-0000-0000-000000000000",
+		"00000000-0000-0000-0000-000000000099",
+		[]string{allowedAcct},
+	)
+	// newStore expects one conversation lookup returning the given account, or no row.
+	newStore := func(t *testing.T, acct string, found bool) (*Store, sqlmock.Sqlmock) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		rows := sqlmock.NewRows([]string{"account_id", "session_id"})
+		if found {
+			rows.AddRow(acct, session)
+		}
+		mock.ExpectQuery(query).WithArgs(conversationId).WillReturnRows(rows)
+		return &Store{dbManager: &common.DatabaseManager{Db: sqlx.NewDb(db, "postgres")}}, mock
+	}
+	// noQueryStore fails the test on any query.
+	noQueryStore := func(t *testing.T) (*Store, sqlmock.Sqlmock) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		return &Store{dbManager: &common.DatabaseManager{Db: sqlx.NewDb(db, "postgres")}}, mock
+	}
+
+	t.Run("conversation_id authorizes on the stored account, not a client one", func(t *testing.T) {
+		st, mock := newStore(t, allowedAcct, true)
+		gotAcct, gotSession, err := st.resolveConversationScope(ctx, conversationId, "", forbiddenAcct, "ai_conversations")
+		require.NoError(t, err)
+		assert.Equal(t, allowedAcct, gotAcct)
+		assert.Equal(t, session, gotSession)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("conversation_id wins when session_id and account_id are also sent", func(t *testing.T) {
+		st, mock := newStore(t, allowedAcct, true)
+		gotAcct, gotSession, err := st.resolveConversationScope(ctx, conversationId, "other-session", forbiddenAcct, "ai_conversations")
+		require.NoError(t, err)
+		assert.Equal(t, allowedAcct, gotAcct)
+		assert.Equal(t, session, gotSession)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("a missing and an unreadable conversation return the identical error", func(t *testing.T) {
+		unreadable, _ := newStore(t, forbiddenAcct, true)
+		missing, _ := newStore(t, "", false)
+		_, _, unreadableErr := unreadable.resolveConversationScope(ctx, conversationId, "", "", "ai_conversations")
+		_, _, missingErr := missing.resolveConversationScope(ctx, conversationId, "", "", "ai_conversations")
+		assert.ErrorIs(t, unreadableErr, ErrConversationNotFound)
+		assert.ErrorIs(t, missingErr, ErrConversationNotFound)
+		assert.Equal(t, missingErr.Error(), unreadableErr.Error())
+	})
+
+	t.Run("a database error is not masked as not found", func(t *testing.T) {
+		st, mock := noQueryStore(t)
+		mock.ExpectQuery(query).WithArgs(conversationId).WillReturnError(errors.New("connection reset"))
+		_, _, err := st.resolveConversationScope(ctx, conversationId, "", "", "ai_conversations")
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrConversationNotFound)
+	})
+
+	t.Run("session_id with a readable account_id is used as sent without a query", func(t *testing.T) {
+		st, mock := noQueryStore(t)
+		gotAcct, gotSession, err := st.resolveConversationScope(ctx, "", "wf__abc", allowedAcct, "ai_conversations")
+		require.NoError(t, err)
+		assert.Equal(t, allowedAcct, gotAcct)
+		assert.Equal(t, "wf__abc", gotSession)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("session_id requires account_id", func(t *testing.T) {
+		st, _ := noQueryStore(t)
+		_, _, err := st.resolveConversationScope(ctx, "", "wf__abc", "", "ai_conversations")
+		assert.ErrorIs(t, err, ErrConversationScopeRequired)
+	})
+
+	t.Run("account_id alone is not enough", func(t *testing.T) {
+		st, _ := noQueryStore(t)
+		_, _, err := st.resolveConversationScope(ctx, "", "", allowedAcct, "ai_conversations")
+		assert.ErrorIs(t, err, ErrConversationScopeRequired)
+	})
+
+	t.Run("neither conversation_id nor session_id is required", func(t *testing.T) {
+		st, _ := noQueryStore(t)
+		_, _, err := st.resolveConversationScope(ctx, "", "", "", "ai_conversations")
+		require.ErrorIs(t, err, ErrConversationScopeRequired)
+		assert.Equal(t, "conversation_id, or session_id and account_id, is required", err.Error())
+	})
+
+	t.Run("session_id with an account the caller cannot read is forbidden", func(t *testing.T) {
+		st, _ := noQueryStore(t)
+		_, _, err := st.resolveConversationScope(ctx, "", "wf__abc", forbiddenAcct, "ai_conversations")
+		assert.ErrorIs(t, err, ErrForbiddenAccount)
+	})
 }

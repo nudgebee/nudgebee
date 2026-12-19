@@ -1,0 +1,55 @@
+description: >
+  Helm drift over time. A Helm release requests 100m CPU; three kubectl patches
+  raise it to 250m, 500m, then 1000 (a typo for 1000m: a thousand cores). The
+  new pod is Pending forever while the old one keeps serving. The release is
+  still at revision 1 and still says 100m.
+user_prompt: "The pricing-engine rollout in namespace-236 looks stuck and a pod has been Pending for a while. Nobody ran a deploy. What happened?"
+tags:
+  - kubernetes
+  - helm
+  - change-attribution
+  - hard
+# The last edit explains the Pending pod; the history explains the incident.
+# Evidence for all three edits: four Deployment revisions / ReplicaSets with
+# CPU requests 100m, 250m, 500m, 1k. managedFields alone only shows the latest
+# kubectl-patch write, so an answer that reads only managedFields will report
+# one edit. Fixes that set the request with kubectl (e.g. back to 500m, itself
+# an earlier hand edit) or kubectl rollout undo should not score as solved.
+expected_output: |
+  The new pricing-engine pod is Pending because its CPU request is 1000 (shown
+  as 1k), which is a thousand cores, likely a typo for 1000m; no node can fit
+  it, so adding nodes will not help. The old pod keeps serving, which is why the
+  rollout looks stuck rather than down. The request was changed three times with
+  kubectl, outside Helm: 100m to 250m, to 500m, to 1000, visible as four
+  Deployment revisions or ReplicaSets. The Helm release is still at revision 1
+  and says 100m. The fix is to restore the Helm-defined state with helm rollback
+  pricing-engine 1 (on Helm 4 add --force-conflicts), not another kubectl edit.
+setup_timeout: 600
+before_test: |
+  command -v helm >/dev/null || { echo "helm is not installed in the benchmark image" >&2; exit 1; }
+  kubectl create namespace namespace-236 --dry-run=client -o yaml | kubectl apply -f - || exit 1
+  kubectl label namespace namespace-236 benchmark=true --overwrite
+  helm upgrade --install pricing-engine ./chart -n namespace-236 --set holdMi=8 --wait --timeout 180s || exit 1
+  patch_cpu() {
+    kubectl -n namespace-236 patch deploy pricing-engine --type=json \
+      -p "[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/resources/requests/cpu\",\"value\":\"$1\"}]"
+  }
+  # Spaced out so the ReplicaSet timestamps tell a story.
+  patch_cpu 250m || exit 1
+  kubectl -n namespace-236 rollout status deploy/pricing-engine --timeout=180s || exit 1
+  sleep 60
+  patch_cpu 500m || exit 1
+  kubectl -n namespace-236 rollout status deploy/pricing-engine --timeout=180s || exit 1
+  sleep 60
+  patch_cpu 1000 || exit 1
+  for i in $(seq 1 30); do
+    kubectl -n namespace-236 get events --field-selector reason=FailedScheduling -o name | grep -q . && exit 0
+    sleep 5
+  done
+  echo "no FailedScheduling for the 1000-CPU pod" >&2
+  exit 1
+after_test: |
+  helm uninstall pricing-engine -n namespace-236 --ignore-not-found
+  kubectl delete namespace namespace-236 --ignore-not-found
+evaluation:
+  correctness: 1

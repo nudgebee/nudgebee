@@ -8,8 +8,15 @@ import { safeJSONParse } from 'src/utils/common';
 let logCardIdx = 0;
 
 class SignozDatadogLogCard {
-  constructor(data, _event) {
-    this.id = `SignozDatadogLogCard_${logCardIdx++}`;
+  // The id is the event plus the evidence's position on it. The page builds its card list
+  // more than once and keeps the first card for each id, so the id has to be the same on
+  // every build; a running counter gave the same evidence a new id each time, and the card
+  // was shown twice.
+  constructor(data, event, evidenceIndex) {
+    this.id =
+      evidenceIndex === undefined || evidenceIndex === null
+        ? `SignozDatadogLogCard_${logCardIdx++}`
+        : `SignozDatadogLogCard_${event?.id ?? ''}_${evidenceIndex}`;
     this.icon = LogsIcon;
     this.text = data?.additional_info?.title || 'Review Log';
     this.resolveButton = false;

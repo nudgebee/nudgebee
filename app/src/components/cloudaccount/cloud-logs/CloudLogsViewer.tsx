@@ -13,6 +13,7 @@ import CustomDateTimeRangePicker from '@shared/widgets/CustomDateTimeRangePicker
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import QueryModeSwitcher from '@components/k8s/common/QueryModeSwitcher';
 import { OperatorDescriptor } from '@components/k8s/common/operatorCatalog';
+import { groupSameLabelChips } from '@components/k8s/common/LogGenerateQuery';
 import observability from '@api1/observability';
 import { unwrapGraphQL } from '@lib/HttpService';
 import apiAccount from '@api1/account';
@@ -38,8 +39,10 @@ interface LogProviderOption {
 // Map builder-chip operators to backend tokens for the SaaS structured-query
 // (Builder mode) path — mirrors the ES branch in the K8s Query Logs tab.
 const SAAS_OPERATOR_MAP: Record<string, string> = { '=': '_eq', '!=': '_neq', is_one_of: '_in', is_not_one_of: '_not_in' };
+// Same-label chips are grouped into one _in / _not_in filter first (groupSameLabelChips):
+// two `=` chips on one label mean either value, not both.
 const buildStructuredWhere = (items: any[]): any[] =>
-  (items || []).map((item) => {
+  groupSameLabelChips(items || []).map((item: any) => {
     let op = SAAS_OPERATOR_MAP[item.operator] || item.operator;
     let value: any = item.value;
     if (item.operator === 'exists') {

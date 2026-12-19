@@ -16,7 +16,7 @@ func seedToolConfigCaches(t *testing.T, accountId string) {
 	t.Helper()
 	tag := common.CacheSetWithTags(ToolConfigAccountTag(accountId))
 	require.NoError(t, common.CacheSet(CacheNamespaceLlmToolConfig,
-		"account_config_summary:v3:"+accountId, []byte(`{"HasAgent":true}`), tag))
+		"account_config_summary:v4:"+accountId, []byte(`{"HasAgent":true}`), tag))
 	require.NoError(t, common.CacheSet(CacheNamespaceLlmToolConfig,
 		fmt.Sprintf("list_tool_configs:%s:%s", accountId, "kubectl_execute"), []byte(`[]`), tag))
 	require.NoError(t, common.CacheSet(CacheNamespaceLlmToolConfig,
@@ -28,7 +28,7 @@ func seedToolConfigCaches(t *testing.T, accountId string) {
 func toolConfigCached(accountId string) []bool {
 	out := make([]bool, 0, 4)
 	for _, key := range []string{
-		"account_config_summary:v3:" + accountId,
+		"account_config_summary:v4:" + accountId,
 		fmt.Sprintf("list_tool_configs:%s:%s", accountId, "kubectl_execute"),
 		"list_all_tool_configs:" + accountId,
 		fmt.Sprintf("k8s_account_state:%s:%d", accountId, 100),

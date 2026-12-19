@@ -59,10 +59,9 @@ LOG = logging.getLogger(__name__)
 
 
 class Transformer:
-    def __init__(self, slack_app, teams_app, session, token=None, engine=None):
+    def __init__(self, slack_app, session, token=None, engine=None):
         super().__init__(engine)
         self.slack_app = slack_app
-        self.teams_app = teams_app
         self._session = session
         self._engine = engine
         self.token = token

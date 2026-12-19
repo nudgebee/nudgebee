@@ -1,4 +1,4 @@
-import { describeFollowup, isFollowupTask, summarizeFollowups } from '../followupRecord';
+import { describeFollowup, isFollowupTask, plainFollowupText, summarizeFollowups } from '../followupRecord';
 
 // Shapes mirror real dev rows (llm_conversation_messages, message_type = 'followup')
 // as mapped by useLLMInvestigationControl.
@@ -102,6 +102,21 @@ describe('describeFollowup', () => {
     expect(r).toMatchObject({ command: '', question: 'Merge pull request #12 into main?', outcome: 'approved' });
   });
 
+  it('drops markdown bold from a question shown as plain text (#39838)', () => {
+    const r = describeFollowup(
+      followup({
+        config: {
+          followupType: 'tool_confirmation',
+          toolName: 'workflow_trigger',
+          question: 'On Kubernetes cluster **iteration-test**:\nRun the automation "QA-186 base manual"?\nInputs:\n- path: logs/**/*.log',
+        },
+        response: 'yes',
+        status: 'COMPLETED',
+      })
+    );
+    expect(r.question).toBe('On Kubernetes cluster iteration-test:\nRun the automation "QA-186 base manual"?\nInputs:\n- path: logs/**/*.log');
+  });
+
   it('does not throw on a non-string answer or question', () => {
     const task = approval('yes');
     task.response.text = { a: 1 };
@@ -181,5 +196,18 @@ describe('auto-approved tool calls', () => {
       detail: 'Rule: kubectl_rollout_restart (revision 2)',
     });
     expect(summarizeFollowups([entry]).approvals).toEqual({ count: 1, needsAttention: false });
+  });
+});
+
+describe('plainFollowupText', () => {
+  it('drops paired bold so the step row and history show no asterisks (#39838)', () => {
+    expect(plainFollowupText('On Kubernetes cluster **k8s-dev**: Run the automation "x"?')).toBe(
+      'On Kubernetes cluster k8s-dev: Run the automation "x"?'
+    );
+  });
+
+  it('keeps a lone ** such as a glob, and survives non-strings', () => {
+    expect(plainFollowupText('- path: logs/**/*.log')).toBe('- path: logs/**/*.log');
+    expect(plainFollowupText(undefined)).toBe('');
   });
 });

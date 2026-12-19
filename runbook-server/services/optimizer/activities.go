@@ -200,6 +200,10 @@ func (a *Activities) ExecuteTaskActivity(ctx context.Context, taskID string) err
 				task.Attributes.PRDecision = prDecision
 			}
 
+			if mode, _ := outMap["mode"].(string); mode == k8s.ResultModeInPlace {
+				task.Attributes.InPlaceNewestPodAt, _ = outMap[k8s.NewestPodCreatedAtField].(string)
+			}
+
 			// Store ticket URL in task attributes
 			if ticketURL, ok := outMap["ticket_url"].(string); ok && ticketURL != "" {
 				task.Attributes.TicketLink = &ticketURL
@@ -238,7 +242,9 @@ func (a *Activities) ExecuteTaskActivity(ctx context.Context, taskID string) err
 // recommendation: a dry run or a skipped task changed nothing, and a task that
 // handed the change to a recommendation resolution (a GitOps pull request)
 // leaves it InProgress for the resolution status sync, which closes it once the
-// pull request lands and reopens it when the pull request never does.
+// pull request lands and reopens it when the pull request never does. An in-place
+// resize leaves it Open: the template is unchanged, so recreated pods go back to
+// the old size, and a Closed row would never be selected to resize them again.
 func closesRecommendation(taskStatus string, taskOutput any) bool {
 	if taskStatus != string(model.AutopilotTaskStatusComplete) {
 		return false
@@ -246,6 +252,9 @@ func closesRecommendation(taskStatus string, taskOutput any) bool {
 	outMap, ok := taskOutput.(map[string]any)
 	if !ok {
 		return true
+	}
+	if mode, _ := outMap["mode"].(string); mode == k8s.ResultModeInPlace {
+		return false
 	}
 	outStatus, _ := outMap["status"].(string)
 	return outStatus != "resolved"
@@ -268,6 +277,7 @@ func (c *SimpleTaskContext) GetUserID() string                              { re
 func (c *SimpleTaskContext) GetWorkflowID() string                          { return "" }
 func (c *SimpleTaskContext) GetWorkflowName() string                        { return "" }
 func (c *SimpleTaskContext) GetUserDisplayName() string                     { return "" }
+func (c *SimpleTaskContext) GetSourceWorkflowID() string                    { return "" }
 func (c *SimpleTaskContext) GetWorkflowRunID() string                       { return c.ExecID }
 func (c *SimpleTaskContext) GetEventID() string                             { return "" }
 func (c *SimpleTaskContext) GetTaskID() string                              { return c.ExecID }

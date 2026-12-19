@@ -31,7 +31,7 @@ const description = (status: VmLogsStatus): string => {
     case 'unreachable':
       return `${store} could not be reached.`;
     case 'check_failed':
-      return "Nudgebee could not check this account's logs.";
+      return "This account's logs could not be checked.";
     default:
       return 'No log store is connected to this account. Add a Loki integration (connection mode: VM agent for a store only a forager can reach) and make it the default log provider.';
   }

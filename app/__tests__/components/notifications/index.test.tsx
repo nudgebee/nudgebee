@@ -15,6 +15,8 @@ jest.mock('@api1/notification', () => ({
     getDefaultPolicies: (...a: any[]) => mockGetDefaultPolicies(...a),
     upsertRule: (...a: any[]) => mockUpsertRule(...a),
     deleteNotificationRule: jest.fn(),
+    // The page loads the daily email settings with the rules; without them it shows the default time.
+    getDailyEmailSettings: jest.fn(async () => ({})),
   },
 }));
 jest.mock('@api1/home', () => ({

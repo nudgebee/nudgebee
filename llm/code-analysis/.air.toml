@@ -1,0 +1,22 @@
+# Hot-reload config for air (https://github.com/air-verse/air).
+# Used by the repo-root `make run` (scripts/dev-run.sh); run standalone with `air` from this dir.
+# BUILD_TAGS, if set in the environment, is forwarded as `-tags` (same as this service's Makefile).
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  cmd = "go build ${BUILD_TAGS:+-tags=$BUILD_TAGS} -o ./tmp/dev-bin ./cmd"
+  entrypoint = ["./tmp/dev-bin"]
+  args_bin = ["--server"]
+  include_ext = ["go", "tpl", "tmpl", "html", "yaml", "yml", "sql"]
+  exclude_dir = ["tmp", "vendor", "testdata", "node_modules", ".git"]
+  exclude_regex = ["_test\\.go"]
+  delay = 500
+  send_interrupt = true
+  kill_delay = "2s"
+
+[log]
+  time = false
+
+[misc]
+  clean_on_exit = true

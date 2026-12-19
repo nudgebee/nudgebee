@@ -422,6 +422,8 @@ func (t *TracesTask) InputSchema() *types.Schema {
 				Required:    false,
 				Title:       "Status",
 				Options:     []string{"error", "ok"},
+				// Execute also takes unset and passes any other value through as a status code.
+				OpenOptions: true,
 				Order:       8,
 				DependsOn:   []string{"query_mode"},
 				VisibleWhen: &types.VisibleWhen{Field: "query_mode", Value: []string{"simple"}},
@@ -598,6 +600,8 @@ func (t *TracesTask) InputSchema() *types.Schema {
 				Title:       "Relative Range",
 				Default:     "1h",
 				Options:     []string{"5m", "15m", "30m", "1h", "3h", "6h", "12h", "24h"},
+				// Any Go duration works (e.g. 2h); the list is the picker's presets.
+				OpenOptions: true,
 				Order:       20,
 			},
 			"start_time": {

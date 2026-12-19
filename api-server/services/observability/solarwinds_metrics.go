@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -311,6 +312,12 @@ func swSplitQueryText(text string) []string {
 	return append(parts, cur.String())
 }
 
+// swNegatedWildcard finds a NOT term whose unquoted value holds a "*". SWO accepts it
+// and matches everything (measured: NOT k8s.pod.name:llm-server-* left both
+// llm-server pods in), so query text carrying one is refused as swMetricMatcherTerm
+// refuses the same matcher.
+var swNegatedWildcard = regexp.MustCompile(`(?:^|[\s(])NOT\s+[^\s:()]+:[^\s"()]*\*`)
+
 // swApplyQueryText reads a query as rendered by swRenderQueryText. A bare metric name
 // keeps base unchanged; each parameter the text names replaces base's. An unknown
 // parameter is an error -- ignoring it would run a different query than the one shown.
@@ -326,6 +333,9 @@ func swApplyQueryText(text string, base swMeasurementQuery) (string, swMeasureme
 		}
 		switch strings.TrimSpace(key) {
 		case "filter":
+			if m := swNegatedWildcard.FindString(value); m != "" {
+				return "", base, fmt.Errorf("SolarWinds filter %q negates a wildcard, which SolarWinds ignores and so would return every series; exclude exact values with one NOT term each", strings.TrimSpace(m))
+			}
 			q.filter = value
 		case "groupBy":
 			q.groupBy = value
@@ -398,7 +408,16 @@ func swMetricMatcherTerm(m LabelMatcher) (string, error) {
 	}
 	values := []string{strings.TrimSpace(m.Value)}
 	if m.Operator == "_in" || m.Operator == "_not_in" {
+		// Values is the list contract; a comma-separated Value is the older form.
 		values = splitMatcherList(m.Value)
+		if len(m.Values) > 0 {
+			values = values[:0]
+			for _, v := range m.Values {
+				if v = strings.TrimSpace(v); v != "" {
+					values = append(values, v)
+				}
+			}
+		}
 	}
 	if len(values) == 0 || values[0] == "" {
 		return "", fmt.Errorf("SolarWinds metric filter: %s %s needs a value", label, m.Operator)

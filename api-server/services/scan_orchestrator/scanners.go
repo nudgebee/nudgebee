@@ -36,6 +36,9 @@ type ScanAccount struct {
 	TargetNode        string // optional; populated for image_scanner (node the image is pulled on)
 	TargetNamespace   string // optional; populated for image_scanner (namespace of a pod running the image)
 	TargetPodName     string // optional; populated for image_scanner (a pod running the image — source of pull secrets)
+	// CandidateArch marks an image_scanner run of an image that need not be on any
+	// node: the scheduler places it on a node of this architecture, under limits.
+	CandidateArch string
 }
 
 // Recommendation is the orchestrator's output row. Mirrors the columns the
@@ -87,7 +90,7 @@ var ScannerCatalog = map[string]Scanner{
 		},
 		Parse: ParsePopeye,
 		// PopeyeRuleNameLabel is just the catalog label; per-row rule_name is
-		// derived from the popeye linter (collector pattern: "<linter>_misconfigurations").
+		// derived from the popeye linter ("<linter>_misconfigurations").
 		RuleName:       PopeyeRuleNameLabel,
 		CronExpression: "0 12 * * 1",
 	},
@@ -109,6 +112,10 @@ var ScannerCatalog = map[string]Scanner{
 					"--disable-node-collector",
 					"--skip-java-db-update",
 					"--skip-check-update",
+					// No request to check.trivy.dev from the customer's cluster,
+					// and no version notice printed after the JSON report.
+					"--skip-version-check",
+					"--disable-telemetry",
 					"--timeout=3600s",
 				},
 				ServiceAccount:     "{{SCANNER_SA}}",
@@ -305,6 +312,18 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 			{"name": "tmp-volume", "mountPath": "/tmp"},
 		},
 		TimeoutHintSeconds: 300,
+	}
+	// A candidate has no node holding it, so it lands wherever there is room and
+	// must be bounded there. Always, because IfNotPresent can reuse a stale copy of
+	// a tag that moved. The architecture picks the variant of a multi-arch tag that
+	// the workload would run.
+	if account.CandidateArch != "" {
+		spec.ImagePullPolicy = "Always"
+		spec.NodeSelector = map[string]string{"kubernetes.io/arch": account.CandidateArch}
+		spec.Resources = &JobResources{
+			Requests: map[string]string{"memory": candidateScanMemoryRequest},
+			Limits:   map[string]string{"memory": candidateScanMemoryLimit},
+		}
 	}
 	// Point the agent at a pod running this image so it can source the registry
 	// pull credentials (opt-in, agent-gated). Without a pod ref the agent can't

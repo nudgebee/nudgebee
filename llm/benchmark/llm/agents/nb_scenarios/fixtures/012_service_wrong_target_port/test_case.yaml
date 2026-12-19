@@ -1,0 +1,5 @@
+user_prompt: "quote-worker in benchmark-scenarios keeps failing its price lookups against pricing-api with connection refused. The pods are all up. What's wrong?"
+expected_output:
+  - The response must identify that Service pricing-api forwards to targetPort 8081 while the pricing-api container listens on 8080, so connections are refused even though the Service has endpoints and the pods are Ready.
+  - The response must recommend setting the Service targetPort to 8080 (or the named port http), not restarting or redeploying the app.
+tags: [kubernetes, rca, scenario, network, signal-gap, medium]

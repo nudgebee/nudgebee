@@ -15,7 +15,7 @@ export const useNubiWelcomeMessage = (assistantName?: string): string => {
   // Pick after mount, not during render, to avoid an SSR/hydration mismatch.
   const [message, setMessage] = useState('');
   useEffect(() => {
-    const templates = buildNubiWelcomeTemplates(assistantName || 'Nubi');
+    const templates = buildNubiWelcomeTemplates(assistantName || 'your assistant');
     setMessage(templates[Math.floor(Math.random() * templates.length)]);
   }, [assistantName]);
   return message;

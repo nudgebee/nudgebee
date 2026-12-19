@@ -19,6 +19,11 @@ func splitFinalAnswer(output string) (answer, notes string) {
 	var removed []string
 	if strings.Contains(answer, "<final_answer>") {
 		thought := xmlBlockContent(answer, "thought")
+		if open := strings.Index(answer, "<thought>"); open >= 0 {
+			if end := thoughtEnd(answer, open); end >= 0 {
+				thought = strings.TrimSpace(answer[open+len("<thought>") : end])
+			}
+		}
 		content := FinalAnswerContent(answer, xmlBlockContent)
 		if content == "" {
 			content = strings.TrimSpace(stripXMLBlocks(xmlBlockContent(answer, "final_answer"), "thought"))
@@ -60,11 +65,42 @@ func splitFinalAnswer(output string) (answer, notes string) {
 // answer's own text and is kept. extract reads one tag's content.
 func FinalAnswerContent(text string, extract func(text, tag string) string) string {
 	if open := strings.Index(text, "<thought>"); open >= 0 && strings.Index(text, "<content>") > open {
-		if end := strings.Index(text[open:], "</thought>"); end >= 0 {
-			return extract(text[open+end+len("</thought>"):], "content")
+		if end := thoughtEnd(text, open); end >= 0 {
+			return extract(text[end+len("</thought>"):], "content")
 		}
 	}
 	return extract(text, "content")
+}
+
+// thoughtEnd is the index of the </thought> that closes the thought opening at open, or -1. Tags are matched by
+// depth: a thought that quotes the whole wrapper ("<thought>...</thought><content>...</content>") nests a pair of its
+// own, and taking its first </thought> made "..." the answer (#44202). A quoted <thought> that is never closed
+// (#41809) leaves the depth unbalanced, and the first </thought> is used.
+func thoughtEnd(text string, open int) int {
+	const openTag, closeTag = "<thought>", "</thought>"
+	first := strings.Index(text[open:], closeTag)
+	if first < 0 {
+		return -1
+	}
+	depth := 0
+	for i := open; i < len(text); {
+		o := strings.Index(text[i:], openTag)
+		c := strings.Index(text[i:], closeTag)
+		if c < 0 {
+			break
+		}
+		if o >= 0 && o < c {
+			depth++
+			i += o + len(openTag)
+			continue
+		}
+		depth--
+		if depth == 0 {
+			return i + c
+		}
+		i += c + len(closeTag)
+	}
+	return open + first
 }
 
 func hasMarkdownHeading(text string) bool {

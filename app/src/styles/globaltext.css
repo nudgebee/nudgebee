@@ -1,8 +1,7 @@
-/* Google Fonts are loaded via <link rel="preconnect"> + <link rel="stylesheet"> in
-   src/pages/_document.tsx, not a render-blocking CSS @import here. A CSS @import forces
-   the browser to download+parse this stylesheet before it can even discover the font
-   request, serializing it into the critical path (~1.7s render-block in Lighthouse).
-   The families (Open Sans for tenant branding; Roboto/Poppins/Roboto Mono) are unchanged. */
+/* Roboto, Poppins and Roboto Mono are declared as @font-face rules in src/pages/index.css
+   and served from our own origin — not from a CSS @import or a Google Fonts stylesheet,
+   either of which would serialize a third-party request into the critical path. A tenant's
+   own brand font arrives separately, as an @font-face injected by useThemeProvider. */
 
 /* ========================================
    NUDGEBEE TYPOGRAPHY UTILITY CLASSES

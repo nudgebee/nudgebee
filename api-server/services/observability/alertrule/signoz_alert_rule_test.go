@@ -251,3 +251,114 @@ func TestSignozAlertRuleSourceIsListable(t *testing.T) {
 	assert.True(t, SupportsListing("signoz", "user"))
 	assert.True(t, SupportsGet("signoz", "user"))
 }
+
+// The rule shape of current releases (schemaVersion v2alpha1): op/target live
+// on each named threshold, and the window under evaluation.spec.
+func TestSignozRuleExternal_V2alpha1Thresholds(t *testing.T) {
+	body := []byte(`{"status":"success","data":{"rules":[
+		{"id":"01a162a1-b70c","alert":"InventoryLatencySLOBurn-Critical","alertType":"TRACES_BASED_ALERT",
+		 "ruleType":"threshold_rule","schemaVersion":"v2alpha1","version":"v5","state":"firing",
+		 "labels":{"service":"inventory-service"},
+		 "evaluation":{"kind":"rolling","spec":{"evalWindow":"10m0s","frequency":"1m0s"}},
+		 "condition":{"selectedQueryName":"A","compositeQuery":{"queryType":"builder","unit":"ns","queries":[
+		   {"type":"builder_query","spec":{"name":"A","signal":"traces",
+		    "aggregations":[{"expression":"p95(duration_nano)"}],
+		    "groupBy":[{"name":"service.name"}],
+		    "filter":{"expression":"service.name = 'inventory-service'"}}}]},
+		  "thresholds":{"kind":"basic","spec":[
+		    {"name":"warning","target":500000000,"matchType":"at_least_once","op":"above"},
+		    {"name":"critical","target":1000000000,"matchType":"all_the_times","op":"above","targetUnit":"ns"}]}}},
+		{"id":"f1","alert":"error ratio","alertType":"TRACES_BASED_ALERT","schemaVersion":"v2alpha1",
+		 "condition":{"selectedQueryName":"F1","compositeQuery":{"queryType":"builder","queries":[
+		   {"type":"builder_query","spec":{"name":"A","signal":"traces","aggregations":[{"expression":"count()"}],"filter":{"expression":"has_error = true"}}},
+		   {"type":"builder_query","spec":{"name":"B","signal":"traces","aggregations":[{"expression":"count()"}]}},
+		   {"type":"builder_formula","spec":{"name":"F1","expression":"A / B * 100"}}]},
+		  "thresholds":{"kind":"basic","spec":[{"name":"warning","target":5,"matchType":"at_least_once","op":"above"}]}}},
+		{"id":"m1","alert":"pod memory","alertType":"METRIC_BASED_ALERT","schemaVersion":"v2alpha1",
+		 "condition":{"selectedQueryName":"A","compositeQuery":{"queryType":"builder","queries":[
+		   {"type":"builder_query","spec":{"name":"A","signal":"metrics",
+		    "aggregations":[{"metricName":"k8s.pod.memory.working_set","timeAggregation":"avg","spaceAggregation":"max"},
+		                    {"metricName":"k8s.pod.restarts","spaceAggregation":"sum"}]}}]},
+		  "thresholds":{"kind":"basic","spec":[{"name":"critical","target":0.9,"matchType":"at_least_once","op":"above"}]}}}
+	]}}`)
+	rules, err := parseSignozRuleList(body)
+	require.NoError(t, err)
+	require.Len(t, rules, 3)
+
+	slo, ok := rules[0].external()
+	require.True(t, ok)
+	assert.Equal(t, "metric", slo.AlertType, "event_rules.alert_type holds only log and metric")
+	assert.Equal(t, "service.name = 'inventory-service'", slo.Query, "a builder rule keeps its filter as the query, as before")
+	assert.Equal(t, "critical", slo.Severity, "no severity label: the critical threshold names it")
+	assert.Equal(t, "10m0s", slo.Duration, "critical holds all_the_times over the evaluation window")
+	pc := slo.ProviderConfig
+	assert.Equal(t, "above", pc["op"])
+	assert.Equal(t, float64(1000000000), pc["target"])
+	assert.Equal(t, "all_the_times", pc["match_type"])
+	assert.Equal(t, "10m0s", pc["eval_window"])
+	assert.Equal(t, "1m0s", pc["frequency"])
+	assert.Equal(t, "v2alpha1", pc["schema_version"])
+	assert.Equal(t, "ns", pc["unit"])
+	assert.Equal(t, []map[string]any{
+		{"name": "warning", "target": float64(500000000), "op": "above", "match_type": "at_least_once"},
+		{"name": "critical", "target": float64(1000000000), "op": "above", "match_type": "all_the_times", "target_unit": "ns"},
+	}, pc["thresholds"])
+	assert.Equal(t, map[string]any{
+		"signal":       "traces",
+		"aggregations": []string{"p95(duration_nano)"},
+		"group_by":     []string{"service.name"},
+		"filter":       "service.name = 'inventory-service'",
+	}, pc["builder_query"])
+
+	ratio, ok := rules[1].external()
+	require.True(t, ok)
+	assert.Equal(t, "", ratio.Query, "a formula is not a query; A / B must not be read as PromQL metric names")
+	assert.Equal(t, "warning", ratio.Severity)
+	assert.Equal(t, map[string]any{"formula": "A / B * 100"}, ratio.ProviderConfig["builder_query"])
+	assert.Equal(t, float64(5), ratio.ProviderConfig["target"])
+
+	mem, ok := rules[2].external()
+	require.True(t, ok)
+	assert.Equal(t, map[string]any{
+		"signal":       "metrics",
+		"aggregations": []string{"max(avg(k8s.pod.memory.working_set))", "sum(k8s.pod.restarts)"},
+	}, mem.ProviderConfig["builder_query"])
+}
+
+// The list a real v0.148.1 returns for three v2alpha1 rules created through its
+// API: a traces p95 rule with warning and critical, a PromQL rule and a logs
+// count rule.
+func TestParseSignozRuleList_V0148(t *testing.T) {
+	body, err := os.ReadFile("testdata/signoz_v0148_rules.json")
+	require.NoError(t, err)
+	rules, err := parseSignozRuleList(body)
+	require.NoError(t, err)
+	require.Len(t, rules, 3)
+
+	byName := map[string]ExternalAlertRule{}
+	for _, r := range rules {
+		ext, ok := r.external()
+		require.True(t, ok)
+		byName[ext.Name] = ext
+	}
+
+	lat := byName["NB InventoryLatency-Critical"]
+	assert.Equal(t, "metric", lat.AlertType)
+	assert.Equal(t, "critical", lat.Severity)
+	assert.Equal(t, "10m", lat.Duration)
+	assert.Equal(t, "above", lat.ProviderConfig["op"])
+	assert.Equal(t, float64(1000000000), lat.ProviderConfig["target"])
+	assert.Len(t, lat.ProviderConfig["thresholds"], 2)
+	assert.Equal(t, []string{"p95(duration_nano)"}, lat.ProviderConfig["builder_query"].(map[string]any)["aggregations"])
+
+	prom := byName["NB PodRestarts PromQL"]
+	assert.Equal(t, `sum by ("k8s.pod.name") ({"k8s.container.restarts"})`, prom.Query)
+	assert.Equal(t, float64(5), prom.ProviderConfig["target"])
+	assert.Nil(t, prom.ProviderConfig["builder_query"])
+
+	logs := byName["NB Error Logs"]
+	assert.Equal(t, "log", logs.AlertType)
+	assert.Equal(t, "warning", logs.Severity)
+	assert.Equal(t, "severity_text = 'ERROR'", logs.Query)
+	assert.Equal(t, float64(10), logs.ProviderConfig["target"])
+}

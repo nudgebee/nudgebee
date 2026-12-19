@@ -5,6 +5,7 @@ import SearchInput from '@ui/SearchInput';
 import CustomDateTimeRangePicker from '@shared/widgets/CustomDateTimeRangePicker';
 import DownloadButton from '@shared/buttons/DownloadButton';
 import KubernetesTable, { KubernetesReplicaTrend } from '@components/k8s/common/KubernetesTable';
+import { WorkloadHpaBadge } from '@components/k8s/common/HpaBadge';
 import k8sApi from '@api1/kubernetes';
 import Datetime from '@shared/format/Datetime';
 import Currency from '@shared/format/Currency';
@@ -1444,7 +1445,7 @@ const KubernetesWorkloadsTable = ({ accountId, resource_ids = [] }) => {
         if (res?.data?.success) {
           snackbar.success(`${selectedWorkload?.kind} ${selectedWorkload?.name} scaled successfully`);
         } else {
-          snackbar.error(`Failed to scale ${selectedWorkload?.kind} ${selectedWorkload?.name}`);
+          snackbar.error(res?.data?.msg || `Failed to scale ${selectedWorkload?.kind} ${selectedWorkload?.name}`);
         }
         handleCloseRestartPopUp();
       })
@@ -2570,7 +2571,9 @@ function WorkloadDetails({ accountId, drilldownQuery }) {
 
   return (
     <ListingLayout id='workloadDetails'>
-      <ListingLayout.Toolbar actions={<Switch label='Show Yaml' checked={showYaml} onChange={(e) => setShowYaml(e.target.checked)} />} />
+      <ListingLayout.Toolbar actions={<Switch label='Show Yaml' checked={showYaml} onChange={(e) => setShowYaml(e.target.checked)} />}>
+        <WorkloadHpaBadge accountId={accountId} resourceId={drilldownQuery?.data?.cloud_resource_id} />
+      </ListingLayout.Toolbar>
       <ListingLayout.Body>
         {showYaml ? (
           <KubernetesPodYaml

@@ -15,6 +15,9 @@ const SERVICE_NAME = "relay-server"
 // RabbitMQ 4's own default max_message_size.
 const DefaultRabbitMQMaxMessageBytes = 16 << 20
 
+// DefaultWSMaxMessageBytes is the default for WS.MaxMessageBytes.
+const DefaultWSMaxMessageBytes = 32 << 20
+
 // Config holds all configuration for the relay‐server service.
 type Config struct {
 	HTTP struct {
@@ -22,6 +25,15 @@ type Config struct {
 		ReadTimeout  time.Duration `mapstructure:"read_timeout"`
 		WriteTimeout time.Duration `mapstructure:"write_timeout"`
 	} `mapstructure:"http"`
+
+	WS struct {
+		// MaxMessageBytes caps one message read from an agent's /register
+		// websocket. A larger reply is discarded and its request fails with
+		// a 413 reply; the connection stays up. Env: RELAY_WS_MAX_MESSAGE_BYTES.
+		// llm-server already refuses relay replies over 32 MiB, so a reply past
+		// that is of no use to it.
+		MaxMessageBytes int64 `mapstructure:"max_message_bytes"`
+	} `mapstructure:"ws"`
 
 	Health struct {
 		// ConsumeFailureRestartAfter is how long a tenant may have no consumer,
@@ -32,6 +44,12 @@ type Config struct {
 		// restarts every replica in a loop, so the check must be switchable off
 		// without a rollback.
 		ConsumeFailureRestartAfter time.Duration `mapstructure:"consume_failure_restart_after"`
+
+		// SessionProbeInterval is how often each agent session sends its agent
+		// a no-op and waits for the reply; a session whose agent misses three
+		// in a row is ended so the agent reconnects. 0 disables the probe.
+		// Env: RELAY_SESSION_PROBE_INTERVAL.
+		SessionProbeInterval time.Duration `mapstructure:"session_probe_interval"`
 	} `mapstructure:"health"`
 
 	Postgres struct {
@@ -74,6 +92,16 @@ type Config struct {
 		// false to avoid breaking proxies to legitimate internal services.
 		BlockPrivateProxyTargets bool `mapstructure:"block_private_proxy_targets"`
 	} `mapstructure:"security"`
+
+	Agent struct {
+		// HTTPFallback lets an agent that reports agentWSEnabled=false be reached
+		// over plain HTTP at the agentUrl it reports, instead of over RabbitMQ.
+		// Both values come from the agent's own telemetry and the relay calls that
+		// URL with no address checks, so this is for self-hosted installs where the
+		// relay and the agent share a network whose websockets are blocked. Off by
+		// default and never on for SaaS (#43927). Env: RELAY_AGENT_HTTP_FALLBACK.
+		HTTPFallback bool `mapstructure:"http_fallback"`
+	} `mapstructure:"agent"`
 
 	Signing struct {
 		// Ed25519 private key (base64) for signing messages sent to proxy agents.
@@ -190,7 +218,10 @@ func Load() (*Config, error) {
 	_ = v.BindEnv("otel.grpc_max_msg_size", "OTEL_GRPC_MAX_MSG_SIZE")
 	_ = v.BindEnv("http.read_timeout", "RELAY_HTTP_READ_TIMEOUT")
 	_ = v.BindEnv("http.write_timeout", "RELAY_HTTP_WRITE_TIMEOUT")
+	_ = v.BindEnv("ws.max_message_bytes", "RELAY_WS_MAX_MESSAGE_BYTES")
+	_ = v.BindEnv("health.session_probe_interval", "RELAY_SESSION_PROBE_INTERVAL")
 
+	_ = v.BindEnv("agent.http_fallback", "RELAY_AGENT_HTTP_FALLBACK")
 	_ = v.BindEnv("signing.private_key", "SIGNING_PRIVATE_KEY")
 	_ = v.BindEnv("signing.key_id", "SIGNING_KEY_ID")
 	_ = v.BindEnv("signing.sign_k8s_enabled", "SIGNING_SIGN_K8S_ENABLED")
@@ -209,11 +240,15 @@ func Load() (*Config, error) {
 	// Generous on purpose: well past any transient reconnect, so only a
 	// genuinely stuck session trips it.
 	v.SetDefault("health.consume_failure_restart_after", "5m")
+	v.SetDefault("health.session_probe_interval", "60s")
 	v.SetDefault("http.read_timeout", "180s")
 	v.SetDefault("http.write_timeout", "180s")
+	v.SetDefault("ws.max_message_bytes", DefaultWSMaxMessageBytes)
 
-	v.SetDefault("postgres.max_open_conns", 25)
-	v.SetDefault("postgres.max_idle_conns", 25)
+	// Per pod. Counts against Postgres max_connections with every other pool
+	// (docs/sizing-and-tiers.md, "Postgres connection budget").
+	v.SetDefault("postgres.max_open_conns", 10)
+	v.SetDefault("postgres.max_idle_conns", 10)
 	v.SetDefault("postgres.conn_max_lifetime", "5m")
 	v.SetDefault("postgres.driver", "postgres")
 
@@ -258,6 +293,12 @@ func Load() (*Config, error) {
 
 	if cfg.RabbitMQ.MaxMessageBytes <= 0 {
 		cfg.RabbitMQ.MaxMessageBytes = DefaultRabbitMQMaxMessageBytes
+	}
+
+	// No way to turn the limit off: a zero or negative value is a mistake,
+	// not a request for unbounded reads.
+	if cfg.WS.MaxMessageBytes <= 0 {
+		cfg.WS.MaxMessageBytes = DefaultWSMaxMessageBytes
 	}
 
 	if cfg.Otel.ExporterOtlpEndpoint == "" {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -393,4 +394,17 @@ func TestChatWriteOutcomeMarksAPermissionRefusal(t *testing.T) {
 	assert.Nil(t, patch["refused"])
 	_, patch, _ = chatWriteOutcome(aws, toolcore.NBToolResponse{}, &workspace.CommandFailure{Status: "failed", StdErr: "security validation failed: AccessDenied"})
 	assert.Nil(t, patch["refused"], "a write the workspace never sent is not_sent, not refused")
+}
+
+// #42891: a gcloud failure comes back as the account line plus the {error_hint, original_error} envelope; the
+// record keeps what gcloud printed, never the hint written for the model.
+func TestChatWriteOutcomeUnwrapsTheCliRecoveryEnvelope(t *testing.T) {
+	gcp := chatWrite{Tool: "gcp", Command: "gcloud run services update s --region us-central1 --timeout 60", ExitCodes: true}
+	original := "Deploying...\nfailed\nERROR: (gcloud.run.services.update) PERMISSION_DENIED: Permission 'run.services.update' denied on resource 'namespaces/p/services/s'."
+	envelope, err := json.Marshal(map[string]string{"error_hint": "Before switching to a different command, re-read the raw output above.", "original_error": original})
+	require.NoError(t, err)
+	_, patch, _ := chatWriteOutcome(gcp, toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusError, Data: "[account: dev-gcp]\n" + string(envelope)}, &workspace.CommandFailure{Status: "failed", StdErr: "exit status 1"})
+	assert.Equal(t, true, patch["refused"])
+	assert.True(t, strings.HasPrefix(patch["refused_reason"].(string), "ERROR: (gcloud.run.services.update) PERMISSION_DENIED"), patch["refused_reason"])
+	assert.Equal(t, "[account: dev-gcp]\n"+original, patch["output"])
 }

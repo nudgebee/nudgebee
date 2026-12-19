@@ -66,10 +66,11 @@ def get_token_metrics(session_id: str, account_id: str, tenant_id: str, user_id:
         "Content-Type": "application/json",
         "x-action-token": os.getenv("LLM_SERVER_TOKEN", ""),
     }
-    # API field is named "conversation_id" but server queries by session_id
+    # conversation_id is llm_conversations.id; this harness only knows the session, so it sends
+    # session_id (+ account_id).
     payload = json.dumps(
         {
-            "conversation_id": session_id,
+            "session_id": session_id,
             "account_id": account_id,
             "user_id": user_id,
         }

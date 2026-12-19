@@ -7,6 +7,10 @@ import (
 
 	"nudgebee/services/common"
 	"nudgebee/services/query"
+	"nudgebee/services/security"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // asMap parses a literal the way the gateway delivers one — as a decoded map,
@@ -59,6 +63,25 @@ func TestValidateEntityQuery(t *testing.T) {
 	if err := ValidateEntityQuery(DatasourceNudgebee, map[string]any{"table": "events_v2", "columns": "title"}); err == nil {
 		t.Error("expected a malformed query to be rejected")
 	}
+}
+
+// A time bucket is the only column expression a panel can store, and its unit
+// is written into the SQL, so only the four periods pass.
+func TestValidateEntityQuery_TimeBuckets(t *testing.T) {
+	bucket := func(args ...any) map[string]any {
+		return map[string]any{"table": "events_v2", "columns": []any{
+			map[string]any{"name": "starts_at", "expr": "date_unit", "args": args},
+			map[string]any{"name": "title"},
+		}}
+	}
+	for _, unit := range []string{"hour", "day", "week", "month"} {
+		assert.NoError(t, ValidateEntityQuery(DatasourceNudgebee, bucket(unit)), unit)
+	}
+	for _, bad := range [][]any{{"minute"}, {"day; DROP TABLE x"}, {}, {"day", "week"}} {
+		assert.Error(t, ValidateEntityQuery(DatasourceNudgebee, bucket(bad...)), "%v", bad)
+	}
+	other := map[string]any{"table": "events_v2", "columns": []any{map[string]any{"name": "title", "expr": "json_key", "args": []any{"x"}}}}
+	assert.ErrorContains(t, ValidateEntityQuery(DatasourceNudgebee, other), "not a column expression a panel can use")
 }
 
 func TestValidateEntityQuery_TablesAreScopedToTheDatasource(t *testing.T) {
@@ -385,4 +408,53 @@ func TestMsToUTC(t *testing.T) {
 	if got := msToUTC(time.Date(2026, 8, 5, 10, 30, 0, 0, time.UTC).UnixMilli()); got != "2026-08-05 10:30:00" {
 		t.Errorf("msToUTC = %q", got)
 	}
+}
+
+// A table of levels per period refuses, at save, a stat or chart that would add
+// periods together: no bucket, or a coarser one. A table panel is unaffected.
+func TestValidateDefinition_SnapshotTableNeedsItsOwnBucket(t *testing.T) {
+	prev := snapshotOf
+	snapshotOf = func(table string) *query.SnapshotColumn {
+		if table == "event_groupings_v2" {
+			return &query.SnapshotColumn{Column: "starts_at", Unit: "day"}
+		}
+		return nil
+	}
+	t.Cleanup(func() { snapshotOf = prev })
+
+	panelWith := func(viz string, columns ...any) Panel {
+		p := timeseriesPanel()
+		p.Datasource, p.Type = DatasourceNudgebee, viz
+		p.Targets = []PanelTarget{{RefId: "A", Query: map[string]any{"table": "event_groupings_v2", "columns": columns}}}
+		return p
+	}
+	count := map[string]any{"name": "event_count"}
+	bucket := func(unit string) map[string]any {
+		return map[string]any{"name": "starts_at", "expr": "date_unit", "args": []any{unit}}
+	}
+
+	assert.NoError(t, ValidateDefinition(Definition{Panels: []Panel{panelWith(VizStat, bucket("day"), count)}}))
+	assert.ErrorContains(t, ValidateDefinition(Definition{Panels: []Panel{panelWith(VizStat, count)}}), "needs a day bucket on starts_at")
+	assert.ErrorContains(t, ValidateDefinition(Definition{Panels: []Panel{panelWith(VizTimeseries, bucket("week"), count)}}), "needs a day bucket")
+	assert.NoError(t, ValidateDefinition(Definition{Panels: []Panel{panelWith(VizTable, count)}}), "a table shows the rows as they are")
+}
+
+// A table registered from outside this package is allowlisted for its
+// datasource, and refused to a tenant without the feature it needs.
+func TestAllowEntityTable(t *testing.T) {
+	const table = "registered_test_v2"
+	AllowEntityTable(DatasourceNudgebee, table, "SOME_FEATURE")
+	t.Cleanup(func() {
+		delete(entityQueryTables[DatasourceNudgebee], table)
+		delete(entityTableFeature, table)
+	})
+	q := map[string]any{"table": table, "columns": []any{map[string]any{"name": "id"}}}
+	require.NoError(t, ValidateEntityQuery(DatasourceNudgebee, q))
+
+	prev := featureEnabled
+	featureEnabled = func(*security.RequestContext, string, string) bool { return false }
+	t.Cleanup(func() { featureEnabled = prev })
+	_, err := ExecuteEntityQuery(userCtx(t, conflictUser),
+		EntityQueryRequest{Datasource: DatasourceNudgebee, Query: q, AccountIds: []string{"acc-1"}})
+	require.ErrorContains(t, err, "not available to this tenant")
 }

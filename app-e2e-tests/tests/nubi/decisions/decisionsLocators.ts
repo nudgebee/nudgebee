@@ -2,6 +2,7 @@
 import { Page, Locator } from "@playwright/test";
 import { CommonLocators } from "../../GlobalLocators";
 import { NubiLocators } from "../nubiLocators";
+import { MemoryUi } from "../memoryUi";
 
 // Nubi > b-Cortex > Memory > Decisions (app/src/ee/components/memory2/DecisionsTab.jsx).
 //
@@ -25,6 +26,7 @@ import { NubiLocators } from "../nubiLocators";
 // carry an Edit button. Global scope resolves readOnly from isTenantAdmin(), which
 // is why nothing here assumes a row action exists outside Personal.
 export class DecisionsLocators extends CommonLocators {
+  readonly ui: MemoryUi;
   readonly decisionsTab: Locator;
   readonly patternsTab: Locator;
   readonly bCortexDialog: Locator;
@@ -41,10 +43,12 @@ export class DecisionsLocators extends CommonLocators {
   readonly supersededChips: Locator;
   readonly bCortexDisabledPanel: Locator;
 
-  constructor(page: Page) {
+  // v2 passes the "See all" Decisions modal as root; v1 roots on the b-Cortex dialog.
+  constructor(page: Page, ui: MemoryUi = "v1", root?: Locator) {
     super(page);
 
     const nubi = new NubiLocators(page);
+    this.ui = ui;
 
     // Decisions is a Memory sub-tab and Memory is b-Cortex's default landing group
     // (BCortexModal.jsx DEFAULT_TAB_STATE), so the tab is clickable as soon as the
@@ -61,7 +65,7 @@ export class DecisionsLocators extends CommonLocators {
     // anchor, matched by attribute instead of getByRole because MUI aria-hides a
     // dialog the moment a nested overlay is up — this tab's own edit modal does it,
     // so a role lookup here would read "the modal closed" while it is on screen.
-    this.bCortexDialog = nubi.bcortexDialog;
+    this.bCortexDialog = root ?? nubi.bcortexDialog;
 
     // TabHeader's title, which is the only thing on the tab that names the current
     // scope. Matched exactly and single-rung: both variants start with "Decisions — ",

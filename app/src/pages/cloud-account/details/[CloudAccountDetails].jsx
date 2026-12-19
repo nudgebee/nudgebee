@@ -5,6 +5,7 @@ import { withAccountGuard } from '@shared/AccountGuard';
 import ErrorBoundary from '@shared/ErrorBoundary';
 import { Box } from '@mui/material';
 import { Banner } from '@ui/Banner';
+import { setTenantSwitchRedirectTarget } from '@lib/tenantSwitch';
 import { ToggleGroup } from '@ui/ToggleGroup';
 import CloudOptimizeRecommendationsTable from '@components/cloudaccount/CloudOptimizeRecommendationsTable';
 import CloudAccountSummary from '@components/cloudaccount/CloudAccountSummary';
@@ -16,6 +17,7 @@ import { CloudMetricsViewer } from '@components/cloudaccount/cloud-metrics';
 import KubernetesTracesListing from '@components/k8s/details/KubernetesTracesListing';
 import CloudAccountSecurity from '@components/cloudaccount/CloudAccountSecurity';
 import CloudAccountTools from '@components/cloudaccount/CloudAccountTools';
+import FeatureDisabledEmptyState from '@shared/FeatureDisabledEmptyState';
 import CloudAccountAlertManager from '@components/cloudaccount/CloudAccountAlertManager';
 import TriageRulesManager from '@components/triage/TriageRulesManager';
 import ThresholdSuggestionsManager from '@components/triage/ThresholdSuggestionsManager';
@@ -78,6 +80,9 @@ const OPTIMIZE_TAB_BOX_SX = {
   borderRadius: `0 0 ${ds.radius.md} ${ds.radius.md}`,
 };
 
+const SECURITY_UNAVAILABLE_MESSAGE = 'Security is not available yet';
+const TOOLS_UNAVAILABLE_MESSAGE = 'Tools is not available yet';
+
 const SERVICE_NAME = {
   EC2: 'AmazonEC2',
   RDS: 'AmazonRDS',
@@ -134,6 +139,17 @@ const CloudAccounts = () => {
       setAccountId(newAccountId);
     }
   }, [router.query.CloudAccountDetails, router.query.accountId]);
+
+  // This page's own canonical URL — set explicitly rather than left to be
+  // read from window.location at tenant-switch time, since accountId here
+  // may have arrived via the `?accountId=` alias rather than the path
+  // segment. See @lib/tenantSwitch.
+  useEffect(() => {
+    if (!accountId) return undefined;
+    const hash = window.location.hash;
+    setTenantSwitchRedirectTarget(`/cloud-account/details/${accountId}${hash}`);
+    return () => setTenantSwitchRedirectTarget(null);
+  }, [accountId]);
 
   // This route renders cloud-provider accounts only -- redirect a VM/K8s account
   // to its own page instead of mislabeling its resources as cloud services (#40325).
@@ -224,6 +240,8 @@ const CloudAccounts = () => {
         value: 9,
         icon: SecuritytoolsBlue,
         disabled: true,
+        unavailable: true,
+        disabledTooltip: SECURITY_UNAVAILABLE_MESSAGE,
       },
       {
         name: 'Tools',
@@ -231,6 +249,8 @@ const CloudAccounts = () => {
         value: 10,
         icon: ToolIconBlue,
         disabled: true,
+        unavailable: true,
+        disabledTooltip: TOOLS_UNAVAILABLE_MESSAGE,
       },
     ];
     const awsOptions = [
@@ -640,6 +660,7 @@ const CloudAccounts = () => {
         manageRoute={true}
         options={filterOptions[selectedFilter]?.options || []}
         filterOptions={filterOptions}
+        tabScopedQueryParams={['state']}
         onChangeFilter={(val, subtab, meta) => {
           setSelectedFilter(val);
           setSelectedSubTab(subtab);
@@ -657,7 +678,16 @@ const CloudAccounts = () => {
       )}
       <ErrorBoundary key={`${accountId}-${selectedFilter}-${selectedSubTab}`}>
         <Box>
-          {blockedTab && <PermissionDeniedContent message={blockedTab.disabledTooltip || `You don't have permission to view ${blockedTab.name}.`} />}
+          {blockedTab &&
+            (blockedTab.unavailable ? (
+              <FeatureDisabledEmptyState
+                id={`${blockedTab.fragment}-unavailable`}
+                title={blockedTab.disabledTooltip}
+                subtitle='This feature is coming soon.'
+              />
+            ) : (
+              <PermissionDeniedContent message={blockedTab.disabledTooltip || `You don't have permission to view ${blockedTab.name}.`} />
+            ))}
           {[filterOptions[0].value].includes(selectedFilter) && !blockedTab && (
             <>
               <CloudAccountSummary

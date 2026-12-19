@@ -49,7 +49,7 @@ func (s *secretManagerService) GetResources(ctx providers.CloudProviderContext, 
 			break
 		}
 		if err != nil {
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping Secret Manager secrets — API disabled or permission denied", "error", err)
 				return resources, nil
 			}

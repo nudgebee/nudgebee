@@ -84,6 +84,8 @@ Each service's Makefile / package.json is the source of truth — read it for th
 | Go without Makefile | app-e2e-tests, api-server/test_servicemap | `go test ./...` |
 | TypeScript | app | `npm run lint2 && npm run test`; `npm run lint2:fix` to auto-fix. Install with `npm ci --legacy-peer-deps` |
 
+**Running services locally:** from the repo root, `make run` starts `api-server/services` + `app`; add more with `make run SERVICES=llm-server,code-analysis` (a variable, because GNU make rejects `--services=`). It is `scripts/dev-run.sh`: sources each service's own `.env`, runs each as a separate process, uses `air -c .air.toml` (a `.air.toml` lives in each Go service dir) for hot rebuild on Go services (auto-installs it via `go install` if missing; `INSTALL_AIR=0` to skip), and preflights prerequisites (errors on missing toolchain/`node_modules`, warns on missing `.env`/`air`). `scripts/dev-run.sh --list` shows service names. If any service exits, everything is stopped (exit 1). `code-analysis` is special-cased there (`--server`, `NB_WORKSPACE_TOKEN` from llm-server's `.env`, `SERVER_PORT` default 8080) via the `RUN_CMD`/`PRE_ENV` maps and its `.air.toml` `args_bin`. When adding a runnable service, register it in that script's `DIRS` (and `GO_SERVICES`/`NEEDS`; add a `.air.toml` for Go ones). Don't start your own server instance if the user is already running one.
+
 Docker builds and deploy steps: each service's `Dockerfile` and `.github/workflows/{service}-{env}.yaml` are the source of truth — read them directly; don't invent commands that aren't there.
 
 ## Local Development Workflow
@@ -110,6 +112,7 @@ Each service has its own CLAUDE.md where one exists — **always read it before 
 - `runbook-server/CLAUDE.md` — Automations: rules for tasks, templates, secrets
 - `api-server/services/knowledge_graph/CLAUDE.md` — Knowledge graph subsystem
 - `api-server/services/anomoly/CLAUDE.md` — Anomaly detection subsystem
+- `api-server/services/observability/CLAUDE.md` — Observability providers (metrics, logs, traces, alerts). **Read it before adding a provider or changing one**, even when the change starts in `integrations/`, `app/` or `llm/llm-server/`: it points to the provider integration playbook and its audit scripts, and asks you to update the playbook when you find a gap it does not cover.
 
 Subsystem guides that live under `docs/` rather than beside their code:
 - [`docs/ownership.md`](docs/ownership.md) — Resource ownership (manual assignments + lazily-evaluated rules)

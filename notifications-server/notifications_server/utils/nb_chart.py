@@ -209,7 +209,7 @@ def _render_nb_series_chart(
         try:
             chart_series.append(
                 {
-                    "name": str(entry.get("key", "")),
+                    "name": _truncate_label(str(entry.get("key", ""))),
                     "data": [
                         {"label": labels[k], "value": float(values[i])}
                         for k, i in enumerate(indices)

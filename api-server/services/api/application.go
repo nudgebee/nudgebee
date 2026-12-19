@@ -100,9 +100,9 @@ func handleApplicationEvent(actionPayload *ActionRequest, c *gin.Context, tracer
 		if handleError(c, err, 500) {
 			return
 		}
-		// Profile tasks are keyed by the caller's account id alone; refuse an
-		// account outside the caller's tenant.
-		if !ctx.GetSecurityContext().IsTenantAccount(applicationprofileRequest.AccountId) {
+		// A profile run queues an agent task that starts a privileged debugger
+		// pod on the account, so it needs write access to that account.
+		if !ctx.GetSecurityContext().CanAccessAccount(applicationprofileRequest.AccountId, security.SecurityAccessTypeUpdate) {
 			c.JSON(403, common.ErrorActionForbidden("access denied for account: "+applicationprofileRequest.AccountId))
 			return
 		}
@@ -127,8 +127,8 @@ func handleApplicationEvent(actionPayload *ActionRequest, c *gin.Context, tracer
 			return
 		}
 		// Profile tasks are keyed by the caller's account id alone; refuse an
-		// account outside the caller's tenant.
-		if !ctx.GetSecurityContext().IsTenantAccount(applicationprofileRequest.AccountId) {
+		// account the caller cannot read.
+		if !ctx.GetSecurityContext().CanAccessAccount(applicationprofileRequest.AccountId, security.SecurityAccessTypeRead) {
 			c.JSON(403, common.ErrorActionForbidden("access denied for account: "+applicationprofileRequest.AccountId))
 			return
 		}

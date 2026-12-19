@@ -1,8 +1,10 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -1065,5 +1067,336 @@ func TestFreshdeskFieldToInfo_CustomCheckbox(t *testing.T) {
 		if _, ok := entry["value"].(bool); !ok {
 			t.Errorf("entry %+v: value should be a real JSON boolean", entry)
 		}
+	}
+}
+
+// freshdeskPagedHandler serves total rows of the given shape in per_page/page
+// pages, answering failStatus on failPage (0 never fails) and counting requests.
+func freshdeskPagedHandler(total, failPage, failStatus int, requests *atomic.Int32, row func(i int) map[string]any) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+		if page == failPage {
+			w.WriteHeader(failStatus)
+			return
+		}
+		rows := []map[string]any{}
+		for i := (page - 1) * perPage; i < min(page*perPage, total); i++ {
+			rows = append(rows, row(i))
+		}
+		_ = json.NewEncoder(w).Encode(rows)
+	}
+}
+
+func freshdeskGroupRow(i int) map[string]any {
+	return map[string]any{"id": i + 1, "name": fmt.Sprintf("group %d", i+1)}
+}
+
+func freshdeskAgentRow(i int) map[string]any {
+	return map[string]any{"id": i + 1, "contact": map[string]any{"name": fmt.Sprintf("agent %d", i+1)}}
+}
+
+func TestFetchFreshdeskGroups_ReadsEveryPage(t *testing.T) {
+	cases := map[string]struct {
+		total        int
+		wantRequests int32
+	}{
+		"short last page":    {total: 230, wantRequests: 3},
+		"exact page size":    {total: 200, wantRequests: 3},
+		"fits in first page": {total: 99, wantRequests: 1},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			stub := httptest.NewServer(freshdeskPagedHandler(tc.total, 0, 0, &requests, freshdeskGroupRow))
+			defer stub.Close()
+
+			projects, err := FetchFreshdeskGroups(context.Background(), freshdeskTestConfig(stub.URL))
+			if err != nil {
+				t.Fatalf("FetchFreshdeskGroups() error = %v", err)
+			}
+			if len(projects) != tc.total {
+				t.Errorf("got %d groups, want %d", len(projects), tc.total)
+			}
+			if got := requests.Load(); got != tc.wantRequests {
+				t.Errorf("requests = %d, want %d", got, tc.wantRequests)
+			}
+		})
+	}
+}
+
+func TestFetchFreshdeskGroups_MidPagingFailureReturnsNoRows(t *testing.T) {
+	var requests atomic.Int32
+	stub := httptest.NewServer(freshdeskPagedHandler(230, 2, http.StatusInternalServerError, &requests, freshdeskGroupRow))
+	defer stub.Close()
+
+	projects, err := FetchFreshdeskGroups(context.Background(), freshdeskTestConfig(stub.URL))
+	if err == nil {
+		t.Fatal("expected an error when page 2 fails")
+	}
+	if projects != nil {
+		t.Errorf("got %d groups, want none: a partial list must not reach the caller", len(projects))
+	}
+}
+
+func TestFetchFreshdeskGroups_StopsAtPageCap(t *testing.T) {
+	var requests atomic.Int32
+	stub := httptest.NewServer(freshdeskPagedHandler(1<<30, 0, 0, &requests, freshdeskGroupRow))
+	defer stub.Close()
+
+	if _, err := FetchFreshdeskGroups(context.Background(), freshdeskTestConfig(stub.URL)); err == nil {
+		t.Fatal("expected an error when full pages never end")
+	}
+	if got := requests.Load(); got != freshdeskMaxListPages {
+		t.Errorf("requests = %d, want the cap of %d", got, freshdeskMaxListPages)
+	}
+}
+
+// Only a 403 on the first page means the key cannot list groups at all.
+func TestFetchFreshdeskGroups_ForbiddenSentinelIsFirstPageOnly(t *testing.T) {
+	cases := map[string]struct {
+		failPage int
+		want     bool
+	}{
+		"first page": {failPage: 1, want: true},
+		"later page": {failPage: 2, want: false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			stub := httptest.NewServer(freshdeskPagedHandler(230, tc.failPage, http.StatusForbidden, &requests, freshdeskGroupRow))
+			defer stub.Close()
+
+			_, err := FetchFreshdeskGroups(context.Background(), freshdeskTestConfig(stub.URL))
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if got := errors.Is(err, ErrFreshdeskForbidden); got != tc.want {
+				t.Errorf("errors.Is(%v, ErrFreshdeskForbidden) = %v, want %v", err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFetchFreshdeskAgents_ListsEveryAgent(t *testing.T) {
+	var requests atomic.Int32
+	stub := httptest.NewServer(freshdeskPagedHandler(150, 0, 0, &requests, freshdeskAgentRow))
+	defer stub.Close()
+
+	options := fetchFreshdeskAgents(context.Background(), freshdeskTestConfig(stub.URL))
+	if len(options) != 150 {
+		t.Fatalf("got %d agent options, want 150", len(options))
+	}
+	if got := options[149].(map[string]interface{})["name"]; got != "agent 150" {
+		t.Errorf("last option name = %v, want agent 150", got)
+	}
+}
+
+// The dropdown is all or nothing, because a partial list looks complete.
+func TestFetchFreshdeskAgents_MidPagingFailureOffersNoOptions(t *testing.T) {
+	var requests atomic.Int32
+	stub := httptest.NewServer(freshdeskPagedHandler(150, 2, http.StatusInternalServerError, &requests, freshdeskAgentRow))
+	defer stub.Close()
+
+	if options := fetchFreshdeskAgents(context.Background(), freshdeskTestConfig(stub.URL)); len(options) != 0 {
+		t.Errorf("got %d options, want none", len(options))
+	}
+}
+
+// Names resolve row by row, so a failed later page must not cost the agents
+// already read. Agent 150 is on the failed page and keeps its raw id.
+func TestFreshdeskAssigneeNames_MidPagingFailureKeepsPagesAlreadyRead(t *testing.T) {
+	var requests atomic.Int32
+	stub := httptest.NewServer(freshdeskPagedHandler(150, 2, http.StatusInternalServerError, &requests, freshdeskAgentRow))
+	defer stub.Close()
+
+	onFirstPage, onFailedPage := int64(7), int64(150)
+	names := freshdeskResolveAssigneeNames(context.Background(), freshdeskTestConfig(stub.URL), []freshdeskTicket{
+		{ResponderID: &onFirstPage}, {ResponderID: &onFailedPage},
+	})
+	if got := names[onFirstPage]; got != "agent 7" {
+		t.Errorf("first-page agent = %q, want agent 7", got)
+	}
+	if _, ok := names[onFailedPage]; ok {
+		t.Errorf("agent on the failed page resolved to %q, want no entry", names[onFailedPage])
+	}
+}
+
+func TestFreshdeskService_Get_ResolvesAgentPastFirstPage(t *testing.T) {
+	var requests atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v2/tickets/42", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id":42,"subject":"S","status":2,"priority":1,"responder_id":150}`))
+	})
+	mux.HandleFunc("/api/v2/agents", freshdeskPagedHandler(150, 0, 0, &requests, freshdeskAgentRow))
+	stub := httptest.NewServer(mux)
+	defer stub.Close()
+
+	got, err := (&FreshdeskService{}).Get(freshdeskTestCtx(), freshdeskTestConfig(stub.URL), "42")
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	if got.Assignee != "agent 150" {
+		t.Errorf("Assignee = %q, want agent 150", got.Assignee)
+	}
+}
+
+// freshdeskSearchHandler serves total tickets, ids 1..total, in the fixed
+// 30-row pages of /search/tickets. It answers 500 on failPage (0 never fails).
+func freshdeskSearchHandler(total, failPage int, pages *[]int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		*pages = append(*pages, page)
+		if page == failPage {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		results := []map[string]any{}
+		for id := (page-1)*freshdeskSearchPageSize + 1; id <= min(page*freshdeskSearchPageSize, total); id++ {
+			results = append(results, map[string]any{"id": id, "subject": "S", "status": 2, "priority": 1})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"total": total, "results": results})
+	}
+}
+
+func TestFreshdeskService_List_SearchReturnsTheRequestedWindow(t *testing.T) {
+	cases := map[string]struct {
+		total, offset, limit int
+		wantFirst, wantLast  int
+		wantPages            []int
+		wantHasMore          bool
+	}{
+		"first window":                      {total: 49, offset: 0, limit: 25, wantFirst: 1, wantLast: 25, wantPages: []int{1}, wantHasMore: true},
+		"second window keeps rows 26 to 30": {total: 60, offset: 25, limit: 25, wantFirst: 26, wantLast: 50, wantPages: []int{1, 2}, wantHasMore: true},
+		"last window stops at the total":    {total: 49, offset: 25, limit: 25, wantFirst: 26, wantLast: 49, wantPages: []int{1, 2}, wantHasMore: false},
+		"aligned window reads one page":     {total: 90, offset: 30, limit: 30, wantFirst: 31, wantLast: 60, wantPages: []int{2}, wantHasMore: true},
+		"limit above the page size":         {total: 500, offset: 15, limit: 100, wantFirst: 16, wantLast: 115, wantPages: []int{1, 2, 3, 4}, wantHasMore: true},
+		"no more past the 300 ceiling":      {total: 500, offset: 290, limit: 25, wantFirst: 291, wantLast: 300, wantPages: []int{10}, wantHasMore: false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var pages []int
+			stub := httptest.NewServer(freshdeskSearchHandler(tc.total, 0, &pages))
+			defer stub.Close()
+
+			res, err := (&FreshdeskService{}).List(freshdeskTestCtx(), freshdeskTestConfig(stub.URL), models.ListParams{
+				Status: "open", Limit: tc.limit, Offset: tc.offset,
+			})
+			if err != nil {
+				t.Fatalf("List() error = %v", err)
+			}
+			if first := res.Tickets[0].TicketID; first != strconv.Itoa(tc.wantFirst) {
+				t.Errorf("first ticket = %s, want %d", first, tc.wantFirst)
+			}
+			if last := res.Tickets[len(res.Tickets)-1].TicketID; last != strconv.Itoa(tc.wantLast) {
+				t.Errorf("last ticket = %s, want %d", last, tc.wantLast)
+			}
+			if fmt.Sprint(pages) != fmt.Sprint(tc.wantPages) {
+				t.Errorf("pages read = %v, want %v", pages, tc.wantPages)
+			}
+			if res.HasMore != tc.wantHasMore {
+				t.Errorf("HasMore = %v, want %v", res.HasMore, tc.wantHasMore)
+			}
+			if res.Total != tc.total {
+				t.Errorf("Total = %d, want %d", res.Total, tc.total)
+			}
+		})
+	}
+}
+
+// Walking by offset+len must visit every row once, the way Nubi pages.
+func TestFreshdeskService_List_SearchWalkSeesEveryTicketOnce(t *testing.T) {
+	var pages []int
+	stub := httptest.NewServer(freshdeskSearchHandler(100, 0, &pages))
+	defer stub.Close()
+
+	seen := map[string]int{}
+	for offset := 0; ; {
+		res, err := (&FreshdeskService{}).List(freshdeskTestCtx(), freshdeskTestConfig(stub.URL), models.ListParams{
+			Status: "open", Limit: 25, Offset: offset,
+		})
+		if err != nil {
+			t.Fatalf("List(offset=%d) error = %v", offset, err)
+		}
+		for _, ticket := range res.Tickets {
+			seen[ticket.TicketID]++
+		}
+		offset += len(res.Tickets)
+		if !res.HasMore {
+			break
+		}
+	}
+	if len(seen) != 100 {
+		t.Errorf("saw %d distinct tickets, want 100", len(seen))
+	}
+	for id, n := range seen {
+		if n != 1 {
+			t.Errorf("ticket %s seen %d times", id, n)
+		}
+	}
+}
+
+func TestFreshdeskService_List_SearchMidWindowFailureFailsTheCall(t *testing.T) {
+	var pages []int
+	stub := httptest.NewServer(freshdeskSearchHandler(60, 2, &pages))
+	defer stub.Close()
+
+	res, err := (&FreshdeskService{}).List(freshdeskTestCtx(), freshdeskTestConfig(stub.URL), models.ListParams{
+		Status: "open", Limit: 25, Offset: 25,
+	})
+	if err == nil {
+		t.Fatalf("expected an error when page 2 fails, got %+v", res)
+	}
+}
+
+// Past page 10 the search has nothing to serve, so the caller is told why
+// instead of seeing an empty result it would read as the end of the list.
+func TestFreshdeskService_List_SearchPastTheCeilingExplains(t *testing.T) {
+	var pages []int
+	stub := httptest.NewServer(freshdeskSearchHandler(500, 0, &pages))
+	defer stub.Close()
+
+	_, err := (&FreshdeskService{}).List(freshdeskTestCtx(), freshdeskTestConfig(stub.URL), models.ListParams{
+		Status: "open", Limit: 25, Offset: 300,
+	})
+	if err == nil || !strings.Contains(err.Error(), "narrow the filters") {
+		t.Fatalf("error = %v, want a message to narrow the filters", err)
+	}
+	if len(pages) != 0 {
+		t.Errorf("pages read = %v, want none", pages)
+	}
+}
+
+func TestFreshdeskService_List_ViaTicketsReportsMore(t *testing.T) {
+	cases := map[string]struct {
+		rows        int
+		wantHasMore bool
+	}{
+		"full page":  {rows: 2, wantHasMore: true},
+		"short page": {rows: 1, wantHasMore: false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				rows := []map[string]any{}
+				for i := 1; i <= tc.rows; i++ {
+					rows = append(rows, map[string]any{"id": i, "subject": "S", "status": 2, "priority": 1})
+				}
+				_ = json.NewEncoder(w).Encode(rows)
+			}))
+			defer stub.Close()
+
+			res, err := (&FreshdeskService{}).List(freshdeskTestCtx(), freshdeskTestConfig(stub.URL), models.ListParams{Limit: 2})
+			if err != nil {
+				t.Fatalf("List() error = %v", err)
+			}
+			if res.HasMore != tc.wantHasMore {
+				t.Errorf("HasMore = %v, want %v", res.HasMore, tc.wantHasMore)
+			}
+			if res.Total != 0 {
+				t.Errorf("Total = %d, want 0: /tickets has no count", res.Total)
+			}
+		})
 	}
 }

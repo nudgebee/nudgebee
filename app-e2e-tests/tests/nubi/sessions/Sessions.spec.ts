@@ -23,7 +23,7 @@ import {
 test.describe("Nubi Sessions Tab", () => {
   test(
     "Nubi Sessions sanity - open b-Cortex, select the Sessions tab, verify the recent-activity header, the last-five description and the Session type toggle with All checked",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(150000);
       const locators = await openSessionsTab(page);
@@ -41,7 +41,7 @@ test.describe("Nubi Sessions Tab", () => {
 
   test(
     "Nubi Sessions sanity - open the Sessions tab, verify the list is capped at five rows and every row carries a title, a type chip, a working-memory count and the View and Delete controls",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(150000);
       const locators = await openSessionsTab(page);
@@ -73,7 +73,7 @@ test.describe("Nubi Sessions Tab", () => {
 
   test(
     "Nubi Sessions - click View on the first session, verify the Working memory panel opens and lists exactly as many entries as the row's working-memory count",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openSessionsTab(page);
@@ -98,7 +98,7 @@ test.describe("Nubi Sessions Tab", () => {
 
   test(
     "Nubi Sessions - expand a session and click Hide, verify the Working memory panel closes and the control returns to View",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openSessionsTab(page);
@@ -120,7 +120,7 @@ test.describe("Nubi Sessions Tab", () => {
 
   test(
     "Nubi Sessions - expand one session then expand a second, verify the first collapses so only one Working memory panel is open",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openSessionsTab(page);
@@ -144,7 +144,7 @@ test.describe("Nubi Sessions Tab", () => {
 
   test(
     "Nubi Sessions - select the Investigation type filter, verify Investigation is the only checked option and All, General and Automation read unchecked",
-    { tag: ["@dev", "@regression", "@functional", "@search"] },
+    { tag: ["@dev", "@test", "@regression", "@functional", "@search"] },
     async ({ page }) => {
       test.setTimeout(150000);
       const locators = await openSessionsTab(page);
@@ -163,7 +163,7 @@ test.describe("Nubi Sessions Tab", () => {
 
   test(
     "Nubi Sessions - filter by General, Investigation and Automation in turn, verify each list keeps only that type and stays capped at five, or shows the no-sessions empty state when that type has none",
-    { tag: ["@dev", "@regression", "@search"] },
+    { tag: ["@dev", "@test", "@regression", "@search"] },
     async ({ page }) => {
       test.setTimeout(240000);
       const locators = await openSessionsTab(page);
@@ -199,7 +199,7 @@ test.describe("Nubi Sessions Tab", () => {
 
   test(
     "Nubi Sessions - filter to a single type and switch back to All, verify the recent-activity list returns unchanged and All is the checked option",
-    { tag: ["@dev", "@regression", "@search"] },
+    { tag: ["@dev", "@test", "@regression", "@search"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openSessionsTab(page);
@@ -228,8 +228,8 @@ test.describe("Nubi Sessions Tab", () => {
   );
 
   test(
-    "Nubi Sessions - expand a session, switch to the Patterns tab and back to Sessions, verify the list reloads with every session collapsed",
-    { tag: ["@dev", "@regression", "@functional"] },
+    "Nubi Sessions - expand a session, leave the Sessions view and come back, verify the list reloads with every session collapsed",
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openSessionsTab(page);
@@ -238,7 +238,7 @@ test.describe("Nubi Sessions Tab", () => {
       await locators.viewToggles.first().click();
       await expect(locators.workingMemoryHeading).toHaveCount(1, { timeout: 20000 });
 
-      await remountSessionsTab(locators);
+      await remountSessionsTab(page, locators);
 
       // expandedId lives in the tab's own state, so leaving the tab has to drop it —
       // a panel still open here would mean the row list came back stale. The row count

@@ -17,6 +17,8 @@ import k8sApi from '@api1/kubernetes';
 import PropTypes from 'prop-types';
 import buttonConfiguration from '@lib/buttonConfiguration';
 import ActionButtons from './AutoOptimizeActionButtons';
+import { getCronError, normalizeCron } from './cronValidation';
+import { getMaxChangeError, getMinChangeError } from './thresholdValidation';
 import NotificationForm from './AutoOptimizeNotificationForm';
 import { ds } from 'src/utils/colors';
 import RunbookTargetResource from '@components/runbooks/RunbookTargetResource';
@@ -25,6 +27,8 @@ import { infoIcon } from '@assets';
 import TicketFormSection from '@components/tickets/TicketFormSection';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { autoOptimizeNotice } from '@components/optimise-new/applyReadiness';
+import { getEndDateError } from './endDateValidation';
+import { goLiveNotice, isDryRun, needsApproval } from '@components/autopilot/dryRunStatus';
 import { Banner } from '@ui/Banner';
 
 interface TimeHeaderProps {
@@ -118,7 +122,10 @@ const VerticalAutoOptimizeSingleConfiguration = ({
   const [isWeeklyTimeFrameOpen, setIsWeeklyTimeFrameOpen] = useState(false);
   const [selectedTimeFrame, setSelectedTimeFrame] = useState<string>('Cron Expression');
   const [cronExpression, setCronExpression] = useState(autoOptimizeData?.schedule_time || '');
+  const [showCronError, setShowCronError] = useState(false);
+  const cronError = getCronError(cronExpression);
   const [scheduleHours, setScheduleHours] = useState<string[]>([]);
+  const [endDateError, setEndDateError] = useState('');
   const [scheduleDays, setScheduleDays] = useState<string[]>([]);
   const [algo, setAlgo] = useState(autoOptimizeData?.rule?.cpu?.algo ?? 'NBALGO');
   const [buffer, setBuffer] = useState(autoOptimizeData?.rule?.cpu?.buffer_pct ?? 0);
@@ -144,8 +151,8 @@ const VerticalAutoOptimizeSingleConfiguration = ({
     startDate: autoOptimizeData?.start_at ? dayjs(autoOptimizeData?.start_at) : dayjs(),
     endDate: autoOptimizeData?.end_at ? dayjs(autoOptimizeData?.end_at) : null,
   });
-  const [dryRunData, setDryRunData] = useState(autoOptimizeData?.status === 'Dryrun');
-  const [requireApproval, setRequireApproval] = useState(autoOptimizeData?.attributes?.require_approval ?? false);
+  const [dryRunData, setDryRunData] = useState(isDryRun(autoOptimizeData));
+  const [requireApproval, setRequireApproval] = useState(needsApproval(autoOptimizeData));
   const [githubRepoName, setGithubRepoName] = useState(autoOptimizeData?.attributes?.git_ops_config?.repository_name ?? '');
   const [notificationData, setNotificationData] = useState({
     email: autoOptimizeData?.notification?.email?.enabled || false,
@@ -187,6 +194,13 @@ const VerticalAutoOptimizeSingleConfiguration = ({
   const [maxCPU, setMaxCPU] = useState(autoOptimizeData?.rule?.cpu?.trigger?.max_change_pct ?? 100);
   const [minMemory, setMinMemory] = useState(autoOptimizeData?.rule?.memory?.trigger?.change_pct ?? 10);
   const [maxMemory, setMaxMemory] = useState(autoOptimizeData?.rule?.memory?.trigger?.max_change_pct ?? 100);
+  const [showThresholdErrors, setShowThresholdErrors] = useState(false);
+  const thresholdErrors = {
+    minCPU: getMinChangeError('CPU', minCPU),
+    maxCPU: getMaxChangeError('CPU', maxCPU, minCPU),
+    minMemory: getMinChangeError('Memory', minMemory),
+    maxMemory: getMaxChangeError('Memory', maxMemory, minMemory),
+  };
   const [raisePullRequest, setRaisePullRequest] = useState(autoOptimizeData?.attributes?.git_ops_config?.enabled || false);
   // Zero-downtime in-place apply (KEP-1287). in_place governs direct (deploy)
   // apply; resizePolicyMode is written into the PR (GitOps). Both take effect
@@ -770,6 +784,19 @@ const VerticalAutoOptimizeSingleConfiguration = ({
   };
 
   const handleCreateAutoPilotRule = () => {
+    const endError = getEndDateError(selectedDate?.endDate, selectedDate?.startDate, autoOptimizeData?.id ? autoOptimizeData?.end_at : null);
+    setEndDateError(endError);
+    if (endError) {
+      snackbar.error(endError);
+      return;
+    }
+
+    setShowCronError(true);
+    if (cronError) {
+      snackbar.error(cronError);
+      return;
+    }
+
     if (!validateAutoPilotRequest()) {
       return;
     }
@@ -781,34 +808,16 @@ const VerticalAutoOptimizeSingleConfiguration = ({
       }
     }
 
-    if (!minMemory) {
-      snackbar.error('Minimum Memory cannot be empty!');
-      return;
-    }
-    if (!minCPU) {
-      snackbar.error('Minimum CPU cannot be empty!');
-      return;
-    }
-    if (maxMemory < minMemory) {
-      snackbar.error('Maximum Memory cannot be less than Minimum Memory');
-      return;
-    }
-    if (maxCPU < minCPU) {
-      snackbar.error('Maximum CPU cannot be less than Minimum CPU');
+    setShowThresholdErrors(true);
+    const thresholdError = Object.values(thresholdErrors).find(Boolean);
+    if (thresholdError) {
+      snackbar.error(thresholdError);
       return;
     }
 
     if (selectedApplications?.length == 0) {
       snackbar.error('Please select Namespace & Application');
       return;
-    }
-
-    if (cronExpression) {
-      const cronExpressionArray = cronExpression.split(' ');
-      if (cronExpressionArray.length !== 5) {
-        snackbar.error('Invalid cron expression');
-        return;
-      }
     }
 
     if (setIsLoading) {
@@ -839,7 +848,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
         in_place: inPlace,
       },
       schedule: {
-        frequency: cronExpression == '' ? '0 * * * *' : cronExpression,
+        frequency: normalizeCron(cronExpression) || '0 * * * *',
         start_date: cleanupDateFormat(selectedDate?.startDate?.toISOString() ?? new Date()),
         end_date: cleanupDateFormat(selectedDate?.endDate?.toISOString() ?? null),
       },
@@ -1007,12 +1016,15 @@ const VerticalAutoOptimizeSingleConfiguration = ({
         startDate: date,
       }));
     } else if (type == 'end') {
+      setEndDateError('');
       setSelectedDate((prevState) => ({
         startDate: prevState.startDate,
         endDate: date,
       }));
     }
   };
+
+  const afterGoLive = goLiveNotice({ ...autoOptimizeData, status: 'Active', attributes: { require_approval: requireApproval } });
 
   const handleChildComponentChange = (value: any, type: string) => {
     switch (type) {
@@ -1164,6 +1176,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
                           suffix='%'
                           size='sm'
                           value={isNaN(minCPU) ? '' : String(minCPU)}
+                          error={showThresholdErrors ? thresholdErrors.minCPU : undefined}
                           type='number'
                           onChange={(value) => {
                             if (value != null && value != undefined && !isNaN(Number(value))) {
@@ -1190,6 +1203,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
                           suffix='%'
                           size='sm'
                           value={isNaN(maxCPU) ? '' : String(maxCPU)}
+                          error={showThresholdErrors ? thresholdErrors.maxCPU : undefined}
                           type='number'
                           onChange={(value) => {
                             if (value != null && value != undefined && !isNaN(Number(value))) {
@@ -1232,6 +1246,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
                           suffix='%'
                           size='sm'
                           value={isNaN(minMemory) ? '' : String(minMemory)}
+                          error={showThresholdErrors ? thresholdErrors.minMemory : undefined}
                           type='number'
                           onChange={(value) => {
                             if (value != null && value != undefined && !isNaN(Number(value))) {
@@ -1258,6 +1273,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
                           suffix='%'
                           size='sm'
                           value={isNaN(maxMemory) ? '' : String(maxMemory)}
+                          error={showThresholdErrors ? thresholdErrors.maxMemory : undefined}
                           type='number'
                           onChange={(value) => {
                             if (value != null && value != undefined) {
@@ -1313,25 +1329,33 @@ const VerticalAutoOptimizeSingleConfiguration = ({
           <Box>
             <TimeHeader title='Cron Expression' subtitle='Leave empty to run every hour.' />
             <Box sx={{ width: ds.space.mul(0, 75) }}>
-              <Input size='sm' value={cronExpression} name='updateCron' onChange={updateCronJob} disabled={reviewAutoOptimize} />
+              <Input
+                size='sm'
+                value={cronExpression}
+                name='updateCron'
+                onChange={updateCronJob}
+                error={showCronError ? cronError : undefined}
+                disabled={reviewAutoOptimize}
+              />
             </Box>
           </Box>
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[5], marginTop: ds.space.mul(0, 5) }}>
             {isDailyTimeFrameOpen && (
               <Box>
                 <TimeHeader title='Daily' subtitle=' Actions can be scheduled for one or more hours each day' />
-                <ToggleGroup
-                  selection='multiple'
-                  size='sm'
-                  ariaLabel='Daily hours'
-                  value={scheduleHours}
-                  onChange={handleScheduleHours}
-                  options={buttonConfiguration.timeButtonConfigs.daily.map((b) => ({
-                    value: b.id,
-                    label: b.label,
-                    disabled: reviewAutoOptimize,
-                  }))}
-                />
+                <Box sx={{ width: ds.space.mul(0, 115) }}>
+                  <Select
+                    id='auto-optimize-schedule-hours'
+                    multiple
+                    size='sm'
+                    popoverWidth={ds.space.mul(0, 130)}
+                    placeholder='Select hours'
+                    value={scheduleHours}
+                    onChange={handleScheduleHours}
+                    options={buttonConfiguration.timeButtonConfigs.daily.map((b) => ({ value: b.id, label: b.label }))}
+                    disabled={reviewAutoOptimize}
+                  />
+                </Box>
               </Box>
             )}
             {isWeeklyTimeFrameOpen && (
@@ -1373,6 +1397,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
                   label='End Date'
                   value={selectedDate?.endDate}
                   onChange={(next: Dayjs | null) => handleStartDateEndDate('end', next)}
+                  error={endDateError}
                   views={['day', 'hours', 'minutes']}
                   minDate={dayjs(new Date())}
                   minDateTime={undefined}
@@ -1490,7 +1515,12 @@ const VerticalAutoOptimizeSingleConfiguration = ({
             <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[3] }}>
               <Switch
                 checked={dryRunData}
-                onChange={(event) => setDryRunData(event.target.checked)}
+                onChange={(event) => {
+                  setDryRunData(event.target.checked);
+                  if (event.target.checked) {
+                    setRequireApproval(false);
+                  }
+                }}
                 name='dryRun'
                 size='md'
                 disabled={reviewAutoOptimize}
@@ -1501,6 +1531,9 @@ const VerticalAutoOptimizeSingleConfiguration = ({
             <Typography sx={{ color: ds.gray[400], fontSize: 'var(--ds-text-small)', fontWeight: ds.weight.regular }}>
               Instead of applying Recommendations, Log changes
             </Typography>
+            {autoOptimizeData?.status === 'Dryrun' && !dryRunData && (
+              <Banner tone={afterGoLive.tone as 'info' | 'warning'} message={afterGoLive.message} surface='section' />
+            )}
           </Box>
           <Box
             sx={{
@@ -1512,7 +1545,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
           >
             <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[3] }}>
               <Switch
-                checked={requireApproval && !dryRunData}
+                checked={requireApproval}
                 onChange={(event) => setRequireApproval(event.target.checked)}
                 name='requireApproval'
                 size='md'

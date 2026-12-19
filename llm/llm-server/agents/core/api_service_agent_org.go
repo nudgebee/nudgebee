@@ -23,6 +23,20 @@ func SetCustomAgentVisibility(context *security.RequestContext, agentId, visibil
 	if err != nil {
 		return fmt.Errorf("agent: failed to get database manager: %w", err)
 	}
+	// Widening validates the agent's tools. Resolve them from an unlocked read
+	// before the transaction opens; see prefetchAccountTools. Only for a caller
+	// the transaction will authorise: tool discovery reaches the agent's
+	// account (MCP servers, runbook-server).
+	var preAccountId string
+	var lookupTool toolLookup
+	if visibility != toolcore.VisibilityAccount {
+		if pre, err := toolcore.LoadOrgItemOwner(dbms.Db, toolcore.OrgAgentKind, agentId); err == nil && !pre.IsOrg() &&
+			toolcore.CanShareOrgItem(context, toolcore.OrgAgentKind, pre.TenantId) {
+			if tools, err := readAgentTools(dbms.Db, agentId); err == nil {
+				preAccountId, lookupTool = pre.AccountId, prefetchAccountTools(pre.AccountId, tools)
+			}
+		}
+	}
 	var owner toolcore.OrgItemOwner
 	_, err = dbms.DoInTransaction(func(tx *sqlx.Tx) (any, error) {
 		o, err := toolcore.LockOrgItemOwner(tx, toolcore.OrgAgentKind, agentId)
@@ -34,16 +48,18 @@ func SetCustomAgentVisibility(context *security.RequestContext, agentId, visibil
 			return nil, errors.New("auth: unauthorized")
 		}
 		if visibility != toolcore.VisibilityAccount && !owner.IsOrg() {
-			// Widening: its tools must work in every account.
-			var toolsJSON string
-			if err := tx.Get(&toolsJSON, `SELECT COALESCE(tools::text, '[]') FROM llm_agents WHERE id = $1::uuid`, agentId); err != nil {
-				return nil, fmt.Errorf("agent: failed to read tools: %w", err)
+			// Widening: for organisation its tools must work in every account;
+			// for selected accounts they must cover the same accounts.
+			tools, err := readAgentTools(tx, agentId)
+			if err != nil {
+				return nil, err
 			}
-			var tools []string
-			if err := common.UnmarshalJson([]byte(toolsJSON), &tools); err != nil {
-				return nil, fmt.Errorf("agent: failed to read tools: %w", err)
+			lookup := lookupTool
+			if lookup == nil || owner.AccountId != preAccountId {
+				// The agent moved between the read and the lock: rare, so look up directly.
+				lookup = directToolLookup(owner.AccountId)
 			}
-			if _, err := validateOrgAgentTools(tx, owner.TenantId, owner.AccountId, owner.Name, tools); err != nil {
+			if _, err := validateOrgAgentTools(tx, lookup, owner.TenantId, owner.AccountId, owner.Name, tools, visibility, accountIds); err != nil {
 				return nil, err
 			}
 		}
@@ -54,6 +70,54 @@ func SetCustomAgentVisibility(context *security.RequestContext, agentId, visibil
 	}
 	invalidateOrgAgentCaches(owner.TenantId, append([]string{owner.AccountId, targetAccountId}, accountIds...), owner.Name)
 	return nil
+}
+
+// readAgentTools reads the tool names of agent agentId.
+func readAgentTools(q sqlx.Queryer, agentId string) ([]string, error) {
+	var toolsJSON string
+	if err := sqlx.Get(q, &toolsJSON, `SELECT COALESCE(tools::text, '[]') FROM llm_agents WHERE id = $1::uuid`, agentId); err != nil {
+		return nil, fmt.Errorf("agent: failed to read tools: %w", err)
+	}
+	var tools []string
+	if err := common.UnmarshalJson([]byte(toolsJSON), &tools); err != nil {
+		return nil, fmt.Errorf("agent: failed to read tools: %w", err)
+	}
+	return tools, nil
+}
+
+// toolLookup resolves a tool name to the account's tool, like toolcore.GetNBTool.
+type toolLookup func(tool string) (toolcore.NBTool, bool)
+
+// directToolLookup looks each tool up when asked. Use it outside a transaction.
+func directToolLookup(accountId string) toolLookup {
+	return func(tool string) (toolcore.NBTool, bool) { return toolcore.GetNBTool(accountId, tool) }
+}
+
+// prefetchAccountTools looks up tools now, before a transaction opens, and
+// answers later lookups from the result. On a cache miss GetNBTool queries the
+// pool (and may call an MCP server), so inside a transaction it holds the
+// transaction's connection and row lock while it waits for a second
+// connection; with a capped pool, enough callers doing that at once wait on
+// each other. A tool not prefetched falls back to a direct lookup.
+func prefetchAccountTools(accountId string, tools []string) toolLookup {
+	found := make(map[string]toolcore.NBTool, len(tools))
+	looked := make(map[string]bool, len(tools))
+	for _, tool := range tools {
+		if tool == "" || looked[tool] {
+			continue
+		}
+		looked[tool] = true
+		if nbTool, ok := toolcore.GetNBTool(accountId, tool); ok {
+			found[tool] = nbTool
+		}
+	}
+	return func(tool string) (toolcore.NBTool, bool) {
+		if looked[tool] {
+			nbTool, ok := found[tool]
+			return nbTool, ok
+		}
+		return toolcore.GetNBTool(accountId, tool)
+	}
 }
 
 // SetCustomAgentAccountSwitch switches an organisation agent on or off for one

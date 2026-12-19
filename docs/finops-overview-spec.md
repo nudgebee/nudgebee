@@ -6,7 +6,7 @@
 - **v1:** first draft.
 - **Round 1 (v1):** `/challenge` **REVISE** (adversary + independent alternative). The alternative
   confirmed the core: only a server-side windows table can anchor windows to the data and give
-  the agent the same row, and it is the same shape as `spend_summary_windows_v2`. Fixes folded
+  the agent the same row, and it is the same shape as the old monthly spend view. Fixes folded
   into v2: tenant pushed into the inner scans; a completeness rule for the newest day; YTD when
   the month has no data; the agent on the existing `/rpc/query` read path with per-currency
   output; permissions decided by the engine; no change to the shared `AnchorComponent`; v1 UI
@@ -26,7 +26,7 @@
      tab's own query; a windowed view waits for a transition timestamp, which realized savings needs for
      its baseline anyway (D4).
   It also asked for one meaning of "spend" on the cloud-account card, an explicit statement that
-  `spend_summary_windows_v2` is untouched, and the agent's permission tightening called out
+  the old monthly spend view is untouched, and the agent's permission tightening called out
   (D2, D3).
 - **v3:** this document. Round 2's required changes are applied as written, except fix 3,
   where the smaller option (drop the window) replaces the larger one (new column and five
@@ -111,7 +111,7 @@
 2. **The same spend numbers are computed in five places, two ways.** Month-to-date, last month
    and projected month-end are folded client-side by the Optimize Summary rail
    (`listAccountsSpendSummary`), the Home account cards (`CLOUD_ACCOUNTS_OVERVIEW`), the cloud
-   account summary (`spend_summary_windows_v2` + `CloudCostSummary`), and the Kubernetes
+   account summary (the old monthly spend view + `CloudCostSummary`), and the Kubernetes
    cluster summary (`GET_k8_SPEND_AGGREGATES`). The app projects `MTD × days_in_month ÷
    days_elapsed` (`lib/budget.ts`); the FinOps agent projects `MTD + trailing-7-day rate ×
    days_left` (`tool_spend_forecast.go`). They disagree for every account.
@@ -152,7 +152,7 @@
   transition timestamp and a windowed Results band, and bees for safe savings, anomaly
   triage, commitment expiry, untagged spend and a weekly digest.
 - **Not touched:** trimming Summary's tiles, making Overview the default tab, the shared
-  `AnchorComponent`, `spend_summary_windows_v2` (until GA), per-resource `spend_estimated`
+  `AnchorComponent`, the old monthly spend view (until GA), per-resource `spend_estimated`
   (`api1/resources:136`), the agent's arbitrary-window `spend_summary`, AI spend.
 
 ## Decisions
@@ -172,13 +172,13 @@
 - No hash still lands on Summary (value 0); the e2e rule "Summary is the default tab" holds.
 - At GA the flag goes and the tab is always present. The GA PR moves it to the front,
   renumbers values to keep `value === index`, updates `optimiseTabOrder.test.ts`, deletes the
-  old folds and `spend_summary_windows_v2`, and is where the default-tab decision is taken.
+  old folds and the old monthly spend view, and is where the default-tab decision is taken.
 
 ### D2. `spend_windows_v2`: one row per account and billing currency
 
 New query-engine table in `api-server/services/query/metadata.go`: `Derived`, `Metastore`,
 `PermissionModule: "spend"`, `TenantIdColumnName: tenant_id`, `AccountIdColumnName:
-account_id`. No `LIMIT`: one row per (account, currency). `spend_summary_windows_v2` is not
+account_id`. No `LIMIT`: one row per (account, currency). The old monthly spend view is not
 changed *(r2)*.
 
 **Scope pushdown.** The builder pushes `tenant_id` → `tenant` and `account_id` →
@@ -233,7 +233,7 @@ grouping by it fetches heap rows. The builder adds the service CTE and `top_move
 the request references them (the `references()` pattern of `recommendation_groupings_v2`,
 `metadata.go:3687-3714`). Phase 0 consumers never reference them and keep the index-only plan;
 PR A's body carries `EXPLAIN` for both grains on the largest dev tenant. The service expression is the one
-`spend_summary_windows_v2` already filters on (`tags -> 'nb_service_name' ->> 0`); rows with no
+the old monthly spend view already filters on (`tags -> 'nb_service_name' ->> 0`); rows with no
 service tag group under "Untagged". D9 asks for `service_rank <= 5`, so the browser receives
 the top 5 per account and adds nothing up. Without `resource_service_name` in the request, rows
 stay one per (account, currency).
@@ -256,7 +256,8 @@ everyone first. Only the new tab would sit behind a flag, and no flag is added w
   (D7). PR B1 merges only after PR A runs on prod, checked through the prod app and
   recorded in the PR body. If api-server is ever rolled back past PR A, the flag is turned on
   for affected tenants until it is redeployed (if approved). The off switch, the old folds and
-  `spend_summary_windows_v2` are deleted one release after PR B1 is on prod. Nothing keys on
+  the old monthly spend view are deleted on main once PR B1 is merged; a promotion carries both
+  to prod together. Nothing keys on
   error text, and a missing table is an error like any other.
 - **Agent path.** `doRPCQueryRequest` (`tool_event_rules.go:138`) is the existing read path from
   llm-server to the query engine. A human context sends the user; a system context
@@ -433,7 +434,7 @@ Two sprints, Phase 0 first. Then stop *(v5)*.
 | 1 | **PR C, llm-server** (`feat(llm)`, D10) | `spend_forecast` on `doRPCQueryRequest` with `scope` and `by_service` *(r5)*, per-currency output and preload, prompt lines. Its only failure mode is a tool error in chat. |
 | 2 | **PR B2, app** (`feat(ui)`, Phase 1) | The new tab, gated if the owner approves a flag (D7): cards (D4), search and sidebar entries, e2e. |
 | 2 | **PR D, app** (`feat(ui)`, D9) | The table view on the tab. |
-| one release after PR B1 on prod | **cleanup** | Delete the off switch (if added), the old folds and `spend_summary_windows_v2`. |
+| after PR B1 on main | **cleanup** | Delete the off switch (if added), the old folds and the old monthly spend view. |
 
 **Tickets:** Phase 0 (PRs A and B1), the tab (PR B2), the table view (PR D), the FinOps agent
 across accounts (PR C). The agentic track (realized savings, FinOps bees) is separate, under

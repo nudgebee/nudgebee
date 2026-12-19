@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"nudgebee/services/common"
 	"nudgebee/services/config"
 	"nudgebee/services/security"
@@ -47,6 +49,12 @@ const (
 	PhaseEventResolved          Phase = "event.resolved"
 	PhaseEventClosed            Phase = "event.closed"
 )
+
+// WorkflowDeliveryIDKey carries a fresh id on every publish to the runbook
+// event exchange. runbook-server derives each run's Temporal workflow ID from
+// it, so a redelivered message cannot start a workflow twice while a re-fire of
+// the same event (same "id", new delivery) still starts a new run.
+const WorkflowDeliveryIDKey = "workflow_delivery_id"
 
 // LifecyclePhaseKey is the event-map key Emit stamps with the current phase.
 // runbook-server reads it (defaulting to event.created when absent) to match a
@@ -91,6 +99,46 @@ func hooksFor(phase Phase) []namedHandler {
 	cp := make([]namedHandler, len(hs))
 	copy(cp, hs)
 	return cp
+}
+
+// WorkflowEnricher adds fields to the payload published to workflows. It gets
+// the payload copy (never the caller's event map), so what it adds reaches
+// automations on every published phase and re-fire, and nothing else. It is
+// best-effort: on failure it leaves its fields out.
+type WorkflowEnricher func(ctx *security.RequestContext, payload map[string]any)
+
+type namedEnricher struct {
+	name string
+	fn   WorkflowEnricher
+}
+
+var enrichers []namedEnricher
+
+// RegisterWorkflowEnricher adds an enricher, run in registration order on every
+// workflow publish. Call from package init(); this package stays a leaf, so the
+// enricher lives with the data it reads.
+func RegisterWorkflowEnricher(name string, fn WorkflowEnricher) {
+	mu.Lock()
+	defer mu.Unlock()
+	enrichers = append(enrichers, namedEnricher{name: name, fn: fn})
+}
+
+func enrichWorkflowPayload(ctx *security.RequestContext, payload map[string]any) {
+	mu.RLock()
+	es := make([]namedEnricher, len(enrichers))
+	copy(es, enrichers)
+	mu.RUnlock()
+	for _, e := range es {
+		func() {
+			// A broken enricher must not cost the publish.
+			defer func() {
+				if r := recover(); r != nil {
+					ctx.GetLogger().Error("lifecycle: workflow enricher panicked", "enricher", e.name, "panic", r)
+				}
+			}()
+			e.fn(ctx, payload)
+		}()
+	}
 }
 
 // workflowEligiblePhases are the phases published to the runbook event exchange
@@ -167,7 +215,7 @@ func SilencedByTriage(nbStatus string) bool {
 	return strings.EqualFold(nbStatus, "SUPPRESSED") || strings.EqualFold(nbStatus, "DROPPED")
 }
 
-// publishToWorkflows mirrors the legacy workflow.ProcessEvent publish: it skips
+// publishToWorkflows is the only publisher to the runbook event exchange: it skips
 // events triage silenced and strips evidences (multi-MB, not needed for matching;
 // runbook-server refetches the full event from DB if a workflow needs them),
 // then publishes to the runbook event exchange.
@@ -187,21 +235,33 @@ func publishToWorkflows(ctx *security.RequestContext, phase Phase, event map[str
 		return
 	}
 
-	lightweight := make(map[string]any, len(event))
+	payload := workflowPayload(event)
+	enrichWorkflowPayload(ctx, payload)
+	if err := common.MqPublish(
+		config.Config.RabbitMqRunbookEventExchange,
+		config.Config.RabbitMqRunbookEventRoutingKey,
+		payload,
+		common.MqPublishWithExpiration(2*time.Hour),
+		// runbook-server's queue is durable; a persistent message is what
+		// survives a broker restart while it waits there.
+		common.MqPublishWithPersistentDelivery(),
+		common.MqPublishWithContext(ctx.GetContext()),
+	); err != nil {
+		ctx.GetLogger().Error("lifecycle: failed to publish event to workflow exchange", "phase", string(phase), "error", err)
+	}
+}
+
+// workflowPayload is the message published for workflow matching: the event
+// without its evidences (multi-MB, not needed for matching) plus a delivery id
+// unique to this publish.
+func workflowPayload(event map[string]any) map[string]any {
+	lightweight := make(map[string]any, len(event)+1)
 	for k, v := range event {
 		if k == "evidences" {
 			continue
 		}
 		lightweight[k] = v
 	}
-
-	if err := common.MqPublish(
-		config.Config.RabbitMqRunbookEventExchange,
-		config.Config.RabbitMqRunbookEventRoutingKey,
-		lightweight,
-		common.MqPublishWithExpiration(2*time.Hour),
-		common.MqPublishWithContext(ctx.GetContext()),
-	); err != nil {
-		ctx.GetLogger().Error("lifecycle: failed to publish event to workflow exchange", "phase", string(phase), "error", err)
-	}
+	lightweight[WorkflowDeliveryIDKey] = uuid.NewString()
+	return lightweight
 }

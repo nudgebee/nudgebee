@@ -163,9 +163,9 @@ def page_rows(client, collection_name: str) -> List[Dict[str, Any]]:
 
 def run(client) -> Dict[str, int]:
     from rag.core.documents.kb_capability_backfill import _pending_knowledgebases
-    from rag.core.utils.db_query import upsert_kb_document_labels
+    from rag.core.utils.db_query import get_db_now, upsert_kb_document_labels
 
-    summary = {"collections_scanned": 0, "pages_seen": 0, "rows_inserted": 0, "errors": 0}
+    summary = {"collections_scanned": 0, "pages_seen": 0, "rows_inserted": 0, "stale_rows_dropped": 0, "errors": 0}
     try:
         collections = _pending_knowledgebases()
     except Exception:
@@ -178,6 +178,12 @@ def run(client) -> Dict[str, int]:
         logger.exception("kb_document_seed: could not list the Qdrant collections, aborting this run")
         summary["errors"] += 1
         return summary
+    try:
+        started_at = get_db_now()
+    except Exception:
+        # Without a start time the stale-row delete cannot tell a fresh row from an old one, so it is skipped.
+        logger.exception("kb_document_seed: could not read the database time; stale rows are not dropped this run")
+        started_at = None
     for kb in collections:
         summary["collections_scanned"] += 1
         try:
@@ -187,6 +193,8 @@ def run(client) -> Dict[str, int]:
             summary["pages_seen"] += len(rows)
             for start in range(0, len(rows), INSERT_BATCH):
                 summary["rows_inserted"] += upsert_kb_document_labels(rows[start : start + INSERT_BATCH])
+            if started_at is not None:
+                summary["stale_rows_dropped"] += drop_stale_sys_id_rows(kb.name, rows, started_at)
         except Exception:
             summary["errors"] += 1
             logger.exception("kb_document_seed: %s failed", kb.name)
@@ -268,6 +276,25 @@ def rekey_servicenow_marks(client) -> int:
     changed = rekey_kb_document_marks(pairs)
     logger.info("kb_document_seed: moved %d ServiceNow marks to KB numbers (%d found)", changed, len(pairs))
     return changed
+
+
+_KB_NUMBER_KEY = re.compile(r"[|]KB[^|]*$")
+
+
+def drop_stale_sys_id_rows(collection_name: str, rows: List[Dict[str, Any]], started_at) -> int:
+    """Delete the collection's label rows still keyed by ServiceNow sys_id that the seed did not just write.
+
+    Called after the rows are written, so a page that is still live keeps its row and only the
+    dead duplicates go. It acts only when the seed wrote KB-number keys for the collection (a
+    ServiceNow KB) and never on an empty read, so an unreadable index cannot clear the rows. A row written
+    since ``started_at`` (by the refresh after an ingest, while this run was scanning) is left for the next run.
+    """
+    live = [row["document_key"] for row in rows]
+    if not any(_KB_NUMBER_KEY.search(key) for key in live):
+        return 0
+    from rag.core.utils.db_query import delete_stale_sys_id_kb_documents
+
+    return delete_stale_sys_id_kb_documents(collection_name, live, started_at)
 
 
 def start_background() -> threading.Thread:

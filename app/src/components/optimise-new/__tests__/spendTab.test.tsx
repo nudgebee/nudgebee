@@ -10,6 +10,7 @@ import {
   buildTableBlocks,
   dailySeries,
   flaggedOutsideTop,
+  formatChangePct,
   matchesSearch,
   sortTableRows,
   topMovers,
@@ -220,6 +221,16 @@ describe('Spend tab model', () => {
   });
 });
 
+describe('formatChangePct', () => {
+  it('prints the size of a change, and caps it past 999%', () => {
+    expect(formatChangePct(-47.8)).toBe('47.8%');
+    expect(formatChangePct(999)).toBe('999.0%');
+    expect(formatChangePct(999.1)).toBe('>999%');
+    expect(formatChangePct(-2000552.83)).toBe('>999%');
+    expect(formatChangePct(12, String)).toBe('12%');
+  });
+});
+
 describe('Spend table view model', () => {
   const acct = (overrides: Partial<AccountRow>): AccountRow => ({
     accountId: 'aws-a',
@@ -299,6 +310,22 @@ describe('Spend table view model', () => {
     expect(matchesSearch(block.rows[0], 'prod', services)).toBe(true);
     expect(matchesSearch(block.rows[0], 'rds', services)).toBe(true);
     expect(matchesSearch(block.rows[0], 'lambda', services)).toBe(false);
+  });
+
+  it('matches a service by the name the screen shows: a cluster’s untagged spend is Node cost', () => {
+    const [block] = buildTableBlocks(
+      [w({ accountId: 'k8s-a' }), w({ accountId: 'aws-a' })],
+      [acct({ accountId: 'k8s-a', name: 'cluster-a', provider: 'kubernetes' }), acct({ accountId: 'aws-a', name: 'aws-a' })],
+      []
+    );
+    const cluster = block.rows.find((r) => r.accountId === 'k8s-a')!;
+    const aws = block.rows.find((r) => r.accountId === 'aws-a')!;
+    const services = [m({ accountId: 'k8s-a', service: 'Untagged' }), m({ accountId: 'aws-a', service: 'Untagged' })];
+    expect(matchesSearch(cluster, 'Node cost', services)).toBe(true);
+    expect(matchesSearch(aws, 'Node cost', services)).toBe(false);
+    // A cloud account's untagged spend is still shown, and found, as Untagged.
+    expect(matchesSearch(aws, 'untagged', services)).toBe(true);
+    expect(matchesSearch(cluster, 'no-such-name', services)).toBe(false);
   });
 });
 
@@ -399,6 +426,37 @@ describe('Spend tab', () => {
     expect(table.getByText('Spend up 50% vs 1–24 Sep')).toBeInTheDocument();
     expect(windows).toHaveBeenCalledWith({ accountIds: ['aws-a', 'k8s-b'], withYtd: true, month: null });
     expect(document.getElementById('spend-band')).toBeNull();
+  });
+
+  it('caps the change against a near-zero baseline in both views and the headline', async () => {
+    windows.mockResolvedValue([w({ mtdSpend: 1677.78, lmSamePeriodSpend: 0.0838617, lmFullSpend: 1, changeVsSamePeriodPct: 2000552.83 })]);
+    render(<SpendView />);
+    const cards = await waitFor(() => {
+      const el = document.getElementById('spend-accounts-table');
+      expect(el).not.toBeNull();
+      return within(el as HTMLElement);
+    });
+    expect(await cards.findByText('▲ >999%')).toBeInTheDocument();
+    expect(within(document.getElementById('spend-band') as HTMLElement).getByText('>999%')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Table'));
+    const table = await waitFor(() => {
+      const el = document.getElementById('spend-table-USD');
+      expect(el).not.toBeNull();
+      return within(el as HTMLElement);
+    });
+    expect(await table.findByText('▲ >999%')).toBeInTheDocument();
+    expect(table.getByText(/^Spend up >999% vs/)).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/2000552/);
+  });
+
+  it("names a cluster's rising untagged spend Node cost in Needs action, as the Cards view does", async () => {
+    windows.mockResolvedValue([w({ accountId: 'k8s-b', mtdSpend: 1500, lmSamePeriodSpend: 1000, changeVsSamePeriodPct: 50 })]);
+    render(<SpendView />);
+    fireEvent.click(await screen.findByText('Table'));
+    await waitFor(() => expect(document.getElementById('spend-table-USD')).not.toBeNull());
+    const table = within(document.getElementById('spend-table-USD') as HTMLElement);
+    expect(await table.findByText('Node cost up $96 vs 1–24 Sep')).toBeInTheDocument();
+    expect(table.queryByText(/Untagged/)).toBeNull();
   });
 
   it("reuses the Table view's year to date when switching back to it", async () => {

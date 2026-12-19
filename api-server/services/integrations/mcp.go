@@ -70,6 +70,8 @@ func (m MCP) ConfigSchema() core.IntegrationSchema {
 				ShowWhen:     map[string]any{"transport": "http"},
 				RequiredWhen: map[string]any{"transport": "http"},
 				Priority:     80,
+				// Testable so an edit can't skip the scheme and host check in ValidateConfig.
+				IsTestable: true,
 			},
 			// Auth fields (direct mode)
 			"auth_type": {
@@ -172,6 +174,15 @@ func (m MCP) ConfigSchema() core.IntegrationSchema {
 				Description: "Tools on this server that change something. Nubi asks for approval before running them; every other tool runs without asking.",
 				Widget:      "mcp_write_tools",
 				Priority:    29,
+			},
+			// Whether tools the server doesn't mark read-only (readOnlyHint) ask
+			// for approval too (#43649). "true" is written when the integration
+			// is created and changed only in the MCP Servers view; hidden so a
+			// form edit sends back what is saved. No value is off, as before.
+			core.MCPWriteByDefaultField: {
+				Type:     core.ToolSchemaTypeString,
+				Hidden:   true,
+				Priority: 3,
 			},
 			// Hidden proxy_type for vm_agent mode config push
 			"proxy_type": {

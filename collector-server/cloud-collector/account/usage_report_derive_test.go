@@ -52,6 +52,11 @@ CREATE TABLE spends (
 	id uuid PRIMARY KEY, date timestamp, amount double precision, unit text, business_unit uuid, tenant uuid,
 	cloud_account uuid, cloud_resource_id uuid REFERENCES cloud_resourses (id), exclude_aggregate boolean, tags jsonb);
 CREATE UNIQUE INDEX spends_tenant_cloud_account_cloud_resource_id_date_key ON spends (tenant, cloud_account, cloud_resource_id, date);
+CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant uuid, status text, cloud_provider text);
+CREATE TABLE cloud_account_cost_report_status (
+	account_id uuid NOT NULL, tenant_id uuid NOT NULL, year integer NOT NULL, month integer NOT NULL,
+	status text NOT NULL CHECK (status IN ('ok', 'failed')), attempts integer NOT NULL DEFAULT 0, error text NULL,
+	updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (account_id, year, month));
 `
 
 func deriveTestDatabase(t *testing.T) *common.DatabaseManager {
@@ -529,8 +534,10 @@ func canonicalTags(t *testing.T, raw string) string {
 
 // The SQL derivation must produce what the Go implementation it replaced
 // produced, on current-month runs (resources derived first) and previous-month
-// runs (no resources, lines of unknown resources keep a NULL resource).
+// runs (no resources, lines of unknown resources keep a NULL resource). The
+// Go implementation kept one row per billed id, so the roll-up is off here.
 func TestDerive_MatchesGoReference(t *testing.T) {
+	withRollup(t, false)
 	for _, tc := range []struct {
 		provider      string
 		withResources bool
@@ -637,4 +644,68 @@ func TestDeriveBillingResources_ReconcilesOldExternalId(t *testing.T) {
 		usageItem("AmazonEC2", "instance", "i-new", "us-east-1", providers.UsageReportItemTypeUsage, 2),
 	}, true)
 	assert.Len(t, r.resources(t), 2)
+}
+
+// An Azure row the resource sync owns keeps its own name, type, region, service
+// and lifecycle when billing sees the same resource; billing only refreshes
+// last_seen and merges tags. A billing-owned row is still updated from billing.
+func TestDeriveBillingResources_AzureKeepsAPIOwnedRows(t *testing.T) {
+	r := newDeriveRun(t, "Azure", "sub-1")
+	apiID := "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Sql/servers/sql-1/databases/Test DB"
+	billedID := "/subscriptions/sub-1/resourcegroups/rg/providers/microsoft.web/sites/web-1"
+	apiErid := buildExternalResourceId("Azure", "sub-1", "", "", "", apiID, "")
+	billedErid := buildExternalResourceId("Azure", "sub-1", "", "", "", billedID, "")
+
+	_, err := r.dbms.Exec(`INSERT INTO cloud_resourses (id, resourse_id, arn, name, type, region, service_name, account, status, is_active, tags, meta, last_seen, external_resource_id)
+		VALUES (gen_random_uuid(), $2, $2, 'Test DB', 'databases', 'eastus', 'microsoft.sql/servers', $1, 'Deleted', false, '{"team":["data"]}',
+			'{"nb_source":"api","name":"Test DB","properties":{"collation":"SQL_Latin1_General_CP1_CI_AS"}}', '2000-01-01', $3)`,
+		r.accountId, strings.ToLower(apiID), apiErid)
+	require.NoError(t, err)
+	_, err = r.dbms.Exec(`INSERT INTO cloud_resourses (id, resourse_id, name, type, region, service_name, account, status, is_active, meta, external_resource_id)
+		VALUES (gen_random_uuid(), $2, 'old-name', 'sites', 'westus', 'microsoft.web/sites', $1, 'Active', true, '{"nb_source":"billing"}', $3)`,
+		r.accountId, billedID, billedErid)
+	require.NoError(t, err)
+
+	db := usageItem("microsoft.sql/servers", "microsoft.sql/servers/databases", strings.ToLower(apiID), "East US", providers.UsageReportItemTypeUsage, 4)
+	db.ResourceName = "test db"
+	db.ResourceTags = map[string][]string{"env": {"dev"}}
+	web := usageItem("microsoft.web/sites", "microsoft.web/sites", billedID, "eastus", providers.UsageReportItemTypeUsage, 2)
+	web.ResourceName = "web-1"
+	r.sync(t, []providers.UsageReportItem{db, web}, true)
+
+	type row struct {
+		Name        string `db:"name"`
+		Type        string `db:"type"`
+		Region      string `db:"region"`
+		ServiceName string `db:"service_name"`
+		Status      string `db:"status"`
+		IsActive    bool   `db:"is_active"`
+		Tags        string `db:"tags"`
+		Meta        string `db:"meta"`
+		Refreshed   bool   `db:"refreshed"`
+	}
+	read := func(erid string) row {
+		var rows []row
+		require.NoError(t, r.dbms.QueryAndScan(&rows, `SELECT name, type, region, service_name, status, is_active, COALESCE(tags::text, '{}') AS tags, meta::text AS meta,
+				last_seen > '2000-01-01' AS refreshed
+			FROM cloud_resourses WHERE account = $1 AND external_resource_id = $2`, r.accountId, erid))
+		require.Len(t, rows, 1)
+		return rows[0]
+	}
+
+	api := read(apiErid)
+	assert.Equal(t, "Test DB", api.Name, "billing's lowercased name must not replace the API name")
+	assert.Equal(t, "databases", api.Type)
+	assert.Equal(t, "eastus", api.Region)
+	assert.Equal(t, "microsoft.sql/servers", api.ServiceName)
+	assert.False(t, api.IsActive, "billing must not revive a row the resource sync archived")
+	assert.Equal(t, "Deleted", api.Status)
+	assert.JSONEq(t, `{"nb_source":"api","name":"Test DB","properties":{"collation":"SQL_Latin1_General_CP1_CI_AS"}}`, api.Meta)
+	assert.JSONEq(t, `{"team":["data"],"env":["dev"]}`, api.Tags, "tags still merge")
+	assert.True(t, api.Refreshed, "last_seen still advances")
+
+	billed := read(billedErid)
+	assert.Equal(t, "web-1", billed.Name, "a billing-owned row is still renamed from billing")
+	assert.Equal(t, "eastus", billed.Region)
+	assert.True(t, billed.IsActive)
 }

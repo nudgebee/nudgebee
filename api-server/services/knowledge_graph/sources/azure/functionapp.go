@@ -28,6 +28,8 @@ var azureFunctionAppSchema = core.SpecificTypeSchema{
 		{Name: "image_uri"},
 		{Name: "image_digest"},
 		{Name: "architecture_normalized"},
+		{Name: "subnet_id"},
+		{Name: "server_farm_id"},
 	},
 }
 
@@ -42,6 +44,8 @@ var azureAppServiceSchema = core.SpecificTypeSchema{
 		{Name: "kind"},
 		{Name: "default_host_name"},
 		{Name: "https_only"},
+		{Name: "subnet_id"},
+		{Name: "server_farm_id"},
 	},
 }
 
@@ -51,6 +55,8 @@ var azureLogicAppSchema = core.SpecificTypeSchema{
 	Properties: []core.PropertyDef{
 		{Name: "resource_group", Indexed: true},
 		{Name: "kind"},
+		{Name: "subnet_id"},
+		{Name: "server_farm_id"},
 	},
 }
 
@@ -91,6 +97,19 @@ func azureSiteLabel(resource *sources.CloudResourceRow) string {
 	return "AzureAppService"
 }
 
+// extractSiteMetadata records where a Microsoft.Web site runs (metaMap is its
+// `properties`): the subnet its regional VNet integration uses and its App
+// Service plan. Every app on a plan leaves through the same integration subnet,
+// so these two say which apps a private client IP could belong to.
+func (s *AzureSource) extractSiteMetadata(properties map[string]interface{}, metaMap map[string]interface{}) {
+	if id, _ := metaMap["virtualNetworkSubnetId"].(string); id != "" {
+		properties["subnet_id"] = strings.ToLower(id)
+	}
+	if id, _ := metaMap["serverFarmId"].(string); id != "" {
+		properties["server_farm_id"] = strings.ToLower(id)
+	}
+}
+
 // The inventory rows this file's resources claim: what each row's node
 // type, concrete label and metadata extraction are (see kinds.go). Only these
 // rows are claimed: anything else under Microsoft.Web or Microsoft.Logic
@@ -101,11 +120,13 @@ func init() {
 		Types:        []string{"functionapp", "functions"},
 		NodeType:     core.NodeTypeServerlessFunction,
 		SpecificType: "AzureFunctionApp",
+		Extract:      (*AzureSource).extractSiteMetadata,
 	})
 	registerKind(resourceKind{
 		Types:    []string{"sites"},
 		NodeType: core.NodeTypeServerlessFunction,
 		Label:    azureSiteLabel,
+		Extract:  (*AzureSource).extractSiteMetadata,
 	})
 	registerKind(resourceKind{
 		Types:        []string{"workflows"},

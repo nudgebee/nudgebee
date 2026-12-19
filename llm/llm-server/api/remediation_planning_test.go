@@ -396,6 +396,7 @@ func TestPlanningRequestText(t *testing.T) {
 	firing := planningRequestText(events.PlanningRequest{EventId: "e1", Kind: planTurnAuto}, nil, true)
 	assert.Contains(t, firing, "The alert is still firing. Besides the durable fix, offer a command that buys time now")
 	assert.Contains(t, firing, "Its first call may come back with that live state instead of storing the plan")
+	assert.Contains(t, firing, "When none exists, set no_mitigation in the plan to why")
 	assert.NotContains(t, planningRequestText(events.PlanningRequest{EventId: "e1", Kind: planTurnAuto}, nil, false), planningFiringText)
 	// A closed alert says closed; the firing text cannot contradict it.
 	assert.NotContains(t, planningRequestText(events.PlanningRequest{EventId: "e1", Kind: planTurnAuto}, at("2026-10-22 09:15"), true), planningFiringText)
@@ -450,7 +451,7 @@ func newPlanningFixture(t *testing.T) *planningFixture {
 	db := remediationScratchDB(t, "planning", `CREATE TABLE event_resolution (LIKE public.event_resolution INCLUDING ALL);
 		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, tenant text NOT NULL DEFAULT 'tenant-1', fingerprint text,
 			aggregation_key text DEFAULT 'agg', status text DEFAULT 'FIRING', nb_status text DEFAULT 'OPEN', starts_at timestamp, ends_at timestamp,
-			nb_status_changed_at timestamp, created_at timestamp NOT NULL DEFAULT LOCALTIMESTAMP, labels jsonb);
+			nb_status_changed_at timestamp, created_at timestamp NOT NULL DEFAULT LOCALTIMESTAMP, labels jsonb, finding_type text);
 		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant text);
 		CREATE TABLE feature_flag (feature_id text, tenant_id text, account_id uuid, status text);
 		INSERT INTO feature_flag VALUES ('`+events.RemediationLoopFeature+`', 'tenant-1', NULL, 'enabled');
@@ -1478,7 +1479,7 @@ func TestSourceMarkdown(t *testing.T) {
 	cited := RemediationAction{Action: "Check consumers", Kind: RemediationKindFix, ExecuteCommand: "kubectl get pods",
 		Source: &PlanSource{Document: "Queue runbook", Step: "Step 3", Url: "https://wiki.example.com/q"}}
 	const line = "From runbook [Queue runbook](https://wiki.example.com/q): Step 3"
-	assert.Contains(t, optionText(cited, 0, -1), line, "the alert's thread")
+	assert.Contains(t, optionText(cited, 0, -1, ""), line, "the alert's thread")
 	assert.Contains(t, planMarkdown(RemediationPlan{Actions: []RemediationAction{cited}}), line, "the conversation")
 }
 

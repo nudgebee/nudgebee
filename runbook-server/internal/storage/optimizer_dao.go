@@ -1084,6 +1084,57 @@ func (d *OptimizerDao) UpdateRecommendationStatus(ctx context.Context, id uuid.U
 	return err
 }
 
+// GetRecommendationsSettledInPlace returns the recommendations whose latest
+// in-place resize by this rule, under its current plan, still covers every pod.
+//
+// The row stays Open after a resize, so this is what ends the run-after-run
+// no-op. It compares creation times because a recreated StatefulSet pod keeps its
+// name. A workload with no pod rows, or a pod with no creation time, is not
+// settled: no data must not read as done.
+func (d *OptimizerDao) GetRecommendationsSettledInPlace(ctx context.Context, autoPilotID uuid.UUID, planFingerprint string, recommendationIDs []uuid.UUID) (map[uuid.UUID]struct{}, error) {
+	settled := make(map[uuid.UUID]struct{})
+	if len(recommendationIDs) == 0 {
+		return settled, nil
+	}
+	query := `
+		WITH latest AS (
+			SELECT DISTINCT ON (t.recommendation_id)
+				t.recommendation_id, t.tenant_id, t.account_id,
+				t.meta->>'namespace' AS namespace,
+				t.meta->>'name' AS name,
+				t.attributes->>'plan_fingerprint' AS plan_fingerprint,
+				(t.attributes->>'in_place_newest_pod_at')::timestamptz AT TIME ZONE 'UTC' AS newest_pod_at
+			FROM auto_pilot_task t
+			WHERE t.auto_pilot_id = $1
+			  AND t.recommendation_id = ANY($2)
+			  AND COALESCE(t.attributes->>'in_place_newest_pod_at', '') <> ''
+			ORDER BY t.recommendation_id, t.updated_at DESC
+		), workload_pods AS (
+			SELECT l.recommendation_id, l.newest_pod_at, p.creation_time
+			FROM latest l
+			JOIN k8s_pods p
+			  ON p.cloud_account_id = l.account_id
+			 AND p.tenant_id = l.tenant_id
+			 AND p.namespace = l.namespace
+			 AND (p.workload_name = l.name OR p.name = l.name)
+			 AND p.is_active IS NOT FALSE
+			WHERE l.plan_fingerprint = $3
+		)
+		SELECT recommendation_id
+		FROM workload_pods
+		GROUP BY recommendation_id, newest_pod_at
+		HAVING BOOL_AND(creation_time IS NOT NULL AND creation_time <= newest_pod_at)`
+
+	var ids []uuid.UUID
+	if err := d.db.SelectContext(ctx, &ids, query, autoPilotID, pq.Array(recommendationIDs), planFingerprint); err != nil {
+		return nil, fmt.Errorf("failed to get recommendations settled in place: %w", err)
+	}
+	for _, id := range ids {
+		settled[id] = struct{}{}
+	}
+	return settled, nil
+}
+
 // GetActiveTasksForRecommendations returns the tasks that are still in flight
 // for the given recommendations, so a run does not schedule the same work twice.
 //

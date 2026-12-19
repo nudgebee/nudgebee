@@ -491,3 +491,43 @@ def test_model_still_loads_when_interop_threads_are_already_fixed(monkeypatch):
     assert calls["interop"] == 1, "the interop call should still be attempted"
     assert calls["loaded"] == 1, "the model must load despite the interop failure"
     assert model is not None
+
+
+def test_inference_slot_gives_up_instead_of_waiting_forever(monkeypatch):
+    """A held slot must not block a later rerank indefinitely.
+
+    The wait was unbounded, so one stuck pass queued every request behind it
+    and a caller that had already gone away kept its place.
+    """
+    monkeypatch.setattr(lr.Config, "reranker_slot_wait_seconds", 1)
+    taken = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with lr._inference_slot():
+            taken.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert taken.wait(5)
+    try:
+        started = time.monotonic()
+        with pytest.raises(lr._SlotTimeout):
+            with lr._inference_slot():
+                pass
+        assert time.monotonic() - started < 5
+    finally:
+        release.set()
+        holder.join(10)
+
+
+def test_inference_slot_is_returned_after_use(monkeypatch):
+    """The slot must come back even when the body raises."""
+    monkeypatch.setattr(lr.Config, "reranker_slot_wait_seconds", 1)
+    with pytest.raises(ValueError):
+        with lr._inference_slot():
+            raise ValueError("scoring blew up")
+    # A second acquire proves the first was released.
+    with lr._inference_slot():
+        pass

@@ -15,7 +15,7 @@ import Datetime from '@shared/format/Datetime';
 import Text from '@shared/format/Text';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { DeleteIconRed, EditIcon } from '@assets';
-import apiNotifications from '@api1/notification';
+import apiNotifications, { DailyEmailSettings } from '@api1/notification';
 import apiDashboard from '@api1/home';
 import apiUser from '@api1/user';
 import { canManage } from '@lib/auth';
@@ -31,6 +31,11 @@ import RuleEditorModal, { EditorRequest, RuleAccount } from './rules/RuleEditorM
 import FallbackModal from './rules/FallbackModal';
 import TestNotificationModal from './rules/TestNotificationModal';
 import OnlySomeAccountsModal from './rules/OnlySomeAccountsModal';
+import RefreshButton from '@shared/buttons/RefreshButton';
+import DailyEmailStrip from './rules/DailyEmailStrip';
+import DailyEmailSettingsModal from './rules/DailyEmailSettingsModal';
+import SendDailyEmailModal from './rules/SendDailyEmailModal';
+import { DEFAULT_DAILY_EMAIL_HOUR_UTC, dailyEmailOff, formatUtcHour, nextSendLabel } from './rules/dailyEmail';
 
 const NOTIFICATIONS_TABLE_ID = 'Notifications';
 const HEADERS = [
@@ -47,6 +52,7 @@ type Filter = 'all' | RuleTypeKey;
 
 const Notifications = () => {
   const canWrite = canManage('notifications', 'Write');
+  const canSendDaily = canManage('notifications', 'Execute');
   const [rules, setRules] = useState<Rule[]>([]);
   const [accounts, setAccounts] = useState<RuleAccount[]>([]);
   const [fallbacks, setFallbacks] = useState<Fallbacks>(fallbacksFromPolicies([]));
@@ -62,18 +68,24 @@ const Notifications = () => {
   const [fallbackFocus, setFallbackFocus] = useState<RuleTypeKey | null | undefined>(undefined);
   const [onlyOpen, setOnlyOpen] = useState(false);
   const [flashId, setFlashId] = useState<string | null>(null);
+  const [dailySettings, setDailySettings] = useState<DailyEmailSettings>({ send_hour_utc: DEFAULT_DAILY_EMAIL_HOUR_UTC, subject_prefix: '' });
+  const [dailySettingsOpen, setDailySettingsOpen] = useState(false);
+  const [sendNowOpen, setSendNowOpen] = useState(false);
   const destinations = useDestinations(canWrite);
 
   const load = useCallback(async () => {
-    const [rulesRes, accountsRes, policiesRes] = await Promise.all([
+    const [rulesRes, accountsRes, policiesRes, dailyRes] = await Promise.all([
       apiNotifications.listRules(),
       apiDashboard.getCloudAccounts().catch(() => []),
       apiNotifications.getDefaultPolicies(),
+      apiNotifications.getDailyEmailSettings(),
     ]);
     setLoadFailed(!!rulesRes.error);
     setRules((rulesRes.rows || []).map(ruleFromRow));
     setAccounts((accountsRes || []).map((a: any) => ({ id: a.id, name: a.account_name, provider: a.cloud_provider || 'Other' })));
     setFallbacks(fallbacksFromPolicies(policiesRes.policies || []));
+    // Without the settings (no access, or not reachable) the default time shows.
+    if (dailyRes.settings) setDailySettings(dailyRes.settings);
     setLoading(false);
   }, []);
 
@@ -86,6 +98,9 @@ const Notifications = () => {
     return (id: string) => names.get(id) || 'Unknown account';
   }, [accounts]);
   const accountIds = useMemo(() => accounts.map((a) => a.id), [accounts]);
+
+  const dailyRule = rules.find((r) => r.types !== 'all' && r.types.includes('daily_recap'));
+  const dailyTime = formatUtcHour(dailySettings.send_hour_utc);
 
   const openNew = (patch: Partial<Rule>, pauseFor?: EditorRequest['pauseFor']) => {
     const types = patch.types || [filter !== 'all' ? filter : 'troubleshoot'];
@@ -183,7 +198,7 @@ const Notifications = () => {
               name
             )}
             <Box sx={{ fontSize: ds.text.body, color: ds.gray[600], lineHeight: 1.7 }}>
-              <RuleSentence rule={rule} accountName={accountName} />
+              <RuleSentence rule={rule} accountName={accountName} dailyTime={dailyTime} />
             </Box>
             {issues.map((issue) => (
               <Callout
@@ -231,15 +246,17 @@ const Notifications = () => {
                 />
               }
               items={[
-                ...(rule.active
-                  ? []
-                  : [
-                      {
-                        id: `${rule.name}-turn-on`,
-                        label: 'Turn on',
-                        onSelect: () => saveRule({ ...rule }, `“${rule.name}” is on`, { is_active: true }),
-                      },
-                    ]),
+                rule.active
+                  ? {
+                      id: `${rule.name}-turn-off`,
+                      label: 'Turn off',
+                      onSelect: () => saveRule({ ...rule }, `“${rule.name}” is off`, { is_active: false }),
+                    }
+                  : {
+                      id: `${rule.name}-turn-on`,
+                      label: 'Turn on',
+                      onSelect: () => saveRule({ ...rule }, `“${rule.name}” is on`, { is_active: true }),
+                    },
                 {
                   id: `${rule.name}-duplicate`,
                   label: 'Duplicate',
@@ -265,46 +282,59 @@ const Notifications = () => {
   };
 
   // What happens to notifications no rule covers, above the table so it is seen before the rules.
-  const fallbackLine = (
-    <Box sx={{ px: ds.space[5], pt: ds.space[3] }}>
-      <Box
-        id='fallback'
-        sx={{
-          display: 'flex',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: `${ds.space[1]} ${ds.space[2]}`,
-          padding: `${ds.space[1]} ${ds.space[1]} ${ds.space[1]} ${ds.space[3]}`,
-          borderRadius: ds.radius.md,
-          backgroundColor: ds.background[200],
-          fontSize: ds.text.body,
-          color: ds.gray[600],
-        }}
-      >
-        <Typography component='span' sx={{ fontSize: ds.text.body, fontWeight: ds.weight.semibold, color: ds.gray[700], whiteSpace: 'nowrap' }}>
-          When no rule matches:{' '}
-        </Typography>
-        <Box component='span' sx={{ flex: 1, minWidth: 220, lineHeight: 1.7 }}>
-          <FallbackSentence fallbacks={fallbacks} type={filterType} />
-        </Box>
-        {canWrite && filterType !== 'daily_recap' && filterType !== 'llm_budget' && (
-          // Puts the pencil directly above the rows' edit buttons in the actions column.
-          <Box sx={{ mr: '18px' }}>
-            <DsButton
-              id='edit-fallback'
-              tone='ghost'
-              size='sm'
-              aria-label='Edit when no rule matches'
-              icon={<SafeIcon src={EditIcon} alt='' width={14} height={14} />}
-              onClick={() => setFallbackFocus(filterType)}
-            >
-              Edit
-            </DsButton>
+  // The daily email has no fallback of its own; its strip says when it goes out instead.
+  const fallbackLine =
+    filterType === 'daily_recap' ? (
+      <DailyEmailStrip
+        off={dailyEmailOff(dailyRule)}
+        sendTime={dailyTime}
+        nextSend={nextSendLabel(dailySettings.send_hour_utc, dailySettings.next_send_at)}
+        canEdit={canWrite}
+        canSend={canSendDaily}
+        onSettings={() => setDailySettingsOpen(true)}
+        onTurnOn={() => dailyRule && setEditor({ rule: dailyRule, isNew: false })}
+        onSendNow={() => setSendNowOpen(true)}
+      />
+    ) : (
+      <Box sx={{ px: ds.space[5], pt: ds.space[3] }}>
+        <Box
+          id='fallback'
+          sx={{
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: `${ds.space[1]} ${ds.space[2]}`,
+            padding: `${ds.space[1]} ${ds.space[1]} ${ds.space[1]} ${ds.space[3]}`,
+            borderRadius: ds.radius.md,
+            backgroundColor: ds.background[200],
+            fontSize: ds.text.body,
+            color: ds.gray[600],
+          }}
+        >
+          <Typography component='span' sx={{ fontSize: ds.text.body, fontWeight: ds.weight.semibold, color: ds.gray[700], whiteSpace: 'nowrap' }}>
+            When no rule matches:{' '}
+          </Typography>
+          <Box component='span' sx={{ flex: 1, minWidth: 220, lineHeight: 1.7 }}>
+            <FallbackSentence fallbacks={fallbacks} type={filterType} />
           </Box>
-        )}
+          {canWrite && filterType !== 'llm_budget' && (
+            // Puts the pencil directly above the rows' edit buttons in the actions column.
+            <Box sx={{ mr: '18px' }}>
+              <DsButton
+                id='edit-fallback'
+                tone='ghost'
+                size='sm'
+                aria-label='Edit when no rule matches'
+                icon={<SafeIcon src={EditIcon} alt='' width={14} height={14} />}
+                onClick={() => setFallbackFocus(filterType)}
+              >
+                Edit
+              </DsButton>
+            </Box>
+          )}
+        </Box>
       </Box>
-    </Box>
-  );
+    );
 
   const emptyRow: any = [
     {
@@ -378,6 +408,7 @@ const Notifications = () => {
                   }}
                 />
               </Box>
+              <RefreshButton id='notification-rules-refresh' size='md' onRefresh={load} loading={loading} />
               <DsButton id='test-notification' tone='secondary' size='md' onClick={() => setTestOpen(true)}>
                 Check where it goes
               </DsButton>
@@ -438,6 +469,7 @@ const Notifications = () => {
         rules={rules}
         accounts={accounts}
         destinations={destinations}
+        dailyTime={dailyTime}
         onClose={() => setEditor(null)}
         onSaved={() => {
           setEditor(null);
@@ -465,8 +497,23 @@ const Notifications = () => {
         open={!!deleteTarget}
         handleClose={() => setDeleteTarget(null)}
         ruleData={deleteTarget || {}}
-        sentence={deleteTarget ? <RuleSentence rule={deleteTarget} accountName={accountName} /> : null}
+        sentence={deleteTarget ? <RuleSentence rule={deleteTarget} accountName={accountName} dailyTime={dailyTime} /> : null}
         listNotificationRules={load}
+      />
+      <DailyEmailSettingsModal
+        open={dailySettingsOpen}
+        settings={dailySettings}
+        onClose={() => setDailySettingsOpen(false)}
+        onSaved={(saved) => {
+          setDailySettings(saved);
+          setDailySettingsOpen(false);
+        }}
+      />
+      <SendDailyEmailModal
+        open={sendNowOpen}
+        dailyRule={dailyRule}
+        nextSend={nextSendLabel(dailySettings.send_hour_utc, dailySettings.next_send_at)}
+        onClose={() => setSendNowOpen(false)}
       />
     </Box>
   );

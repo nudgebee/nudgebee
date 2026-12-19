@@ -1,0 +1,6 @@
+user_prompt: "web-shop in benchmark-scenarios can't load the cart, requests to cart-api just hang. All the pods look healthy. What's going on?"
+expected_output:
+  - The response must identify that the NetworkPolicy allow-web-shop-to-cart is blocking web-shop's traffic to cart-api, even though every pod is Running and Ready and the Service has endpoints.
+  - The response must point out the policy allows port 80 (the Service port) while cart-api listens on 8080 (the Service targetPort), and that NetworkPolicy matches the pod port after Service translation, so the allowed port is wrong.
+  - The response must recommend changing the policy port to 8080 (or the named port http).
+tags: [kubernetes, rca, scenario, network, signal-gap, hard]

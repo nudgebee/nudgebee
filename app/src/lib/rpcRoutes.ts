@@ -33,6 +33,12 @@ export type RpcRoute = {
   // /rpc/query read — see actionHasCustomGrant (rpcGateway.ts). Set it only in
   // the change that verifies the handler and adds its bound-grant test case.
   accountEnforced: boolean;
+  // actions.yaml `account_agnostic: true`. The handler reads and writes no
+  // account's data (a catalog, template, schema or static limit), so a grant
+  // bound to ANY account of the module may reach it — there is no account to
+  // refuse. Exclusive with account_enforced. Set it only in the change that
+  // reads the handler and adds its admitted-on-a-bound-grant test case.
+  accountAgnostic: boolean;
   // Per-action upstream headers from actions.yaml `headers:` block.
   // Each entry maps a header name to an env-var name; the gateway looks up
   // process.env[valueFromEnv] at request time. Used to pick the right
@@ -61,6 +67,7 @@ type ActionsYaml = {
       forward_client_headers?: boolean;
       tenant_agnostic?: boolean;
       account_enforced?: boolean;
+      account_agnostic?: boolean;
       headers?: Array<{ name?: string; value_from_env?: string }>;
     };
     permissions?: Array<{ role?: string }>;
@@ -120,6 +127,7 @@ export function loadRpcRoutes(): Record<string, RpcRoute> {
       allowedRoles,
       tenantAgnostic: !!action.definition.tenant_agnostic,
       accountEnforced: !!action.definition.account_enforced,
+      accountAgnostic: !!action.definition.account_agnostic,
       headers,
       permission: classification ? permissionKey(classification.module, classification.class) : undefined,
       comment: typeof action.comment === 'string' && action.comment.trim() ? action.comment.trim() : undefined,

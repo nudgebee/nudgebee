@@ -437,11 +437,12 @@ func mintSignalVerdict(ctx context.Context, db *sqlx.DB, event *models.Event) (*
 	return parseVerdict(resp.Response[0])
 }
 
-// classificationPrompt builds the single-shot `@llm` query: the validated triage-classifier
-// instructions + the alert context. `@llm` routes to a generic direct-LLM agent (no tools, no
-// investigation), so all guidance must be inline.
+// classificationPrompt builds the single-shot `@event_triage` query: the validated
+// triage-classifier instructions + the alert context. event_triage answers it exactly as the
+// generic `@llm` agent does (no tools, no investigation), so all guidance must be inline; it runs
+// as its own agent so triage has its own model setting, cost line and knowledge (#44040).
 func classificationPrompt(event *models.Event, facts workloadFacts) string {
-	return "@llm You are a Kubernetes/cloud alert TRIAGE CLASSIFIER. Classify the single alert below into a structured verdict. Do NOT investigate, call tools, or ask questions.\n\n" +
+	return "@event_triage You are a Kubernetes/cloud alert TRIAGE CLASSIFIER. Classify the single alert below into a structured verdict. Do NOT investigate, call tools, or ask questions.\n\n" +
 		"## Alert\n" + buildEventContext(event, facts) + "\n" +
 		groundingGuidance +
 		"## Output\nReturn ONLY a JSON object (no markdown fence, no prose) with EXACTLY these keys:\n" +

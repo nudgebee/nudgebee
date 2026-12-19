@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"nudgebee/services/cloud"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 	"reflect"
@@ -139,6 +140,9 @@ func NewNode(nodeType NodeType, uniqueKey string, properties map[string]interfac
 		specificType = st
 	}
 	delete(properties, "specific_type")
+
+	// Canonical spellings first, so the maps derived below carry them too.
+	normalizeAttributes(properties)
 
 	// Extract queryable properties (per-specific_type schema, falling back to the
 	// per-NodeType allowlist) to populate QueryAttributes field.
@@ -323,6 +327,22 @@ var edgeTypePriorities = map[RelationshipType]map[string]EdgeSourcePriority{
 		"newrelic-apm":     EdgePriority7, // External APM source (NRQL Span aggregation)
 		"elastic-apm":      EdgePriority8, // External APM source (Elastic APM service_destination metrics + parent.id join)
 		"aws-vpc-flow":     EdgePriority9, // VPC Flow Logs: sees cloud-managed edges others miss, but coarsest (no L7/latency) — loses to any richer source that corroborates
+		"azure-vnet-flow":  EdgePriority9, // Azure VNet flow logs via Traffic Analytics: same coarseness as aws-vpc-flow
+		// Cosmos DB data-plane logs: IP-derived like the flow-log sources. It can
+		// share a node pair with azure-vnet-flow (a VM reaching Cosmos through a
+		// private endpoint); at equal priority the second merges in as a
+		// contributor, so neither loses data.
+		"azure-cosmos-dataplane": EdgePriority9,
+		// Storage request logs: the same evidence class as Cosmos. An app whose
+		// settings name the account also gets an app_config edge; on a pair
+		// with both, this observed edge wins and the config edge contributes.
+		"azure-storage-dataplane": EdgePriority9,
+		// Azure SQL auditing logs: the same evidence class as Cosmos and Storage.
+		"azure-sql-dataplane": EdgePriority9,
+		// MySQL flexible server audit logs: the same evidence class.
+		"azure-mysql-dataplane": EdgePriority9,
+		// PostgreSQL flexible server connection logs: the same evidence class.
+		"azure-postgres-dataplane": EdgePriority9,
 	},
 	RelationshipResolvesTo: {
 		"k8s":              EdgePriority1, // K8s DNS resolution
@@ -373,10 +393,11 @@ var edgeTypePriorities = map[RelationshipType]map[string]EdgeSourcePriority{
 		"datadog-apm":  EdgePriority6,
 		"newrelic-apm": EdgePriority7,
 	},
-	// CONNECTION_REJECTED is produced only by the VPC-flow source (the security
-	// view of blocked traffic). Sole producer, so priority is nominal.
+	// CONNECTION_REJECTED is produced only by the flow-log sources (the security
+	// view of blocked traffic), one per cloud, so priority is nominal.
 	RelationshipConnectionRejected: {
-		"aws-vpc-flow": EdgePriority1,
+		"aws-vpc-flow":    EdgePriority1,
+		"azure-vnet-flow": EdgePriority1,
 	},
 	// Types users may declare only on links touching a node declared outside
 	// any account. Keep in step with flow_sources.EdgeTypePriorities.
@@ -1241,7 +1262,7 @@ func GetK8sCloudAccountMapping(ctx *security.RequestContext, tenantID string, cl
 		FROM
 			cloud_account_attrs caa
 		INNER JOIN
-			cloud_accounts ca ON ca.account_number = caa.value
+			cloud_accounts ca ON ` + cloud.K8sProviderAccountMatchSQL("ca", "caa.value") + `
 		WHERE
 			caa.name = 'k8s_provider_account_number'
 			AND ca.tenant = $1
@@ -1306,6 +1327,30 @@ func GetAWSAccountsForTenant(tenantID string) ([]string, error) {
 	err = dbManager.Db.Select(&accountIDs, query, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query AWS accounts: %w", err)
+	}
+
+	return accountIDs, nil
+}
+
+// GetAzureAccountsForTenant retrieves all active Azure cloud account IDs for a tenant.
+func GetAzureAccountsForTenant(tenantID string) ([]string, error) {
+	dbManager, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get database manager: %w", err)
+	}
+
+	query := `
+		SELECT id
+		FROM cloud_accounts
+		WHERE tenant = $1
+		  AND cloud_provider = 'Azure'
+		  AND status = 'active'
+	`
+
+	var accountIDs []string
+	err = dbManager.Db.Select(&accountIDs, query, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Azure accounts: %w", err)
 	}
 
 	return accountIDs, nil

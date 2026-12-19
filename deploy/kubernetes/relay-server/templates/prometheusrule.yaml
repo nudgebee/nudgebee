@@ -1,0 +1,147 @@
+{{- if and .Values.prometheusRule.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule") }}
+{{- $ns := printf "namespace=%q" .Release.Namespace }}
+{{- $fleet := .Values.prometheusRule.fleetAccounts }}
+# Alerts for work the relay loses without an error reaching anyone.
+#
+# Each signal has two tiers:
+#   - Relay<Signal>        one alert per account. Suppressed while the fleet
+#                          alert for the same signal fires, so a relay or
+#                          broker outage pages once, not once per account.
+#   - Relay<Signal>Fleet   the same signal on >= fleetAccounts accounts.
+#
+# The counters are OTel counters exported per pod. A series only exists after
+# its first increment, and increase() needs two samples, so the first event on
+# a new pod would be missed. The nb:relay_*:new15m recordings add the value of
+# series with no sample in the hour before the window (`x unless
+# max_over_time(x[1h] offset 15m)`); a single offset instant would read a whole
+# lifetime total as new after any short gap in the metrics.
+#
+# Needs the relay's OTLP metrics export (OTEL_METRICS_EXPORTER=otlp). The
+# default exporter is console, so do not enable this where that is not set.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "relay-server.fullname" . }}-silent-loss
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "relay-server.labels" . | nindent 4 }}
+    {{- with .Values.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: relay-silent-loss.rules
+      interval: 1m
+      rules:
+        {{- range $signal, $metric := dict "expired" "nb_relay_requests_expired_in_queue_total" "unresponsive" "nb_relay_sessions_closed_unresponsive_total" "request_errors" "nb_relay_ws_request_errors_total" }}
+        - record: nb:relay_{{ $signal }}:new15m
+          expr: sum by (account_id) (increase({{ $metric }}{ {{- $ns -}} }[15m]) > 0 or ({{ $metric }}{ {{- $ns -}} } unless max_over_time({{ $metric }}{ {{- $ns -}} }[1h] offset 15m)))
+        - record: nb:relay_{{ $signal }}:accounts15m
+          expr: count(nb:relay_{{ $signal }}:new15m > 0)
+        {{- end }}
+        - record: nb:relay_message_errors:new15m
+          expr: sum by (account_id, reason) (increase(nb_relay_ws_message_errors_total{ {{- $ns -}} }[15m]) > 0 or (nb_relay_ws_message_errors_total{ {{- $ns -}} } unless max_over_time(nb_relay_ws_message_errors_total{ {{- $ns -}} }[1h] offset 15m)))
+        - record: nb:relay_replies_dropped:accounts15m
+          expr: count(sum by (account_id) (nb:relay_message_errors:new15m{reason=~"over_ws_limit|over_broker_limit|publish_failed"}) > 0)
+        # Accounts with an agent session on any relay pod in the last 15m.
+        # Offline agents are covered by the agent-disconnected alert.
+        - record: nb:relay_connected_accounts:max15m
+          expr: max by (account_id) (max_over_time(nb_relay_ws_sessions{ {{- $ns -}} }[15m])) > 0
+        # Requests through the HTTP request handler, every outcome. Timeouts are
+        # counted in the same handler, so they are a subset of this.
+        - record: nb:relay_requests:increase30m
+          expr: sum by (account_id) (increase(nb_relay_request_duration_seconds_count{ {{- $ns -}},handler="request"}[30m]))
+        - record: nb:relay_timeouts:ratio30m
+          expr: sum by (account_id) (increase(nb_relay_ws_request_timeouts_total{ {{- $ns -}} }[30m])) / (nb:relay_requests:increase30m >= {{ .Values.prometheusRule.timeoutMinRequests }})
+        - record: nb:relay_timeouts:fleet_ratio15m
+          expr: (sum(increase(nb_relay_ws_request_timeouts_total{ {{- $ns -}} }[15m])) / sum(increase(nb_relay_request_duration_seconds_count{ {{- $ns -}},handler="request"}[15m]))) and on() (sum(increase(nb_relay_request_duration_seconds_count{ {{- $ns -}},handler="request"}[15m])) >= {{ .Values.prometheusRule.fleetTimeoutMinRequests }})
+
+    - name: relay-silent-loss
+      interval: 1m
+      rules:
+        - alert: RelayMetricsMissing
+          expr: absent(nb_relay_ws_sessions{ {{- $ns -}} })
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: Relay metrics are missing in {{ .Release.Namespace }}
+            description: No nb_relay_ws_sessions series for 30m. Every other relay silent-loss alert is blind until the relay's OTLP metrics export is back.
+
+        - alert: RelayRequestsExpiredInQueue
+          expr: (nb:relay_expired:new15m > 0 and on(account_id) nb:relay_connected_accounts:max15m) unless on() (nb:relay_expired:accounts15m >= {{ $fleet }})
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ `Relay requests expired unanswered for account {{ $labels.account_id }}` }}'
+            description: '{{ `{{ printf "%.0f" $value }} requests sat in the agent queue until the TTL dead-lettered them in the last 15m, while the agent was connected. Callers got no reply.` }}'
+        - alert: RelayRequestsExpiredInQueueFleet
+          expr: nb:relay_expired:accounts15m >= {{ $fleet }}
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ `Relay requests expired unanswered on {{ $value }} accounts` }}'
+            description: Requests dead-lettered by the queue TTL on several accounts at once in the last 15m. Look at the relay and the broker, not the agents.
+
+        - alert: RelayAgentRepliesDropped
+          expr: (sum by (account_id) (nb:relay_message_errors:new15m{reason=~"over_ws_limit|over_broker_limit|publish_failed"}) > 0) unless on() (nb:relay_replies_dropped:accounts15m >= {{ $fleet }})
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ `Relay dropped agent replies for account {{ $labels.account_id }}` }}'
+            description: '{{ `{{ printf "%.0f" $value }} agent replies were too large for the relay or the broker, or could not be published, in the last 15m. See nb:relay_message_errors:new15m by reason.` }}'
+        - alert: RelayAgentRepliesDroppedFleet
+          expr: nb:relay_replies_dropped:accounts15m >= {{ $fleet }}
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ `Relay dropped agent replies on {{ $value }} accounts` }}'
+            description: Agent replies dropped on several accounts at once in the last 15m. See nb:relay_message_errors:new15m by reason.
+
+        - alert: RelaySessionClosedUnresponsive
+          expr: (nb:relay_unresponsive:new15m > 0) unless on() (nb:relay_unresponsive:accounts15m >= {{ $fleet }})
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ `Relay closed an unresponsive agent session for account {{ $labels.account_id }}` }}'
+            description: '{{ `The agent stopped answering probes while its websocket stayed up ({{ printf "%.0f" $value }} times in 15m). Requests sent to it in that window were lost.` }}'
+        - alert: RelaySessionClosedUnresponsiveFleet
+          expr: nb:relay_unresponsive:accounts15m >= {{ $fleet }}
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ `Relay closed unresponsive agent sessions on {{ $value }} accounts` }}'
+            description: Agents on several accounts stopped answering probes at once in the last 15m. Look at the relay pods and the broker.
+
+        - alert: RelayRequestErrors
+          expr: (nb:relay_request_errors:new15m > 0 and on(account_id) nb:relay_connected_accounts:max15m) unless on() (nb:relay_request_errors:accounts15m >= {{ $fleet }})
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ `Relay requests failed for account {{ $labels.account_id }}` }}'
+            description: '{{ `{{ printf "%.0f" $value }} requests to a connected agent failed in the relay in the last 15m.` }}'
+        - alert: RelayRequestErrorsFleet
+          expr: nb:relay_request_errors:accounts15m >= {{ $fleet }}
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ `Relay requests failing on {{ $value }} accounts` }}'
+            description: Requests failing in the relay on several accounts at once in the last 15m.
+
+        - alert: RelayRequestTimeouts
+          expr: (nb:relay_timeouts:ratio30m > {{ .Values.prometheusRule.timeoutRatio }} and on(account_id) nb:relay_connected_accounts:max15m) unless on() (nb:relay_timeouts:fleet_ratio15m > {{ .Values.prometheusRule.fleetTimeoutRatio }})
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ `Relay requests timing out for account {{ $labels.account_id }}` }}'
+            description: '{{ `{{ $value | humanizePercentage }} of requests to a connected agent timed out over 30m.` }}'
+        - alert: RelayRequestTimeoutsFleet
+          expr: nb:relay_timeouts:fleet_ratio15m > {{ .Values.prometheusRule.fleetTimeoutRatio }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ `{{ $value | humanizePercentage }} of relay requests are timing out` }}'
+            description: Timeouts across all accounts over 15m. Look at the relay and the broker, not the agents.
+{{- end }}

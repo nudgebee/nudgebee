@@ -229,6 +229,10 @@ func handleQueryAction(actionPayload *ActionRequest, c *gin.Context, tracer *tra
 		RespondError(c, err)
 		return
 	}
+	if err := query.ValidatePageBounds(queryRequest); err != nil {
+		c.JSON(400, common.ErrorActionBadRequest(err.Error()))
+		return
+	}
 
 	queryRequest.Table = actionPayload.Action.Name
 	q, _ := common.MarshalJson(queryRequest)

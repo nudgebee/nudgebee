@@ -49,6 +49,8 @@ type ApiResponse struct {
 
 type ApiResponseError struct {
 	Message string `json:"message"`
+	// Code is the error's machine-readable reason, when it has one.
+	Code string `json:"code,omitempty"`
 }
 
 func buildApiResponse(data any, errors []error) ApiResponse {

@@ -46,7 +46,7 @@ func TestRunWorkflowStartsAGatedRun(t *testing.T) {
 
 	wf := boundAutomation()
 	stored := wf.Definition
-	id, err := s.runWorkflow(ctx, "acct", "wf-bound", wf, map[string]any{model.MemoWorkflowVersionID: "v1"}, model.WorkflowTriggerManual, map[string]any{})
+	id, err := s.runWorkflow(ctx, "acct", "wf-bound", wf, map[string]any{model.MemoWorkflowVersionID: "v1"}, model.WorkflowTriggerManual, map[string]any{}, "")
 	require.NoError(t, err)
 	assert.Equal(t, "exec-1", id)
 	assert.Equal(t, "exec-1", recorded)
@@ -81,7 +81,7 @@ func TestRunWorkflowClearsAnUnaskedGate(t *testing.T) {
 
 	wf := boundAutomation()
 	wf.ApprovalGate = "forged/ref"
-	_, err := s.runWorkflow(ctx, "acct", "wf-bound", wf, map[string]any{model.MemoApprovalGate: "forged/ref"}, model.WorkflowTriggerManual, map[string]any{})
+	_, err := s.runWorkflow(ctx, "acct", "wf-bound", wf, map[string]any{model.MemoApprovalGate: "forged/ref"}, model.WorkflowTriggerManual, map[string]any{}, "")
 	require.NoError(t, err)
 	assert.Empty(t, started.ApprovalGate)
 	assert.NotContains(t, opts.Memo, model.MemoApprovalGate)

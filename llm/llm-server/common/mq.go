@@ -12,7 +12,8 @@ package common
 //     A connection that stays closed for mqConnResetAfter is closed and re-dialed.
 //
 // Delivery (unchanged): success -> Ack, error -> NackRequeue (unbounded, no DLQ). Queues are non-durable &
-// messages transient -> lost on broker restart; channel loss before ack -> redelivery -> possible duplicates.
+// messages transient -> lost on broker restart, except MqConsumeDurable queues fed by MqPublishPersistent;
+// channel loss before ack -> redelivery -> possible duplicates.
 // A lost broker connection shows as "reconnecting" (conn state); a channel-only failure on a live conn
 // still shows "running": go-rabbitmq exposes no channel state.
 
@@ -317,19 +318,30 @@ func waitBounded(ctx context.Context, step string, f func()) {
 // are handled at once (values below 1 mean 1); prefetch matches it, so a message is only delivered
 // when a handler is free, and each is still acked after its processor returns.
 func MqConsume(exchangeName string, routingKey string, queue string, concurrency int, processor func(ctx context.Context, data []byte) error) error {
+	return mqConsume(exchangeName, routingKey, queue, concurrency, processor)
+}
+
+// MqConsumeDurable is MqConsume for a queue whose messages, published with MqPublishPersistent, must survive a broker
+// restart. The queue is declared durable, and a message no replica takes within ttl is dropped. The broker refuses a
+// declare whose arguments differ from the live queue's, so a different ttl only applies once the queue is deleted.
+func MqConsumeDurable(exchangeName string, routingKey string, queue string, concurrency int, ttl time.Duration, processor func(ctx context.Context, data []byte) error) error {
+	return mqConsume(exchangeName, routingKey, queue, concurrency, processor,
+		rabbitmq.WithConsumerOptionsQueueDurable, rabbitmq.WithConsumerOptionsQueueMessageExpiration(ttl))
+}
+
+func mqConsume(exchangeName string, routingKey string, queue string, concurrency int, processor func(ctx context.Context, data []byte) error, queueOpts ...func(*rabbitmq.ConsumerOptions)) error {
 	concurrency = max(concurrency, 1)
+	opts := append([]func(*rabbitmq.ConsumerOptions){
+		rabbitmq.WithConsumerOptionsRoutingKey(routingKey),
+		rabbitmq.WithConsumerOptionsExchangeName(exchangeName),
+		rabbitmq.WithConsumerOptionsQOSPrefetch(concurrency),
+		rabbitmq.WithConsumerOptionsConcurrency(concurrency),
+		rabbitmq.WithConsumerOptionsExchangeDeclare,
+		rabbitmq.WithConsumerOptionsExchangeDurable,
+		rabbitmq.WithConsumerOptionsConsumerName(config.Config.OtelServiceName + "/" + routingKey + "/" + config.Config.ServerName),
+	}, queueOpts...)
 	return startMqConsumer(queue, processor, func(conn *rabbitmq.Conn) (mqConsumer, error) {
-		return mqNewConsumer(
-			conn,
-			queue,
-			rabbitmq.WithConsumerOptionsRoutingKey(routingKey),
-			rabbitmq.WithConsumerOptionsExchangeName(exchangeName),
-			rabbitmq.WithConsumerOptionsQOSPrefetch(concurrency),
-			rabbitmq.WithConsumerOptionsConcurrency(concurrency),
-			rabbitmq.WithConsumerOptionsExchangeDeclare,
-			rabbitmq.WithConsumerOptionsExchangeDurable,
-			rabbitmq.WithConsumerOptionsConsumerName(config.Config.OtelServiceName+"/"+routingKey+"/"+config.Config.ServerName),
-		)
+		return mqNewConsumer(conn, queue, opts...)
 	})
 }
 
@@ -649,19 +661,25 @@ func MqConsumersHealthy(grace time.Duration) (bool, []MqConsumerStatus) {
 }
 
 func MqPublish(exchangeName string, routingKey string, message ...any) error {
-	return mqPublish(context.Background(), exchangeName, routingKey, message...)
+	return mqPublish(context.Background(), exchangeName, routingKey, false, message...)
 }
 
 // MqPublishWithContext threads a request context into the publish so the active
 // W3C trace context (traceparent) is injected into the message headers. The
 // consuming service can then extract it and continue the same distributed trace.
 func MqPublishWithContext(ctx context.Context, exchangeName string, routingKey string, message ...any) error {
-	return mqPublish(ctx, exchangeName, routingKey, message...)
+	return mqPublish(ctx, exchangeName, routingKey, false, message...)
+}
+
+// MqPublishPersistent publishes messages the broker writes to disk. A durable queue
+// alone does not keep transient messages across a broker restart.
+func MqPublishPersistent(ctx context.Context, exchangeName string, routingKey string, message ...any) error {
+	return mqPublish(ctx, exchangeName, routingKey, true, message...)
 }
 
 // mqPublish retries up to maxAttempts on a closed channel or failed publisher create, replacing only its
 // own publisher (invariant 3). Not mandatory, not confirmed -> unroutable messages drop silently.
-func mqPublish(ctx context.Context, exchangeName string, routingKey string, message ...any) error {
+func mqPublish(ctx context.Context, exchangeName string, routingKey string, persistent bool, message ...any) error {
 	// Base header carried on every publish, plus the active W3C trace context
 	// (traceparent) injected from ctx so the consumer can continue the trace.
 	// A background ctx (the MqPublish path) simply has no span to inject.
@@ -688,6 +706,15 @@ func mqPublish(ctx context.Context, exchangeName string, routingKey string, mess
 		}
 	}
 
+	publishOpts := []func(*rabbitmq.PublishOptions){
+		rabbitmq.WithPublishOptionsContentType("application/json"),
+		rabbitmq.WithPublishOptionsExchange(exchangeName),
+		rabbitmq.WithPublishOptionsHeaders(headers),
+	}
+	if persistent {
+		publishOpts = append(publishOpts, rabbitmq.WithPublishOptionsPersistentDelivery)
+	}
+
 	key := fmt.Sprintf("%s:%s", exchangeName, routingKey)
 	var lastErr error
 	for attempt := range maxAttempts {
@@ -709,13 +736,7 @@ func mqPublish(ctx context.Context, exchangeName string, routingKey string, mess
 		}
 
 		for i := range payloads {
-			err = publisher.Publish(
-				payloads[i],
-				[]string{routingKey},
-				rabbitmq.WithPublishOptionsContentType("application/json"),
-				rabbitmq.WithPublishOptionsExchange(exchangeName),
-				rabbitmq.WithPublishOptionsHeaders(headers),
-			)
+			err = publisher.Publish(payloads[i], []string{routingKey}, publishOpts...)
 			if err != nil {
 				break
 			}

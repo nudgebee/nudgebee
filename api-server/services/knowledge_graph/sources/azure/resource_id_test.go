@@ -34,18 +34,3 @@ func TestAzureKeyParts(t *testing.T) {
 		})
 	}
 }
-
-func TestNormalizeAzureRegion(t *testing.T) {
-	for in, want := range map[string]string{
-		"South Central US": "southcentralus",
-		"southcentralus":   "southcentralus",
-		"UK South":         "uksouth",
-		"CentralIndia":     "centralindia",
-		"global":           "global",
-		"":                 "",
-	} {
-		if got := normalizeAzureRegion(in); got != want {
-			t.Errorf("normalizeAzureRegion(%q) = %q, want %q", in, got, want)
-		}
-	}
-}

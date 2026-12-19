@@ -375,16 +375,15 @@ export function CostReportView({ accountId, onAccountChange, accountOptions, ref
                 clearable
                 size='sm'
               />
-              <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: 'var(--ds-space-1)' }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-1)' }}>
                 <CustomDateTimePicker
                   id='accounts-as-of-date'
-                  label='As of'
                   value={dayjs(referenceDate)}
                   onChange={(d) => d && onReferenceDateChange(d.format('YYYY-MM-DD'))}
                   views={['day']}
                   format='MM/DD/YYYY'
                   maxDateTime={dayjs()}
-                  size='sm'
+                  size='md'
                   width='160px'
                 />
                 <Button tone='ghost' size='sm' onClick={() => onReferenceDateChange(isoUtc(Date.now()))} id='cost-report-as-of-today'>

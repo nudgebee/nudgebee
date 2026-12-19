@@ -67,7 +67,7 @@ func (s *networkInterfaceService) GetResources(ctx providers.CloudProviderContex
 		}
 		if err != nil {
 			RecordGCPPermissionError(ctx, err)
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping NetworkInterfaces — Compute Engine API disabled or permission denied", "error", err)
 				return []providers.Resource{}, nil
 			}
@@ -104,11 +104,12 @@ zoneLoop:
 			}
 			if err != nil {
 				RecordGCPPermissionError(ctx, err)
-				if isGCPPermissionOrNotFoundError(err) {
+				if swallowGCPListError(ctx, err) {
 					ctx.GetLogger().Warn("skipping network interfaces — API disabled or permission denied", "zone", zone, "error", err)
 					break zoneLoop
 				}
 				ctx.GetLogger().Error("failed to list instances", "zone", zone, "error", err)
+				markGCPListIncomplete(ctx, err)
 				break
 			}
 

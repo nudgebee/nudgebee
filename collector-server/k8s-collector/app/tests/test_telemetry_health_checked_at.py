@@ -174,6 +174,46 @@ class TestTelemetryHealthCheckedAt(unittest.TestCase):
             with self.subTest(activity_stats=label):
                 self.assertNotIn("healthCheckedAt", self._connection_status(self._handle(payload)))
 
+    def test_agent_cannot_write_relay_last_seen_at(self):
+        """relay-server owns it and cross-tenant jobs cast it with ::timestamptz, so a bad
+        value from one agent would fail those jobs for every tenant. It must leave the
+        merged payload, not go through cleared_keys: that would delete relay-server's value."""
+        for label, stats in (
+            ("object", {**AGENT_FLAGS, "relayLastSeenAt": "not-a-time"}),
+            ("encoded string", json.dumps({**AGENT_FLAGS, "relayLastSeenAt": "not-a-time"})),
+            ("valid future time", {**AGENT_FLAGS, "relayLastSeenAt": "2099-01-01T00:00:00Z"}),
+        ):
+            with self.subTest(activity_stats=label):
+                params = self._handle(_telemetry(stats))
+                merged = self._connection_status(params)
+                self.assertNotIn("relayLastSeenAt", merged)
+                self.assertNotIn("relayLastSeenAt", params[3])
+                self.assertTrue(merged["logsConnection"])
+                self.assertIn("healthCheckedAt", merged)
+
+    def test_a_post_with_only_relay_last_seen_at_reports_no_flags(self):
+        """Nothing is left once the key is dropped, so the post must not date the flags or
+        clear the ones it omits."""
+        params = self._handle(_telemetry({"relayLastSeenAt": "not-a-time"}))
+        self.assertEqual(self._connection_status(params), {})
+        self.assertEqual(params[3], [])
+
+    def test_a_non_object_payload_is_merged_as_empty(self):
+        """Merged as sent, it would turn the row's connection_status into an array, and the
+        handler would then raise after the UPDATE had committed."""
+        for label, stats in (
+            ("array", [{"relayLastSeenAt": "not-a-time"}]),
+            ("string encoding an array", json.dumps([{"relayLastSeenAt": "not-a-time"}])),
+            ("string encoding a string", json.dumps("not-a-time")),
+            ("string encoding null", "null"),
+            ("number", 7),
+            ("boolean", True),
+        ):
+            with self.subTest(activity_stats=label):
+                params = self._handle(_telemetry(stats))
+                self.assertEqual(self._connection_status(params), {})
+                self.assertEqual(params[3], [])
+
     def test_integration_upsert_does_not_see_the_server_owned_key(self):
         """The stamp is ours, not the agent's; it must not leak into the integration rows
         derived from the same payload."""
@@ -191,6 +231,45 @@ class TestTelemetryHealthCheckedAt(unittest.TestCase):
 
         self.assertNotIn("healthCheckedAt", seen)
         self.assertIn("loki", seen)
+
+
+class TestTelemetryServerOwnedKeys(unittest.TestCase):
+    """activity_stats comes from the agent, so it must not overwrite connection_status
+    keys the server owns (#43927)."""
+
+    _handle = TestTelemetryHealthCheckedAt._handle
+    _connection_status = TestTelemetryHealthCheckedAt._connection_status
+
+    def test_agent_cannot_write_server_owned_keys(self):
+        for key in th._SERVER_OWNED_KEYS:
+            for label, stats in (
+                ("object", {**AGENT_FLAGS, "agentUrl": "http://runner.agent.svc", key: "agent-value"}),
+                ("encoded string", json.dumps({**AGENT_FLAGS, key: "agent-value"})),
+            ):
+                with self.subTest(key=key, activity_stats=label):
+                    params = self._handle(_telemetry(stats))
+                    merged = self._connection_status(params)
+                    if key == "healthCheckedAt":
+                        self.assertNotEqual(merged[key], "agent-value")
+                    else:
+                        self.assertNotIn(key, merged)
+                    self.assertNotIn(key, params[3], "dropping a key must not delete the server's value")
+                    self.assertTrue(merged["logsConnection"])
+
+    def test_agent_routing_keys_are_kept(self):
+        """agentUrl and agentWSEnabled stay agent-owned: they select relay-server's HTTP
+        fallback, which relay-server honours only when RELAY_AGENT_HTTP_FALLBACK is set."""
+        merged = self._connection_status(
+            self._handle(_telemetry({**AGENT_FLAGS, "agentUrl": "http://runner.agent.svc"}))
+        )
+        self.assertEqual(merged["agentUrl"], "http://runner.agent.svc")
+        merged = self._connection_status(self._handle(_telemetry({**AGENT_FLAGS, "agentWSEnabled": False})))
+        self.assertIs(merged["agentWSEnabled"], False)
+
+    def test_a_post_with_only_server_owned_keys_reports_no_flags(self):
+        params = self._handle(_telemetry({key: "agent-value" for key in th._SERVER_OWNED_KEYS}))
+        self.assertEqual(self._connection_status(params), {})
+        self.assertEqual(params[3], [])
 
 
 if __name__ == "__main__":

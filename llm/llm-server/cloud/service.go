@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
+	"nudgebee/llm/relay"
 )
 
 // ExecutorRefusedError reports a command cloud-collector answered with a
@@ -58,7 +59,7 @@ func ExecuteV2(cloudCliRequest CloudExecuteCliCommandRequest) (CliExecutionResul
 			slog.Error("cloud: failed to close v2 response body", "error", closeErr)
 		}
 	}()
-	body, err := io.ReadAll(resp.Body)
+	body, err := readReply(resp.Body)
 	if err != nil {
 		return CliExecutionResult{}, fmt.Errorf("cloud CLI response: %w", err)
 	}
@@ -109,7 +110,7 @@ func Execute(cloudCliRequest CloudExecuteCliCommandRequest) (map[string]any, err
 			slog.Error("cloud: failed to close response body", "error", err)
 		}
 	}()
-	jsonBody, err := io.ReadAll(resp.Body)
+	jsonBody, err := readReply(resp.Body)
 	if err != nil {
 		return data, err
 	}
@@ -125,4 +126,20 @@ func Execute(cloudCliRequest CloudExecuteCliCommandRequest) (map[string]any, err
 	}
 
 	return responseData, nil
+}
+
+// readReply reads a cloud-collector reply up to the limit relay replies have (#43421).
+func readReply(body io.Reader) ([]byte, error) {
+	limit := relay.MaxResponseBytes()
+	if limit <= 0 {
+		return io.ReadAll(body)
+	}
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("cloud: reply over %.1f MB, so it was discarded; ask for less data (a narrower query, a filter or a limit)", float64(limit)/(1<<20))
+	}
+	return data, nil
 }

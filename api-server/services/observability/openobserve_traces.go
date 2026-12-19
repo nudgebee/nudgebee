@@ -457,11 +457,11 @@ func (s *OpenObserveTraceSource) QueryTraces(ctx *security.RequestContext, req T
 
 	if resp.StatusCode != http.StatusOK {
 		var errorBody map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&errorBody)
+		_ = json.NewDecoder(cappedProviderBody(resp.Body)).Decode(&errorBody)
 		return nil, fmt.Errorf("OpenObserve trace query failed with status %d: %v", resp.StatusCode, errorBody)
 	}
 
-	searchResp, err := decodeOpenObserveSearchResponse(resp.Body)
+	searchResp, err := decodeOpenObserveSearchResponse(cappedProviderBody(resp.Body))
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode OpenObserve response: %w", err)
 	}
@@ -667,7 +667,7 @@ func (s *OpenObserveTraceSource) CountTraces(ctx *security.RequestContext, req T
 		return common.OpenTelemetryTraceCount{}, fmt.Errorf("OpenObserve count query failed with status %d", resp.StatusCode)
 	}
 
-	searchResp, err := decodeOpenObserveSearchResponse(resp.Body)
+	searchResp, err := decodeOpenObserveSearchResponse(cappedProviderBody(resp.Body))
 	if err != nil {
 		return common.OpenTelemetryTraceCount{}, fmt.Errorf("failed to decode OpenObserve response: %w", err)
 	}
@@ -788,11 +788,11 @@ func (s *OpenObserveTraceSource) GetLabelValues(ctx *security.RequestContext, re
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
+		bodyBytes, _ := readProviderBody(resp.Body)
 		return common.OpenTelemetryTraceLabelValues{}, fmt.Errorf("OpenObserve query failed with status %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
 	}
 
-	searchResp, err := decodeOpenObserveSearchResponse(resp.Body)
+	searchResp, err := decodeOpenObserveSearchResponse(cappedProviderBody(resp.Body))
 	if err != nil {
 		return common.OpenTelemetryTraceLabelValues{}, fmt.Errorf("failed to decode OpenObserve response: %w", err)
 	}
@@ -906,12 +906,12 @@ func (s *OpenObserveTraceSource) QueryTracesHeatmap(ctx *security.RequestContext
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := readProviderBody(resp.Body)
 		return nil, fmt.Errorf("OpenObserve heatmap query failed with status %d: %s",
 			resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
-	searchResp, err := decodeOpenObserveSearchResponse(resp.Body)
+	searchResp, err := decodeOpenObserveSearchResponse(cappedProviderBody(resp.Body))
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode OpenObserve response: %w", err)
 	}

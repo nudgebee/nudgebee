@@ -132,14 +132,10 @@ class KombuConsumerThread(threading.Thread):
                 "rabbitmq.consume", context=ctx, kind=trace.SpanKind.CONSUMER
             ):
                 self.callback(message.body)
-        except Exception as e:
+        except Exception:
+            # Not dead-lettered: nothing reads a dead-letter exchange, and the copy would
+            # carry the body. A rightsizing scan records how it ended itself.
             logger.exception(f"Unable to process {_describe(message.body)}", exc_info=True)
-            # Retry and send to DLX in case of failure
-            publish_message(
-                exchange_name=self.exchange_name + "_dlx",
-                routing_key=self.routing_key,
-                message={"payload": message.body, "error": str(e)},
-            )
 
     def on_message(self, message: Any) -> None:
         # A message comes back redelivered when an earlier delivery was never acked (the pod died

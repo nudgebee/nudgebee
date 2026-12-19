@@ -156,14 +156,19 @@ func ProcessRequest(ctx *security.RequestContext, request LLMRequest) (LLMRespon
 	started := time.Now()
 	deadline, hasDeadline := ctx.GetContext().Deadline()
 	more := func(int) bool { return true }
-	if !hasDeadline {
+	pollCtx := ctx
+	if hasDeadline {
+		waitCtx, cancel := context.WithDeadline(ctx.GetContext(), deadline.Add(-giveUpMargin(time.Until(deadline))))
+		defer cancel()
+		pollCtx = ctx.WithContext(waitCtx)
+	} else {
 		retryAttempts := config.Config.RunbookServerLlmRetryAttempts
 		if retryAttempts <= 0 {
 			retryAttempts = 15
 		}
 		more = func(attempt int) bool { return attempt < retryAttempts }
 	}
-	resp, err := pollChat(ctx, convId, request.AccountId, backoff, false, more)
+	resp, err := pollChat(pollCtx, convId, request.AccountId, backoff, false, more)
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return LLMResponse{}, gaveUp(ctx, convId, request.AccountId, time.Since(started), deadline, hasDeadline, err)
 	}
@@ -172,6 +177,15 @@ func ProcessRequest(ctx *security.RequestContext, request LLMRequest) (LLMRespon
 
 // stopTimeout bounds the chat_stop sent after the task's deadline has passed.
 const stopTimeout = 10 * time.Second
+
+// giveUpMargin is how long before the task's deadline the wait ends, so the
+// chat_stop and the task's own "gave up" error land before Temporal times the
+// activity out. An error returned after that is discarded, and the run shows
+// only "activity StartToClose timeout". Short timeouts give up a quarter of
+// their remaining time early instead.
+func giveUpMargin(remaining time.Duration) time.Duration {
+	return min(stopTimeout+5*time.Second, max(remaining, 0)/4)
+}
 
 // gaveUp stops the conversation the task is no longer waiting for (deadline passed or task cancelled), so the
 // agent doesn't keep working for nobody, and says so in the error. The task's
@@ -264,7 +278,7 @@ func StartChat(ctx *security.RequestContext, request LLMRequest) (string, error)
 		common.HttpWithContext(ctx.GetContext()))
 
 	if err != nil {
-		return "", err
+		return "", common.PeerTransportError(ctx.GetContext(), peerName, err)
 	}
 
 	body, err := io.ReadAll(resp.Body)
@@ -275,7 +289,7 @@ func StartChat(ctx *security.RequestContext, request LLMRequest) (string, error)
 	}
 
 	if resp.StatusCode != 200 && resp.StatusCode != 202 {
-		return "", fmt.Errorf("llm: unable to process request %s", string(body))
+		return "", common.PeerResponseError(ctx.GetContext(), peerName, resp.StatusCode, body)
 	}
 
 	chatResponse := llmChatResponse{}
@@ -315,12 +329,12 @@ func StopChat(ctx *security.RequestContext, conversationID, accountID string) er
 		common.HttpWithJsonBody(req),
 		common.HttpWithContext(ctx.GetContext()))
 	if err != nil {
-		return err
+		return common.PeerTransportError(ctx.GetContext(), peerName, err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("llm: chat_stop returned %d: %s", resp.StatusCode, string(body))
+		return common.PeerResponseError(ctx.GetContext(), peerName, resp.StatusCode, body)
 	}
 	return nil
 }
@@ -364,7 +378,8 @@ func pollChat(ctx *security.RequestContext, convId, accountId string, backoff ti
 		}
 
 		if refusalEnds && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
-			return LLMResponse{}, fmt.Errorf("%w (%d): %s", ErrChatRefused, resp.StatusCode, strings.TrimSpace(string(body)))
+			ctx.GetLogger().Error("llm: chat_get refused", "status", resp.StatusCode, "body", string(body))
+			return LLMResponse{}, fmt.Errorf("%w (%d)", ErrChatRefused, resp.StatusCode)
 		}
 		if resp.StatusCode != 200 {
 			ctx.GetLogger().Warn("llm: chat_get returned non-200", "status", resp.StatusCode, "body", string(body))
@@ -405,6 +420,9 @@ func pollChat(ctx *security.RequestContext, convId, accountId string, backoff ti
 }
 
 // ErrChatStillRunning: polling stopped before the conversation finished.
+// peerName names llm-server in an error a user may read.
+const peerName = "AI service"
+
 var ErrChatStillRunning = errors.New("llm: max retry attempts reached")
 
 // ErrChatRefused: llm-server refused to show the conversation to the caller.

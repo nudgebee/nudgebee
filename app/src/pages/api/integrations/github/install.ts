@@ -9,7 +9,7 @@ import { getAppBaseUrl } from '@lib/externalUrls';
 // endpoint), so we read the session here and sign the tenant into the OAuth
 // `state` as a CSRF token; the callback re-derives tenant from the session and
 // requires it to match, so nothing in the redirect can be forged.
-function resolveOrigin(req: NextApiRequest): string {
+export function resolveOrigin(req: NextApiRequest): string {
   const forwardedHost = req.headers['x-forwarded-host'];
   const host = (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost) || req.headers.host;
   // Prefer the forwarded host so the redirect_uri matches the exact origin the

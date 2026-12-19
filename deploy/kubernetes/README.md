@@ -145,6 +145,27 @@ GRANT SELECT ON ALL TABLES IN SCHEMA nb_llm_tools TO nb_llm_sql_tools;
 
 Check it with `SELECT pg_has_role('<llm-server db user>', 'nb_llm_sql_tools', 'SET');` (use `'MEMBER'` before PostgreSQL 16); it must return `true`. Setting `LLM_SERVER_AGENT_SQL_SCOPED_ROLE=false` on llm-server runs the tools as llm-server's own user instead, which can read the whole database; only use it if the role cannot be created.
 
+### Postgres user permissions for Nubi's database tools
+
+Nubi's database tools (events, anomaly, recommendations, resolutions, security) run the SQL the AI writes as a read-only role, `nb_llm_sql_tools`, that can read only the current account's rows of the views in schema `nb_llm_tools`. Migrations create the schema and views; the role needs these permissions:
+
+| Database user | Needs |
+|---|---|
+| The user in `APP_DATABASE_URL` (runs migrations) | `CREATEROLE`, or superuser, so migration V1112 can create the role. The bundled Postgres runs migrations as a superuser. |
+| The user llm-server connects as (`LLM_SERVER_DB_URL`, defaults to `APP_DATABASE_URL`) | Membership in `nb_llm_sql_tools` (on PostgreSQL 16+, with the `SET` option, which a plain `GRANT` gives). V1112 grants it to the migration user; grant it yourself if `LLM_SERVER_DB_URL` uses a different user. |
+| `nb_llm_sql_tools` | `NOLOGIN`, `USAGE` on schema `nb_llm_tools`, `SELECT` on the views in it. Nothing else. |
+
+Without the role, migrations still succeed (V1112 logs a NOTICE), but those tools refuse every query until it exists. To set it up by hand, after migrations have run, as a superuser:
+
+```sql
+CREATE ROLE nb_llm_sql_tools NOLOGIN;
+GRANT nb_llm_sql_tools TO <llm-server db user>;
+GRANT USAGE ON SCHEMA nb_llm_tools TO nb_llm_sql_tools;
+GRANT SELECT ON ALL TABLES IN SCHEMA nb_llm_tools TO nb_llm_sql_tools;
+```
+
+Check it with `SELECT pg_has_role('<llm-server db user>', 'nb_llm_sql_tools', 'SET');` (use `'MEMBER'` before PostgreSQL 16); it must return `true`. Setting `LLM_SERVER_AGENT_SQL_SCOPED_ROLE=false` on llm-server runs the tools as llm-server's own user instead, which can read the whole database; only use it if the role cannot be created.
+
 ## Monitoring (Prometheus Operator)
 
 `ServiceMonitor` and `PrometheusRule` are Prometheus Operator CRDs. A cluster without the operator has no such kinds, and installing them there fails the release with `no matches for kind "ServiceMonitor" in version "monitoring.coreos.com/v1"` — so **the chart creates none of them by default** and installs anywhere.
@@ -251,7 +272,7 @@ Before flipping production traffic onto the install:
 - [ ] **Pod-level network policies** restrict pod-to-pod traffic to expected paths.
 - [ ] **Observability sidecars** (Datadog / NewRelic agents / Prometheus exporters) wired in if you run them — Nudgebee already exposes Prometheus metrics on each service's `/metrics`.
 - [ ] **HPA / KEDA** (optional) — bundled charts don't add autoscalers by default.
-- [ ] **Image registry mirrored**, if you don't want to fetch from `ghcr.io/nudgebee` at deploy time.
+- [ ] **Image registry mirrored**, if you don't want to fetch from `ghcr.io/nudgebee` at deploy time. See [Use your own registry](#use-your-own-registry).
 - [ ] **For GitOps (Argo CD / Flux):** explicitly set `NEXTAUTH_SECRET`, `ACTION_API_SERVER_TOKEN`, `CLOUD_COLLECTOR_SERVER_TOKEN`, `LLM_SERVER_TOKEN`, `LLM_SERVER_JWT_SECRET`, `WORKFLOW_SERVER_TOKEN` and the [datastore passwords](#datastore-passwords), or reference an external shared Secret containing them — offline rendering can't use the chart's lookup-or-generate fallback, so on Argo CD unset datastore passwords stay on the old built-in values.
 - [ ] **No datastore is on the old built-in password.** `helm upgrade` prints a warning listing any that are; rotate them per [Datastore passwords](#datastore-passwords).
 
@@ -309,6 +330,26 @@ kubectl rollout restart -n $NS deployment
 ```
 
 Put the new value in your values file (or secret manager) so the next upgrade keeps it. If you use `existingSecretName` for the `nudgebee` Secret, update the password there too.
+
+## Use your own registry
+
+`global.image.registry` only moves first-party images. To move everything, including third-party, scanner and runtime images, generate an overlay for the chart version you are installing. You need `helm`, `yq` and Python 3.12 or newer.
+
+```bash
+CHART=oci://ghcr.io/nudgebee/charts/nudgebee
+python3 scripts/registry_overlay.py list --chart "$CHART" --version <X.Y.Z> \
+  --registry registry.example.com/nudgebee > images.txt
+python3 scripts/registry_overlay.py overlay --chart "$CHART" --version <X.Y.Z> \
+  --registry registry.example.com/nudgebee --pull-secret my-pull-secret > values-registry.yaml
+```
+
+Copy each `<source> <target>` pair in `images.txt` to your registry, keeping multi-arch manifests. Then install with `-f values-registry.yaml` as the last values file. Helm replaces lists rather than merging them, so the overlay's lists win over yours: its pull secret lists, and the agent's `nudgebee-agent.runner.additional_env_vars` (it adds `MOVER_IMAGE` to the chart's defaults). Add your own pull secrets or runner env vars to the overlay. The tool stops with an error on chart versions too old to list their runtime images.
+
+`global.imagePullSecrets` takes the usual Kubernetes form, `- name: my-pull-secret`; the platform services copy it as is. The bundled Postgres, Redis and RabbitMQ read it too, and their own `image.pullSecrets` take either that form or a plain name.
+
+The overlay pins that chart version's tags, so regenerate it and re-copy the images on every upgrade. Copy `:latest` images again as well: `code-analysis-agent` is not re-pulled by tag name alone.
+
+A pull secret reaches the platform pods and the agent's scanner and shell jobs. Profiler pods, the PVC mover, runbook Kubernetes script Jobs, and the agent's ClickHouse and its schema-upgrade Job do not use one yet, so an authenticated registry needs those images pullable another way. Image scans also fetch the Trivy vulnerability DB from its public default.
 
 ## Upgrade flow
 

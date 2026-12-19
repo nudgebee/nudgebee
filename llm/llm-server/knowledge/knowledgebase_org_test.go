@@ -240,7 +240,7 @@ func TestMappedReadsKeepOnlyTheAccountsOwnAndVisibleOrganisationKBs(t *testing.T
 	VisibleOrgKnowledgebaseIDs = func(context.Context, string) []string { return []string{"org-kb"} }
 	t.Cleanup(func() { VisibleOrgKnowledgebaseIDs = oldVisible })
 
-	mock.ExpectQuery(`WHERE m.account_id = \$1 AND m.agent_id = \$2 AND \(kb.account_id = \$1 OR kb.id = ANY\(\$3::uuid\[\]\)\)`).
+	mock.ExpectQuery(`WHERE m.account_id = \$1 AND m.agent_id = \$2 AND \(\(kb.account_id = \$1 OR kb.id = ANY\(\$3::uuid\[\]\)\) AND kb.kb_type <> 'alert_playbook'\)`).
 		WithArgs(orgTestAccount, "agent-1", sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 

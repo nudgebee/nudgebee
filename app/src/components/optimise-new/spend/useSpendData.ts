@@ -160,13 +160,17 @@ export function useSpendData(accountId: string | null, envFilter: Environment | 
       return;
     }
     if (!scopedIds) return;
+    // Whatever replaces the rows also forgets the scope they were loaded for,
+    // so coming back to that scope reads it again.
     if (scopedIds.length === 0) {
+      tableLoadedFor.current = null;
       setTableWindows({ status: 'ok', data: [] });
       return;
     }
     const loadKey = `${scopeKey}|${spendAttempt}|${month}`;
     if (tableLoadedFor.current === loadKey) return;
     let cancelled = false;
+    tableLoadedFor.current = null;
     setTableWindows(LOADING);
     toBand(
       apiSpendWindows.listSpendWindows({ accountIds: scopedIds, withYtd: true, month }).then((rows) => {

@@ -95,6 +95,9 @@ type ConversationMessage struct {
 	SuccessfulTasks int                `json:"successful_tasks" db:"successful_tasks"`
 	LlmProvider     *string            `json:"llm_provider,omitempty" db:"llm_provider"`
 	LlmModel        *string            `json:"llm_model,omitempty" db:"llm_model"`
+	// InvestigationRunId is metadata.investigation_run_id, written with the message and never rewritten (message_config
+	// is, at the end of every turn). Only ListConversationMessages selects it.
+	InvestigationRunId *string `json:"-" db:"investigation_run_id"`
 }
 
 type ConversationAgent struct {
@@ -182,6 +185,9 @@ type IConversationDao interface {
 	UpdateConversationMessageContext(messageId string, context map[string]any) error
 	UpdateConversationMessage(id, response string, status ConversationStatus) error
 	UpdateConversationMessageMetadata(id string, metadata map[string]any) error
+	CountMessageRestart(id string) (int, error)
+	// MessageOrigin is the origin recorded on a message row (MessageOriginUserChat), "" when none was.
+	MessageOrigin(id string) (string, error)
 	SaveMemoryUsed(messageID, agentID string, positions []int) error
 	SetMessageLiveStatus(messageId, key string, status *llmruntime.LiveStatus) error
 	UpdateConversationMessageAsync(id, response string, status ConversationStatus)
@@ -240,7 +246,9 @@ type IConversationDao interface {
 	SaveClaimCritiqueAudit(ctx context.Context, record *ClaimCritiqueAuditRecord) error
 	GetConversationWithMessages(conversationId string, accountId string) (*ConversationWithMessages, error)
 	GetLatestConversationBySessionIDWithMessages(sessionID string, accountId string) (*ConversationWithMessages, error)
-	ListConversations(accountId string, userId string, queryLike string, source string, limit int, offset int) ([]Conversation, error)
+	// ListConversations leaves out what vis hides; a nil vis hides nothing.
+	ListConversations(accountId string, userId string, queryLike string, source string, limit int, offset int, vis *ConversationVisibility) ([]Conversation, error)
+	IsConversationVisible(conversationId string, vis *ConversationVisibility) (bool, error)
 	SaveCritique(critique *ConversationCritique) error
 	UpdateMessageProductivityMetrics(messageId string, classification string, successfulTasks int) error
 	GetSuccessfulToolCallsCountByMessage(messageId string) (int, error)
@@ -324,6 +332,37 @@ type AgentReference struct {
 	Type        AgentReferenceType `json:"type"`
 	ReferenceID string             `json:"reference_id"`
 	Metadata    map[string]any     `json:"metadata,omitempty"`
+}
+
+// FollowedProcedureTitles returns the titles of the procedures (SOPs, runbooks)
+// an agent loaded with load_skills, in load order, without repeats. Search hits
+// and pre-step menu entries are offered to the agent, not followed, so only
+// loaded knowledge counts. refs arrive newest first, as ListAgentReferences
+// returns them.
+func FollowedProcedureTitles(refs []ConversationReference) []string {
+	loaded, _ := splitProcedureRefs(refs)
+	var titles []string
+	seen := map[string]bool{}
+	for _, p := range loaded {
+		title := strings.TrimSpace(p.Name)
+		// Several documents of one runbook can carry the same title; name it once.
+		if title == "" || seen[strings.ToLower(title)] {
+			continue
+		}
+		seen[strings.ToLower(title)] = true
+		titles = append(titles, title)
+	}
+	return titles
+}
+
+// ListFollowedProcedures names the procedures one run loaded, across all of its
+// agents.
+func ListFollowedProcedures(accountId, conversationId, messageId string) ([]string, error) {
+	refs, err := GetConversationDao().ListAgentReferences(accountId, conversationId, []string{messageId}, "", 200)
+	if err != nil {
+		return nil, fmt.Errorf("conversation_dao: list followed procedures: %w", err)
+	}
+	return FollowedProcedureTitles(refs), nil
 }
 
 type ConversationReference struct {
@@ -1843,6 +1882,46 @@ func (chat *ConversationDao) UpdateConversationMessageMetadata(id string, metada
 	return nil
 }
 
+// CountMessageRestart adds one to metadata.recovery_restarts and returns the new count. It leaves updated_at alone:
+// recovery bumps that on every restart, so only this count tells a message that keeps killing its server apart from
+// one that was simply cut off once.
+func (chat *ConversationDao) CountMessageRestart(id string) (int, error) {
+	var restarts int
+	query := `UPDATE llm_conversation_messages
+              SET metadata = jsonb_set(COALESCE(NULLIF(metadata, 'null'::jsonb), '{}'::jsonb), '{recovery_restarts}',
+                  to_jsonb(COALESCE((metadata->>'recovery_restarts')::int, 0) + 1))
+              WHERE id = $1
+              RETURNING (metadata->>'recovery_restarts')::int`
+	if err := chat.dbManager.Db.Get(&restarts, query, id); err != nil {
+		return 0, fmt.Errorf("history: failed to count message restart: %w", err)
+	}
+	return restarts, nil
+}
+
+// messageOriginKey is the metadata key a message's origin is stored under.
+const messageOriginKey = "origin"
+
+// MessageOriginUserChat is the origin of a message a person wrote in a chat (not an answer to a follow-up, a
+// dismissal or a pick of a fix).
+const MessageOriginUserChat = "user_chat"
+
+// MarkUserChatMessage records on a message row that a person wrote it in a chat. Written once, when the message is
+// saved, and kept in metadata rather than message_config: a later turn inherits the previous message's config, and
+// must not inherit this.
+func MarkUserChatMessage(messageId string) error {
+	return GetConversationDao().UpdateConversationMessageMetadata(messageId, map[string]any{messageOriginKey: MessageOriginUserChat})
+}
+
+// MessageOrigin is the origin recorded on a message row, "" when none was. A missing row is an error (sql.ErrNoRows,
+// wrapped).
+func (chat *ConversationDao) MessageOrigin(id string) (string, error) {
+	var origin string
+	if err := chat.dbManager.Db.Get(&origin, `SELECT COALESCE(metadata->>'origin', '') FROM llm_conversation_messages WHERE id = $1`, id); err != nil {
+		return "", fmt.Errorf("history: failed to read message origin: %w", err)
+	}
+	return origin, nil
+}
+
 // SaveMemoryUsed records which [mN] memory positions an agent's answer used,
 // under metadata.memory_used.<agent id>, keeping other agents' entries.
 func (chat *ConversationDao) SaveMemoryUsed(messageID, agentID string, positions []int) error {
@@ -2541,7 +2620,8 @@ func (chat *ConversationDao) GetLatestMessageConfig(conversationId string) (stri
 func (chat *ConversationDao) ListConversationMessages(status ConversationStatus, workerName string, conversationId string, deadWorker bool) ([]ConversationMessage, error) {
 	query := `select id, conversation_id, message, created_at, response, role, account_id,
 				user_id, message_type, updated_at, responded_at, status, worker_name, agent_name,
-				message_config, message_context, suggestions, llm_provider, llm_model
+				message_config, message_context, suggestions, llm_provider, llm_model,
+				metadata->>'investigation_run_id' AS investigation_run_id
 			  from llm_conversation_messages WHERE true
 			`
 	args := []any{}
@@ -3303,7 +3383,7 @@ func (chat *ConversationDao) getConversationWithMessages(conversation Conversati
 	}, nil
 }
 
-func (chat *ConversationDao) ListConversations(accountId string, userId string, queryLike string, source string, limit int, offset int) ([]Conversation, error) {
+func (chat *ConversationDao) ListConversations(accountId string, userId string, queryLike string, source string, limit int, offset int, vis *ConversationVisibility) ([]Conversation, error) {
 	query := `SELECT id::text, user_id, session_id, account_id, status, tenant_id::text, title, source FROM llm_conversations WHERE account_id = $1`
 	args := []any{accountId}
 	argCounter := 2
@@ -3324,6 +3404,13 @@ func (chat *ConversationDao) ListConversations(accountId string, userId string, 
 		query += fmt.Sprintf(" AND id IN (SELECT conversation_id FROM llm_conversation_messages WHERE message ILIKE $%d)", argCounter)
 		args = append(args, "%"+queryLike+"%")
 		argCounter++
+	}
+
+	if vis != nil {
+		clause, visArgs := vis.Clause("llm_conversations.id", "llm_conversations.user_id", argCounter)
+		query += " AND " + clause
+		args = append(args, visArgs...)
+		argCounter += len(visArgs)
 	}
 
 	query += fmt.Sprintf(" ORDER BY updated_at DESC LIMIT $%d OFFSET $%d", argCounter, argCounter+1)

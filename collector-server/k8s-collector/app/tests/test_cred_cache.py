@@ -38,7 +38,7 @@ _ENV_DEFAULTS = {
 for _k, _v in _ENV_DEFAULTS.items():
     os.environ.setdefault(_k, _v)
 
-for _mod in ("redis", "psycopg2", "psycopg2.extras", "psycopg2.pool", "tornado", "tornado.ioloop"):
+for _mod in ("redis", "psycopg2", "psycopg2.extras", "psycopg2.pool"):
     sys.modules.setdefault(_mod, mock.MagicMock())
 
 _APP_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))

@@ -4,6 +4,7 @@ import { LoginPage } from "../../../pages/LoginPage";
 import { NubiLocators } from "../nubiLocators";
 import { SoulLocators } from "./soulLocators";
 import { waitForGraphQLAndValidate } from "../../utils/GraphQLNetworkWatcher";
+import { openBCortexMemory } from "../memoryUi";
 
 // app/src/api1/memory/index.ts wraps every layer call as Memory_<action>, and
 // Soul rides the shared memory layer actions with layer:'soul' in the request.
@@ -39,11 +40,12 @@ export async function waitForSoulLoaded(locators: SoulLocators): Promise<void> {
 export async function openSoulTab(page: Page): Promise<SoulLocators> {
   const loginPage = new LoginPage(page);
   const nubi = new NubiLocators(page);
-  const locators = new SoulLocators(page);
 
   await loginPage.doFullLogin();
   await nubi.openPanel();
-  await nubi.bcortexBtn.click();
+  // MEMORY_UI_V2 picks the tab strip and the Soul page copy, so the locators follow it.
+  const ui = await openBCortexMemory(page);
+  const locators = new SoulLocators(page, ui);
   await locators.soulTab.waitFor({ state: "visible", timeout: 20000 });
   await locators.soulTab.click();
 
@@ -64,7 +66,7 @@ export async function openSoulTab(page: Page): Promise<SoulLocators> {
 // textarea: the textarea locator falls back to any textarea inside the dialog,
 // so a textarea on the tab being switched to would keep it from ever detaching.
 export async function remountSoulTab(page: Page, locators: SoulLocators): Promise<void> {
-  await locators.patternsTab.click();
+  await locators.leaveTab.click();
   await locators.personalHeader.waitFor({ state: "detached", timeout: 20000 });
   await locators.soulTab.click();
   await locators.personalHeader.waitFor({ state: "visible", timeout: 30000 });

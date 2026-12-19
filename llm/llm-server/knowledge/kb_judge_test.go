@@ -51,7 +51,7 @@ func TestJudgeKBResultsDisabledPassesEverythingThrough(t *testing.T) {
 
 func TestJudgeKBResultsKeepsOnlyTheChosenOne(t *testing.T) {
 	withKBRerank(t, true, 0, func(*security.RequestContext, string, string, string, string, string, []string) (KBRerankVerdict, bool) {
-		return KBRerankVerdict{Keep: 2, Score: 0.9}, true
+		return KBRerankVerdict{Keep: []KBRerankPick{{Index: 2, Score: 0.9}}}, true
 	})
 	got := JudgeKBResults(rc(), "a", "u", "c", "m", "why", kbResults(3))
 	if len(got) != 1 {
@@ -62,11 +62,35 @@ func TestJudgeKBResultsKeepsOnlyTheChosenOne(t *testing.T) {
 	}
 }
 
+func TestJudgeKBResultsKeepsEveryDocumentThatAnswers(t *testing.T) {
+	// Two runbooks for the same alert both answer it; keeping only the best hid
+	// the other from the agent (#42824). Judge order is kept, best first.
+	withKBRerank(t, true, 0.7, func(*security.RequestContext, string, string, string, string, string, []string) (KBRerankVerdict, bool) {
+		return KBRerankVerdict{Keep: []KBRerankPick{{Index: 2, Score: 0.9}, {Index: 0, Score: 0.8}}}, true
+	})
+	got := JudgeKBResults(rc(), "a", "u", "c", "m", "why", kbResults(3))
+	if len(got) != 2 || got[0].Chunk != "chunk C" || got[1].Chunk != "chunk A" {
+		t.Fatalf("want chunk C then chunk A, got %v", got)
+	}
+}
+
+func TestJudgeKBResultsAppliesTheCutoffToEachPick(t *testing.T) {
+	// The extras are where a judge asked for a list pads it with related text,
+	// so they clear the cutoff on their own score, not on the best one's.
+	withKBRerank(t, true, 0.7, func(*security.RequestContext, string, string, string, string, string, []string) (KBRerankVerdict, bool) {
+		return KBRerankVerdict{Keep: []KBRerankPick{{Index: 1, Score: 0.9}, {Index: 2, Score: 0.4}}}, true
+	})
+	got := JudgeKBResults(rc(), "a", "u", "c", "m", "why", kbResults(3))
+	if len(got) != 1 || got[0].Chunk != "chunk B" {
+		t.Fatalf("want only chunk B, got %v", got)
+	}
+}
+
 func TestJudgeKBResultsKeepNoneSuppressesEverything(t *testing.T) {
 	// "None of these are relevant" is an answer, and the correct one for most
 	// production questions — it must not be treated as a failure to decide.
 	withKBRerank(t, true, 0, func(*security.RequestContext, string, string, string, string, string, []string) (KBRerankVerdict, bool) {
-		return KBRerankVerdict{Keep: KBRerankNone}, true
+		return KBRerankVerdict{}, true
 	})
 	if got := JudgeKBResults(rc(), "a", "u", "c", "m", "why", kbResults(3)); len(got) != 0 {
 		t.Fatalf("want nothing kept, got %d", len(got))
@@ -77,7 +101,7 @@ func TestJudgeKBResultsFailsOpenWhenTheJudgeCannotRun(t *testing.T) {
 	// The opposite case: no verdict must leave the retrieval order alone, or a
 	// judge outage silently empties the knowledge base.
 	withKBRerank(t, true, 0, func(*security.RequestContext, string, string, string, string, string, []string) (KBRerankVerdict, bool) {
-		return KBRerankVerdict{Keep: KBRerankNone}, false
+		return KBRerankVerdict{}, false
 	})
 	if got := JudgeKBResults(rc(), "a", "u", "c", "m", "why", kbResults(3)); len(got) != 3 {
 		t.Fatalf("want all 3 kept on a judge miss, got %d", len(got))
@@ -86,7 +110,7 @@ func TestJudgeKBResultsFailsOpenWhenTheJudgeCannotRun(t *testing.T) {
 
 func TestJudgeKBResultsAppliesTheCutoff(t *testing.T) {
 	withKBRerank(t, true, 0.7, func(*security.RequestContext, string, string, string, string, string, []string) (KBRerankVerdict, bool) {
-		return KBRerankVerdict{Keep: 1, Score: 0.55}, true
+		return KBRerankVerdict{Keep: []KBRerankPick{{Index: 1, Score: 0.55}}}, true
 	})
 	if got := JudgeKBResults(rc(), "a", "u", "c", "m", "why", kbResults(3)); len(got) != 0 {
 		t.Fatalf("want nothing kept below the cutoff, got %d", len(got))
@@ -99,7 +123,7 @@ func TestJudgeKBResultsJudgesChunksNotDocuments(t *testing.T) {
 	var seen []string
 	withKBRerank(t, true, 0, func(_ *security.RequestContext, _, _, _, _, _ string, chunks []string) (KBRerankVerdict, bool) {
 		seen = chunks
-		return KBRerankVerdict{Keep: 0, Score: 1}, true
+		return KBRerankVerdict{Keep: []KBRerankPick{{Index: 0, Score: 1}}}, true
 	})
 	JudgeKBResults(rc(), "a", "u", "c", "m", "why", kbResults(2))
 	if len(seen) != 2 || seen[0] != "chunk A" {
@@ -113,7 +137,7 @@ func TestJudgeKBResultsFallsBackToDocumentWhenThereIsNoChunk(t *testing.T) {
 	var seen []string
 	withKBRerank(t, true, 0, func(_ *security.RequestContext, _, _, _, _, _ string, chunks []string) (KBRerankVerdict, bool) {
 		seen = chunks
-		return KBRerankVerdict{Keep: 0, Score: 1}, true
+		return KBRerankVerdict{Keep: []KBRerankPick{{Index: 0, Score: 1}}}, true
 	})
 	JudgeKBResults(rc(), "a", "u", "c", "m", "why", RAGSearchResults{{Document: "only the document"}})
 	if len(seen) != 1 || seen[0] != "only the document" {
@@ -124,7 +148,7 @@ func TestJudgeKBResultsFallsBackToDocumentWhenThereIsNoChunk(t *testing.T) {
 func TestJudgeKBResultsIgnoresAnOutOfRangeChoice(t *testing.T) {
 	// Defended in the parser as well; here it must degrade rather than panic.
 	withKBRerank(t, true, 0, func(*security.RequestContext, string, string, string, string, string, []string) (KBRerankVerdict, bool) {
-		return KBRerankVerdict{Keep: 99, Score: 1}, true
+		return KBRerankVerdict{Keep: []KBRerankPick{{Index: 99, Score: 1}}}, true
 	})
 	if got := JudgeKBResults(rc(), "a", "u", "c", "m", "why", kbResults(2)); len(got) != 2 {
 		t.Fatalf("want fail-open on a bad index, got %d", len(got))
@@ -149,7 +173,7 @@ func TestJudgeKBResultsPassesTraceIDsWithoutRequiringThem(t *testing.T) {
 	// id; judging must behave identically either way, so a missing id can never
 	// change which document reaches the prompt.
 	withKBRerank(t, true, 0, func(*security.RequestContext, string, string, string, string, string, []string) (KBRerankVerdict, bool) {
-		return KBRerankVerdict{Keep: 1, Score: 0.8}, true
+		return KBRerankVerdict{Keep: []KBRerankPick{{Index: 1, Score: 0.8}}}, true
 	})
 	withIDs := JudgeKBResults(rc(), "a", "u", "c", "m", "why", kbResults(3), "trace-1", "trace-2")
 	withoutIDs := JudgeKBResults(rc(), "a", "u", "c", "m", "why", kbResults(3))

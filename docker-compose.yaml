@@ -245,6 +245,8 @@ services:
     ports:
       - "8001:8000"
     environment:
+      # ACTION_API_SERVER_TOKEN (in app-common) is checked on inbound calls and
+      # sent to api-server; the callers send the same value.
       <<: *app-common
       APP_DATABASE_URL: *db-url
       PORT: '8000'

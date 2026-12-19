@@ -28,8 +28,8 @@ func sumComponents(b llmruntime.CostBreakdown) float64 {
 func TestHandleConversationAgentDetailApi_MissingFields(t *testing.T) {
 	ctx := security.NewRequestContextForSuperAdmin()
 	_, err := HandleConversationAgentDetailApi(ctx, ConversationAgentDetailRequest{
-		ConversationId: "sess-1",
-		AccountId:      "acc-1",
+		SessionId: "sess-1",
+		AccountId: "acc-1",
 		// AgentId missing
 	})
 	assert.Error(t, err)

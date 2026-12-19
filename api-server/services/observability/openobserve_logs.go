@@ -697,7 +697,7 @@ func (s *OpenObserveLogSource) QueryLogs(ctx *security.RequestContext, req Fetch
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
+		bodyBytes, _ := readProviderBody(resp.Body)
 		text := strings.TrimSpace(string(bodyBytes))
 
 		// OpenObserve answers a window it holds no data for with "stream not found",
@@ -713,7 +713,7 @@ func (s *OpenObserveLogSource) QueryLogs(ctx *security.RequestContext, req Fetch
 		return nil, fmt.Errorf("OpenObserve query failed with status %d: %s", resp.StatusCode, text)
 	}
 
-	searchResp, err := decodeOpenObserveSearchResponse(resp.Body)
+	searchResp, err := decodeOpenObserveSearchResponse(cappedProviderBody(resp.Body))
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode OpenObserve response: %w", err)
 	}
@@ -863,7 +863,7 @@ func (s *OpenObserveLogSource) QueryLabelValues(ctx *security.RequestContext, re
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
+		bodyBytes, _ := readProviderBody(resp.Body)
 		text := strings.TrimSpace(string(bodyBytes))
 		// A label absent from this stream has no values; that is an empty list, not an error.
 		if isOpenObserveEmptyResultError(text) {
@@ -872,7 +872,7 @@ func (s *OpenObserveLogSource) QueryLabelValues(ctx *security.RequestContext, re
 		return nil, fmt.Errorf("OpenObserve query failed with status %d: %s", resp.StatusCode, text)
 	}
 
-	searchResp, err := decodeOpenObserveSearchResponse(resp.Body)
+	searchResp, err := decodeOpenObserveSearchResponse(cappedProviderBody(resp.Body))
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode OpenObserve response: %w", err)
 	}
@@ -1033,7 +1033,7 @@ func fetchOpenObserveStreamFields(url, orgID, username, password, stream, stream
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
+		bodyBytes, _ := readProviderBody(resp.Body)
 		body := strings.TrimSpace(string(bodyBytes))
 
 		// Wrapped so callers can distinguish "no such stream" from a real failure without
@@ -1048,7 +1048,7 @@ func fetchOpenObserveStreamFields(url, orgID, username, password, stream, stream
 	}
 
 	var schema openObserveStreamSchema
-	if err := json.NewDecoder(resp.Body).Decode(&schema); err != nil {
+	if err := json.NewDecoder(cappedProviderBody(resp.Body)).Decode(&schema); err != nil {
 		return nil, fmt.Errorf("failed to decode OpenObserve schema response: %w", err)
 	}
 
@@ -1471,7 +1471,7 @@ func (s *OpenObserveLogSource) QueryLogGroup(ctx *security.RequestContext, req F
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
+		bodyBytes, _ := readProviderBody(resp.Body)
 		text := strings.TrimSpace(string(bodyBytes))
 		// Same empty-window case as QueryLogs: no groups, rather than a failure.
 		if isOpenObserveEmptyResultError(text) {
@@ -1481,7 +1481,7 @@ func (s *OpenObserveLogSource) QueryLogGroup(ctx *security.RequestContext, req F
 			resp.StatusCode, text)
 	}
 
-	searchResp, err := decodeOpenObserveSearchResponse(resp.Body)
+	searchResp, err := decodeOpenObserveSearchResponse(cappedProviderBody(resp.Body))
 	if err != nil {
 		return LogGroupOutput{}, fmt.Errorf("failed to decode OpenObserve response: %w", err)
 	}

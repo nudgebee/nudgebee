@@ -173,7 +173,7 @@ func TestThrottlingTrend_StandingAndBurstWording(t *testing.T) {
 		ThresholdPct: 25, CurrentPct: 32, PerPodLimit: 0.25, LimitUnit: UnitCores, Daily: days(31, 33, 30)}
 	msg := throttlingTrend.card(standing, verdictStanding, testEnd).Insight[0].Message
 	assert.Equal(t, "A standing CPU shortage, not a one-off: throttling was above 25% on every full day of data. "+
-		"CPU throttling of container app by day (daily mean): 2026-10-07 31%, 2026-10-08 33%, 2026-10-09 30%; now 32% (last 6h), flat. "+
+		"CPU throttling of container app by day (daily mean): 2026-10-07 (partial, from 01:00 UTC) 31%, 2026-10-08 33%, 2026-10-09 30%; now 32% (last 6h), flat. "+
 		"The CPU limit (250m per pod) is too low for the normal load.", msg)
 
 	burst := Result{Status: StatusNotProjected, Condition: ConditionThrottling, Container: "app", HoursOfData: 72, SlopePctPerDay: -0.4,
@@ -181,9 +181,9 @@ func TestThrottlingTrend_StandingAndBurstWording(t *testing.T) {
 	card := throttlingTrend.card(burst, verdictBurst, testEnd)
 	assert.Equal(t, "info", card.Insight[0].Severity)
 	assert.Equal(t, "No multi-day climb behind this alert: the daily mean stayed under 25%. "+
-		"CPU throttling of container app by day (daily mean): 2026-10-07 4%, 2026-10-08 6%, 2026-10-09 5%; now 6% (last 6h), falling 0.4 pp/day. "+
+		"CPU throttling of container app by day (daily mean): 2026-10-07 (partial, from 01:00 UTC) 4%, 2026-10-08 6%, 2026-10-09 5%; now 6% (last 6h), falling 0.4 pp/day. "+
 		"This firing is a short burst, not a growing CPU shortage.", card.Insight[0].Message)
-	assert.Equal(t, []any{"2026-10-07", "4%", "", ""}, card.Rows[0], "missing usage and limit stay blank, not 0m")
+	assert.Equal(t, []any{"2026-10-07 (partial, from 01:00 UTC)", "4%", "", ""}, card.Rows[0], "missing usage and limit stay blank, not 0m")
 }
 
 // The figures are nudgebee/k8s-collector's on the dev cluster, the alert of 2026-10-26.
@@ -246,7 +246,7 @@ func TestThrottlingTrend_ShortHistoryStandingHasNoUnmeasuredSlope(t *testing.T) 
 	short := Result{Status: StatusBreached, Condition: ConditionThrottling, Container: "app", HoursOfData: 30,
 		ThresholdPct: 25, CurrentPct: 41, PerPodLimit: 0.064, LimitUnit: UnitCores, Daily: dated("2026-10-08", 40, 45)}
 	msg := throttlingTrend.card(short, verdictStanding, testEnd).Insight[0].Message
-	assert.Contains(t, msg, "2026-10-08 40%, 2026-10-09 45%; now 41% (last 6h). The CPU limit (64m per pod)",
+	assert.Contains(t, msg, "2026-10-08 (partial, from 19:00 UTC) 40%, 2026-10-09 45%; now 41% (last 6h). The CPU limit (64m per pod)",
 		"30h is too short to fit a slope, so none is stated: a zero slope there was never measured")
 	assert.NotContains(t, msg, "flat")
 }
@@ -390,7 +390,7 @@ func TestMemoryTrend_BurstWording(t *testing.T) {
 		in := memoryTrend.card(res, v, testEnd).Insight[0]
 		assert.Equal(t, "info", in.Severity)
 		assert.Equal(t, "RSS stayed under 80% of the limit, the alert's own bar, on every day of the window. "+
-			"Memory RSS of container api by day (daily mean of hourly peaks, % of its limit): 2026-10-07 40%, 2026-10-08 42%, 2026-10-09 41%; now 41% (last 6h), flat. "+
+			"Memory RSS of container api by day (daily mean of hourly peaks, % of its limit): 2026-10-07 (partial, from 01:00 UTC) 40%, 2026-10-08 42%, 2026-10-09 41%; now 41% (last 6h), flat. "+
 			"The alert measures working set, which also counts page cache; the kernel reclaims most of that before it OOM-kills, "+
 			"but not memory-backed emptyDir (tmpfs). So the working set over the bar is likely cache: check the pod's tmpfs use before raising the limit.", in.Message)
 		assert.NotContains(t, in.Message, "not mean an OOM kill", "flat RSS cannot rule out a tmpfs-driven kill")
@@ -449,4 +449,17 @@ func TestMemoryTrend_ContainerFallbackAndSkip(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Nil(t, resp)
 	})
+}
+
+// An alert firing mid-day has its own day as a few hours, which may be a quiet one
+// (event c76fa5df: 16.2% for 00:00-00:48 against 39% on the days before).
+func TestDayLabel_MarksPartialDays(t *testing.T) {
+	start := time.Date(2026, 10, 31, 1, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 11, 3, 0, 48, 0, 0, time.UTC)
+	assert.Equal(t, "2026-10-31 (partial, from 01:00 UTC)", dayLabel("2026-10-31", start, end))
+	assert.Equal(t, "2026-11-01", dayLabel("2026-11-01", start, end))
+	assert.Equal(t, "2026-11-03 (partial, to 00:48 UTC)", dayLabel("2026-11-03", start, end))
+	assert.Equal(t, "not-a-date", dayLabel("not-a-date", start, end))
+	sameDay := time.Date(2026, 10, 31, 5, 0, 0, 0, time.UTC)
+	assert.Equal(t, "2026-10-31 (partial, 01:00 to 05:00 UTC)", dayLabel("2026-10-31", start, sameDay))
 }

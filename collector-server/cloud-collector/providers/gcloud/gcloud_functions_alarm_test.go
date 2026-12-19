@@ -42,10 +42,11 @@ func functionsTestResource(name string) providers.Resource {
 		Region:      "us-central1",
 		Tags:        map[string][]string{"team": {"payments"}},
 		Meta: map[string]interface{}{
-			"runtime":     "go122",
-			"environment": "GEN_2",
-			"memory":      "256M",
-			"selfLink":    "projects/acme-project/locations/us-central1/functions/" + name,
+			"AlertPolicies": []interface{}{},
+			"runtime":       "go122",
+			"environment":   "GEN_2",
+			"memory":        "256M",
+			"selfLink":      "projects/acme-project/locations/us-central1/functions/" + name,
 		},
 	}
 }

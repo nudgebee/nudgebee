@@ -36,7 +36,9 @@ const SecurityView = `
 					container ->>'image'::text 
 			) select
 					r.id::text as id,
-					r.cloud_account_id::text as cloud_account_id,
+					-- uuid, not ::text: the SQL tool filters this column by account,
+					-- and a cast filter scans every account's findings (2 min on prod).
+					r.cloud_account_id as cloud_account_id,
 					r.severity,
 					r.status,
 					r.recommendation->>'image_name'::text as image,
@@ -155,7 +157,7 @@ func (m SecurityExecuteTool) GetType() core.NBToolType {
 }
 
 func (m SecurityExecuteTool) Description() string {
-	return "Executes a read-only SQL SELECT (in 'command') against the security findings view, which holds open image findings only (dismissed, archived and in-progress ones are left out). Columns: workload_name, namespace, severity, status, image, vulnerability_id, package_id, category, recommendation. If the query references 'cis_scan', CIS-benchmark results are returned instead."
+	return "Executes a read-only SQL SELECT (in 'command') against the security findings view, which holds open image findings only (dismissed, archived and in-progress ones are left out, so every image finding's status is 'Open'). Columns: workload_name, namespace, severity, status, image, vulnerability_id, package_id, category, recommendation. If the query references 'cis_scan', CIS-benchmark results are returned instead."
 }
 
 func (m SecurityExecuteTool) InputSchema() core.ToolSchema {

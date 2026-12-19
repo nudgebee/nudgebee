@@ -353,7 +353,7 @@ func (chat *usageDAO) GetConversationCost(
 	if err != nil {
 		return -1, err
 	}
-	pricing, ok := pricingMap[provider+":"+model]
+	pricing, ok := LookupPricing(pricingMap, provider, model)
 	if !ok {
 		return -1, fmt.Errorf("found no pricing data for model %s and provider %s", model, provider)
 	}

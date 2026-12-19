@@ -33,12 +33,12 @@ var DefaultAzureServiceTypeFilter = map[string][]string{
 	"microsoft.security/pricings": {},
 
 	// Observability config — alerting/monitoring metadata, not topology
-	"microsoft.insights":                       {},
-	"microsoft.insights/metricalerts":          {},
-	"microsoft.insights/actiongroups":          {},
-	"microsoft.insights/scheduledqueryrules":   {},
-	"microsoft.network/networkwatchers":        {},
-	"microsoft.operationalinsights/workspaces": {},
+	"microsoft.insights":                     {},
+	"microsoft.insights/metricalerts":        {},
+	"microsoft.insights/actiongroups":        {},
+	"microsoft.insights/scheduledqueryrules": {},
+	"microsoft.insights/activitylogalerts":   {},
+	"microsoft.network/networkwatchers":      {},
 
 	// Niche / non-resources
 	"microsoft.eventgrid/extensiontopics": {}, // helper records, not actual topics
@@ -139,7 +139,7 @@ func (s *AzureSource) GenerateUniqueKey(node *core.DbNode) string {
 	keyComponents.Name = keyName
 	keyComponents.Account = node.CloudAccountID
 	region, _ := core.GetNodePropertyString(node, "region")
-	keyComponents.Location = normalizeAzureRegion(region)
+	keyComponents.Location = core.NormalizeRegion(region)
 	keyComponents.Hierarchy = resourceGroup
 
 	if err := keyComponents.Validate(); err != nil {
@@ -295,12 +295,9 @@ func (s *AzureSource) convertResourcesToGraph(reqCtx *security.RequestContext, r
 	// Step 2.5: Ensure all infrastructure nodes exist BEFORE creating edges
 	// Extract subnets from VNet metadata as synthetic nodes
 	nodes = s.ensureSubnetNodes(nodes, lookup, req)
-	// Fetch NICs via Azure CLI to resolve VM → VNet/Subnet relationships
-	nodes = s.ensureNICNodes(reqCtx, nodes, lookup, req)
-	// Fetch NSGs via Azure CLI
-	nodes = s.ensureNSGNodes(reqCtx, nodes, lookup, req)
 
-	// Step 2.6: Resolve VM network relationships via NIC data
+	// Step 2.6: Resolve VM network relationships via NIC data (subnet, VNet,
+	// NSG and private IP, read from each NIC row's metadata by extractNICMetadata)
 	s.resolveVMNetworkRelationships(nodes, lookup)
 
 	// Step 3: Propagate VNet names to resources
@@ -342,49 +339,3 @@ func (s *AzureSource) convertResourcesToGraph(reqCtx *security.RequestContext, r
 }
 
 // Edge creation methods
-
-// ========================================================================
-// Ensure Infrastructure Nodes - Create missing nodes before edge creation
-// ========================================================================
-
-// AzureIPConfiguration is the inline shape returned by `az network nic list`.
-// Note: Azure CLI returns these fields at the top level of each ipConfiguration,
-// NOT nested under a "properties" object.
-type AzureIPConfiguration struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	PrivateIPAddress string `json:"privateIPAddress"`
-	Subnet           struct {
-		ID string `json:"id"`
-	} `json:"subnet"`
-	PublicIPAddress *struct {
-		ID string `json:"id"`
-	} `json:"publicIPAddress"`
-}
-
-// AzureNICData represents a network interface from Azure CLI response
-type AzureNICData struct {
-	ID                   string                 `json:"id"`
-	Name                 string                 `json:"name"`
-	Location             string                 `json:"location"`
-	ResourceGroup        string                 `json:"resourceGroup"`
-	IPConfigurations     []AzureIPConfiguration `json:"ipConfigurations"`
-	NetworkSecurityGroup *struct {
-		ID string `json:"id"`
-	} `json:"networkSecurityGroup"`
-	VirtualMachine *struct {
-		ID string `json:"id"`
-	} `json:"virtualMachine"`
-}
-
-// AzureNSGData represents a network security group from Azure CLI response
-type AzureNSGData struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Location      string `json:"location"`
-	ResourceGroup string `json:"resourceGroup"`
-}
-
-// ========================================================================
-// Azure CLI Fetch Methods
-// ========================================================================

@@ -11,7 +11,7 @@ import { Form } from '@shared/forms/Form';
 import { useTenantBranding } from '@hooks/useTenantBranding';
 import { useLlmAsyncPolling } from '@hooks/useLlmAsyncPolling';
 import { ds } from '@utils/colors';
-import apiDashboards, { KUBERNETES_ACCOUNT_KIND, type AccountOption, type Dashboard, type Panel } from '@api1/dashboards';
+import apiDashboards, { KUBERNETES_ACCOUNT_KIND, type AccountOption, type Dashboard, type DashboardVariable, type Panel } from '@api1/dashboards';
 import { panelScope } from './panelAccounts';
 import { convertNativeDashboard } from './nativeImport';
 import {
@@ -43,6 +43,8 @@ interface Preview {
   title: string;
   description: string;
   panels: Panel[];
+  /** The draft's dropdowns, handed to the editor with its panels. */
+  variables?: DashboardVariable[];
   /** What the agent and the importer dropped or changed. */
   warnings: string[];
   checks: Record<number, PanelCheckResult>;
@@ -119,12 +121,14 @@ const GenerateDashboardModal: React.FC<Props> = ({ open, accountOptions, onClose
       return;
     }
     setPhase('checking');
-    const checks = await checkPanels(converted.definition.panels, forAccount);
+    const { variables } = converted.definition;
+    const checks = await checkPanels(converted.definition.panels, forAccount, Date.now(), variables);
     if (runSeq.current !== seq) return;
     setPreview({
       title: converted.title,
       description: converted.description,
       panels: converted.definition.panels,
+      variables,
       warnings: [...(model.warnings || []), ...converted.warnings],
       checks,
     });
@@ -189,7 +193,8 @@ const GenerateDashboardModal: React.FC<Props> = ({ open, accountOptions, onClose
       return failed?.length ? { ...panel, targets: (panel.targets || []).filter((t) => !failed.includes(t.ref_id)) } : panel;
     });
     // No id: a draft, exactly as Import and the template gallery hand over.
-    onDraft({ id: '', title: preview.title, description: preview.description, definition: { panels } });
+    const variables = preview.variables?.length ? { variables: preview.variables } : {};
+    onDraft({ id: '', title: preview.title, description: preview.description, definition: { panels, ...variables } });
     reset();
   };
 

@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"fmt"
+	"nudgebee/llm/knowledge"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/prompts"
 	"nudgebee/llm/security"
@@ -72,16 +73,17 @@ var fenceLanguageRegex = regexp.MustCompile("^```[ \\t]*[A-Za-z][A-Za-z0-9_+#.-]
 
 // Pre-compiled markdown-to-Slack conversion patterns — avoids recompiling on every agent response.
 var (
-	reCodeBlock     = regexp.MustCompile("(?s)```(.*?)```")
-	reInlineCode    = regexp.MustCompile("`([^`]+)`")
-	reBoldItalic    = regexp.MustCompile(`\*\*\*(.+?)\*\*\*`)
-	reBold          = regexp.MustCompile(`\*\*(.+?)\*\*`)
-	reNestedItalic  = regexp.MustCompile(`\*(_[^*]+?_)\*`)
-	reItalic        = regexp.MustCompile(`\*(.+?)\*`)
-	reHeader        = regexp.MustCompile(`(?m)^#+\s+(.*)$`)
-	reUnderlineBold = regexp.MustCompile(`__(.*?)__`)
-	reLink          = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
-	reStrikethrough = regexp.MustCompile(`~~(.*?)~~`)
+	reCodeBlock        = regexp.MustCompile("(?s)```(.*?)```")
+	reInlineCodeDouble = regexp.MustCompile("``([^`]+)``")
+	reInlineCode       = regexp.MustCompile("`([^`]+)`")
+	reBoldItalic       = regexp.MustCompile(`\*\*\*(.+?)\*\*\*`)
+	reBold             = regexp.MustCompile(`\*\*(.+?)\*\*`)
+	reNestedItalic     = regexp.MustCompile(`\*(_[^*]+?_)\*`)
+	reItalic           = regexp.MustCompile(`\*(.+?)\*`)
+	reHeader           = regexp.MustCompile(`(?m)^#+\s+(.*)$`)
+	reUnderlineBold    = regexp.MustCompile(`__(.*?)__`)
+	reLink             = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
+	reStrikethrough    = regexp.MustCompile(`~~(.*?)~~`)
 )
 
 // citationLabelCleaner drops the characters that would break a Slack link label.
@@ -105,6 +107,14 @@ func convertMarkdownToSlackMarkdown(response string, citationPageURL string) str
 		match = fenceLanguageRegex.ReplaceAllString(match, "```\n")
 		placeholder := fmt.Sprintf("||CODE_BLOCK_%d||", i)
 		codeBlocks[placeholder] = match
+		i++
+		return placeholder
+	})
+
+	response = reInlineCodeDouble.ReplaceAllStringFunc(response, func(match string) string {
+		inner := match[2 : len(match)-2]
+		placeholder := fmt.Sprintf("||CODE_BLOCK_%d||", i)
+		codeBlocks[placeholder] = "`" + inner + "`"
 		i++
 		return placeholder
 	})
@@ -228,6 +238,7 @@ func FormatAgentResponse(ctx *security.RequestContext, request NBAgentRequest, r
 		return response
 	}
 	systemPrompt = renderFormatterTemplate(systemPrompt, tmplData)
+	systemPrompt = prompts.ApplyRunbookSteps(systemPrompt, knowledge.RunbookStepsEnabled(ctx.GetLogger(), ctx.GetSecurityContext().GetTenantId(), request.AccountId))
 
 	stepReferenceGuide, supportingDataSteps := buildStepReferenceParts(response, plannerType)
 

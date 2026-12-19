@@ -10,11 +10,17 @@ const capitalize = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 
 /**
  * Friendly intro card shown before a tour starts (assistant persona header,
- * title, body, and a Snooze / "Let's go" footer). Brand-aware: the persona and
- * avatar come from the tenant's branding (assistant name, brand title, nubi
+ * title, body, and a "Skip" / "Let's go" footer). Brand-aware: the persona
+ * and avatar come from the tenant's branding (assistant name, brand title, nubi
  * icon), so it matches white-label deployments automatically.
+ *
+ * "Skip" is a permanent opt-out, and every other way out of the card (the
+ * header X, Escape, a backdrop click) means the same thing — there is no "later"
+ * state, so the card is offered once and then never returns. Dismissing costs
+ * the user nothing: the guide stays launchable from the Guides menu and the
+ * contextual "How to ..." buttons.
  */
-const TourWelcomeDialog = ({ open, title, description, totalSteps, onStart, onSnooze }) => {
+const TourWelcomeDialog = ({ open, title, description, totalSteps, onStart, onSkip }) => {
   // Reactive branding: re-renders when the async /api/public/app_config fetch
   // resolves, so white-label partners don't get stuck on Nudgebee defaults when
   // this dialog mounts before the branding cache is populated.
@@ -24,7 +30,7 @@ const TourWelcomeDialog = ({ open, title, description, totalSteps, onStart, onSn
   return (
     <Modal
       open={open}
-      handleClose={onSnooze}
+      handleClose={onSkip}
       width='sm'
       actionButtonsFullBleed
       title={
@@ -60,8 +66,8 @@ const TourWelcomeDialog = ({ open, title, description, totalSteps, onStart, onSn
             background: ds.background[200],
           }}
         >
-          <Button id='tour-welcome-snooze' tone='secondary' size='md' onClick={onSnooze}>
-            Snooze
+          <Button id='tour-welcome-skip' tone='secondary' size='md' onClick={onSkip}>
+            Skip
           </Button>
           {totalSteps > 1 && <Typography sx={{ fontSize: ds.text.small, color: ds.gray[400] }}>{`1 of ${totalSteps}`}</Typography>}
           <Button id='tour-welcome-start' tone='primary' size='md' onClick={onStart}>
@@ -93,7 +99,7 @@ TourWelcomeDialog.propTypes = {
   description: PropTypes.string,
   totalSteps: PropTypes.number,
   onStart: PropTypes.func.isRequired,
-  onSnooze: PropTypes.func.isRequired,
+  onSkip: PropTypes.func.isRequired,
 };
 
 export default TourWelcomeDialog;

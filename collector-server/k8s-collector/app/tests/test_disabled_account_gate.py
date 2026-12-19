@@ -93,42 +93,40 @@ class TestDisabledAccountGate(unittest.TestCase):
         self.addCleanup(self._db.stop)
 
     def _run_callbacks(self, account_id):
-        """Run all three consumer callbacks; return the handlers that were reached."""
+        """Run both consumer callbacks; return the handlers that were reached."""
         with mock.patch.object(consumers, "run_event_handler_async") as event, mock.patch.object(
             consumers, "run_async_discovery_handler"
-        ) as discovery, mock.patch.object(consumers, "process_spend") as spend:
+        ) as discovery:
             consumers._event_callback(_message(account_id))
             consumers._discovery_callback(_message(account_id))
-            consumers._spend_callback(_message(account_id))
             return {
                 "event": event.called,
                 "discovery": discovery.called,
-                "spend": spend.called,
             }
 
     def test_disabled_account_reaches_no_handler(self):
         self.assertEqual(
             self._run_callbacks(DISABLED_ACCOUNT),
-            {"event": False, "discovery": False, "spend": False},
+            {"event": False, "discovery": False},
         )
 
     def test_active_account_is_ingested(self):
         self.assertEqual(
             self._run_callbacks(ACTIVE_ACCOUNT),
-            {"event": True, "discovery": True, "spend": True},
+            {"event": True, "discovery": True},
         )
 
     def test_unknown_account_fails_open(self):
         self.assertEqual(
             self._run_callbacks("00000000-0000-0000-0000-000000000000"),
-            {"event": True, "discovery": True, "spend": True},
+            {"event": True, "discovery": True},
         )
 
     def test_db_error_fails_open(self):
         with mock.patch.object(account_status.database, "select_data", side_effect=RuntimeError("db down")):
             self.assertEqual(
                 self._run_callbacks(DISABLED_ACCOUNT),
-                {"event": True, "discovery": True, "spend": True},
+                {"event": True, "discovery": True},
             )
 
     def test_status_is_cached_per_account(self):
@@ -141,7 +139,7 @@ class TestDisabledAccountGate(unittest.TestCase):
         with mock.patch.object(consumers.Configs, "DROP_DISABLED_ACCOUNT_MESSAGES", False):
             self.assertEqual(
                 self._run_callbacks(DISABLED_ACCOUNT),
-                {"event": True, "discovery": True, "spend": True},
+                {"event": True, "discovery": True},
             )
 
     def test_json_string_payload_is_gated(self):

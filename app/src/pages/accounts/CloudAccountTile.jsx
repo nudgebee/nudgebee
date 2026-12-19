@@ -45,6 +45,7 @@ import { getIntegrationDescription } from '@lib/integrationDescriptions';
 import { EmptyState } from '@ui/EmptyState';
 import AddIcon from '@mui/icons-material/Add';
 import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
+import RefreshButton from '@shared/buttons/RefreshButton';
 
 const EVENTGRID_INSTRUCTIONS = `### Enable Real-Time Resource Events
   ### Step 1. Copy the values below
@@ -1206,7 +1207,10 @@ const CloudAccountTile = ({ cloudProvider, title, AddAccountModalComponent, addA
 
   const refreshAfterAccountAdded = () => {
     setSelectedNameFilter('');
-    setSelectedStatusFilter('active');
+    // All statuses, not Active: an AWS account whose CloudFormation stack rolled
+    // back is already disabled by the time this runs, and an Active filter hid
+    // the account the user had just added (#41117).
+    setSelectedStatusFilter('');
     setCurrentPage(0);
     setRefreshKey((prev) => prev + 1);
     updateAllClusters(true);
@@ -1926,7 +1930,11 @@ const CloudAccountTile = ({ cloudProvider, title, AddAccountModalComponent, addA
           </ListingLayout.Body>
         ) : (
           <>
-            <ListingLayout.Toolbar>
+            <ListingLayout.Toolbar
+              actions={
+                <RefreshButton id={`${cloudProvider?.toLowerCase()}-accounts-refresh`} onRefresh={() => listCloudAccounts()} loading={loading} />
+              }
+            >
               <FilterDropdown
                 id={`${cloudProvider?.toLowerCase()}-status-filter`}
                 label='Status'

@@ -27,6 +27,7 @@ func TestGetRecommendations_InstanceIDWithoutProjectPrefix(t *testing.T) {
 
 	require.Equal(t, "acme-project:orders-pg", resource.Id)
 	require.Empty(t, resource.Tags) // no labels, so the no-labels rec fires
+	resource.Meta["AlertPolicies"] = []interface{}{}
 
 	ctx := providers.NewCloudProviderContext(context.Background())
 	recs, err := s.GetRecommendations(ctx, providers.Account{AccountNumber: "acme-project"},

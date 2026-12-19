@@ -29,7 +29,7 @@ export class GatewayConfigLocators extends CommonLocators {
   readonly tierDialog: Locator;
   readonly tierPlatformDefault: Locator;
   readonly tierProviderSelect: Locator;
-  readonly tierModelInput: Locator;
+  readonly tierModelField: Locator;
   readonly tierSaveBtn: Locator;
   readonly tierCancelBtn: Locator;
   readonly newRuleBtn: Locator;
@@ -127,7 +127,7 @@ export class GatewayConfigLocators extends CommonLocators {
     this.tierDialog = this.dialogWithTitle(/^Remap /);
     this.tierPlatformDefault = this.tierDialog.getByText(/Platform default:/).first();
     this.tierProviderSelect = this.tierDialog.locator("#gateway-tier-provider").or(this.selectTriggerByLabel(this.tierDialog, "Provider")).first();
-    this.tierModelInput = this.inputOf(this.tierDialog, "textbox", "Model", "#gateway-tier-model");
+    this.tierModelField = this.tierDialog.locator("#gateway-tier-model").or(this.selectTriggerByLabel(this.tierDialog, "Model")).first();
     this.tierSaveBtn = page.getByTestId("gateway-tier-save-btn").or(this.dialogBtn(this.tierDialog, "Save")).first();
     this.tierCancelBtn = this.dialogBtn(this.tierDialog, "Cancel");
 

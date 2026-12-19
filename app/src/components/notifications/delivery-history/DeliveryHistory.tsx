@@ -11,11 +11,12 @@ import { Link } from '@ui/Link';
 import CustomTable from '@shared/tables/CustomTable';
 import apiUser from '@api1/user';
 import deliveriesApi, { Delivery, DestinationSummary } from '@api1/notification/deliveries';
-import { useBrandingConfig } from '@hooks/useTenantBranding';
+import { toAssistantLabel, useBrandingConfig } from '@hooks/useTenantBranding';
 import { useData } from '@context/DataContext';
 import { ds } from '@utils/colors';
 import DeliveryDetail from './DeliveryDetail';
 import FailingDestinations from './FailingDestinations';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import {
   PLATFORM_FILTERS,
   STATUS_FILTERS,
@@ -27,6 +28,7 @@ import {
   statusLine,
   summaryLabel,
   typeLabel,
+  withAssistant,
 } from './deliveryText';
 
 const RANGES = [
@@ -84,7 +86,9 @@ const StatusCell = ({ delivery, brand }: { delivery: Delivery; brand: string }) 
 // one row per send to a destination, reading as its last attempt.
 const DeliveryHistory = () => {
   const router = useRouter();
-  const { title: brand } = useBrandingConfig();
+  const { title: brand, assistantName } = useBrandingConfig();
+  const assistant = toAssistantLabel(assistantName);
+  const typeFilters = useMemo(() => TYPE_FILTERS.map((t) => ({ ...t, label: withAssistant(t.label, assistant) })), [assistant]);
   const { allCluster } = useData();
   const alertFingerprint = queryValue(router.query.alert);
   const linkedType = TYPE_FILTERS.some((t) => t.value === queryValue(router.query.type)) ? queryValue(router.query.type) : '';
@@ -203,8 +207,10 @@ const DeliveryHistory = () => {
           {
             component: (
               <Box sx={{ minWidth: 0 }}>
-                <Typography sx={{ fontSize: ds.text.body, fontWeight: ds.weight.medium }}>{delivery.title || typeLabel(delivery.kind)}</Typography>
-                <Secondary>{`${typeLabel(delivery.kind)}${delivery.thread_id ? ' · in the alert’s thread' : ''}`}</Secondary>
+                <Typography sx={{ fontSize: ds.text.body, fontWeight: ds.weight.medium }}>
+                  {delivery.title || typeLabel(delivery.kind, assistant)}
+                </Typography>
+                <Secondary>{`${typeLabel(delivery.kind, assistant)}${delivery.thread_id ? ' · in the alert’s thread' : ''}`}</Secondary>
               </Box>
             ),
           },
@@ -236,7 +242,7 @@ const DeliveryHistory = () => {
           },
         ];
       }),
-    [rows, brand, accountName]
+    [rows, brand, assistant, accountName]
   );
 
   const filtered = range !== '7d' || platform || destination || status || type || fingerprint;
@@ -244,7 +250,7 @@ const DeliveryHistory = () => {
 
   return (
     <ListingLayout id='delivery-history-container'>
-      <Box sx={{ px: ds.space[5], pb: ds.space[4] }}>
+      <Box sx={{ px: ds.space[5], pt: ds.space[4], pb: ds.space[4] }}>
         <FailingDestinations
           destinations={failing}
           loading={failingLoading}
@@ -256,9 +262,12 @@ const DeliveryHistory = () => {
       </Box>
       <ListingLayout.Toolbar
         actions={
-          <Typography sx={{ fontSize: ds.text.small, color: ds.gray[600] }}>
-            {`${total === 1 ? '1 delivery' : `${total} deliveries`} · newest first · kept 7 days`}
-          </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[3] }}>
+            <Typography sx={{ fontSize: ds.text.small, color: ds.gray[600] }}>
+              {`${total === 1 ? '1 delivery' : `${total} deliveries`} · newest first · kept 7 days`}
+            </Typography>
+            <RefreshButton id='delivery-history-refresh' onRefresh={() => setReload((n) => n + 1)} loading={loading} />
+          </Box>
         }
       >
         <FilterDropdown
@@ -298,8 +307,8 @@ const DeliveryHistory = () => {
         <FilterDropdown
           id='delivery-history-type-filter'
           label='Type'
-          options={TYPE_FILTERS}
-          value={TYPE_FILTERS.find((t) => t.value === type) ?? null}
+          options={typeFilters}
+          value={typeFilters.find((t) => t.value === type) ?? null}
           onSelect={pick(setType)}
         />
         {fingerprint && (

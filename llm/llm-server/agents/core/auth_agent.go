@@ -241,6 +241,19 @@ func authorizeToolRequest(ctx *security.RequestContext, agent NBAgent, request N
 		}
 		// Neither the static rules nor an LLM prompt decided: the call runs as
 		// a read below. Logged so these calls can be reviewed (#39880 C7).
+		// In a read-only mode an input the tool cannot vouch for runs only when
+		// its whole-command classifier calls it a read; anything else is refused.
+		if requestType == "" && readOnlyRefusesUndecided(ctx, tool, action.ToolInput) {
+			if classifier, ok := tool.(toolcore.ReadOnlyClassifier); ok {
+				verdict, err := readOnlyPromptClassify(ctx, request, agent, toolName, action, fixedPrompt(classifier.ReadOnlyClassifierPrompt()))
+				if err == nil && verdict == toolcore.ToolRequestTypeRead {
+					requestType = verdict
+				}
+			}
+			if requestType == "" {
+				return nil, nil, &ToolRefusedError{Tool: toolName, Observation: undecidedReadOnlyRefusal(ctx)}
+			}
+		}
 		if requestType == "" {
 			// The run policy may refuse a call nothing classified rather than
 			// let it run as a read.
@@ -312,6 +325,10 @@ func readGrantMissing(ctx *security.RequestContext, tool toolcore.NBTool, accoun
 	var missing []string
 	for _, module := range scope.Modules {
 		if !mayReadModule(ctx.GetSecurityContext(), account, module) {
+			if tenantWideReadModules[module] {
+				missing = append(missing, "a tenant-wide "+module+":Read grant")
+				continue
+			}
 			missing = append(missing, module+":Read")
 		}
 	}
@@ -472,12 +489,23 @@ func ToolsForPrompt(ctx *security.RequestContext, account string, tools []toolco
 	return kept
 }
 
+// tenantWideReadModules are modules whose tools read the whole tenant, not the
+// account they are called on: the knowledge-graph tools search, traverse and
+// fetch nodes of every account (api-server's KG reads are scoped to the tenant
+// only). A custom grant reaches them only tenant-wide.
+var tenantWideReadModules = map[string]bool{"kg": true}
+
 // mayReadModule is Read on module, except an integration's module, which follows
 // the use-grant rule (security.MayUseIntegration): Write there manages the
-// integration but does not let its holder use it.
+// integration but does not let its holder use it; and a tenant-wide-read
+// module, which takes a tenant-wide Read or Write grant: one bound to an account
+// would open every account's data.
 func mayReadModule(sc *security.SecurityContext, account, module string) bool {
 	if integrationType, ok := strings.CutPrefix(module, "integrations."); ok {
 		return sc.MayUseIntegration(account, integrationType, false)
+	}
+	if tenantWideReadModules[module] {
+		return sc.HasTenantWideGrant(module, "Read", "Write") && sc.Can(account, module, "Read")
 	}
 	return sc.Can(account, module, "Read")
 }

@@ -1,3 +1,4 @@
+import os
 from urllib.parse import urlparse, parse_qs
 
 from sqlalchemy import create_engine
@@ -10,6 +11,13 @@ from notifications_server.models.db_base import BaseDB
 PG_BASE = "postgresql://"
 PG_PSYCOPG2 = "postgresql+psycopg2://"
 PG_ASYNCPG = "postgresql+asyncpg://"
+
+
+def _application_name() -> str:
+    """Name for this service's connections in pg_stat_activity, so connection use
+    can be attributed per service. The URL's query string is dropped below, and
+    asyncpg ignores PGAPPNAME, so the name is passed to both drivers explicitly."""
+    return os.environ.get("PGAPPNAME") or "notifications"
 
 
 class PostgresSQLDB(BaseDB):
@@ -45,7 +53,10 @@ class PostgresSQLDB(BaseDB):
                 pool_size=settings.database.pool_size,
                 max_overflow=settings.database.max_overflow,
                 pool_timeout=30,
-                connect_args={"ssl": sslmode} if sslmode and sslmode != "disable" else {},
+                connect_args={
+                    "server_settings": {"application_name": _application_name()},
+                    **({"ssl": sslmode} if sslmode and sslmode != "disable" else {}),
+                },
             )
         return self._async_engine
 
@@ -62,6 +73,7 @@ class PostgresSQLDB(BaseDB):
                 "keepalives_interval": 10,
                 "keepalives_count": 5,
                 "sslmode": sslmode,
+                "application_name": _application_name(),
             }
             self._sync_engine = create_engine(
                 db_url,

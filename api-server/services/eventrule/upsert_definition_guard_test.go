@@ -124,6 +124,12 @@ func TestUpsertEventRuleGuardsDefinitionFieldsOnTheFlag(t *testing.T) {
 		// above use: this parameter is bound through nilIfEmpty, so an empty id
 		// already arrives as NULL and NULLIF could never fire.
 		"external_rule_id kept when not sent": lit(`THEN COALESCE(EXCLUDED.external_rule_id, event_rules.external_rule_id)`),
+		// Same for the provider link: a firing carries none, and the provider
+		// sync is what fills it in on a *_webhook row.
+		"metric_provider kept by a firing":        lit(`THEN COALESCE(EXCLUDED.metric_provider, event_rules.metric_provider)`),
+		"metric_provider_source kept by a firing": lit(`THEN COALESCE(EXCLUDED.metric_provider_source, event_rules.metric_provider_source)`),
+		// An edit can still clear it.
+		"metric_provider set by a non-webhook write": lit(`metric_provider = CASE WHEN EXCLUDED.source NOT LIKE '%\_webhook' THEN EXCLUDED.metric_provider`),
 	}
 
 	for name, pattern := range patterns {

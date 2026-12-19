@@ -186,7 +186,7 @@ func (t GetEventEvidenceTool) evidence(nbRequestContext core.NbToolContext, inpu
 
 	evidenceType := argString("evidence_type")
 
-	// Fetch the event using the same pattern as EvidenceInsightsTool.getEventData()
+	// Fetch the event.
 	// FullEvidence: the drill-down modes (filter's grep, summary's pattern
 	// mining) must operate on the complete log body, not the scratchpad-lean
 	// truncation; raw mode is bounded by the per-observation scratchpad cap.
@@ -200,7 +200,7 @@ func (t GetEventEvidenceTool) evidence(nbRequestContext core.NbToolContext, inpu
 		dataAccountID, nbRequestContext.UserId,
 		nbRequestContext.ConversationId, nbRequestContext.MessageId,
 		nbRequestContext.ParentAgentId, eventId,
-		nil, "", core.NBQueryConfig{}, "",
+		nil, "", core.NBQueryConfig{}, "", nbRequestContext.Source,
 	)
 
 	query := fmt.Sprintf(`select * from events where id = '%s'`, eventId)

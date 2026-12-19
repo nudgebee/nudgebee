@@ -3,6 +3,7 @@ package security
 import (
 	"context"
 	"log/slog"
+	"sync"
 
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
@@ -64,10 +65,21 @@ func (rc *RequestContext) GetTraceId() string {
 	return span.SpanContext().TraceID().String()
 }
 
+type requestMemoKey struct{}
+
+// RequestMemo is a store that lives as long as one request, for work two steps of
+// the same request would otherwise repeat. It is nil on contexts that did not come
+// from NewRequestContext, and callers then do the work each time.
+func RequestMemo(ctx context.Context) *sync.Map {
+	memo, _ := ctx.Value(requestMemoKey{}).(*sync.Map)
+	return memo
+}
+
 func NewRequestContext(ctx context.Context, securityContext *SecurityContext, logger *slog.Logger, tracer *trace.Tracer, meter *metric.Meter) *RequestContext {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	ctx = context.WithValue(ctx, requestMemoKey{}, &sync.Map{})
 	// Stamp the active trace_id / span_id onto the logger so every line logged
 	// through this context correlates with the rest of the platform in Loki.
 	// Only when a real span is present — a background context leaves the logger

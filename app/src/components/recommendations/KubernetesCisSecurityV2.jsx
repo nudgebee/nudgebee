@@ -263,9 +263,14 @@ const KubernetesCisSecurity = (props) => {
   };
 
   const triggerRecommendationJob = () => {
-    recommendationApi.createRecommendationJob(props?.kubernetes?.id, 'trivy_cis_scan').then(() => {
-      alert('Scan Triggered Successfully, Data will be updated in Sometime');
-    });
+    recommendationApi
+      .createRecommendationJob(props?.kubernetes?.id, 'trivy_cis_scan')
+      .then(() => {
+        alert('Scan Triggered Successfully, Data will be updated in Sometime');
+      })
+      .catch((error) => {
+        snackbar.error('Scan not started', { description: error.message });
+      });
   };
   return (
     <>

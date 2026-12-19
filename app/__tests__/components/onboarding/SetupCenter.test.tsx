@@ -543,27 +543,51 @@ describe('SetupCenter', () => {
       expect(mockMarkSetupCompleted.mock.invocationCallOrder[0]).toBeLessThan(mockPush.mock.invocationCallOrder[0]);
     });
 
+    // #44698: a failed save used to navigate anyway and open the gate for
+    // that tab only. The next visit locked the tenant again — with no way out
+    // once its account had dropped, since this button needs a connected one.
     // The save reports a backend error in its response rather than throwing.
-    it('treats a save the backend rejected as failed, warns, and still navigates', async () => {
+    it('retries a save the backend rejected, then warns and stays on Setup', async () => {
       mockGetAllAccount.mockResolvedValue(payload([k8s]));
       mockUpsertTenantAttributes.mockResolvedValue({ data: { errors: [{ message: 'not allowed' }] } });
       render(<SetupCenter />);
 
-      fireEvent.click(await screen.findByTestId('setup-go-to-dashboard'));
+      const exit = await screen.findByTestId('setup-go-to-dashboard');
+      fireEvent.click(exit);
 
-      await waitFor(() => expect(mockToastError).toHaveBeenCalled());
-      await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/ask-nudgebee'));
+      await waitFor(() => expect(mockToastError).toHaveBeenCalled(), { timeout: 5000 });
+      expect(mockUpsertTenantAttributes).toHaveBeenCalledTimes(3);
+      expect(mockPush).not.toHaveBeenCalled();
+      expect(mockMarkSetupCompleted).not.toHaveBeenCalled();
+      expect(exit).not.toBeDisabled();
     });
 
-    it('still navigates even when the write fails, rather than stranding the user', async () => {
+    it('stays on Setup when the write keeps failing, so the lock cannot come back later', async () => {
       mockGetAllAccount.mockResolvedValue(payload([k8s]));
       mockUpsertTenantAttributes.mockRejectedValue(new Error('network'));
       render(<SetupCenter />);
 
       fireEvent.click(await screen.findByTestId('setup-go-to-dashboard'));
 
-      await waitFor(() => expect(mockToastError).toHaveBeenCalled());
-      await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/ask-nudgebee'));
+      await waitFor(() => expect(mockToastError).toHaveBeenCalled(), { timeout: 5000 });
+      expect(mockUpsertTenantAttributes).toHaveBeenCalledTimes(3);
+      expect(mockPush).not.toHaveBeenCalled();
+      expect(mockMarkSetupCompleted).not.toHaveBeenCalled();
+    });
+
+    it('navigates once a retry saves, without warning', async () => {
+      mockGetAllAccount.mockResolvedValue(payload([k8s]));
+      mockUpsertTenantAttributes
+        .mockRejectedValueOnce(new Error('network'))
+        .mockResolvedValue({ data: { data: { tenant_attribute_upsert: [{ id: 'attr-1' }] } } });
+      render(<SetupCenter />);
+
+      fireEvent.click(await screen.findByTestId('setup-go-to-dashboard'));
+
+      await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/ask-nudgebee'), { timeout: 5000 });
+      expect(mockUpsertTenantAttributes).toHaveBeenCalledTimes(2);
+      expect(mockMarkSetupCompleted).toHaveBeenCalledTimes(1);
+      expect(mockToastError).not.toHaveBeenCalled();
     });
   });
 

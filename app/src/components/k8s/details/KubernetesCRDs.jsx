@@ -93,12 +93,28 @@ const listResource = (accountId, group, version, resourceType) =>
     .then(parseRelayList)
     .catch(() => ({ error: 'The request failed.' }));
 
-const ReadError = ({ what, error }) => (
-  <Banner tone='warning' surface='section' data-testid='crds-error' title={`Could not read ${what}`} message={error} />
-);
+/**
+ * The banner text for a failed read. A Kubernetes RBAC refusal says what to grant
+ * instead of echoing the API server's message.
+ */
+export const readErrorText = (what, group, error) => {
+  if (/\bis forbidden\b/.test(error)) {
+    return {
+      title: `The agent is not allowed to read ${what}`,
+      message: `Its service account has no list access to ${what} (API group ${group}). Set runner.customResourceRead.enabled: true in the agent's Helm values, or grant it with runner.customClusterRoleRules.`,
+    };
+  }
+  return { title: `Could not read ${what}`, message: error };
+};
+
+const ReadError = ({ what, group, error }) => {
+  const { title, message } = readErrorText(what, group, error);
+  return <Banner tone='warning' surface='section' data-testid='crds-error' title={title} message={message} />;
+};
 
 ReadError.propTypes = {
   what: PropTypes.string.isRequired,
+  group: PropTypes.string.isRequired,
   error: PropTypes.string.isRequired,
 };
 
@@ -114,7 +130,7 @@ const CRDResources = ({ accountId, crd }) => {
   }, [accountId, crd]);
 
   if (result?.error) {
-    return <ReadError what={crd.plural} error={result.error} />;
+    return <ReadError what={crd.plural} group={crd.group} error={result.error} />;
   }
 
   const allowed = getAllowedNamespaces(accountId);
@@ -232,7 +248,7 @@ const KubernetesCRDs = ({ accountId }) => {
       <ListingLayout.Toolbar actions={<DownloadButton onClick={() => ({ tableId: TABLE_ID })} />} />
       <ListingLayout.Body>
         {result?.error ? (
-          <ReadError what='CRDs' error={result.error} />
+          <ReadError what='CRDs' group='apiextensions.k8s.io' error={result.error} />
         ) : (
           <KubernetesTable
             id={TABLE_ID}

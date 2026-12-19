@@ -1000,6 +1000,10 @@ const ServiceMapContent = ({ cardElevation, height }) => {
   const [draftAttributeFilters, setDraftAttributeFilters] = useState('');
   const [filterHistory, setFilterHistory] = useState([]);
   const [filterFuture, setFilterFuture] = useState([]);
+  // Bumped to remount a property filter: text typed but not yet a chip lives inside
+  // LogQueryBuilderAutocomplete, so clearing the chips alone leaves it in the field (#42911).
+  const [labelFilterResetKey, setLabelFilterResetKey] = useState(0);
+  const [attributeFilterResetKey, setAttributeFilterResetKey] = useState(0);
 
   // Pin / search / focus mode state
   const [pinnedNodeId, setPinnedNodeId] = useState(null);
@@ -1396,6 +1400,19 @@ const ServiceMapContent = ({ cardElevation, height }) => {
 
       const userFilters = acIds?.length > 0 || nIds?.length > 0 || nTypes?.length > 0 || !!lblFilters || !!attrFilters;
 
+      // The unfiltered view is chosen from the filter options' node count (too
+      // large to render, still building, or the whole graph). Without loaded
+      // options there is no count, and an unfiltered request shows a populated
+      // tenant as "Building your Knowledge Graph" (#43880). So every unfiltered
+      // load (Retry, Apply, Clear, history, Settings save) loads the options
+      // instead; once they arrive, the graph effect fetches. The skip flag is
+      // cleared so that effect fetch is not swallowed.
+      if (!userFilters && !kgFiltersReady) {
+        skipNextGraphEffectRef.current = false;
+        fetchFilterOptions();
+        return;
+      }
+
       setGraphLoadError(false);
 
       if (!userFilters && (kgNodeCount || 0) > MAX_NODE_LIMIT) {
@@ -1476,7 +1493,17 @@ const ServiceMapContent = ({ cardElevation, height }) => {
           setIsGraphLoading(false);
         });
     },
-    [selectedAccountIds, selectedNodes, selectedNodeTypes, selectedLevel, labelFilters, attributeFilters, kgNodeCount]
+    [
+      selectedAccountIds,
+      selectedNodes,
+      selectedNodeTypes,
+      selectedLevel,
+      labelFilters,
+      attributeFilters,
+      kgNodeCount,
+      kgFiltersReady,
+      fetchFilterOptions,
+    ]
   );
 
   // Snapshot the current applied state onto the history stack (max 20 entries)
@@ -2340,6 +2367,8 @@ const ServiceMapContent = ({ cardElevation, height }) => {
     setDraftAttributeFilters('');
     setQueryItems([]);
     setQueryItemsLabel([]);
+    setLabelFilterResetKey((k) => k + 1);
+    setAttributeFilterResetKey((k) => k + 1);
     setAppliedQueryItems([]);
     setAppliedQueryItemsLabel([]);
     setSelectedAccountIds([]);
@@ -2412,6 +2441,8 @@ const ServiceMapContent = ({ cardElevation, height }) => {
       setDraftAttributeFilters('');
       setQueryItems([]);
       setQueryItemsLabel([]);
+      setLabelFilterResetKey((k) => k + 1);
+      setAttributeFilterResetKey((k) => k + 1);
       setAppliedQueryItems([]);
       setAppliedQueryItemsLabel([]);
 
@@ -2710,6 +2741,8 @@ const ServiceMapContent = ({ cardElevation, height }) => {
                       setDraftAttributeFilters('');
                       setQueryItems([]);
                       setQueryItemsLabel([]);
+                      setLabelFilterResetKey((k) => k + 1);
+                      setAttributeFilterResetKey((k) => k + 1);
                     }
                   }}
                   multiple
@@ -2756,10 +2789,12 @@ const ServiceMapContent = ({ cardElevation, height }) => {
                   onClear={() => {
                     setQueryItemsLabel([]);
                     setDraftLabelFilters('');
+                    setLabelFilterResetKey((k) => k + 1);
                   }}
                   info={<PropertyFilterHelp heading='Label' />}
                 />
                 <LogQueryBuilderAutocomplete
+                  key={labelFilterResetKey}
                   logProvider='knowledge_graph'
                   accountId={''}
                   onQueryChange={(e) => setDraftLabelFilters(e?.query ?? '')}
@@ -2779,10 +2814,12 @@ const ServiceMapContent = ({ cardElevation, height }) => {
                   onClear={() => {
                     setQueryItems([]);
                     setDraftAttributeFilters('');
+                    setAttributeFilterResetKey((k) => k + 1);
                   }}
                   info={<PropertyFilterHelp heading='Attribute' />}
                 />
                 <LogQueryBuilderAutocomplete
+                  key={attributeFilterResetKey}
                   logProvider='knowledge_graph'
                   accountId={''}
                   onQueryChange={(e) => setDraftAttributeFilters(e?.query ?? '')}

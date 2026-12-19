@@ -70,3 +70,74 @@ def test_session_missing_user_id_rejected(session_jwt_factory):
     token = session_jwt_factory(user_id="")
     with pytest.raises(ValueError, match="user_id"):
         _extract_user_from_session(token)
+
+
+@pytest.fixture
+def service_key_client(monkeypatch):
+    from fastapi import FastAPI, Request
+    from fastapi.testclient import TestClient
+
+    from benchmark_server.middleware.auth import AuthMiddleware
+
+    monkeypatch.setenv("BENCHMARK_SERVICE_KEY", "s3cret-key")
+    monkeypatch.setenv("BENCHMARK_SERVICE_USER_ID", "service-user-1")
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware)
+
+    @app.post("/agent-benchmark/run")
+    def run(request: Request):
+        return {"user_id": request.state.user.user_id}
+
+    return TestClient(app)
+
+
+def test_service_key_authenticates_as_configured_user(service_key_client):
+    r = service_key_client.post(
+        "/agent-benchmark/run", headers={"X-Benchmark-Service-Key": "s3cret-key"}
+    )
+    assert r.status_code == 200
+    assert r.json() == {"user_id": "service-user-1"}
+
+
+def test_wrong_service_key_rejected(service_key_client):
+    r = service_key_client.post(
+        "/agent-benchmark/run", headers={"X-Benchmark-Service-Key": "wrong"}
+    )
+    assert r.status_code == 401
+
+
+def test_service_key_rejected_when_not_configured(service_key_client, monkeypatch):
+    monkeypatch.delenv("BENCHMARK_SERVICE_KEY")
+    r = service_key_client.post(
+        "/agent-benchmark/run", headers={"X-Benchmark-Service-Key": ""}
+    )
+    assert r.status_code == 401
+    r = service_key_client.post(
+        "/agent-benchmark/run", headers={"X-Benchmark-Service-Key": "s3cret-key"}
+    )
+    assert r.status_code == 401
+
+
+def test_service_key_tolerates_trailing_newline_in_env(service_key_client, monkeypatch):
+    monkeypatch.setenv("BENCHMARK_SERVICE_KEY", "s3cret-key\n")
+    r = service_key_client.post(
+        "/agent-benchmark/run", headers={"X-Benchmark-Service-Key": "s3cret-key"}
+    )
+    assert r.status_code == 200
+
+
+def test_wrong_service_key_rejected_even_with_valid_cookie(
+    service_key_client, session_jwt_factory
+):
+    service_key_client.cookies.set("benchmark_session", session_jwt_factory())
+    r = service_key_client.post(
+        "/agent-benchmark/run", headers={"X-Benchmark-Service-Key": "wrong"}
+    )
+    assert r.status_code == 401
+    r = service_key_client.post("/agent-benchmark/run")
+    assert r.json() == {"user_id": "user-123"}
+
+
+def test_no_credentials_still_401(service_key_client):
+    r = service_key_client.post("/agent-benchmark/run")
+    assert r.status_code == 401

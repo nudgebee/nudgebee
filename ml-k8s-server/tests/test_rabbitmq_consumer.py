@@ -217,7 +217,8 @@ def test_redelivered_message_is_logged_without_its_body(caplog, headers):
     assert "datadog_api_key" not in caplog.text
 
 
-def test_failed_message_goes_to_the_dead_letter_exchange_and_is_acked(monkeypatch):
+def test_failed_message_is_acked_and_not_copied_anywhere(monkeypatch):
+    # Nothing reads a dead-letter exchange, and the copy would carry the body.
     published: list = []
     monkeypatch.setattr(rabbitmq, "publish_message", lambda **kwargs: published.append(kwargs))
     channel = FakeChannel([])
@@ -228,9 +229,7 @@ def test_failed_message_goes_to_the_dead_letter_exchange_and_is_acked(monkeypatc
     consumer = rabbitmq.KombuConsumerThread("amqp://broker//", "jobs", "jobs", "jobs", fail)
     consumer.on_message(_message(channel, "scan", tag=3))
 
-    assert published == [
-        {"exchange_name": "jobs_dlx", "routing_key": "jobs", "message": {"payload": "scan", "error": "scan failed"}}
-    ]
+    assert published == []
     assert channel.events == [("ack", 3)]
 
 
@@ -279,7 +278,6 @@ def test_failed_message_is_logged_by_name_without_its_body(monkeypatch, caplog):
     consumer.on_message(_message(FakeChannel([]), SCAN))
 
     assert "Unable to process vertical_rightsizing_request for account acc-1" in caplog.text
-    assert "to queue jobs exchange jobs_dlx" in caplog.text
     assert "datadog_api_key" not in caplog.text
 
 
@@ -312,17 +310,16 @@ def test_a_message_is_described_by_the_fields_it_has(body, described):
     assert rabbitmq._describe(json.dumps(body)) == described
 
 
-def test_a_body_too_deep_to_parse_is_still_dead_lettered(monkeypatch):
-    published: list = []
-    monkeypatch.setattr(rabbitmq, "publish_message", lambda **kwargs: published.append(kwargs))
+def test_a_body_too_deep_to_parse_still_fails_quietly_and_is_acked():
+    channel = FakeChannel([])
 
     def fail(body):
         raise RuntimeError("scan failed")
 
     consumer = rabbitmq.KombuConsumerThread("amqp://broker//", "jobs", "jobs", "jobs", fail)
-    consumer.on_message(_message(FakeChannel([]), "[" * 100000))
+    consumer.on_message(_message(channel, "[" * 100000, tag=4))
 
-    assert [call["exchange_name"] for call in published] == ["jobs_dlx"]
+    assert channel.events == [("ack", 4)]
 
 
 @pytest.mark.parametrize(
@@ -356,23 +353,6 @@ def test_cancelled_message_is_logged_without_its_fields(caplog):
 
     assert "cancelled_scan" in caplog.text
     assert "datadog_api_key" not in caplog.text
-
-
-def test_message_is_acked_even_when_the_dead_letter_publish_fails(monkeypatch):
-    def broker_down(**kwargs):
-        raise RuntimeError("dead-letter publish failed")
-
-    def fail(body):
-        raise RuntimeError("scan failed")
-
-    monkeypatch.setattr(rabbitmq, "publish_message", broker_down)
-    channel = FakeChannel([])
-    consumer = rabbitmq.KombuConsumerThread("amqp://broker//", "jobs", "jobs", "jobs", fail)
-
-    with pytest.raises(RuntimeError):
-        consumer.on_message(_message(channel, "scan", tag=3))
-
-    assert channel.events == [("ack", 3)]
 
 
 def test_consumer_takes_one_message_at_a_time_and_acks_it_itself(monkeypatch):

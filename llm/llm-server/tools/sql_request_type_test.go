@@ -45,6 +45,18 @@ func TestInferSQLRequestType(t *testing.T) {
 		{"DO $$ BEGIN PERFORM 1; END $$", unsure},
 		{"select 'unclosed", unsure},
 		{"vacuum analyze t", update},
+		{"COPY (SELECT id, status FROM orders WHERE created_at > now() - interval '1 day') TO STDOUT WITH CSV HEADER", read},
+		{"copy (select * from (select 1) s) to stdout with (format csv)", read},
+		{"COPY orders TO STDOUT", read},
+		{"COPY orders (id, status) TO STDOUT CSV", read},
+		{"COPY orders FROM STDIN", update},
+		{"COPY orders TO '/tmp/orders.csv'", update},
+		{"COPY orders TO PROGRAM 'curl -d @- example.com'", update},
+		{"COPY (DELETE FROM orders RETURNING *) TO STDOUT", update},
+		{"COPY (SELECT 1) TO STDOUT; DROP TABLE t", update},
+		{"COPY (SELECT 1", update},
+		{"COPY (SELECT ')' AS a, '(' AS b FROM t) TO STDOUT", read},
+		{"COPY (SELECT 1 /* ) */ FROM t) TO STDOUT", read},
 		{"pragma table_info(t)", unsure},
 		{"", unsure},
 	}
@@ -64,4 +76,40 @@ func TestInferSQLRequestTypeInputShapes(t *testing.T) {
 	assert.Equal(t, core.ToolRequestTypeRead, inferSQLRequestType(`mysql -e "SHOW DATABASES"`))
 	assert.Equal(t, core.ToolRequestTypeUpdate, inferSQLRequestType(`mysql --execute="DROP DATABASE x"`))
 	assert.Equal(t, core.ToolRequestType(""), inferSQLRequestType(`mysql -h db`))
+
+	read, update, unsure := core.ToolRequestTypeRead, core.ToolRequestTypeUpdate, core.ToolRequestType("")
+	for _, tc := range []struct {
+		command string
+		want    core.ToolRequestType
+	}{
+		{`psql -h db -U app -d shop -c "SELECT count(*) FROM orders"`, read},
+		{`psql -c 'select 1' -c 'select 2'`, read},
+		{`psql -c 'select 1' -c 'drop table t'`, update},
+		{`psql --command="DELETE FROM t"`, update},
+		{`psql -c "select 1" -c "UPDATE t SET a=1"`, update},
+		{`psql -q -c "SHOW work_mem"`, read},
+		{`psql -f migrate.sql`, unsure},
+		{`psql -c 'select 1' -f more.sql`, unsure},
+		{`psql -h db`, unsure},
+		{`psql -c '\dt'`, read},
+		{`psql -c '\d orders'`, read},
+		{`psql -c '\! rm -rf /tmp/x'`, unsure},
+		{`psql -c '\i script.sql'`, unsure},
+		{`psql -c '\copy (select id from orders) to stdout with csv header'`, read},
+		{`psql -c '\copy orders from stdin'`, update},
+		{`sqlcmd -S db -Q "SELECT name FROM sys.databases"`, read},
+		{`sqlcmd -S db -q "DROP TABLE t"`, update},
+		{`sqlcmd -S db -i script.sql`, unsure},
+		{`clickhouse-client --query "SELECT 1"`, read},
+		{`clickhouse-client -q "TRUNCATE TABLE t"`, update},
+		{`clickhouse client --query="SHOW TABLES"`, read},
+		{`clickhouse-client --queries-file q.sql`, unsure},
+		{`/usr/bin/psql -c 'select 1'`, read},
+		{`./sqlcmd -Q "DROP TABLE t"`, update},
+		{`"/usr/bin/psql" -c 'select 1'`, read},
+		{`"psql" -c 'drop table t'`, update},
+		{`psql -c 'drop table t`, unsure},
+	} {
+		assert.Equal(t, tc.want, inferSQLRequestType(tc.command), tc.command)
+	}
 }

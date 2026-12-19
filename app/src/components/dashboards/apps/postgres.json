@@ -1421,10 +1421,110 @@
       "fill": 1,
       "fillGradient": 0,
       "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 15
+      },
+      "hiddenSeries": false,
+      "id": 71,
+      "legend": {
+        "alignAsTable": true,
+        "avg": false,
+        "current": true,
+        "max": true,
+        "min": false,
+        "rightSide": true,
+        "show": true,
+        "sort": "max",
+        "sortDesc": true,
+        "total": false,
+        "values": true
+      },
+      "lines": true,
+      "linewidth": 1,
+      "nullPointMode": "connected",
+      "options": {
+        "alertThreshold": true
+      },
+      "percentage": false,
+      "pluginVersion": "10.4.3",
+      "pointradius": 3,
+      "points": false,
+      "renderer": "flot",
+      "seriesOverrides": [],
+      "spaceLength": 10,
+      "stack": true,
+      "steppedLine": false,
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "expr": "label_replace(sum by (application_name) (pg_stat_activity_count{namespace=\"$namespaceName\", pod=~\"$workloadName.*\", backend_type=\"client backend\"}), \"application_name\", \"(none)\", \"application_name\", \"\")",
+          "format": "time_series",
+          "interval": "",
+          "intervalFactor": 2,
+          "legendFormat": "application_name",
+          "refId": "A",
+          "step": 2
+        }
+      ],
+      "thresholds": [],
+      "timeRegions": [],
+      "title": "Connections by application",
+      "tooltip": {
+        "shared": true,
+        "sort": 0,
+        "value_type": "individual"
+      },
+      "type": "graph",
+      "xaxis": {
+        "mode": "time",
+        "show": true,
+        "values": []
+      },
+      "yaxes": [
+        {
+          "decimals": 0,
+          "format": "none",
+          "logBase": 1,
+          "show": true
+        },
+        {
+          "format": "short",
+          "logBase": 1,
+          "show": true
+        }
+      ],
+      "yaxis": {
+        "align": false
+      },
+      "description": "Client connections to this database server, by the application_name each client sets (Nudgebee services set their service name). Compare the total with Max Connections: when it reaches max_connections, every new connection is refused. \"(none)\" is a client that set no name."
+    },
+    {
+      "aliasColors": {},
+      "bars": false,
+      "dashLength": 10,
+      "dashes": false,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "P4169E866C3094E38"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "links": []
+        },
+        "overrides": []
+      },
+      "fill": 1,
+      "fillGradient": 0,
+      "gridPos": {
         "h": 7,
         "w": 8,
         "x": 0,
-        "y": 15
+        "y": 23
       },
       "hiddenSeries": false,
       "id": 1,
@@ -1523,7 +1623,7 @@
         "h": 7,
         "w": 8,
         "x": 8,
-        "y": 15
+        "y": 23
       },
       "hiddenSeries": false,
       "id": 60,
@@ -1628,7 +1728,7 @@
         "h": 7,
         "w": 8,
         "x": 16,
-        "y": 15
+        "y": 23
       },
       "hiddenSeries": false,
       "id": 8,
@@ -1725,7 +1825,7 @@
         "h": 7,
         "w": 8,
         "x": 0,
-        "y": 22
+        "y": 30
       },
       "hiddenSeries": false,
       "id": 5,
@@ -1822,7 +1922,7 @@
         "h": 7,
         "w": 8,
         "x": 8,
-        "y": 22
+        "y": 30
       },
       "hiddenSeries": false,
       "id": 6,
@@ -1920,7 +2020,7 @@
         "h": 7,
         "w": 8,
         "x": 16,
-        "y": 22
+        "y": 30
       },
       "hiddenSeries": false,
       "id": 3,
@@ -2020,7 +2120,7 @@
         "h": 7,
         "w": 8,
         "x": 0,
-        "y": 29
+        "y": 37
       },
       "hiddenSeries": false,
       "id": 14,
@@ -2117,7 +2217,7 @@
         "h": 7,
         "w": 8,
         "x": 8,
-        "y": 29
+        "y": 37
       },
       "hiddenSeries": false,
       "id": 4,
@@ -2215,7 +2315,7 @@
         "h": 7,
         "w": 8,
         "x": 16,
-        "y": 29
+        "y": 37
       },
       "hiddenSeries": false,
       "id": 7,
@@ -2307,7 +2407,7 @@
         "h": 7,
         "w": 8,
         "x": 0,
-        "y": 36
+        "y": 44
       },
       "hiddenSeries": false,
       "id": 62,
@@ -2397,7 +2497,7 @@
         "h": 7,
         "w": 8,
         "x": 8,
-        "y": 36
+        "y": 44
       },
       "hiddenSeries": false,
       "id": 64,
@@ -2530,7 +2630,7 @@
         "h": 7,
         "w": 8,
         "x": 16,
-        "y": 36
+        "y": 44
       },
       "hiddenSeries": false,
       "id": 66,
@@ -2631,7 +2731,7 @@
         "h": 7,
         "w": 8,
         "x": 0,
-        "y": 43
+        "y": 51
       },
       "hiddenSeries": false,
       "id": 68,
@@ -2720,7 +2820,7 @@
         "h": 7,
         "w": 16,
         "x": 8,
-        "y": 43
+        "y": 51
       },
       "hiddenSeries": false,
       "id": 70,

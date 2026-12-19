@@ -1,6 +1,7 @@
 // Not for OSS
 import { Page, Locator } from "@playwright/test";
 import { CommonLocators } from "../../GlobalLocators";
+import { MemoryUi, memoryTab } from "../memoryUi";
 
 // Nubi > Settings > Soul (app/src/ee/components/memory2/SoulTab.jsx).
 // `grep -c data-testid` returns 0 for that file and for every component it
@@ -19,9 +20,11 @@ import { CommonLocators } from "../../GlobalLocators";
 // same strings the assertions are about, so a wider fallback would let a
 // different element satisfy the very check the test exists to make.
 export class SoulLocators extends CommonLocators {
+  readonly ui: MemoryUi;
   readonly soulTab: Locator;
-  readonly patternsTab: Locator;
+  readonly leaveTab: Locator;
   readonly bCortexDialog: Locator;
+  readonly soulSection: Locator;
   readonly personalHeader: Locator;
   readonly tenantHeader: Locator;
   readonly provenanceChip: Locator;
@@ -46,8 +49,9 @@ export class SoulLocators extends CommonLocators {
   readonly bCortexDisabledPanel: Locator;
   readonly notificationsRegion: Locator;
 
-  constructor(page: Page) {
+  constructor(page: Page, ui: MemoryUi) {
     super(page);
+    this.ui = ui;
 
     // The Nubi panel entry point and its "b-Cortex" button are not redeclared —
     // tests/nubi/nubiLocators.ts owns them and openSoulTab() drives it. Soul
@@ -57,11 +61,12 @@ export class SoulLocators extends CommonLocators {
     // soon as the modal opens, no extra top-level-tab click needed.
     // BCortexModal renders its strips through shared/navigation/Tabs (MUI
     // Tabs), so every tab is a real role=tab even while scrolled out of view.
-    this.soulTab = page.getByRole("tab", { name: "Soul" });
+    this.soulTab = memoryTab(page, "Soul");
     // Sibling Memory sub-tab used to remount Soul (leave and come back) —
     // Memory's own default sub-tab, so it's always reachable without a filter
     // check of its own the way Soul itself needs one.
-    this.patternsTab = page.getByRole("tab", { name: "Patterns", exact: true });
+    // v2 has no Patterns tab; its default Memories tab plays the same part.
+    this.leaveTab = memoryTab(page, ui === "v2" ? "Memories" : "Patterns");
 
     // Every locator below scopes to the b-Cortex dialog so a matching string on
     // the page behind the modal cannot satisfy it. Filtered on "Soul" because
@@ -74,30 +79,33 @@ export class SoulLocators extends CommonLocators {
     // accessibility tree. Anything done inside that editor is scoped to
     // expandDialog instead.
     this.bCortexDialog = page.getByRole("dialog").filter({ hasText: "Soul" }).first();
+    // v2 stacks Preferences under Soul with its own Save/Reset, so Soul controls are scoped to SoulTab's root.
+    this.soulSection = ui === "v2" ? this.bCortexDialog.getByTestId("soul-tab") : this.bCortexDialog;
 
     // TabHeader's title is the one string that separates the two scopes, so it
     // doubles as the assertion that a scope switch took effect. Matched exactly
     // and with no fallback for that reason — a substring match would also hit
     // the tab label and both scopes would look identical.
-    this.personalHeader = this.bCortexDialog.getByText("Soul — your style profile", { exact: true }).first();
-    this.tenantHeader = this.bCortexDialog.getByText("Soul — tenant style profile", { exact: true }).first();
+    this.personalHeader = this.soulSection.getByText(ui === "v2" ? "Your style" : "Soul — your style profile", { exact: true }).first();
+    this.tenantHeader = this.soulSection.getByText(ui === "v2" ? "Team style" : "Soul — tenant style profile", { exact: true }).first();
 
     // Either chip is correct here: SoulTab derives the kind from the row's
     // `sources` map, so a profile nobody has edited reads "Inferred" and one
     // with a user-set field reads "Explicit". The assertion is that the header
     // rail rendered its provenance at all, not which value it carries.
-    this.provenanceChip = this.bCortexDialog
+    this.provenanceChip = this.soulSection
       .getByText("Explicit", { exact: true })
-      .or(this.bCortexDialog.getByText("Inferred", { exact: true }))
+      .or(this.soulSection.getByText("Inferred", { exact: true }))
       .first();
 
     // ds/ToggleGroup renders role=group with the ariaLabel it is given, and each
     // single-selection option as role=radio carrying aria-checked. The radios
     // are scoped to that group so the aria-checked assertions cannot drift onto
     // another control; a text fallback would match the scope labels in the copy.
-    this.scopeToggle = this.bCortexDialog.getByRole("group", { name: "Memory scope" }).first();
+    // v2 moves the switch into the Soul header and names the shared scope "Team".
+    this.scopeToggle = this.soulSection.getByRole("group", { name: "Memory scope" }).first();
     this.personalScopeOption = this.scopeToggle.getByRole("radio", { name: "Personal" });
-    this.globalScopeOption = this.scopeToggle.getByRole("radio", { name: "Global" });
+    this.globalScopeOption = this.scopeToggle.getByRole("radio", { name: ui === "v2" ? "Team" : "Global" });
 
     this.toneVerbositySection = this.sectionCard("Tone & verbosity");
     this.formatSection = this.sectionCard("Format preferences");
@@ -108,15 +116,15 @@ export class SoulLocators extends CommonLocators {
     // where this is also the only textarea. The expand editor renders a second
     // textarea carrying the same placeholder, but it portals to a sibling
     // dialog, so it is outside this scope.
-    this.domainShorthandTextarea = this.bCortexDialog
+    this.domainShorthandTextarea = this.soulSection
       .getByPlaceholder("`prod` = ...")
-      .or(this.bCortexDialog.locator("textarea"))
+      .or(this.soulSection.locator("textarea"))
       .first();
 
     // ds/Button forwards aria-label for an icon-only button, so the expand
     // affordance has a real accessible name. No fallback: an icon-only button
     // has no text, and the tooltip only exists while hovered.
-    this.expandEditorBtn = this.bCortexDialog.getByRole("button", { name: "Expand editor" });
+    this.expandEditorBtn = this.soulSection.getByRole("button", { name: "Expand editor" });
 
     // The expand editor is a second MUI Dialog portaled to the body, so it is a
     // sibling of the Settings dialog rather than a descendant. Identified by the
@@ -140,8 +148,8 @@ export class SoulLocators extends CommonLocators {
     // form differs from the last saved snapshot (and while loading or saving).
     // No fallback: their enabled state is load-bearing, so matching a different
     // button would pass a test that proved nothing.
-    this.saveBtn = this.bCortexDialog.getByRole("button", { name: "Save", exact: true });
-    this.resetBtn = this.bCortexDialog.getByRole("button", { name: "Reset", exact: true });
+    this.saveBtn = this.soulSection.getByRole("button", { name: "Save", exact: true });
+    this.resetBtn = this.soulSection.getByRole("button", { name: "Reset", exact: true });
     // SoulTab's root carries aria-busy while its fetch is in flight — the tab's
     // load signal, since a clean form keeps Save disabled even once loaded.
     this.soulPanel = this.bCortexDialog.getByTestId("soul-tab");
@@ -168,7 +176,7 @@ export class SoulLocators extends CommonLocators {
   // Anchoring on the title rather than on position means a reordered tab cannot
   // silently point a section assertion at another card.
   sectionCard(title: string): Locator {
-    return this.bCortexDialog.getByText(title, { exact: true }).locator("xpath=../..").first();
+    return this.soulSection.getByText(title, { exact: true }).locator("xpath=../..").first();
   }
 
   // The option cards under one FieldLabel. SoulTab wraps each label, its hint
@@ -177,7 +185,7 @@ export class SoulLocators extends CommonLocators {
   // "Detailed + tradeoffs" an Explain reasoning one, so a dialog-wide lookup
   // would resolve in document order and assert against the wrong grid.
   optionGroup(label: string): Locator {
-    return this.bCortexDialog.getByText(label, { exact: true }).locator("xpath=..").first();
+    return this.soulSection.getByText(label, { exact: true }).locator("xpath=..").first();
   }
 
   // One choice inside a labelled group. ds/Card sets role="button" only while

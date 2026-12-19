@@ -233,7 +233,7 @@ func (chat *Store) GetConversationTree(sessionID, accountID string) (Conversatio
 		if m.CostUsd.Valid {
 			cost = m.CostUsd.Float64
 		} else {
-			p := pricing[m.Provider+":"+m.Model]
+			p, _ := llmruntime.LookupPricing(pricing, m.Provider, m.Model)
 			nonCached := m.InputTokens - m.CachedInputTokens
 			if nonCached < 0 {
 				nonCached = 0
@@ -506,22 +506,33 @@ func (chat *Store) GetConversationTree(sessionID, accountID string) (Conversatio
 	return tree, nil
 }
 
-// ConversationTreeRequest mirrors the basic-overview request: conversation_id is
-// the session_id (historical naming), scoped by account.
+// ConversationTreeRequest selects a conversation by its own id (conversation_id) or by
+// session_id with account_id. conversation_id wins when both are sent.
 type ConversationTreeRequest struct {
-	ConversationId string `json:"conversation_id" validate:"required"`
-	AccountId      string `json:"account_id" validate:"required"`
-	UserId         string `json:"user_id"`
+	// ConversationId is the conversation's own id (llm_conversations.id); the account is
+	// read from the stored conversation.
+	ConversationId string `json:"conversation_id"`
+	// SessionId (llm_conversations.session_id) requires AccountId.
+	SessionId string `json:"session_id"`
+	AccountId string `json:"account_id"`
+	UserId    string `json:"user_id"`
 }
 
 // HandleConversationTreeApi backs ai_get_conversation_tree — the detailed
 // drill-down a row in ai_list_conversation_costs opens into.
 func HandleConversationTreeApi(ctx *security.RequestContext, request ConversationTreeRequest) (ConversationTree, error) {
-	if request.ConversationId == "" || request.AccountId == "" {
-		return ConversationTree{}, fmt.Errorf("HandleConversationTreeApi: conversation_id and account_id are required")
+	accountId, sessionId, err := GetStore().resolveConversationScope(ctx, request.ConversationId, request.SessionId, request.AccountId, "ai_conversations")
+	if err != nil {
+		return ConversationTree{}, fmt.Errorf("HandleConversationTreeApi: %w", err)
 	}
-	if !ctx.GetSecurityContext().CanReadAccountData(request.AccountId, "ai_conversations") {
-		return ConversationTree{}, fmt.Errorf("HandleConversationTreeApi: forbidden account_id")
+	tree, err := GetStore().GetConversationTree(sessionId, accountId)
+	if err != nil {
+		return tree, err
 	}
-	return GetStore().GetConversationTree(request.ConversationId, request.AccountId)
+	// The summary is aggregated over the session, so its conversation_id is the session's
+	// first conversation. When the caller named one, echo that one back.
+	if request.ConversationId != "" {
+		tree.Conversation.ConversationID = request.ConversationId
+	}
+	return tree, nil
 }

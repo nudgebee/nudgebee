@@ -128,3 +128,94 @@ func TestGrantChecksRefuseANilContext(t *testing.T) {
 	assert.False(t, sc.Can("acct-a", "k8s", "Read"))
 	assert.False(t, sc.MayUseIntegration("acct-a", "jira", false))
 }
+
+func TestIsTenantWideReader(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fields map[string]any
+		want   bool
+	}{
+		"super admin":             {map[string]any{"Roles": []string{AUTH_SUPER_ADMIN_FULL_ROLE}}, true},
+		"read-only super admin":   {map[string]any{"Roles": []string{AUTH_SUPER_ADMIN_READONLY_ROLE}}, true},
+		"tenant admin":            {map[string]any{"Roles": []string{AUTH_TENANT_ADMIN_ROLE}}, true},
+		"read-only tenant admin":  {map[string]any{"Roles": []string{AUTH_TENANT_READ_ADMIN_ROLE}}, true},
+		"tenant-wide read grant":  {map[string]any{"CustomPermissions": map[string]bool{"ai_conversations:Read": true}}, true},
+		"tenant-wide write grant": {map[string]any{"CustomPermissions": map[string]bool{"ai_conversations:Write": true}}, true},
+		"server internal":         {map[string]any{"IsServerInternal": true}, true},
+		"account admin":           {map[string]any{"Roles": []string{AUTH_ACCOUNT_ADMIN_ROLE}}, false},
+		"other module's grant":    {map[string]any{"CustomPermissions": map[string]bool{"ai_tools:Read": true}}, false},
+		"scoped grant":            {map[string]any{"ScopedCustomPermissions": map[string]any{"acct-a": map[string]any{"ai_conversations:Read": true}}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, caseContext(t, tc.fields).IsTenantWideReader("ai_conversations"))
+		})
+	}
+	var none *SecurityContext
+	assert.False(t, none.IsTenantWideReader("ai_conversations"))
+}
+
+func TestReadableAccountIds_NilContext(t *testing.T) {
+	var sc *SecurityContext
+	assert.Nil(t, sc.ReadableAccountIds("ai_conversations"))
+	assert.Nil(t, sc.ScopedAccountIdsForModule("ai_conversations"))
+}
+
+func TestReadableAccountIds(t *testing.T) {
+	scoped := map[string]any{
+		"acct-a": map[string]any{"ai_conversations:Read": true},
+		"acct-b": map[string]any{"ai_tools:Read": true},
+	}
+
+	// The union api-server's helper and the query engine's account filter read,
+	// so a conversation they list is not hidden here.
+	t.Run("an account role reads its role's accounts and its module grants'", func(t *testing.T) {
+		sc := caseContext(t, map[string]any{
+			"Roles":                   []string{AUTH_ACCOUNT_READ_ADMIN_ROLE},
+			"ScopedEntityIds":         map[string][]string{AUTH_ACCOUNT_READ_ADMIN_ROLE: {"acct-b"}},
+			"ScopedCustomPermissions": scoped,
+		})
+		assert.Equal(t, []string{"acct-b", "acct-a"}, sc.ReadableAccountIds("ai_conversations"))
+		assert.Equal(t, []string{"acct-b"}, sc.ReadableAccountIds("ai_tools"), "an account in both is listed once")
+	})
+
+	t.Run("without one, the accounts of the module's scoped grants", func(t *testing.T) {
+		sc := caseContext(t, map[string]any{"ScopedCustomPermissions": scoped})
+		assert.Equal(t, []string{"acct-a"}, sc.ReadableAccountIds("ai_conversations"))
+	})
+
+	t.Run("nothing held is not the tenant's accounts", func(t *testing.T) {
+		assert.Empty(t, caseContext(t, map[string]any{}).ReadableAccountIds("ai_conversations"))
+	})
+}
+
+// boundGrantOwnerPackages are the packages with a TestBoundGrantActionsNameATest
+// that requires a bound-grant test for each action BoundGrantOwners gives them.
+var boundGrantOwnerPackages = map[string]bool{
+	"api": true, "knowledge": true, "analytics": true, "agents/core": true, "tools/core": true,
+}
+
+// Every llm-server action actions.yaml flags account_enforced or
+// account_agnostic (the ledgers app/src/lib/__tests__/actionKeysExport.test.ts
+// exports) has an owner package whose test pins it, and every owned action is
+// flagged: a test of an unflagged action pins a refusal the gateway never lets
+// the handler make.
+func TestBoundGrantOwnersCoverTheLedgers(t *testing.T) {
+	flagged := map[string]string{}
+	for _, ledger := range []string{"account_enforced_actions.json", "account_agnostic_actions.json"} {
+		raw, err := os.ReadFile(ledger)
+		require.NoError(t, err)
+		var services map[string]string
+		require.NoError(t, json.Unmarshal(raw, &services))
+		for action, service := range services {
+			if service == "llm-server" {
+				flagged[action] = ledger
+			}
+		}
+	}
+	for action, ledger := range flagged {
+		assert.Contains(t, BoundGrantOwners, action, "%s is in %s but security.BoundGrantOwners names no package that pins it", action, ledger)
+	}
+	for action, owner := range BoundGrantOwners {
+		assert.True(t, boundGrantOwnerPackages[owner], "%s is owned by %s, which has no TestBoundGrantActionsNameATest", action, owner)
+		assert.Contains(t, flagged, action, "%s has a bound-grant owner but is not flagged account_enforced or account_agnostic", action)
+	}
+}

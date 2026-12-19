@@ -12,6 +12,7 @@ import json
 from unittest import mock
 
 import pytest
+from slack_sdk.errors import SlackApiError
 from pydantic import ValidationError
 from starlette.requests import Request
 
@@ -96,3 +97,77 @@ def test_discord_with_no_installation_carries_no_hint():
     service.session = None
     with mock.patch.object(common_service_module, "load_installations", return_value=[]):
         assert service.list_channels("discord", "tenant-1") == {"data": []}
+
+
+class _SlackResponse(dict):
+    def __init__(self, code, headers):
+        super().__init__(error=code)
+        self.headers = headers
+
+
+def _slack_service(client):
+    service = common_service_module.CommonService.__new__(common_service_module.CommonService)
+    service.session = mock.Mock()
+    service.slack_app = mock.Mock(client=client)
+    return service
+
+
+def _slack_error(code, headers=None):
+    return SlackApiError(code, _SlackResponse(code, headers or {}))
+
+
+def _list_slack(service):
+    install = mock.Mock(token="xoxb", team_id="T1")
+    with mock.patch.object(common_service_module, "load_installations", return_value=[install]):
+        return service.list_channels("slack", "tenant-1")
+
+
+@pytest.mark.parametrize("code", ["token_revoked", "invalid_auth", "missing_scope"])
+def test_a_slack_token_that_stopped_working_asks_for_a_reconnect(code):
+    client = mock.Mock()
+    client.channels_list.side_effect = _slack_error(code)
+
+    result = _list_slack(_slack_service(client))
+
+    assert result["error"]["code"] == "reconnect_required"
+    assert "data" not in result
+
+
+def test_any_other_slack_failure_is_an_error_not_an_empty_list():
+    client = mock.Mock()
+    client.channels_list.side_effect = _slack_error("internal_error")
+
+    result = _list_slack(_slack_service(client))
+
+    assert result["error"]["code"] == "provider_error"
+    assert "data" not in result
+
+
+def test_an_unexpected_failure_is_an_error_not_an_empty_list():
+    service = common_service_module.CommonService.__new__(common_service_module.CommonService)
+    service.session = mock.Mock()
+    with mock.patch.object(common_service_module, "load_installations", side_effect=RuntimeError("db down")):
+        result = service.list_channels("slack", "tenant-1")
+
+    assert result["error"]["code"] == "internal_error"
+    assert "data" not in result
+    service.session.rollback.assert_called_once()
+
+
+def test_a_rate_limited_slack_list_keeps_its_channels_and_says_it_is_partial():
+    client = mock.Mock()
+    client.channels_list.side_effect = [
+        {"channels": [{"name": "ops", "id": "C1"}], "response_metadata": {"next_cursor": "next"}},
+        _slack_error("ratelimited", {"Retry-After": "30"}),
+    ]
+
+    result = _list_slack(_slack_service(client))
+
+    assert result == {"data": [{"name": "ops", "id": "C1", "is_private": False}], "hint": "partial"}
+
+
+def test_a_complete_slack_list_carries_no_hint():
+    client = mock.Mock()
+    client.channels_list.return_value = {"channels": [{"name": "ops", "id": "C1"}]}
+
+    assert _list_slack(_slack_service(client)) == {"data": [{"name": "ops", "id": "C1", "is_private": False}]}

@@ -11,6 +11,7 @@ import (
 	servicenowsdkgo "github.com/michaeldcanady/servicenow-sdk-go"
 	"github.com/michaeldcanady/servicenow-sdk-go/credentials"
 	tableapi "github.com/michaeldcanady/servicenow-sdk-go/table-api"
+	nethttplibrary "github.com/microsoft/kiota-http-go"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/security"
 )
@@ -163,12 +164,20 @@ func normalizeServiceNowURL(raw string) string {
 // instance. Shared by ValidateConfig and ListUsers. The SDK's default HTTP client
 // has no timeout, so an unreachable instance would otherwise stall the caller —
 // bind a hard per-request timeout here.
+//
+// Replacing the SDK's client also drops its headers-inspection middleware, without
+// which response headers never reach the SDK and GetNextLink is always empty, so
+// that one middleware is put back in front of the default transport.
 func newServiceNowClient(url, username, password string) (*servicenowsdkgo.ServiceNowServiceClient, error) {
 	cred := credentials.NewBasicProvider(username, password)
+	httpClient := &http.Client{
+		Timeout:   20 * time.Second,
+		Transport: nethttplibrary.NewCustomTransportWithParentTransport(http.DefaultTransport, nethttplibrary.NewHeadersInspectionHandler()),
+	}
 	client, err := servicenowsdkgo.NewServiceNowServiceClient(
 		servicenowsdkgo.WithAuthenticationProvider(cred),
 		servicenowsdkgo.WithURL(normalizeServiceNowURL(url)),
-		servicenowsdkgo.WithHTTPClient(&http.Client{Timeout: 20 * time.Second}),
+		servicenowsdkgo.WithHTTPClient(httpClient),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("servicenow: failed to create client: %w", err)
@@ -210,14 +219,11 @@ func (s ServiceNow) ListUsers(ctx context.Context, values []core.IntegrationConf
 			return nil, interpretServiceNowError(err)
 		}
 		if resp == nil {
-			break
+			return out, nil
 		}
 		rows, err := resp.GetResult()
 		if err != nil {
 			return nil, interpretServiceNowError(err)
-		}
-		if len(rows) == 0 {
-			break
 		}
 		for _, e := range rows {
 			if e == nil {
@@ -227,11 +233,19 @@ func (s ServiceNow) ListUsers(ctx context.Context, values []core.IntegrationConf
 				out = append(out, u)
 			}
 		}
+		// Read ACLs are applied after the offset window is taken, so a page can come
+		// back short — or empty — with more users after it. ServiceNow's Link header
+		// is computed before ACLs, so a rel="next" link means there is more to read
+		// whatever this page held. Only without one does a short page mean the end;
+		// a full page without one is read past in case the header was dropped.
+		if next, _ := resp.GetNextLink(); next != nil && *next != "" {
+			continue
+		}
 		if len(rows) < serviceNowUserPageSize {
-			break
+			return out, nil
 		}
 	}
-	return out, nil
+	return out, fmt.Errorf("servicenow: stopped at %d-page safety cap: %w", serviceNowMaxPages, core.ErrIncompleteUserList)
 }
 
 // mapServiceNowUser converts one sys_user row to an ExternalUser. Pure (no I/O) so

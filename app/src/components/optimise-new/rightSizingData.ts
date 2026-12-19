@@ -11,6 +11,8 @@
  * place. CPU is in cores; memory in bytes.
  */
 
+import type { HpaSummary } from '@components/k8s/common/HpaBadge';
+
 export interface ContainerEntry {
   containerName: string;
   cpu: any;
@@ -102,6 +104,20 @@ const formatWindow = (hours: number | null, stepMin: number | null): string | nu
   const head = hours >= 24 ? `${Number.isInteger(days) ? days : days.toFixed(1)} days` : `${Math.round(hours)} hours`;
   return `${head}${stepMin != null ? ` · ${stepMin}-min step` : ''}`;
 };
+
+/**
+ * "Held by HPA web" for a resource entry an HPA scales on, otherwise null. A held
+ * resource keeps its value: there is no recommendation to show or to apply.
+ */
+export const heldByHpaLabel = (entry: any): string | null => {
+  if (entry?.add_info?.held_by_hpa !== true) return null;
+  const name = entry.add_info.hpa?.name;
+  return name ? `Held by HPA ${name}` : 'Held by HPA';
+};
+
+/** The HPA the scan saw for this workload, on every entry of it. Null when it saw none. */
+export const hpaSummaryOf = (containers: ContainerEntry[]): HpaSummary | null =>
+  containers.flatMap(({ cpu, memory }) => [cpu, memory]).find((entry) => entry?.add_info?.hpa)?.add_info.hpa ?? null;
 
 const reqOf = (entry: any): number | null => {
   const v = entry?.recommended?.request;

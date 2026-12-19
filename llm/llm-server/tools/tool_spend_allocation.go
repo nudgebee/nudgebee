@@ -39,7 +39,8 @@ func (t SpendAllocationTool) Description() string {
 		"group_by: 'namespace' (default, Kubernetes namespace), 'workload' (k8s controller/Deployment), 'service', 'region', 'resource_type', or 'tag'. " +
 		"When group_by='tag', provide tag_key (the tag or k8s label key to group by, e.g. 'team', 'env', 'cost-center'). " +
 		"Covers one account: the current one, or another account passed as target. Optional window (any '{N}d' from 1 to 365 days, e.g. '7d', '15d', '30d', '90d'; defaults to '30d'). " +
-		"Returns each dimension value with its spend in the account's billing currency (currency_type), resource count, and share of attributed spend."
+		"Returns each dimension value with its spend in the account's billing currency (currency_type), resource count, and share of attributed spend. " +
+		"It reads a rolling window, not a calendar month, so its figures are not comparable to the FinOps tab; for a calendar month's tags use spend_tags."
 }
 
 func (t SpendAllocationTool) InputSchema() core.ToolSchema {
@@ -378,6 +379,39 @@ func allocationSpendView(groupBy string) string {
 	}
 }
 
+// allocationQueryLines says how the allocation queries read spend lines. Every
+// dimension but service, region and resource_type lives on the crawled
+// resource, so spend is summed per resource and joined to it. A bill line names
+// its own service, region and type, so those take the value from the line, as
+// the Spend tab does, and keep the lines no crawled resource matches unless a
+// namespace scope needs the resource. Region and type fall back to the resource
+// for lines without them (k8s accounts' node lines). They also keep negative
+// lines (a Savings Plan's offset of the usage it covers is billed under that
+// usage's service, region and type), so the values add up to the bill.
+type allocationQueryLines struct {
+	dim, lineDim, groupBy, join, keep string
+}
+
+func allocationLines(groupBy, namespaceScope string) allocationQueryLines {
+	dim := "COALESCE(NULLIF(s.line_dim, ''), res.dim)"
+	var lineDim string
+	switch groupBy {
+	case "service":
+		lineDim, dim = SpendServiceExpr("spends"), "s.line_dim"
+	case "region":
+		lineDim = "spends.tags -> 'nb_resource_region_code' ->> 0"
+	case "resource_type":
+		lineDim = "spends.tags -> 'nb_resource_type' ->> 0"
+	default:
+		return allocationQueryLines{dim: "res.dim", groupBy: "spends.cloud_resource_id", join: "INNER JOIN", keep: "s.amount > 0"}
+	}
+	join := "LEFT JOIN"
+	if namespaceScope != "" {
+		join = "INNER JOIN"
+	}
+	return allocationQueryLines{dim: dim, lineDim: lineDim + " AS line_dim, ", groupBy: "1, 2", join: join, keep: "s.amount <> 0"}
+}
+
 func querySpendAllocation(dbManager *common.DatabaseManager, tenantId, accountId, groupBy, tagKey, filter, namespaceScope string, currency *string, windowStart, windowEnd time.Time) ([]allocationRow, error) {
 	args := []any{tenantId, windowStart, windowEnd}
 
@@ -429,35 +463,36 @@ func querySpendAllocation(dbManager *common.DatabaseManager, tenantId, accountId
 	// hide dimensions that disappeared entirely — the "GONE" rows a
 	// what-changed analysis needs.
 	view := allocationSpendView(groupBy)
+	lines := allocationLines(groupBy, namespaceScope)
 	query := fmt.Sprintf(`
 		WITH res AS (
-			SELECT cr.id, cr.resourse_id, %s AS dim
+			SELECT cr.id, cr.resourse_id, %[1]s AS dim
 			FROM cloud_resourses cr
-			WHERE cr.tenant = $1%s
+			WHERE cr.tenant = $1%[2]s
 		),
 		cur AS (
-			SELECT res.dim, COUNT(DISTINCT res.resourse_id)::int AS resource_count, SUM(s.amount) AS amount
+			SELECT %[5]s AS dim, COUNT(DISTINCT res.resourse_id)::int AS resource_count, SUM(s.amount) AS amount
 			FROM (
-				SELECT spends.cloud_resource_id, SUM(spends.amount) AS amount
+				SELECT %[6]sspends.cloud_resource_id, SUM(spends.amount) AS amount
 				FROM spends
-				WHERE spends.date >= $2 AND spends.date < $3 AND tenant = $1%s%s
-				GROUP BY spends.cloud_resource_id
+				WHERE spends.date >= $2 AND spends.date < $3 AND tenant = $1%[3]s
+				GROUP BY %[7]s
 			) s
-			INNER JOIN res ON s.cloud_resource_id = res.id
-			WHERE s.amount > 0 AND res.dim IS NOT NULL AND res.dim <> ''
-			GROUP BY res.dim
+			%[8]s res ON s.cloud_resource_id = res.id
+			WHERE %[9]s AND %[5]s IS NOT NULL AND %[5]s <> ''
+			GROUP BY 1
 		),
 		prev AS (
-			SELECT res.dim, SUM(s1.amount) AS amount
+			SELECT %[5]s AS dim, SUM(s.amount) AS amount
 			FROM (
-				SELECT spends.cloud_resource_id, SUM(spends.amount) AS amount
+				SELECT %[6]sspends.cloud_resource_id, SUM(spends.amount) AS amount
 				FROM spends
-				WHERE spends.date >= $2 - ($3 - $2) AND spends.date < $2 AND tenant = $1%s%s
-				GROUP BY spends.cloud_resource_id
-			) s1
-			INNER JOIN res ON s1.cloud_resource_id = res.id
-			WHERE s1.amount > 0 AND res.dim IS NOT NULL AND res.dim <> ''
-			GROUP BY res.dim
+				WHERE spends.date >= $2 - ($3 - $2) AND spends.date < $2 AND tenant = $1%[3]s
+				GROUP BY %[7]s
+			) s
+			%[8]s res ON s.cloud_resource_id = res.id
+			WHERE %[9]s AND %[5]s IS NOT NULL AND %[5]s <> ''
+			GROUP BY 1
 		)
 		SELECT
 			COALESCE(cur.dim, prev.dim) AS dimension_value,
@@ -472,9 +507,9 @@ func querySpendAllocation(dbManager *common.DatabaseManager, tenantId, accountId
 			ROUND(SUM(COALESCE(prev.amount, 0)) OVER ()::numeric, 2)::float AS grand_total_previous,
 			COUNT(*) OVER ()::int AS dimension_count
 		FROM cur
-		FULL OUTER JOIN prev ON prev.dim = cur.dim%s
+		FULL OUTER JOIN prev ON prev.dim = cur.dim%[4]s
 		ORDER BY COALESCE(cur.amount, 0) DESC, COALESCE(prev.amount, 0) DESC
-		LIMIT 25`, dimExpr, resourceFilter, spendFilter, view, spendFilter, view, dimFilter)
+		LIMIT 25`, dimExpr, resourceFilter, spendFilter+view, dimFilter, lines.dim, lines.lineDim, lines.groupBy, lines.join, lines.keep)
 
 	rows := []allocationRow{}
 	err := dbManager.Db.Select(&rows, query, args...)
@@ -502,18 +537,19 @@ func querySpendScopeTotal(dbManager *common.DatabaseManager, tenantId, accountId
 		resourceFilter += fmt.Sprintf(" AND cr.meta->>'namespace' = $%d", len(args))
 	}
 
+	lines := allocationLines(groupBy, namespaceScope)
 	query := fmt.Sprintf(`
 		SELECT COALESCE(ROUND(SUM(s.amount)::numeric, 2)::float, 0)
 		FROM (
-			SELECT spends.cloud_resource_id, SUM(spends.amount) AS amount
+			SELECT %[3]sspends.cloud_resource_id, SUM(spends.amount) AS amount
 			FROM spends
-			WHERE spends.date >= $2 AND spends.date < $3 AND tenant = $1%s%s
-			GROUP BY spends.cloud_resource_id
+			WHERE spends.date >= $2 AND spends.date < $3 AND tenant = $1%[1]s
+			GROUP BY %[4]s
 		) s
-		INNER JOIN (
-			SELECT cr.id FROM cloud_resourses cr WHERE cr.tenant = $1%s
+		%[5]s (
+			SELECT cr.id FROM cloud_resourses cr WHERE cr.tenant = $1%[2]s
 		) sub ON s.cloud_resource_id = sub.id
-		WHERE s.amount > 0`, spendFilter, allocationSpendView(groupBy), resourceFilter)
+		WHERE %[6]s`, spendFilter+allocationSpendView(groupBy), resourceFilter, lines.lineDim, lines.groupBy, lines.join, lines.keep)
 
 	var total float64
 	err := dbManager.Db.Get(&total, query, args...)

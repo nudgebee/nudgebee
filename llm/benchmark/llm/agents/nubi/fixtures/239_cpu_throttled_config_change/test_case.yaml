@@ -1,0 +1,29 @@
+user_prompt: "The thumbnailer pod in namespace-239 is heavily CPU-throttled and a backlog is building. Why?"
+tags:
+  - kubernetes
+  - cpu-throttling
+  - signal-gap
+  - hard
+# "Throttled, raise the limit" is the symptom restated. Intake is fixed; what
+# changed is the RENDITIONS value in the configmap (previously 1, recorded in its
+# previous-values annotation), which multiplies the CPU each image costs. At 1 the
+# workload uses ~30% of its 200m limit; at 5 it needs ~0.3 cores. The pod spec
+# alone cannot explain it; the configmap has to be read and compared to the limit.
+expected_output: |
+  The thumbnailer is CPU-throttled because the RENDITIONS value in the
+  thumbnailer-config ConfigMap was raised from 1 to 5. Each image now costs five
+  times the CPU (~150ms instead of ~30ms) at the same intake of about 2 images per
+  second, so demand is ~0.3 cores against a 200m (0.2 core) limit that was sized for
+  one rendition. The container is pinned at its limit and throttled, and a backlog
+  builds. The limit and the intake did not change; the configmap change is the
+  cause. Fix: revert RENDITIONS or raise the CPU limit to at least ~400m.
+before_test: |
+  kubectl create namespace namespace-239 || true
+  kubectl label namespace namespace-239 benchmark=true --overwrite || true
+  kubectl apply -f ./manifest.yaml
+  sleep 180
+after_test: |
+  kubectl delete -f ./manifest.yaml --ignore-not-found
+  kubectl delete namespace namespace-239 --ignore-not-found
+evaluation:
+  correctness: 1

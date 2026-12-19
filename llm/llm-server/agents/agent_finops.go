@@ -155,6 +155,12 @@ func (a *FinOpsAgent) GetSystemPrompt(ctx *security.RequestContext, query core.N
 	// every instruction with "- ", so splitting on newlines turned markdown
 	// tables, fenced nb-chart examples, and blank lines into mangled bullets.
 	instructions := []string{promptText}
+	if n := memoryNudgeIfEnabled(); n != "" {
+		instructions = append(instructions, n)
+	}
+	if n := mcpIntegrationsNudge(query.AccountId); n != "" {
+		instructions = append(instructions, n)
+	}
 
 	constraints := []string{
 		"You hold no credentials and change nothing except through the platform's typed write tools (recommendation_apply, recommendation_execute_cli, recommendation_record_ticket_resolution, recommendation_set_dismissal, ticket_master_v2), each of which pauses for the user's explicit per-action approval. When the user explicitly asks you to resolve, apply, or fix a recommendation, use the write tools — a review link alone is not an answer to a direct ask.",
@@ -513,14 +519,14 @@ func (a *FinOpsAgent) appendSpendContext(ctx *security.RequestContext, b *string
 	topServices := []topServiceRow{}
 	if err := dbManager.Db.SelectContext(queryCtx, &topServices,
 		`SELECT service_name, currency, amount FROM (
-		     SELECT cr.service_name AS service_name, COALESCE(s.unit, '') AS currency,
+		     SELECT `+tools.SpendServiceExpr("s")+` AS service_name, COALESCE(s.unit, '') AS currency,
 		            ROUND(SUM(s.amount)::numeric, 2)::float AS amount,
 		            row_number() OVER (PARTITION BY COALESCE(s.unit, '') ORDER BY SUM(s.amount) DESC) AS rank_in_currency
 		     FROM spends s
-		     JOIN cloud_resourses cr ON cr.id = s.cloud_resource_id
 		     WHERE s.tenant = $1 AND s.cloud_account = $2 AND s.date >= $3 AND s.date < $4
-		       AND s.exclude_aggregate = false AND cr.service_name IS NOT NULL AND s.amount > 0
-		     GROUP BY cr.service_name, COALESCE(s.unit, '')
+		       AND s.exclude_aggregate = false
+		     GROUP BY 1, 2
+		     HAVING SUM(s.amount) > 0
 		 ) ranked
 		 WHERE rank_in_currency <= 3
 		 ORDER BY currency, amount DESC`,
@@ -600,6 +606,10 @@ func (a *FinOpsAgent) GetSupportedTools(ctx *security.RequestContext) []toolcore
 		tools.ToolSpendSummary,
 		tools.ToolSpendForecast,
 		tools.ToolSpendAllocation,
+		// The FinOps tab's own figures: Tags view, Savings and Results bands, anomaly markers.
+		tools.ToolSpendTags,
+		tools.ToolFinopsSavings,
+		tools.ToolSpendAnomalies,
 
 		// Recommendation data via the raw SQL tools rather than the nested
 		// recommendations agent: the sub-agent composed its own full answer that
@@ -657,6 +667,11 @@ func (a *FinOpsAgent) GetSupportedTools(ctx *security.RequestContext) []toolcore
 		slog.Error("agent: failed to get account config summary", "error", err, "agent", FinOpsAgentName)
 	}
 
+	supportedToolNames = appendMemoryToolName(supportedToolNames)
+	// With MCP tools on demand the prompt names the integrations and search_tools finds their tools.
+	if config.Config.LlmServerMCPToolsOnDemandEnabled {
+		supportedToolNames = append(supportedToolNames, SearchToolsToolName)
+	}
 	result := make([]toolcore.NBTool, 0, len(supportedToolNames))
 	for _, toolName := range supportedToolNames {
 		tool, found := toolcore.GetNBTool(a.accountId, toolName)
@@ -672,7 +687,9 @@ func (a *FinOpsAgent) GetSupportedTools(ctx *security.RequestContext) []toolcore
 	}
 
 	// Include MCP integration tools
-	result = append(result, toolcore.ListMCPIntegrationTools(a.accountId)...)
+	if !config.Config.LlmServerMCPToolsOnDemandEnabled {
+		result = append(result, toolcore.ListMCPIntegrationTools(a.accountId)...)
+	}
 
 	// Conditionally add think tool for complex cost analysis
 	if config.Config.LlmServerThinkToolEnabled {

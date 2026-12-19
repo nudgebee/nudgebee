@@ -3,7 +3,6 @@ package observability
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -54,7 +53,7 @@ func prometheusSaasGetJSONWithConfig(ctx *security.RequestContext, cfg integrati
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readProviderBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("prometheus: failed to read response body: %w", err)
 	}
@@ -152,8 +151,16 @@ func (s *PrometheusSaasMetricSource) FetchMetricLabelValues(ctx *security.Reques
 	if metric == "" {
 		metric, _ = req.Request["metric"].(string)
 	}
+	selector := ""
 	if metric != "" {
-		params.Add("match[]", fmt.Sprintf(`{__name__="%s"}`, escapePromQLString(metric)))
+		selector = fmt.Sprintf(`{__name__="%s"}`, escapePromQLString(metric))
+	}
+	if matchers := requestedLabelMatchers(req); selector != "" || len(matchers) > 0 {
+		match, err := injectPromQLMatchers(selector, matchers, nil)
+		if err != nil {
+			return nil, err
+		}
+		params.Add("match[]", match)
 	}
 	if limit, ok := req.Request["limit"].(int); ok && limit > 0 {
 		params.Set("limit", strconv.Itoa(limit))
@@ -429,3 +436,5 @@ func (s *PrometheusSaasMetricSource) FetchMetricSeries(ctx *security.RequestCont
 		return families, truncated, nil
 	})
 }
+
+func (s *PrometheusSaasMetricSource) LabelValuesApplyLabelMatchers() {}

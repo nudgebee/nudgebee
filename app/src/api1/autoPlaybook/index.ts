@@ -4,22 +4,8 @@
  * Runbook functionality has been replaced by Workflows.
  * This module is kept for backward compatibility with existing executions.
  */
+import apiAccount from '@api1/account';
 import { queryGraphQL } from '@lib/HttpService';
-
-export const LIST_SLACK_CHANNELS = `
-query listSlackChannels($platforms: String!){
-  get_notification_channel_list: notifications_list_channels(platform: $platforms) {
-    data
-  }
-}
-`;
-export const LIST_MS_TEAMS_CHANNELS = `
-query listMSTeamsChannels($platforms: String!){
-  get_notification_channel_list: notifications_list_channels(platform: $platforms) {
-    data
-  }
-}
-`;
 
 export const SINGLE_CONFIG_UPDATE_AUTO_PILOT = `
 mutation singleConfigUpdateAuotPilot($data: autooptimize_update!) {
@@ -39,28 +25,12 @@ const apiAutoPlaybook = {
     };
   },
   async listSlackChannels(platforms: string) {
-    try {
-      const response = await queryGraphQL(LIST_SLACK_CHANNELS, 'listSlackChannels', {
-        platforms: platforms,
-      });
-      const data = response?.data?.data?.get_notification_channel_list || [];
-      return data;
-    } catch (error) {
-      console.log('failed to get slack channels', error);
-      return error;
-    }
+    const res: any = await apiAccount.getNotificationChannelList(platforms);
+    return res?.data || [];
   },
   async listMSTeamsChannels(platforms: string) {
-    try {
-      const response = await queryGraphQL(LIST_MS_TEAMS_CHANNELS, 'listMSTeamsChannels', {
-        platforms: platforms,
-      });
-      const data = response?.data?.data?.get_notification_channel_list || [];
-      return data;
-    } catch (error) {
-      console.log('failed to get Ms Teams channels', error);
-      return error;
-    }
+    const res: any = await apiAccount.getNotificationChannelList(platforms);
+    return res?.data || [];
   },
 };
 

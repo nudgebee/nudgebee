@@ -2,6 +2,7 @@ import { escapeLikePattern, gqlStringify, queryGraphQL } from '@lib/HttpService'
 import { eventSearchClause } from '@lib/eventSearch';
 import apiSpendWindows, { primarySpendWindow } from '@api1/spend-windows';
 import { getEndOfDay, getEndOfMonth, getLast7Days, getStartOfMonth } from '@lib/datetime';
+import { ALL_CLOUD_ALERT_SOURCES, CLOUD_ALERT_SOURCES_BY_PROVIDER } from '@lib/cloudAlertSources';
 
 // Regions present in the list view itself (not the groupings view), so the
 // Instances Region filter matches what the table can show. See getInstanceRegions.
@@ -518,10 +519,10 @@ const EC2_NICS_TYPE_MAP: Record<string, string> = {
 };
 const EC2_DEFAULT_NICS_TYPE = 'network-interface';
 
-const EC2_EVENT_SOURCE_MAP: Record<string, string | string[]> = {
-  AmazonEC2: ['AWS_CloudWatch_Alarm', 'AWS_EventBridge'],
-  'microsoft.compute/virtualmachines': 'azure_monitor_webhook',
-  'Compute Engine': 'gcp_monitoring_alert',
+const EC2_EVENT_SOURCE_MAP: Record<string, readonly string[]> = {
+  AmazonEC2: CLOUD_ALERT_SOURCES_BY_PROVIDER.aws,
+  'microsoft.compute/virtualmachines': CLOUD_ALERT_SOURCES_BY_PROVIDER.azure,
+  'Compute Engine': CLOUD_ALERT_SOURCES_BY_PROVIDER.gcp,
 };
 
 function buildEC2EventsWhere(accountId: string, startDate: string, endDate: string, serviceName: string) {
@@ -531,7 +532,7 @@ function buildEC2EventsWhere(accountId: string, startDate: string, endDate: stri
   };
   const source = EC2_EVENT_SOURCE_MAP[serviceName];
   if (source) {
-    eventsWhere.source = Array.isArray(source) ? { _in: source } : { _eq: source };
+    eventsWhere.source = { _in: source };
   }
   if (serviceName) {
     eventsWhere.subject_namespace = { _eq: serviceName };
@@ -760,11 +761,6 @@ const apiCloudAccount = {
       } else {
         where.status = { _eq: data.status || 'Active' };
       }
-      // Filter by native cloud-provider state via meta JSON (e.g. running/stopped/deallocated).
-      // Caller supplies a pre-built JSON string (see buildStateFilter in stateFilter.ts).
-      if (data.metaStateFilter) {
-        where.meta = { _contains: data.metaStateFilter };
-      }
       if (data.metric) {
         where.metric = Array.isArray(data.metric) ? { _in: data.metric } : { _eq: data.metric };
       }
@@ -772,6 +768,12 @@ const apiCloudAccount = {
         where.region = { _eq: data.region };
       }
       const andConditions: any[] = [];
+      // Filter by native cloud-provider state via meta JSON (e.g. running/stopped/deallocated).
+      // Caller supplies a pre-built JSON string — see buildStateFilter / buildStateApiParams in
+      // stateFilter.ts.
+      if (data.metaStateFilter) {
+        where.meta = { _contains: data.metaStateFilter };
+      }
       // Every caller passes the search box text as typed. Pasted text often
       // carries a stray space, which the substring match would otherwise treat
       // as part of the id/name and find nothing.
@@ -1468,7 +1470,7 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
 
       const eventsWhere: any = {
         account_id: { _eq: accountId },
-        source: { _in: ['AWS_CloudWatch_Alarm', 'AWS_EventBridge', 'azure_monitor_webhook', 'gcp_monitoring_alert'] },
+        source: { _in: ALL_CLOUD_ALERT_SOURCES },
         _and: [{ starts_at: { _gte: startDate } }, { starts_at: { _lte: endDate } }],
       };
       if (data?.serviceName) {
@@ -1598,10 +1600,12 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
         account_id: { _eq: accountId },
         _and: [{ starts_at: { _gte: startDate } }, { starts_at: { _lte: endDate } }],
       };
+      // Cloud SQL has no branch on purpose: unfiltered by source it already
+      // counts correctly on prod, and narrowing it is the open half of #39724.
       if (data.serviceName == 'AmazonRDS') {
-        eventsWhere.source = { _in: ['AWS_CloudWatch_Alarm', 'AWS_EventBridge'] };
+        eventsWhere.source = { _in: CLOUD_ALERT_SOURCES_BY_PROVIDER.aws };
       } else if (data.serviceName == 'microsoft.sql/servers' || data.serviceName == 'microsoft.sql/managedinstances') {
-        eventsWhere.source = { _eq: 'azure_monitor_webhook' };
+        eventsWhere.source = { _in: CLOUD_ALERT_SOURCES_BY_PROVIDER.azure };
       }
       if (data?.serviceName) {
         eventsWhere.subject_namespace = { _eq: data.serviceName };
@@ -1686,7 +1690,7 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
 
       const eventsWhere: any = {
         account_id: { _eq: accountId },
-        source: { _in: ['AWS_CloudWatch_Alarm', 'AWS_EventBridge'] },
+        source: { _in: CLOUD_ALERT_SOURCES_BY_PROVIDER.aws },
         subject_namespace: { _eq: data.serviceName },
         _and: [{ starts_at: { _gte: startDate } }, { starts_at: { _lte: endDate } }],
       };

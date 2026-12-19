@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"nudgebee/runbook/config"
@@ -175,6 +176,18 @@ func validateTaskTypes(slug string, tasksList []model.Task, validTypes map[strin
 func asString(v any) string {
 	s, _ := v.(string)
 	return s
+}
+
+// ErrNoPinnedRead: the configured source cannot read a past commit.
+var ErrNoPinnedRead = errors.New("the configured template source cannot read a past commit")
+
+// NewSourceAtRef builds the configured source pinned to ref, for a reader that
+// needs what the source held then. Only a GitHub source can.
+func NewSourceAtRef(ref string) (Source, error) {
+	if config.Config.RunbookServerTemplateSource != SourceGitHub {
+		return nil, ErrNoPinnedRead
+	}
+	return NewGitHubSource(config.Config.RunbookServerTemplateGitHubRepo, ref, config.Config.RunbookServerTemplateGitHubToken), nil
 }
 
 // NewSourceFromConfig builds the configured Source. Defaults to the bundled source.

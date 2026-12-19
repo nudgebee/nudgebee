@@ -29,6 +29,14 @@ const TOKEN_PLACEHOLDER = '••••••••';
 
 const DEFAULT_GITHUB_URL = 'api.github.com';
 
+// Messages for the error codes the GitHub App callback posts back.
+const GITHUB_CONNECT_ERRORS = {
+  github_app_oauth_not_configured:
+    'GitHub App sign-in is not set up on this server. An administrator must set GITHUB_APP_CLIENT_ID and GITHUB_APP_CLIENT_SECRET.',
+  github_installation_not_accessible: 'Your GitHub account has no access to that GitHub App installation.',
+  github_install_pending_approval: 'The GitHub App install was requested. Connect again after an organization owner approves it on GitHub.',
+};
+
 const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
   const { title: baseTitle } = useBrandingConfig();
   const isEdit = !!editConfig;
@@ -156,7 +164,7 @@ const GithubAccountModal = ({ openModal, handleClose, editConfig = null }) => {
           popupCheckIntervalRef.current = null;
         }
         setIsSubmitting(false);
-        snackbar.error('Failed to add Github account');
+        snackbar.error(GITHUB_CONNECT_ERRORS[event.data?.error] || 'Failed to add Github account');
         handleCloseGithubModal();
       }
     };

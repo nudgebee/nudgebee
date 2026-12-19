@@ -2,6 +2,7 @@ package core
 
 import (
 	"testing"
+	"time"
 
 	"nudgebee/services/security"
 
@@ -32,10 +33,10 @@ func TestResolveEventAlsoClosesLegacyFingerprint(t *testing.T) {
 	const tenant, account = "7a1d0c3e-0000-4000-8000-000000000001", "7a1d0c3e-0000-4000-8000-0000000000a1"
 	const groupKey, legacyKey = "8249055-issue.id:655bd304-5322-11f0-80d4-da7ad0900000", "8249055-"
 
-	// prepareQueryForIn renumbers placeholders in textual order: $4, $5, $1, $2, $3, $3, $4.
+	// prepareQueryForIn renumbers placeholders in textual order: $4, $5, $1, $2, $3, $3, $5, $4.
 	for _, key := range []string{groupKey, legacyKey} {
 		mock.ExpectQuery(`update events set status`).
-			WithArgs("CLOSED", sqlmock.AnyArg(), tenant, account, key, key, "CLOSED").
+			WithArgs("CLOSED", sqlmock.AnyArg(), tenant, account, key, key, sqlmock.AnyArg(), "CLOSED").
 			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	}
 
@@ -47,6 +48,36 @@ func TestResolveEventAlsoClosesLegacyFingerprint(t *testing.T) {
 	}
 	require.NoError(t, resolveEvent(security.NewRequestContextForSuperAdmin(nil, nil, nil), tenant, account, "datadog_webhook", e))
 	assert.NoError(t, mock.ExpectationsWereMet(), "the recovery must close under its group key and under the legacy key")
+}
+
+// A resolve from a source with per-firing ids closes by the alert's key and by
+// the id of the firing it ends. The second close is what still reaches a row
+// whose starts_at holds the payload's wall clock, which the fingerprint match's
+// starts_at guard would skip for a sender ahead of UTC. Both closes bind the
+// end time in UTC.
+func TestResolveEventAlsoClosesItsFiringByFindingId(t *testing.T) {
+	const tenant, account = "7a1d0c3e-0000-4000-8000-000000000001", "7a1d0c3e-0000-4000-8000-0000000000a1"
+	ist := time.FixedZone("IST", 5*3600+1800)
+	start := time.Date(2026, 11, 8, 15, 0, 0, 0, ist)
+	end := time.Date(2026, 11, 8, 15, 10, 0, 0, ist)
+	endUTC := time.Date(2026, 11, 8, 9, 40, 0, 0, time.UTC)
+	firingKey := FiringKeyFromStart("fp1", start)
+
+	for _, key := range []string{"fp1", FiringFindingID("fp1", firingKey)} {
+		pkgMock.ExpectQuery(`update events set status`).
+			WithArgs(tenant, account, key, "CLOSED", endUTC).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	}
+
+	e := EventIncomingWebhook{
+		EventId:       "fp1",
+		EventStatus:   "resolved",
+		FiringKey:     firingKey,
+		EventEndsAt:   end,
+		Investigation: EventIncomingWebhookInvestigation{Fingerprint: "fp1"},
+	}
+	require.NoError(t, resolveEvent(security.NewRequestContextForSuperAdmin(nil, nil, nil), tenant, account, "grafana_webhook", e))
+	assert.NoError(t, pkgMock.ExpectationsWereMet())
 }
 
 // A parser reports the end of an alert as RESOLVED or as CLOSED: ServiceNow sends

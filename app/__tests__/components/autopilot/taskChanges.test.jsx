@@ -51,3 +51,52 @@ describe('parseRecommendationMeta — vertical rightsizing tasks', () => {
     expect(labels(rows)).toEqual(['Cpu Request', 'Memory Request']);
   });
 });
+
+describe('parseRecommendationMeta — CPU limit with no planned value', () => {
+  const rec = (cpuExtra = {}) => ({
+    resource: 'cpu',
+    allocated: { request: 0.2, limit: 0.5 },
+    recommended: { request: 0.1, limit: null },
+    ...cpuExtra,
+  });
+  const limitRow = (meta) =>
+    parseRecommendationMeta({ recommendation: { app: [meta.rec ?? rec()] }, ...meta }).find(([label]) => label.text === 'Cpu Limit');
+  const cpu = { algo: 'NBALGO' };
+
+  it('says none when a direct apply removes the limit', () => {
+    const row = limitRow({ cpu });
+    expect(row[1].text).toBe('500m');
+    expect(row[2].text).toBe('none');
+  });
+
+  it('says unchanged when a pull request carries the change', () => {
+    expect(limitRow({ cpu, gitops_config: { enabled: true } })[2].text).toBe('unchanged');
+  });
+
+  it('says unchanged when a ticket carries the change', () => {
+    expect(limitRow({ cpu, ticket_config: { enabled: true } })[2].text).toBe('unchanged');
+  });
+
+  it('says unchanged when an HPA holds the CPU values', () => {
+    expect(limitRow({ cpu, rec: rec({ add_info: { held_by_hpa: true } }) })[2].text).toBe('unchanged');
+  });
+
+  it('says unchanged when the rule has no CPU algo', () => {
+    expect(limitRow({ cpu: { buffer: 10 } })[2].text).toBe('unchanged');
+    expect(limitRow({})[2].text).toBe('unchanged');
+  });
+
+  it('treats disabled pull request and ticket settings as a direct apply', () => {
+    expect(limitRow({ cpu, gitops_config: { enabled: false }, ticket_config: { enabled: false } })[2].text).toBe('none');
+  });
+
+  it('keeps a planned CPU limit value', () => {
+    expect(limitRow({ cpu, rec: rec({ recommended: { request: 0.1, limit: 0.3 } }) })[2].text).toBe('300m');
+  });
+
+  it('leaves a memory limit with no planned value as a dash', () => {
+    const memory = { resource: 'memory', allocated: { request: 1048576, limit: 2097152 }, recommended: { request: 1048576, limit: null } };
+    const rows = parseRecommendationMeta({ cpu, recommendation: { app: [memory] } });
+    expect(rows.find(([label]) => label.text === 'Memory Limit')[2].text).toBe('-');
+  });
+});

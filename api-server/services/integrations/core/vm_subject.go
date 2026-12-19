@@ -1,6 +1,8 @@
 package core
 
 import (
+	"database/sql"
+	"errors"
 	"strings"
 
 	"nudgebee/services/common"
@@ -32,9 +34,10 @@ type VMSubject struct {
 // reason to fall back to whichever VM now holds the scrape IP. ok is false for a
 // non-VM account, a miss, or an alert carrying neither identifier.
 //
-// The node-agent `instance` label is a hash of machine id and system UUID, so it
-// only resolves when the rule also kept `instance_id` or the series is scraped
-// by IP.
+// The node-agent `instance` label is the host's machine id (the same id as its
+// `machine_id` and `system_uuid` labels), which is not an inventory identifier.
+// When the instance id, placeholder and IP lookups all miss, the machine id is
+// matched against the one vmpackage discovery recorded on the VM's row.
 func ResolveVMSubject(sc *security.RequestContext, accountId string, in VMSubjectInput) (VMSubject, bool) {
 	if sc == nil || sc.GetSecurityContext() == nil || accountId == "" {
 		return VMSubject{}, false
@@ -74,11 +77,69 @@ func ResolveVMSubject(sc *security.RequestContext, accountId string, in VMSubjec
 		ORDER BY cr.last_seen DESC NULLS LAST
 		LIMIT 1`, tenantId, accountId, instanceID, vmPlaceholderPrefix+host, host)
 	if err != nil {
+		// Only a clean miss falls through: a database error is not evidence the VM
+		// is unknown, and an alert that names an instance id has already said
+		// which VM it means.
+		if errors.Is(err, sql.ErrNoRows) && instanceID == "" {
+			if vm, ok := resolveVMByMachineID(sc, dbms, tenantId, accountId, machineIDFromLabels(in.Labels, host)); ok {
+				common.MetricsSubjectResolution(sc.GetContext(), "prometheus", "vm_subject", "resolved", tenantId)
+				return vm, true
+			}
+		}
 		common.MetricsSubjectResolution(sc.GetContext(), "prometheus", "vm_subject", "unresolved", tenantId)
 		return VMSubject{}, false
 	}
 	common.MetricsSubjectResolution(sc.GetContext(), "prometheus", "vm_subject", "resolved", tenantId)
 	return VMSubject{CloudResourceID: row.ID, Name: row.Name}, true
+}
+
+// machineIDFromLabels is the first label value that reads as a machine id, in
+// the node-agent's own order of preference. The `instance` host is last: it is
+// the machine id on a push-based agent, but an IP or hostname on a scraped one,
+// which NormalizeMachineID rejects.
+func machineIDFromLabels(labels map[string]string, instanceHost string) string {
+	for _, v := range []string{labels["machine_id"], labels["system_uuid"], instanceHost} {
+		if id := common.NormalizeMachineID(v); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// resolveVMByMachineID finds the VM whose recorded machine id equals machineID.
+// A machine id shared by more than one active VM in the account (cloned images
+// keep /etc/machine-id) names no single VM, so it is a miss: attaching to
+// whichever was seen last would put the alert on the wrong host.
+func resolveVMByMachineID(sc *security.RequestContext, dbms *database.DatabaseManager, tenantId, accountId, machineID string) (VMSubject, bool) {
+	if machineID == "" {
+		return VMSubject{}, false
+	}
+	var rows []struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	err := dbms.Db.Select(&rows, `
+		SELECT cr.id::text AS id, cr.name
+		FROM cloud_resourses cr
+		JOIN cloud_accounts ca ON ca.id = cr.account
+		WHERE cr.tenant = $1
+		  AND cr.account = $2
+		  AND ca.account_type = 'vm'
+		  AND cr.is_active IS TRUE
+		  AND cr.type IN ('VM', 'compute-instance')
+		  AND cr.meta->>$3 = $4
+		ORDER BY cr.last_seen DESC NULLS LAST
+		LIMIT 2`, tenantId, accountId, common.VMMachineIDMetaKey, machineID)
+	if err != nil || len(rows) == 0 {
+		return VMSubject{}, false
+	}
+	if len(rows) > 1 {
+		// The id itself stays out of the log: systemd treats /etc/machine-id as confidential.
+		sc.GetLogger().Warn("vm_subject: machine id is recorded on more than one active VM, leaving the alert unattached",
+			"account_id", accountId, "matches", len(rows))
+		return VMSubject{}, false
+	}
+	return VMSubject{CloudResourceID: rows[0].ID, Name: rows[0].Name}, true
 }
 
 func firstLabel(labels map[string]string, keys []string) string {

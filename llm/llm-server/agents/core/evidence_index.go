@@ -47,14 +47,20 @@ func (chat *ConversationDao) ListConversationFileRefs(accountId, conversationId 
 	// references is a text column holding a JSON array; COALESCE+NULLIF default
 	// empty/NULL to '[]' before the ::jsonb cast so jsonb_array_elements always
 	// gets an array, and unrolls it.
+	// One row per file, its newest save: a recurring alert's conversation loads the same knowledge file on every
+	// firing, and one row per load filled the limit with copies of one file (18 of 20 on a dev alert).
 	query := `
-		SELECT t.message_id, t.tool_name, ref->>'url' AS file, COALESCE(ref->>'description', '') AS descr
-		FROM llm_conversation_tool_calls t
-		CROSS JOIN LATERAL jsonb_array_elements(COALESCE(NULLIF(t."references", ''), '[]')::jsonb) ref
-		WHERE t.conversation_id = $1 AND t.account_id = $2 AND t.metadata->>'parent_tool_call_id' IS NULL
-		  AND ref->>'type' = 'file' AND COALESCE(ref->>'url', '') <> ''
-		  AND t.created_at > NOW() - ($4 || ' hours')::interval
-		ORDER BY t.created_at DESC
+		SELECT message_id, tool_name, file, descr FROM (
+			SELECT DISTINCT ON (ref->>'url') t.message_id, t.tool_name, ref->>'url' AS file,
+			       COALESCE(ref->>'description', '') AS descr, t.created_at
+			FROM llm_conversation_tool_calls t
+			CROSS JOIN LATERAL jsonb_array_elements(COALESCE(NULLIF(t."references", ''), '[]')::jsonb) ref
+			WHERE t.conversation_id = $1 AND t.account_id = $2 AND t.metadata->>'parent_tool_call_id' IS NULL
+			  AND ref->>'type' = 'file' AND COALESCE(ref->>'url', '') <> ''
+			  AND t.created_at > NOW() - ($4 || ' hours')::interval
+			ORDER BY ref->>'url', t.created_at DESC
+		) files
+		ORDER BY created_at DESC
 		LIMIT $3`
 	rows, err := chat.dbManager.Db.Queryx(query, conversationId, accountId, limit, fsEvidenceIndexMaxAgeHours)
 	if err != nil {

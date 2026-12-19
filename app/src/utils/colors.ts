@@ -965,6 +965,12 @@ export const ds = {
     600: 'var(--ds-yellow-600)',
     700: 'var(--ds-yellow-700)',
   },
+  /** Brand roles a partner brand re-points (see theme-tokens.css). Defaults
+   *  equal the house values they replaced. */
+  accent: 'var(--ds-accent)',
+  accentInk: 'var(--ds-accent-ink)',
+  focusRing: 'var(--ds-focus-ring)',
+  headerDivider: 'var(--ds-header-divider)',
   text: {
     caption: 'var(--ds-text-caption)',
     small: 'var(--ds-text-small)',

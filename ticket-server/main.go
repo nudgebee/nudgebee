@@ -94,22 +94,14 @@ func main() {
 		}
 	}()
 	gin.SetMode(gin.ReleaseMode)
-	router := gin.New()
-	pprof.Register(router)
-	router.Use(gin.Recovery())
-	// Extract the inbound W3C traceparent into the request context (server span)
-	// and echo it back on the response, so ticket-server continues the caller's
-	// distributed trace instead of dropping it. Runs before sloggin so the span
-	// is on the request context when the access log line is emitted.
-	router.Use(otelgin.Middleware(common.SERVICE_NAME))
-	slogginConfig := sloggin.DefaultConfig()
-	slogginConfig.WithTraceID = true
-	slogginConfig.WithSpanID = true
-	slogginConfig.Filters = []sloggin.Filter{sloggin.IgnorePath("/health")}
-	router.Use(sloggin.NewWithConfig(logger, slogginConfig))
-	router.Use(traceResponseHeaderMiddleware())
-
-	routes.InitializeRoutes(router)
+	// Refuse to start without the service token. Running would leave a pod that
+	// passes its /health probes and answers 401 to everything else, so a rolling
+	// update would replace working pods with it; exiting keeps the old ones.
+	if common.Config.ServiceApiServerToken == "" {
+		slog.Error("main: refusing to start: ACTION_API_SERVER_TOKEN is not set")
+		os.Exit(1)
+	}
+	router := newRouter()
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", common.Config.Port),
@@ -135,6 +127,32 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		slog.Error("Server listen failed:", "error", err)
 	}
+}
+
+// newRouter builds the engine with every global middleware attached; main and
+// the tests both use it. Gin applies middleware only to routes registered after
+// Use, so the service-token check comes before pprof and the API routes:
+// registered first, /debug/pprof skipped it.
+func newRouter() *gin.Engine {
+	router := gin.New()
+	router.Use(gin.Recovery())
+	// Extract the inbound W3C traceparent into the request context (server span)
+	// and echo it back on the response, so ticket-server continues the caller's
+	// distributed trace instead of dropping it. Runs before sloggin so the span
+	// is on the request context when the access log line is emitted.
+	router.Use(otelgin.Middleware(common.SERVICE_NAME))
+	slogginConfig := sloggin.DefaultConfig()
+	slogginConfig.WithTraceID = true
+	slogginConfig.WithSpanID = true
+	slogginConfig.Filters = []sloggin.Filter{sloggin.IgnorePath("/health")}
+	router.Use(sloggin.NewWithConfig(logger, slogginConfig))
+	router.Use(traceResponseHeaderMiddleware())
+	router.Use(routes.ServiceTokenMiddleware())
+	// After the token check: refuse unauthenticated calls before reading bodies.
+	router.Use(routes.AccountTenantFloor())
+	pprof.Register(router)
+	routes.InitializeRoutes(router)
+	return router
 }
 
 // traceResponseHeaderMiddleware echoes the W3C trace context back on the

@@ -128,6 +128,38 @@ func TestNewAzureOpenAIModel_Wire(t *testing.T) {
 	}
 }
 
+func TestNewAzureOpenAIModel_CustomDeploymentRejectsTemperature(t *testing.T) {
+	for _, style := range []string{"v1", "classic"} {
+		t.Run(style, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				body, _ := io.ReadAll(r.Body)
+				var payload map[string]any
+				_ = json.Unmarshal(body, &payload)
+				w.Header().Set("Content-Type", "application/json")
+				if _, ok := payload["temperature"]; ok {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"error":{"message":"Unsupported value: 'temperature' does not support 0 with this model. Only the default (1) value is supported.","type":"invalid_request_error","param":"temperature","code":"unsupported_value"}}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"id":"x","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+			}))
+			t.Cleanup(srv.Close)
+
+			m, err := newAzureOpenAIModel(azureOpenAIParams{
+				Endpoint: srv.URL, APIStyle: style, APIVersion: "2024-10-21", Model: "team-assistant", Token: "secret-key",
+			})
+			require.NoError(t, err)
+			resp, err := m.GenerateContent(context.Background(),
+				[]llms.MessageContent{llms.TextParts(llms.ChatMessageTypeHuman, "hi")}, llms.WithTemperature(0))
+			require.NoError(t, err)
+			assert.Equal(t, "ok", resp.Choices[0].Content)
+			assert.Equal(t, 2, calls)
+		})
+	}
+}
+
 func TestNewAzureOpenAIModel_EntraToken(t *testing.T) {
 	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()

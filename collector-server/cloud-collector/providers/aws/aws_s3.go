@@ -105,6 +105,7 @@ func (a *amazonS3) GetResources(ctx providers.CloudProviderContext, account prov
 		regionalCfg, err := getAwsConfigFromAccount(ctx.GetContext(), account)
 		if err != nil {
 			ctx.GetLogger().Error("failed to create aws session for bucket region", "error", err, "accountNumber", account.AccountNumber, "bucketRegion", bucketRegion)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to create aws session for bucket region")
 			continue
 		}
 		regionalCfg.Region = bucketRegion

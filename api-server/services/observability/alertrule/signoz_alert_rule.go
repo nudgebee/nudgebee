@@ -456,32 +456,49 @@ func signozRulesRequest(ctx *security.RequestContext, hc *http.Client, creds sig
 
 // signozRule is one rule as GET /api/v1/rules returns it, in either generation.
 type signozRule struct {
-	Id          json.RawMessage   `json:"id"`
-	Alert       string            `json:"alert"`
-	AlertType   string            `json:"alertType"`
-	RuleType    string            `json:"ruleType"`
-	Version     string            `json:"version"`
-	State       string            `json:"state"`
-	Disabled    bool              `json:"disabled"`
-	EvalWindow  string            `json:"evalWindow"`
-	Frequency   string            `json:"frequency"`
-	Labels      map[string]string `json:"labels"`
-	Annotations map[string]string `json:"annotations"`
-	Condition   struct {
+	Id            json.RawMessage   `json:"id"`
+	Alert         string            `json:"alert"`
+	AlertType     string            `json:"alertType"`
+	RuleType      string            `json:"ruleType"`
+	Version       string            `json:"version"`
+	State         string            `json:"state"`
+	Disabled      bool              `json:"disabled"`
+	EvalWindow    string            `json:"evalWindow"`
+	Frequency     string            `json:"frequency"`
+	Labels        map[string]string `json:"labels"`
+	Annotations   map[string]string `json:"annotations"`
+	SchemaVersion string            `json:"schemaVersion"`
+	// v2alpha1 rules keep the window here instead of in evalWindow/frequency.
+	Evaluation struct {
+		Spec struct {
+			EvalWindow string `json:"evalWindow"`
+			Frequency  string `json:"frequency"`
+		} `json:"spec"`
+	} `json:"evaluation"`
+	Condition struct {
 		Op                string  `json:"op"`
 		Target            float64 `json:"target"`
 		MatchType         string  `json:"matchType"`
 		SelectedQueryName string  `json:"selectedQueryName"`
-		CompositeQuery    struct {
+		// v2alpha1 rules have no op/target/matchType of their own: each named
+		// threshold (critical, warning, …) carries them.
+		Thresholds *struct {
+			Spec []signozThreshold `json:"spec"`
+		} `json:"thresholds"`
+		CompositeQuery struct {
 			QueryType string `json:"queryType"`
+			Unit      string `json:"unit"`
 			Queries   []struct {
 				Type string `json:"type"`
 				Spec struct {
 					Name   string `json:"name"`
 					Query  string `json:"query"`
-					Filter *struct {
-						Expression string `json:"expression"`
-					} `json:"filter"`
+					Signal string `json:"signal"`
+					// A formula's arithmetic over query names, such as A / B * 100.
+					Expression   string              `json:"expression"`
+					Aggregations []signozAggregation `json:"aggregations"`
+					GroupBy      []signozGroupBy     `json:"groupBy"`
+					Filter       *signozFilter       `json:"filter"`
 				} `json:"spec"`
 			} `json:"queries"`
 			PromQueries map[string]struct {
@@ -524,6 +541,7 @@ func (r signozRule) external() (ExternalAlertRule, bool) {
 	selected := r.Condition.SelectedQueryName
 	cq := r.Condition.CompositeQuery
 	var query string
+	builder := map[string]any{}
 	for _, q := range cq.Queries {
 		if selected != "" && q.Spec.Name != selected {
 			continue
@@ -532,6 +550,7 @@ func (r signozRule) external() (ExternalAlertRule, bool) {
 		if query == "" && q.Spec.Filter != nil {
 			query = q.Spec.Filter.Expression
 		}
+		builder = signozBuilderSummary(q.Type, q.Spec.Signal, q.Spec.Expression, q.Spec.Aggregations, q.Spec.GroupBy, q.Spec.Filter)
 		break
 	}
 	if query == "" {
@@ -545,39 +564,170 @@ func (r signozRule) external() (ExternalAlertRule, bool) {
 		query = strings.TrimSuffix(strings.TrimPrefix(query, signozPromQLWrapPrefix), signozPromQLWrapSuffix)
 	}
 
-	alertType := strings.ToLower(strings.TrimSuffix(r.AlertType, "_BASED_ALERT"))
-	switch alertType {
-	case "logs":
+	// event_rules.alert_type is FK-constrained to 'log' / 'metric': a traces,
+	// exceptions or AI-traces rule written as itself fails the upsert.
+	alertType := "metric"
+	if strings.EqualFold(r.AlertType, "LOGS_BASED_ALERT") {
 		alertType = "log"
-	case "":
-		alertType = "metric"
 	}
+
+	// A v2alpha1 rule states op/target/matchType per threshold; the top-level
+	// fields are those of its critical threshold (or its first), so a reader of
+	// op/target sees the same level the rule pages on.
+	op, target, matchType := r.Condition.Op, r.Condition.Target, r.Condition.MatchType
+	var thresholds []map[string]any
+	severity := r.Labels["severity"]
+	if r.Condition.Thresholds != nil && len(r.Condition.Thresholds.Spec) > 0 {
+		main := r.Condition.Thresholds.Spec[0]
+		for _, t := range r.Condition.Thresholds.Spec {
+			if strings.EqualFold(t.Name, "critical") {
+				main = t
+				break
+			}
+		}
+		if op == "" {
+			op, matchType = main.Op, main.MatchType
+			if main.Target != nil {
+				target = *main.Target
+			}
+		}
+		if severity == "" {
+			severity = main.Name
+		}
+		for _, t := range r.Condition.Thresholds.Spec {
+			thresholds = append(thresholds, t.config())
+		}
+	}
+
+	evalWindow := firstNonEmpty(r.EvalWindow, r.Evaluation.Spec.EvalWindow)
 	duration := ""
-	if r.Condition.MatchType == "2" || r.Condition.MatchType == "all_the_times" {
-		duration = r.EvalWindow
+	if matchType == "2" || matchType == "all_the_times" {
+		duration = evalWindow
+	}
+	providerConfig := map[string]any{
+		"rule_type":   r.RuleType,
+		"query_type":  cq.QueryType,
+		"version":     r.Version,
+		"state":       r.State,
+		"eval_window": evalWindow,
+		"frequency":   firstNonEmpty(r.Frequency, r.Evaluation.Spec.Frequency),
+		"match_type":  matchType,
+		"op":          op,
+		"target":      target,
+	}
+	if r.SchemaVersion != "" {
+		providerConfig["schema_version"] = r.SchemaVersion
+	}
+	if cq.Unit != "" {
+		providerConfig["unit"] = cq.Unit
+	}
+	if len(thresholds) > 0 {
+		providerConfig["thresholds"] = thresholds
+	}
+	if len(builder) > 0 {
+		providerConfig["builder_query"] = builder
 	}
 	return ExternalAlertRule{
 		ExternalRuleId: id,
 		Name:           r.Alert,
 		AlertType:      alertType,
 		Query:          query,
-		Severity:       normalizeCubeAPMSeverity(r.Labels["severity"]),
+		Severity:       normalizeCubeAPMSeverity(severity),
 		Duration:       duration,
 		Annotations:    r.Annotations,
 		Labels:         r.Labels,
 		Enabled:        !r.Disabled,
-		ProviderConfig: map[string]any{
-			"rule_type":   r.RuleType,
-			"query_type":  cq.QueryType,
-			"version":     r.Version,
-			"state":       r.State,
-			"eval_window": r.EvalWindow,
-			"frequency":   r.Frequency,
-			"match_type":  r.Condition.MatchType,
-			"op":          r.Condition.Op,
-			"target":      r.Condition.Target,
-		},
+		ProviderConfig: providerConfig,
 	}, true
+}
+
+// signozThreshold is one named level of a v2alpha1 rule.
+type signozThreshold struct {
+	Name       string   `json:"name"`
+	Target     *float64 `json:"target"`
+	TargetUnit string   `json:"targetUnit"`
+	MatchType  string   `json:"matchType"`
+	Op         string   `json:"op"`
+}
+
+func (t signozThreshold) config() map[string]any {
+	c := map[string]any{"name": t.Name, "op": t.Op, "match_type": t.MatchType}
+	if t.Target != nil {
+		c["target"] = *t.Target
+	}
+	if t.TargetUnit != "" {
+		c["target_unit"] = t.TargetUnit
+	}
+	return c
+}
+
+// The parts of a v5 builder query read back from a rule.
+type signozAggregation struct {
+	Expression       string `json:"expression"` // traces and logs: count(), p95(duration_nano)
+	MetricName       string `json:"metricName"` // metrics
+	TimeAggregation  string `json:"timeAggregation"`
+	SpaceAggregation string `json:"spaceAggregation"`
+}
+
+type signozGroupBy struct {
+	Name string `json:"name"`
+}
+
+type signozFilter struct {
+	Expression string `json:"expression"`
+}
+
+// signozBuilderSummary records what a builder query measures. The stored query
+// of a builder rule is only its filter (the form a Nudgebee-created rule is
+// written back from), which does not say what is aggregated or per what; a
+// formula has no query of its own at all.
+func signozBuilderSummary(queryType, signal, formula string, aggregations []signozAggregation, groupBy []signozGroupBy, filter *signozFilter) map[string]any {
+	out := map[string]any{}
+	switch queryType {
+	case "builder_formula":
+		if formula != "" {
+			out["formula"] = formula
+		}
+		return out
+	case "builder_query":
+	default:
+		return out
+	}
+	if signal != "" {
+		out["signal"] = signal
+	}
+	var aggs []string
+	for _, a := range aggregations {
+		switch {
+		case a.Expression != "":
+			aggs = append(aggs, a.Expression)
+		case a.MetricName != "":
+			agg := a.MetricName
+			if a.TimeAggregation != "" {
+				agg = a.TimeAggregation + "(" + agg + ")"
+			}
+			if a.SpaceAggregation != "" {
+				agg = a.SpaceAggregation + "(" + agg + ")"
+			}
+			aggs = append(aggs, agg)
+		}
+	}
+	if len(aggs) > 0 {
+		out["aggregations"] = aggs
+	}
+	var keys []string
+	for _, g := range groupBy {
+		if g.Name != "" {
+			keys = append(keys, g.Name)
+		}
+	}
+	if len(keys) > 0 {
+		out["group_by"] = keys
+	}
+	if filter != nil && filter.Expression != "" {
+		out["filter"] = filter.Expression
+	}
+	return out
 }
 
 // signozRuleID reads a rule id, which is a UUID string on current releases and

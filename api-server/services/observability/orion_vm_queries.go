@@ -2,6 +2,7 @@ package observability
 
 import (
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 )
@@ -200,7 +201,37 @@ func orionNodeProbes(meta RequestMetadata) []orionProbe {
 	add(meta.VMHostname, "SysName")
 	add(meta.VMHostname, "DNS")
 	add(meta.VMHostname, "Caption")
+	// An alert may name the machine by its fully qualified name while Orion holds
+	// the short one (or the reverse is in DNS, which the probe above covers). SWIS
+	// compares case-insensitively already; a domain suffix it does not ignore.
+	// Weakest, so last, and only for a node whose DNS name does not say it is in
+	// another domain: web01.a.example must not resolve to the web01 that Orion
+	// knows as web01.b.example.
+	if short := orionShortHostname(meta.VMHostname); short != "" {
+		for _, column := range []string{"SysName", "Caption"} {
+			probes = append(probes, orionProbe{
+				Query: fmt.Sprintf(`SELECT NodeID AS instance FROM Orion.Nodes WHERE %s = @value `+
+					`AND (DNS IS NULL OR DNS = '' OR DNS = @value OR DNS = @fqdn)`, column),
+				Params: map[string]any{"value": short, "fqdn": strings.TrimSpace(meta.VMHostname)},
+				Using:  column + " (short name)",
+			})
+		}
+	}
 	return probes
+}
+
+// orionShortHostname is a hostname cut at its first dot, or "" when that would not
+// change it or the value is an IP address.
+func orionShortHostname(host string) string {
+	host = strings.TrimSpace(host)
+	if _, err := netip.ParseAddr(host); err == nil {
+		return ""
+	}
+	short, _, found := strings.Cut(host, ".")
+	if !found || short == "" {
+		return ""
+	}
+	return short
 }
 
 // orionProbe is one identity lookup.

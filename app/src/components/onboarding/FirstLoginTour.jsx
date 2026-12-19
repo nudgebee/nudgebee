@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import apiUser, { PREFERENCE_APP_TOUR_SEEN, PREFERENCE_APP_TOUR_SNOOZED_UNTIL } from '@api1/user';
+import apiUser, { PREFERENCE_APP_TOUR_SEEN } from '@api1/user';
 import { useTour, TOURS, brandText } from '@components/common/tour';
 import { useBrandingConfig } from '@hooks/useTenantBranding';
 import TourWelcomeDialog from './TourWelcomeDialog';
@@ -8,7 +8,7 @@ const APP_TOUR_ID = 'app-overview';
 
 /**
  * On a user's first visit, shows a welcome card; "Let's go" launches the
- * "app-overview" sidebar walkthrough, "Snooze" defers it to the next visit.
+ * "app-overview" sidebar walkthrough, "Skip" declines it for good.
  * Render it only where the sidebar is present (the tour anchors to the sidebar
  * nav buttons).
  *
@@ -16,13 +16,10 @@ const APP_TOUR_ID = 'app-overview';
  * per-browser, not per-user across devices. True cross-device first-login would
  * need a server-side flag on the user record; localStorage is the pragmatic v1.
  *
- * Snooze defers the welcome for 24h (PREFERENCE_APP_TOUR_SNOOZED_UNTIL holds
- * the epoch-ms expiry) without setting the seen flag, so it reappears on the
- * first visit after the window lapses. Starting the tour sets the seen flag,
- * so it won't auto-show again.
+ * Both answers set the seen flag, so the card is offered exactly once either
+ * way — there is no defer-and-ask-again state. Declining only turns off the
+ * unprompted offer; the walkthrough itself stays available from the Guides menu.
  */
-const SNOOZE_MS = 24 * 60 * 60 * 1000;
-
 const FirstLoginTour = () => {
   const { start } = useTour();
   const [welcomeOpen, setWelcomeOpen] = useState(false);
@@ -43,15 +40,13 @@ const FirstLoginTour = () => {
     firedRef.current = true;
 
     let seen = false;
-    let snoozedUntil = 0;
     try {
       const prefs = apiUser.getUserPreferences() || {};
       seen = Boolean(prefs[PREFERENCE_APP_TOUR_SEEN]);
-      snoozedUntil = Number(prefs[PREFERENCE_APP_TOUR_SNOOZED_UNTIL]) || 0;
     } catch {
       seen = false;
     }
-    if (!seen && Date.now() >= snoozedUntil) {
+    if (!seen) {
       setWelcomeOpen(true);
     }
   }, []);
@@ -66,12 +61,13 @@ const FirstLoginTour = () => {
     start(APP_TOUR_ID, { welcomeShown: true });
   };
 
-  const handleSnooze = () => {
+  const handleSkip = () => {
     setWelcomeOpen(false);
     try {
-      apiUser.storeUserPreferences(PREFERENCE_APP_TOUR_SNOOZED_UNTIL, Date.now() + SNOOZE_MS);
+      apiUser.storeUserPreferences(PREFERENCE_APP_TOUR_SEEN, true);
     } catch {
-      // localStorage unavailable — falls back to the old next-visit behavior.
+      // localStorage unavailable — nothing to persist, so the card returns on
+      // the next visit. Same fallback as the "Let's go" path.
     }
   };
 
@@ -86,7 +82,7 @@ const FirstLoginTour = () => {
       description={brandText(tour.welcome.description)}
       totalSteps={tour.steps.length + 1}
       onStart={handleStart}
-      onSnooze={handleSnooze}
+      onSkip={handleSkip}
     />
   );
 };

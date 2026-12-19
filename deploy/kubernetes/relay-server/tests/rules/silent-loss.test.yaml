@@ -1,0 +1,212 @@
+# promtool unit tests for templates/prometheusrule.yaml.
+# Run with deploy/kubernetes/test-prometheus-rules.sh relay-server
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # One account: a new expiry series on a connected agent pages once for that
+  # account, including the first increment on a pod with no earlier series.
+  # An offline account with the same expiry does not page.
+  - interval: 1m
+    input_series:
+      - series: 'nb_relay_ws_sessions{namespace="nudgebee",pod="relay-a",account_id="acct-1"}'
+        values: '1x40'
+      - series: 'nb_relay_ws_sessions{namespace="nudgebee",pod="relay-a",account_id="acct-off"}'
+        values: '0x40'
+      - series: 'nb_relay_requests_expired_in_queue_total{namespace="nudgebee",pod="relay-a",account_id="acct-1"}'
+        values: '_x20 1x20'
+      - series: 'nb_relay_requests_expired_in_queue_total{namespace="nudgebee",pod="relay-a",account_id="acct-off"}'
+        values: '_x20 1x20'
+      # Another namespace sharing the Prometheus is ignored.
+      - series: 'nb_relay_requests_expired_in_queue_total{namespace="other-ns",pod="relay-t",account_id="acct-1"}'
+        values: '_x20 5x20'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: RelayRequestsExpiredInQueue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              account_id: acct-1
+            exp_annotations:
+              summary: 'Relay requests expired unanswered for account acct-1'
+              description: '1 requests sat in the agent queue until the TTL dead-lettered them in the last 15m, while the agent was connected. Callers got no reply.'
+      - eval_time: 25m
+        alertname: RelayRequestsExpiredInQueueFleet
+        exp_alerts: []
+      # No new expiries for 15m: resolved.
+      - eval_time: 38m
+        alertname: RelayRequestsExpiredInQueue
+        exp_alerts: []
+
+  # Three accounts at once: one fleet alert, no per-account alerts.
+  - interval: 1m
+    input_series:
+      - series: 'nb_relay_ws_sessions{namespace="nudgebee",pod="relay-a",account_id="a"}'
+        values: '1x30'
+      - series: 'nb_relay_ws_sessions{namespace="nudgebee",pod="relay-a",account_id="b"}'
+        values: '1x30'
+      - series: 'nb_relay_ws_sessions{namespace="nudgebee",pod="relay-b",account_id="c"}'
+        values: '1x30'
+      - series: 'nb_relay_requests_expired_in_queue_total{namespace="nudgebee",pod="relay-a",account_id="a"}'
+        values: '0+1x30'
+      - series: 'nb_relay_requests_expired_in_queue_total{namespace="nudgebee",pod="relay-a",account_id="b"}'
+        values: '0+1x30'
+      - series: 'nb_relay_requests_expired_in_queue_total{namespace="nudgebee",pod="relay-b",account_id="c"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RelayRequestsExpiredInQueue
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: RelayRequestsExpiredInQueueFleet
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: 'Relay requests expired unanswered on 3 accounts'
+              description: 'Requests dead-lettered by the queue TTL on several accounts at once in the last 15m. Look at the relay and the broker, not the agents.'
+
+  # Counters from two relay pods for one account: per-pod increase, then sum.
+  # A steady counter on either pod is not a new event.
+  - interval: 1m
+    input_series:
+      - series: 'nb_relay_ws_message_errors_total{namespace="nudgebee",pod="relay-a",account_id="acct-1",reason="over_broker_limit"}'
+        values: '23x40'
+      - series: 'nb_relay_ws_message_errors_total{namespace="nudgebee",pod="relay-b",account_id="acct-1",reason="over_broker_limit"}'
+        values: '4x20 6x20'
+      - series: 'nb_relay_ws_message_errors_total{namespace="nudgebee",pod="relay-b",account_id="acct-2",reason="malformed"}'
+        values: '0x20 3x20'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: RelayAgentRepliesDropped
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: RelayAgentRepliesDropped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              account_id: acct-1
+            exp_annotations:
+              summary: 'Relay dropped agent replies for account acct-1'
+              description: '2 agent replies were too large for the relay or the broker, or could not be published, in the last 15m. See nb:relay_message_errors:new15m by reason.'
+
+  # Unresponsive session closes page per account; no session guard (the
+  # session is gone by definition).
+  - interval: 1m
+    input_series:
+      - series: 'nb_relay_sessions_closed_unresponsive_total{namespace="nudgebee",pod="relay-a",account_id="acct-1"}'
+        values: '_x10 1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RelaySessionClosedUnresponsive
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              account_id: acct-1
+            exp_annotations:
+              summary: 'Relay closed an unresponsive agent session for account acct-1'
+              description: 'The agent stopped answering probes while its websocket stayed up (1 times in 15m). Requests sent to it in that window were lost.'
+
+  # Timeouts: one account at 20% of its requests pages after 15m, while a busy
+  # healthy account keeps the fleet ratio under 1%.
+  - interval: 1m
+    input_series:
+      - series: 'nb_relay_ws_sessions{namespace="nudgebee",pod="relay-a",account_id="slow"}'
+        values: '1x80'
+      - series: 'nb_relay_ws_sessions{namespace="nudgebee",pod="relay-a",account_id="busy"}'
+        values: '1x80'
+      - series: 'nb_relay_request_duration_seconds_count{namespace="nudgebee",pod="relay-a",account_id="slow",handler="request",action="http_request"}'
+        values: '0+5x80'
+      - series: 'nb_relay_ws_request_timeouts_total{namespace="nudgebee",pod="relay-a",account_id="slow"}'
+        values: '0+1x80'
+      - series: 'nb_relay_request_duration_seconds_count{namespace="nudgebee",pod="relay-a",account_id="busy",handler="request",action="http_request"}'
+        values: '0+500x80'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: RelayRequestTimeouts
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              account_id: slow
+            exp_annotations:
+              summary: 'Relay requests timing out for account slow'
+              description: '20% of requests to a connected agent timed out over 30m.'
+      - eval_time: 60m
+        alertname: RelayRequestTimeoutsFleet
+        exp_alerts: []
+
+  # Same timeouts with no healthy traffic: the fleet alert takes over.
+  - interval: 1m
+    input_series:
+      - series: 'nb_relay_ws_sessions{namespace="nudgebee",pod="relay-a",account_id="slow"}'
+        values: '1x80'
+      - series: 'nb_relay_request_duration_seconds_count{namespace="nudgebee",pod="relay-a",account_id="slow",handler="request",action="http_request"}'
+        values: '0+50x80'
+      - series: 'nb_relay_ws_request_timeouts_total{namespace="nudgebee",pod="relay-a",account_id="slow"}'
+        values: '0+10x80'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: RelayRequestTimeouts
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: RelayRequestTimeoutsFleet
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: '20% of relay requests are timing out'
+              description: 'Timeouts across all accounts over 15m. Look at the relay and the broker, not the agents.'
+
+  # Request errors from a connected agent page per account.
+  - interval: 1m
+    input_series:
+      - series: 'nb_relay_ws_sessions{namespace="nudgebee",pod="relay-a",account_id="acct-1"}'
+        values: '1x30'
+      - series: 'nb_relay_ws_request_errors_total{namespace="nudgebee",pod="relay-a",account_id="acct-1"}'
+        values: '0x10 2x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RelayRequestErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              account_id: acct-1
+            exp_annotations:
+              summary: 'Relay requests failed for account acct-1'
+              description: '2 requests to a connected agent failed in the relay in the last 15m.'
+
+  # A 10m gap in the metrics must not read a lifetime total as new events.
+  - interval: 1m
+    input_series:
+      - series: 'nb_relay_ws_sessions{namespace="nudgebee",pod="relay-a",account_id="acct-1"}'
+        values: '1x60'
+      - series: 'nb_relay_requests_expired_in_queue_total{namespace="nudgebee",pod="relay-a",account_id="acct-1"}'
+        values: '500x20 _x10 500x30'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: RelayRequestsExpiredInQueue
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RelayRequestsExpiredInQueue
+        exp_alerts: []
+
+  # No relay metrics at all: the rules are blind, page after 30m.
+  - interval: 1m
+    input_series:
+      - series: 'nb_relay_ws_sessions{namespace="other-ns",pod="relay-t",account_id="x"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RelayMetricsMissing
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: RelayMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: nudgebee
+            exp_annotations:
+              summary: 'Relay metrics are missing in nudgebee'
+              description: "No nb_relay_ws_sessions series for 30m. Every other relay silent-loss alert is blind until the relay's OTLP metrics export is back."

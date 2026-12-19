@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"nudgebee/collector/cloud/providers"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
+	"github.com/aws/aws-sdk-go-v2/service/rds"
+	rdstypes "github.com/aws/aws-sdk-go-v2/service/rds/types"
 	"github.com/aws/smithy-go"
 )
 
@@ -513,15 +516,23 @@ func metricAlarmEvent(ctx providers.CloudProviderContext, alarm types.MetricAlar
 	}
 
 	metricName, metricNamespace, statistic, dims := alarmMetric(alarm)
+	var expressions []string
+	for _, query := range alarm.Metrics {
+		if query.Expression != nil {
+			expressions = append(expressions, *query.Expression)
+		}
+	}
 
 	// Use the shared enrichment function for namespace mapping,
 	// dimension matching, label building, and metric filter resolution.
 	enrichment := EnrichCloudWatchAlarm(ctx.GetContext(), CloudWatchAlarmInfo{
-		AlarmName:        alarmName,
-		MetricName:       metricName,
-		MetricNamespace:  metricNamespace,
-		Statistic:        statistic,
-		Threshold:        threshold,
+		AlarmName:       alarmName,
+		MetricName:      metricName,
+		MetricNamespace: metricNamespace,
+		Statistic:       statistic,
+		Threshold:       threshold,
+		// Only an alarm with an expression is metric math; one can name a single
+		// metric through Metrics with no expression.
 		MetricExpression: alarmHasExpression(alarm),
 		Region:           region,
 		AccountNumber:    account.AccountNumber,
@@ -529,6 +540,7 @@ func metricAlarmEvent(ctx providers.CloudProviderContext, alarm types.MetricAlar
 		AlarmDescription: aws.ToString(alarm.AlarmDescription),
 		StateValue:       string(alarm.StateValue),
 		Dimensions:       dims,
+		Expressions:      expressions,
 	}, cfg != nil, cfg, mfCache)
 
 	severity := providers.EventSeverityHigh
@@ -723,6 +735,10 @@ type CloudWatchAlarmInfo struct {
 	StateChangedAt time.Time
 	// Dimensions as Name/Value pairs (works for both polling and EventBridge).
 	Dimensions []AlarmDimension
+	// Expressions are the metric-math / Metrics Insights expressions of the alarm.
+	// An alarm made only of expressions (DB_PERF_INSIGHTS) has no Dimensions, so
+	// the resource can only be read from these.
+	Expressions []string
 }
 
 // AlarmDimension is a key-value pair for a CloudWatch metric dimension.
@@ -843,7 +859,13 @@ func EnrichCloudWatchAlarm(ctx context.Context, info CloudWatchAlarmInfo, resolv
 				// The alarm is about the service, not its cluster. The inventory
 				// stores the service under its bare name, typed "service"; typed
 				// "cluster", a cluster named like the service would be chosen.
+				// The bare name is shared by same-named services in other
+				// clusters, so the linker treats a name-only match as a tie; the
+				// service's ARN, which carries the cluster, is what links it.
 				namespace.ResourceType = "service"
+				if arn := ecsServiceArn(info.AlarmArn, info.Region, info.AccountNumber, cluster, service); arn != "" {
+					lookupIds = append(lookupIds, arn)
+				}
 				lookupIds = append(lookupIds, service)
 			}
 			// else: just use the cluster name (already set by resolveResourceFromDimensions)
@@ -864,6 +886,17 @@ func EnrichCloudWatchAlarm(ctx context.Context, info CloudWatchAlarmInfo, resolv
 			namespace.ResourceType = found.resourceType
 			instance = found.value
 			instanceType = found.dimensionName
+		}
+	}
+
+	// 2c. An alarm on DB_PERF_INSIGHTS('RDS', 'db-XXXX', ...) has an expression
+	// and no metric, so no dimensions: it names the instance only by its DB
+	// resource id. Decided here for the same reason as 2b.
+	if instanceType == "AlarmName" && awsCfg != nil {
+		if identifier, ok := resolveRdsInstanceFromExpressions(ctx, *awsCfg, info); ok {
+			namespace = cloudwatchNamespaceServiceMap["AWS/PI"]
+			instance = identifier
+			instanceType = namespace.ResourceDimensionName
 		}
 	}
 
@@ -924,6 +957,63 @@ func EnrichCloudWatchAlarm(ctx context.Context, info CloudWatchAlarmInfo, resolv
 
 	return result
 }
+
+// perfInsightsRdsPattern matches DB_PERF_INSIGHTS('RDS', '<DbiResourceId>', '<metric>').
+var perfInsightsRdsPattern = regexp.MustCompile(`(?i)DB_PERF_INSIGHTS\(\s*['"]RDS['"]\s*,\s*['"](db-[A-Za-z0-9]+)['"]`)
+
+// perfInsightsRdsResourceId returns the DB resource id (db-XXXX) an alarm
+// expression reads Performance Insights counters from.
+func perfInsightsRdsResourceId(expressions []string) (string, bool) {
+	for _, expr := range expressions {
+		if m := perfInsightsRdsPattern.FindStringSubmatch(expr); m != nil {
+			return m[1], true
+		}
+	}
+	return "", false
+}
+
+// rdsIdentifierByResourceId looks up the DBInstanceIdentifier for a DbiResourceId.
+// A variable so tests need no AWS client.
+var rdsIdentifierByResourceId = func(ctx context.Context, cfg aws.Config, dbiResourceId string) (string, bool) {
+	lookupCtx, cancel := context.WithTimeout(ctx, siblingLookupTimeout)
+	defer cancel()
+	out, err := rds.NewFromConfig(cfg).DescribeDBInstances(lookupCtx, &rds.DescribeDBInstancesInput{
+		Filters: []rdstypes.Filter{{Name: aws.String("dbi-resource-id"), Values: []string{dbiResourceId}}},
+	})
+	if err != nil || len(out.DBInstances) == 0 {
+		return "", false
+	}
+	id := aws.ToString(out.DBInstances[0].DBInstanceIdentifier)
+	return id, id != ""
+}
+
+// resolveRdsInstanceFromExpressions maps a DB_PERF_INSIGHTS alarm to the RDS
+// instance it watches, by the instance identifier the inventory stores it under.
+func resolveRdsInstanceFromExpressions(ctx context.Context, cfg aws.Config, info CloudWatchAlarmInfo) (string, bool) {
+	dbiResourceId, ok := perfInsightsRdsResourceId(info.Expressions)
+	if !ok {
+		return "", false
+	}
+	if info.Region != "" {
+		cfg.Region = info.Region
+	}
+	// The id-to-identifier mapping never changes, so a hit is kept. A miss is not:
+	// it may be a throttle, or an instance not yet created.
+	key := rdsIdentifierCacheKey{info.AccountNumber, cfg.Region, strings.ToLower(dbiResourceId)}
+	if cached, ok := rdsIdentifierCache.Load(key); ok {
+		return cached.(string), true
+	}
+	identifier, ok := rdsIdentifierByResourceId(ctx, cfg, dbiResourceId)
+	if ok {
+		rdsIdentifierCache.Store(key, identifier)
+	}
+	return identifier, ok
+}
+
+type rdsIdentifierCacheKey struct{ account, region, dbiResourceId string }
+
+// rdsIdentifierCache holds DbiResourceId -> DBInstanceIdentifier; one entry per RDS instance.
+var rdsIdentifierCache sync.Map
 
 // siblingResource is the resource a sibling metric series names for an alarm
 // whose own dimensions name none.
@@ -1283,6 +1373,7 @@ func extractCloudWatchAlarmInfoFromEB(ebEvent EventBridgeEvent) (CloudWatchAlarm
 	var metricName, metricNamespace, statistic, threshold, description string
 	var isExpression bool
 	var dims []AlarmDimension
+	var expressions []string
 
 	config, _ := detail["configuration"].(map[string]any)
 	if config != nil {
@@ -1294,6 +1385,9 @@ func extractCloudWatchAlarmInfoFromEB(ebEvent EventBridgeEvent) (CloudWatchAlarm
 		for _, metricRaw := range metrics {
 			if metric, _ := metricRaw.(map[string]any); metric != nil && metric["expression"] != nil {
 				isExpression = true
+				if expr, ok := metric["expression"].(string); ok {
+					expressions = append(expressions, expr)
+				}
 			}
 		}
 		for _, metricRaw := range metrics {
@@ -1349,6 +1443,7 @@ func extractCloudWatchAlarmInfoFromEB(ebEvent EventBridgeEvent) (CloudWatchAlarm
 		StateValue:       stateValue,
 		StateChangedAt:   stateChangedAt,
 		Dimensions:       dims,
+		Expressions:      expressions,
 	}, true
 }
 
@@ -1395,4 +1490,18 @@ func loadBalancerArnFromDimension(dimension, alarmArn, region, account string) s
 		partition = parts[1]
 	}
 	return fmt.Sprintf("arn:%s:elasticloadbalancing:%s:%s:loadbalancer/%s", partition, region, account, dimension)
+}
+
+// ecsServiceArn builds a service's ARN in the format that includes its cluster
+// (arn:<partition>:ecs:<region>:<account>:service/<cluster>/<service>), taking
+// the partition from the alarm's own ARN.
+func ecsServiceArn(alarmArn, region, accountNumber, cluster, service string) string {
+	if region == "" || accountNumber == "" || cluster == "" || service == "" {
+		return ""
+	}
+	partition := "aws"
+	if parts := strings.SplitN(alarmArn, ":", 3); len(parts) == 3 && parts[0] == "arn" && parts[1] != "" {
+		partition = parts[1]
+	}
+	return fmt.Sprintf("arn:%s:ecs:%s:%s:service/%s/%s", partition, region, accountNumber, cluster, service)
 }

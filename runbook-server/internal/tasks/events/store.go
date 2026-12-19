@@ -296,6 +296,8 @@ func (t *EventsStoreTask) InputSchema() *types.Schema {
 				Description: "Event Source",
 				Required:    false,
 				Options:     []string{"kubernetes_api_server", "prometheus", "manual", "helm_release", "callback", "scheduler", "nudgebee", "AWS_CloudTrail", "AWS_CloudWatch_Alarm", "pagerduty_webhook", "anomaly", "slo", "AWS_EventBridge", "datadog_webhook", "chronosphere", "servicenow_webhook", "azure_monitor_webhook", "automation"},
+				// Stored as a free-form label; any source works.
+				OpenOptions: true,
 				Default:     "automation",
 				Order:       16,
 			},

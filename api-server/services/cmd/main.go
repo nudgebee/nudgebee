@@ -17,9 +17,11 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"nudgebee/services/api"
+	"nudgebee/services/audit"
 	"nudgebee/services/bootstrap"
 	"nudgebee/services/common"
 	"nudgebee/services/config"
+	"nudgebee/services/integrationhealth"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/internal/database"
 
@@ -247,6 +249,17 @@ func main() {
 	firstRunCtx, stopFirstRun := context.WithCancel(context.Background())
 	bootstrap.RunFirstRun(firstRunCtx, logger)
 
+	// Integration health from agent state (#42309): drains the queue the V1084
+	// trigger fills. Background-jobs pods only; stopped before cleanup closes the DB.
+	healthCtx, stopHealth := context.WithCancel(context.Background())
+	if config.RunsBackgroundJobs() {
+		if dbms, err := database.GetDatabaseManager(database.Metastore); err != nil {
+			slog.Error("integration health: refresh loop not started", "error", err)
+		} else {
+			go integrationhealth.RunRefreshLoop(healthCtx, dbms.Db)
+		}
+	}
+
 	// Encrypt secret config values still stored in plaintext, or flagged wrong.
 	// Background-jobs pods only. Idempotent, so it simply runs on every boot; a
 	// failure (e.g. the schema is not migrated yet) is retried on the next.
@@ -259,6 +272,16 @@ func main() {
 				slog.Warn("secret backfill stopped by shutdown", "error", err)
 			} else if err != nil {
 				slog.Error("secret backfill failed", "error", err)
+			}
+		}()
+		// Redact secrets in audit rows written before the current rules
+		// (#43649). One replica runs it; it resumes from its saved cursor and
+		// skips tables it has finished, so later boots cost one lookup.
+		go func() {
+			if _, err := audit.BackfillRedaction(backfillCtx, logger); err != nil && backfillCtx.Err() != nil {
+				slog.Warn("audit redaction backfill stopped by shutdown; it resumes on the next boot", "error", err)
+			} else if err != nil {
+				slog.Error("audit redaction backfill failed", "error", err)
 			}
 		}()
 	}
@@ -278,6 +301,7 @@ func main() {
 	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 	if err := serve(srv, c, shutdownTimeout, func() {
 		stopFirstRun()
+		stopHealth()
 		stopBackfill()
 		cleanup()
 	}); err != nil {

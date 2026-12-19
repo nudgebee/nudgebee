@@ -3,7 +3,7 @@ import { CitationClickContext, citationChipSx } from '../utils/citationLinks';
 import PropTypes from 'prop-types';
 import { Box, Typography, Grid } from '@mui/material';
 import { ds } from '@utils/colors';
-import { getIcon } from './AgentIcon';
+import { getIcon, metricsProviderOf } from './AgentIcon';
 import { WrenchIcon, AskNudgebeeErrorIcon, AskNudgebeeInProgressIcon, AskNudgebeeSkipIcon, AskNudgebeeSuccessIcon, RunningIcon } from '@assets';
 import SafeIcon from '@shared/icons/SafeIcon';
 import Tooltip from '@ui/Tooltip';
@@ -11,6 +11,7 @@ import Duration from './Duration';
 import LLMAnswerRenderer from './LLMAnswerRenderer';
 import MarkDowns from '@shared/viewers/MarkDowns';
 import ReferencesPopover from './ReferencesModal';
+import { uniqueReferences, withoutOwnStepReference } from '@components/llm/utils/stepReferences';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import Chart from '@ui/Chart';
@@ -25,7 +26,7 @@ import KubernetesSecurityDetails from '@components/recommendations/security/Kube
 import { DiffViewer } from '@ui/DiffViewer';
 import CodeBlock from '@ui/CodeBlock';
 import { Chip } from '@ui/Chip';
-import { convertToReadableFormat } from 'src/utils/common';
+import { convertToReadableFormat, getCloudProviderLabel } from 'src/utils/common';
 import { executionBatchLabel, executionBatchTone, executionBatchTooltip, parseExecutionBatchMetadata } from './executionBatch';
 import ExecutedTargetChip, { targetKey } from './ExecutedTargetChip';
 import AgentChart, { parseChartSpec } from './AgentChart';
@@ -49,6 +50,16 @@ const cleanToolName = (name) => {
     .replace(/_/g, ' ')
     .replace(/([a-z])([A-Z])/g, '$1 $2')
     .replace(/\b\w/g, (c) => c.toUpperCase());
+};
+
+// prometheus_execute runs every PromQL-style store's queries (and SL1's selectors), so
+// its name says nothing about where the data came from. A step that recorded the store
+// it queried (llm-server MetricsProviderMetadataKey) is named after that store, using
+// the integrations page's names; Prometheus itself and older steps keep the tool name.
+const stepDisplayName = (name, metadata) => {
+  const provider = name === 'prometheus_execute' ? metricsProviderOf(metadata) : undefined;
+  const label = provider && provider.toLowerCase() !== 'prometheus' ? getCloudProviderLabel(provider) : '';
+  return label ? `${label} Query` : cleanToolName(name);
 };
 
 // Where a tool call actually did its work, derived from the execution counters the
@@ -1206,7 +1217,7 @@ const ToolCallSection = ({ tc, index, accountId, reasoning, showExecutionBatch }
             flex: 1,
           }}
         >
-          {index + 1}. {cleanToolName(tcName)}
+          {index + 1}. {stepDisplayName(tcName, tc.metadata)}
           {toolSourceSuffix(tc.metadata)}
         </Typography>
         <StatusBadge status={tcStatus} />
@@ -1364,7 +1375,7 @@ ReasoningBadge.propTypes = {
 const ToolDetails = ({ toolCall, accountId, conversationId, getReasoningForTool }) => {
   const [referencesAnchorEl, setReferencesAnchorEl] = useState(null);
 
-  const parsedReferences = React.useMemo(() => {
+  const rawReferences = React.useMemo(() => {
     if (!toolCall) return [];
     if (!toolCall.references) return [];
     if (typeof toolCall.references === 'string') {
@@ -1377,21 +1388,14 @@ const ToolDetails = ({ toolCall, accountId, conversationId, getReasoningForTool 
     }
     return Array.isArray(toolCall.references) ? toolCall.references : [];
   }, [toolCall?.references]);
+  // This step's sources leave out its own step source, which would open this step.
+  const parsedReferences = React.useMemo(() => withoutOwnStepReference(rawReferences, toolCall?.id), [rawReferences, toolCall?.id]);
 
   if (!toolCall) {
     return null;
   }
 
-  const getUniqueReferencesCount = (references) => {
-    if (!references || references.length === 0) {
-      return 0;
-    }
-    const seenUrls = new Set();
-    references.forEach((ref) => {
-      seenUrls.add(ref.url);
-    });
-    return seenUrls.size;
-  };
+  const getUniqueReferencesCount = (references) => uniqueReferences(references).length;
 
   const toolName = toolCall.tool || toolCall.agentName || 'Tool Call';
   const icon = getIcon(toolName, toolCall.metadata) || WrenchIcon;
@@ -1469,7 +1473,7 @@ const ToolDetails = ({ toolCall, accountId, conversationId, getReasoningForTool 
             flex: 1,
           }}
         >
-          {cleanToolName(toolName)}
+          {stepDisplayName(toolName, headerMetadata)}
           {toolSourceSuffix(headerMetadata)}
         </Typography>
         {parsedReferences.length > 0 && (

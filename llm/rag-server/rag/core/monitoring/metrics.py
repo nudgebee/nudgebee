@@ -38,12 +38,17 @@ def fetch_metrics_from_server(account_id: str) -> List[str]:
         return []
 
 
+_METRICS_REQUEST_TIMEOUT = 10
+
+
 def _make_metrics_request(account_id: str):
     """Make HTTP request to fetch metrics from the Prometheus server"""
     logger.info(f"Fetching metrics from server: {Config.relay_server_url}")
     payload = json.dumps(
         {
             "no_sinks": True,
+            # Lets the relay, and through it the agent, stop when we do.
+            "timeout_seconds": _METRICS_REQUEST_TIMEOUT,
             "body": {
                 "account_id": account_id,
                 "action_name": "prometheus_labels",
@@ -54,7 +59,7 @@ def _make_metrics_request(account_id: str):
     )
 
     return get_http_session_with_retry().request(
-        "POST", Config.relay_server_url, headers=headers, data=payload, timeout=10
+        "POST", Config.relay_server_url, headers=headers, data=payload, timeout=_METRICS_REQUEST_TIMEOUT
     )
 
 

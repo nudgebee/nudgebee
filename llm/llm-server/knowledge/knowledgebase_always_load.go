@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"unicode/utf8"
 
 	"nudgebee/llm/common"
@@ -21,12 +22,18 @@ var (
 	errAlwaysLoadWildcard = errors.New("always load can't be set on the All agents link; use Account Context for text every agent should see")
 	errAlwaysLoadKind     = errors.New("always load is only available for user-defined text skills")
 	errAlwaysLoadTooLong  = fmt.Errorf("always load is only available for skills of up to %d characters; shorten the skill first", AlwaysLoadMaxChars)
+	// The alert triage agent reads its policy only for the per-alert check; an
+	// always-loaded policy would also reach the per-alert-type verdict, which is
+	// cached and reused across alerts the policy treats differently (#44040).
+	errAlwaysLoadTriagePolicy = errors.New("always load can't be set on a triage severity policy; triage reads the whole policy for every new alert")
 )
 
 // IsAlwaysLoadRuleError reports whether err is a refused always-load request
-// (All-agents link, not a text skill, too long) — a caller error, not a fault.
+// (All-agents link, the triage agent, not a text skill, too long) — a caller
+// error, not a fault.
 func IsAlwaysLoadRuleError(err error) bool {
-	return errors.Is(err, errAlwaysLoadWildcard) || errors.Is(err, errAlwaysLoadKind) || errors.Is(err, errAlwaysLoadTooLong)
+	return errors.Is(err, errAlwaysLoadWildcard) || errors.Is(err, errAlwaysLoadTriagePolicy) ||
+		errors.Is(err, errAlwaysLoadKind) || errors.Is(err, errAlwaysLoadTooLong)
 }
 
 // alwaysLoadEligible reports why a skill can't be always-loaded, or nil.
@@ -45,6 +52,9 @@ func alwaysLoadEligible(kbType, dataFormat, data string) error {
 func validateAlwaysLoad(dbms *common.DatabaseManager, kbId, agentId string) error {
 	if agentId == KBAgentWildcard {
 		return errAlwaysLoadWildcard
+	}
+	if strings.EqualFold(agentId, TriageAgentName) {
+		return errAlwaysLoadTriagePolicy
 	}
 	var kb struct {
 		KBType     string `db:"kb_type"`

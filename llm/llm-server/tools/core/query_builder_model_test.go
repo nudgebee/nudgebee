@@ -121,6 +121,56 @@ func TestBuildLogQueryBuilder_IndexField(t *testing.T) {
 	})
 }
 
+// A `count` object asks the backend to count the matching lines instead of returning
+// them (services-server's query_request.count). An empty object still asks for one
+// count over the window, so it must survive the parse as non-nil.
+func TestBuildLogQueryBuilder_Count(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reqCtx := security.NewRequestContext(context.Background(), security.NewSecurityContextForSuperAdmin(), logger, nil, nil)
+	toolCtx := NbToolContext{Ctx: reqCtx}
+
+	t.Run("group_by, interval and group limit", func(t *testing.T) {
+		qb, err := BuildLogQueryBuilder(toolCtx, `{"where": {"namespace": {"_eq": "nudgebee"}}, "time_range": "1h", "count": {"group_by": ["pod"], "interval": "10m", "limit": 300}}`)
+		assert.NoError(t, err)
+		if assert.NotNil(t, qb.Count) {
+			assert.Equal(t, LogCountRequest{GroupBy: []string{"pod"}, Interval: "10m", Limit: 300}, *qb.Count)
+		}
+	})
+
+	t.Run("a bare group_by string is one label", func(t *testing.T) {
+		qb, err := BuildLogQueryBuilder(toolCtx, `{"where": {"namespace": {"_eq": "nudgebee"}}, "count": {"group_by": "pod"}}`)
+		assert.NoError(t, err)
+		if assert.NotNil(t, qb.Count) {
+			assert.Equal(t, []string{"pod"}, qb.Count.GroupBy)
+		}
+	})
+
+	t.Run("empty object is one total", func(t *testing.T) {
+		qb, err := BuildLogQueryBuilder(toolCtx, `{"where": {"namespace": {"_eq": "nudgebee"}}, "count": {}}`)
+		assert.NoError(t, err)
+		assert.NotNil(t, qb.Count)
+	})
+
+	t.Run("a count that is not an object is an error, not a line read", func(t *testing.T) {
+		for _, count := range []string{`"pod"`, `["pod"]`, `5`, `true`} {
+			_, err := BuildLogQueryBuilder(toolCtx, `{"where": {"namespace": {"_eq": "nudgebee"}}, "count": `+count+`}`)
+			assert.ErrorContains(t, err, "invalid count", count)
+		}
+	})
+
+	t.Run("a null count is a line read", func(t *testing.T) {
+		qb, err := BuildLogQueryBuilder(toolCtx, `{"where": {"namespace": {"_eq": "nudgebee"}}, "count": null}`)
+		assert.NoError(t, err)
+		assert.Nil(t, qb.Count)
+	})
+
+	t.Run("no count is a line read", func(t *testing.T) {
+		qb, err := BuildLogQueryBuilder(toolCtx, `{"where": {"namespace": {"_eq": "nudgebee"}}, "limit": 100}`)
+		assert.NoError(t, err)
+		assert.Nil(t, qb.Count)
+	})
+}
+
 // TestBuildLogQueryBuilder_ProseWrappedJSON reproduces the production failure
 // where the query-generator LLM emits a fenced JSON object followed by trailing
 // prose ("Wait, let me reconsider...") and sometimes a second fenced block. The

@@ -66,6 +66,7 @@ type appConfig struct {
 	ServiceApiServerTokenHeader     string `mapstructure:"action_api_server_token_header"`
 	ServiceDBUrl                    string `mapstructure:"app_database_url"`
 	ServiceDBMaxConnection          int    `mapstructure:"app_database_max_connection"`
+	ServiceDBReadOnlyMaxConnection  int    `mapstructure:"app_database_readonly_max_connection"`
 	ServiceDBMinConnection          int    `mapstructure:"app_database_min_connection"`
 	ServiceDBIdleMinutes            int    `mapstructure:"app_database_idle_minutes"`
 	ServiceDBConnMaxLifetimeMinutes int    `mapstructure:"app_database_conn_max_lifetime_minutes"`
@@ -117,6 +118,22 @@ type appConfig struct {
 	RabbitMqPassword string `mapstructure:"rabbit_mq_password"`
 	RabbitMqHost     string `mapstructure:"rabbit_mq_host"`
 	RabbitMqPort     int    `mapstructure:"rabbit_mq_port"`
+	// RabbitMqManagementPort is the broker's HTTP management API, read by the
+	// diagnostics bundle for queue depths and alarms.
+	RabbitMqManagementPort int `mapstructure:"rabbit_mq_management_port"`
+
+	// Diagnostics bundle (Settings > Diagnostics).
+	// DiagnosticsEnabled turns the feature on. Off by default: on a shared
+	// multi-tenant deployment the bundle would export every tenant's logs, so
+	// only self-hosted installs (the install chart sets it) enable it.
+	DiagnosticsEnabled bool `mapstructure:"diagnostics_enabled"`
+	// DiagnosticsMinAgentVersions is a per-agent-type minimum, e.g. "k8s=0.1.27,proxy=0.1.4".
+	DiagnosticsMinAgentVersions string `mapstructure:"diagnostics_min_agent_versions"`
+	// DiagnosticsSupportPublicKey is the age recipient the browser encrypts the
+	// bundle to. Empty means the bundle downloads unencrypted, with a warning.
+	DiagnosticsSupportPublicKey string `mapstructure:"diagnostics_support_public_key"`
+	// DiagnosticsNamespace overrides the namespace read from the service account.
+	DiagnosticsNamespace string `mapstructure:"diagnostics_namespace"`
 
 	Env string `mapstructure:"env"`
 
@@ -161,6 +178,10 @@ type appConfig struct {
 	// is decoded into generic maps, which costs several times its size in memory, so
 	// an oversized one is rejected instead of read. 0 or less disables the cap.
 	RelayMaxResponseBytes int64 `mapstructure:"relay_max_response_bytes"`
+	// ObservabilityProviderMaxResponseBytes caps how much of one observability provider response
+	// (Elasticsearch, Loki, Prometheus, Datadog, ...) is read. Raw queries can ask
+	// for far more than the regular screens do. 0 or less disables the cap.
+	ObservabilityProviderMaxResponseBytes int64 `mapstructure:"observability_provider_max_response_bytes"`
 
 	VulnMatcherServerEndpoint string `mapstructure:"vuln_matcher_server_endpoint"`
 
@@ -291,6 +312,43 @@ type appConfig struct {
 	// retires host rows, so the last scan time is the only sign a host is alive.
 	KGSelfHostedScanFreshness int `mapstructure:"kg_selfhosted_scan_freshness"`
 
+	// KGAzureCosmosCallersEnabled turns on the azure-cosmos-dataplane flow
+	// source: Cosmos DB data-plane logs → CALLS edges from the app or VM that
+	// made the requests. On by default; set false to switch it off. Read when
+	// the source is created, so changing it needs a restart.
+	// KGAzureCosmosCallersWindowHours is how far back each hourly query looks.
+	KGAzureCosmosCallersEnabled     bool `mapstructure:"kg_azure_cosmos_callers_enabled"`
+	KGAzureCosmosCallersWindowHours int  `mapstructure:"kg_azure_cosmos_callers_window_hours"`
+	// KGAzureStorageCallersEnabled turns on the azure-storage-dataplane flow
+	// source: Storage account request logs → CALLS edges (#43474). On by
+	// default; read when the source is created.
+	KGAzureStorageCallersEnabled bool `mapstructure:"kg_azure_storage_callers_enabled"`
+	// KGAzureSQLCallersEnabled turns on the azure-sql-dataplane flow source:
+	// Azure SQL auditing logs → CALLS edges (#43477). On by default; read when
+	// the source is created. KGAzureSQLCallersWindowHours is how far back each
+	// query looks (default 6: audit logs a row per statement). It wins over
+	// kg_azure_dataplane_window_hours for SQL.
+	KGAzureSQLCallersEnabled     bool `mapstructure:"kg_azure_sql_callers_enabled"`
+	KGAzureSQLCallersWindowHours int  `mapstructure:"kg_azure_sql_callers_window_hours"`
+	// KGAzureMySQLCallersEnabled turns on the azure-mysql-dataplane flow source:
+	// MySQL flexible server audit logs → CALLS edges (#43478). On by default;
+	// read when the source is created.
+	KGAzureMySQLCallersEnabled bool `mapstructure:"kg_azure_mysql_callers_enabled"`
+	// KGAzurePostgresCallersEnabled turns on the azure-postgres-dataplane flow
+	// source: PostgreSQL flexible server connection logs → CALLS edges (#43479).
+	// On by default. KGAzurePostgresCallersWindowHours is how far back each query
+	// looks (default 6: a busy server logs a line per connection); it wins over
+	// kg_azure_dataplane_window_hours for PostgreSQL.
+	KGAzurePostgresCallersEnabled     bool `mapstructure:"kg_azure_postgres_callers_enabled"`
+	KGAzurePostgresCallersWindowHours int  `mapstructure:"kg_azure_postgres_callers_window_hours"`
+
+	// Shared by the Azure data-plane caller sources (#43473): how far back each
+	// query looks (wins over the Cosmos key when set), the wall-clock budget per
+	// build split across them, and the most resources they query per build.
+	KGAzureDataplaneWindowHours          int `mapstructure:"kg_azure_dataplane_window_hours"`
+	KGAzureDataplaneBudgetSeconds        int `mapstructure:"kg_azure_dataplane_budget_seconds"`
+	KGAzureDataplaneMaxResourcesPerBuild int `mapstructure:"kg_azure_dataplane_max_resources_per_build"`
+
 	KGEdgeStaleAfterDays           int `mapstructure:"kg_edge_stale_after_days"`
 	NBRetentionDaysKGInactiveEdges int `mapstructure:"nb_retention_days_kg_inactive_edges"`
 	// May be shorter than NBRetentionDaysKGInactiveEdges: an inactive edge can
@@ -312,6 +370,19 @@ type appConfig struct {
 
 	NBAnomalyTrainingDays    int `mapstructure:"nb_anomaly_training_days"`
 	NBAnomalyEvaluationHours int `mapstructure:"nb_anomaly_evaluation_hours"`
+	// NBAnomalyHourlyBudget is how many anomaly checks one hourly run enqueues
+	// in total. It is split fairly across tenants; a tenant with more work than
+	// its share gets a window that moves each hour, so all of its apps are still
+	// checked. Set it to what the consumers drain inside the deadline (pods x
+	// concurrency x deadline / seconds per check). 0 (the default) means no
+	// cap, so deploying this caps nothing until an environment sets it. A
+	// manual trigger for one account is never capped.
+	NBAnomalyHourlyBudget int `mapstructure:"nb_anomaly_hourly_budget"`
+	// NBAnomalyWorkItemDeadlineMinutes is how long a queued anomaly check stays
+	// worth running. Kept under the hourly run so one run's leftovers don't
+	// overlap the next. A check consumed after it is skipped and logged as
+	// expired; the broker's 1-hour TTL stays as the backstop. 0 means no deadline.
+	NBAnomalyWorkItemDeadlineMinutes int `mapstructure:"nb_anomaly_work_item_deadline_minutes"`
 	// When true, a Kubernetes anomaly is resolved only once its latest
 	// anomalous detection is NBAnomalyCloseStableHours old and a later run
 	// found it clean, so one that flaps hour to hour stays open instead of
@@ -584,6 +655,12 @@ func init() {
 	viper.SetDefault("rabbit_mq_password", "")
 	viper.SetDefault("rabbit_mq_host", "localhost")
 	viper.SetDefault("rabbit_mq_port", 5672)
+	viper.SetDefault("rabbit_mq_management_port", 15672)
+
+	viper.SetDefault("diagnostics_enabled", false)
+	viper.SetDefault("diagnostics_min_agent_versions", "")
+	viper.SetDefault("diagnostics_support_public_key", "")
+	viper.SetDefault("diagnostics_namespace", "")
 
 	// Disabled by default: no consumer is bound to the nb_audits exchange yet,
 	// so publishing produces unroutable-dropped messages and trips the
@@ -608,6 +685,7 @@ func init() {
 	viper.SetDefault("app_database_url", "")
 	viper.SetDefault("nudgebee_license", "")
 	viper.SetDefault("app_database_max_connection", "20")
+	viper.SetDefault("app_database_readonly_max_connection", "10")
 	viper.SetDefault("app_database_min_connection", "5")
 	viper.SetDefault("app_database_idle_minutes", "5")
 	viper.SetDefault("app_database_conn_max_lifetime_minutes", "15")
@@ -643,6 +721,7 @@ func init() {
 	viper.SetDefault("relay_server_endpoint", "http://localhost:52832")
 	viper.SetDefault("relay_server_secret_key", "")
 	viper.SetDefault("relay_max_response_bytes", 64<<20)
+	viper.SetDefault("observability_provider_max_response_bytes", 64<<20)
 
 	viper.SetDefault("vuln_matcher_server_endpoint", "http://vulnerability-server:8080")
 
@@ -707,6 +786,17 @@ func init() {
 	viper.SetDefault("nb_retention_days_sent_notifications", 7)
 	viper.SetDefault("nb_retention_days_event_analysis", 90)
 	viper.SetDefault("kg_edge_stale_after_days", 7)
+	viper.SetDefault("kg_azure_cosmos_callers_enabled", true)
+	viper.SetDefault("kg_azure_cosmos_callers_window_hours", 24)
+	viper.SetDefault("kg_azure_storage_callers_enabled", true)
+	viper.SetDefault("kg_azure_sql_callers_enabled", true)
+	viper.SetDefault("kg_azure_sql_callers_window_hours", 6)
+	viper.SetDefault("kg_azure_mysql_callers_enabled", true)
+	viper.SetDefault("kg_azure_postgres_callers_enabled", true)
+	viper.SetDefault("kg_azure_postgres_callers_window_hours", 6)
+	viper.SetDefault("kg_azure_dataplane_window_hours", 0)
+	viper.SetDefault("kg_azure_dataplane_budget_seconds", 300)
+	viper.SetDefault("kg_azure_dataplane_max_resources_per_build", 200)
 	viper.SetDefault("kg_selfhosted_scan_freshness", 7)
 	viper.SetDefault("nb_retention_days_kg_inactive_edges", 14)
 	viper.SetDefault("nb_retention_days_kg_inactive_nodes", 7)
@@ -729,6 +819,8 @@ func init() {
 
 	viper.SetDefault("nb_anomaly_training_days", 7)
 	viper.SetDefault("nb_anomaly_evaluation_hours", 1)
+	viper.SetDefault("nb_anomaly_hourly_budget", 0)
+	viper.SetDefault("nb_anomaly_work_item_deadline_minutes", 55)
 	viper.SetDefault("feature_anomaly_stable_close_enabled", false)
 	viper.SetDefault("nb_anomaly_close_stable_hours", 3)
 	viper.SetDefault("feature_conversation_target_visibility_enabled", false)

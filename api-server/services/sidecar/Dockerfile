@@ -41,6 +41,7 @@ RUN chmod 755 /monitor.sh /usr/local/bin/nb-uid-entrypoint.sh \
 # Run as non-root (numeric, group 0). HOME is the group-0 writable dir above; without it
 # a UID with no passwd entry gets HOME=/ and the entrypoint records / as its home.
 ENV HOME=/opt/nb-home
+WORKDIR /opt/nb-home
 USER 1001
 
 ENTRYPOINT ["/usr/local/bin/nb-uid-entrypoint.sh"]

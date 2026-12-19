@@ -1,0 +1,244 @@
+{
+    "status": "success",
+    "data": {
+        "rules": [
+            {
+                "id": "01a1a212-f1e1-7330-b783-bf0c12a0da61",
+                "state": "inactive",
+                "alert": "NB InventoryLatency-Critical",
+                "alertType": "TRACES_BASED_ALERT",
+                "ruleType": "threshold_rule",
+                "condition": {
+                    "compositeQuery": {
+                        "queries": [
+                            {
+                                "type": "builder_query",
+                                "spec": {
+                                    "name": "A",
+                                    "stepInterval": 60,
+                                    "signal": "traces",
+                                    "source": "",
+                                    "aggregations": [
+                                        {
+                                            "expression": "p95(duration_nano)"
+                                        }
+                                    ],
+                                    "disabled": false,
+                                    "filter": {
+                                        "expression": "service.name = 'inventory-service'"
+                                    },
+                                    "groupBy": [
+                                        {
+                                            "name": "service.name",
+                                            "signal": "",
+                                            "fieldContext": "",
+                                            "fieldDataType": ""
+                                        }
+                                    ],
+                                    "legend": ""
+                                }
+                            }
+                        ],
+                        "panelType": "graph",
+                        "queryType": "builder",
+                        "unit": "ns"
+                    },
+                    "selectedQueryName": "A",
+                    "thresholds": {
+                        "kind": "basic",
+                        "spec": [
+                            {
+                                "name": "warning",
+                                "target": 500000000,
+                                "targetUnit": "",
+                                "recoveryTarget": null,
+                                "matchType": "at_least_once",
+                                "op": "above",
+                                "channels": [
+                                    "nb-test-hook"
+                                ]
+                            },
+                            {
+                                "name": "critical",
+                                "target": 1000000000,
+                                "targetUnit": "",
+                                "recoveryTarget": null,
+                                "matchType": "all_the_times",
+                                "op": "above",
+                                "channels": [
+                                    "nb-test-hook"
+                                ]
+                            }
+                        ]
+                    }
+                },
+                "labels": {
+                    "service": "inventory-service"
+                },
+                "annotations": {
+                    "summary": "inventory p95 high"
+                },
+                "disabled": false,
+                "version": "v5",
+                "evaluation": {
+                    "kind": "rolling",
+                    "spec": {
+                        "evalWindow": "10m",
+                        "frequency": "1m"
+                    }
+                },
+                "schemaVersion": "v2alpha1",
+                "notificationSettings": {
+                    "groupBy": [],
+                    "renotify": {
+                        "enabled": false
+                    },
+                    "usePolicy": false
+                },
+                "createAt": "2026-11-03T15:41:52.993203Z",
+                "createBy": "admin@example.com",
+                "updateAt": "2026-11-03T15:41:52.993203Z",
+                "updateBy": "admin@example.com"
+            },
+            {
+                "id": "01a1a212-f2e4-7f36-aa5e-88f15b99202b",
+                "state": "inactive",
+                "alert": "NB PodRestarts PromQL",
+                "alertType": "METRIC_BASED_ALERT",
+                "ruleType": "promql_rule",
+                "condition": {
+                    "compositeQuery": {
+                        "queries": [
+                            {
+                                "type": "promql",
+                                "spec": {
+                                    "name": "A",
+                                    "query": "sum by (\"k8s.pod.name\") ({\"k8s.container.restarts\"})",
+                                    "disabled": false,
+                                    "step": 0,
+                                    "stats": false,
+                                    "legend": ""
+                                }
+                            }
+                        ],
+                        "panelType": "graph",
+                        "queryType": "promql"
+                    },
+                    "selectedQueryName": "A",
+                    "thresholds": {
+                        "kind": "basic",
+                        "spec": [
+                            {
+                                "name": "critical",
+                                "target": 5,
+                                "targetUnit": "",
+                                "recoveryTarget": null,
+                                "matchType": "at_least_once",
+                                "op": "above",
+                                "channels": [
+                                    "nb-test-hook"
+                                ]
+                            }
+                        ]
+                    }
+                },
+                "disabled": false,
+                "version": "v5",
+                "evaluation": {
+                    "kind": "rolling",
+                    "spec": {
+                        "evalWindow": "5m",
+                        "frequency": "1m"
+                    }
+                },
+                "schemaVersion": "v2alpha1",
+                "notificationSettings": {
+                    "groupBy": [],
+                    "renotify": {
+                        "enabled": false
+                    },
+                    "usePolicy": false
+                },
+                "createAt": "2026-11-03T15:41:53.252992Z",
+                "createBy": "admin@example.com",
+                "updateAt": "2026-11-03T15:41:53.252992Z",
+                "updateBy": "admin@example.com"
+            },
+            {
+                "id": "01a1a212-f378-73a4-8fc7-9d8e624a722c",
+                "state": "inactive",
+                "alert": "NB Error Logs",
+                "alertType": "LOGS_BASED_ALERT",
+                "ruleType": "threshold_rule",
+                "condition": {
+                    "compositeQuery": {
+                        "queries": [
+                            {
+                                "type": "builder_query",
+                                "spec": {
+                                    "name": "A",
+                                    "stepInterval": 60,
+                                    "signal": "logs",
+                                    "source": "",
+                                    "aggregations": [
+                                        {
+                                            "expression": "count()"
+                                        }
+                                    ],
+                                    "disabled": false,
+                                    "filter": {
+                                        "expression": "severity_text = 'ERROR'"
+                                    },
+                                    "legend": ""
+                                }
+                            }
+                        ],
+                        "panelType": "graph",
+                        "queryType": "builder"
+                    },
+                    "selectedQueryName": "A",
+                    "thresholds": {
+                        "kind": "basic",
+                        "spec": [
+                            {
+                                "name": "warning",
+                                "target": 10,
+                                "targetUnit": "",
+                                "recoveryTarget": null,
+                                "matchType": "at_least_once",
+                                "op": "above",
+                                "channels": [
+                                    "nb-test-hook"
+                                ]
+                            }
+                        ]
+                    }
+                },
+                "labels": {
+                    "severity": "warning"
+                },
+                "disabled": false,
+                "version": "v5",
+                "evaluation": {
+                    "kind": "rolling",
+                    "spec": {
+                        "evalWindow": "5m",
+                        "frequency": "1m"
+                    }
+                },
+                "schemaVersion": "v2alpha1",
+                "notificationSettings": {
+                    "groupBy": [],
+                    "renotify": {
+                        "enabled": false
+                    },
+                    "usePolicy": false
+                },
+                "createAt": "2026-11-03T15:41:53.400231Z",
+                "createBy": "admin@example.com",
+                "updateAt": "2026-11-03T15:41:53.400231Z",
+                "updateBy": "admin@example.com"
+            }
+        ]
+    }
+}

@@ -297,6 +297,19 @@ query WorkloadSpec {
 }
 `;
 
+// Its own query, not columns on the workload list: a column the deployed api-server
+// lacks fails the whole request, and the list is not worth risking for a badge.
+export const WORKLOAD_HPA = `
+query WorkloadHpa {
+  k8s_workloads_v2(where: __WHERE__, limit: 1) {
+    rows {
+      hpa
+      hpa_status
+    }
+  }
+}
+`;
+
 export const SLO_LIST = `
 mutation SLOConfigList($data: SLOListRequest!) {
   slo_config_list(request: $data) {
@@ -652,6 +665,15 @@ const apiKubernetes1 = {
     const response = await queryGraphQL(WORKLOAD_SPEC.replaceAll('__WHERE__', where), 'WorkloadSpec', {});
     const rows = response?.data?.data?.k8s_workloads_v2?.rows ?? [];
     return rows.length > 0 ? memoryLimitedContainers(rows[0].meta) : [];
+  },
+  /** One workload's HPA for its badge. A failed read or a missing row reads unknown, never as no HPA. */
+  async getWorkloadHpa(accountId: string, resourceId: string) {
+    if (accountId === 'demo') return null;
+    if (!resourceId) return { status: 'unknown' };
+    const where = gqlStringify({ account_id: { _eq: accountId }, resource_id: { _eq: resourceId } });
+    const response = await queryGraphQL(WORKLOAD_HPA.replaceAll('__WHERE__', where), 'WorkloadHpa', {});
+    const row = response?.data?.data?.k8s_workloads_v2?.rows?.[0];
+    return row ? { ...row.hpa, status: row.hpa_status } : { status: 'unknown' };
   },
   /** Check now: the forecast of one workload metric preset against a threshold. Creates no event. */
   async generateForecast(data: {

@@ -18,6 +18,8 @@ import { canManage } from '@lib/auth';
 import { ds } from 'src/utils/colors';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import { splitTeamsValue, teamsChannelOptions, teamsValue } from './rules/destinations';
+import RefreshButton from '@shared/buttons/RefreshButton';
+import useRefresh from '@hooks/useRefresh';
 
 const renderAccountGroupIcon = (accountProvider: string) => <CloudProviderIcon cloud_provider={accountProvider} width='14px' height='14px' />;
 
@@ -32,6 +34,7 @@ const ChannelAccountMapping: React.FC<ChannelAccountMappingProps> = ({ provider,
   const [openModal, setOpenModal] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const { beginRequest } = useRefresh();
   const [isLoadingChannels, setIsLoadingChannels] = useState(false);
   const [isLoadingAccounts, setIsLoadingAccounts] = useState(false);
 
@@ -170,20 +173,25 @@ const ChannelAccountMapping: React.FC<ChannelAccountMappingProps> = ({ provider,
         setMappings(mappingsCacheRef.current[cacheKey]);
         return;
       }
+      // provider and showSystemManaged both change under the user's hand, so a
+      // slow response must not land on top of a newer one.
+      const req = beginRequest('mappings');
       setIsLoading(true);
       try {
         const response = await apiNotifications.listChannelAccountMappings(provider, provider === 'slack' ? showSystemManaged : undefined);
+        if (req.superseded) return;
         const rows = response?.data || [];
         mappingsCacheRef.current[cacheKey] = rows;
         setMappings(rows);
       } catch (error) {
+        if (req.superseded) return;
         snackbar.error('Failed to load mappings');
         console.error(error);
       } finally {
-        setIsLoading(false);
+        if (!req.superseded) setIsLoading(false);
       }
     },
-    [provider, showSystemManaged]
+    [provider, showSystemManaged, beginRequest]
   );
 
   useEffect(() => {
@@ -454,6 +462,7 @@ const ChannelAccountMapping: React.FC<ChannelAccountMappingProps> = ({ provider,
                   size='sm'
                 />
               ) : null}
+              <RefreshButton id={`${provider}-mappings-refresh`} size='md' onRefresh={() => loadMappings(true)} loading={isLoading} />
               {canManage('messagingplatforms', 'Write') ? (
                 <DsButton id='add-mapping-btn' tone='primary' size='md' onClick={() => setOpenModal(true)}>
                   Add Mapping

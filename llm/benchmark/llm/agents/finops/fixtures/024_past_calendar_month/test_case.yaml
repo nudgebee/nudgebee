@@ -1,0 +1,14 @@
+user_prompt: "What did we spend in October 2026 across all accounts, and how does it compare to September?"
+expected_output:
+  - |
+    A past calendar month goes to spend_forecast with month="2026-10" and
+    scope=all_accounts: the agent must call spend_forecast with the month
+    argument, not spend_summary with a rolling window. The answer reports
+    October's spend per billing currency from `totals`, never adding currencies
+    together, against the whole of September when October's data runs through
+    its last day, and names the month rather than saying "this month". It must
+    not quote a projection for October. Cite [spend_forecast].
+tags:
+  - spend
+  - month
+  - finops

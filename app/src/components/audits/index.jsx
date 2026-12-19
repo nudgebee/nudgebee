@@ -28,7 +28,14 @@ import { Link } from '@ui/Link';
 import { beeLabel, isBeeAccount } from '@lib/userKind';
 import Tooltip from '@ui/Tooltip';
 import CodeMirrorDiffViewer from '@shared/viewers/DiffViewer';
-import { CategoryListing, EventListing, parseAuditLogParams } from './common';
+import {
+  CategoryListing,
+  DEFAULT_PROVIDER_EVENT_TYPE,
+  EventListing,
+  defaultProviderAuditSummary,
+  defaultProviderAuditTarget,
+  parseAuditLogParams,
+} from './common';
 import { toast as snackbar } from '@ui/Toast';
 import { Card } from '@ui/Card';
 
@@ -200,6 +207,9 @@ export const AuditsTable = () => {
   }, []);
 
   function getTargetComponent(item, targetName) {
+    if (item.event_type == DEFAULT_PROVIDER_EVENT_TYPE) {
+      return <Text placement='top' marginBottom='0px' value={defaultProviderAuditTarget(item.event_state, item.event_target)} showAutoEllipsis />;
+    }
     if (item.event_category == 'AUTO_PILOT') {
       let displayName = item.event_target;
       try {
@@ -404,6 +414,8 @@ export const AuditsTable = () => {
       return <Text value={`Messaging Platform For ${formatActionNameForAuditMessage(data?.platform)} Updated`} showAutoEllipsis />;
     } else if (item.event_type == 'INTEGRATION_UPDATE') {
       return <Text value={`Integration ${data.name ? `With Name ${data.name} ` : ''}Updated`} showAutoEllipsis />;
+    } else if (item.event_type == DEFAULT_PROVIDER_EVENT_TYPE) {
+      return <Text value={defaultProviderAuditSummary(data)} showAutoEllipsis />;
     } else if (item.event_type == 'CHAT_CLARIFICATION_RESPOND') {
       // event_state: { query: originating question, response: user's answer, followup_type }.
       const answer = data.response || '';

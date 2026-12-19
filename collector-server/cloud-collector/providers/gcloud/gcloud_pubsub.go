@@ -1,6 +1,7 @@
 package gcloud
 
 import (
+	"errors"
 	"fmt"
 	"nudgebee/collector/cloud/providers"
 	"nudgebee/collector/cloud/providers/constants"
@@ -50,7 +51,7 @@ func (s *pubSubService) GetResources(ctx providers.CloudProviderContext, account
 		}
 		if err != nil {
 			RecordGCPPermissionError(ctx, err)
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping Pub/Sub topics — API disabled or permission denied", "error", err)
 				break
 			}
@@ -73,7 +74,7 @@ func (s *pubSubService) GetResources(ctx providers.CloudProviderContext, account
 		}
 		if err != nil {
 			RecordGCPPermissionError(ctx, err)
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping Pub/Sub subscriptions — API disabled or permission denied", "error", err)
 				break
 			}
@@ -241,6 +242,10 @@ func (s *pubSubService) GetRecommendations(ctx providers.CloudProviderContext, a
 				// resource.Id is the full projects/... path (subscriptionToResourceV2)
 				resourceFilter := GetResourceFilterForService(ServiceNamePubSub, resource.Name)
 				isMissing, err := IsAlarmMissing(resource, template, resourceFilter)
+				if errors.Is(err, ErrAlertPoliciesUnknown) {
+					recommendations = append(recommendations, providers.UnevaluatedRecommendation(template.Name, providers.RecommendationCategoryConfiguration, resource))
+					continue
+				}
 				if err != nil {
 					ctx.GetLogger().Warn("Failed to check if alarm is missing", "error", err, "template", template.Name)
 					continue

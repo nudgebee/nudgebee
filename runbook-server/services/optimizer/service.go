@@ -27,7 +27,7 @@ type Service interface {
 	UpdateAutoOptimize(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, req model.AutoOptimizeRequestModel) (*string, error)
 	CreateAutoOptimize(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, req model.AutoOptimizeRequestModel) (*string, error)
 	DecideApproval(ctx context.Context, sc *security.RequestContext, accountID, approvalID uuid.UUID, decision ApprovalDecision, comments string) (string, error)
-	ChangeStatus(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, autoOptimizeID uuid.UUID, status model.AutoOptimizeStatus) error
+	ChangeStatus(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, autoOptimizeID uuid.UUID, status model.AutoOptimizeStatus, goLive bool) error
 	GetActiveAutoOptimizes(ctx context.Context) ([]model.AutoOptimize, error)
 	GenerateTasks(ctx context.Context, autoOptimizeID uuid.UUID) ([]model.AutoOptimizeTask, error)
 	CompleteAutoOptimize(ctx context.Context, autoOptimizeID uuid.UUID, taskIDs []uuid.UUID) error
@@ -214,6 +214,14 @@ func (s *optimizerService) NotifyPRsReady(ctx context.Context, autoOptimizeID uu
 	return nil
 }
 
+// validateFrequency keeps the cron parser's own wording out of a message users read.
+func validateFrequency(freq string) error {
+	if _, err := cron.ParseStandard(freq); err != nil {
+		return common.ErrorBadRequest(fmt.Sprintf("Invalid cron expression %q: expected five valid fields (minute hour day-of-month month day-of-week)", freq))
+	}
+	return nil
+}
+
 func (s *optimizerService) calculateNextScheduleTime(cronExpr string, from time.Time) *time.Time {
 	sched, err := cron.ParseStandard(cronExpr)
 	if err != nil {
@@ -265,20 +273,30 @@ func (s *optimizerService) checkRestrictions(ctx context.Context, accountID, ten
 		if ao.Status == model.AutoOptimizeStatusActive {
 			// Check 1: Same Category Conflict
 			if ao.Category == category {
-				return fmt.Errorf("restriction failed: Auto optimize already Active for this configuration, please deactivate '%s' first", *ao.Name)
+				return common.ErrorBadRequest(fmt.Sprintf("%s is already live on this workload. Disable it first.", conflictingRule(ao)))
 			}
 
 			// Check 2: Explicit Restriction Map
 			conflicts := restrictionMap[category]
 			for _, conflict := range conflicts {
 				if ao.Category == conflict {
-					return fmt.Errorf("restriction failed: Auto optimize '%s' (%s) conflicts with new category '%s'", *ao.Name, ao.Category, category)
+					return common.ErrorBadRequest(fmt.Sprintf("%s is live on this workload and conflicts with this rule. Disable it first.", conflictingRule(ao)))
 				}
 			}
 		}
 	}
 
 	return nil
+}
+
+// conflictingRule names a rule in a conflict error. Default names repeat per
+// workload, so the date is what tells two rules apart.
+func conflictingRule(ao *model.AutoOptimize) string {
+	name := "Unnamed rule"
+	if ao.Name != nil {
+		name = *ao.Name
+	}
+	return fmt.Sprintf("%q (created %s)", name, ao.CreationDate.UTC().Format("2 Jan 2006"))
 }
 
 func (s *optimizerService) GetRecommendations(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, ruleName *string, status []string, categories []string) (map[string][]string, error) {
@@ -356,6 +374,25 @@ func (s *optimizerService) SkipExecution(ctx context.Context, sc *security.Reque
 	return fmt.Sprintf("The execution is successfully skipped by %d min, The new time for execution is %s", byMinutes, newTime.Format(time.RFC3339)), nil
 }
 
+// validateEndDate refuses an end date that would leave the rule with nothing to run.
+// Every form resends the saved end date on each save, so an unchanged one always
+// passes: a rule past its end date must stay editable.
+func validateEndDate(end, saved *time.Time, start, now time.Time) error {
+	if end == nil {
+		return nil
+	}
+	if saved != nil && end.Truncate(time.Second).Equal(saved.Truncate(time.Second)) {
+		return nil
+	}
+	if !end.After(now) {
+		return common.ErrorBadRequest("End Date must be in the future")
+	}
+	if !end.After(start) {
+		return common.ErrorBadRequest("End Date must be after the Start Date")
+	}
+	return nil
+}
+
 func (s *optimizerService) UpdateAutoOptimize(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, req model.AutoOptimizeRequestModel) (*string, error) {
 	tenantID, err := uuid.Parse(sc.GetSecurityContext().GetTenantId())
 	if err != nil {
@@ -391,17 +428,25 @@ func (s *optimizerService) UpdateAutoOptimize(ctx context.Context, sc *security.
 	freq := oldAO.ScheduleTime
 	if req.Schedule.Frequency != "" {
 		freq = getFrequency(req.Category, req.Schedule.Frequency)
-		if _, err := cron.ParseStandard(freq); err != nil {
-			return nil, fmt.Errorf("invalid cron frequency: %w", err)
+		if err := validateFrequency(freq); err != nil {
+			return nil, err
 		}
 	}
 
-	err = s.checkRestrictions(ctx, accountID, tenantID, req.Category, req.ResourceFilter, req.ID)
-	if err != nil {
+	if err := validateEndDate(req.Schedule.EndDate, oldAO.EndAt, oldAO.StartAt, time.Now().UTC()); err != nil {
 		return nil, err
 	}
 
+	nextStatus := statusAfterEdit(oldAO.Status, req.DryRun)
+	if nextStatus == model.AutoOptimizeStatusActive {
+		if err := s.checkRestrictions(ctx, accountID, tenantID, req.Category, req.ResourceFilter, req.ID); err != nil {
+			return nil, err
+		}
+	}
+
 	ao := *oldAO
+	// Only the request can carry approval out of Dry Run: a value kept through it was never shown.
+	ao.ClearDryRunApproval()
 	// Preserve existing rule if the request omits one, so a client that ships an
 	// empty auto_optimize_config cannot silently wipe the saved configuration.
 	if len(req.AutoOptimizeConfig) > 0 {
@@ -426,19 +471,16 @@ func (s *optimizerService) UpdateAutoOptimize(ctx context.Context, sc *security.
 	ao.UpdateDate = time.Now().UTC()
 	ao.NextScheduleTime = s.calculateNextScheduleTime(ao.ScheduleTime, time.Now().UTC())
 
-	// Transition status with the dry-run toggle. Without the else branch a user can
-	// turn Dry Run on but never off — toggling it off would leave Status=Dryrun untouched.
-	// Disabled is left alone so disabling and toggling dry-run don't fight each other.
-	if req.DryRun {
-		ao.Status = model.AutoOptimizeStatusDryrun
-	} else if ao.Status == model.AutoOptimizeStatusDryrun {
-		ao.Status = model.AutoOptimizeStatusActive
+	ao.Status = nextStatus
+	if ao.Status == model.AutoOptimizeStatusDisabled {
+		ao.Attributes.DryRun = req.DryRun
 	}
 	ao.Attributes.GitOpsConfig = req.GitOps
 	ao.Attributes.TicketConfig = req.Ticket
 	if req.RequireApproval != nil {
 		ao.Attributes.RequireApproval = *req.RequireApproval
 	}
+	ao.ClearDryRunApproval()
 	ao.ResourceFilters = req.ResourceFilter
 
 	err = s.dao.SaveAutoOptimize(ctx, ao)
@@ -477,6 +519,12 @@ func (s *optimizerService) UpdateAutoOptimize(ctx context.Context, sc *security.
 	if err := s.updateSchedule(ctx, ao); err != nil {
 		return nil, fmt.Errorf("failed to update temporal schedule: %w", err)
 	}
+	// Earlier edits could turn a Disabled rule on and leave its schedule paused.
+	if ao.Status == model.AutoOptimizeStatusActive || ao.Status == model.AutoOptimizeStatusDryrun {
+		if err := s.temporalClient.ScheduleClient().GetHandle(ctx, s.scheduleID(ao.ID)).Unpause(ctx, client.ScheduleUnpauseOptions{}); err != nil {
+			return nil, fmt.Errorf("failed to unpause temporal schedule: %w", err)
+		}
+	}
 
 	idStr := ao.ID.String()
 	return &idStr, nil
@@ -492,19 +540,24 @@ func (s *optimizerService) CreateAutoOptimize(ctx context.Context, sc *security.
 		return nil, fmt.Errorf("invalid user id: %w", err)
 	}
 
-	err = s.checkRestrictions(ctx, accountID, tenantID, req.Category, req.ResourceFilter, nil)
-	if err != nil {
-		return nil, err
+	if !req.DryRun {
+		if err := s.checkRestrictions(ctx, accountID, tenantID, req.Category, req.ResourceFilter, nil); err != nil {
+			return nil, err
+		}
 	}
 
 	freq := getFrequency(req.Category, req.Schedule.Frequency)
-	if _, err := cron.ParseStandard(freq); err != nil {
-		return nil, fmt.Errorf("invalid cron frequency: %w", err)
+	if err := validateFrequency(freq); err != nil {
+		return nil, err
 	}
 
 	startAt := req.Schedule.StartDate
 	if startAt.IsZero() {
 		startAt = time.Now().UTC()
+	}
+
+	if err := validateEndDate(req.Schedule.EndDate, nil, startAt, time.Now().UTC()); err != nil {
+		return nil, err
 	}
 
 	notifBytes, _ := json.Marshal(req.Notification)
@@ -547,6 +600,7 @@ func (s *optimizerService) CreateAutoOptimize(ctx context.Context, sc *security.
 	if req.RequireApproval != nil {
 		ao.Attributes.RequireApproval = *req.RequireApproval
 	}
+	ao.ClearDryRunApproval()
 
 	err = s.dao.SaveAutoOptimize(ctx, ao)
 	if err != nil {
@@ -577,7 +631,7 @@ func (s *optimizerService) CreateAutoOptimize(ctx context.Context, sc *security.
 	return &idStr, nil
 }
 
-func (s *optimizerService) ChangeStatus(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, autoOptimizeID uuid.UUID, status model.AutoOptimizeStatus) error {
+func (s *optimizerService) ChangeStatus(ctx context.Context, sc *security.RequestContext, accountID uuid.UUID, autoOptimizeID uuid.UUID, status model.AutoOptimizeStatus, goLive bool) error {
 	tenantID, err := uuid.Parse(sc.GetSecurityContext().GetTenantId())
 	if err != nil {
 		return err
@@ -595,6 +649,18 @@ func (s *optimizerService) ChangeStatus(ctx context.Context, sc *security.Reques
 		return fmt.Errorf("account mismatch")
 	}
 
+	wasDryRun := ao.IsDryRun()
+	if status == model.AutoOptimizeStatusActive && wasDryRun && !goLive {
+		status = model.AutoOptimizeStatusDryrun
+	}
+	// Moving a live rule to Dry Run goes through Edit, which also cancels its waiting approvals.
+	if status == model.AutoOptimizeStatusDryrun && ao.Status == model.AutoOptimizeStatusActive {
+		return common.ErrorBadRequest("Only a disabled rule can be enabled in Dry Run.")
+	}
+
+	// Before the move as well as after it: going live must not revive a value kept through Dry Run.
+	ao.ClearDryRunApproval()
+
 	switch status {
 	case model.AutoOptimizeStatusActive:
 		filters, err := s.dao.GetFiltersForAutoOptimize(ctx, autoOptimizeID)
@@ -608,6 +674,13 @@ func (s *optimizerService) ChangeStatus(ctx context.Context, sc *security.Reques
 		if err := s.unpauseOrCreateSchedule(ctx, *ao); err != nil {
 			return fmt.Errorf("failed to activate schedule: %w", err)
 		}
+		ao.Attributes.DryRun = false
+
+	case model.AutoOptimizeStatusDryrun:
+		if err := s.unpauseOrCreateSchedule(ctx, *ao); err != nil {
+			return fmt.Errorf("failed to activate schedule: %w", err)
+		}
+		ao.Attributes.DryRun = false
 
 	case model.AutoOptimizeStatusDisabled:
 		if err := s.dao.DeleteScheduledTasks(ctx, autoOptimizeID); err != nil {
@@ -625,12 +698,27 @@ func (s *optimizerService) ChangeStatus(ctx context.Context, sc *security.Reques
 		if err != nil {
 			return fmt.Errorf("failed to pause schedule: %w", err)
 		}
+		ao.Attributes.DryRun = wasDryRun
 	}
 
 	ao.Status = status
+	ao.ClearDryRunApproval()
 	ao.UpdateDate = time.Now().UTC()
 
 	return s.dao.SaveAutoOptimize(ctx, *ao)
+}
+
+// statusAfterEdit is the status a save leaves a rule in. A Disabled rule stays off.
+func statusAfterEdit(current model.AutoOptimizeStatus, dryRun bool) model.AutoOptimizeStatus {
+	switch {
+	case current == model.AutoOptimizeStatusDisabled:
+		return current
+	case dryRun:
+		return model.AutoOptimizeStatusDryrun
+	case current == model.AutoOptimizeStatusDryrun:
+		return model.AutoOptimizeStatusActive
+	}
+	return current
 }
 
 func (s *optimizerService) scheduleID(aoID uuid.UUID) string {
@@ -676,7 +764,9 @@ func (s *optimizerService) updateSchedule(ctx context.Context, ao model.AutoOpti
 	handle := s.temporalClient.ScheduleClient().GetHandle(ctx, s.scheduleID(ao.ID))
 	return handle.Update(ctx, client.ScheduleUpdateOptions{
 		DoUpdate: func(schedule client.ScheduleUpdateInput) (*client.ScheduleUpdate, error) {
-			schedule.Description.Schedule.Spec.CronExpressions = []string{ao.ScheduleTime}
+			// The server stores a cron as calendar or interval entries and adds to what it
+			// is sent, so the read-back spec must be replaced rather than edited.
+			schedule.Description.Schedule.Spec = &client.ScheduleSpec{CronExpressions: []string{ao.ScheduleTime}}
 			action := schedule.Description.Schedule.Action.(*client.ScheduleWorkflowAction)
 			action.Args = []interface{}{
 				workflow.OptimizerWorkflowInput{AutoOptimizeID: ao.ID.String()},

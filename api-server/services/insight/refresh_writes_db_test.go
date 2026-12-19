@@ -2,10 +2,12 @@ package insight
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"testing"
 
 	"nudgebee/services/internal/database"
+	"nudgebee/services/security"
 
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
@@ -144,8 +146,17 @@ func TestInsightRefreshWrites_DB(t *testing.T) {
 		require.Equal(t, "Open", status, "status is part of what makes an insight changed")
 	})
 
-	t.Run("a run that reports nothing closes every insight of the rule", func(t *testing.T) {
-		// What a failed rule looks like to the close: no accounts reported.
+	t.Run("a failed run leaves the rule's insights as they were", func(t *testing.T) {
+		upsert(accountA, ruleID, "3 pods restarting", rule)
+		accounts := map[string]tenantAndProvider{accountA: {tenant: tenant}}
+		ctx := security.NewRequestContextForSuperAdmin(slog.Default(), nil, nil)
+		err := processRuleInto(ctx, InsightRule{UniqueID: ruleID, Source: "no-such-source"}, accounts, table)
+		require.Error(t, err)
+		_, status, _ := rowVersion(accountA, ruleID)
+		require.Equal(t, "Open", status, "a failed run must not close insights it could not re-check")
+	})
+
+	t.Run("a completed run that reports nothing closes every insight of the rule", func(t *testing.T) {
 		closeUnreported(ruleID)
 		for _, account := range []string{accountA, accountB, accountC} {
 			_, status, _ := rowVersion(account, ruleID)

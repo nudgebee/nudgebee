@@ -56,13 +56,22 @@ func CallTool(tc toolcore.NbToolContext, tool toolcore.NBTool, req toolcore.NBTo
 	// policy gates. In a governed run a call whose own classifier says it
 	// writes is refused here, so this path can never carry a write past the
 	// run's policy.
-	if RunProfileOf(ctx) != nil {
+	// A read-only tenant gets the same refusal, with its own reason.
+	governed := RunProfileOf(ctx) != nil
+	if governed || isReadOnlyTenant(ctx) {
 		if classified, ok := tool.(toolcore.ToolRequestInference); ok {
 			kind, err := classified.InferToolRequestType(ctx, toolName, req.Command)
-			if err != nil || (kind != "" && kind != toolcore.ToolRequestTypeRead) {
-				ctx.GetLogger().Warn("customagenttool: write refused in a governed run", "tool", toolName, "request_type", kind, "error", err)
-				return toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusError,
-					Data: fmt.Sprintf("Not run: %s would change something, and this run makes changes only through its own tools.", toolName)}, nil
+			undecided := kind == "" && err == nil && readOnlyRefusesUndecided(ctx, tool, req.Command)
+			if err != nil || undecided || (kind != "" && kind != toolcore.ToolRequestTypeRead) {
+				ctx.GetLogger().Warn("customagenttool: write refused", "tool", toolName, "request_type", kind, "governed", governed, "error", err)
+				data := fmt.Sprintf("Not run: %s would change something, and this run makes changes only through its own tools.", toolName)
+				if isReadOnlyTenant(ctx) {
+					if kind == "" {
+						kind = toolcore.ToolRequestTypeUpdate
+					}
+					data = readOnlyTenantRefusal(kind)
+				}
+				return toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusError, Data: data}, nil
 			}
 		}
 	}

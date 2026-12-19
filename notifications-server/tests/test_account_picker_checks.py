@@ -29,8 +29,8 @@ def _events():
     events.cache = mock.Mock()
     events.cache.aio = AsyncCache(events.cache)
     events.session = mock.Mock()
-    events._teams_workspaces = mock.AsyncMock(return_value={TENANT})
     events._slack_workspaces_of = mock.Mock(return_value={TENANT})
+    events._teams_workspaces = mock.AsyncMock(return_value={TENANT})
     return events
 
 

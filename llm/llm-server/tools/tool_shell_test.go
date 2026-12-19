@@ -3,8 +3,14 @@ package tools
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"nudgebee/llm/common"
+	"nudgebee/llm/config"
 	"nudgebee/llm/security"
+	"strings"
 	"testing"
+	"time"
 
 	core "nudgebee/llm/tools/core"
 	"nudgebee/llm/workspace"
@@ -216,6 +222,62 @@ func TestLooksLikeJSONEnvelope(t *testing.T) {
 }
 
 // --- Change 6: structured error wrappers ---
+
+func TestMaskedFailureNote(t *testing.T) {
+	azFailed := "WARNING: Preview version of extension is disabled by default.\n" +
+		"ERROR: (PathNotFoundError) The requested path does not exist\n" +
+		"Code: PathNotFoundError\n" +
+		"Message: The requested path does not exist\n" +
+		"Error from tool: command exited with status 3\n"
+	cases := []struct {
+		name, output, command string
+		want                  []string // substrings; nil = expect no note
+	}{
+		{
+			name:    "a failure hidden by || true is named with its last output",
+			output:  azFailed,
+			command: `az monitor log-analytics query -w law-1 --analytics-query "Heartbeat" 2>&1 || true`,
+			want:    []string{"1 command(s)", "Message: The requested path does not exist (command exited with status 3)", "never as data such as an empty result"},
+		},
+		{
+			name:    "every failure in a script is counted",
+			output:  azFailed + "{\"items\": []}\n" + "Error from server (NotFound): pods \"x\" not found\nError from tool: command exited with status 1\n",
+			command: "az monitor log-analytics query -w law-1 --analytics-query Heartbeat; kubectl get pod x",
+			want:    []string{"2 command(s)", `pods "x" not found (command exited with status 1)`},
+		},
+		{
+			name:    "re-reading a saved output is not a failure",
+			output:  azFailed,
+			command: "cat shell_execute_1794058373.txt",
+		},
+		{
+			name:    "the marker inside a line is not the shim's",
+			output:  `{"log": "Error from tool: command exited with status 2"}`,
+			command: "kubectl get cm x -o json",
+		},
+		{
+			name:    "a clean run has no note",
+			output:  "{\"value\": []}\n",
+			command: "az monitor log-analytics query -w 1f0c --analytics-query Heartbeat",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := maskedFailureNote(tc.output, tc.command)
+			if tc.want == nil {
+				assert.Empty(t, got)
+				return
+			}
+			for _, sub := range tc.want {
+				assert.Contains(t, got, sub)
+			}
+		})
+	}
+
+	body, err := common.MarshalJson(map[string]string{"stdout": azFailed, ShellFailedCommandsKey: "note"})
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(string(body), `{"`+ShellFailedCommandsKey+`":`), "the note leads the output so a cut keeps it")
+}
 
 func TestShellErrorHint(t *testing.T) {
 	cases := []struct {
@@ -526,4 +588,53 @@ func TestShellTool_EmptyCommandRejectedByCall(t *testing.T) {
 				"must nudge the model at the universal recovery — drop the action if no work")
 		})
 	}
+}
+
+// The logs agent holds shell_execute, so on an account whose log backend counts lines the
+// shell description must not offer nbctl count queries next to the prompt's count form:
+// the counting sentence is swapped, and nothing else changes.
+func TestShellNbctlHint_CountingSentenceFollowsTheAccount(t *testing.T) {
+	// strings.Replace is a no-op when the sentence drifts; pin it to the hint.
+	require.Contains(t, shellNbctlHint, shellNbctlCountAdvice)
+
+	var providerJSON string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(providerJSON))
+	}))
+	t.Cleanup(srv.Close)
+	prev := config.Config
+	t.Cleanup(func() { config.Config = prev })
+	config.Config.ServiceEndpoint = srv.URL
+	config.Config.LlmServerWorkspaceNbctlEnabled = true
+	config.Config.LlmServerFetchLogsCountModeEnabled = true
+	newAccount := func(t *testing.T) string {
+		account := fmt.Sprintf("%s-%d", t.Name(), time.Now().UnixNano())
+		security.SetTenantIdCacheForTest(account, "tenant-1")
+		return account
+	}
+
+	t.Run("a backend that counts", func(t *testing.T) {
+		providerJSON = `{"provider":"otel_clickhouse","capabilities":{"supports_log_count":true}}`
+		desc := ShellTool{AccountId: newAccount(t)}.Description()
+		assert.Contains(t, desc, shellLogsCountAdvice)
+		assert.NotContains(t, desc, shellNbctlCountAdvice)
+		assert.Equal(t, strings.Replace(shellToolDescription+shellNbctlHint, shellNbctlCountAdvice, shellLogsCountAdvice, 1), desc, "only the counting sentence changes")
+	})
+
+	t.Run("a backend that cannot count", func(t *testing.T) {
+		providerJSON = `{"provider":"signoz"}`
+		assert.Equal(t, shellToolDescription+shellNbctlHint, ShellTool{AccountId: newAccount(t)}.Description())
+	})
+
+	t.Run("count mode switched off", func(t *testing.T) {
+		providerJSON = `{"provider":"otel_clickhouse","capabilities":{"supports_log_count":true}}`
+		config.Config.LlmServerFetchLogsCountModeEnabled = false
+		t.Cleanup(func() { config.Config.LlmServerFetchLogsCountModeEnabled = true })
+		assert.Equal(t, shellToolDescription+shellNbctlHint, ShellTool{AccountId: newAccount(t)}.Description())
+	})
+
+	t.Run("no account", func(t *testing.T) {
+		assert.Equal(t, shellToolDescription+shellNbctlHint, ShellTool{}.Description())
+	})
 }

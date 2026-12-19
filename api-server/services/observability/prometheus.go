@@ -373,17 +373,31 @@ func requestedLabelMatchers(req FetchMetricsLabelValueRequest) []LabelMatcher {
 }
 
 func (s *PrometheusMetricSource) FetchMetricLabelValues(ctx *security.RequestContext, req FetchMetricsLabelValueRequest) ([]OutputMetricsLabelValues, error) {
-	// Scope the lookup to the requested metric when there is one. The
-	// prometheus_labels action takes only a label name, so it returns the
-	// label's values across the whole cluster; the proxy path accepts a
-	// match[] selector, the same mechanism FetchMetricList already uses.
-	if metric := requestedMetricName(req); metric != "" {
-		match, err := injectPromQLMatchers(metricNameSelector(metric), requestedLabelMatchers(req), nil)
+	// Scope the lookup to the requested metric and label matchers when there are
+	// any. The prometheus_labels action takes only a label name, so it returns the
+	// label's values across the whole cluster; the proxy path accepts a match[]
+	// selector, the same mechanism FetchMetricList already uses. Matchers alone
+	// scope too: label __name__ with {namespace="demo"} lists the metric names
+	// that namespace has, which agents otherwise fetched from /api/v1/series.
+	metric := requestedMetricName(req)
+	matchers := requestedLabelMatchers(req)
+	if metric != "" || len(matchers) > 0 {
+		selector := ""
+		if metric != "" {
+			selector = metricNameSelector(metric)
+		}
+		match, err := injectPromQLMatchers(selector, matchers, nil)
 		if err != nil {
 			return nil, err
 		}
-		path := fmt.Sprintf("prometheus-v2/api/v1/label/%s/values?match[]=%s",
-			url.PathEscape(req.Label), url.QueryEscape(match))
+		params := url.Values{}
+		params.Set("match[]", match)
+		// Only a matcher lookup is windowed: the metric-only one keeps the
+		// all-time answer the query builder's picker has always had.
+		if len(matchers) > 0 {
+			prometheusSaasTimeParams(params, req.StartTime, req.EndTime)
+		}
+		path := fmt.Sprintf("prometheus-v2/api/v1/label/%s/values?%s", url.PathEscape(req.Label), params.Encode())
 
 		resp, err := relayProxyRequest(ctx, req.AccountId, nil, path)
 		if err != nil {
@@ -734,3 +748,5 @@ func parseInstantVectorEntries(entries []any) []Result {
 	}
 	return results
 }
+
+func (s *PrometheusMetricSource) LabelValuesApplyLabelMatchers() {}

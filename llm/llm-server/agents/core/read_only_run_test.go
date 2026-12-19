@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -71,6 +73,56 @@ func TestReadOnlyAgentRefusesWrite(t *testing.T) {
 	assert.Contains(t, step.Observation, "triage_helper is set to read-only")
 	assert.False(t, IsReadOnlyRun(executor.ctx))
 	assert.Equal(t, "triage_helper", readOnlyAgentOf(withReadOnlyAgent(executor.ctx, "k8s_orchestrator")))
+}
+
+// A write for a read-only tenant is refused before any approval is asked for,
+// and a recorded approval for the tool does not let it through. The run is
+// not marked read-only, so the person can still be asked questions.
+func TestReadOnlyTenantRefusesWriteEvenWhenApproved(t *testing.T) {
+	executor, nameToTool, action, _ := readOnlyWriteExecutor(t)
+	executor.ctx = withReadOnlyTenant(security.NewRequestContextForSuperAdmin())
+	executor.agentRequest.QueryConfig.ToolConfirmations = map[string]string{"write_tool": "yes"}
+	step, finish, err := executor.doAction(nameToTool, action, "")
+	require.NoError(t, err)
+	assert.Nil(t, finish, "no approval prompt and no end of run")
+	assert.Equal(t, ToolStatusFailure, step.Status)
+	assert.Contains(t, step.Observation, "AI is set to read-only for this workspace")
+	assert.False(t, IsReadOnlyRun(executor.ctx))
+	assert.Empty(t, nameToTool["WRITE_TOOL"].(*MockClassifiedTool).CapturedCtx, "the tool never ran")
+}
+
+// A read for a read-only tenant runs as usual.
+func TestReadOnlyTenantAllowsReads(t *testing.T) {
+	executor, nameToTool, action, _ := readOnlyWriteExecutor(t)
+	executor.ctx = withReadOnlyTenant(security.NewRequestContextForSuperAdmin())
+	nameToTool["WRITE_TOOL"].(*MockClassifiedTool).RequestType = toolcore.ToolRequestTypeRead
+	// The read goes past the read-only check; this helper's request is too thin
+	// for the rest of doAction, so only the absence of a refusal is checked.
+	step, _, _ := executor.doAction(nameToTool, action, "")
+	assert.NotContains(t, step.Observation, "read-only for this workspace")
+}
+
+// The tenant flag is cached; a failed lookup keeps the last answer, and with
+// no earlier answer counts as read-only.
+func TestTenantReadOnlyLookup(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+
+	calls := 0
+	restore := SetTenantReadOnlyLookup(func(string) (bool, error) { calls++; return true, nil })
+	t.Cleanup(restore)
+	assert.True(t, tenantReadOnlyForTenant(ctx, "t-cached"))
+	assert.True(t, tenantReadOnlyForTenant(ctx, "t-cached"))
+	assert.Equal(t, 1, calls, "second read comes from the cache")
+
+	SetTenantReadOnlyLookup(func(string) (bool, error) { return false, assert.AnError })
+	tenantReadOnlyCache.Store("t-cached", tenantReadOnlyEntry{on: false, at: time.Now().Add(-time.Minute)})
+	assert.False(t, tenantReadOnlyForTenant(ctx, "t-cached"), "a recent value is kept when the lookup fails")
+
+	tenantReadOnlyCache.Store("t-cached", tenantReadOnlyEntry{on: false, at: time.Now().Add(-time.Hour)})
+	assert.True(t, tenantReadOnlyForTenant(ctx, "t-cached"), "a value older than the stale bound is not trusted")
+
+	tenantReadOnlyCache.Delete("t-unknown")
+	assert.True(t, tenantReadOnlyForTenant(ctx, "t-unknown"), "no value and a failed lookup counts as read-only")
 }
 
 // Later refusals in the same run tell the model to stop trying writes.
@@ -266,4 +318,206 @@ func TestReadOnlyRunConfigurationChoiceRefusedThroughDoAction(t *testing.T) {
 	assert.Equal(t, 0, tool.calls, "the tool must not run without a chosen configuration")
 	require.NotEmpty(t, dao.rows, "the refused call is recorded")
 	assert.Equal(t, toolcore.NBToolResponseStatusError, dao.rows[len(dao.rows)-1].status)
+}
+
+// A read-only tenant's agents are told so; other tenants' are not.
+func TestApplyReadOnlyTenantRule(t *testing.T) {
+	request := NBAgentRequest{AgentInstructions: "skill text"}
+	applyReadOnlyTenantRule(security.NewRequestContextForSuperAdmin(), &request)
+	assert.Equal(t, "skill text", request.AgentInstructions)
+
+	applyReadOnlyTenantRule(withReadOnlyTenant(security.NewRequestContextForSuperAdmin()), &request)
+	assert.Contains(t, request.AgentInstructions, "skill text")
+	assert.Contains(t, request.AgentInstructions, "AI is set to read-only in this workspace")
+}
+
+// For a read-only tenant an MCP tool no classifier decided on is refused; a
+// built-in tool without a classifier still runs.
+func TestReadOnlyTenantUnclassifiedTools(t *testing.T) {
+	prevDao := GetConversationDao()
+	SetConversationDao(fakeConversationDao{})
+	t.Cleanup(func() { SetConversationDao(prevDao) })
+	run := func(tool toolcore.NBTool) NBAgentPlannerToolActionStep {
+		t.Helper()
+		ctx := withReadOnlyTenant(security.NewRequestContextForSuperAdmin())
+		executor := newPlannerExecutor(ctx, &mockNBAgentPlanner{}, &MockAgent{SupportedTools: []toolcore.NBTool{tool}}, policyActionRequest(), 3)
+		executor.toolCallbackHandler = nil
+		step, _, err := executor.doAction(getNameToTool([]toolcore.NBTool{tool}), NBAgentPlannerToolAction{ToolID: "t1", Tool: tool.Name(), ToolInput: "{}"}, "")
+		require.NoError(t, err)
+		return step
+	}
+
+	mcp := &mcpLikeTool{runCountingTool{MockContextCapturingTool: MockContextCapturingTool{NameVal: "mcp_tool"}}}
+	step := run(mcp)
+	assert.Equal(t, ToolStatusFailure, step.Status)
+	assert.Contains(t, step.Observation, "read-only for this workspace")
+	assert.Equal(t, 0, mcp.calls)
+
+	plain := &runCountingTool{MockContextCapturingTool: MockContextCapturingTool{NameVal: "plain_tool"}}
+	step = run(plain)
+	assert.Equal(t, ToolStatusSuccess, step.Status)
+	assert.Equal(t, 1, plain.calls)
+}
+
+// shellLikeTool vouches for its own input, like the shell tool.
+type shellLikeTool struct{ runCountingTool }
+
+func (*shellLikeTool) ReadOnlySafe(input string) bool { return strings.HasPrefix(input, "cat ") }
+
+func (*shellLikeTool) ReadOnlyClassifierPrompt() string { return "classify the whole command" }
+
+// An undecided shell command runs in a read-only tenant or read-only run only
+// when the tool vouches it is safe; elsewhere it runs as before.
+func TestReadOnlyUndecidedShellCommands(t *testing.T) {
+	prevDao := GetConversationDao()
+	SetConversationDao(fakeConversationDao{})
+	t.Cleanup(func() { SetConversationDao(prevDao) })
+	run := func(ctx *security.RequestContext, input string) (NBAgentPlannerToolActionStep, int) {
+		t.Helper()
+		tool := &shellLikeTool{runCountingTool{MockContextCapturingTool: MockContextCapturingTool{NameVal: "shell_like"}}}
+		executor := newPlannerExecutor(ctx, &mockNBAgentPlanner{}, &MockAgent{SupportedTools: []toolcore.NBTool{tool}}, policyActionRequest(), 3)
+		executor.toolCallbackHandler = nil
+		step, _, err := executor.doAction(getNameToTool([]toolcore.NBTool{tool}), NBAgentPlannerToolAction{ToolID: "t1", Tool: tool.Name(), ToolInput: input}, "")
+		require.NoError(t, err)
+		return step, tool.calls
+	}
+	tenant := withReadOnlyTenant(security.NewRequestContextForSuperAdmin())
+	classified := 0
+	prevClassify := readOnlyPromptClassify
+	t.Cleanup(func() { readOnlyPromptClassify = prevClassify })
+	readOnlyPromptClassify = func(_ *security.RequestContext, _ NBAgentRequest, _ NBAgent, _ string, action NBAgentPlannerToolAction, _ toolcore.ToolRequestInferencePrompt) (toolcore.ToolRequestType, error) {
+		classified++
+		switch {
+		case strings.Contains(action.ToolInput, "json.load"):
+			return toolcore.ToolRequestTypeRead, nil
+		case strings.Contains(action.ToolInput, "flaky"):
+			return "", assert.AnError
+		}
+		return toolcore.ToolRequestTypeCreate, nil
+	}
+
+	step, calls := run(tenant, "python3 -c 'import json; json.load(open(\"m.json\"))'")
+	assert.Equal(t, ToolStatusSuccess, step.Status, "the classifier calls a local-file script a read")
+	assert.Equal(t, 1, calls)
+
+	step, calls = run(tenant, "flaky script")
+	assert.Equal(t, ToolStatusFailure, step.Status, "a classifier error refuses")
+	assert.Equal(t, 0, calls)
+
+	step, calls = run(tenant, "cat /etc/hosts")
+	assert.Equal(t, ToolStatusSuccess, step.Status)
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, 2, classified, "a safe command needs no classifier call")
+
+	step, calls = run(tenant, "terraform destroy")
+	assert.Equal(t, ToolStatusFailure, step.Status)
+	assert.Contains(t, step.Observation, "read-only for this workspace")
+	assert.Equal(t, 0, calls)
+
+	step, calls = run(tenant, "cat /etc/hosts")
+	assert.Equal(t, ToolStatusSuccess, step.Status)
+	assert.Equal(t, 1, calls)
+
+	step, calls = run(WithReadOnlyRun(security.NewRequestContextForSuperAdmin()), "./deploy.sh")
+	assert.Equal(t, ToolStatusFailure, step.Status)
+	assert.Contains(t, step.Observation, "read-only investigation", "a read-only run keeps its own guidance")
+	assert.Equal(t, 0, calls)
+
+	step, calls = run(security.NewRequestContextForSuperAdmin(), "./deploy.sh")
+	assert.Equal(t, ToolStatusSuccess, step.Status, "no read-only mode: unchanged")
+	assert.Equal(t, 1, calls)
+}
+
+// A read-only run on a read-only tenant keeps the read-only run's guidance.
+func TestReadOnlyTenantWriteInReadOnlyRun(t *testing.T) {
+	executor, nameToTool, action, _ := readOnlyWriteExecutor(t)
+	executor.ctx = WithReadOnlyRun(withReadOnlyTenant(security.NewRequestContextForSuperAdmin()))
+	step, finish, err := executor.doAction(nameToTool, action, "")
+	require.NoError(t, err)
+	assert.Nil(t, finish)
+	assert.Equal(t, ToolStatusFailure, step.Status)
+	assert.Contains(t, step.Observation, "read-only investigation")
+	assert.Empty(t, nameToTool["WRITE_TOOL"].(*MockClassifiedTool).CapturedCtx, "the tool never ran")
+}
+
+// undecidedClassifiedTool has its own classifier, which cannot decide.
+type undecidedClassifiedTool struct{ runCountingTool }
+
+func (*undecidedClassifiedTool) InferToolRequestType(*security.RequestContext, string, string) (toolcore.ToolRequestType, error) {
+	return "", nil
+}
+
+// A built-in tool whose own classifier cannot decide is refused for a
+// read-only tenant; outside read-only mode it runs as before.
+func TestReadOnlyTenantRefusesUndecidedClassifiedTool(t *testing.T) {
+	tool := &undecidedClassifiedTool{runCountingTool{MockContextCapturingTool: MockContextCapturingTool{NameVal: "classified_tool"}}}
+	assert.True(t, readOnlyRefusesUndecided(withReadOnlyTenant(security.NewRequestContextForSuperAdmin()), tool, "{}"))
+	assert.False(t, readOnlyRefusesUndecided(security.NewRequestContextForSuperAdmin(), tool, "{}"))
+	plain := &runCountingTool{MockContextCapturingTool: MockContextCapturingTool{NameVal: "plain_tool"}}
+	assert.False(t, readOnlyRefusesUndecided(withReadOnlyTenant(security.NewRequestContextForSuperAdmin()), plain, "{}"), "a tool with no classifier is a read")
+}
+
+func TestUnattendedRunMarksOnlyTheCopy(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+	unattended := WithUnattendedRun(ctx)
+	assert.True(t, IsUnattendedRun(unattended))
+	assert.False(t, IsUnattendedRun(ctx), "the caller's own context stays as it was")
+	assert.False(t, IsUnattendedRun(nil))
+	assert.Nil(t, WithUnattendedRun(nil))
+}
+
+// A read-only run is unattended too: it also has nobody to answer. The reverse
+// must not hold, or marking an automation would stop it making the changes a
+// tool approval rule allows.
+func TestReadOnlyRunIsUnattendedButNotTheReverse(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+	assert.True(t, IsUnattendedRun(WithReadOnlyRun(ctx)))
+	assert.False(t, IsReadOnlyRun(WithUnattendedRun(ctx)),
+		"an automation still writes what a rule allows")
+}
+
+// The wording has to say which kind of run refused, so the model is told to
+// find a read-only alternative only when there is one to find.
+func TestRefusalWordingMatchesTheKindOfRun(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+	readOnly, unattended := WithReadOnlyRun(ctx), WithUnattendedRun(ctx)
+
+	assert.Equal(t, ReadOnlyQuestionRefusal, QuestionNotAsked(readOnly))
+	assert.Equal(t, UnattendedQuestionRefusal, QuestionNotAsked(unattended))
+
+	assert.Contains(t, choiceNotAsked(readOnly, "configuration of logs", nil), "automatic investigation")
+	assert.Contains(t, choiceNotAsked(unattended, "configuration of logs", nil), "automated run")
+
+	write := unattendedWriteRefusal(toolcore.ToolRequestTypeUpdate)
+	assert.Contains(t, write, "needs an approval")
+	assert.Contains(t, write, "tool approval rule")
+	assert.NotContains(t, write, "read-only", "an automation is not read-only")
+}
+
+// The behaviour #43047 is about: a write needing an approval in an automation's
+// AI step is refused as a failed step, so the automation's later steps run,
+// instead of raising a prompt that sits WAITING until the unattended expiry.
+func TestUnattendedRunRefusesApprovalWithoutPrompt(t *testing.T) {
+	executor, nameToTool, action, _ := readOnlyWriteExecutor(t)
+	executor.ctx = WithUnattendedRun(security.NewRequestContextForSuperAdmin())
+
+	step, finish, err := executor.doAction(nameToTool, action, "")
+	require.NoError(t, err)
+	assert.Nil(t, finish, "no approval prompt and no end of run")
+	assert.Equal(t, ToolStatusFailure, step.Status)
+	assert.Contains(t, step.Observation, "needs an approval")
+	assert.Contains(t, step.Observation, "tool approval rule")
+	assert.NotContains(t, step.Observation, "read-only",
+		"an automation is not read-only; it still writes what a rule allows")
+}
+
+// The read-only wording and its repeat counter are untouched by the new mark,
+// so alert investigations behave exactly as before.
+func TestReadOnlyRunKeepsItsOwnRefusalAfterTheUnattendedMark(t *testing.T) {
+	executor, nameToTool, action, _ := readOnlyWriteExecutor(t)
+	step, _, err := executor.doAction(nameToTool, action, "")
+	require.NoError(t, err)
+	assert.Equal(t, ToolStatusFailure, step.Status)
+	assert.Contains(t, step.Observation, "read-only investigation")
+	assert.Contains(t, step.Observation, "redis-cli INFO")
 }

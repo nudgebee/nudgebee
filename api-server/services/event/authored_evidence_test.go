@@ -1,6 +1,7 @@
 package event
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -111,7 +112,41 @@ func TestBuildAuthoredEvidenceTable(t *testing.T) {
 func TestBuildAuthoredEvidenceRejectsATypeThatCannotBeDisplayed(t *testing.T) {
 	_, err := BuildAuthoredEvidence(AuthoredEvidence{Type: "file", Content: "x"})
 	require.ErrorContains(t, err, `"file" is not an evidence type that can be displayed`)
-	require.ErrorContains(t, err, "markdown, json, table")
+	require.ErrorContains(t, err, "markdown, json, table, html")
+}
+
+func TestBuildAuthoredEvidenceHtml(t *testing.T) {
+	email := "<html><head><style>td{color:red}</style></head><body><table><tr><td>app-01</td></tr></table></body></html>"
+	evidence, err := BuildAuthoredEvidence(AuthoredEvidence{
+		Type:    EvidenceTypeHtml,
+		Title:   "Original email",
+		Content: "\n" + email + "\n",
+	})
+	require.NoError(t, err)
+
+	require.Equal(t, EvidenceTypeHtml, evidence["type"])
+	// Stored as sent: the <style> block is the layout the card exists to keep.
+	require.Equal(t, email, evidence["data"])
+	require.Equal(t, "original-email.html", evidence["filename"])
+	// Its own key, so a page build from before the html card shows nothing
+	// instead of drawing the markup as markdown.
+	require.Equal(t, map[string]any{
+		"actual_action_name": authoredHtmlEvidenceRenderer,
+		"title":              "Original email",
+		"severity":           defaultEvidenceSeverity,
+	}, evidence["additional_info"])
+}
+
+func TestBuildAuthoredEvidenceHtmlIsRefusedRatherThanCutShort(t *testing.T) {
+	_, err := BuildAuthoredEvidence(AuthoredEvidence{Type: EvidenceTypeHtml, Content: "   "})
+	require.ErrorContains(t, err, "content is required for html evidence")
+
+	atLimit := strings.Repeat("a", MaxHtmlEvidenceBytes)
+	_, err = BuildAuthoredEvidence(AuthoredEvidence{Type: EvidenceTypeHtml, Content: atLimit})
+	require.NoError(t, err)
+
+	_, err = BuildAuthoredEvidence(AuthoredEvidence{Type: EvidenceTypeHtml, Content: atLimit + "a"})
+	require.ErrorContains(t, err, "over the 1048576 byte limit")
 }
 
 func TestBuildAuthoredEvidenceRequiresTheFieldsItsTypeUses(t *testing.T) {

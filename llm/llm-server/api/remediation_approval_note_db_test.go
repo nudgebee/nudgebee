@@ -17,7 +17,7 @@ func TestApprovalAnswerRecordedOnTheFollowup_DB(t *testing.T) {
 	db := remediationScratchDB(t, "approval_note", `CREATE TABLE llm_conversations (LIKE public.llm_conversations INCLUDING ALL);
 		CREATE TABLE llm_conversation_messages (LIKE public.llm_conversation_messages INCLUDING ALL);
 		CREATE TABLE llm_conversation_agent (LIKE public.llm_conversation_agent INCLUDING ALL);
-		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid, fingerprint text, nb_status text, created_at timestamp DEFAULT LOCALTIMESTAMP - interval '1 hour')`)
+		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid, fingerprint text, nb_status text, created_at timestamp DEFAULT LOCALTIMESTAMP - interval '1 hour', finding_type text)`)
 	withMetastore(t, db)
 	ctx := context.Background()
 	account, conv, turn, followup, agent, event := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()

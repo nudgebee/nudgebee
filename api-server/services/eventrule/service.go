@@ -102,18 +102,6 @@ var logActions = map[string]bool{
 	"k8s_pod_log_enricher": true,
 }
 
-// normalizeRuleSeverity clamps a severity to event_rule_severity, which holds
-// only 'critical' and 'warning'. Webhooks and provider syncs pass through
-// whatever the source reports ("high", "P1", "Critical", ""), so anything that
-// is not critical is stored as a warning rather than failing the insert on the
-// foreign key.
-func normalizeRuleSeverity(severity string) string {
-	if strings.EqualFold(strings.TrimSpace(severity), "critical") {
-		return "critical"
-	}
-	return "warning"
-}
-
 // upsertEventRule inserts or updates an event rule, returning the id and whether a row was affected.
 // isDefinition says whether this write carries the rule's *definition* (its
 // query, evaluation window and type) rather than one firing of it. It exists
@@ -146,7 +134,6 @@ func upsertEventRule(dbms *database.DatabaseManager, annotations any, labels any
 	if alertType == "" {
 		alertType = "metric"
 	}
-	severity = normalizeRuleSeverity(severity)
 
 	var providerConfigJSON *string
 	if providerConfig != nil {
@@ -190,8 +177,13 @@ func upsertEventRule(dbms *database.DatabaseManager, annotations any, labels any
 				WHEN EXCLUDED.source NOT LIKE '%\_webhook' THEN EXCLUDED.alert_type ELSE event_rules.alert_type END,
 			source = CASE WHEN EXCLUDED.source NOT LIKE '%\_webhook' OR event_rules.source LIKE '%\_webhook' OR COALESCE(event_rules.source, '') = '' THEN EXCLUDED.source ELSE event_rules.source END,
 			category = CASE WHEN EXCLUDED.source NOT LIKE '%\_webhook' OR event_rules.source LIKE '%\_webhook' OR COALESCE(event_rules.source, '') = '' THEN EXCLUDED.category ELSE event_rules.category END,
-			metric_provider = CASE WHEN EXCLUDED.source NOT LIKE '%\_webhook' OR event_rules.source LIKE '%\_webhook' OR COALESCE(event_rules.source, '') = '' THEN EXCLUDED.metric_provider ELSE event_rules.metric_provider END,
-			metric_provider_source = CASE WHEN EXCLUDED.source NOT LIKE '%\_webhook' OR event_rules.source LIKE '%\_webhook' OR COALESCE(event_rules.source, '') = '' THEN EXCLUDED.metric_provider_source ELSE event_rules.metric_provider_source END,
+			-- A firing (a *_webhook write) carries no provider, and must not un-link a row
+			-- the provider sync filled in, so it keeps the stored value as external_rule_id
+			-- does below. A non-webhook write (UI edit, definition) still sets it outright.
+			metric_provider = CASE WHEN EXCLUDED.source NOT LIKE '%\_webhook' THEN EXCLUDED.metric_provider
+				WHEN event_rules.source LIKE '%\_webhook' OR COALESCE(event_rules.source, '') = '' THEN COALESCE(EXCLUDED.metric_provider, event_rules.metric_provider) ELSE event_rules.metric_provider END,
+			metric_provider_source = CASE WHEN EXCLUDED.source NOT LIKE '%\_webhook' THEN EXCLUDED.metric_provider_source
+				WHEN event_rules.source LIKE '%\_webhook' OR COALESCE(event_rules.source, '') = '' THEN COALESCE(EXCLUDED.metric_provider_source, event_rules.metric_provider_source) ELSE event_rules.metric_provider_source END,
 			-- COALESCE so an incoming write that carries no id keeps the one already
 			-- stored. Without it, any firing whose payload has no upstream id would
 			-- NULL the column on a webhook-sourced row (nilIfEmpty makes it NULL) and
@@ -456,8 +448,20 @@ func EventRuleExists(context *security.RequestContext, accountID, alert string) 
 	return exists, nil
 }
 
+// narrowRequestSeverity narrows a create or update request's severity and its
+// severity label before any of it leaves: upsertEventRule narrows what it
+// stores, so the external provider and the agent must be sent the same narrowed
+// value, or the stored rule and the provider's rule disagree.
+func narrowRequestSeverity(eventRequest *EventConfig) {
+	eventRequest.Severity = NarrowSeverity(eventRequest.Severity)
+	if eventRequest.Labels.Severity != "" {
+		eventRequest.Labels.Severity = NarrowSeverity(eventRequest.Labels.Severity)
+	}
+}
+
 func CreateEventRule(context *security.RequestContext, eventRequest EventConfig) (map[string]bool, error) {
 	data := make(map[string]bool)
+	narrowRequestSeverity(&eventRequest)
 
 	// Creating a rule needs create access to the rule's account, as updating and
 	// disabling one do: a tenant or account admin, or a custom role granted the
@@ -581,6 +585,7 @@ func CreateEventRule(context *security.RequestContext, eventRequest EventConfig)
 
 func UpdateEventRule(context *security.RequestContext, eventRequest EventConfig) (map[string]bool, error) {
 	data := make(map[string]bool)
+	narrowRequestSeverity(&eventRequest)
 
 	if context.GetSecurityContext().GetUserId() == "" || context.GetSecurityContext().GetTenantId() == "" {
 		return data, common.ErrorUnauthorized("unauthorized")

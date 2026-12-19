@@ -1,0 +1,30 @@
+{{- if and .Values.serviceAccount.create .Values.diagnostics.rbac.create -}}
+# Read-only access to this release's own namespace for the support diagnostics
+# bundle (Settings > Diagnostics): pod status, pod logs and events. No secrets,
+# no configmaps, nothing outside the namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "services-server.fullname" . }}-diagnostics
+  labels:
+    {{- include "services-server.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "services-server.fullname" . }}-diagnostics
+  labels:
+    {{- include "services-server.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "services-server.fullname" . }}-diagnostics
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "services-server.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

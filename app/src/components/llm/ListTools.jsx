@@ -6,6 +6,7 @@ import SearchInput from '@ui/SearchInput';
 import FilterDropdown from '@ui/FilterDropdown';
 import DownloadButton from '@shared/buttons/DownloadButton';
 import { Button } from '@ui/Button';
+import { Banner } from '@ui/Banner';
 import CustomTable from '@shared/tables/CustomTable';
 import { Label } from '@ui/Label';
 import Text from '@shared/format/Text';
@@ -13,7 +14,7 @@ import CreateTool from './CreateTool';
 import OwnerTypeBadge from './common/OwnerTypeBadge';
 import { Modal } from '@ui/Modal';
 import { hasWriteAccess, isTenantAdmin } from '@lib/auth';
-import { PlusIcon, EditIcon, ErrorIcon, DeleteIconRed } from '@assets';
+import { EditIcon, ErrorIcon, DeleteIconRed } from '@assets';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { parseHttpResponseBodyMessage, snakeToTitleCase } from 'src/utils/common';
 import { toast as snackbar } from '@ui/Toast';
@@ -26,7 +27,7 @@ import { HybridScopeChips } from '@components/llm/ScopeChip';
 import PeopleOutlineIcon from '@mui/icons-material/PeopleOutline';
 import KnowledgeBaseSharingModal from '@components/llm/KnowledgeBaseSharingModal';
 import OrgAccountSwitch from '@components/llm/OrgAccountSwitch';
-import { getScopeOptions, isOrgItem, ORG_SCOPE_DESCRIPTIONS } from '@components/llm/OrgScopeField';
+import { isOrgItem, ORG_SCOPE_DESCRIPTIONS } from '@components/llm/OrgScopeField';
 
 // "Created By" is a binary distinction on tool.type — the backend only ever
 // emits 'system' or 'custom', so the options are fixed (not derived from data).
@@ -112,6 +113,18 @@ const ListTools = ({ accountId, stickyTable = false }) => {
     () => (sharingTool ? { id: sharingTool.id, name: snakeToTitleCase(sharingTool.name), visibility: sharingTool.visibility } : null),
     [sharingTool]
   );
+
+  // #44015: say why a row has no actions instead of leaving the column blank.
+  // System tools have none in any view (picking an account doesn't add any),
+  // and an organisation tool is edited or deleted by tenant admins only.
+  const actionsNotice = [
+    allTools.some((tool) => tool.type === 'system')
+      ? 'System tools can’t be edited or deleted. Set up the ones that need configuration from Integrations.'
+      : '',
+    !tenantAdmin && allTools.some(isOrgTool) ? 'Only tenant admins can edit or delete organisation tools.' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   React.useEffect(() => {
     listTools();
@@ -334,7 +347,7 @@ const ListTools = ({ accountId, stickyTable = false }) => {
           setEditMode(false);
           setSelectedTool(null);
         }}
-        title={editMode ? 'Edit Tool' : 'Add Tool'}
+        title='Edit Tool'
       >
         <CreateTool
           accountId={toolAccountId(selectedTool)}
@@ -349,8 +362,6 @@ const ListTools = ({ accountId, stickyTable = false }) => {
           allTools={allTools}
           editMode={editMode}
           toolData={selectedTool}
-          scopeOptions={getScopeOptions(tenantAdmin, accountId)}
-          initialVisibility={tenantAdmin ? 'organisation' : 'account'}
         />
       </Modal>
       <KnowledgeBaseSharingModal
@@ -404,6 +415,11 @@ const ListTools = ({ accountId, stickyTable = false }) => {
           </Button>
         </Box>
       </Modal>
+      {actionsNotice && (
+        <Box sx={{ mb: ds.space[3] }} data-testid='tool-actions-notice'>
+          <Banner tone='info' surface='section' message={actionsNotice} />
+        </Box>
+      )}
       <ListingLayout id='all-tools'>
         <ListingLayout.Toolbar
           title={
@@ -426,33 +442,6 @@ const ListTools = ({ accountId, stickyTable = false }) => {
               >
                 Integration
               </Button>
-              {/* Tenant admins can also add organisation tools from the tenant-wide view. */}
-              {((!isTenantWide && hasWriteAccess(accountId)) || (isTenantWide && tenantAdmin)) && (
-                <Button
-                  tone='primary'
-                  size='sm'
-                  id='create-tool'
-                  onClick={() => {
-                    setEditMode(false);
-                    setSelectedTool(null);
-                    setCreateToolModal(true);
-                  }}
-                >
-                  <Box
-                    sx={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: ds.space[2],
-                      fontFamily: ds.font.sans,
-                      fontSize: ds.text.small,
-                      fontWeight: ds.weight.medium,
-                    }}
-                  >
-                    <SafeIcon src={PlusIcon} alt='plus' />
-                    Create Tool
-                  </Box>
-                </Button>
-              )}
             </>
           }
         >

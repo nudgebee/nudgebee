@@ -51,7 +51,7 @@ func (s *schedulerService) GetResources(ctx providers.CloudProviderContext, acco
 			break
 		}
 		if err != nil {
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping Cloud Scheduler jobs — API disabled, permission denied, or region unsupported", "error", err, "region", region)
 				return resources, nil
 			}

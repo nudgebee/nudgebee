@@ -2,14 +2,22 @@ package services
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"nudgebee/tickets-server/clients"
 	"nudgebee/tickets-server/models"
 	ticketmgr "nudgebee/tickets-server/services/ticket"
 
@@ -58,6 +66,420 @@ func TestValidateFreshdeskMetadata_BadCredentialsIsFatal(t *testing.T) {
 	cfg := models.TicketConfigurations{URL: stub.URL, Password: "bad", Tool: "freshdesk"}
 	if _, err := validateFreshdeskConfigurationAndReturnMetadata(context.Background(), cfg); err == nil {
 		t.Fatal("expected an error when the ticket connectivity check returns 401")
+	}
+}
+
+func freshdeskGroupsStub(t *testing.T, total, failPage, failStatus int) models.TicketConfigurations {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v2/tickets", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[]`))
+	})
+	mux.HandleFunc("/api/v2/groups", func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if page == failPage {
+			w.WriteHeader(failStatus)
+			return
+		}
+		rows := []map[string]any{}
+		for i := (page - 1) * 100; i < min(page*100, total); i++ {
+			rows = append(rows, map[string]any{"id": i + 1, "name": fmt.Sprintf("group %d", i+1)})
+		}
+		_ = json.NewEncoder(w).Encode(rows)
+	})
+	stub := httptest.NewServer(mux)
+	t.Cleanup(stub.Close)
+	return models.TicketConfigurations{URL: stub.URL, Password: "api-key-123", Tool: "freshdesk"}
+}
+
+func TestValidateFreshdeskMetadata_StoresEveryGroup(t *testing.T) {
+	meta, err := validateFreshdeskConfigurationAndReturnMetadata(context.Background(), freshdeskGroupsStub(t, 230, 0, 0))
+	if err != nil {
+		t.Fatalf("validate error = %v", err)
+	}
+	projects, ok := meta[0]["projects"].([]models.Project)
+	if !ok || len(projects) != 230 {
+		t.Fatalf("projects = %d (ok=%v), want 230", len(projects), ok)
+	}
+}
+
+// Returning metadata here is what overwrites the stored projects, so any
+// failure short of the read-only key's 403 must return an error instead. It
+// must also read as transient, or SyncConfigurations disables the integration.
+func TestValidateFreshdeskMetadata_GroupFailureKeepsStoredProjects(t *testing.T) {
+	cases := map[string]struct{ failPage, failStatus int }{
+		"first page 500": {failPage: 1, failStatus: http.StatusInternalServerError},
+		"later page 500": {failPage: 2, failStatus: http.StatusInternalServerError},
+		"later page 403": {failPage: 2, failStatus: http.StatusForbidden},
+		"later page 401": {failPage: 2, failStatus: http.StatusUnauthorized},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			meta, err := validateFreshdeskConfigurationAndReturnMetadata(context.Background(), freshdeskGroupsStub(t, 230, tc.failPage, tc.failStatus))
+			if err == nil {
+				t.Fatalf("expected an error, got metadata %#v", meta)
+			}
+			if meta != nil {
+				t.Errorf("metadata = %#v, want nil so nothing is stored", meta)
+			}
+			if isAuthFailure(err) {
+				t.Errorf("isAuthFailure(%v) = true, want a transient failure", err)
+			}
+		})
+	}
+}
+
+// githubCollaboratorsStub serves one user and two repositories. Each repository
+// has two pages of collaborators, and fail answers one of those pages.
+func githubCollaboratorsStub(t *testing.T, failRepo, failPage int, fail http.HandlerFunc) models.TicketConfigurations {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v3/users/octo", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"login":"octo"}`))
+	})
+	mux.HandleFunc("/api/v3/user/repos", func(w http.ResponseWriter, _ *http.Request) {
+		repos := []map[string]any{}
+		for _, name := range []string{"one", "two"} {
+			repos = append(repos, map[string]any{
+				"name": name, "full_name": "acme/" + name, "has_projects": true,
+				"owner": map[string]any{"login": "acme"},
+			})
+		}
+		_ = json.NewEncoder(w).Encode(repos)
+	})
+	for i, name := range []string{"one", "two"} {
+		mux.HandleFunc("/api/v3/repos/acme/"+name+"/collaborators", func(w http.ResponseWriter, r *http.Request) {
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			if page == 0 {
+				page = 1
+			}
+			if i+1 == failRepo && page == failPage {
+				fail(w, r)
+				return
+			}
+			if page == 1 {
+				w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?page=2>; rel="next"`, r.Host, r.URL.Path))
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"login": fmt.Sprintf("%s-user-%d", name, page)}})
+		})
+	}
+	stub := httptest.NewServer(mux)
+	t.Cleanup(stub.Close)
+	return models.TicketConfigurations{URL: stub.URL, Username: "octo", Password: "token", Tool: "github"}
+}
+
+func githubStatus(status int) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"message":"nope"}`))
+	}
+}
+
+func githubRateLimited(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("X-RateLimit-Limit", "5000")
+	w.Header().Set("X-RateLimit-Remaining", "0")
+	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = w.Write([]byte(`{"message":"API rate limit exceeded for user ID 1."}`))
+}
+
+// The first call a sync makes for a GitHub integration. These go through the real
+// SDK so its error types and wording are what isAuthFailure sees.
+func TestValidateGithubMetadata_FirstCallFailureClassification(t *testing.T) {
+	secondary := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`))
+	}
+	bareLimit := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		w.WriteHeader(http.StatusForbidden)
+	}
+	abuse := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"You have triggered an abuse detection mechanism.","documentation_url":"https://developer.github.com/v3/#abuse-rate-limits"}`))
+	}
+	cases := map[string]struct {
+		answer http.HandlerFunc
+		want   bool
+	}{
+		"401":                     {githubStatus(http.StatusUnauthorized), true},
+		"plain 403":               {githubStatus(http.StatusForbidden), true},
+		"primary rate limit":      {githubRateLimited, false},
+		"rate limit with no body": {bareLimit, false},
+		"secondary rate limit":    {secondary, false},
+		"abuse detection":         {abuse, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/api/v3/users/octo", tc.answer)
+			stub := httptest.NewServer(mux)
+			t.Cleanup(stub.Close)
+
+			cfg := models.TicketConfigurations{URL: stub.URL, Username: "octo", Password: "token", Tool: "github"}
+			_, err := validateGithubConfigurationAndReturnMetadata(context.Background(), cfg)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if got := isAuthFailure(err); got != tc.want {
+				t.Errorf("isAuthFailure(%v) = %v, want %v", err, got, tc.want)
+			}
+		})
+	}
+}
+
+// A GitHub App integration's first call is the token exchange, which sits outside
+// the SDK. A 404 from anything after it stays transient.
+func TestValidateGithubMetadata_AppInstallationClassification(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	answer := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}
+	}
+	token := answer(http.StatusCreated, `{"token":"ghs_test"}`)
+	notFound := `{"message":"Not Found","documentation_url":"https://docs.github.com/rest/reference/apps#create-an-installation-access-token-for-an-app","status":"404"}`
+	cases := map[string]struct {
+		exchange, repos http.HandlerFunc
+		want            bool
+	}{
+		"app uninstalled":     {exchange: answer(http.StatusNotFound, notFound), want: true},
+		"key rejected":        {exchange: answer(http.StatusUnauthorized, `{"message":"Bad credentials"}`), want: true},
+		"proxy 404 page":      {exchange: answer(http.StatusNotFound, `<html>404</html>`), want: false},
+		"exchange outage":     {exchange: answer(http.StatusServiceUnavailable, `{"message":"Service unavailable"}`), want: false},
+		"org gone after mint": {exchange: token, repos: answer(http.StatusNotFound, `{"message":"Not Found"}`), want: false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/api/v3/app/installations/77/access_tokens", tc.exchange)
+			if tc.repos != nil {
+				mux.HandleFunc("/api/v3/orgs/acme/repos", tc.repos)
+			}
+			stub := httptest.NewServer(mux)
+			t.Cleanup(stub.Close)
+
+			cfg := models.TicketConfigurations{URL: stub.URL, Username: "acme", Password: "77", Tool: "github", AuthType: "application", AppID: "4242", PrivateKey: keyPEM}
+			meta, err := validateGithubConfigurationAndReturnMetadata(context.Background(), cfg)
+			if err == nil {
+				t.Fatalf("expected an error, got metadata %#v", meta)
+			}
+			if got := isAuthFailure(err); got != tc.want {
+				t.Errorf("isAuthFailure(%v) = %v, want %v", err, got, tc.want)
+			}
+		})
+	}
+}
+
+// jiraAnonymousStub answers as Data Center does for a request it treats as
+// anonymous: every read succeeds and only myself is refused, unless myself is set.
+func jiraAnonymousStub(t *testing.T, myself http.HandlerFunc) (string, map[string]int) {
+	t.Helper()
+	hits := map[string]int{}
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits[r.URL.Path]++
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/api/2/myself":
+			myself(w, r)
+		case "/rest/api/2/serverInfo":
+			_, _ = w.Write([]byte(`{"deploymentType":"Server"}`))
+		case "/rest/api/2/project":
+			_, _ = w.Write([]byte(`[{"key":"PUB","name":"Public"}]`))
+		case "/rest/api/2/priority":
+			_, _ = w.Write([]byte(`[{"id":"1","name":"High"}]`))
+		case "/login.jsp":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html>Log in</html>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(stub.Close)
+	return stub.URL, hits
+}
+
+// Metadata returned here replaces the stored projects, so a PAT Jira no longer
+// recognises has to fail before the anonymous reads are made.
+func TestValidateJiraMetadata_DataCenterPATIdentity(t *testing.T) {
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+	}
+	toLogin := func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/login.jsp?permissionViolation=true", http.StatusFound)
+	}
+	for name, tc := range map[string]struct {
+		myself http.HandlerFunc
+		want   bool
+	}{
+		"revoked PAT":      {status(http.StatusUnauthorized), true},
+		"jira unavailable": {status(http.StatusServiceUnavailable), false},
+		"rate limited":     {status(http.StatusTooManyRequests), false},
+		"login page":       {toLogin, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			url, hits := jiraAnonymousStub(t, tc.myself)
+			cfg := models.TicketConfigurations{URL: url, Password: "pat", Tool: "jira", AuthType: clients.JiraAuthDataCenterPAT}
+			meta, err := validateJiraConfigurationAndReturnMetadata(context.Background(), cfg)
+			if err == nil {
+				t.Fatalf("expected an error, got metadata %#v", meta)
+			}
+			if got := isAuthFailure(err); got != tc.want {
+				t.Errorf("isAuthFailure(%v) = %v, want %v", err, got, tc.want)
+			}
+			if hits["/rest/api/2/project"] != 0 {
+				t.Errorf("project read %d times, want none after a failed identity check", hits["/rest/api/2/project"])
+			}
+		})
+	}
+}
+
+func TestValidateJiraMetadata_IdentityCheckIsPATOnly(t *testing.T) {
+	ok := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"name":"jdoe"}`)) }
+	for name, tc := range map[string]struct {
+		authType   string
+		wantMyself int
+	}{
+		"valid PAT":         {clients.JiraAuthDataCenterPAT, 1},
+		"basic credentials": {"token", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			url, hits := jiraAnonymousStub(t, ok)
+			cfg := models.TicketConfigurations{URL: url, Username: "jdoe", Password: "secret", Tool: "jira", AuthType: tc.authType}
+			meta, err := validateJiraConfigurationAndReturnMetadata(context.Background(), cfg)
+			if err != nil {
+				t.Fatalf("validate error = %v", err)
+			}
+			if projects, _ := meta[0]["projects"].([]models.Project); len(projects) != 1 {
+				t.Errorf("projects = %#v, want the one stub project", meta[0]["projects"])
+			}
+			if hits["/rest/api/2/myself"] != tc.wantMyself {
+				t.Errorf("myself called %d times, want %d", hits["/rest/api/2/myself"], tc.wantMyself)
+			}
+		})
+	}
+}
+
+func TestValidateGithubMetadata_StoresEveryCollaborator(t *testing.T) {
+	meta, err := validateGithubConfigurationAndReturnMetadata(context.Background(), githubCollaboratorsStub(t, 0, 0, nil))
+	if err != nil {
+		t.Fatalf("validate error = %v", err)
+	}
+	users, ok := meta[1]["users"].([]map[string]interface{})
+	if !ok || len(users) != 2 {
+		t.Fatalf("users = %#v, want an entry per repository", meta[1]["users"])
+	}
+	for _, entry := range users {
+		if got := entry["users"].([]string); len(got) != 2 {
+			t.Errorf("%v users = %v, want both pages", entry["repository"], got)
+		}
+	}
+}
+
+// Returning metadata here is what overwrites the stored users, so a failed read
+// must return an error. The repository list has just accepted the credentials,
+// so that error must not count toward disabling the integration either.
+func TestValidateGithubMetadata_CollaboratorFailureKeepsStoredUsers(t *testing.T) {
+	cases := map[string]struct {
+		repo, page int
+		fail       http.HandlerFunc
+	}{
+		"first page 500":        {1, 1, githubStatus(http.StatusInternalServerError)},
+		"later page 500":        {1, 2, githubStatus(http.StatusInternalServerError)},
+		"last repository 500":   {2, 1, githubStatus(http.StatusInternalServerError)},
+		"first page 401":        {1, 1, githubStatus(http.StatusUnauthorized)},
+		"later page 403":        {1, 2, githubStatus(http.StatusForbidden)},
+		"later page 404":        {1, 2, githubStatus(http.StatusNotFound)},
+		"first page rate limit": {1, 1, githubRateLimited},
+		"later page rate limit": {2, 2, githubRateLimited},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			meta, err := validateGithubConfigurationAndReturnMetadata(context.Background(), githubCollaboratorsStub(t, tc.repo, tc.page, tc.fail))
+			if err == nil {
+				t.Fatalf("expected an error, got metadata %#v", meta)
+			}
+			if meta != nil {
+				t.Errorf("metadata = %#v, want nil so nothing is stored", meta)
+			}
+			if isAuthFailure(err) {
+				t.Errorf("isAuthFailure(%v) = true, want a transient failure", err)
+			}
+		})
+	}
+}
+
+// A token that cannot read one repository's collaborators still syncs the rest.
+func TestValidateGithubMetadata_RefusedRepositoryIsSkipped(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			meta, err := validateGithubConfigurationAndReturnMetadata(context.Background(), githubCollaboratorsStub(t, 1, 1, githubStatus(status)))
+			if err != nil {
+				t.Fatalf("validate error = %v", err)
+			}
+			users := meta[1]["users"].([]map[string]interface{})
+			if got := users[0]["users"].([]string); len(got) != 0 {
+				t.Errorf("refused repository users = %v, want none", got)
+			}
+			// Identity sync reads this flag so the empty list isn't taken to mean
+			// every collaborator left the repository.
+			if got := users[0]["users_unreadable"]; got != true {
+				t.Errorf("refused repository users_unreadable = %v, want true", got)
+			}
+			if got := users[1]["users"].([]string); len(got) != 2 {
+				t.Errorf("readable repository users = %v, want both pages", got)
+			}
+			if _, set := users[1]["users_unreadable"]; set {
+				t.Errorf("readable repository has users_unreadable set, want it absent")
+			}
+		})
+	}
+}
+
+func pagerDutyServicesStub(t *testing.T, total, failAtOffset int) models.TicketConfigurations {
+	t.Helper()
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if offset == failAtOffset {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		rows := []map[string]string{}
+		for i := offset; i < min(offset+limit, total); i++ {
+			rows = append(rows, map[string]string{"id": fmt.Sprintf("P%d", i), "name": fmt.Sprintf("service %d", i)})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"services": rows, "limit": limit, "offset": offset, "more": offset+limit < total})
+	}))
+	t.Cleanup(stub.Close)
+	return models.TicketConfigurations{URL: stub.URL, Password: "pd-token", Tool: "pagerduty"}
+}
+
+func TestValidatePagerDutyMetadata_StoresEveryService(t *testing.T) {
+	meta, err := validatePagerDutyConfigurationAndReturnMetadata(context.Background(), pagerDutyServicesStub(t, 230, -1))
+	if err != nil {
+		t.Fatalf("validate error = %v", err)
+	}
+	projects, ok := meta[0]["projects"].([]models.Project)
+	if !ok || len(projects) != 230 {
+		t.Fatalf("projects = %d (ok=%v), want 230", len(projects), ok)
+	}
+}
+
+func TestValidatePagerDutyMetadata_MidPagingFailureKeepsStoredProjects(t *testing.T) {
+	meta, err := validatePagerDutyConfigurationAndReturnMetadata(context.Background(), pagerDutyServicesStub(t, 230, 100))
+	if err == nil {
+		t.Fatalf("expected an error, got metadata %#v", meta)
+	}
+	if meta != nil {
+		t.Errorf("metadata = %#v, want nil so nothing is stored", meta)
 	}
 }
 
@@ -168,6 +590,33 @@ func TestShouldRehydrateCredentials(t *testing.T) {
 	}
 }
 
+// TestValuesToUpdate: an edit with no id is matched by name and skips
+// rehydration, so its password arrives blank. A blank secret must keep the
+// stored one, not overwrite it with an empty value.
+func TestValuesToUpdate(t *testing.T) {
+	got := valuesToUpdate(map[string]configValue{
+		"url":         {"https://example.atlassian.net", false},
+		"username":    {"user@example.com", false},
+		"password":    {"", true},
+		"private_key": {"", true},
+		"auth_type":   {"", false},
+	})
+
+	for _, name := range []string{"password", "private_key", "auth_type"} {
+		if _, ok := got[name]; ok {
+			t.Errorf("blank %s would overwrite the stored value", name)
+		}
+	}
+	if got["url"].value != "https://example.atlassian.net" || got["username"].value != "user@example.com" {
+		t.Errorf("non-blank values must be written, got %v", got)
+	}
+
+	withSecret := valuesToUpdate(map[string]configValue{"password": {"enc:new", true}})
+	if cv, ok := withSecret["password"]; !ok || cv.value != "enc:new" || !cv.isEncrypted {
+		t.Errorf("a re-entered password must be written encrypted, got %+v (present=%v)", cv, ok)
+	}
+}
+
 // TestDuplicateNameError: a 23505 becomes a friendly name-bearing message; every
 // other error passes through as nil.
 func TestDuplicateNameError(t *testing.T) {
@@ -244,7 +693,7 @@ func TestInterpretServiceNowError(t *testing.T) {
 	}
 }
 
-func TestIsGithubForbidden(t *testing.T) {
+func TestIsGithubNoAccess(t *testing.T) {
 	forbidden := &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusForbidden}}
 	cases := []struct {
 		name string
@@ -253,7 +702,8 @@ func TestIsGithubForbidden(t *testing.T) {
 	}{
 		{"plain 403", forbidden, true},
 		{"wrapped 403", fmt.Errorf("list collaborators: %w", forbidden), true},
-		{"404", &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusNotFound}}, false},
+		{"404", &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusNotFound}}, true},
+		{"500", &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusInternalServerError}}, false},
 		{"no response", &github.ErrorResponse{}, false},
 		{"primary rate limit", &github.RateLimitError{Response: &http.Response{StatusCode: http.StatusForbidden}}, false},
 		{"secondary rate limit", &github.AbuseRateLimitError{Response: &http.Response{StatusCode: http.StatusForbidden}}, false},
@@ -262,8 +712,50 @@ func TestIsGithubForbidden(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isGithubForbidden(tc.err); got != tc.want {
-				t.Errorf("isGithubForbidden() = %v, want %v", got, tc.want)
+			if got := isGithubNoAccess(tc.err); got != tc.want {
+				t.Errorf("isGithubNoAccess() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestCheckKeptSecretEndpoint: a stored secret is reused only against the
+// stored endpoint, so an edit/test can't send the tenant's token to a URL the
+// caller picks without re-entering the token.
+func TestCheckKeptSecretEndpoint(t *testing.T) {
+	stored := ExistingConfig{Found: true, URL: "https://acme.atlassian.net", Password: "stored-token"}
+	cases := []struct {
+		name     string
+		config   models.TicketConfigurations
+		existing ExistingConfig
+		wantErr  bool
+	}{
+		{"same URL, password kept", models.TicketConfigurations{Tool: "jira", URL: "https://acme.atlassian.net/"}, stored, false},
+		{"same host, other case and path, password kept", models.TicketConfigurations{Tool: "jira", URL: "HTTPS://Acme.Atlassian.net/jira"}, stored, false},
+		{"no scheme reads as https", models.TicketConfigurations{Tool: "jira", URL: "acme.atlassian.net"}, stored, false},
+		{"explicit default port", models.TicketConfigurations{Tool: "jira", URL: "https://acme.atlassian.net:443"}, stored, false},
+		{"other host, password kept -> refused", models.TicketConfigurations{Tool: "jira", URL: "https://attacker.example.com"}, stored, true},
+		{"lookalike host, password kept -> refused", models.TicketConfigurations{Tool: "jira", URL: "https://acme.atlassian.net.example.com"}, stored, true},
+		{"userinfo trick, password kept -> refused", models.TicketConfigurations{Tool: "jira", URL: "https://acme.atlassian.net@attacker.example.com"}, stored, true},
+		{"other port, password kept -> refused", models.TicketConfigurations{Tool: "jira", URL: "https://acme.atlassian.net:8443"}, stored, true},
+		{"https downgraded to http, password kept -> refused", models.TicketConfigurations{Tool: "jira", URL: "http://acme.atlassian.net"}, stored, true},
+		{"other host, password re-entered", models.TicketConfigurations{Tool: "jira", URL: "https://attacker.example.com", Password: "new"}, stored, false},
+		{"blank URL keeps stored / provider default", models.TicketConfigurations{Tool: "jira"}, stored, false},
+		{"no stored integration", models.TicketConfigurations{Tool: "jira", URL: "https://attacker.example.com"}, ExistingConfig{}, false},
+		{"stored integration without a secret", models.TicketConfigurations{Tool: "jira", URL: "https://attacker.example.com"}, ExistingConfig{Found: true, URL: "https://acme.atlassian.net"}, false},
+		{"github default URL stored blank", models.TicketConfigurations{Tool: "github", URL: "https://api.github.com"}, ExistingConfig{Found: true, Password: "ghp"}, false},
+		{"github other host, PAT kept -> refused", models.TicketConfigurations{Tool: "github", URL: "https://ghe.attacker.example.com/api/v3"}, ExistingConfig{Found: true, URL: "https://api.github.com", Password: "ghp"}, true},
+		{"github App private key kept, other host -> refused", models.TicketConfigurations{Tool: "github", AuthType: "application", URL: "https://ghe.attacker.example.com", Password: "42"}, ExistingConfig{Found: true, URL: "https://ghe.example.com", Password: "42", PrivateKey: "pem"}, true},
+		{"github App private key re-entered, other host", models.TicketConfigurations{Tool: "github", AuthType: "application", URL: "https://ghe.other.example.com", Password: "42", PrivateKey: "new-pem"}, ExistingConfig{Found: true, URL: "https://ghe.example.com", Password: "42", PrivateKey: "pem"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckKeptSecretEndpoint(tc.config, tc.existing)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("CheckKeptSecretEndpoint() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err != nil && !errors.Is(err, ErrKeptSecretNewEndpoint) {
+				t.Fatalf("CheckKeptSecretEndpoint() error = %v, want ErrKeptSecretNewEndpoint", err)
 			}
 		})
 	}

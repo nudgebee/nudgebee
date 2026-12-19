@@ -13,7 +13,7 @@ import CustomTable from '@shared/tables/CustomTable';
 import { toast as snackbar } from '@ui/Toast';
 import TagsCell from '@components/cloudaccount/TagsCell';
 import { buildStateApiParams, getStateColor, getStateDropdownOptions } from '@components/cloudaccount/stateFilter';
-import { getActionsForService, buildMenuItems } from '@components/cloudaccount/resourceActions';
+import { getActionsForService, buildMenuItems, hasCloudActionAccess } from '@components/cloudaccount/resourceActions';
 import { useCloudResourceAction } from '@hooks/useCloudResourceAction';
 import ConfirmActionDialog from '@components/cloudaccount/ConfirmActionDialog';
 import ResourceActionHistory from '@components/cloudaccount/ResourceActionHistory';
@@ -516,7 +516,7 @@ export const ECSServices = (props: {
   }, [props?.accountId, props?.serviceName, page, selectedTagKey, selectedTagValue, selectedState, appliedSearchFilter]);
 
   const ecsServiceActions = getActionsForService('AmazonECS', 'service');
-  const writeAccess = hasWriteAccess(props?.accountId);
+  const writeAccess = hasCloudActionAccess(props?.accountId);
 
   const actionHook = useCloudResourceAction({
     accountId: props.accountId,

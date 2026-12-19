@@ -106,7 +106,7 @@ Read the diff in full and evaluate against these dimensions:
 ### Review Dimensions
 
 - **Correctness:** logic errors, off-by-one, nil/null risks, missing error handling, race conditions, incorrect API contracts.
-- **Security:** injection (SQL, command, XSS), hardcoded secrets, missing input validation at system boundaries, insecure deserialization, OWASP Top 10.
+- **Security:** injection (SQL, command, XSS), hardcoded secrets, missing input validation at system boundaries, insecure deserialization, OWASP Top 10. If the diff touches authorization, tenant or account scoping, query building, command execution, templates, outbound HTTP to user-supplied URLs, or secrets, run the pass in [`../review-pr/security-checklist.md`](../review-pr/security-checklist.md), which uses the `security-audit` skill in guidance mode. Fix verified `high`/`medium` findings before opening the PR.
 - **Over-engineering:** premature abstractions, unused hooks, speculative flexibility, helper functions with a single caller, scenarios that can't happen being "handled".
 - **Scope creep:** changes outside the stated goal of the PR (per `CLAUDE.md → AI Coding Principles`, surgical changes: every changed line traces directly to the request).
 - **Test coverage:** are new code paths covered? Are edge cases tested?

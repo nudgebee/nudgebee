@@ -555,6 +555,98 @@ func TestE2E_TierA_AzureAllEdges(t *testing.T) {
 }
 
 // ============================================================================
+// Scenario: azure_arm_network — VNet, NSG, NICs, VMs and a public IP stored
+// the way the cloud collector stores them (full ARM objects as meta). The
+// VM/NIC network edges must come from those rows alone, with no cloud CLI.
+// ============================================================================
+
+func TestE2E_TierA_AzureARMNetwork(t *testing.T) {
+	req := &core.SourceBuildRequest{TenantID: e2eTenantID, CloudAccountID: e2eAzureAccount}
+	resources := loadCloudResourceRows(t, filepath.Join("testdata", "e2e", "azure_arm_network", "input", "azure.json"))
+
+	nodes, edges := buildAzureGraph(t, resources, req)
+	nodes, edges = mergeGraph(nodes, edges, mergeOpts{})
+
+	assertGoldenGraph(t, e2eGoldenPath("azure_arm_network"), nodes, edges)
+
+	names := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		name, _ := n.Properties["name"].(string)
+		names[n.ID] = name
+	}
+	got := map[string]bool{}
+	for _, e := range edges {
+		got[names[e.SourceNodeID]+" "+string(e.RelationshipType)+" "+names[e.DestinationNodeID]] = true
+	}
+	for _, want := range []string{
+		"vm-01-nic HOSTED_ON snet-app",
+		"vm-02-nic HOSTED_ON snet-app",
+		"vm-01 HOSTED_ON snet-app",
+		"vm-02 HOSTED_ON vnet-app",
+		"app-nsg PROTECTS vm-01",
+		"app-nsg PROTECTS vm-02-nic",
+		"vm-01 ASSOCIATED_WITH vm-01-nic",
+		"vm-01-ip ASSOCIATED_WITH vm-01-nic",
+		"snet-app BELONGS_TO vnet-app",
+	} {
+		if !got[want] {
+			t.Errorf("azure_arm_network: expected edge %q not produced", want)
+		}
+	}
+}
+
+// ============================================================================
+// Scenario: azure_monitoring — where Azure telemetry goes, from collector-shaped
+// rows: AKS Container Insights and managed Prometheus through data collection
+// rules (one with logs and metrics, one platform-metrics only), App Insights, and
+// a VNet flow log. EMITS_LOGS_TO / EMITS_METRICS_TO point sender → receiver.
+// ============================================================================
+
+func TestE2E_TierA_AzureMonitoring(t *testing.T) {
+	req := &core.SourceBuildRequest{TenantID: e2eTenantID, CloudAccountID: e2eAzureAccount}
+	resources := loadCloudResourceRows(t, filepath.Join("testdata", "e2e", "azure_monitoring", "input", "azure.json"))
+
+	nodes, edges := buildAzureGraph(t, resources, req)
+	nodes, edges = mergeGraph(nodes, edges, mergeOpts{})
+
+	assertGoldenGraph(t, e2eGoldenPath("azure_monitoring"), nodes, edges)
+
+	names := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		name, _ := n.Properties["name"].(string)
+		names[n.ID] = name
+	}
+	got := map[string]bool{}
+	for _, e := range edges {
+		got[names[e.SourceNodeID]+" "+string(e.RelationshipType)+" "+names[e.DestinationNodeID]] = true
+	}
+	for _, want := range []string{
+		"aks-poc EMITS_LOGS_TO law-poc", // Container Insights add-on (#43231)
+		"aks-poc EMITS_LOGS_TO MSCI-eastus-aks-poc",
+		"MSCI-eastus-aks-poc EMITS_LOGS_TO law-poc",
+		"aks-poc EMITS_METRICS_TO MSProm-eastus-aks-poc",
+		"MSProm-eastus-aks-poc EMITS_METRICS_TO aks-poc-prometheus",
+		"aks-poc EMITS_LOGS_TO dcr-logs-and-metrics",
+		"dcr-logs-and-metrics EMITS_LOGS_TO law-poc",
+		"dcr-logs-and-metrics EMITS_METRICS_TO aks-poc-prometheus",
+		"aks-poc EMITS_METRICS_TO dcr-platform-metrics",
+		"appi-poc EMITS_LOGS_TO law-poc",
+		"vnet-app EMITS_LOGS_TO vnet-app-flowlog",
+		"vnet-app-flowlog EMITS_LOGS_TO law-flowlogs",
+		"vnet-app-flowlog EMITS_LOGS_TO stflowlogs",
+	} {
+		if !got[want] {
+			t.Errorf("azure_monitoring: expected edge %q not produced", want)
+		}
+	}
+	for _, n := range nodes {
+		if n.NodeType == core.NodeTypeCloudResource {
+			t.Errorf("azure_monitoring: %v is an unclaimed CloudResource", n.Properties["name"])
+		}
+	}
+}
+
+// ============================================================================
 // Scenario: multi_account — AWS + K8s in separate accounts under one tenant,
 // with the default cross-account relationship rules applied
 // (BuildCrossAccountRelationships over default_relationships.json).

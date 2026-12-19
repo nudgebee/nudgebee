@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS idx_recommendation_account_object_id_trgm;

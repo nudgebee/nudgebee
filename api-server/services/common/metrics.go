@@ -66,13 +66,16 @@ var (
 	metricsEventProcessingTotal     metric.Int64Counter
 	metricsEventProcessingFailed    metric.Int64Counter
 	metricsEventEnrichmentDuration  metric.Float64Histogram
+	metricsEventEnrichQueueWait     metric.Float64Histogram
 	metricsPlaybookBudgetExhausted  metric.Int64Counter
+	metricsEventPostProcessState    metric.Int64Counter
 	metricsPlaybookActionDuration   metric.Float64Histogram
 	metricsPlaybookActionTotal      metric.Int64Counter
 	metricsPlaybookActionFailed     metric.Int64Counter
 	metricsSubjectResolutionTotal   metric.Int64Counter
 	metricsKGEndpointCollision      metric.Int64Counter
 	metricsKGBuildAborted           metric.Int64Counter
+	metricsCronRuns                 metric.Int64Counter
 	metricsKGRoute53Unmatched       metric.Int64Counter
 	metricsPRFollowupDispatchTotal  metric.Int64Counter
 	metricsPRFollowupOutcomeTotal   metric.Int64Counter
@@ -163,10 +166,25 @@ func InitMetrics() {
 		eventProcessingBuckets,
 	)
 
+	// Time a message spent in the enrichment queue before a worker took it. This,
+	// not the run time above, is what shows one tenant's burst holding up others.
+	metricsEventEnrichQueueWait = mustCreateFloat64Histogram(
+		meter,
+		"nb_services_event_enrich_queue_wait",
+		"Time an event enrichment message waited in its queue before a worker picked it up",
+		"s",
+		eventProcessingBuckets,
+	)
+
 	metricsPlaybookBudgetExhausted = mustCreateInt64Counter(
 		meter,
 		"nb_services_playbook_budget_exhausted",
 		"Playbook runs that hit their deadline and returned partial evidence",
+	)
+	metricsEventPostProcessState = mustCreateInt64Counter(
+		meter,
+		"nb_services_event_post_process_state",
+		"Event post-processing outside the normal path, by outcome: redriven (re-published by the recovery sweep), late (run too late to investigate), gave_up (claim limit reached), untracked (no state row)",
 	)
 
 	metricsEventProcessingFailed = mustCreateInt64Counter(
@@ -211,6 +229,12 @@ func InitMetrics() {
 		meter,
 		"nb_services_kg_endpoint_collision",
 		"Knowledge graph cloud-resource endpoint collisions during in-memory index build (first-write-wins)",
+	)
+
+	metricsCronRuns = mustCreateInt64Counter(
+		meter,
+		"nb_services_cron_runs",
+		"Scheduled (rpc-cron) job runs by job and outcome: ok, error (the run logged at Error level) or panic",
 	)
 
 	metricsKGBuildAborted = mustCreateInt64Counter(
@@ -456,6 +480,19 @@ func MetricsEventEnrichmentDuration(ctx context.Context, duration float64, event
 	))
 }
 
+// MetricsEventEnrichQueueWait records how long one enrichment delivery waited in
+// queue before a worker picked it up.
+func MetricsEventEnrichQueueWait(ctx context.Context, wait float64, queue, tenantId, accountId string) {
+	if metricsEventEnrichQueueWait == nil {
+		return
+	}
+	metricsEventEnrichQueueWait.Record(ctx, wait, metric.WithAttributes(
+		attribute.String("queue", queue),
+		attribute.String(MetricKeyTenantID, tenantId),
+		attribute.String(MetricKeyAccountID, accountId),
+	))
+}
+
 // MetricsPlaybookBudgetExhausted counts playbook runs stopped by their deadline.
 // A rising rate means the enrichment budget is too small for the playbooks in use.
 func MetricsPlaybookBudgetExhausted(ctx context.Context) {
@@ -463,6 +500,15 @@ func MetricsPlaybookBudgetExhausted(ctx context.Context) {
 		return
 	}
 	metricsPlaybookBudgetExhausted.Add(ctx, 1)
+}
+
+// MetricsEventPostProcessState counts n events post-processed outside the
+// normal path, by outcome (see the metric's description).
+func MetricsEventPostProcessState(ctx context.Context, outcome string, n int64) {
+	if metricsEventPostProcessState == nil || n == 0 {
+		return
+	}
+	metricsEventPostProcessState.Add(ctx, n, metric.WithAttributes(attribute.String("outcome", outcome)))
 }
 
 func MetricsEventProcessingTotal(ctx context.Context, eventSource, tenantId, accountId, status string) {
@@ -637,5 +683,17 @@ func metricsReplicaBroadcast(changeType, direction string) {
 	metricsReplicaBroadcastTotal.Add(metricsCtx, 1, metric.WithAttributes(
 		attribute.String("type", changeType),
 		attribute.String("direction", direction),
+	))
+}
+
+// MetricsCronRun counts one finished run of a scheduled job. The scheduler only
+// sees the immediate 200 from /rpc-cron, so this is where a failed run shows up.
+func MetricsCronRun(ctx context.Context, job, outcome string) {
+	if metricsCronRuns == nil {
+		return
+	}
+	metricsCronRuns.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("cron_job", job),
+		attribute.String(MetricKeyOutcome, outcome),
 	))
 }

@@ -69,3 +69,26 @@ func TestSetAllocationChangeFlags(t *testing.T) {
 	assert.False(t, rows[3].IsNew)
 	assert.False(t, rows[3].IsGone)
 }
+
+// TestAllocationLines_BillDimensionsFromTheLine pins that service, region and
+// resource_type read the bill line's own value and keep lines with no crawled
+// resource (and negative ones), so the values add up to the bill.
+func TestAllocationLines_BillDimensionsFromTheLine(t *testing.T) {
+	for _, dim := range []string{"service", "region", "resource_type"} {
+		lines := allocationLines(dim, "")
+		assert.Equal(t, "LEFT JOIN", lines.join, dim)
+		assert.Equal(t, "s.amount <> 0", lines.keep, dim)
+		assert.Contains(t, lines.lineDim, "spends.tags", dim)
+		assert.Equal(t, "INNER JOIN", allocationLines(dim, "prod").join, "%s: a namespace scope needs the resource", dim)
+	}
+	assert.Contains(t, allocationLines("region", "").lineDim, "nb_resource_region_code")
+	assert.Contains(t, allocationLines("resource_type", "").lineDim, "nb_resource_type")
+	assert.Equal(t, "COALESCE(NULLIF(s.line_dim, ''), res.dim)", allocationLines("region", "").dim,
+		"lines without a region tag fall back to the resource")
+
+	for _, dim := range []string{"namespace", "workload", "tag"} {
+		lines := allocationLines(dim, "")
+		assert.Equal(t, "res.dim", lines.dim, dim)
+		assert.Equal(t, "INNER JOIN", lines.join, dim)
+	}
+}

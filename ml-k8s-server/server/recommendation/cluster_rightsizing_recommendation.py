@@ -341,6 +341,7 @@ class ClusterRightSizingRecommendation:
             '(kube_pod_owner{  __CLUSTER__  owner_kind!="DaemonSet"}))',
             start_time=start_time,
             end_time=datetime.datetime.now(datetime.timezone.utc),
+            strict=True,
         )
         max_cpu_requests = 0
         for request in cpu_requests:
@@ -353,6 +354,7 @@ class ClusterRightSizingRecommendation:
             '(kube_pod_owner{  __CLUSTER__  owner_kind!="DaemonSet"}))',
             start_time=start_time,
             end_time=datetime.datetime.now(datetime.timezone.utc),
+            strict=True,
         )
 
         max_memory_requests = 0

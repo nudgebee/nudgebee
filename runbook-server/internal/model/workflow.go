@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -20,6 +21,8 @@ var EventFilterValidator = func(filter string) error {
 	_, err := gonjasafe.FromString(filter)
 	return err
 }
+
+const eventFilterNeedsTemplateMsg = `Event trigger filter: Filter expression should use template syntax like {{ event.property == "value" }}`
 
 // ValidateFilterDelimiters checks that brackets, parentheses, and braces are
 // properly balanced within a filter string, taking into account strings and comments.
@@ -251,6 +254,9 @@ type Workflow struct {
 	// Identifies the user who triggered this run (manual/retrigger). Empty for
 	// scheduled/webhook/event-rule triggers.
 	TriggeredByUser *WorkflowUser `json:"triggered_by_user,omitempty" yaml:"triggered_by_user,omitempty"`
+	// SourceWorkflowID is a transient field set on dry runs only: the saved
+	// automation the dry run was started from, checked to exist in the account.
+	SourceWorkflowID string `json:"source_workflow_id,omitempty" yaml:"source_workflow_id,omitempty"`
 	// RunAsUserID (workflows.run_as_user_id) is the owner unattended runs
 	// (schedule, event, webhook) act as, returned for display. Set server-side
 	// on create and make-live; never trusted from a request body — run starts
@@ -453,6 +459,10 @@ const (
 	LifecyclePhaseEventClosed            LifecyclePhase = "event.closed"
 )
 
+// ErrNoLiveVersion: the workflow has no published version to run. It does not
+// heal by retrying, so triggers count it as a permanent failure.
+var ErrNoLiveVersion = errors.New("has no live version")
+
 // DefaultLifecyclePhase is assumed when an event trigger omits `on`, so
 // pre-lifecycle workflows keep firing at event creation (back-compat).
 const DefaultLifecyclePhase = LifecyclePhaseEventCreated
@@ -472,6 +482,19 @@ var validLifecyclePhases = map[LifecyclePhase]bool{
 // IsValidLifecyclePhase reports whether p is a known lifecycle phase.
 func IsValidLifecyclePhase(p string) bool {
 	return validLifecyclePhases[LifecyclePhase(p)]
+}
+
+// emittedLifecyclePhases are the phases api-server actually publishes today
+// (#43158); a trigger on any other known phase would save but never fire.
+var emittedLifecyclePhases = map[LifecyclePhase]bool{
+	LifecyclePhaseEventCreated:           true,
+	LifecyclePhaseInvestigationCompleted: true,
+	LifecyclePhaseInvestigationFailed:    true,
+}
+
+// IsEmittedLifecyclePhase reports whether api-server emits phase p to workflows.
+func IsEmittedLifecyclePhase(p string) bool {
+	return emittedLifecyclePhases[LifecyclePhase(p)]
 }
 
 type TriggerInternal struct {
@@ -733,6 +756,11 @@ func (t Trigger) Validate(sl validator.StructLevel) {
 				sl.ReportError(t.Params, "params", "Params", "on_invalid_phase", "Unknown lifecycle phase: "+s)
 				return
 			}
+			if s != "" && !IsEmittedLifecyclePhase(s) {
+				sl.ReportError(t.Params, "params", "Params", "on_phase_not_emitted",
+					"Lifecycle phase "+s+" is not emitted yet, so this trigger would never fire; use event.created, investigation.completed or investigation.failed")
+				return
+			}
 		}
 
 		var eventTypes []string
@@ -773,6 +801,11 @@ func (t Trigger) Validate(sl validator.StructLevel) {
 				return
 			}
 			if s != "" {
+				// Mirrors the builder form: a filter with no template tags renders as itself and never matches.
+				if strings.TrimSpace(s) != "" && !strings.Contains(s, "{{") && !strings.Contains(s, "{%") {
+					sl.ReportError(t.Params, "params", "Params", "filter_invalid_syntax", eventFilterNeedsTemplateMsg)
+					return
+				}
 				if err := EventFilterValidator(s); err != nil {
 					sl.ReportError(t.Params, "params", "Params", "filter_invalid_syntax", "Invalid Jinja (Gonja) filter: "+err.Error())
 					return

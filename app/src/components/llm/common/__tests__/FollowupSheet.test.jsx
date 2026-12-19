@@ -120,3 +120,22 @@ describe('FollowupSheet long question with options', () => {
     expect(optionsBox).toHaveTextContent('Request Changes');
   });
 });
+
+describe('FollowupSheet long question preview', () => {
+  it('shows the account name without markdown asterisks in the one-line head (#39838)', () => {
+    const followup = {
+      response: {
+        ...baseFollowup.response,
+        message_config: JSON.stringify({
+          question: 'On Kubernetes cluster **iteration-test**:\nRun the automation "QA-186 base manual"?',
+          followupType: 'yn',
+          followupOptions: ['yes', 'no'],
+        }),
+      },
+    };
+    render(<FollowupSheet followup={followup} accountId='acct-1' conversationId='conv-1' />);
+
+    expect(screen.getByText('On Kubernetes cluster iteration-test:')).toBeInTheDocument();
+    expect(screen.queryByText(/\*\*iteration-test\*\*/)).not.toBeInTheDocument();
+  });
+});

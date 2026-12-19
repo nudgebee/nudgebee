@@ -41,6 +41,9 @@ type ApplyRecommendationResponse struct {
 	ResolutionType           RecommendationResolutionType
 	ResolutionTypeRefrenceId string
 	StatusMessage            string
+	// Withheld lists the resources the apply left alone because an HPA scales on
+	// them. Callers store it with RecordWithheld.
+	Withheld []WithheldResource
 }
 
 type GetRecommendationResolutionStatusResponse struct {

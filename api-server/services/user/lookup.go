@@ -2,6 +2,7 @@ package user
 
 import (
 	"fmt"
+	"nudgebee/services/common"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 )
@@ -86,13 +87,25 @@ func ListUserTenants(ctx *security.RequestContext, request UserTenantsListReques
 		return nil, fmt.Errorf("failed to get database: %w", err)
 	}
 
-	var items []UserTenantItem
-	err = dbms.Db.Select(&items,
-		`SELECT t.name FROM tenant t
+	// The action is tenant-agnostic (any signed-in user reaches it), so a
+	// caller other than a super admin only sees the tenants of their own user:
+	// another user's username matches no row.
+	sc := ctx.GetSecurityContext()
+	query := `SELECT t.name FROM tenant t
 		 INNER JOIN tenant_users tu ON tu.tenant = t.id
 		 INNER JOIN users u ON u.id = tu.user
-		 WHERE u.username = $1
-		 ORDER BY t.name`, request.Username)
+		 WHERE u.username = $1`
+	args := []any{request.Username}
+	if !sc.IsSuperAdmin() {
+		if sc.GetUserId() == "" {
+			return nil, common.ErrorUnauthorized("unauthorized")
+		}
+		query += ` AND u.id = $2`
+		args = append(args, sc.GetUserId())
+	}
+
+	var items []UserTenantItem
+	err = dbms.Db.Select(&items, query+` ORDER BY t.name`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query user tenants: %w", err)
 	}

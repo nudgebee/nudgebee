@@ -4,6 +4,7 @@ import { Banner } from '@ui/Banner';
 import { ProgressLinear } from '@ui/ProgressLinear';
 import apiKubernetes1 from '@api1/kubernetes1';
 import { safeJSONParse } from 'src/utils/common';
+import { CfStack, removedStackMessage } from '@lib/awsStackStatus';
 import { AGENT_CONNECTED } from './pendingAgentInstall';
 
 /**
@@ -22,7 +23,9 @@ const POLL_MS = 10000;
 // this. Past it we stop the spinner and say so rather than hold the user.
 const TIMEOUT_MS = 3 * 60 * 1000;
 
-export type CloudFirstSyncPhase = 'idle' | 'waiting' | 'done' | 'attention' | 'timeout';
+// 'removed': an AWS account's CloudFormation stack was rolled back or deleted
+// during the wait, and the collector disabled the account.
+export type CloudFirstSyncPhase = 'idle' | 'waiting' | 'done' | 'attention' | 'timeout' | 'removed';
 
 export interface CloudFirstSyncRow {
   cloud_account_id: string;
@@ -38,7 +41,7 @@ export interface CloudFirstSyncIssue {
   message: string;
 }
 
-type ConnectionStatus = { spends?: { err?: string; updated_at?: string } };
+type ConnectionStatus = { spends?: { err?: string; updated_at?: string }; cf_stack?: CfStack };
 
 const parseConnectionStatus = (value: unknown): ConnectionStatus => {
   if (typeof value === 'string') {
@@ -92,6 +95,39 @@ export const evaluateCloudFirstSync = (
 };
 
 /**
+ * #41117: accounts whose CloudFormation stack was rolled back or deleted during
+ * this wait. The stack registers the account before all of its resources exist,
+ * so a later one failing rolls the stack back and the collector disables the
+ * account. The cost sync can still report CONNECTED, having run while the role
+ * existed, so this is checked before the sync verdict. Only a recent marker
+ * counts: one with no timestamp, or an older one, is left over from an earlier
+ * stack of an account now reconnected some other way.
+ */
+// Wider than STALE_GRACE_MS: the wait starts when the dialog's CloudFormation
+// poll sees the registration, and a browser can slow that poll to once a minute
+// while the user watches the stack in another tab — so the rollback's Delete
+// may already be a minute or more old. A stale marker is from a stack deleted
+// days earlier, so this margin costs nothing.
+const REMOVED_STACK_WINDOW_MS = 5 * 60 * 1000;
+
+export const findRemovedStacks = (accountIds: string[], rows: CloudFirstSyncRow[], startedAt: number): CloudFirstSyncIssue[] => {
+  const issues: CloudFirstSyncIssue[] = [];
+  accountIds.forEach((accountId) => {
+    const row = rows.find((r) => r?.cloud_account_id === accountId);
+    const cfStack = row ? parseConnectionStatus(row.connection_status)?.cf_stack : undefined;
+    const updatedAtMs = cfStack?.updated_at ? Date.parse(cfStack.updated_at) : NaN;
+    if (Number.isNaN(updatedAtMs) || updatedAtMs < startedAt - REMOVED_STACK_WINDOW_MS) {
+      return;
+    }
+    const message = removedStackMessage(cfStack);
+    if (message) {
+      issues.push({ accountId, failed: true, message });
+    }
+  });
+  return issues;
+};
+
+/**
  * Polls until every account's first cost sync has reported, or the timeout
  * passes. `provider` is the agent type cloud-collector writes: AWS, Azure, GCP.
  * An empty id list means nothing is being waited on.
@@ -115,6 +151,11 @@ export const useCloudFirstSync = (accountIds: string[], provider: string): Cloud
     const check = async (): Promise<void> => {
       const rows = await apiKubernetes1.listCloudAccountFirstSync(ids, provider);
       if (cancelled) {
+        return;
+      }
+      const removed = findRemovedStacks(ids, rows, startedAt);
+      if (removed.length > 0) {
+        setState({ phase: 'removed', issues: removed });
         return;
       }
       const { allReported, issues } = evaluateCloudFirstSync(ids, rows, startedAt);
@@ -174,6 +215,26 @@ export const CloudFirstSyncStatus = ({ phase, issues, providerLabel, accountName
       {issue.message}
     </Box>
   ));
+
+  if (phase === 'removed') {
+    return (
+      <Box mt='var(--ds-space-5)' data-testid='cloud-first-sync-removed'>
+        <Banner
+          tone='critical'
+          surface='section'
+          title='The CloudFormation stack did not complete'
+          message={
+            <>
+              {issueLines}
+              <Box component='div' sx={{ mt: 'var(--ds-space-1)' }}>
+                To see which resource failed, open the stack&apos;s Events tab in the AWS CloudFormation console.
+              </Box>
+            </>
+          }
+        />
+      </Box>
+    );
+  }
 
   if (phase === 'timeout') {
     return (

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -66,7 +65,7 @@ func fetchDatadogAPI(ctx *security.RequestContext, requestURL string, headers ma
 			return nil, fmt.Errorf("failed to make request to datadog traces api after %d attempts: %w", attempt+1, err)
 		}
 
-		bodyBytes, readErr := io.ReadAll(resp.Body)
+		bodyBytes, readErr := readProviderBody(resp.Body)
 		if cerr := resp.Body.Close(); cerr != nil {
 			ctx.GetLogger().Warn("datadog: failed to close trace response body", "error", cerr)
 		}
@@ -240,7 +239,7 @@ func (s *DatadogMetricSource) FetchMetricsLabels(ctx *security.RequestContext, f
 			ctx.GetLogger().Error("datadog metics label failed to close response body", "error", cerr)
 		}
 	}()
-	bodyBytes, err := io.ReadAll(body.Body)
+	bodyBytes, err := readProviderBody(body.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read datadog metrics label body: %w", err)
 	}
@@ -301,7 +300,7 @@ func (s *DatadogMetricSource) FetchMetricLabelValues(ctx *security.RequestContex
 			ctx.GetLogger().Error("datadog metrics label values failed to close response body", "error", cerr)
 		}
 	}()
-	bodyBytes, err := io.ReadAll(body.Body)
+	bodyBytes, err := readProviderBody(body.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read body for datadog metrics label values %w", err)
 	}
@@ -357,7 +356,7 @@ func (s *DatadogMetricSource) FetchMetricList(ctx *security.RequestContext, fetc
 			ctx.GetLogger().Error("datadog metrics list failed to close response body", "error", cerr)
 		}
 	}()
-	bodyBytes, err := io.ReadAll(body.Body)
+	bodyBytes, err := readProviderBody(body.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read datadog metrics list: %w", err)
 	}
@@ -434,7 +433,7 @@ func (s *DatadogSource) QueryLogs(ctx *security.RequestContext, fetchLogRequest 
 	}
 	defer func() { _ = body.Body.Close() }()
 
-	bodyBytes, err := io.ReadAll(body.Body)
+	bodyBytes, err := readProviderBody(body.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read datadog logs body: %w", err)
 	}
@@ -1358,7 +1357,7 @@ func (s *DatadogSource) QueryLogGroup(ctx *security.RequestContext, req FetchLog
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readProviderBody(resp.Body)
 	if err != nil {
 		return LogGroupOutput{}, fmt.Errorf("datadog.QueryLogGroup: failed to read response: %w", err)
 	}
@@ -1492,15 +1491,7 @@ func injectDatadogLabels(expr string, labels map[string]string, matchers []Label
 	}
 	sortedMatchers := make([]LabelMatcher, len(matchers))
 	copy(sortedMatchers, matchers)
-	sort.Slice(sortedMatchers, func(i, j int) bool {
-		if sortedMatchers[i].Label != sortedMatchers[j].Label {
-			return sortedMatchers[i].Label < sortedMatchers[j].Label
-		}
-		if sortedMatchers[i].Operator != sortedMatchers[j].Operator {
-			return sortedMatchers[i].Operator < sortedMatchers[j].Operator
-		}
-		return sortedMatchers[i].Value < sortedMatchers[j].Value
-	})
+	sort.Slice(sortedMatchers, func(i, j int) bool { return matcherSortKey(sortedMatchers[i]) < matcherSortKey(sortedMatchers[j]) })
 	for _, m := range sortedMatchers {
 		clause, err := datadogMatcherClause(m)
 		if err != nil {
@@ -1534,7 +1525,25 @@ func datadogMatcherClause(m LabelMatcher) (string, error) {
 		return m.Label + ":" + m.Value, nil
 	case "_contains":
 		return m.Label + ":*" + m.Value + "*", nil
-	case "_ilike", "_in", "_not_in", "_regex":
+	case "_in", "_not_in":
+		// Datadog's tag filter takes a list: `env IN (prod,staging)` matches either.
+		values, err := matcherValues(m)
+		if err != nil {
+			return "", err
+		}
+		for _, v := range values {
+			// Tag values go into the query unquoted, so one carrying the list's own
+			// punctuation would change which values the list holds.
+			if strings.ContainsAny(v, ",()") {
+				return "", fmt.Errorf("datadog tag filter: value %q of %s cannot be listed; a listed value cannot contain ',', '(' or ')'", v, m.Label)
+			}
+		}
+		op := " IN ("
+		if m.Operator == "_not_in" {
+			op = " NOT IN ("
+		}
+		return m.Label + op + strings.Join(values, ",") + ")", nil
+	case "_ilike", "_regex":
 		return "", fmt.Errorf("operator %q not yet supported in Datadog builder", m.Operator)
 	default:
 		return "", fmt.Errorf("unsupported operator %q for Datadog", m.Operator)

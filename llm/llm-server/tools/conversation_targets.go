@@ -27,6 +27,9 @@ const (
 	ConversationTargetViaConversation = "conversation"
 	ConversationTargetViaTool         = "tool"
 	ConversationTargetViaWorkspace    = "workspace"
+	// ConversationTargetViaSelected is a target the user picked when starting
+	// the conversation. Using it later changes the row to the way it was used.
+	ConversationTargetViaSelected = "selected"
 )
 
 // recordedConversationTargets remembers rows already written, so repeated
@@ -52,7 +55,10 @@ func RecordConversationTarget(conversationID, kind, targetID, via string) error 
 		countConversationTargetFailure(via)
 		return err
 	}
-	recordedConversationTargets.Add(key, struct{}{})
+	// A selected row must still be changed by its first use, so it isn't remembered.
+	if via != ConversationTargetViaSelected {
+		recordedConversationTargets.Add(key, struct{}{})
+	}
 	return nil
 }
 
@@ -63,7 +69,9 @@ var insertConversationTarget = func(conversationID, kind, targetID, via string) 
 		return fmt.Errorf("conversation targets: %w", err)
 	}
 	_, err = dbms.Db.Exec(`INSERT INTO llm_conversation_targets (conversation_id, kind, target_id, via)
-		VALUES ($1::uuid, $2, $3::uuid, $4) ON CONFLICT DO NOTHING`, conversationID, kind, targetID, via)
+		VALUES ($1::uuid, $2, $3::uuid, $4)
+		ON CONFLICT (conversation_id, kind, target_id) DO UPDATE SET via = EXCLUDED.via, first_used_at = now()
+		WHERE llm_conversation_targets.via = 'selected' AND EXCLUDED.via <> 'selected'`, conversationID, kind, targetID, via)
 	return err
 }
 

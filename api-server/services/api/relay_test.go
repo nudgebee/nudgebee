@@ -1,8 +1,12 @@
 package api
 
 import (
+	"context"
+	"errors"
+	"log/slog"
 	"testing"
 
+	"nudgebee/services/hpa"
 	"nudgebee/services/security"
 )
 
@@ -129,5 +133,37 @@ func TestRefuseRelaySecretResource(t *testing.T) {
 	}
 	if refused("prometheus_enricher", map[string]any{"resource_type": "secrets"}) {
 		t.Error("other actions must pass through")
+	}
+}
+
+func TestRefuseRelayReplicaWrite(t *testing.T) {
+	var got []hpa.Target
+	previous := checkRelayReplicaWrite
+	checkRelayReplicaWrite = func(_ context.Context, _ *slog.Logger, _ string, target hpa.Target, _ int) error {
+		got = append(got, target)
+		return errors.New("Managed by HPA web")
+	}
+	t.Cleanup(func() { checkRelayReplicaWrite = previous })
+	reqCtx := security.NewRequestContext(context.Background(), nil, nil, nil, nil)
+	payload := &relayProxyRequest{Body: map[string]any{"action_params": map[string]any{
+		"name": "api", "namespace": "shop", "kind": "Deployment", "replica_count": float64(5),
+	}}}
+
+	if err := refuseRelayReplicaWrite(reqCtx, "request", "replica_rightsizing", "acc", payload); err == nil {
+		t.Fatal("expected a refusal")
+	}
+	if len(got) != 1 || got[0] != (hpa.Target{Namespace: "shop", Kind: "Deployment", Name: "api"}) {
+		t.Fatalf("checked %v", got)
+	}
+
+	got = nil
+	if err := refuseRelayReplicaWrite(reqCtx, "request", "get_resource", "acc", payload); err != nil {
+		t.Fatalf("a read must not be checked: %v", err)
+	}
+	if err := refuseRelayReplicaWrite(reqCtx, "grafana", "replica_rightsizing", "acc", payload); err != nil {
+		t.Fatalf("another proxy action must not be checked: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("checked %v", got)
 	}
 }

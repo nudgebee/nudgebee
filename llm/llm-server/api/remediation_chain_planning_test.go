@@ -106,7 +106,7 @@ func TestAutomaticRequestForOutOfDateFixes(t *testing.T) {
 func TestRecentChainFiringsDB(t *testing.T) {
 	db := remediationScratchDB(t, "chainfirings", `
 		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid, tenant uuid, fingerprint text, nb_status text, computed_priority text,
-			created_at timestamp NOT NULL DEFAULT LOCALTIMESTAMP);
+			created_at timestamp NOT NULL DEFAULT LOCALTIMESTAMP, finding_type text);
 		CREATE TABLE event_duplicates (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), event_id uuid, cloud_account_id uuid, first_event_id uuid,
 			occurrence_number int, created_at timestamp NOT NULL DEFAULT LOCALTIMESTAMP);
 		CREATE TABLE sent_notifications (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, event_id uuid, platform text, kind text,

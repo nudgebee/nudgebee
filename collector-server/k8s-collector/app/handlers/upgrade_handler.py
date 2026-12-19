@@ -1,7 +1,6 @@
 import json
 import logging
 import re
-from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -44,10 +43,8 @@ ON_CONFLICT_RECOMMENDATION = (
     "THEN recommendation.status ELSE EXCLUDED.status END"
 )
 
-DEFAULT_ESTIMATED_SAVINGS = 30 * 24 * 0.50  # 30 days extended support cost
 VERSION_DIFFERENCE_THRESHOLD = 3
 MAX_SKEW_THRESHOLD_VERSION = 25
-EXTENDED_SUPPORT_HOURLY_RATE = 0.50
 
 
 K8S_RESOURCE_TO_EKS_ADDON_MAPPING = {
@@ -80,30 +77,6 @@ def get_account_k8s_version(cloud_account_id: str, tenant: str) -> Optional[str]
             if match:
                 return match.group()
     return None
-
-
-def get_account_k8s_version_and_provider(cloud_account_id: str, tenant: str) -> Tuple[Optional[str], Optional[str]]:
-    """Get Kubernetes version and provider for the specified account.
-
-    Args:
-        cloud_account_id: The cloud account identifier
-        tenant: The tenant identifier
-
-    Returns:
-        Tuple of (k8s_version, k8s_provider) or (None, None) if not found
-    """
-    select_sql = sql.SQL("select k8s_version, k8s_provider from agent where cloud_account_id = %s and tenant = %s")
-    rows = database.run_query(select_sql, [cloud_account_id, tenant])
-
-    k8s_version_pattern = re.compile(r"1\.\d{2}")
-
-    for row in rows:
-        k8s_version, k8s_provider = row
-        if k8s_version:
-            match = k8s_version_pattern.search(k8s_version)
-            if match:
-                return match.group(), k8s_provider
-    return None, None
 
 
 def get_api_id(content: Dict[str, str]) -> str:
@@ -1243,160 +1216,6 @@ def generate_cluster_add_ons_recommendations(cloud_account_id: str, report: Dict
 
     # Save all recommendations to database
     _save_recommendations(recommendations, cloud_account_id, tenant)
-
-
-def _calculate_support_costs(
-    current_date, end_of_standard_support, end_of_extended_support
-) -> Tuple[Optional[str], Optional[str], float]:
-    """Calculate support costs and messages based on current date.
-
-    Args:
-        current_date: Current date
-        end_of_standard_support: End of standard support date
-        end_of_extended_support: End of extended support date
-
-    Returns:
-        Tuple of (upgrade_message, severity, cost_incurred)
-    """
-    if current_date > end_of_extended_support:
-        upgrade_message = (
-            "Critical: You are beyond extended support. Update is required! "
-            "Cluster running after extended support period will be "
-            "auto-upgraded to the next version by AWS."
-        )
-        severity = "Critical"
-        hours_between_supports = (end_of_extended_support - end_of_standard_support).total_seconds() / 3600
-        cost_incurred = hours_between_supports * EXTENDED_SUPPORT_HOURLY_RATE
-        return upgrade_message, severity, cost_incurred
-
-    if current_date > end_of_standard_support:
-        upgrade_message = "Warning: You are on extended support for EKS Cluster, which incurs additional costs."
-        severity = "High"
-        hours_since_standard_support_ended = (current_date - end_of_standard_support).total_seconds() / 3600
-        cost_incurred = hours_since_standard_support_ended * EXTENDED_SUPPORT_HOURLY_RATE
-        return upgrade_message, severity, cost_incurred
-
-    return None, None, 0.0
-
-
-def _create_eks_recommendation(
-    cloud_account_id: str,
-    tenant: str,
-    k8s_version: str,
-    k8s_provider: str,
-    upgrade_message: str,
-    version_info: Dict[str, Any],
-    cost_incurred: float,
-    severity: str,
-    account_name: str,
-) -> Dict[str, Any]:
-    """Create EKS cluster upgrade recommendation.
-
-    Args:
-        cloud_account_id: Cloud account identifier
-        tenant: Tenant identifier
-        k8s_version: Kubernetes version
-        k8s_provider: Kubernetes provider
-        upgrade_message: Upgrade message
-        version_info: Version support information
-        cost_incurred: Additional cost incurred
-        severity: Recommendation severity
-        account_name: Account name
-
-    Returns:
-        Dictionary containing the recommendation
-    """
-    return {
-        "cloud_account_id": cloud_account_id,
-        "tenant_id": tenant,
-        "resource_id": None,
-        "recommendation": json.dumps(
-            {
-                "eks_version": k8s_version,
-                "message": upgrade_message or "Upgrade recommended for improved security and stability.",
-                "end_of_support": version_info,
-                "additional_cost_incurred": round(cost_incurred, 2),
-            }
-        ),
-        "recommendation_action": "Modify",
-        "category": Category.INFRA_UPGRADE.value,
-        "rule_name": RuleName.EKS_CLUSTER_UPGRADE.value,
-        "estimated_savings": DEFAULT_ESTIMATED_SAVINGS,
-        "severity": severity,
-        "account_object_id": f"{k8s_version}-{k8s_provider}-{severity}-{account_name}",
-        "status": "Open",
-    }
-
-
-def generate_eks_cluster_upgrade_recommendation(tenant: str, cloud_account_id: str, account_name: str) -> None:
-    """Generate EKS cluster upgrade recommendation.
-
-    Args:
-        tenant: Tenant identifier
-        cloud_account_id: Cloud account identifier
-        account_name: Account name (used for object ID)
-    """
-    logging.info(
-        "Processing eks_cluster_upgrade for tenant %s, account id %s",
-        tenant,
-        cloud_account_id,
-    )
-
-    k8s_version, k8s_provider = get_account_k8s_version_and_provider(cloud_account_id, tenant)
-    if not k8s_version or k8s_provider != "EKS":
-        logging.info("Skipping EKS upgrade check - not an EKS cluster or version not found")
-        return
-
-    k8s_version = k8s_version.lstrip("v")
-    version_info = Configs.EKS_VERSIONS_SUPPORT.get(k8s_version)
-
-    if not version_info:
-        logging.warning(f"Unknown EKS version {k8s_version} for account {cloud_account_id}")
-        return
-
-    try:
-        current_date = datetime.now().date()
-        end_of_standard_support = datetime.strptime(version_info["end_of_standard_support"], "%Y-%m-%d").date()
-        end_of_extended_support = datetime.strptime(version_info["end_of_extended_support"], "%Y-%m-%d").date()
-    except (KeyError, ValueError) as e:
-        logging.error(f"Invalid date format in version info for {k8s_version}: {e}")
-        return
-
-    upgrade_message, severity, cost_incurred = _calculate_support_costs(
-        current_date, end_of_standard_support, end_of_extended_support
-    )
-
-    if not severity:  # No recommendation needed if still in standard support
-        logging.info("EKS cluster %s is within standard support period", cloud_account_id)
-        return
-
-    recommendation = _create_eks_recommendation(
-        cloud_account_id,
-        tenant,
-        k8s_version,
-        k8s_provider,
-        upgrade_message,
-        version_info,
-        cost_incurred,
-        severity,
-        account_name,
-    )
-    recommendations = [recommendation]
-
-    try:
-        archive_existing_with_rule(
-            cloud_account_id,
-            tenant,
-            Category.INFRA_UPGRADE.value,
-            RuleName.EKS_CLUSTER_UPGRADE.value,
-        )
-        database.insert_data("recommendation", recommendations, on_conflict=ON_CONFLICT_RECOMMENDATION)
-        logging.info(
-            "Successfully created EKS upgrade recommendation for account %s",
-            cloud_account_id,
-        )
-    except Exception as e:
-        logging.exception(f"Failed to insert EKS upgrade recommendation for account {cloud_account_id}: {e}")
 
 
 def archive_existing_recommendations_multi_rule(cloud_account_id, tenant, category, rules):

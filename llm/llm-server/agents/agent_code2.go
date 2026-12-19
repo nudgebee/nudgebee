@@ -329,6 +329,28 @@ func codeAgentMode(request CodeAgent2Request) string {
 	return codeAgentModeExplore
 }
 
+// codeAnalysisAccount is the account an analysis runs for: the one the request
+// names (from the caller's config or the planner's tool input), or the
+// conversation's when it names none. An account the caller cannot read is
+// refused rather than swapped for the conversation's: the analysis would run on
+// another account than the one asked about, and its findings would be read as
+// that account's.
+func codeAnalysisAccount(ctx *security.RequestContext, requested, conversationAccount string) (string, error) {
+	if requested == "" || requested == conversationAccount {
+		return conversationAccount, nil
+	}
+	if !security.ToolPathTargetReadable(ctx, requested) {
+		ctx.GetLogger().Warn("code: refusing an account the caller cannot read", "account_id", requested)
+		return "", fmt.Errorf("code analysis was asked to run on account %s, which this user cannot read", requested)
+	}
+	return requested, nil
+}
+
+// codeAccountRefusal is the answer to a request whose account was refused.
+func codeAccountRefusal(err error) core.NBAgentResponse {
+	return core.NBAgentResponse{Response: []string{err.Error()}, Status: core.ConversationStatusFailed}
+}
+
 // instead of launching a new pod per request.
 func evaluateCodeUsingWorkspace(ctx *security.RequestContext, agentRequest core.NBAgentRequest, request CodeAgent2Request, gitToken string, provider string) (codeAnalysisResult, error) {
 	logger := ctx.GetLogger()
@@ -1384,6 +1406,7 @@ func (l CodeAgent2) GetSystemPrompt(ctx *security.RequestContext, query core.NBA
 		"If 'raise_pr' is enabled, the system will automatically create a pull request (GitHub) or merge request (GitLab) with the proposed fixes after review.",
 		"You have access to Git repositories (GitHub and GitLab) and can analyze code across multiple languages and frameworks.",
 		"Provide structured analysis results including: root cause summary, affected files/lines, suggested fixes, and reproduction steps if available.",
+		"Each code_analyzer call starts a fresh stateless analysis session: when investigating a repository, batch all related code questions, endpoints, symbols, and error traces into a single comprehensive query rather than making multiple narrow single-function calls.",
 		"If an earlier code_analyzer call in this conversation already returned a 'git_diff' for the same fix and a PR is now wanted, call again with 'raise_pr': true and pass that diff in 'base_diff' — the fix pipeline verifies and re-applies it against current code instead of re-deriving the whole fix (a full re-analysis costs hundreds of thousands of tokens).",
 	}
 	constraints := []string{
@@ -1767,7 +1790,9 @@ func (l CodeAgent2) Execute(ctx *security.RequestContext, query core.NBAgentRequ
 	codeAgentRequest.EventId = eventId
 	codeAgentRequest.RecommendationId = recommendationId
 	codeAgentRequest.WorkflowId = workflowId
-	codeAgentRequest.AccountId = accountId
+	if codeAgentRequest.AccountId, err = codeAnalysisAccount(ctx, accountId, query.AccountId); err != nil {
+		return codeAccountRefusal(err), nil
+	}
 
 	var creds []GitCredentials
 	creds, repoUrl, provider, err := l.getGitCredentials(ctx, codeAgentRequest.GitRepo, query.AccountId)
@@ -2281,14 +2306,19 @@ func trackPRInResolution(ctx *security.RequestContext, query core.NBAgentRequest
 // (its auto-raise has its own setting and does not run read-only) and a person's chat. It applies only where the
 // remediation loop is on (EVENT_REMEDIATION_LOOP): with it off, every run is as before. A flag that cannot be read
 // is not off: the run stays read-only.
+//
+// A read-only tenant gets the same limits on every run, whatever the remediation loop setting.
 func readOnlyCodeRequest(ctx *security.RequestContext, query core.NBAgentRequest, request CodeAgent2Request) (CodeAgent2Request, string) {
-	if !core.IsReadOnlyRun(ctx) && !query.QueryConfig.ReadOnlyRun {
+	tenant := core.IsReadOnlyTenant(ctx)
+	if !tenant && !core.IsReadOnlyRun(ctx) && !query.QueryConfig.ReadOnlyRun {
 		return request, ""
 	}
-	if on, err := events.RemediationLoopRead(query.AccountId); err == nil && !on {
-		return request, ""
-	} else if err != nil {
-		ctx.GetLogger().Warn("code: remediation loop flag not read; the read-only run stays read-only", "error", err)
+	if !tenant {
+		if on, err := events.RemediationLoopRead(query.AccountId); err == nil && !on {
+			return request, ""
+		} else if err != nil {
+			ctx.GetLogger().Warn("code: remediation loop flag not read; the read-only run stays read-only", "error", err)
+		}
 	}
 	if request.Followup {
 		ctx.GetLogger().Info("code: pull request follow-up refused in a read-only run", "pr_url", request.PRURL)
@@ -3541,6 +3571,12 @@ func addFollowupPassThrough(analyzeRequest map[string]any, request CodeAgent2Req
 func (l CodeAgent2) executeFollowup(ctx *security.RequestContext, query core.NBAgentRequest, request CodeAgent2Request) (core.NBAgentResponse, error) {
 	logger := ctx.GetLogger()
 
+	accountId, err := codeAnalysisAccount(ctx, request.AccountId, query.AccountId)
+	if err != nil {
+		return codeAccountRefusal(err), nil
+	}
+	request.AccountId = accountId
+
 	// Get git credentials for the repo
 	creds, repoUrl, provider, err := l.getGitCredentials(ctx, request.GitRepo, query.AccountId)
 	if err != nil {
@@ -3560,9 +3596,6 @@ func (l CodeAgent2) executeFollowup(ctx *security.RequestContext, query core.NBA
 	tenantId := ""
 	if ctx.GetSecurityContext() != nil {
 		tenantId = ctx.GetSecurityContext().GetTenantId()
-	}
-	if request.AccountId == "" {
-		request.AccountId = query.AccountId
 	}
 
 	// Build workspace /analyze request with followup fields

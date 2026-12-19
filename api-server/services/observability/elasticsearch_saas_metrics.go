@@ -66,10 +66,10 @@ func (e *ElasticSaasMetricSource) GetQuery(_ *security.RequestContext, req Fetch
 // Builder-Mode path as execution, so rendered and executed queries cannot drift.
 //
 // Validated against GetSupportedOperators — the set the builder UI offers — which
-// is narrower than what binaryToESClause accepts. That is deliberate, not an
-// oversight: LabelMatcher.Value is a single string, so the array operators
-// (_in/_nin) cannot be expressed as a chip at all. Checking up front also names
-// the offending label, which a failure deeper in translation does not.
+// is narrower than what binaryToESClause accepts. _in / _not_in are accepted too:
+// the UI sends them for several chips on one label (OR / none-of), not as an
+// operator a chip offers. Checking up front also names the offending label, which
+// a failure deeper in translation does not.
 func (e *ElasticSaasMetricSource) buildESMetricsItemBody(item QueryItem) (map[string]any, error) {
 	supported := make(map[string]bool, len(e.GetSupportedOperators()))
 	for _, op := range e.GetSupportedOperators() {
@@ -78,12 +78,20 @@ func (e *ElasticSaasMetricSource) buildESMetricsItemBody(item QueryItem) (map[st
 
 	whereClauses := make([]query.QueryWhereClause, 0, len(item.LabelMatchers))
 	for _, m := range item.LabelMatchers {
-		if !supported[m.Operator] {
+		if !supported[m.Operator] && !isListOperator(m.Operator) {
 			return nil, fmt.Errorf("operator %q is not supported for Elasticsearch metrics (label %q)", m.Operator, m.Label)
+		}
+		value := esMatcherValue(m.Operator, m.Value)
+		if isListOperator(m.Operator) {
+			values, err := matcherValues(m)
+			if err != nil {
+				return nil, err
+			}
+			value = values
 		}
 		whereClauses = append(whereClauses, query.QueryWhereClause{
 			Binary: query.BinaryWhereClause{
-				m.Label: {query.BinaryWhereClauseType(m.Operator): esMatcherValue(m.Operator, m.Value)},
+				m.Label: {query.BinaryWhereClauseType(m.Operator): value},
 			},
 		})
 	}
@@ -253,18 +261,19 @@ func buildESMetricsQueryBody(queryType, queryDSL string, startMillis, endMillis 
 	return body, nil
 }
 
-// esMetricsSearchTimeout bounds how long Elasticsearch works on one metric
-// query. Our HTTP client gives up at 30s, but without this the cluster keeps
+// esSearchTimeout bounds how long Elasticsearch works on one metric or log
+// search: under the 30s HTTP client timeout, so the cluster stops before we give
+// up. Our HTTP client gives up at 30s, but without this the cluster keeps
 // running the search: an agent-written aggregation (terms inside a 1m
 // date_histogram over days) could load a customer's cluster for minutes.
-const esMetricsSearchTimeout = "20s"
+const esSearchTimeout = "25s"
 
 // esDefaultSearchTimeout sets the server-side search timeout unless the query
 // sets its own. A timed-out search returns what it has with timed_out: true,
 // which esTimedOutNote reports.
 func esDefaultSearchTimeout(body map[string]any) {
 	if _, ok := body["timeout"]; !ok {
-		body["timeout"] = esMetricsSearchTimeout
+		body["timeout"] = esSearchTimeout
 	}
 }
 

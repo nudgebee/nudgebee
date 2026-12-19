@@ -35,12 +35,16 @@ on:
       - "api-server/migrations/validate_migrations.py"
       # The account delete plan is checked against the migrated schema below.
       - "api-server/services/account/**"
+      # Session revocation queries are checked against the migrated schema below.
+      - "api-server/services/user/session_revocation*.go"
       # Knowledge-base queries are checked against the migrated schema below.
       - "llm/llm-server/knowledge/**"
       # The metastore SQL tools' views run as role nb_llm_sql_tools below.
       - "llm/llm-server/tools/common_metadata_sql*.go"
       - "llm/llm-server/tools/tool_event.go"
       - "llm/llm-server/tools/tool_event_structured.go"
+      # The AI Cost report's send-record queries are checked against the migrated schema below.
+      - "llm/llm-server/analytics/ai_cost_report_schedule*.go"
       - "llm/llm-server/tools/tool_anomaly.go"
       - "llm/llm-server/tools/tool_recommendation.go"
       - "llm/llm-server/tools/tool_recommendation_resolution.go"
@@ -192,6 +196,15 @@ jobs:
           REQUIRE_DB_TESTS: "true"
         run: go test ./account/ -run 'TestAccountDeletePlanCoversForeignKeys_DB' -count=1 -v
 
+      # Logout's revocation upsert, cleanup and the per-request check run their
+      # real SQL here; nothing else exercises them against Postgres (#43454).
+      - name: Check session revocation queries against the migrated schema
+        working-directory: ./api-server/services
+        env:
+          APP_DATABASE_URL: postgres://nudgebee:postgres@localhost:5432/appdb?sslmode=disable
+          REQUIRE_DB_TESTS: "true"
+        run: go test ./user/ -run 'TestSessionRevocationRoundTrip' -count=1 -v
+
       # Knowledge-base visibility, switch-offs, agent mappings, sync reconcile and
       # Fact/SOP marks run their real queries here, and the KB migrations are
       # replayed on the shape they migrate from (#41059).
@@ -211,6 +224,16 @@ jobs:
           TOOLS_TEST_DATABASE_URL: postgres://nudgebee:postgres@localhost:5432/appdb?sslmode=disable
           REQUIRE_DB_TESTS: "true"
         run: go test ./tools/ -run '_DB$' -count=1 -v
+
+      # The AI Cost Daily Report claims its daily send in report_dispatch_log and
+      # still reads ai_cost_report_dispatch_log for sends made before the move, so
+      # dropping that table fails here until the read is removed.
+      - name: Check the AI Cost report's send record against the migrated schema
+        working-directory: ./llm/llm-server
+        env:
+          AI_COST_TEST_DATABASE_URL: postgres://nudgebee:postgres@localhost:5432/appdb?sslmode=disable
+          REQUIRE_DB_TESTS: "true"
+        run: go test ./analytics/ -run '_DB$' -count=1 -v
 
       # rag-server applies the same visibility rule in its own query before any
       # search. Only the packages that query needs are installed (versions as in

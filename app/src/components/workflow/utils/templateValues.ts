@@ -59,14 +59,25 @@ export const buildTemplateFields = (template: any): TemplateField[] => {
   return fields;
 };
 
+// A template in one of these categories acts on that provider's accounts only.
+const CATEGORY_PROVIDER: Record<string, string> = { aws: 'AWS', azure: 'AZURE', gcp: 'GCP', kubernetes: 'K8S' };
+
+export const templateAccountProvider = (template: any): string | undefined => CATEGORY_PROVIDER[String(template?.category || '').toLowerCase()];
+
+export const accountChoicesFor = <T extends { cloud_provider?: string }>(template: any, options: T[]): T[] => {
+  const provider = templateAccountProvider(template);
+  return provider ? options.filter((option) => (option.cloud_provider || '').toUpperCase() === provider) : options;
+};
+
 const asText = (value: any): string => (['string', 'number', 'boolean'].includes(typeof value) ? String(value) : '');
 
 export const initialTemplateValues = (
   template: any,
   fields: TemplateField[],
-  context: { accountId?: string; eventContext?: Record<string, string> }
+  context: { accountId?: string; accountChoices?: { value: string }[]; eventContext?: Record<string, string> }
 ): Record<string, string> => {
   const inputs: any[] = template?.definition?.inputs ?? [];
+  const pageAccountFits = !templateAccountProvider(template) || Boolean(context.accountChoices?.some((a) => a.value === context.accountId));
   const triggers: any[] = template?.definition?.triggers ?? [];
   const values: Record<string, string> = {};
   fields.forEach((field) => {
@@ -76,7 +87,8 @@ export const initialTemplateValues = (
       return;
     }
     const input = inputs.find((i) => i?.id === field.key);
-    values[field.key] = context.eventContext?.[field.key] || asText(input?.default) || (field.kind === 'account' ? context.accountId || '' : '');
+    values[field.key] =
+      context.eventContext?.[field.key] || asText(input?.default) || (field.kind === 'account' && pageAccountFits ? context.accountId || '' : '');
   });
   return values;
 };

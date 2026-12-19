@@ -679,9 +679,13 @@ type Config struct {
 // BuildRequest represents a request to build a knowledge graph
 // Knowledge graphs are built for ALL active accounts under the tenant
 type BuildRequest struct {
-	TenantID                  string                     `json:"tenant_id" binding:"required"`
-	Sources                   []string                   `json:"sources"`                     // ["trace", "aws", "k8s"] - Optional: if not provided, all applicable sources for each account will be used
-	FlowSources               []string                   `json:"flow_sources"`                // ["datadog-apm", "ebpf", "jaeger"] - Optional: flow sources to enrich graph with flow relationships
+	TenantID    string   `json:"tenant_id" binding:"required"`
+	Sources     []string `json:"sources"`      // ["trace", "aws", "k8s"] - Optional: if not provided, all applicable sources for each account will be used
+	FlowSources []string `json:"flow_sources"` // ["datadog-apm", "ebpf", "jaeger"] - Optional: flow sources to enrich graph with flow relationships
+	// SwitchedOnFlowSources are the switchable flow sources that run for this
+	// tenant (see switchableFlowSources); every other switchable source is
+	// dropped from FlowSources.
+	SwitchedOnFlowSources     []string                   `json:"switched_on_flow_sources"`
 	TimeRange                 *TimeRange                 `json:"time_range"`                  // Optional time range
 	Filters                   map[string]string          `json:"filters"`                     // Optional filters
 	MergeStrategy             string                     `json:"merge_strategy"`              // "separate" or "merged" (future)

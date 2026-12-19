@@ -75,6 +75,51 @@ export const LIST_NOTIFICATION_DEFAULT_POLICIES = `query ListNotificationDefault
 }
 `;
 
+export const GET_DAILY_EMAIL_SETTINGS = `
+mutation GetDailyEmailSettings {
+  notifications_get_daily_email_settings {
+    send_hour_utc
+    subject_prefix
+    next_send_at
+  }
+}
+`;
+
+export const UPSERT_DAILY_EMAIL_SETTINGS = `
+mutation UpsertDailyEmailSettings($send_hour_utc: Int!, $subject_prefix: String!) {
+  notifications_upsert_daily_email_settings(send_hour_utc: $send_hour_utc, subject_prefix: $subject_prefix) {
+    send_hour_utc
+    subject_prefix
+    next_send_at
+  }
+}
+`;
+
+export const EXECUTE_DAILY_EMAIL = `
+mutation ExecuteDailyEmail($only_me: Boolean!) {
+  notifications_execute_daily_email(only_me: $only_me) {
+    emails {
+      report
+      status
+      reason
+    }
+  }
+}
+`;
+
+export interface DailyEmailSettings {
+  send_hour_utc: number;
+  subject_prefix: string;
+  // When the next scheduled send is due (ISO 8601); returned, never sent.
+  next_send_at?: string;
+}
+
+export interface DailyEmailOutcome {
+  report: 'daily_highlights' | 'daily_agent_status' | 'daily_events_summary';
+  status: 'queued' | 'skipped' | 'failed';
+  reason?: string;
+}
+
 export const UPSERT_NOTIFICATION_DEFAULT_POLICY = `
 mutation UpsertNotificationDefaultPolicy($request: notification_default_policy_input!) {
   notifications_upsert_default_policy(request: $request) {
@@ -532,6 +577,40 @@ const apiNotifications = {
     } catch (e) {
       console.log('Error disabling channel watch:', e);
       return { error: { message: 'Failed to stop watching the channel' } };
+    }
+  },
+  async getDailyEmailSettings(): Promise<{ settings?: DailyEmailSettings; error?: string }> {
+    try {
+      const response = await queryGraphQL(GET_DAILY_EMAIL_SETTINGS, 'GetDailyEmailSettings', {});
+      const error = firstError(response, 'notifications_get_daily_email_settings');
+      if (error) return { error };
+      const settings = response?.data?.data?.notifications_get_daily_email_settings;
+      return settings ? { settings } : { error: 'Couldn’t load the daily email settings.' };
+    } catch (error) {
+      console.log(error);
+      return { error: 'Couldn’t load the daily email settings.' };
+    }
+  },
+  async upsertDailyEmailSettings(request: DailyEmailSettings): Promise<{ settings?: DailyEmailSettings; error?: string }> {
+    try {
+      const response = await queryGraphQL(UPSERT_DAILY_EMAIL_SETTINGS, 'UpsertDailyEmailSettings', request);
+      const error = firstError(response, 'notifications_upsert_daily_email_settings');
+      if (error) return { error };
+      return { settings: response?.data?.data?.notifications_upsert_daily_email_settings };
+    } catch (error) {
+      console.log(error);
+      return { error: 'Couldn’t save the daily email settings. Try again in a minute.' };
+    }
+  },
+  async sendDailyEmailNow(onlyMe: boolean): Promise<{ emails?: DailyEmailOutcome[]; error?: string }> {
+    try {
+      const response = await queryGraphQL(EXECUTE_DAILY_EMAIL, 'ExecuteDailyEmail', { only_me: onlyMe });
+      const error = firstError(response, 'notifications_execute_daily_email');
+      if (error) return { error };
+      return { emails: response?.data?.data?.notifications_execute_daily_email?.emails || [] };
+    } catch (error) {
+      console.log(error);
+      return { error: 'Couldn’t send the daily email. Try again in a minute.' };
     }
   },
 };

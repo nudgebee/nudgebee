@@ -1,10 +1,13 @@
 package api
 
 import (
+	"errors"
+	"github.com/google/uuid"
 	"strings"
 	"testing"
 
 	"nudgebee/llm/agents/core"
+	"nudgebee/llm/events"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools"
 
@@ -87,5 +90,82 @@ func TestSaveEventRunbookReference(t *testing.T) {
 		saveEventRunbookReference(ctx, "acct-1", resp, &tools.RunbookRef{Title: "t", URL: "  "})
 		saveEventRunbookReference(ctx, "acct-1", core.NBAgentResponse{}, ref)
 		assert.Empty(t, dao.saved)
+	})
+}
+
+func TestAppendFollowedProcedures(t *testing.T) {
+	assert.Equal(t, "report", appendFollowedProcedures("report", nil), "no procedure loaded, report unchanged")
+	got := appendFollowedProcedures("report\n", []string{"Disk full runbook", "Escalation SOP"})
+	assert.Equal(t, "report\n\n**📖 Runbook followed:** Disk full runbook, Escalation SOP\n", got)
+}
+
+// The runbook footer needs the whole message: its id names the run to ask which procedures it loaded.
+func TestLatestAgentGenerationMessage_ReturnsTheFinishedMessageNotJustItsText(t *testing.T) {
+	agentName := "event_investigation"
+	id := uuid.New()
+	messages := []core.ConversationMessage{
+		{ID: id, AgentName: &agentName, MessageType: string(core.MessageTypeGeneration), Response: "report", Status: core.ConversationStatusCompleted},
+		{ID: uuid.New(), AgentName: &agentName, MessageType: string(core.MessageTypeGeneration), Response: "", Status: core.ConversationStatusInProgress},
+	}
+
+	// The newest generation is unfinished, so nothing is returned rather than an older report.
+	_, found := latestAgentGenerationMessage(messages, agentName)
+	assert.False(t, found)
+
+	msg, found := latestAgentGenerationMessage(messages[:1], agentName)
+	assert.True(t, found)
+	assert.Equal(t, id, msg.ID)
+	assert.Equal(t, "report", msg.Response)
+}
+
+// A reused investigation can come from an earlier firing of the fingerprint; its footer is read
+// from that firing's messages and run, not this event's.
+func TestReusedInvestigationSource(t *testing.T) {
+	thisRun := events.EventRun{Id: "run-this"}
+	earlierRun := events.EventRun{Id: "run-earlier"}
+	runOf := func(eventId string) (events.EventRun, error) {
+		assert.Equal(t, "evt-earlier", eventId)
+		return earlierRun, nil
+	}
+	noLookup := func(string) (events.EventRun, error) {
+		t.Fatal("must not look up a run")
+		return events.EventRun{}, nil
+	}
+
+	t.Run("report from this event keeps this event and run", func(t *testing.T) {
+		id, run, ok := reusedInvestigationSource("evt-this", thisRun, "evt-this", noLookup)
+		assert.True(t, ok)
+		assert.Equal(t, "evt-this", id)
+		assert.Equal(t, thisRun, run)
+	})
+	t.Run("report without an event id keeps this event and run", func(t *testing.T) {
+		id, run, ok := reusedInvestigationSource("evt-this", thisRun, "", noLookup)
+		assert.True(t, ok)
+		assert.Equal(t, "evt-this", id)
+		assert.Equal(t, thisRun, run)
+	})
+	t.Run("earlier firing, loop on: that firing and its run", func(t *testing.T) {
+		id, run, ok := reusedInvestigationSource("evt-this", thisRun, "evt-earlier", runOf)
+		assert.True(t, ok)
+		assert.Equal(t, "evt-earlier", id)
+		assert.Equal(t, earlierRun, run)
+	})
+	t.Run("earlier firing, loop off: that firing, no run", func(t *testing.T) {
+		id, run, ok := reusedInvestigationSource("evt-this", events.EventRun{}, "evt-earlier", noLookup)
+		assert.True(t, ok)
+		assert.Equal(t, "evt-earlier", id)
+		assert.Equal(t, events.EventRun{}, run)
+	})
+	t.Run("earlier firing whose run cannot be read: no footer", func(t *testing.T) {
+		_, _, ok := reusedInvestigationSource("evt-this", thisRun, "evt-earlier", func(string) (events.EventRun, error) {
+			return events.EventRun{}, errors.New("db down")
+		})
+		assert.False(t, ok)
+	})
+	t.Run("earlier firing with no run of its own, loop on: no footer", func(t *testing.T) {
+		_, _, ok := reusedInvestigationSource("evt-this", thisRun, "evt-earlier", func(string) (events.EventRun, error) {
+			return events.EventRun{}, nil
+		})
+		assert.False(t, ok)
 	})
 }

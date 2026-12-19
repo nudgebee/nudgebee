@@ -30,6 +30,7 @@ import CloudProviderIcon from '@shared/icons/CloudIcon';
 import { Button } from '@ui/Button';
 import observability from '@api1/observability';
 import cache from '@lib/cache';
+import { metricsProviderCacheKey } from '@utils/providerCacheKeys';
 import apiAccount from '@api1/account';
 import { useData } from '@context/DataContext';
 import { Info as InfoIcon, KeyboardArrowDown as KeyboardArrowDownIcon } from '@mui/icons-material';
@@ -99,6 +100,17 @@ interface Header {
   width: string;
   component?: any;
 }
+
+// A stored evidence series is named by its key ("Memory used (%)", "cpu_usage"), and that
+// name is the chart's heading: without it, charts whose series carry the same labels (one
+// host's CPU, memory and disk) cannot be told apart. A one-letter key ("A") names nothing.
+export const evidenceChartTitle = (key: string) => (key && key.length > 1 ? key : '');
+
+// A series named "… (%)" is a percentage of capacity: it reads as one, on a 0–100 axis,
+// so a flat 12% line is not stretched across the chart and charts can be compared.
+export const isPercentSeries = (key?: string) => /\(%\)\s*$/.test(key || '');
+export const formatPercent = (value: number) => (Number.isFinite(value) ? `${Number(value.toFixed(1))}%` : String(value));
+const PERCENT_AXIS = { min: 0, suggestedMax: 100 };
 
 const QueryMetrics: React.FC<QueryMetricsProps> = ({
   accountId,
@@ -184,7 +196,7 @@ const QueryMetrics: React.FC<QueryMetricsProps> = ({
   const fetchDefaultProvider = async () => {
     // v4: cache payload widened to carry available_providers + default_index so the
     // switcher can render from cache without a refetch.
-    const cached = cache.get(`${accountId}-metrics-v4`);
+    const cached = cache.get(metricsProviderCacheKey(accountId));
     if (cached && typeof cached === 'object' && cached.provider) {
       setOperatorDescriptors(cached.operator_descriptors);
       setAvailableProviders(cached.available_providers || []);
@@ -223,7 +235,7 @@ const QueryMetrics: React.FC<QueryMetricsProps> = ({
       setDefaultIndex(resolvedDefaultIndex);
       setEsIndex(resolvedDefaultIndex);
       cache.set(
-        `${accountId}-metrics-v4`,
+        metricsProviderCacheKey(accountId),
         { provider, operator_descriptors: descriptors, available_providers: providers, default_index: resolvedDefaultIndex },
         5 * 60
       );
@@ -424,12 +436,12 @@ const QueryMetrics: React.FC<QueryMetricsProps> = ({
         return entry
           ? {
               query: entry,
-              title: '',
+              title: evidenceChartTitle(key),
               query_key: key,
             }
           : {
               query: '',
-              title: '',
+              title: evidenceChartTitle(key),
               query_key: key,
             };
       };
@@ -1273,7 +1285,8 @@ const QueryMetrics: React.FC<QueryMetricsProps> = ({
                         interactionOptions={{
                           enabled: false,
                         }}
-                        formatValue={formatValue}
+                        formatValue={isPercentSeries(cd.query_key) ? formatPercent : formatValue}
+                        yAxisRange={isPercentSeries(cd.query_key) ? PERCENT_AXIS : undefined}
                       />
                     </Box>
                   </Box>

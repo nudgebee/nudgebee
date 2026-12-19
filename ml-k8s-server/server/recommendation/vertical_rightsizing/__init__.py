@@ -4,6 +4,7 @@ import logging
 import os
 import traceback
 import warnings
+from server.recommendation.scan_progress import ScanProgress
 from server.recommendation.vertical_rightsizing.models.config import Config
 from server.recommendation.vertical_rightsizing.services.service import RecommendationService
 from datetime import datetime
@@ -13,7 +14,12 @@ import json
 import math
 from server.utils.utils import get_trace, DatabaseEngine
 from sqlalchemy import text
-from server.recommendation.vertical_rightsizing.models.result import ResourceType, scan_severity_to_priority
+from server.recommendation.vertical_rightsizing.models.objects import K8sObjectData
+from server.recommendation.vertical_rightsizing.models.result import (
+    NO_READING_INFO,
+    ResourceType,
+    scan_severity_to_priority,
+)
 from server.recommendation.vertical_rightsizing.models.severity import Severity
 
 # Suppress pkg_resources deprecation warning
@@ -120,6 +126,7 @@ async def generate_recommendations(
     tenant_id: str = "",
     metric_provider: Optional[str] = None,
     metric_provider_source: Optional[str] = None,
+    progress: Optional[ScanProgress] = None,
 ):
     config = Config(
         namespaces=None if namespace is None else [namespace],
@@ -142,6 +149,7 @@ async def generate_recommendations(
         tenant_id=tenant_id,
         metric_provider=metric_provider or "",
         metric_provider_source=metric_provider_source or "",
+        progress=progress,
     )
     try:
         return await runner.run()
@@ -206,6 +214,11 @@ def is_no_change_workload(container_priorities: List[int]) -> bool:
     return bool(container_priorities) and all(priority == GOOD_PRIORITY for priority in container_priorities)
 
 
+def _held_by_hpa(entry: Any) -> bool:
+    add_info = entry.get("add_info") if isinstance(entry, dict) else None
+    return isinstance(add_info, dict) and add_info.get("held_by_hpa") is True
+
+
 def _request_value(entry: Any, side: str) -> Optional[float]:
     """The request number on one side ("allocated"/"recommended") of a content entry.
 
@@ -239,6 +252,8 @@ def is_value_no_change_workload(merged_content: Any) -> bool:
     Fail-open: any entry whose either side is unusable (unset request, "?", or a
     malformed payload) keeps the workload — an unset allocated request is a real
     change (set it), and a value we cannot read is not proof of "nothing to do".
+    A resource held by an HPA is the exception: it carries no number on purpose,
+    and leaving it alone is the recommendation.
     """
     if not isinstance(merged_content, dict):
         return False
@@ -248,6 +263,8 @@ def is_value_no_change_workload(merged_content: Any) -> bool:
             return False
         for entry in entries:
             saw_entry = True
+            if _held_by_hpa(entry):
+                continue
             allocated = _request_value(entry, "allocated")
             recommended = _request_value(entry, "recommended")
             if allocated is None or recommended is None:
@@ -255,6 +272,19 @@ def is_value_no_change_workload(merged_content: Any) -> bool:
             if not math.isclose(allocated, recommended, rel_tol=1e-9):
                 return False
     return saw_entry
+
+
+def is_no_reading_workload(merged_content: Any) -> bool:
+    """True iff the scan got no number for any resource of any container.
+
+    Asked only of a workload the source answered for: a failed read never gets this far.
+    The window is two weeks and the workload still has running pods, so an answer this
+    empty means it has stopped producing metrics, whatever the stored row says.
+    """
+    if not isinstance(merged_content, dict):
+        return False
+    entries = [entry for container in merged_content.values() if isinstance(container, list) for entry in container]
+    return bool(entries) and all(isinstance(e, dict) and e.get("info") in NO_READING_INFO for e in entries)
 
 
 def get_severity(priority: int) -> str:
@@ -365,7 +395,9 @@ def finalize_workload_rows(
     "no data".
 
     Dropped workloads must also leave the archive keep-set the caller builds from
-    this dict, otherwise the rows already stored for them stay Open forever.
+    this dict, otherwise the rows already stored for them stay Open forever. That is
+    also how a workload with no metrics retires. A requests-unset row stays: that
+    finding does not depend on metrics.
 
     Returns the number of workloads dropped.
     """
@@ -377,6 +409,8 @@ def finalize_workload_rows(
         # Either signal suffices: an all-GOOD scan, or a recommendation whose
         # numbers clamp back to exactly what is already allocated.
         if is_no_change_workload(priorities_by_resource[resource_id]) or is_value_no_change_workload(merged_content):
+            no_change_resource_ids.append(resource_id)
+        elif row["category"] == "RightSizing" and is_no_reading_workload(merged_content):
             no_change_resource_ids.append(resource_id)
     for resource_id in no_change_resource_ids:
         del recommendations_to_insert[resource_id]
@@ -420,7 +454,7 @@ def calculate_container_savings(
 
     for rec in content:
         # Skip if insufficient data
-        if "info" in rec and (rec["info"] == "Not enough data" or rec["info"] == "No data"):
+        if rec.get("info") in NO_READING_INFO:
             continue
 
         # Handle missing recommended values
@@ -882,6 +916,11 @@ def get_existing_resources(
             raise
 
 
+def _report_saved(progress: Optional[ScanProgress], count: int) -> None:
+    if progress is not None:
+        progress.counts.recommendations_saved = count
+
+
 def store_rightsizing_recommendations_to_db(
     recommendations: List[RecommendationData],
     account_id: str,
@@ -890,9 +929,17 @@ def store_rightsizing_recommendations_to_db(
     namespace_filter: Optional[str] = None,
     resource_names_filter: Optional[List[str]] = None,
     max_recommendations: Optional[int] = None,
+    unread_object_ids: Optional[List[str]] = None,
+    progress: Optional[ScanProgress] = None,
 ) -> None:
-    """Store rightsizing recommendations to database following the same pattern as collector-server."""
+    """Store rightsizing recommendations to database following the same pattern as collector-server.
+
+    A workload in unread_object_ids is neither written nor archived, even if some of its
+    containers were read: a row built from part of a workload would lose the rest.
+    """
     ctx_logger = get_contextual_logger(tenant_id, account_id)
+    unread = set(unread_object_ids or [])
+    recommendations = [rec for rec in recommendations if f"{rec.namespace}/{rec.kind}/{rec.name}" not in unread]
 
     with tracer.start_as_current_span("store_rightsizing_recommendations_to_db") as main_span:
         main_span.set_attributes(
@@ -901,6 +948,7 @@ def store_rightsizing_recommendations_to_db(
                 "rightsizing.account_id": account_id,
                 "rightsizing.tenant_id": tenant_id,
                 "rightsizing.score": score,
+                "rightsizing.unread_workloads": len(unread),
             }
         )
 
@@ -1002,7 +1050,7 @@ def store_rightsizing_recommendations_to_db(
             no_change_count = finalize_workload_rows(recommendations_to_insert, priorities_by_resource)
             main_span.set_attribute("rightsizing.no_change_workloads_skipped", no_change_count)
             if no_change_count:
-                ctx_logger.info(f"Skipped {no_change_count} workloads that need no resource change")
+                ctx_logger.info(f"Skipped {no_change_count} workloads with no change to recommend")
 
             ctx_logger.info(f"Generated {len(recommendations_to_insert)} recommendation records for database insertion")
 
@@ -1019,7 +1067,7 @@ def store_rightsizing_recommendations_to_db(
                 kept_categories_by_object_id={
                     row["account_object_id"]: row["category"] for row in recommendations_to_insert.values()
                 },
-                kept_object_ids=[row["account_object_id"] for row in recommendations_to_insert.values()],
+                kept_object_ids=[row["account_object_id"] for row in recommendations_to_insert.values()] + list(unread),
             )
 
             # Insert recommendations using same approach as collector-server
@@ -1055,11 +1103,14 @@ def store_rightsizing_recommendations_to_db(
                     with engine.connect() as conn:
                         conn.execute(insert_query, recommendations_list)
                         conn.commit()
+                    # Before the score write, so a failure there still says which rows are live.
+                    _report_saved(progress, len(recommendations_list))
 
                     insert_span.set_attribute("rightsizing.inserted_recommendations", len(recommendations_list))
                     ctx_logger.info(f"Successfully inserted {len(recommendations_list)} recommendation records")
                 else:
                     ctx_logger.warning("No recommendations found with matching resources in cloud_resourses table")
+                    _report_saved(progress, 0)
 
             # Store score following collector-server pattern
             with tracer.start_as_current_span("store_score") as score_span:
@@ -1110,6 +1161,29 @@ def get_contextual_logger(tenant_id: str, account_id: str, namespace: Optional[s
     return logging.LoggerAdapter(logger, extra)
 
 
+def hpa_add_info(obj: K8sObjectData) -> Optional[Dict[str, Any]]:
+    """The add_info.hpa summary for a scanned object, or None when it has no HPA."""
+    if obj.hpa_status == "unknown":
+        return {"status": "unknown"}
+    if obj.hpa is None:
+        return None
+    return {
+        "status": "present",
+        "name": obj.hpa.name,
+        "min": obj.hpa.min_replicas,
+        "max": obj.hpa.max_replicas,
+        "metrics": obj.hpa.metrics,
+    }
+
+
+def is_held_by_hpa(obj: K8sObjectData, resource: ResourceType) -> bool:
+    if obj.hpa is None:
+        return False
+    if resource == ResourceType.CPU:
+        return obj.hpa.target_cpu_utilization_percentage is not None
+    return obj.hpa.target_memory_utilization_percentage is not None
+
+
 def build_recommendation_data_from_scans(rightsizing_recommendations, ctx_logger) -> List[RecommendationData]:
     """Build RecommendationData objects from rightsizing scan results."""
     recommendations = []
@@ -1119,10 +1193,15 @@ def build_recommendation_data_from_scans(rightsizing_recommendations, ctx_logger
             try:
                 content = []
                 replica_stats = scan.object.replica_stats
+                hpa_summary = hpa_add_info(scan.object)
                 for resource in rightsizing_recommendations.resources:
                     add_info = dict(scan.recommended.config.get(resource, {}) or {})
                     if replica_stats is not None:
                         add_info["replicas"] = replica_stats.as_payload()
+                    if hpa_summary is not None:
+                        add_info["hpa"] = hpa_summary
+                    if is_held_by_hpa(scan.object, resource):
+                        add_info["held_by_hpa"] = True
 
                     # Get raw values
                     raw_recommended_request = scan.recommended.requests[resource].value
@@ -1163,7 +1242,13 @@ def build_recommendation_data_from_scans(rightsizing_recommendations, ctx_logger
                     name=scan.object.name,
                     kind=scan.object.kind,
                     container=scan.object.container,
-                    priority=scan.priority,
+                    # A container with every resource held has nothing to change, which
+                    # is what GOOD means here; left UNKNOWN it would outrank its siblings.
+                    priority=(
+                        GOOD_PRIORITY
+                        if all(is_held_by_hpa(scan.object, r) for r in rightsizing_recommendations.resources)
+                        else scan.priority
+                    ),
                     content=content,
                     pods_count=replica_stats.avg if replica_stats is not None else scan.object.current_pods_count,
                 )
@@ -1325,10 +1410,13 @@ def handle_database_storage(
     result: RecommendationProcessingResult,
     metrics: ProcessingMetrics,
     ctx_logger,
+    progress: Optional[ScanProgress] = None,
 ) -> None:
     """Handle database storage with tracing."""
     ctx_logger.info(f"handle_database_storage called with persist_recommendation={persist_recommendation}")
     if persist_recommendation:
+        if progress is not None:
+            progress.beat(force=True)
         with tracer.start_as_current_span("store_to_database") as db_span:
             try:
                 # Store recommendations to database
@@ -1340,6 +1428,8 @@ def handle_database_storage(
                     namespace,
                     resource_names,
                     max_recommendations,
+                    rightsizing_recommendations.unread_object_ids,
+                    progress=progress,
                 )
                 ctx_logger.info("Database storage completed")
                 result.database_stored = True
@@ -1349,6 +1439,8 @@ def handle_database_storage(
                 db_span.set_attribute("rightsizing.db_storage_status", "failed")
                 db_span.set_attribute("rightsizing.error", str(db_error))
                 ctx_logger.error("Failed to store to database", extra={"error": str(db_error)})
+                if progress is not None:
+                    progress.storage_failed(db_error)
                 result.database_stored = False
                 metrics.database_stored = False
 
@@ -1407,8 +1499,7 @@ def process_namespace_batch(
 
                         # Check for insufficient data
                         has_insufficient_data = any(
-                            "info" in rec and (rec["info"] == "Not enough data" or rec["info"] == "No data")
-                            for rec in recommendation.content
+                            rec.get("info") in NO_READING_INFO for rec in recommendation.content
                         )
 
                         if has_insufficient_data:
@@ -1526,6 +1617,7 @@ async def generate_and_process_recommendation(
     metrics_provider: Optional[str] = None,
     metric_provider: Optional[str] = None,
     metric_provider_source: Optional[str] = None,
+    progress: Optional[ScanProgress] = None,
 ) -> RecommendationProcessingResult:
     """Generate and process rightsizing recommendations with improved modularity."""
     ctx_logger = get_contextual_logger(tenant_id, account_id, namespace)
@@ -1567,6 +1659,7 @@ async def generate_and_process_recommendation(
                     tenant_id=tenant_id,
                     metric_provider=metric_provider,
                     metric_provider_source=metric_provider_source,
+                    progress=progress,
                 )
                 gen_span.set_attribute("rightsizing.recommendations_generated", len(rightsizing_recommendations.scans))
             except Exception as e:
@@ -1620,6 +1713,7 @@ async def generate_and_process_recommendation(
             result,
             metrics,
             ctx_logger,
+            progress=progress,
         )
 
         return result

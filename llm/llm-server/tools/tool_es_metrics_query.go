@@ -253,6 +253,7 @@ func (m ESMetricsQueryTool) Call(nbRequestContext core.NbToolContext, input core
 	}
 
 	summarized, refs, metadata := inlineESResponse(nbRequestContext, response, "es_metrics_query", "Elasticsearch")
+	refs = append(refs, core.MetricsQueryStepReference(string(queryBytes)))
 	if note := WidenedWindowNote(requestedStart, requestedEnd, startTime, endTime); note != "" {
 		summarized["window_note"] = note
 	}

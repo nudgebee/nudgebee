@@ -246,3 +246,27 @@ func TestSelectWorkspaceSpecUpgrades(t *testing.T) {
 	require.Equal(t, []string{"old-spec-1", "old-spec-2"}, []string{selected[0].Name, selected[1].Name})
 	require.Nil(t, selectWorkspaceSpecUpgrades(pods, "image:v1", 0))
 }
+
+func TestSelectStaleImagePods(t *testing.T) {
+	t.Parallel()
+
+	pod := func(name, image string) corev1.Pod {
+		return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{imageAnnotationKey: image}}}
+	}
+	draining := pod("draining", "image:v0")
+	now := metav1.Now()
+	draining.DeletionTimestamp = &now
+
+	pods := []corev1.Pod{
+		pod("current", "image:v1"),
+		draining,
+		pod("old-1", "image:v0"),
+		pod("unannotated", ""),
+		pod("old-2", "image:v0"),
+	}
+
+	selected := selectStaleImagePods(pods, "image:v1", 2)
+	require.Equal(t, []string{"old-1", "unannotated"}, []string{selected[0].Name, selected[1].Name})
+	require.Len(t, selected, 2, "one sweep moves at most limit pods")
+	require.Len(t, selectStaleImagePods(pods, "image:v1", 10), 3, "a pod already draining is left to finish")
+}

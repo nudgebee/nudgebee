@@ -19,11 +19,11 @@ export const META_STATE_KEY: Record<string, string[]> = {
 };
 
 const NATIVE_STATE_OPTIONS: Record<string, string[]> = {
-  AmazonEC2: ['running', 'stopped', 'terminated', 'shutting-down', 'pending'],
+  AmazonEC2: ['running', 'stopped', 'terminated', 'shutting-down', 'pending', 'stopping'],
   AmazonRDS: ['available', 'deleting', 'backing-up', 'modifying', 'configuring-enhanced-monitoring', 'inaccessible-encryption-credentials'],
-  'Compute Engine': ['RUNNING', 'TERMINATED', 'STOPPING', 'STAGING'],
+  'Compute Engine': ['PROVISIONING', 'STAGING', 'RUNNING', 'STOPPING', 'STOPPED', 'SUSPENDING', 'SUSPENDED', 'REPAIRING', 'TERMINATED'],
   'Cloud SQL': ['RUNNABLE', 'STOPPED'],
-  'microsoft.compute/virtualmachines': ['running', 'deallocated', 'stopped'],
+  'microsoft.compute/virtualmachines': ['running', 'starting', 'stopping', 'stopped', 'deallocating', 'deallocated', 'unknown'],
   'microsoft.sql/servers': ['Online', 'Paused'],
   'microsoft.sql/managedinstances': ['Ready', 'Stopped', 'Stopping', 'Starting', 'Provisioning'],
   'microsoft.dbforpostgresql/flexibleservers': ['Ready'],
@@ -83,6 +83,52 @@ export function getInstanceState(serviceName: string | undefined, meta: any): st
 }
 
 /**
+ * Maps a Summary donut/legend category (ClusterSummary in ec2/Summary.tsx) back to the
+ * native state value a service's resources actually store, so clicking a category can
+ * deep-link into the Instances tab with that state pre-filtered. Every category maps to
+ * exactly one native value (AWS keeps its own Pending/Running/.../Terminated bucket names;
+ * GCP and Azure render their own native-state categories directly — see NATIVE_STATE_OPTIONS
+ * above for the full list per service). A category with no native equivalent at all (e.g.
+ * AWS's "Shutting Down" on a provider that doesn't have one) is simply absent, and
+ * navigation falls back to unfiltered.
+ */
+const NORMALIZED_CATEGORY_TO_NATIVE_STATE: Record<string, Record<string, string>> = {
+  AmazonEC2: {
+    Pending: 'pending',
+    Running: 'running',
+    Stopping: 'stopping',
+    Stopped: 'stopped',
+    'Shutting Down': 'shutting-down',
+    Terminated: 'terminated',
+  },
+  'Compute Engine': {
+    Provisioning: 'PROVISIONING',
+    Staging: 'STAGING',
+    Running: 'RUNNING',
+    Stopping: 'STOPPING',
+    Stopped: 'STOPPED',
+    Suspending: 'SUSPENDING',
+    Suspended: 'SUSPENDED',
+    Repairing: 'REPAIRING',
+    Terminated: 'TERMINATED',
+  },
+  'microsoft.compute/virtualmachines': {
+    Running: 'running',
+    Starting: 'starting',
+    Stopping: 'stopping',
+    Stopped: 'stopped',
+    Deallocating: 'deallocating',
+    Deallocated: 'deallocated',
+    Unknown: 'unknown',
+  },
+};
+
+export function getNativeStateForCategory(serviceName: string | undefined, category: string): string | undefined {
+  if (!serviceName) return undefined;
+  return NORMALIZED_CATEGORY_TO_NATIVE_STATE[serviceName]?.[category];
+}
+
+/**
  * Build the JSON blob for RPC `meta: { _contains: <json> }`, nested per service.
  * Example: AmazonEC2 + "running" → `{"State":{"Name":"running"}}`.
  */
@@ -110,8 +156,11 @@ export function buildStateApiParams(serviceName: string | undefined, selected: s
   }
   if (hasNativeStates(serviceName)) {
     const metaFilter = buildStateFilter(serviceName, selected);
+    if (!metaFilter) {
+      return { status: ['Active', 'Inactive'] };
+    }
     // Native state match — also include Inactive records so terminated/stopped appear.
-    return { metaStateFilter: metaFilter || undefined, status: ['Active', 'Inactive'] };
+    return { metaStateFilter: metaFilter, status: ['Active', 'Inactive'] };
   }
   return { status: selected };
 }

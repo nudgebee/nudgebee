@@ -32,6 +32,10 @@ type LogQueryDetails struct {
 	// they are only in AggregationsRaw. Counts that fit but matched nothing leave it
 	// unset: an empty Series is then the answer, not a sign of an unsupported shape.
 	CountsUnfit bool
+	// TimedOut is set when the provider stopped the search at its time budget
+	// (Elasticsearch timed_out: true), so lines and counts are incomplete. The
+	// hosted Elasticsearch log search fails on it rather than return this.
+	TimedOut bool
 	// GroupsOmitted is set when a grouping level left groups out (an Elasticsearch
 	// terms aggregation with sum_other_doc_count > 0), so Series is not every group.
 	GroupsOmitted bool
@@ -119,6 +123,7 @@ func esLogQueryDetails(rawJSON []byte, aggsDef map[string]any, size any, endMill
 			Hits  []json.RawMessage `json:"hits"`
 		} `json:"hits"`
 		Aggregations json.RawMessage `json:"aggregations"`
+		TimedOut     bool            `json:"timed_out"`
 	}
 	details := LogQueryDetails{NoLines: esSizeIsZero(size)}
 	if err := json.Unmarshal(rawJSON, &probe); err != nil {
@@ -126,6 +131,7 @@ func esLogQueryDetails(rawJSON []byte, aggsDef map[string]any, size any, endMill
 	}
 
 	details.Returned = int64(len(probe.Hits.Hits))
+	details.TimedOut = probe.TimedOut
 	if total, relation, ok := parseESHitsTotal(probe.Hits.Total); ok {
 		details.Total = &total
 		details.TotalRelation = relation

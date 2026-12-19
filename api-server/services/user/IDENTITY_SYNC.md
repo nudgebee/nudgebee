@@ -107,8 +107,23 @@ The sync is otherwise upsert-only; reconciliation removes what disappeared, safe
   **manual mapping self-restores** (auto/email rows just re-match).
 
 **Safety guards:** a transient fetch failure (timeout) skips reconcile for that
-integration; a transient enumeration error skips the disabled sweep — neither can wipe
-valid data.
+integration; an incomplete listing (`core.ErrIncompleteUserList`) upserts the users it
+got but skips reconcile; a transient enumeration error skips the disabled sweep — none
+can wipe valid data. A listing is incomplete when:
+
+- a pagination safety cap is hit (Slack, Jira, GitLab, ServiceNow), or PagerDuty's
+  10,000-record pagination limit is reached;
+- a configured GitLab group returns 404;
+- a GitHub repository's collaborators were refused to the token (ticket-server stores
+  it with `users_unreadable: true`);
+- the source is Jira Server/Data Center, always: its `user/search` stops at a fixed
+  total (100 users on Jira 10, 1,000 before 8.6.1) and then returns empty pages, so
+  the end of the list can't be recognised. Users removed from a Jira Server/DC
+  instance are therefore never pruned.
+
+ServiceNow applies read ACLs after the page window is taken, so a page can be short
+or empty mid-list; the walk follows the `Link: rel="next"` header rather than
+stopping on a short page.
 
 ## RPC actions (`actions_user.go` + `app/src/lib/actions.yaml`)
 

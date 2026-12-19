@@ -479,9 +479,10 @@ func (s *Service) AggregateExecutions(ctx *security.RequestContext, req model.Ag
 
 	// A user filtering to COMPLETED genuinely has no failures in view, so there
 	// is nothing to rank.
-	failedStatuses := intersectStatuses(req.Statuses, model.FailedExecutionStatuses)
+	failedStatuses := leaderboardStatuses(req.Statuses)
 	if len(failedStatuses) > 0 {
-		topFailed, approximate, err := s.topFailedAutomations(ctx, tenantID, req.ExecutionDashboardFilter, failedStatuses, response.Failed, topFailedLimit)
+		failedOnly := response.Failed - response.TimedOut - response.Terminated
+		topFailed, approximate, err := s.topFailedAutomations(ctx, tenantID, req.ExecutionDashboardFilter, failedStatuses, failedOnly, topFailedLimit)
 		if err != nil {
 			slog.Warn("failed to build most-failed leaderboard", "error", err)
 		} else {
@@ -491,6 +492,12 @@ func (s *Service) AggregateExecutions(ctx *security.RequestContext, req model.Ag
 	}
 
 	return response, nil
+}
+
+// leaderboardStatuses is what "Where the failures are" ranks: the FAILED status
+// alone, the runs the Failed tile and the Status = Failed filter show (#41481).
+func leaderboardStatuses(userStatuses []model.WorkflowExecutionStatus) []model.WorkflowExecutionStatus {
+	return intersectStatuses(userStatuses, []model.WorkflowExecutionStatus{model.WorkflowExecutionStatusFailed})
 }
 
 // executionStatusCounts fills the aggregate's per-status counts. `count` runs

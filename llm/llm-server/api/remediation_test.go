@@ -419,6 +419,23 @@ func TestNormalizePlan_StripsVerifyAndRollbackFromCommandlessAction(t *testing.T
 	assert.Empty(t, plan.Actions[0].RollbackCommand)
 }
 
+// A step with a command is run, so it carries no required_change: the tab and the pick read a required_change as a
+// change to make in source, and showed the command as a pull request with no repository (#42889, plan from dev).
+func TestNormalizePlan_CommandStepDropsRequiredChange(t *testing.T) {
+	plan := RemediationPlan{Actions: []RemediationAction{
+		{Action: "patch-configmap", Kind: "fix", Confidence: 80,
+			ExecuteCommand: `kubectl patch configmap shipping-quotes-config -n demo --type merge -p '{"data":{"LISTEN_PORT":"8080"}}'`,
+			RequiredChange: &RequiredChange{Where: "deployment_source", Target: "ConfigMap shipping-quotes-config", Change: "LISTEN_PORT 9090 -> 8080"}},
+	}}
+
+	notes := normalizePlan(&plan, nil, nil)
+
+	require.Len(t, plan.Actions, 1)
+	assert.Nil(t, plan.Actions[0].RequiredChange)
+	assert.Equal(t, pickKindRun, pickMode(plan.Actions[0]))
+	assert.Contains(t, notes, planValidationNote{Action: "patch-configmap", Rule: "required_change_on_command_step", Detail: "LISTEN_PORT 9090 -> 8080"})
+}
+
 // Removing the cause outranks restoring service, however reliable the latter is. The prompt asks for
 // this and the model sorts by confidence instead, so the server decides the order.
 func TestNormalizePlan_OrdersFixesBeforeMitigations(t *testing.T) {
@@ -1080,7 +1097,7 @@ func newRunFixture(t *testing.T) *runFixture {
 	t.Helper()
 	db := remediationScratchDB(t, "run_api", `CREATE TABLE event_resolution (LIKE public.event_resolution INCLUDING ALL);
 		CREATE TABLE event_log_analysis (LIKE public.event_log_analysis INCLUDING ALL);
-		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL);
+		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, finding_type text);
 		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, cloud_provider text, account_name text, tenant uuid);
 		CREATE TABLE agent (cloud_account_id uuid, type text, status text)`)
 	f := &runFixture{t: t, db: db, account: uuid.NewString(), event: uuid.NewString(), relay: &runRelay{}}
@@ -1905,7 +1922,7 @@ const testPlanJSON = `{"root_cause":"512Mi limit","summary":"Raise the memory li
 func newFollowupFixture(t *testing.T) *followupFixture {
 	t.Helper()
 	db := remediationScratchDB(t, "followup", `CREATE TABLE event_resolution (LIKE public.event_resolution INCLUDING ALL);
-		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, fingerprint text, tenant text NOT NULL DEFAULT 'tenant-1');
+		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, fingerprint text, tenant text NOT NULL DEFAULT 'tenant-1', finding_type text);
 		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant text);
 		CREATE TABLE feature_flag (feature_id text, tenant_id text, account_id uuid, status text);
 		CREATE TABLE llm_watch_tasks (id uuid PRIMARY KEY, account_id uuid NOT NULL, status text NOT NULL,
@@ -2691,7 +2708,7 @@ type slackFixture struct {
 func newSlackFixture(t *testing.T) *slackFixture {
 	t.Helper()
 	db := remediationScratchDB(t, "slack", `CREATE TABLE event_resolution (LIKE public.event_resolution INCLUDING ALL);
-		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, fingerprint text);
+		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, fingerprint text, finding_type text);
 		CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant uuid)`)
 	f := &slackFixture{t: t, db: db, account: uuid.NewString(), event: uuid.NewString(), tenant: uuid.NewString()}
 	_, err := db.Exec(`INSERT INTO cloud_accounts VALUES ($1, $2)`, f.account, f.tenant)
@@ -3388,4 +3405,22 @@ func TestMarkedFixedAfterMergeIsJudgedFromTheMerge(t *testing.T) {
 	code, _ = other.decideStep(RemediationSlotManual, "")
 	require.Equal(t, http.StatusOK, code)
 	assert.Nil(t, other.rows()[0]["settled_at"], "no merged pull request: judged from when it was marked done")
+}
+
+// A read-only tenant's Remediation Run refuses execute and rollback; recording a
+// manual step, declining and verify checks still work, and other tenants are unchanged.
+func TestRemediationReadOnlyRejection(t *testing.T) {
+	security.SetTenantIdCacheForTest("acc-read-only", "tenant-read-only")
+	security.SetTenantIdCacheForTest("acc-normal", "tenant-normal")
+	restore := core.SetTenantReadOnlyLookup(func(tenantID string) (bool, error) { return tenantID == "tenant-read-only", nil })
+	t.Cleanup(restore)
+	ctx := security.NewRequestContextForSuperAdmin()
+
+	for _, slot := range []string{"", RemediationSlotExecute, RemediationSlotRollback} {
+		assert.Contains(t, remediationReadOnlyRejection(ctx, slot, "acc-read-only"), "read-only for this workspace", slot)
+		assert.Empty(t, remediationReadOnlyRejection(ctx, slot, "acc-normal"), slot)
+	}
+	for _, slot := range []string{RemediationSlotManual, RemediationSlotDecline, RemediationSlotVerify} {
+		assert.Empty(t, remediationReadOnlyRejection(ctx, slot, "acc-read-only"), slot)
+	}
 }

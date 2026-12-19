@@ -70,12 +70,6 @@ export function getBudgetExpectedMonthlyExpense(base: number, startDate?: Date, 
   return (base * endDateOfCurrentMonth.getDate()) / dateDiff.days;
 }
 
-export function getExpectedYearlyExpense(mtd = 0, ytd = 0): number {
-  const d = new Date();
-  const currentMonth = d.getMonth() + 1;
-  return getBudgetExpectedMonthlyExpense(mtd) * (12 - currentMonth) + ytd;
-}
-
 export function getRecommendationExpectedYearlySaving(base: number): number {
   if (!base) {
     return 0;

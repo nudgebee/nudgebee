@@ -58,6 +58,8 @@ type GroupRow struct {
 	CacheHitRatePct   float64 `json:"cache_hit_rate_pct"`
 	AvgLatencySeconds float64 `json:"avg_latency_seconds"`
 	CacheSavingsUsd   float64 `json:"cache_savings_usd"`
+	// UnpricedRequests counts requests stored at $0 with tokens: the model had no price (or a 0 seed row).
+	UnpricedRequests int64 `json:"unpriced_requests"`
 }
 
 // TimeSeriesRow is one point of the overall time series.
@@ -66,7 +68,10 @@ type TimeSeriesRow struct {
 	Key      string    `json:"key"` // "overall" for now
 	CostUsd  float64   `json:"cost_usd"`
 	Requests int64     `json:"requests"`
-	Tokens   int64     `json:"tokens"`
+	Tokens   int64     `json:"tokens"` // input + output
+	// Split of Tokens, so the over-time chart can stack input vs output (#40390).
+	InputTokens  int64 `json:"input_tokens"`
+	OutputTokens int64 `json:"output_tokens"`
 }
 
 // TimeSeries mirrors llm-server's shape (a map keyed by dimension).
@@ -205,6 +210,7 @@ type pmRow struct {
 	LatencySum int64   `db:"latency_ms_sum"`
 	Cost       float64 `db:"cost_usd"`
 	Savings    float64 `db:"cache_savings_usd"`
+	Unpriced   int64   `db:"unpriced_requests"`
 }
 
 type tsRow struct {
@@ -249,7 +255,8 @@ func Aggregate(ctx context.Context, db *common.DatabaseManager, req Request) (*M
 		       COALESCE(sum(cache_write_tokens),0) AS cache_write_tokens,
 		       COALESCE(sum(latency_ms),0) AS latency_ms_sum,
 		       COALESCE(sum(cost_usd),0) AS cost_usd,
-		       COALESCE(sum(cache_savings_usd),0) AS cache_savings_usd
+		       COALESCE(sum(cache_savings_usd),0) AS cache_savings_usd,
+		       count(*) FILTER (WHERE cost_usd = 0 AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens > 0) AS unpriced_requests
 		FROM llm_gateway_usage
 		WHERE ` + aggWindow + `
 		GROUP BY provider, model`
@@ -315,6 +322,7 @@ func rollUp(m *Metrics, pm []pmRow) {
 			}
 			g.CostUsd += r.Cost
 			g.CacheSavingsUsd += r.Savings
+			g.UnpricedRequests += r.Unpriced
 			g.Requests += r.Requests
 			g.InputTokens += r.Input
 			g.OutputTokens += r.Output
@@ -989,6 +997,11 @@ func timeSeries(db *common.DatabaseManager, req Request) (*TimeSeries, error) {
 	if err := db.QueryAndScan(&rows, q, req.aggArgs()...); err != nil {
 		return nil, fmt.Errorf("usage: time-series aggregation: %w", err)
 	}
+	return &TimeSeries{Granularity: trunc, ByDimension: map[string][]TimeSeriesRow{"overall": foldTimeSeries(rows)}}, nil
+}
+
+// foldTimeSeries merges the aggregated rows into one point per bucket, in query order.
+func foldTimeSeries(rows []tsRow) []TimeSeriesRow {
 	byBucket := map[time.Time]*TimeSeriesRow{}
 	var order []time.Time
 	for _, r := range rows {
@@ -999,6 +1012,8 @@ func timeSeries(db *common.DatabaseManager, req Request) (*TimeSeries, error) {
 			order = append(order, r.Bucket)
 		}
 		b.Requests += r.Requests
+		b.InputTokens += r.Input
+		b.OutputTokens += r.Output
 		b.Tokens += r.Input + r.Output
 		b.CostUsd += r.Cost
 	}
@@ -1006,5 +1021,5 @@ func timeSeries(db *common.DatabaseManager, req Request) (*TimeSeries, error) {
 	for _, t := range order {
 		out = append(out, *byBucket[t])
 	}
-	return &TimeSeries{Granularity: trunc, ByDimension: map[string][]TimeSeriesRow{"overall": out}}, nil
+	return out
 }

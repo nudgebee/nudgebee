@@ -9,7 +9,6 @@ jest.mock('@lib/UserService', () => ({
   listUserTenantRoles: jest.fn(),
   updateTenantUser: jest.fn(),
   getTenantIdByName: jest.fn(),
-  resolveUserCustomPermissions: jest.fn(async () => ({ permissions: [], enabled: false })),
 }));
 jest.mock('@lib/authHooks', () => ({
   enrichAuthToken: jest.fn(),
@@ -63,7 +62,6 @@ describe('NextAuth jwt: workspace switch', () => {
   it('switches the signed-in user to a workspace they belong to', async () => {
     const token = await jwt({ token: signedIn(), trigger: 'update', session: { tenantId: 't2', user: { email: 'ada@example.com' } } });
     expect(token.tenant).toEqual({ id: 't2', name: 'Other' });
-    expect(token.roles).toEqual(['tenant_admin']);
   });
 
   it('stays put when the token carries no email, whatever the payload says', async () => {
@@ -79,7 +77,46 @@ describe('NextAuth jwt: workspace switch', () => {
     (updateTenantUser as jest.Mock).mockResolvedValue({ data: { data: { users_update_default_tenant: { updated: 0 } } } });
     const token = await jwt({ token: signedIn(), trigger: 'update', session: { tenantId: 't2', user: { email: 'eve@example.com' } } });
     expect(token.tenant).toEqual({ id: 't1', name: 'Home' });
-    expect(token.roles).toEqual(['tenant_admin']);
+  });
+
+  describe('Audit Log entry (#43412)', () => {
+    const fromTenant = { id: 't1', name: 'Home' };
+
+    it('records a completed switch', async () => {
+      await jwt({ token: signedIn(), trigger: 'update', session: { tenantId: 't2' } });
+      expect(recordTenantSwitchAudit).toHaveBeenCalledTimes(1);
+      expect(recordTenantSwitchAudit).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'SUCCESS', userId: 'u1', email: 'ada@example.com', fromTenant, toTenant: { id: 't2', name: 'Other' } })
+      );
+    });
+
+    it('records a refused switch into a workspace the user does not belong to', async () => {
+      (listUserTenantRoles as jest.Mock).mockResolvedValue({ tenantName: 'Other', data: [] });
+      (updateTenantUser as jest.Mock).mockResolvedValue({ data: { data: { users_update_default_tenant: { updated: 0 } } } });
+      await jwt({ token: signedIn(), trigger: 'update', session: { tenantId: 't2' } });
+      expect(recordTenantSwitchAudit).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'FAILURE', reason: 'not_a_member', fromTenant, toTenant: { id: 't2', name: 'Other' } })
+      );
+    });
+
+    it('records a refused switch to a workspace name the user cannot see', async () => {
+      (getTenantIdByName as jest.Mock).mockResolvedValue(null);
+      await jwt({ token: signedIn(), trigger: 'update', session: { tenantName: 'Secret' } });
+      expect(recordTenantSwitchAudit).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'FAILURE', reason: 'tenant_not_accessible', fromTenant, toTenant: { name: 'Secret' } })
+      );
+    });
+
+    it('records a switch abandoned because the role lookup failed', async () => {
+      (listUserTenantRoles as jest.Mock).mockResolvedValue({ errored: true, data: [] });
+      await jwt({ token: signedIn(), trigger: 'update', session: { tenantId: 't2' } });
+      expect(recordTenantSwitchAudit).toHaveBeenCalledWith(expect.objectContaining({ status: 'FAILURE', reason: 'role_lookup_failed' }));
+    });
+
+    it('records nothing when the session is refreshed for the tenant it is already in', async () => {
+      await jwt({ token: signedIn(), trigger: 'update', session: { tenantId: 't1' } });
+      expect(recordTenantSwitchAudit).not.toHaveBeenCalled();
+    });
   });
 
   describe('Audit Log entry (#43412)', () => {

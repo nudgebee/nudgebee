@@ -236,6 +236,10 @@ func (s *Service) validateTaskTypes(ctx *security.RequestContext, accountID stri
 				if err := taskImpl.InputSchema().Validate(task.Params); err != nil {
 					return common.ErrorBadRequest(fmt.Sprintf("task '%s' parameters validation failed: %v", task.ID, err))
 				}
+				// Before anything below looks up an account the step names.
+				if err := validateStepAccountParams(ctx, accountID, task, taskImpl.InputSchema()); err != nil {
+					return err
+				}
 
 				// Specific validation for core.call-workflow
 				if task.Type == "core.call-workflow" {
@@ -332,7 +336,7 @@ func (s *Service) validateTaskTypes(ctx *security.RequestContext, accountID stri
 					}
 
 					if prop.Type == types.PropertyTypeAccount {
-						if err := cloud.ValidateAccount(ctx, strVal); err != nil {
+						if err := validateAccount(ctx, strVal); err != nil {
 							return common.ErrorBadRequest(fmt.Sprintf("task '%s' parameter '%s' validation failed: %v", task.ID, paramName, err))
 						}
 					}
@@ -394,6 +398,30 @@ func (s *Service) validateTaskTypes(ctx *security.RequestContext, accountID stri
 	}
 
 	return validateRecursive(wf.Definition.Tasks)
+}
+
+// validateAccount is a variable so tests can check a step's account without a database.
+var validateAccount = cloud.ValidateAccount
+
+// validateStepAccountParams refuses a step whose account-typed parameter names
+// an account, other than the workflow's own (which the action already
+// authorized), that the caller cannot read: a built-in role with Read there or
+// a workflows grant on it, as for AI steps and listened-to accounts. Templated
+// values resolve at run time, where every step is authorized again.
+func validateStepAccountParams(ctx *security.RequestContext, workflowAccountID string, task model.Task, schema *types.Schema) error {
+	for paramName, prop := range schema.Properties {
+		if prop.Type != types.PropertyTypeAccount {
+			continue
+		}
+		target, _ := task.Params[paramName].(string)
+		if target == "" || target == workflowAccountID || isTemplated(target) {
+			continue
+		}
+		if !ctx.GetSecurityContext().CanReadAccountData(target, workflowsModule) {
+			return common.ErrorBadRequest(fmt.Sprintf("task '%s' parameter '%s' names account '%s', which is not accessible", task.ID, paramName, target))
+		}
+	}
+	return nil
 }
 
 // triggerInternalNameCanonical returns Internal.Name with any legacy
@@ -1075,7 +1103,7 @@ func (s *Service) resolveLiveExecution(ctx context.Context, id string) (model.Wo
 	liveVersion, err := s.store.GetLiveWorkflowVersion(ctx, id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return model.WorkflowDefinition{}, nil, fmt.Errorf("workflow %s has no live version", id)
+			return model.WorkflowDefinition{}, nil, fmt.Errorf("workflow %s %w", id, model.ErrNoLiveVersion)
 		}
 		return model.WorkflowDefinition{}, nil, fmt.Errorf("failed to load live workflow version for %s: %w", id, err)
 	}
@@ -1083,6 +1111,26 @@ func (s *Service) resolveLiveExecution(ctx context.Context, id string) (model.Wo
 }
 
 func (s *Service) ExecuteWorkflow(ctx *security.RequestContext, accountId, id string, triggerType model.WorkflowTrigger, inputs map[string]any) (string, error) {
+	return s.executeLiveWorkflow(ctx, accountId, id, triggerType, inputs, "")
+}
+
+// StartTriggeredWorkflow is ExecuteWorkflow for triggers that retry a start or
+// may see the same message twice (event and optimization triggers). startID
+// becomes the Temporal workflow ID, so a second start with the same ID — while
+// the first run is open, or after it closed within the namespace retention —
+// fails with *serviceerror.WorkflowExecutionAlreadyStarted instead of starting
+// another run.
+func (s *Service) StartTriggeredWorkflow(ctx *security.RequestContext, accountId, id string, triggerType model.WorkflowTrigger, inputs map[string]any, startID string) (string, error) {
+	if startID == "" {
+		return "", errors.New("start id is required")
+	}
+	return s.executeLiveWorkflow(ctx, accountId, id, triggerType, inputs, startID)
+}
+
+// executeLiveWorkflow runs the workflow's live version. startID, when set, is
+// the Temporal workflow ID and makes the start idempotent (see
+// StartTriggeredWorkflow); empty means a fresh ID per run.
+func (s *Service) executeLiveWorkflow(ctx *security.RequestContext, accountId, id string, triggerType model.WorkflowTrigger, inputs map[string]any, startID string) (string, error) {
 	if !ctx.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeCreate) &&
 		!canRunWorkflows(ctx.GetSecurityContext(), accountId) {
 		return "", common.ErrorUnauthorized("account not accessible")
@@ -1119,7 +1167,7 @@ func (s *Service) ExecuteWorkflow(ctx *security.RequestContext, accountId, id st
 	// the draft (workflows.definition). CreateWorkflow auto-publishes v1 and
 	// sets it live, so a missing pointer is a defensive error.
 	if wf.LiveVersionID == nil || *wf.LiveVersionID == "" {
-		return "", fmt.Errorf("workflow %s has no live version", id)
+		return "", fmt.Errorf("workflow %s %w", id, model.ErrNoLiveVersion)
 	}
 	execDef, memo, err := s.resolveLiveExecution(ctx.GetContext(), id)
 	if err != nil {
@@ -1142,7 +1190,7 @@ func (s *Service) ExecuteWorkflow(ctx *security.RequestContext, accountId, id st
 		}
 	}
 
-	return s.runWorkflow(ctx, accountId, id, wf, memo, triggerType, inputs)
+	return s.runWorkflow(ctx, accountId, id, wf, memo, triggerType, inputs, startID)
 }
 
 // TriggerWorkflowFromDraft runs the workflow's current on-screen draft definition
@@ -1186,7 +1234,7 @@ func (s *Service) TriggerWorkflowFromDraft(ctx *security.RequestContext, account
 
 	// wf.Definition is the current draft as loaded by Find — run it as-is.
 	memo := map[string]any{model.MemoWorkflowIsDraftRun: true}
-	return s.runWorkflow(ctx, accountId, id, wf, memo, model.WorkflowTriggerManual, inputs)
+	return s.runWorkflow(ctx, accountId, id, wf, memo, model.WorkflowTriggerManual, inputs, "")
 }
 
 // runWorkflow is the shared tail of ExecuteWorkflow and TriggerWorkflowFromDraft.
@@ -1195,16 +1243,21 @@ func (s *Service) TriggerWorkflowFromDraft(ctx *security.RequestContext, account
 // Temporal Memo (version linkage, or the draft-run marker). This function kicks
 // off the Temporal workflow; Temporal records wf (incl. its definition) in history,
 // which is the canonical record of what ran. Callers own status checks.
-func (s *Service) runWorkflow(ctx *security.RequestContext, accountId, id string, wf *model.Workflow, memo map[string]any, triggerType model.WorkflowTrigger, inputs map[string]any) (string, error) {
+// startID, when set, is used as the Temporal workflow ID and the start refuses
+// a duplicate (see StartTriggeredWorkflow).
+func (s *Service) runWorkflow(ctx *security.RequestContext, accountId, id string, wf *model.Workflow, memo map[string]any, triggerType model.WorkflowTrigger, inputs map[string]any, startID string) (string, error) {
 	// 1. Validate provided inputs against workflow definition
 	if err := s.validateWorkflowInputs(wf.Definition.Inputs, inputs); err != nil {
 		return "", err // Return validation error
 	}
 
 	var runWorkflowID string
-	if triggerType != model.WorkflowTriggerSchedule {
+	switch {
+	case startID != "":
+		runWorkflowID = startID
+	case triggerType != model.WorkflowTriggerSchedule:
 		runWorkflowID = uuid.New().String()
-	} else {
+	default:
 		runWorkflowID = id
 	}
 
@@ -1300,6 +1353,15 @@ func (s *Service) runWorkflow(ctx *security.RequestContext, accountId, id string
 		TypedSearchAttributes:    model.ToTypedSearchAttributes(searchAttributes),
 		Memo:                     memo,
 		WorkflowExecutionTimeout: workflowTimeout,
+	}
+	if startID != "" {
+		// Refuse a second run under the same ID whether the first is still
+		// running (conflict policy) or already closed (reuse policy), and
+		// return the error: by default the SDK swallows it and hands back
+		// the existing run, which would hide the duplicate from the caller.
+		options.WorkflowIDReusePolicy = enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE
+		options.WorkflowIDConflictPolicy = enums.WORKFLOW_ID_CONFLICT_POLICY_FAIL
+		options.WorkflowExecutionErrorWhenAlreadyStarted = true
 	}
 
 	for key, value := range inputs {
@@ -1705,18 +1767,25 @@ func (s *Service) DryRunWorkflow(ctx *security.RequestContext, accountId string,
 		WorkflowExecutionTimeout: workflowTimeout,
 	}
 
+	sourceID, sourceName := s.dryRunSource(ctx, accountId, request.WorkflowID)
+	name := request.Name
+	if strings.TrimSpace(name) == "" {
+		name = sourceName
+	}
 	wf := model.Workflow{
 		ID:                       runWorkflowID,
 		TenantID:                 ctx.GetSecurityContext().GetTenantId(),
 		AccountID:                accountId,
 		Definition:               request.Definition,
 		DryRun:                   true,
-		Name:                     dryRunWorkflowName(request.Name),
+		Name:                     dryRunWorkflowName(name),
+		SourceWorkflowID:         sourceID,
 		CreatedBy:                ctx.GetSecurityContext().GetUserId(),
 		UpdatedBy:                ctx.GetSecurityContext().GetUserId(),
 		RestrictToAccountConfigs: !ctx.GetSecurityContext().HasTenantAccess(security.SecurityAccessTypeRead),
 		PrincipalUserID:          ctx.GetSecurityContext().GetUserId(),
 	}
+	setTriggeredByUser(&wf, ctx.GetSecurityContext().GetUserId())
 
 	run, err := s.temporalClient.ExecuteWorkflow(context.Background(), options, s.workflowExecutor.ExecuteWorkflowInternal, &wf, request.Inputs)
 	if err != nil {
@@ -1980,18 +2049,25 @@ func (s *Service) DryRunWorkflowAsync(ctx *security.RequestContext, accountId st
 		WorkflowExecutionTimeout: workflowTimeout,
 	}
 
+	sourceID, sourceName := s.dryRunSource(ctx, accountId, request.WorkflowID)
+	name := request.Name
+	if strings.TrimSpace(name) == "" {
+		name = sourceName
+	}
 	wf := model.Workflow{
 		ID:                       runWorkflowID,
 		TenantID:                 ctx.GetSecurityContext().GetTenantId(),
 		AccountID:                accountId,
 		Definition:               request.Definition,
 		DryRun:                   true,
-		Name:                     dryRunWorkflowName(request.Name),
+		Name:                     dryRunWorkflowName(name),
+		SourceWorkflowID:         sourceID,
 		CreatedBy:                ctx.GetSecurityContext().GetUserId(),
 		UpdatedBy:                ctx.GetSecurityContext().GetUserId(),
 		RestrictToAccountConfigs: !ctx.GetSecurityContext().HasTenantAccess(security.SecurityAccessTypeRead),
 		PrincipalUserID:          ctx.GetSecurityContext().GetUserId(),
 	}
+	setTriggeredByUser(&wf, ctx.GetSecurityContext().GetUserId())
 
 	run, err := s.temporalClient.ExecuteWorkflow(context.Background(), options, s.workflowExecutor.ExecuteWorkflowInternal, &wf, request.Inputs)
 	if err != nil {
@@ -2001,13 +2077,27 @@ func (s *Service) DryRunWorkflowAsync(ctx *security.RequestContext, accountId st
 	return runWorkflowID, run.GetRunID(), nil
 }
 
+// dryRunSource returns the saved automation a dry run names, and its name, when
+// it exists in the account; "" otherwise, so a stale or foreign id is never linked.
+func (s *Service) dryRunSource(ctx *security.RequestContext, accountId, workflowID string) (string, string) {
+	if workflowID == "" {
+		return "", ""
+	}
+	wf, err := s.store.Find(ctx.GetContext(), ctx.GetSecurityContext().GetTenantId(), accountId, workflowID)
+	if err != nil || wf == nil {
+		ctx.GetLogger().Warn("dry run names an automation that was not found; treating it as unsaved", "workflow_id", workflowID, "error", err)
+		return "", ""
+	}
+	return wf.ID, wf.Name
+}
+
 // dryRunWorkflowName uses the supplied automation name, falling back to a
-// synthetic timestamped placeholder when empty.
+// readable placeholder when empty.
 func dryRunWorkflowName(name string) string {
 	if strings.TrimSpace(name) != "" {
 		return name
 	}
-	return "dry-run-" + time.Now().Format(time.RFC3339)
+	return "Untitled automation"
 }
 
 // escapeTemporalString escapes a value for a single-quoted string literal in a
@@ -2885,7 +2975,9 @@ func (s *Service) DeleteWorkflow(ctx *security.RequestContext, accountId, id str
 			if err != nil {
 				// Log the error but continue with other terminations
 				fmt.Printf("Failed to terminate workflow execution %s (run %s): %v\n", exec.TemporalWorkflowID, exec.ID, err)
+				continue
 			}
+			tellRunFinished(ctx.GetContext(), wf, exec.ID, model.WorkflowExecutionStatusTerminated, "Workflow deleted by user")
 		}
 	}
 
@@ -3636,7 +3728,7 @@ func (s *Service) completeApprovalTask(ctx *security.RequestContext, token, stat
 			// Slack/email buttons stay clickable after the run ends. Without this the caller
 			// gets "already been processed" — a decision that was never made (#36358).
 			if details.Status != model.WorkflowExecutionStatusRunning {
-				return common.Error{Code: 409, Message: fmt.Sprintf("execution is no longer running (%s); approval cannot be recorded", details.Status)}
+				return common.Error{Code: 409, Reason: ApprovalReasonNotRunning, Message: fmt.Sprintf("execution is no longer running (%s); approval cannot be recorded", details.Status)}
 			}
 
 			var targetTask *model.TaskExecutionDetails
@@ -3712,7 +3804,7 @@ func (s *Service) completeApprovalTask(ctx *security.RequestContext, token, stat
 	if err != nil {
 		var notFound *serviceerror.NotFound
 		if errors.As(err, &notFound) {
-			return common.Error{Code: 409, Message: "approval has already been processed"}
+			return common.Error{Code: 409, Reason: ApprovalReasonGone, Message: "approval has already been processed"}
 		}
 		return err
 	}
@@ -3764,7 +3856,10 @@ func (s *Service) CompleteApprovalTaskFromUI(ctx *security.RequestContext, accou
 		return fmt.Errorf("describe workflow execution: %w", err)
 	}
 	if status := mapTemporalStatusToModelStatus(describeResp.GetWorkflowExecutionInfo().GetStatus()); status != model.WorkflowExecutionStatusRunning {
-		return common.Error{Code: 409, Message: fmt.Sprintf("execution is no longer running (%s); approval cannot be recorded", status)}
+		// A run terminated outside the app never told its automation's agent
+		// that it ended, so its approval still shows; tell it now.
+		s.tellRunEnded(ctx.GetContext(), ctx.GetSecurityContext().GetTenantId(), accountID, workflowID, executionID, status, "")
+		return common.Error{Code: 409, Reason: ApprovalReasonNotRunning, Message: fmt.Sprintf("execution is no longer running (%s); approval cannot be recorded", status)}
 	}
 
 	queryResp, err := s.temporalClient.QueryWorkflow(ctx.GetContext(), temporalID, executionID, "getApprovalToken", taskID)
@@ -3860,7 +3955,7 @@ func (s *Service) CompleteApprovalTaskByToken(ctx *security.RequestContext, toke
 		return common.ErrorNotFound("approval not found")
 	}
 	if runStatus := mapTemporalStatusToModelStatus(info.GetStatus()); runStatus != model.WorkflowExecutionStatusRunning {
-		return common.Error{Code: 409, Message: fmt.Sprintf("execution is no longer running (%s); approval cannot be recorded", runStatus)}
+		return common.Error{Code: 409, Reason: ApprovalReasonNotRunning, Message: fmt.Sprintf("execution is no longer running (%s); approval cannot be recorded", runStatus)}
 	}
 	// The ids were checked, but the task token in front of them is what gets
 	// completed; it must be the one this run is waiting on.
@@ -3939,6 +4034,9 @@ func (s *Service) CancelWorkflowExecution(ctx *security.RequestContext, accountI
 	var terminateErr error
 	if !s.awaitExecutionClosed(stopCtx, temporalId, executionId) {
 		terminateErr = s.temporalClient.TerminateWorkflow(stopCtx, temporalId, executionId, "Canceled by user")
+		if terminateErr == nil {
+			s.tellRunEnded(stopCtx, ctx.GetSecurityContext().GetTenantId(), accountId, workflowId, executionId, model.WorkflowExecutionStatusTerminated, "Canceled by user")
+		}
 	}
 
 	// The listing reads last_execution_status off the workflow row, and a
@@ -4053,6 +4151,12 @@ func (s *Service) PauseWorkflow(ctx *security.RequestContext, accountId, id stri
 		!canRunWorkflows(ctx.GetSecurityContext(), accountId) {
 		return common.ErrorUnauthorized("account not accessible")
 	}
+	// Schedule ids name only the workflow, so it must be found in this tenant
+	// and account before any schedule is touched.
+	wf, err := s.findForStatusChange(ctx, accountId, id)
+	if err != nil {
+		return err
+	}
 
 	// Pause all schedules
 	scheduleClient := s.temporalClient.ScheduleClient()
@@ -4076,7 +4180,7 @@ func (s *Service) PauseWorkflow(ctx *security.RequestContext, accountId, id stri
 		}
 	}
 
-	if err := s.applyStatusToLiveVersion(ctx, accountId, id, model.WorkflowStatusPaused); err != nil {
+	if err := s.applyStatusToLiveVersion(ctx, accountId, id, wf, model.WorkflowStatusPaused); err != nil {
 		return err
 	}
 	emitWorkflowAudit(
@@ -4093,6 +4197,12 @@ func (s *Service) ResumeWorkflow(ctx *security.RequestContext, accountId, id str
 	if !ctx.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeCreate) &&
 		!canRunWorkflows(ctx.GetSecurityContext(), accountId) {
 		return common.ErrorUnauthorized("account not accessible")
+	}
+	// Schedule ids name only the workflow, so it must be found in this tenant
+	// and account before any schedule is touched.
+	wf, err := s.findForStatusChange(ctx, accountId, id)
+	if err != nil {
+		return err
 	}
 
 	// Unpause all schedules
@@ -4116,7 +4226,7 @@ func (s *Service) ResumeWorkflow(ctx *security.RequestContext, accountId, id str
 		}
 	}
 
-	if err := s.applyStatusToLiveVersion(ctx, accountId, id, model.WorkflowStatusActive); err != nil {
+	if err := s.applyStatusToLiveVersion(ctx, accountId, id, wf, model.WorkflowStatusActive); err != nil {
 		return err
 	}
 	emitWorkflowAudit(
@@ -4129,15 +4239,10 @@ func (s *Service) ResumeWorkflow(ctx *security.RequestContext, accountId, id str
 	return nil
 }
 
-// applyStatusToLiveVersion is the canonical "set this workflow's status"
-// helper post-V746. It writes status onto workflows.live_version row and the
-// DAO mirrors it onto workflows.status in the same tx. Falls back to the
-// pre-versioning UpdateWorkflowStatus path when a workflow somehow has no
-// live version (defensive — CreateWorkflow always sets one). Both branches
-// fail fast on missing access checks because callers already validated above.
-func (s *Service) applyStatusToLiveVersion(ctx *security.RequestContext, accountId, id string, status model.WorkflowStatus) error {
-	tenantId := ctx.GetSecurityContext().GetTenantId()
-	wf, err := s.store.Find(ctx.GetContext(), tenantId, accountId, id)
+// findForStatusChange loads the workflow a pause or resume names, scoped to
+// the caller's tenant and accountId.
+func (s *Service) findForStatusChange(ctx *security.RequestContext, accountId, id string) (*model.Workflow, error) {
+	wf, err := s.store.Find(ctx.GetContext(), ctx.GetSecurityContext().GetTenantId(), accountId, id)
 	if err != nil {
 		// Propagate sql.ErrNoRows up so the HTTP handler can return 404 instead
 		// of silently 200ing a pause/resume call on a deleted or wrong-tenant
@@ -4145,10 +4250,22 @@ func (s *Service) applyStatusToLiveVersion(ctx *security.RequestContext, account
 		// for idempotency, but PauseWorkflow / ResumeWorkflow are explicit
 		// state-machine transitions and a missing target is a client error.
 		if errors.Is(err, sql.ErrNoRows) {
-			return sql.ErrNoRows
+			return nil, sql.ErrNoRows
 		}
-		return fmt.Errorf("failed to load workflow for status change: %w", err)
+		return nil, fmt.Errorf("failed to load workflow for status change: %w", err)
 	}
+	return wf, nil
+}
+
+// applyStatusToLiveVersion is the canonical "set this workflow's status"
+// helper post-V746. It writes status onto workflows.live_version row and the
+// DAO mirrors it onto workflows.status in the same tx. Falls back to the
+// pre-versioning UpdateWorkflowStatus path when a workflow somehow has no
+// live version (defensive — CreateWorkflow always sets one). Both branches
+// fail fast on missing access checks because callers already validated above.
+// wf is the row findForStatusChange loaded.
+func (s *Service) applyStatusToLiveVersion(ctx *security.RequestContext, accountId, id string, wf *model.Workflow, status model.WorkflowStatus) error {
+	tenantId := ctx.GetSecurityContext().GetTenantId()
 	if wf.LiveVersionID == nil || *wf.LiveVersionID == "" {
 		return s.store.UpdateWorkflowStatus(ctx.GetContext(), tenantId, accountId, id, ctx.GetSecurityContext().GetUserId(), status)
 	}

@@ -1,0 +1,61 @@
+slug: profile_memory_near_limit
+name: "Capture a Memory Profile When a Pod Nears Its Limit"
+description: "When a pod's memory reaches its limit alert, capture a memory profile from the workload and attach it to the alert, so the investigation can see which code holds the memory. An OOM kill restarts the pod and loses that state, so this runs on the warning before the kill, not on the kill. Profiles each workload once per 6 hours (alerts that fire at the same moment can each take a profile). Picks the tool for the language (pprof for Go, jcmd or async-profiler for Java, py-spy for Python, rbspy for Ruby). For a workload it profiles its oldest pod, which may not be the replica that fired. Starts a short-lived profiler pod on the node, so the run needs change permission."
+category: "kubernetes"
+icon: "analytics"
+status: ACTIVE
+tags:
+  labels:
+    - "profiling"
+    - "memory"
+    - "diagnostic"
+  event_sources:
+    - "prometheus"
+    - "alertmanager"
+  alert_names:
+    - "PodMemoryReachingLimit"
+  subject_types:
+    - "deployment"
+    - "statefulset"
+    - "daemonset"
+    - "pod"
+definition:
+  version: "v1"
+  triggers:
+    - type: "event"
+      params:
+        event_type: ["PodMemoryReachingLimit"]
+        on: "event.created"
+  tasks:
+    # The alert re-fires every few minutes while memory stays high; one profile per
+    # workload per window is what the investigation needs, and each profile starts
+    # a pod on the node.
+    - id: "last_profiled"
+      type: "core.print"
+      params:
+        message: "{{ State['memory_profile_' ~ Inputs.event.cloud_account_id ~ '_' ~ Inputs.event.subject_namespace ~ '_' ~ (Inputs.event.subject_owner or Inputs.event.subject_name)] | default('') }}"
+    # Marked before profiling, not after: a profile that fails (an unsupported
+    # language, a pod that went away) must not be retried on every re-fire.
+    - id: "mark_profiled"
+      type: "core.print"
+      depends_on:
+        - "last_profiled"
+      if: "{{ Tasks['last_profiled'].output.data | trim == '' }}"
+      params:
+        message: "Profiling {{ Inputs.event.subject_namespace }}/{{ Inputs.event.subject_owner or Inputs.event.subject_name }} for event {{ Inputs.event.id }}"
+      set_state:
+        "memory_profile_{{ Inputs.event.cloud_account_id }}_{{ Inputs.event.subject_namespace }}_{{ Inputs.event.subject_owner or Inputs.event.subject_name }}":
+          value: "{{ Inputs.event.id }}"
+          ttl: "6h"
+    - id: "capture_memory_profile"
+      type: "k8s.profile"
+      depends_on:
+        - "mark_profiled"
+      if: "{{ Tasks['last_profiled'].output.data | trim == '' }}"
+      params:
+        namespace: "{{ Inputs.event.subject_namespace }}"
+        kind: "{{ Inputs.event.subject_owner_kind if Inputs.event.subject_owner else 'Pod' }}"
+        pod_name: "{{ Inputs.event.subject_owner or Inputs.event.subject_name }}"
+        profile_type: "memory"
+        event_id: "{{ Inputs.event.id }}"
+  timeout: "15m"

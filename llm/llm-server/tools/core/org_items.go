@@ -498,6 +498,22 @@ func TenantItemVisibilities(q sqlx.Queryer, k OrgItemKind, tenantId, name string
 	return visibilities, nil
 }
 
+// TenantItemAccountIds returns the accounts a selected_accounts item named
+// name (case-insensitive) in tenantId is switched on for. Meaningless unless
+// TenantItemVisibilities already said the item is selected_accounts.
+func TenantItemAccountIds(q sqlx.Queryer, k OrgItemKind, tenantId, name string) ([]string, error) {
+	var ids []string
+	err := sqlx.Select(q, &ids, fmt.Sprintf(`
+		SELECT o.account_id::text FROM %[1]s t
+		JOIN %[2]s o ON o.%[3]s = t.id AND o.enabled
+		WHERE t.type = 'custom' AND t.tenant_id = $1::uuid AND lower(t.name) = lower($2)`,
+		k.Table, k.OverrideTable, k.OverrideCol), tenantId, name)
+	if err != nil {
+		return nil, fmt.Errorf("%s: failed to look up accounts of %s: %w", k.Label, name, err)
+	}
+	return ids, nil
+}
+
 // CheckNotUsedByOrgAgents refuses the change when organisation agents use name:
 // an item they use may not be narrowed, renamed or deleted from under them.
 func CheckNotUsedByOrgAgents(q sqlx.Queryer, k OrgItemKind, tenantId, name string) error {

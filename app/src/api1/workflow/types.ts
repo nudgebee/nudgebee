@@ -297,6 +297,8 @@ export interface WorkflowDryRunRequest {
   definition: WorkflowDefinition;
   inputs?: Record<string, any>;
   name?: string;
+  // the saved automation being dry-run; omitted for an unsaved one
+  workflow_id?: string;
 }
 
 export interface WorkflowDryRunTaskResult {

@@ -73,7 +73,8 @@ func TestListKnowledgebasesForTenantGrants(t *testing.T) {
 		t.Run(tc.caller, func(t *testing.T) {
 			mock := kbGrantMockDB(t)
 			if len(tc.readable) > 0 || tc.readable == nil {
-				q := mock.ExpectQuery(`FROM llm_knowledgebases kb`)
+				// Alert playbook rows are internal state and are never listed.
+				q := mock.ExpectQuery(`(?s)FROM llm_knowledgebases kb.*WHERE kb.tenant_id = \$1 AND kb.kb_type <> 'alert_playbook' AND NOT \(kb.kb_type = 'integration'`)
 				if tc.readable == nil {
 					q.WithArgs(orgTestTenant)
 				} else {

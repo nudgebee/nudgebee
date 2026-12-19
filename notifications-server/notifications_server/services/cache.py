@@ -560,7 +560,7 @@ class Cache:
         with self.redis_client.pipeline() as pipe:
             try:
                 pipe.set(key, json.dumps(images))
-                pipe.expire(key, settings.redis.conversation_cache_expiration_minutes * 60)
+                pipe.expire(key, settings.redis.chat_images_expiration_minutes * 60)
                 pipe.execute()
             except (TypeError, redis.RedisError) as e:
                 LOG.exception(f"Error caching thread images {thread_ts}: {e}")
@@ -723,21 +723,25 @@ class Cache:
     # --- Channel-awareness watched-set mirror -------------------------------
     # Mirror of the enabled rows in messaging_channel_watch, one Redis set per
     # workspace, maintained on every toggle. No TTL: the DB is authoritative and
-    # rebuild_watched_channels reseeds after a Redis flush. Readers must treat
-    # None (Redis unavailable) as "unknown" and fall back to the DB.
+    # server.py re-adds its rows on a timer, which covers a wiped key (it reads as
+    # "not watched") and a toggle that missed Redis. Readers must treat None
+    # (Redis unavailable) as "unknown" and fall back to the DB.
 
     @staticmethod
     def _watched_channels_key(platform, team_id):
         return f"watched_channels:{platform}:{team_id}"
 
     def add_watched_channel(self, platform, team_id, channel_id):
+        return self.add_watched_channels(platform, team_id, [channel_id])
+
+    def add_watched_channels(self, platform, team_id, channel_ids):
         if not self._ensure_connection():
             return False
         try:
-            self.redis_client.sadd(self._watched_channels_key(platform, team_id), channel_id)
+            self.redis_client.sadd(self._watched_channels_key(platform, team_id), *channel_ids)
             return True
         except redis.RedisError as e:
-            LOG.exception(f"Error adding watched channel {channel_id}: {e}")
+            LOG.exception(f"Error adding watched channels {channel_ids}: {e}")
             return False
 
     def remove_watched_channel(self, platform, team_id, channel_id):
@@ -976,19 +980,3 @@ class Cache:
             self.redis_client.delete(f"event_analysis_poll:{event_id}")
         except redis.RedisError as e:
             LOG.exception(f"Error releasing event analysis poller for {event_id}: {e}")
-
-    def rebuild_watched_channels(self, platform, team_id, channel_ids):
-        """Reseed one workspace's mirror from the DB truth (e.g. after a flush)."""
-        if not self._ensure_connection():
-            return False
-        key = self._watched_channels_key(platform, team_id)
-        with self.redis_client.pipeline() as pipe:
-            try:
-                pipe.delete(key)
-                if channel_ids:
-                    pipe.sadd(key, *channel_ids)
-                pipe.execute()
-                return True
-            except redis.RedisError as e:
-                LOG.exception(f"Error rebuilding watched channels for {team_id}: {e}")
-                return False

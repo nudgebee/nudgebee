@@ -53,7 +53,7 @@ def format_highlights(current: Dict[str, int], previous: Dict[str, int]) -> List
         count = current.get(etype, 0)
         if count > 0:
             trend = calculate_trend(count, previous.get(etype, 0))
-            event_texts.append(f"{label}: {count} {trend}")
+            event_texts.append(f"{label}: {count} {trend}".rstrip())
     if event_texts:
         lines.append("• " + ", ".join(event_texts))
     return lines
@@ -73,9 +73,9 @@ def get_gchat_daily_highlight_template(params: DailyRecapParams) -> Dict[str, An
             "pod": current_pod_events.get(act_id, 0),
         }
         prev_events = {
-            "app": previous_app_events.get(act_id, 0),
-            "node": previous_node_events.get(act_id, 0),
-            "pod": previous_pod_events.get(act_id, 0),
+            "app": previous_app_events.get(act_id, 0 if previous_data else None),
+            "node": previous_node_events.get(act_id, 0 if previous_data else None),
+            "pod": previous_pod_events.get(act_id, 0 if previous_data else None),
         }
         lines_.extend(format_highlights(current_events, prev_events))
         lines_.append("-" * 25)

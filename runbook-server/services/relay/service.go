@@ -1,11 +1,12 @@
 package relay
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"nudgebee/runbook/common"
 	"nudgebee/runbook/config"
 	"strings"
@@ -43,6 +44,7 @@ func ExecuteRelay(body ActionExecuteBody) (map[string]any, error) {
 	if body.Timeout > 0 {
 		timeout = body.Timeout
 	}
+	relayRequest.TimeoutSeconds = int(math.Ceil(timeout.Seconds()))
 
 	headers := map[string]string{
 		"Content-Type": "application/json",
@@ -57,7 +59,7 @@ func ExecuteRelay(body ActionExecuteBody) (map[string]any, error) {
 
 	if err != nil {
 		slog.Error("unable to access relay server", "error", err)
-		return data, fmt.Errorf("unable to access relay server %v", err)
+		return data, common.PeerTransportError(context.Background(), "Nudgebee agent", err)
 	}
 
 	defer func() {
@@ -72,7 +74,7 @@ func ExecuteRelay(body ActionExecuteBody) (map[string]any, error) {
 
 	if resp.StatusCode != 200 {
 		slog.Error("failed to fetch data from relay", "status", resp.StatusCode, "data", string(jsonBody))
-		return data, fmt.Errorf("relay error: %s", extractRelayErrorMessage(jsonBody, resp.Status))
+		return data, common.PeerResponseError(context.Background(), "Nudgebee agent", resp.StatusCode, jsonBody)
 	}
 
 	responseData := map[string]any{}
@@ -92,29 +94,4 @@ func ExecuteRelay(body ActionExecuteBody) (map[string]any, error) {
 	}
 
 	return responseData, err
-}
-
-// extractRelayErrorMessage parses the relay's JSON error body to get the human-readable
-// message. The relay uses two formats:
-//
-//	{"errors": [{"code": 400, "message": "agent not connected"}]}
-//	{"error": "some message"}
-//
-// Falls back to the HTTP status string if the body can't be parsed.
-func extractRelayErrorMessage(body []byte, fallback string) string {
-	var envelope struct {
-		Errors []struct {
-			Message string `json:"message"`
-		} `json:"errors"`
-		Error string `json:"error"`
-	}
-	if err := json.Unmarshal(body, &envelope); err == nil {
-		if len(envelope.Errors) > 0 && envelope.Errors[0].Message != "" {
-			return envelope.Errors[0].Message
-		}
-		if envelope.Error != "" {
-			return envelope.Error
-		}
-	}
-	return fallback
 }

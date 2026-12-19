@@ -35,7 +35,7 @@ spec:
       {{- if .Values.initCheckEnabled | default true }}
       initContainers:
         - name: db-check
-          image: {{ .Values.global.initImages.postgres }}
+          image: {{ include "initImage.postgres" . }}
           imagePullPolicy: IfNotPresent
           command: ['sh', '-c', 'until pg_isready -h $(echo "$AUTO_PILOT_DATABASE_URL" | sed "s/.*@\(.*\):.*/\1/") -U $(echo "$AUTO_PILOT_DATABASE_URL" | sed "s/.*:\/\/\([^:]*\):.*/\1/"); do echo "Waiting for PostgreSQL to be ready..."; sleep 2; done;']
           envFrom:

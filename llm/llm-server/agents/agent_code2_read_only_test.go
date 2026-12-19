@@ -69,3 +69,16 @@ func TestReadOnlyRunFlagUnreadStaysReadOnly(t *testing.T) {
 	assert.Empty(t, refusal)
 	assert.False(t, got.RaisePr)
 }
+
+// A read-only tenant never gets a pull request or a commit to one, even with the
+// remediation loop off and outside a read-only run.
+func TestReadOnlyTenantCodeRequest(t *testing.T) {
+	loopOn(t, false)
+	ctx := core.WithReadOnlyTenant(security.NewRequestContextForSuperAdmin())
+	got, refusal := readOnlyCodeRequest(ctx, core.NBAgentRequest{AccountId: "account-1"}, CodeAgent2Request{Query: "fix it", RaisePr: true})
+	assert.Empty(t, refusal)
+	assert.False(t, got.RaisePr, "proposed as a diff instead")
+	assert.Equal(t, "fix", got.Mode)
+	_, refusal = readOnlyCodeRequest(ctx, core.NBAgentRequest{AccountId: "account-1"}, CodeAgent2Request{Query: "address the review", Followup: true, PRURL: "https://example.com/pr/1"})
+	assert.NotEmpty(t, refusal, "no commit to an existing pull request")
+}

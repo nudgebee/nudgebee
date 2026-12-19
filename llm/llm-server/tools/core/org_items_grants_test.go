@@ -158,10 +158,18 @@ func TestOrgToolSharingGrants(t *testing.T) {
 				assertOrgGrant(t, err, tc.allow, errUnauthorized)
 			})
 		}
-		// An organisation-wide tool: an account admin still switches it for their account.
+		// An organisation-wide tool: an account admin, or an ai_tools:Write grant
+		// bound to the account, switches it for that account; the same grant bound
+		// to another account, a Read grant or another module's grant does not.
+		callers["tools_write_scoped_b"] = grantCaller(t, nil, nil, nil, map[string]map[string]bool{grantAccountB: {"ai_tools:Write": true}})
+		callers["agents_write_scoped_a"] = grantCaller(t, nil, nil, nil, map[string]map[string]bool{grantAccountA: {"ai_agents:Write": true}})
 		for _, tc := range []orgGrantCase{
 			{"account_admin_a", true},
-			{"tools_write_scoped_a", false},
+			{"tools_write_scoped_a", true},
+			{"tools_write_scoped_b", false},
+			{"tools_read_scoped_a", false},
+			{"agents_write_scoped_a", false},
+			{"no_role", false},
 		} {
 			t.Run(tc.caller+" on an organisation-wide tool", func(t *testing.T) {
 				mock := grantMockDB(t)
@@ -205,11 +213,10 @@ func (a pqArrayArg) Match(v driver.Value) bool {
 
 // The tenant-wide tool list (ai_list_tools without an account): tenant-wide
 // readers keep the unfiltered query; everyone else gets account tools of the
-// accounts they may read ($3) and the organisation tools as before ($4: every
-// account of the tenant).
+// accounts they may read ($3), and selected-accounts tools only when switched on
+// for one of those accounts ($4).
 func TestListCustomToolsForTenantGrants(t *testing.T) {
 	callers := grantCallers(t)
-	all := pqArrayArg{grantAccountA, grantAccountB}
 	for _, tc := range []struct {
 		caller   string
 		readable pqArrayArg // nil: sees every account (no account filter)
@@ -231,7 +238,7 @@ func TestListCustomToolsForTenantGrants(t *testing.T) {
 			if tc.readable == nil {
 				q.WithArgs(ToolTypeCustom, grantTenant)
 			} else {
-				q.WithArgs(ToolTypeCustom, grantTenant, tc.readable, all)
+				q.WithArgs(ToolTypeCustom, grantTenant, tc.readable, tc.readable)
 			}
 			q.WillReturnRows(sqlmock.NewRows([]string{"id"}))
 			ListCustomToolsForTenant(callers[tc.caller])

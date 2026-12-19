@@ -290,41 +290,29 @@ func (toolSource) Observe(ctx *security.RequestContext, w Watch) (Observation, e
 		}
 	}
 
-	// Conversation/Message IDs both default to the watch's own UUID rather
-	// than empty string. Two consumers of these fields fail on empty input
-	// in conflicting ways:
-	//   - The workspace pod requires a non-empty string and validates against
-	//     ^[a-zA-Z0-9_\-]+$ (workspace dirs are partitioned by conversation_id).
-	//     Earlier we experimented with "watch-<uuid>" but the second consumer
-	//     below rejects that.
-	//   - Several agent-type tools (notably the `kubectl` ReAct sub-agent)
-	//     query llm_conversation_messages via `WHERE conversation_id = $1`
-	//     and `WHERE id = $messageId`. The schema types both columns as UUID,
-	//     so any non-UUID string trips `pq: invalid input syntax for type uuid`.
+	// The conversation is the one the watch belongs to, so the targets a poll
+	// reaches are recorded on it (llm_conversation_targets): the poll's result
+	// is posted there, and who may read it depends on what it touched. A poll
+	// on an unknown conversation would fail that recording, and the workspace
+	// refuses a command it can't record. The watch id stands in only when a
+	// watch has no conversation.
 	//
-	// Using the raw watch UUID satisfies both: it's a valid uuid and matches
-	// the workspace-pod regex. Lookups against the conversation_messages table
-	// return zero rows (no real conversation has this UUID), which is the
-	// correct outcome — a watch poll runs as a stateless background task with
-	// no prior history.
-	//
-	// INVARIANT: every tool reachable as a `source_kind=tool` watch source
-	// MUST be read-only with respect to llm_conversation_* tables. If a
-	// tool's Call path inserts a row keyed on conversation_id / message_id,
-	// that row will reference a UUID that does not exist in
-	// llm_conversations — at best a FK violation surfacing as a noisy poll
-	// failure, at worst silent orphan rows. The agent-type reject in
-	// ValidateConfig/Observe guards the obvious offenders (sub-agent tools
-	// that load conversation history); new *_execute tools that add
-	// conversation-scoped telemetry should be audited before becoming
-	// reachable here. Tracked as a v2 hardening: thread a WatchID through
-	// NbToolContext so downstream save paths can opt-out on it.
+	// The message id stays the watch's own uuid: a valid uuid that matches the
+	// workspace-pod pattern (^[a-zA-Z0-9_\-]+$) and no real message, so the
+	// poll runs with no prior history. Agent-type tools, which load a
+	// conversation's history, are rejected as watch sources
+	// (ValidateConfig/Observe), so a poll never reads the conversation's
+	// messages.
+	convID := w.ID.String()
+	if w.ConversationID != uuid.Nil {
+		convID = w.ConversationID.String()
+	}
 	toolCtx := toolcore.NewNbToolContext(
 		ctx, tool,
 		w.AccountID.String(),
 		userIDString(w.UserID),
-		w.ID.String(), // ConversationID — synthetic uuid, unique per watch
-		w.ID.String(), // MessageId — same uuid; will not match any real row
+		convID,        // ConversationID
+		w.ID.String(), // MessageId — matches no real message
 		"",            // parent agent id
 		"",            // query: not used by single-call tool poll
 		nil,

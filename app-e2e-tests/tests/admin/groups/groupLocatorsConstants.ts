@@ -567,7 +567,9 @@ export class GroupLocators extends CommonLocators {
   async openGroupsTab(): Promise<void> {
     // Admin now defaults to the Overview tab; Groups is a sub-tab of Access &
     // Users, so land on that tab before its sub-tabs are reachable.
-    await this.page.goto("/user-management#access-users");
+    // The goto is a hash-only change from /user-management and leaves Overview mounted; the reload renders the tab, as in openUsersPage.
+    await this.page.goto("/user-management#access-users", { waitUntil: "domcontentloaded" });
+    await this.page.reload({ waitUntil: "domcontentloaded" });
     await this.groupsTab.waitFor({ state: "visible", timeout: 20000 });
     await this.groupsTab.click();
     await this.newUserGroupIdentifier.waitFor({ state: "visible", timeout: 15000 });
@@ -620,20 +622,40 @@ export class GroupLocators extends CommonLocators {
     await this.groupSearchInput.press("Enter");
   }
 
-  // Search for a group and open its edit modal.
-  async openEditFor(name: string): Promise<void> {
-    // The retry used to clear the box first, on the theory that the listing was showing a stale result. It was
-    // not stale - it was the unfiltered response from that very clear, landing late (see searchGroup). So the
-    // retry is now just another search: one request, and no second one racing it.
-    for (let attempt = 1; attempt <= 3; attempt++) {
+  // Searches and reports whether the row is listed; retries reload first, since Enter on an unchanged term re-sends nothing and a save can wipe the listing.
+  async findGroupRow(name: string, attempts = 3, settleTimeout = 10000): Promise<boolean> {
+    const row = this.getGroupRow(name).first();
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      if (attempt > 1) await this.openGroupsTab();
       await this.searchGroup(name);
-      const listed = await this.getGroupRow(name)
-        .waitFor({ state: "visible", timeout: 10000 })
+      // Row or empty state, whichever comes first; a timeout is an expected "not settled" answer for the caller, not an error.
+      const settled = await row
+        .or(this.emptyState)
+        .first()
+        .waitFor({ state: "visible", timeout: settleTimeout })
         .then(() => true)
         .catch(() => false);
-      if (listed) break;
-      if (attempt === 3) await expect(this.getGroupRow(name)).toBeVisible();
+      let listed = settled && (await row.isVisible());
+      if (settled && !listed) {
+        // After "No Data Available" a late response gets a 2s grace; still no row is the expected "missing" answer.
+        listed = await row
+          .waitFor({ state: "visible", timeout: 2000 })
+          .then(() => true)
+          .catch(() => false);
+      }
+      if (listed) return true;
     }
+    return false;
+  }
+
+  // Like findGroupRow, but a group that never shows up is a failure.
+  async expectGroupListed(name: string, attempts = 3, settleTimeout = 10000): Promise<void> {
+    if (!(await this.findGroupRow(name, attempts, settleTimeout))) await expect(this.getGroupRow(name)).toBeVisible();
+  }
+
+  // Search for a group and open its edit modal.
+  async openEditFor(name: string): Promise<void> {
+    await this.expectGroupListed(name);
     await this.getEditBtnForGroup(name).click();
     await this.nameInput.waitFor({ state: "visible", timeout: 15000 });
     await this.showAllMemberRows();
@@ -711,10 +733,13 @@ export class GroupLocators extends CommonLocators {
     try {
       await this.modalCancelBtn.click({ timeout: 5000 });
     } catch {
-      // Snackbars render above the dialog and swallow this click - an error toast from a forced-failure save
-      // covered Close for its whole lifetime. They auto-dismiss, so the retry is on a condition that really
-      // does become true. Only on failure, not before every close: the happy path closes with a toast still
-      // on screen most of the time, and waiting each one out would cost seconds on every modal in the suite.
+      // An error toast over the header X swallows the click and stays 30s+, so dismiss it with its own X, on failure only.
+      // Plain CSS, not getByRole: a modal puts #__next, which holds the toast, under aria-hidden, so getByRole never finds it.
+      const toastX = this.page.locator('[role="alert"]:visible button');
+      for (let i = 0; i < 3 && (await toastX.count()) > 0; i++) {
+        // A toast that already left is the expected case, so a failed X click is not an error.
+        await toastX.first().click({ timeout: 3000 }).catch(() => {});
+      }
       await expect(this.page.locator('[role="alert"]:visible')).toHaveCount(0, { timeout: 10000 }).catch(() => {});
       await this.modalCancelBtn.click();
     }
@@ -865,23 +890,12 @@ export async function prepareMember(locators: GroupLocators, page: Page, account
 // Searches the listing for a group and reports whether it is there.
 // 15s because a slow list response would otherwise look like a missing group and trigger a duplicate create.
 export async function groupExists(locators: GroupLocators, name: string): Promise<boolean> {
-  const row = locators.getGroupRow(name);
-
   // A searched listing is either the match or the empty state. Anything else means the search did not run and
   // the previous, unfiltered page is still up - where the row's absence proves nothing, since that page holds
   // whichever groups sorted first. Reporting "missing" from it made the caller create a group that already
   // existed, which is the exact bug the fixtures exist to prevent, so the search is re-issued instead.
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    await locators.searchGroup(name);
-    const settled = await row
-      .or(locators.emptyState)
-      .first()
-      .waitFor({ state: "visible", timeout: 15000 })
-      .then(() => true)
-      .catch(() => false);
-    if (settled) return row.isVisible();
-  }
-  return false;
+  // A wiped listing also shows the empty state, so "missing" is only reported after a reload and a second search.
+  return locators.findGroupRow(name, 2, 15000);
 }
 
 // Ensures the fixture exists under its canonical name, renaming it back if a crashed run left it under an alias.
@@ -905,8 +919,7 @@ export async function ensureGroupExists(
     });
     await locators.expectSectionToast(GROUP_TOASTS.infoUpdated);
     await locators.closeModal();
-    await locators.searchGroup(name);
-    await locators.getGroupRow(name).waitFor({ state: "visible", timeout: 15000 });
+    await locators.expectGroupListed(name, 2, 15000);
     return;
   }
 
@@ -933,8 +946,7 @@ export async function ensureGroupExists(
     await locators.nameInput.waitFor({ state: "hidden", timeout: 10000 }).catch(() => {});
   }
 
-  await locators.searchGroup(name);
-  await locators.getGroupRow(name).waitFor({ state: "visible", timeout: 15000 });
+  await locators.expectGroupListed(name, 2, 15000);
 }
 
 // Best-effort restore that never throws, so a cleanup failure cannot bury the assertion that failed the test.

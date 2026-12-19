@@ -1,4 +1,4 @@
-# NB Scenarios benchmark: ten Kubernetes failure scenarios with known ground
+# NB Scenarios benchmark: fourteen Kubernetes failure scenarios with known ground
 # truth, deployed once into the `benchmark-scenarios` namespace on the target
 # cluster (manifests/all.yaml) and left running. Fixtures carry no
 # before_test/after_test on purpose: the infrastructure is shared, persistent

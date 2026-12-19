@@ -77,6 +77,11 @@ func trimmedK8sCoreToolNames() []string {
 		// Slack or Teams channel the planner tried delegate_agent (which refuses it)
 		// or said it couldn't, instead of calling it.
 		tools.ToolIMMessageSend,
+		// automation is preloaded rather than reached on-demand: the router sends
+		// unmentioned requests here, and with the agent found only through
+		// search_tools the planner answered "monitor every deploy" with setup steps
+		// from the docs, or wrote the JSON itself, instead of building it.
+		WorkflowAgentName,
 	}
 	if config.Config.RemediationAgentEnabled {
 		names = append(names, RemediationAgentName)

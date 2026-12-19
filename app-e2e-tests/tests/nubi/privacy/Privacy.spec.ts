@@ -12,7 +12,7 @@ import { ensureLayerEnabled, openPrivacyTab, remountPrivacyTab, restoreLayer, se
 test.describe("Nubi Privacy Tab", () => {
   test(
     "Nubi Privacy sanity - open b-Cortex, select the Privacy tab, verify the tab is selected and the personal consent description and Personal scope render",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(150000);
       const locators = await openPrivacyTab(page);
@@ -26,12 +26,17 @@ test.describe("Nubi Privacy Tab", () => {
       // the same rows, so the description is the only thing that tells them apart.
       await expect(locators.tenantDescription).toHaveCount(0);
       await expect(locators.tenantWarningBanner).toHaveCount(0);
+
+      // v2 Privacy also carries the Forget everything card; only its presence is checked.
+      if (locators.ui === "v2") {
+        await expect(locators.forgetEverythingButton).toBeVisible({ timeout: 15000 });
+      }
     }
   );
 
   test(
     "Nubi Privacy sanity - open the Privacy tab, verify the master row and all six memory layer rows each render exactly one switch",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(150000);
       const locators = await openPrivacyTab(page);
@@ -53,8 +58,8 @@ test.describe("Nubi Privacy Tab", () => {
   );
 
   test(
-    "Nubi Privacy - turn the Patterns layer off, verify the layer-disabled snackbar and that the Patterns switch reads off",
-    { tag: ["@dev", "@regression", "@snackbar", "@crud"] },
+    "Nubi Privacy - turn the Patterns layer off, verify the turned-off snackbar and that the Patterns switch reads off",
+    { tag: ["@dev", "@test", "@regression", "@snackbar", "@crud"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openPrivacyTab(page);
@@ -75,7 +80,7 @@ test.describe("Nubi Privacy Tab", () => {
 
   test(
     "Nubi Privacy - turn the Patterns layer off, leave the tab and return, verify the layer is still off",
-    { tag: ["@dev", "@regression", "@crud"] },
+    { tag: ["@dev", "@test", "@regression", "@crud"] },
     async ({ page }) => {
       test.setTimeout(240000);
       const locators = await openPrivacyTab(page);
@@ -95,8 +100,8 @@ test.describe("Nubi Privacy Tab", () => {
   );
 
   test(
-    "Nubi Privacy - turn the Decisions layer off and back on, verify the layer-enabled snackbar and that the switch returns to on",
-    { tag: ["@dev", "@regression", "@crud"] },
+    "Nubi Privacy - turn the Decisions layer off and back on, verify the turned-on snackbar and that the switch returns to on",
+    { tag: ["@dev", "@test", "@regression", "@crud"] },
     async ({ page }) => {
       test.setTimeout(240000);
       const locators = await openPrivacyTab(page);
@@ -118,7 +123,7 @@ test.describe("Nubi Privacy Tab", () => {
 
   test(
     "Nubi Privacy - turn the master memory switch off, verify every memory layer switch becomes non-interactive",
-    { tag: ["@dev", "@regression", "@functional", "@crud"] },
+    { tag: ["@dev", "@test", "@regression", "@functional", "@crud"] },
     async ({ page }) => {
       test.setTimeout(210000);
       const locators = await openPrivacyTab(page);
@@ -145,7 +150,7 @@ test.describe("Nubi Privacy Tab", () => {
 
   test(
     "Nubi Privacy - turn the master memory switch off and back on, verify the layer switches become interactive again and keep the values they had",
-    { tag: ["@dev", "@regression", "@functional", "@crud"] },
+    { tag: ["@dev", "@test", "@regression", "@functional", "@crud"] },
     async ({ page }) => {
       test.setTimeout(240000);
       const locators = await openPrivacyTab(page);
@@ -178,8 +183,8 @@ test.describe("Nubi Privacy Tab", () => {
   );
 
   test(
-    "Nubi Privacy - switch the scope to Global, verify the tenant-wide warning banner and the tenant-wide description replace the personal ones",
-    { tag: ["@dev", "@regression", "@functional"] },
+    "Nubi Privacy - switch the scope to Global (Team on the new memory UI), verify the tenant-wide warning banner and the tenant-wide description replace the personal ones",
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openPrivacyTab(page);
@@ -201,8 +206,8 @@ test.describe("Nubi Privacy Tab", () => {
   );
 
   test(
-    "Nubi Privacy - switch the scope to Global and back to Personal, verify the personal description returns and the tenant warning banner is gone",
-    { tag: ["@dev", "@regression", "@functional"] },
+    "Nubi Privacy - switch the scope to Global (Team on the new memory UI) and back to Personal, verify the personal description returns and the tenant warning banner is gone",
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(180000);
       const locators = await openPrivacyTab(page);

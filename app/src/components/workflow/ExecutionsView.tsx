@@ -37,6 +37,8 @@ import type { WorkflowExecutionTaskResponse } from '@api1/workflow/types';
 import CallWorkflowChildren from './components/CallWorkflowChildren';
 import ForeachIterationChildren from './components/ForeachIterationChildren';
 import { summarizeForeachIterations } from './utils/foreachIterations';
+import { foldMatrixTasks } from './utils/matrixExecution';
+import { sanitizeTaskId } from './utils/taskUtils';
 import {
   workflowMessagingIcon,
   workflowSubWorkflowIcon,
@@ -784,9 +786,19 @@ const ExecutionsView: React.FC<ExecutionsViewProps> = ({
     return () => clearTimeout(tid);
   }, [selectedExecution?.id, executionDefinitionGraph.nodes.length]);
 
+  // Matrix tasks run as `<id>-<n>` children; fold them under the node's own id (#43784).
+  const displayTasks = useMemo(
+    () =>
+      foldMatrixTasks(
+        effectiveTasks,
+        overlayBaseNodes.map((n) => ({ id: n.data?.taskConfig?.id || sanitizeTaskId(n.id), matrix: n.data?.taskConfig?.matrix }))
+      ),
+    [effectiveTasks, overlayBaseNodes]
+  );
+
   const executionOverlayNodes: Node[] = useMemo(() => {
     const taskMap = new Map<string, WorkflowExecutionTaskResponse>();
-    effectiveTasks.forEach((task) => {
+    displayTasks.forEach((task) => {
       if (task.id) {
         // Primary: use task.id (unique per task, matches editor node IDs)
         taskMap.set(task.id, task);
@@ -799,10 +811,10 @@ const ExecutionsView: React.FC<ExecutionsViewProps> = ({
 
     // If no base nodes but we have execution tasks, create ghost nodes for all tasks
     if (!overlayBaseNodes || overlayBaseNodes.length === 0) {
-      if (effectiveTasks.length === 0) return [];
+      if (displayTasks.length === 0) return [];
 
       // Create ghost nodes for all execution tasks when workflow is empty
-      return effectiveTasks.map((task, index) => {
+      return displayTasks.map((task, index) => {
         const taskId = getTaskKey(task, index);
         return {
           id: taskId,
@@ -854,7 +866,7 @@ const ExecutionsView: React.FC<ExecutionsViewProps> = ({
       const match = findExecutionTaskForNode(node, overlayBaseNodes, overlayBaseEdges, taskMap);
       const execTask = match?.task;
       if (match) matchedExecutionTaskIds.add(match.matchedId);
-      const hasAnyTasks = effectiveTasks.length > 0;
+      const hasAnyTasks = displayTasks.length > 0;
       const nextStatus = execTask ? mapExecutionStatus(execTask.status) : hasAnyTasks ? 'PENDING' : undefined;
       const nextDuration = execTask ? getDuration(execTask.start_time, execTask.end_time) : undefined;
 
@@ -880,7 +892,7 @@ const ExecutionsView: React.FC<ExecutionsViewProps> = ({
       // Foreach iteration progress ("{done}/{total} iterations" pill on the
       // canvas node). Suppressed for skipped runs — no iterations happened.
       const iterationSummary =
-        execTask && node.data?.taskConfig?.type === 'core.foreach' && nextStatus !== 'SKIPPED'
+        execTask && (node.data?.taskConfig?.type === 'core.foreach' || (execTask as any).isMatrix) && nextStatus !== 'SKIPPED'
           ? summarizeForeachIterations((execTask as any).children)
           : null;
       if (iterationSummary) {
@@ -900,7 +912,7 @@ const ExecutionsView: React.FC<ExecutionsViewProps> = ({
     const deletedTaskNodes: Node[] = [];
     const maxY = Math.max(...overlayBaseNodes.map((n) => n.position.y), 0);
 
-    effectiveTasks.forEach((task, index) => {
+    displayTasks.forEach((task, index) => {
       // A task that was already matched to a base node (possibly via switch rename) is NOT deleted.
       if (task.id && matchedExecutionTaskIds.has(task.id)) return;
       // Check if this task matches any base node by id, or by task type as fallback
@@ -926,7 +938,7 @@ const ExecutionsView: React.FC<ExecutionsViewProps> = ({
     });
 
     return [...mappedNodes, ...deletedTaskNodes];
-  }, [overlayBaseNodes, overlayBaseEdges, effectiveTasks, selectedTask]);
+  }, [overlayBaseNodes, overlayBaseEdges, displayTasks, selectedTask]);
 
   // Handle node click on canvas
   const onNodeClick = useCallback((_event: any, node: Node) => {
@@ -949,7 +961,7 @@ const ExecutionsView: React.FC<ExecutionsViewProps> = ({
     const editorNode = overlayBaseNodes.find((n) => n.id === selectedTask);
     if (editorNode) {
       const taskMap = new Map<string, WorkflowExecutionTaskResponse>();
-      effectiveTasks.forEach((task) => {
+      displayTasks.forEach((task) => {
         if (task.id) {
           taskMap.set(task.id, task);
         } else if (task.type && !taskMap.has(task.type)) {
@@ -958,8 +970,8 @@ const ExecutionsView: React.FC<ExecutionsViewProps> = ({
       });
       return findExecutionTaskForNode(editorNode, overlayBaseNodes, overlayBaseEdges, taskMap)?.task ?? null;
     }
-    return effectiveTasks.find((t, i) => getTaskKey(t, i) === selectedTask) || null;
-  }, [selectedTask, effectiveTasks, overlayBaseNodes, overlayBaseEdges]);
+    return displayTasks.find((t, i) => getTaskKey(t, i) === selectedTask) || null;
+  }, [selectedTask, displayTasks, overlayBaseNodes, overlayBaseEdges]);
 
   // Detect when a trigger node is selected (trigger nodes don't have execution tasks)
   const selectedTriggerNode: Node | null = useMemo(() => {
@@ -979,7 +991,7 @@ const ExecutionsView: React.FC<ExecutionsViewProps> = ({
 
     if (editorNode.type === 'switch') {
       const taskMap = new Map<string, WorkflowExecutionTaskResponse>();
-      effectiveTasks.forEach((task) => {
+      displayTasks.forEach((task) => {
         if (task.id) {
           taskMap.set(task.id, task);
         } else if (task.type && !taskMap.has(task.type)) {
@@ -1000,7 +1012,7 @@ const ExecutionsView: React.FC<ExecutionsViewProps> = ({
       return { displayId: editorNode.id, contextLabel: `Branch of switch: ${ancestors[ancestors.length - 1]}` };
     }
     return { displayId: editorNode.id };
-  }, [selectedTask, selectedTaskData, effectiveTasks, overlayBaseNodes, overlayBaseEdges]);
+  }, [selectedTask, selectedTaskData, displayTasks, overlayBaseNodes, overlayBaseEdges]);
 
   // Renders formatted field content or falls back to raw JSON
   // Renders trigger panel or empty placeholder when no task is selected
@@ -2318,6 +2330,11 @@ const ExecutionsView: React.FC<ExecutionsViewProps> = ({
                     shape as call-workflow, no per-iteration wrapper). */}
                 {selectedTaskData.type === 'core.group' && Array.isArray(selectedTaskData.children) && selectedTaskData.children.length > 0 && (
                   <CallWorkflowChildren tasks={selectedTaskData.children} copyToClipboard={copyToClipboard} />
+                )}
+
+                {/* Matrix tasks — one entry per `<id>-<n>` child, folded by foldMatrixTasks. */}
+                {selectedTaskData.isMatrix && Array.isArray(selectedTaskData.children) && (
+                  <ForeachIterationChildren entries={selectedTaskData.children} copyToClipboard={copyToClipboard} />
                 )}
 
                 {/* Foreach iterations — per-iteration drill-down (populated by backend

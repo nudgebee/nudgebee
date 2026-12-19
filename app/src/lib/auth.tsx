@@ -2,7 +2,7 @@ import { AI_TOOLS_MODULES } from '@components/llm/admin/aiToolsModules';
 import { useSession } from 'next-auth/react';
 import { useCallback, useEffect, useRef } from 'react';
 import { queryGraphQL } from '@lib/HttpService';
-import { pinTabTenant, reportSessionTenant, type TenantRef } from '@lib/tabTenant';
+import { getTabTenantId, pinTabTenant, reportSessionTenant, type TenantRef } from '@lib/tabTenant';
 import Loader from '@shared/Loader';
 import { providerGrantModule } from '@lib/integrationProviderGrants';
 
@@ -179,7 +179,15 @@ export function withAuth(Component: React.ComponentType<any | string>) {
       return <Loader />;
     }
 
-    userData = data;
+    // Once this tab has a pin, a session refetch landing on a DIFFERENT tenant
+    // means another tab switched (see @lib/tabTenant) — TabTenantBanner is
+    // telling the user to reload before anything changes, so every reader of
+    // getUserSession()/getCurrentTenant() must keep seeing the pinned tenant's
+    // data until that reload happens, not silently repaint to the new one.
+    const pinned = getTabTenantId();
+    if (!pinned || !sessionTenantId || sessionTenantId === pinned) {
+      userData = data;
+    }
     // Pinned during render, not in an effect: children's effects run before
     // ours, and their first requests must already carry the pin. Set-once.
     pinTabTenant(sessionTenantId);
@@ -216,8 +224,8 @@ export function isTenantWideRole(): boolean {
 // Dynamic RBAC (custom roles) — the front-end half of the on/off switch.
 //
 // isCustomRolesEnabled() mirrors the backend security.CustomRolesEnabled():
-// it is the tenant's CUSTOM_ROLES feature state, resolved once at session build
-// (see resolveUserCustomPermissions). Every UI gate this feature introduced hangs
+// it is the tenant's CUSTOM_ROLES feature state, resolved per session read from
+// the api-server (see @lib/sessionContext). Every UI gate this feature introduced hangs
 // off it, so with the feature off the app renders exactly as it did before
 // dynamic RBAC existed — no disabled nav icons, no gated tabs, no Roles tab.
 //
@@ -405,11 +413,49 @@ export function hasPermission(module: string, permissionClass: 'Read' | 'Write' 
 }
 
 // Modules whose UI surfaces a grant bound to an account fully reaches: each
-// action they call is a /rpc/query read or flagged `account_enforced` in
-// actions.yaml. A bound grant on any other module opens only its /rpc/query
-// reads, so its surfaces keep gating on tenant-wide grants until its custom
-// handlers are verified and flagged.
-const ACCOUNT_BOUND_MODULES = new Set(['slo', 'metrics']);
+// action an account role may call is a /rpc/query read or flagged
+// `account_enforced` / `account_agnostic` in actions.yaml, but for the few held
+// in ACCOUNT_BOUND_HELD_ACTIONS (__tests__/accountBoundModules.test.ts pins
+// both). A bound grant on any other module opens only its /rpc/query reads, so
+// its surfaces keep gating on tenant-wide grants until its custom handlers are
+// verified and flagged.
+export const ACCOUNT_BOUND_MODULES = new Set([
+  'agents',
+  'ai_agents',
+  'ai_conversations',
+  'ai_generation',
+  'ai_guardrails',
+  'ai_kbs',
+  'ai_misc',
+  'ai_rca',
+  'ai_tools',
+  'alertmanager',
+  'anomalies',
+  'applications',
+  'autooptimize',
+  'cloud',
+  'clusters',
+  'database',
+  'eventrules',
+  'events',
+  'incidents',
+  'insights',
+  'k8s',
+  'logs',
+  'metrics',
+  'ml',
+  'observability',
+  'recommendations',
+  'security',
+  'slo',
+  'spend',
+  'traces',
+  'upgrade',
+  'upgradeplans',
+  'vm',
+  'workflows',
+  'workload',
+]);
 
 // Dynamic-RBAC: does the current user hold (module, class) on accountId — a
 // tenant-wide grant, or one bound to that account (session.boundGrants)? Write
@@ -561,7 +607,7 @@ export function hasAdminSurfaceAccess(): boolean {
  * populates `userData` before any of this renders. Fails closed if the session
  * predates the field.
  */
-export function isUiFeatureEnabled(feature: 'llmGateway'): boolean {
+export function isUiFeatureEnabled(feature: 'llmGateway' | 'diagnostics'): boolean {
   return Boolean(userData?.uiFeatures?.[feature]);
 }
 

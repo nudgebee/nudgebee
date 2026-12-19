@@ -232,51 +232,22 @@ func TestBroker_ConsumerRebuiltAfterReconnect(t *testing.T) {
 	})
 }
 
-// A broker that returns without its data (volume loss) gets every exchange, queue,
-// binding and dead-letter queue back, with exactly one consumer per queue.
+// A broker that returns without its data (volume loss) gets every exchange, queue
+// and binding back, with exactly one consumer per queue.
 func TestBroker_TopologyRestoredAfterWipe(t *testing.T) {
 	broker := requireRabbitMQ(t)
-	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	dlqExchange, dlqQueue := "nbtest_dlq_exchange_"+suffix, "nbtest_dlq_"+suffix
-	if err := MqDeclareDLQ(dlqExchange, dlqQueue); err != nil {
-		t.Fatalf("MqDeclareDLQ: %v", err)
-	}
 	queue, received := consumeTestQueue(t, "nbtest_wipe")
 	requireConsuming(t, queue, received, 30*time.Second)
 
 	broker.outage(3*time.Second, func() {
 		mustRawAmqp(t, "wipe topology", func(ch *amqp.Channel) error {
-			for _, q := range []string{queue, dlqQueue} {
-				if _, err := ch.QueueDelete(q, false, false, false); err != nil {
-					return err
-				}
+			if _, err := ch.QueueDelete(queue, false, false, false); err != nil {
+				return err
 			}
-			for _, ex := range []string{queue + "_exchange", dlqExchange} {
-				if err := ch.ExchangeDelete(ex, false, false); err != nil {
-					return err
-				}
-			}
-			return nil
+			return ch.ExchangeDelete(queue+"_exchange", false, false)
 		})
 	})
 
 	requireConsuming(t, queue, received, 60*time.Second)
 	requireOneConsumer(t, queue)
-
-	// The DLQ is back and bound: a message routed to it is kept.
-	var kept int
-	for deadline := time.Now().Add(15 * time.Second); kept == 0 && time.Now().Before(deadline); time.Sleep(time.Second) {
-		_ = rawAmqp(t, func(ch *amqp.Channel) error {
-			if err := ch.Publish(dlqExchange, dlqQueue, false, false, amqp.Publishing{Body: []byte("dead")}); err != nil {
-				return err
-			}
-			time.Sleep(200 * time.Millisecond)
-			q, err := ch.QueueDeclarePassive(dlqQueue, true, false, false, false, nil)
-			kept = q.Messages
-			return err
-		})
-	}
-	if kept == 0 {
-		t.Fatalf("DLQ %s -> %s not re-declared after the wipe", dlqExchange, dlqQueue)
-	}
 }

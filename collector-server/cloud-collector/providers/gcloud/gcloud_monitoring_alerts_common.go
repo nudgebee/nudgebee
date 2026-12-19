@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"nudgebee/collector/cloud/common"
 	"nudgebee/collector/cloud/providers"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,7 +46,7 @@ func getGCPAlertPolicies(ctx providers.CloudProviderContext, account providers.A
 		}
 		if err != nil {
 			RecordGCPPermissionError(ctx, err)
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping alert policies — API disabled or permission denied", "error", err, "projectId", session.ProjectId)
 				break
 			}
@@ -586,10 +588,26 @@ func fetchAlertPoliciesOnce(ctx providers.CloudProviderContext, account provider
 	return allPolicies, nil
 }
 
+// attachListedAlertPolicies records the outcome of the account's policy listing on
+// its resources. After a failed listing Meta["AlertPolicies"] stays unset, so the
+// resources read as unknown (ErrAlertPoliciesUnknown) rather than as having no
+// alarms, which would recommend every alarm for every one of them.
+func attachListedAlertPolicies(ctx providers.CloudProviderContext, resources []providers.Resource, allPolicies []*monitoringpb.AlertPolicy, listErr error) {
+	if listErr != nil {
+		ctx.GetLogger().Warn("failed to fetch alert policies, alarm recommendations are not evaluated until the next sync", "error", listErr)
+		return
+	}
+	if err := attachAlertPoliciesToResourcesWithCache(ctx, resources, allPolicies); err != nil {
+		ctx.GetLogger().Warn("failed to attach alert policies to resources", "error", err)
+	}
+}
+
 // attachAlertPoliciesToResourcesWithCache attaches pre-fetched alert policies to matching resources
-// This is the cached version that accepts policies as a parameter to avoid repeated API calls
+// This is the cached version that accepts policies as a parameter to avoid repeated API calls.
+// Every resource gets Meta["AlertPolicies"], empty when no policy matches: the key's
+// presence is what says the listing succeeded.
 func attachAlertPoliciesToResourcesWithCache(ctx providers.CloudProviderContext, resources []providers.Resource, allPolicies []*monitoringpb.AlertPolicy) error {
-	if len(resources) == 0 || len(allPolicies) == 0 {
+	if len(resources) == 0 {
 		return nil
 	}
 
@@ -599,7 +617,7 @@ func attachAlertPoliciesToResourcesWithCache(ctx providers.CloudProviderContext,
 	attachedCount := 0
 	for i := range resources {
 		resource := &resources[i]
-		var matchingPolicies []interface{}
+		matchingPolicies := []interface{}{}
 
 		for _, policy := range allPolicies {
 			if policyMatchesResource(policy, resource) {
@@ -618,11 +636,11 @@ func attachAlertPoliciesToResourcesWithCache(ctx providers.CloudProviderContext,
 			}
 		}
 
+		if resource.Meta == nil {
+			resource.Meta = make(map[string]interface{})
+		}
+		resource.Meta["AlertPolicies"] = matchingPolicies
 		if len(matchingPolicies) > 0 {
-			if resource.Meta == nil {
-				resource.Meta = make(map[string]interface{})
-			}
-			resource.Meta["AlertPolicies"] = matchingPolicies
 			attachedCount++
 			ctx.GetLogger().Debug("attached alert policies to resource", "resourceId", resource.Id, "resourceName", resource.Name, "policyCount", len(matchingPolicies))
 		}
@@ -632,7 +650,12 @@ func attachAlertPoliciesToResourcesWithCache(ctx providers.CloudProviderContext,
 	return nil
 }
 
-// policyMatchesResource checks if an alert policy applies to a specific resource
+// filterEqualsSpacing matches the spacing, and the closing quote of a quoted
+// label key, that can surround `=` in a filter.
+var filterEqualsSpacing = regexp.MustCompile(`"?\s*=\s*`)
+
+// policyMatchesResource is a loose pre-filter that keeps resource meta small.
+// matchCondition decides whether a policy actually covers the resource.
 func policyMatchesResource(policy *monitoringpb.AlertPolicy, resource *providers.Resource) bool {
 	if len(policy.Conditions) == 0 {
 		return false
@@ -656,6 +679,7 @@ func policyMatchesResource(policy *monitoringpb.AlertPolicy, resource *providers
 		if filter == "" {
 			continue
 		}
+		filter = filterEqualsSpacing.ReplaceAllString(filter, "=")
 
 		// Extract resource type from filter
 		expectedResourceType := extractResourceTypeFromPolicy(filter)
@@ -676,7 +700,9 @@ func policyMatchesResource(policy *monitoringpb.AlertPolicy, resource *providers
 				strings.Contains(filter, "service_name") ||
 				strings.Contains(filter, "cluster_name") ||
 				strings.Contains(filter, "function_name") ||
-				strings.Contains(filter, "bucket_name")
+				strings.Contains(filter, "bucket_name") ||
+				strings.Contains(filter, "forwarding_rule_name") ||
+				strings.Contains(filter, "subscription_id")
 
 			// If no specific resource is mentioned, policy applies to all resources of this type
 			if !hasSpecificResourceFilter {
@@ -702,6 +728,25 @@ func extractResourceTypeFromPolicy(filter string) string {
 	return ""
 }
 
+var gkeClusterTypes = []string{"container.googleapis.com/Cluster", "container.googleapis.com/Cluster/Autopilot"}
+
+// alertResourceTypes maps a monitored resource type to our resource types.
+var alertResourceTypes = map[string][]string{
+	"gce_instance":        {"compute.googleapis.com/Instance"},
+	"cloudsql_database":   {"sqladmin.googleapis.com/Instance"},
+	"cloud_run_revision":  {"run.googleapis.com/Service"},
+	"k8s_cluster":         gkeClusterTypes,
+	"k8s_node":            gkeClusterTypes,
+	"k8s_container":       gkeClusterTypes,
+	"gcs_bucket":          {"storage.googleapis.com/Bucket"},
+	"cloud_function":      {"cloudfunctions.googleapis.com/Function"},
+	"https_lb_rule":       {"forwarding-rule"},
+	"pubsub_topic":        {"pubsub.googleapis.com/Topic"},
+	"pubsub_subscription": {"pubsub.googleapis.com/Subscription"},
+	"redis_instance":      {"memorystore"},
+	"bigquery_dataset":    {"bigquery.googleapis.com/Dataset"},
+}
+
 // matchesResourceType checks if resource type matches the policy's expected type
 func matchesResourceType(policyResourceType, resourceType string) bool {
 	// Direct match
@@ -710,23 +755,7 @@ func matchesResourceType(policyResourceType, resourceType string) bool {
 	}
 
 	// Map GCP resource types to our resource types
-	typeMapping := map[string]string{
-		"gce_instance":       "compute.googleapis.com/Instance",
-		"cloudsql_database":  "sqladmin.googleapis.com/Instance",
-		"cloud_run_revision": "run.googleapis.com/Service",
-		"k8s_cluster":        "container.googleapis.com/Cluster",
-		"gcs_bucket":         "storage.googleapis.com/Bucket",
-		"cloud_function":     "cloudfunctions.googleapis.com/CloudFunction",
-		"https_lb_rule":      "compute.googleapis.com/ForwardingRule",
-		"pubsub_topic":       "pubsub.googleapis.com/Topic",
-		"bigquery_dataset":   "bigquery.googleapis.com/Dataset",
-	}
-
-	if mapped, ok := typeMapping[policyResourceType]; ok {
-		return mapped == resourceType
-	}
-
-	return false
+	return slices.Contains(alertResourceTypes[policyResourceType], resourceType)
 }
 
 // resourceMatchesFilter checks if a resource matches the filter constraints
@@ -745,6 +774,12 @@ func resourceMatchesFilter(resource *providers.Resource, filter string) bool {
 		fmt.Sprintf("cluster_name=\"%s\"", resourceName),
 		fmt.Sprintf("function_name=\"%s\"", resourceName),
 		fmt.Sprintf("bucket_name=\"%s\"", resourceName),
+		fmt.Sprintf("forwarding_rule_name=\"%s\"", resourceName),
+		fmt.Sprintf("subscription_id=\"%s\"", resourceName),
+	}
+	// redis_instance's instance_id label carries the full resource path
+	if selfLink, ok := resource.Meta["selfLink"].(string); ok && selfLink != "" {
+		patterns = append(patterns, fmt.Sprintf("instance_id=\"%s\"", selfLink))
 	}
 
 	for _, pattern := range patterns {

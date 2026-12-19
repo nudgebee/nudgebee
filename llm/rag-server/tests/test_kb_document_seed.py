@@ -10,6 +10,15 @@ from rag.core.documents import kb_document_seed as seed
 from rag.core.utils import db_query
 
 COLLECTION = "int-1_knowledge_base"
+
+
+@pytest.fixture(autouse=True)
+def _no_database(monkeypatch):
+    """The stale-row delete talks to Postgres; tests that do not exercise it get a no-op."""
+    monkeypatch.setattr(db_query, "delete_stale_sys_id_kb_documents", lambda collection, live, started_at: 0)
+    monkeypatch.setattr(db_query, "get_db_now", lambda: "now")
+
+
 LABELS = {"kind": "sop", "shape": "decision_tree", "capabilities": ["k8s.restart"]}
 
 
@@ -101,7 +110,13 @@ def test_run_seeds_every_collection_with_a_collection_and_reports(monkeypatch):
     inserted = []
     monkeypatch.setattr(db_query, "upsert_kb_document_labels", lambda rows: inserted.extend(rows) or len(rows))
     summary = seed.run(client)
-    assert summary == {"collections_scanned": 2, "pages_seen": 2, "rows_inserted": 2, "errors": 0}
+    assert summary == {
+        "collections_scanned": 2,
+        "pages_seen": 2,
+        "rows_inserted": 2,
+        "stale_rows_dropped": 0,
+        "errors": 0,
+    }
     assert {r["document_key"] for r in inserted} == {f"{COLLECTION}|1", f"{COLLECTION}|2"}
 
 
@@ -451,3 +466,62 @@ def test_a_mark_on_a_version_no_longer_indexed_moves_via_the_stored_source(monke
 
     # GONE_SYS is found through its stored source; OLD_SYS is in neither and stays put.
     assert moved == {f"{COLLECTION}|{GONE_SYS}": f"{COLLECTION}|KB0010108"}
+
+
+def _row(key):
+    return {"collection_name": COLLECTION, "document_key": key, "kind": "sop", "shape": None, "capabilities": []}
+
+
+def test_stale_sys_id_rows_are_dropped_only_after_the_live_keys_are_known(monkeypatch):
+    """The delete is told every key the seed wrote, so a live page keeps its row."""
+    seen = []
+    monkeypatch.setattr(
+        db_query,
+        "delete_stale_sys_id_kb_documents",
+        lambda c, live, started_at: seen.append((c, live, started_at)) or 63,
+    )
+    live_sys_id = f"{COLLECTION}|{_hex(5)}"
+    rows = [_row(f"{COLLECTION}|KB0000029"), _row(live_sys_id)]
+    assert seed.drop_stale_sys_id_rows(COLLECTION, rows, "t0") == 63
+    assert seen == [(COLLECTION, [f"{COLLECTION}|KB0000029", live_sys_id], "t0")]
+
+
+@pytest.mark.parametrize("rows", [[], [None], ["sys"]])
+def test_nothing_is_dropped_without_kb_number_keys(monkeypatch, rows):
+    """An empty read, or a collection that is not keyed by KB number, deletes nothing."""
+    monkeypatch.setattr(
+        db_query, "delete_stale_sys_id_kb_documents", lambda c, live, started_at: pytest.fail("must not delete")
+    )
+    keys = {"sys": f"{COLLECTION}|{_hex(5)}"}
+    assert seed.drop_stale_sys_id_rows(COLLECTION, [_row(keys[r]) for r in rows if r in keys], "t0") == 0
+
+
+def test_run_drops_the_stale_rows_after_writing_and_reports_them(monkeypatch):
+    client = _client([{"kb_number": "KB0000029", "sys_id": _hex(1), "chunk_index": 0, **LABELS}])
+    monkeypatch.setattr(backfill, "_pending_knowledgebases", lambda: [backfill.KBCollection(COLLECTION, False, ["a"])])
+    order = []
+    monkeypatch.setattr(db_query, "upsert_kb_document_labels", lambda rows: order.append("write") or len(rows))
+    monkeypatch.setattr(
+        db_query, "delete_stale_sys_id_kb_documents", lambda c, live, started_at: order.append("drop") or 1
+    )
+    summary = seed.run(client)
+    assert order == ["write", "drop"]
+    assert summary["stale_rows_dropped"] == 1
+
+
+def test_run_skips_the_stale_delete_when_the_database_time_is_unreadable(monkeypatch):
+    """Without a start time a fresh row cannot be told from an old one, so nothing is deleted."""
+    client = _client([{"kb_number": "KB0000029", "sys_id": _hex(1), "chunk_index": 0, **LABELS}])
+    monkeypatch.setattr(backfill, "_pending_knowledgebases", lambda: [backfill.KBCollection(COLLECTION, False, ["a"])])
+    monkeypatch.setattr(db_query, "upsert_kb_document_labels", lambda rows: len(rows))
+
+    def boom():
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(db_query, "get_db_now", boom)
+    monkeypatch.setattr(
+        db_query, "delete_stale_sys_id_kb_documents", lambda c, live, started_at: pytest.fail("must not delete")
+    )
+    summary = seed.run(client)
+    assert summary["stale_rows_dropped"] == 0
+    assert summary["rows_inserted"] == 1

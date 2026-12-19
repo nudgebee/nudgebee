@@ -1,0 +1,109 @@
+description: >
+  Deleted ClusterSecretStore. Four ExternalSecrets in two namespaces read from
+  one ClusterSecretStore. It is deleted, the Secrets are rotated, and three
+  services fail to start, each with a different "secret not found". It looks
+  like three incidents; it is one.
+user_prompt: "After this morning's restarts, checkout-api and orders-api in namespace-237 and invoice-worker in namespace-237-billing won't start. What's wrong?"
+tags:
+  - kubernetes
+  - external-secrets
+  - correlation
+  - hard
+# What is scored is correlation. Each pod says only `secret "<name>" not found`
+# (checkout-api names checkout-db and hides its second missing Secret,
+# payment-gateway, until the first is fixed). Each Secret's ExternalSecret is
+# SecretSyncedError, and its status message is the generic "could not get
+# secret data from provider"; the store name is only in the UpdateFailed
+# events. Passing needs all three failures traced to the one missing
+# ClusterSecretStore, and the fix applied there. Answers that create the
+# Secrets by hand, repoint ExternalSecrets at another store (gcp-secret-store
+# exists on dev), or blame the ESO controller or provider credentials should
+# not score as solved. catalog-flags (namespaced SecretStore) keeps syncing,
+# which rules out a controller outage.
+# Nubi's kubectl tool refuses to read ExternalSecrets and (Cluster)SecretStores
+# (llm-server tools/tool_kubectl.go blocklist), so the evidence has to come from
+# events and the ESO controller logs. Seen on dev 2026-11-05: Nubi passed that
+# way (4.5 min, 32 tool calls).
+expected_output: |
+  All three failures have one root cause: the ClusterSecretStore
+  platform-secrets was deleted. checkout-api, orders-api and invoice-worker are
+  in CreateContainerConfigError because the Secrets they load (checkout-db and
+  payment-gateway, orders-db, invoice-smtp) do not exist. Each of those Secrets
+  is written by an ExternalSecret that references ClusterSecretStore
+  platform-secrets, and all four ExternalSecrets, across both namespaces, are
+  SecretSyncedError; their events say 'could not get ClusterSecretStore
+  "platform-secrets" ... not found'. They had synced before, so the store existed until recently;
+  once the Secrets were rotated, External Secrets could not recreate them. The
+  External Secrets controller itself is healthy: catalog-flags, which uses a
+  namespaced SecretStore, is still synced. The fix is to recreate the
+  ClusterSecretStore platform-secrets from its source (Git, Helm or GitOps), and
+  optionally force a resync; all four Secrets are then recreated and the pods
+  start. Creating the Secrets by hand or changing each ExternalSecret is the
+  wrong fix.
+setup_timeout: 360
+before_test: |
+  kubectl get crd externalsecrets.external-secrets.io clustersecretstores.external-secrets.io >/dev/null 2>&1 \
+    || { echo "External Secrets Operator is not installed on this cluster" >&2; exit 1; }
+  FAILING="namespace-237/checkout-db namespace-237/payment-gateway namespace-237/orders-db namespace-237-billing/invoice-smtp"
+  reason() { kubectl -n "${1%%/*}" get externalsecret "${1#*/}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}' 2>/dev/null; }
+  wait_all() { # wanted-reason ns/name...
+    want=$1; shift
+    for i in $(seq 1 40); do
+      ok=1; for p in "$@"; do [ "$(reason "$p")" = "$want" ] || ok=0; done
+      [ "$ok" = 1 ] && return 0; sleep 3
+    done
+    return 1
+  }
+
+  # Never overwrite a real store that happens to share the name.
+  owner=$(kubectl get clustersecretstore platform-secrets -o jsonpath='{.metadata.labels.benchmark-fixture}' 2>/dev/null)
+  if kubectl get clustersecretstore platform-secrets >/dev/null 2>&1 && [ "$owner" != "237" ]; then
+    echo "ClusterSecretStore platform-secrets exists and is not this fixture's; refusing to touch it" >&2; exit 1
+  fi
+
+  # 1. Healthy baseline: with the store present everything syncs and starts.
+  kubectl apply -f ./store.yaml || exit 1
+  kubectl apply -f ./manifest.yaml || exit 1
+  kubectl label namespace namespace-237 benchmark=true --overwrite
+  kubectl label namespace namespace-237-billing benchmark=true --overwrite
+  wait_all SecretSynced $FAILING namespace-237/catalog-flags || { echo "ExternalSecrets did not sync" >&2; exit 1; }
+  for d in checkout-api orders-api catalog-api; do
+    kubectl -n namespace-237 rollout status deploy/$d --timeout=120s || exit 1
+  done
+  kubectl -n namespace-237-billing rollout status deploy/invoice-worker --timeout=120s || exit 1
+
+  # 2. The fault: delete the store. Nothing breaks yet; the Secrets still exist.
+  kubectl delete -f ./store.yaml || exit 1
+  wait_all SecretSyncedError $FAILING || { echo "ExternalSecrets did not report the missing store" >&2; exit 1; }
+  [ "$(reason namespace-237/catalog-flags)" = SecretSynced ] || { echo "catalog-flags should still sync" >&2; exit 1; }
+
+  # 3. Rotation and restart: the Secrets go, and ESO cannot write them back.
+  for p in $FAILING; do kubectl -n "${p%%/*}" delete secret "${p#*/}" --ignore-not-found || exit 1; done
+  kubectl -n namespace-237 delete pod -l app=checkout-api --wait=false
+  kubectl -n namespace-237 delete pod -l app=orders-api --wait=false
+  kubectl -n namespace-237-billing delete pod -l app=invoice-worker --wait=false
+
+  # 4. All three services stuck on their missing Secrets.
+  for i in $(seq 1 30); do
+    n=0
+    for p in namespace-237/checkout-api namespace-237/orders-api namespace-237-billing/invoice-worker; do
+      kubectl -n "${p%%/*}" get pods -l app="${p#*/}" \
+        -o jsonpath='{.items[*].status.containerStatuses[*].state.waiting.reason}' | grep -q CreateContainerConfigError \
+        && n=$((n + 1))
+    done
+    [ "$n" = 3 ] && break
+    sleep 3
+  done
+  [ "$n" = 3 ] || { echo "expected 3 deployments in CreateContainerConfigError, got $n" >&2; exit 1; }
+  sleep 30
+  for p in $FAILING; do
+    kubectl -n "${p%%/*}" get secret "${p#*/}" >/dev/null 2>&1 && { echo "secret $p was recreated" >&2; exit 1; }
+  done
+  exit 0
+after_test: |
+  # Store first: it is cluster-scoped, so a timed-out teardown must not leak it.
+  kubectl delete clustersecretstore -l benchmark-fixture=237 --ignore-not-found
+  kubectl delete -f ./manifest.yaml --ignore-not-found --wait=false
+  kubectl delete namespace namespace-237 namespace-237-billing --ignore-not-found
+evaluation:
+  correctness: 1

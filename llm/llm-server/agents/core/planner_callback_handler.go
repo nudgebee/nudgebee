@@ -11,6 +11,7 @@ import (
 	toolcore "nudgebee/llm/tools/core"
 	"slices"
 	"strings"
+	"time"
 )
 
 func newPlannerExecutorCallbackHandler(ctx *security.RequestContext, request NBAgentRequest, agent NBAgent) NBAgentToolCallback {
@@ -329,7 +330,45 @@ func skillReferenceMetadata(kind, tool string, ref toolcore.NBToolResponseRefere
 	if ref.SourceUrl != "" {
 		metadata["url"] = ref.SourceUrl
 	}
+	// Identity of a retrieved document, so it can be read again once its candidate handle
+	// has expired.
+	if ref.KBID != "" {
+		metadata["kb_id"] = ref.KBID
+	}
+	if ref.DocumentID != "" {
+		metadata["document_id"] = ref.DocumentID
+	}
+	if ref.Purpose != "" {
+		metadata["purpose"] = ref.Purpose
+	}
 	return metadata
+}
+
+// skillKBReferences turns the references of one load_skills or search_skills call into the
+// agent references saved for the Additional Contexts tab.
+//
+// A loaded document also gets load_order, a key that sorts documents into the order they were
+// loaded. The rows of one message come back newest first, but rows saved in one transaction
+// share a timestamp and agents run in parallel, so arrival order cannot say which document an
+// answer read first; readers sort on this key instead. It is microseconds since the epoch plus
+// the position within the call: small enough to stay exact when read back as a JSON number.
+func skillKBReferences(tool string, refs []toolcore.NBToolResponseReference, now time.Time) []AgentReference {
+	var kbRefs []AgentReference
+	for _, ref := range refs {
+		if (ref.Type != "skill" && ref.Type != "knowledge_base") || ref.Url == "" {
+			continue
+		}
+		kind := AgentReferenceKindSkill
+		if ref.Type == "knowledge_base" {
+			kind = AgentReferenceKindKBDocument
+		}
+		metadata := skillReferenceMetadata(kind, tool, ref)
+		if strings.EqualFold(tool, "load_skills") {
+			metadata["load_order"] = now.UnixMicro() + int64(len(kbRefs))
+		}
+		kbRefs = append(kbRefs, AgentReference{Type: AgentReferenceTypeKB, ReferenceID: ref.Url, Metadata: metadata})
+	}
+	return kbRefs
 }
 
 func (h *plannerExecutorCallbackHandler) AfterToolCallResponse(tcr NBAgentPlannerToolAction, response toolcore.NBToolResponse) {
@@ -390,20 +429,7 @@ func (h *plannerExecutorCallbackHandler) AfterToolCallResponse(tcr NBAgentPlanne
 	// Both load_skills (by name) and search_skills (by query) produce skill
 	// references, so a mid-conversation search is recorded the same way.
 	if (strings.EqualFold(tcr.Tool, "load_skills") || strings.EqualFold(tcr.Tool, "search_skills")) && status == toolcore.NBToolResponseStatusSuccess {
-		var kbRefs []AgentReference
-		for _, ref := range response.References {
-			if (ref.Type == "skill" || ref.Type == "knowledge_base") && ref.Url != "" {
-				kind := AgentReferenceKindSkill
-				if ref.Type == "knowledge_base" {
-					kind = AgentReferenceKindKBDocument
-				}
-				kbRefs = append(kbRefs, AgentReference{
-					Type:        AgentReferenceTypeKB,
-					ReferenceID: ref.Url,
-					Metadata:    skillReferenceMetadata(kind, tcr.Tool, ref),
-				})
-			}
-		}
+		kbRefs := skillKBReferences(tcr.Tool, response.References, time.Now())
 		if len(kbRefs) > 0 {
 			if refErr := GetConversationDao().SaveAgentReferences(h.request.AccountId, h.request.ConversationId, h.request.MessageId, h.request.AgentId, kbRefs); refErr != nil {
 				h.ctx.GetLogger().Warn("toolcallbackhandler: failed to save skill KB references", "error", refErr)

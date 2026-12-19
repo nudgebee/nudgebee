@@ -313,7 +313,7 @@ func TestShellTool_InferToolRequestType_AzureAndGcpMutationsFailClosed(t *testin
 			core.ToolRequestTypeUpdate,
 		},
 		"azure remote command": {
-			"az vm run-command invoke --resource-group rg-prod --name vm-prod --command-id RunShellScript --scripts 'ps aux'",
+			"az vm run-command invoke --resource-group rg-prod --name vm-prod --command-id EnableAdminAccount",
 			core.ToolRequestTypeCreate,
 		},
 		"gcp compound": {
@@ -936,5 +936,40 @@ kubectl logs -n nudgebee -l app=relay-server --tail=30 --since=1h`,
 			assert.Equal(t, shellRequestTypePrompt, prompt,
 				"the model must classify the complete shell program, not its first CLI stage")
 		})
+	}
+}
+
+func TestShellReadOnlySafe(t *testing.T) {
+	tool := ShellTool{}
+	for _, input := range []string{
+		"cat /etc/hosts",
+		"grep -r ERROR . | sort | uniq -c",
+		"tail -n 50 app.log 2>/dev/null | grep -i timeout",
+		"ls -la /var/log 2>&1",
+		`{"command": "wc -l app.log"}`,
+	} {
+		assert.True(t, tool.ReadOnlySafe(input), input)
+	}
+	for _, input := range []string{
+		"git push origin main",
+		"terraform destroy -auto-approve",
+		"./deploy.sh",
+		`python3 -c "import boto3; boto3.client('s3').delete_bucket(Bucket='b')"`,
+		"echo hi > /etc/motd",
+		"cat a.txt >> b.txt",
+		"cat a && rm -rf b",
+		"echo $(rm -rf /tmp/x)",
+		"sort -o out.txt in.txt",
+		"sort \"-o\" out.txt in.txt",
+		"sort \"--output=out.txt\" in.txt",
+		"cat script | sh",
+		"kubectl delete pod x",
+		"/tmp/cat /etc/hosts",
+		"./cat notes.txt",
+		"echo hi > /dev/null_payload.sh",
+		"cat a >/dev/null2",
+		"",
+	} {
+		assert.False(t, tool.ReadOnlySafe(input), input)
 	}
 }

@@ -72,13 +72,22 @@ import OwnershipSection from './OwnershipSection';
 import { hasWriteAccess } from '@lib/auth';
 import InterpretationPanel from './interpretation/InterpretationPanel';
 import { buildInterpretation } from './interpretation/buildInterpretation';
-import { splitSavings, extractContainerData, summarizeCloudRightSizing, formatCloudTargetSpec, summarizePVRightSizing } from './rightSizingData';
+import {
+  splitSavings,
+  extractContainerData,
+  heldByHpaLabel,
+  hpaSummaryOf,
+  summarizeCloudRightSizing,
+  formatCloudTargetSpec,
+  summarizePVRightSizing,
+} from './rightSizingData';
 import { formatMemory } from '@lib/formatter';
 import { ResourceChangeCell } from './ResourceChangeCell';
 import ConfigIssuesList, { summarizeConfigIssues, LEVEL_TONE, LEVEL_NAME } from './evidence/configIssues';
 import UsageTrendMini from './UsageTrendMini';
 import { buildTrendSeries } from './evidence/trendSeries';
 import { Link as DsLink } from '@ui/Link';
+import { HpaBadge } from '@components/k8s/common/HpaBadge';
 import type { RightSizingTrend } from '@hooks/useRightSizingTrend';
 
 interface DetailsPanelProps {
@@ -928,7 +937,15 @@ const SummaryCard = ({
 
 // ─── Recommendation Summary — renders key "what to change" data from JSONB ───
 
-const K8sRightSizingSummary = ({ recData, trend, onViewEvidence }: { recData: any; trend?: RightSizingTrend; onViewEvidence?: () => void }) => {
+export const K8sRightSizingSummary = ({
+  recData,
+  trend,
+  onViewEvidence,
+}: {
+  recData: any;
+  trend?: RightSizingTrend;
+  onViewEvidence?: () => void;
+}) => {
   const containers = extractContainerData(recData);
   const first = containers[0];
   const cpuRecommended = first?.cpu?.recommended?.request;
@@ -951,6 +968,7 @@ const K8sRightSizingSummary = ({ recData, trend, onViewEvidence }: { recData: an
   // "<$0.73/mo"), which reads as a discrepancy rather than a breakdown.
   const split = containers.length > 1 ? splitSavings(recData) : null;
   const dollarsByContainer = new Map(split?.containers.map((c) => [c.name, c.total]) ?? []);
+  const hpa = hpaSummaryOf(containers);
   return (
     <Card
       variant='accent'
@@ -989,6 +1007,11 @@ const K8sRightSizingSummary = ({ recData, trend, onViewEvidence }: { recData: an
         </Box>
       }
     >
+      {hpa && (
+        <Box sx={{ mb: ds.space[3] }}>
+          <HpaBadge hpa={hpa} />
+        </Box>
+      )}
       <CustomTable
         headers={split ? ['Container', 'CPU Request', 'Memory Request', 'Monthly ($)'] : ['Container', 'CPU Request', 'Memory Request']}
         tableData={containers.map(({ containerName, cpu, memory }) => [
@@ -1001,14 +1024,22 @@ const K8sRightSizingSummary = ({ recData, trend, onViewEvidence }: { recData: an
             data: containerName,
           },
           {
-            component: cpu ? (
+            component: heldByHpaLabel(cpu) ? (
+              <Label size='sm' tone='neutral' textTransform='none'>
+                {heldByHpaLabel(cpu)}
+              </Label>
+            ) : cpu ? (
               <ResourceChangeCell current={cpu.allocated?.request} recommended={cpu.recommended?.request} isMem={false} />
             ) : (
               <Typography sx={{ fontSize: ds.text.small, color: ds.gray[500] }}>{'—'}</Typography>
             ),
           },
           {
-            component: memory ? (
+            component: heldByHpaLabel(memory) ? (
+              <Label size='sm' tone='neutral' textTransform='none'>
+                {heldByHpaLabel(memory)}
+              </Label>
+            ) : memory ? (
               <ResourceChangeCell current={memory.allocated?.request} recommended={memory.recommended?.request} isMem />
             ) : (
               <Typography sx={{ fontSize: ds.text.small, color: ds.gray[500] }}>{'—'}</Typography>

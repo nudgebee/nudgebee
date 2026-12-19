@@ -15,10 +15,10 @@ type nudgebeeDataSource struct {
 	querier source.MetricsQuerier
 }
 
-func newNudgebeeDataSource(pds *prom.PrometheusDataSource) *nudgebeeDataSource {
+func newNudgebeeDataSource(pds *prom.PrometheusDataSource, pricer *instancePricer) *nudgebeeDataSource {
 	return &nudgebeeDataSource{
 		PrometheusDataSource: pds,
-		querier:              newNudgebeeQuerier(pds),
+		querier:              newNudgebeeQuerier(pds, pricer),
 	}
 }
 

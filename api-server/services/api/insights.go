@@ -28,8 +28,9 @@ func handleInsights(actionPayload *ActionRequest, c *gin.Context, tracer *trace.
 			RespondError(c, err)
 			return
 		}
-		// Open to usage roles, so check the tenant only, as relay_alert.go does.
-		if !ctx.GetSecurityContext().IsTenantAccount(insightRequest.AccountId) {
+		// tenant_usage reaches any account of the tenant; everyone else needs the
+		// account itself.
+		if !ctx.GetSecurityContext().CanReadAccountOrTenantUsage(insightRequest.AccountId) {
 			c.JSON(403, common.ErrorActionForbidden("access denied for account"))
 			return
 		}

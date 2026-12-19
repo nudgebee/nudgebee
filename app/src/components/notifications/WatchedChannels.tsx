@@ -15,6 +15,8 @@ import apiNotifications from '@api1/notification';
 import { hasWriteAccess, fetchFeatureFlagsForTenant, hasFeatureAccessCached } from '@lib/auth';
 import { ds } from '@utils/colors';
 import { useBrandingConfig, toAssistantLabel } from '@hooks/useTenantBranding';
+import RefreshButton from '@shared/buttons/RefreshButton';
+import useRefresh from '@hooks/useRefresh';
 
 interface WatchedChannelsProps {
   provider: string;
@@ -42,6 +44,7 @@ const WatchedChannels: React.FC<WatchedChannelsProps> = ({ provider, isConfigure
   const [teamId, setTeamId] = useState('');
   const [partial, setPartial] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const { beginRequest } = useRefresh();
   const [togglingIds, setTogglingIds] = useState<string[]>([]);
 
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -54,9 +57,13 @@ const WatchedChannels: React.FC<WatchedChannelsProps> = ({ provider, isConfigure
   }, []);
 
   const loadChannels = useCallback(async () => {
+    // `provider` can change while a load is in flight, so a slow response must
+    // not land on top of a newer one.
+    const req = beginRequest('channels');
     setIsLoading(true);
     try {
       const result: any = await apiNotifications.listWatchableChannels(provider);
+      if (req.superseded) return;
       if (result?.error) {
         snackbar.error(result.error.message || 'Failed to load channels');
         return;
@@ -65,9 +72,10 @@ const WatchedChannels: React.FC<WatchedChannelsProps> = ({ provider, isConfigure
       setTeamId(result?.team_id ?? '');
       setPartial(Boolean(result?.partial));
     } finally {
-      setIsLoading(false);
+      // A superseded request leaves the flag to whoever superseded it.
+      if (!req.superseded) setIsLoading(false);
     }
-  }, [provider]);
+  }, [provider, beginRequest]);
 
   useEffect(() => {
     if (flagEnabled && isConfigured) {
@@ -199,9 +207,7 @@ const WatchedChannels: React.FC<WatchedChannelsProps> = ({ provider, isConfigure
         <ListingLayout.Toolbar
           actions={
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-3)' }}>
-              <DsButton id='refresh-watched-channels-btn' tone='secondary' size='md' onClick={loadChannels} disabled={isLoading}>
-                Refresh
-              </DsButton>
+              <RefreshButton id='refresh-watched-channels-btn' size='md' onRefresh={loadChannels} loading={isLoading} />
               {hasWriteAccess() ? (
                 <DsButton id='watch-channels-btn' tone='primary' size='md' onClick={openPicker} disabled={isLoading}>
                   Watch channels

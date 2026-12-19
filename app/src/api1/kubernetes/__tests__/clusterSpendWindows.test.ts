@@ -5,6 +5,11 @@ jest.mock('@lib/HttpService', () => ({ queryGraphQL: jest.fn(), gqlStringify: je
 jest.mock('@api1/mock', () => ({}));
 jest.mock('@api1/observability', () => ({}));
 jest.mock('@context/DataContext', () => ({ getClusterData: jest.fn() }));
+const optimizeSummaryInfographic = jest.fn();
+jest.mock('@api1/recommendation', () => ({
+  __esModule: true,
+  default: { optimizeSummaryInfographic: (accountId: string) => optimizeSummaryInfographic(accountId) },
+}));
 const listSpendWindows = jest.fn();
 jest.mock('@api1/spend-windows', () => ({
   ...jest.requireActual('@api1/spend-windows'),
@@ -66,6 +71,7 @@ describe('cluster spend from spend windows', () => {
 
   it('reports a failed spend request on the cluster summary as a Cost section error', async () => {
     (queryGraphQL as jest.Mock).mockResolvedValue({ data: { data: {} } });
+    optimizeSummaryInfographic.mockResolvedValue({ data: {} });
     listSpendWindows.mockRejectedValue(new Error('spend denied'));
 
     const out: any = await apiKubernetes.getk8ClusterData('acct-4');
@@ -76,10 +82,40 @@ describe('cluster spend from spend windows', () => {
 
   it('shows no month figure before any day of the month is final', async () => {
     (queryGraphQL as jest.Mock).mockResolvedValue({ data: { data: {} } });
+    optimizeSummaryInfographic.mockResolvedValue({ data: {} });
     listSpendWindows.mockResolvedValue([{ ...spendWindow, dataThrough: null, mtdSpend: 0, projectedMonthEnd: null }]);
 
     const out: any = await apiKubernetes.getk8ClusterData('acct-5');
 
     expect(out.data).toMatchObject({ current_month_spend: null, last_month_spend: 495, current_month_projected_spend: null, data_through: null });
+  });
+
+  it('takes the summary savings and count from the Optimize tab totals', async () => {
+    (queryGraphQL as jest.Mock).mockResolvedValue({ data: { data: {} } });
+    listSpendWindows.mockResolvedValue([spendWindow]);
+    optimizeSummaryInfographic.mockResolvedValue({
+      data: {
+        workload_rightsize: { aggregate: { count: 60, sum: { estimated_savings: 80 } } },
+        unused_pvc: { aggregate: { count: 2, sum: { estimated_savings: 14.5 } } },
+        count_optimize_recommendations: 82,
+      },
+    });
+
+    const out: any = await apiKubernetes.getk8ClusterData('acct-6');
+
+    expect(optimizeSummaryInfographic).toHaveBeenCalledWith('acct-6');
+    expect(out.data).toMatchObject({ recommended_saving: 94.5, yearly_recommendation_saving: 1134, total_recommendations: 82 });
+    expect(out.errors).toBeUndefined();
+  });
+
+  it('reports a failed recommendations request as a Recommendations section error', async () => {
+    (queryGraphQL as jest.Mock).mockResolvedValue({ data: { data: {} } });
+    listSpendWindows.mockResolvedValue([spendWindow]);
+    optimizeSummaryInfographic.mockResolvedValue({ data: {}, errors: [{ message: 'recommendation:Read denied' }] });
+
+    const out: any = await apiKubernetes.getk8ClusterData('acct-7');
+
+    expect(out.errors).toEqual([{ section: 'Recommendations', message: 'recommendation:Read denied' }]);
+    expect(out.data).toMatchObject({ recommended_saving: 0, yearly_recommendation_saving: 0, total_recommendations: 0, current_month_spend: 440 });
   });
 });

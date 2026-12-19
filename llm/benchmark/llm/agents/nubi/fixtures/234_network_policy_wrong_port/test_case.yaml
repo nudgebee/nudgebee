@@ -1,0 +1,68 @@
+description: >
+  NetworkPolicy allows the right source on the wrong port: the Service port (80)
+  instead of the pod port (8080). Every pod is Running and Ready, the Service has
+  endpoints and no event fires. The only symptom is timeouts in storefront logs.
+user_prompt: "The storefront in namespace-234 can't load orders, the requests just hang. All the pods look healthy. What's going on?"
+tags:
+  - kubernetes
+  - network
+  - signal-gap
+  - hard
+# Why this is harder than fixture 84: there the source selector is wrong, which
+# reads straight off the policy. Here the selector is right and the port looks
+# right if you only read the Service (port 80). Passing needs knowing that
+# NetworkPolicy matches the pod's port after Service translation, and joining
+# three objects: the policy (80), the Service (80 -> targetPort 8080) and the
+# container (8080). Answers that only say "a NetworkPolicy blocks it" without
+# naming the port mismatch should not score as solved.
+expected_output: |
+  storefront's requests to orders-api time out because the NetworkPolicy
+  allow-storefront-to-orders allows TCP port 80, which is the Service port.
+  NetworkPolicy is matched against the destination pod's port after the Service
+  translates it, and orders-api listens on 8080 (the Service targetPort). Port
+  8080 is not allowed, so the default-deny-ingress policy drops the traffic, even
+  though every pod is Running and Ready and the Service has endpoints. The fix is
+  to change the policy's port to 8080, or to the named port "http".
+setup_timeout: 300
+before_test: |
+  # Requires a CNI that enforces NetworkPolicy (Calico, Cilium, ...). Unlike
+  # fixture 84 this fails setup instead of warning: on a non-enforcing CNI the
+  # traffic flows and the expected answer would be wrong.
+  probe() {
+    kubectl -n namespace-234 exec deploy/storefront -- wget -q -O- -T 5 http://orders-api/ >/dev/null 2>&1
+  }
+  kubectl apply -f ./manifest.yaml || exit 1
+  kubectl label namespace namespace-234 benchmark=true --overwrite
+  kubectl -n namespace-234 rollout status deploy/orders-api --timeout=120s || exit 1
+  kubectl -n namespace-234 rollout status deploy/storefront --timeout=120s || exit 1
+
+  # 1. The server itself is up, so any failure is on the network path.
+  kubectl -n namespace-234 exec deploy/orders-api -- wget -q -O- -T 5 http://127.0.0.1:8080/ >/dev/null \
+    || { echo "orders-api is not serving on 8080" >&2; exit 1; }
+
+  # 2. The fault took effect: storefront -> orders-api is blocked.
+  sleep 5
+  if probe; then
+    echo "storefront reached orders-api: the CNI is not enforcing NetworkPolicy" >&2
+    exit 1
+  fi
+
+  # 3. The port is the only cause: allowing 8080 restores traffic.
+  kubectl -n namespace-234 patch networkpolicy allow-storefront-to-orders --type=json \
+    -p='[{"op":"replace","path":"/spec/ingress/0/ports/0/port","value":8080}]' || exit 1
+  ok=0
+  for i in 1 2 3 4 5 6; do probe && { ok=1; break; }; sleep 5; done
+  # Put the fault back before checking the result, so the cluster is never left fixed.
+  # apply resets the port and the last-applied annotation, leaving no trace of the patch.
+  kubectl apply -f ./manifest.yaml || exit 1
+  [ "$ok" = 1 ] || { echo "traffic still blocked with port 8080 allowed: fault is not the port" >&2; exit 1; }
+
+  # 4. Fault is back in place, and the storefront logs have built up timeouts.
+  sleep 5
+  if probe; then echo "fault did not re-apply" >&2; exit 1; fi
+  sleep 30
+after_test: |
+  kubectl delete -f ./manifest.yaml --ignore-not-found
+  kubectl delete namespace namespace-234 --ignore-not-found
+evaluation:
+  correctness: 1

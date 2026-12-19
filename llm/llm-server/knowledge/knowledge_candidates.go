@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -32,12 +33,18 @@ type KnowledgeCandidate struct {
 	FileSHA256  string                  `json:"file_sha256,omitempty"`
 	ExcerptOnly bool                    `json:"excerpt_only,omitempty"`
 	KBID        string                  `json:"kb_id,omitempty"`
-	ReferenceID string                  `json:"reference_id,omitempty"`
-	Title       string                  `json:"title"`
-	Source      string                  `json:"source"`
-	URL         string                  `json:"url,omitempty"`
-	Snippet     string                  `json:"snippet,omitempty"`
-	Content     string                  `json:"content"`
+	// SourceKBID is the knowledge base that owns a retrieved integration document. KBID,
+	// by contrast, marks a manual knowledge base and is empty for integration documents.
+	SourceKBID  string `json:"source_kb_id,omitempty"`
+	ReferenceID string `json:"reference_id,omitempty"`
+	Title       string `json:"title"`
+	Source      string `json:"source"`
+	URL         string `json:"url,omitempty"`
+	Snippet     string `json:"snippet,omitempty"`
+	Content     string `json:"content"`
+	// MarkKey is the document's per-document mark key (DocumentKey), so a
+	// cached handle can be refused once the document is excluded.
+	MarkKey string `json:"mark_key,omitempty"`
 }
 
 func init() {
@@ -70,7 +77,9 @@ func StoreKnowledgeCandidate(accountID, conversationID, messageID string, candid
 		knowledgeCandidateCacheKey(accountID, conversationID, messageID, candidate.ID), raw, common.CacheSetWithExpiration(30*time.Minute))
 }
 
-func LoadKnowledgeCandidate(accountID, conversationID, messageID, id string) (KnowledgeCandidate, bool) {
+// LoadKnowledgeCandidate reports a candidate whose document was marked excluded
+// after it was cached as missing, so no tool can read it from its cached handle.
+func LoadKnowledgeCandidate(ctx context.Context, accountID, conversationID, messageID, id string) (KnowledgeCandidate, bool) {
 	raw, ok := common.CacheGet(CacheNamespaceLlmKnowledgeCandidates,
 		knowledgeCandidateCacheKey(accountID, conversationID, messageID, id))
 	if !ok {
@@ -79,6 +88,14 @@ func LoadKnowledgeCandidate(accountID, conversationID, messageID, id string) (Kn
 	var candidate KnowledgeCandidate
 	if err := common.UnmarshalJson(raw, &candidate); err != nil {
 		return KnowledgeCandidate{}, false
+	}
+	if candidate.MarkKey != "" {
+		byKey, err := kbDocumentCategories(ctx, accountID, []string{candidate.MarkKey})
+		if err != nil {
+			common.TraceLogger(ctx).Warn("knowledge: unable to read excluded documents", "error", err)
+		} else if byKey[candidate.MarkKey] == KBNoteCategoryExcluded {
+			return KnowledgeCandidate{}, false
+		}
 	}
 	return candidate, true
 }
@@ -93,6 +110,7 @@ func SetKnowledgeDocumentHandle(candidate *KnowledgeCandidate, doc RAGSearchResu
 			"title", hitPageTitle(doc), "collection", doc.Metadata["collection"], "retrieval_id", doc.Metadata["retrieval_id"])
 	}
 	candidate.Collection, _ = doc.Metadata["collection"].(string)
+	candidate.MarkKey = documentKeyFromMetadata(doc)
 	candidate.DocumentID, _ = doc.Metadata["retrieval_id"].(string)
 	candidate.Version, _ = doc.Metadata["content_sha256"].(string)
 	if size, ok := doc.Metadata["content_bytes"].(float64); ok {

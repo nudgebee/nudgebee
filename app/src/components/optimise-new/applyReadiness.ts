@@ -15,7 +15,7 @@ const sentence = (s?: string): string => (s ? s.charAt(0).toUpperCase() + s.slic
 // a rolling restart, so the copy never promises "no restart" outright.
 export const restartSafeguard = (inPlace: boolean): string =>
   inPlace
-    ? 'No-restart is on — on Kubernetes 1.35+ pods resize in place; older clusters roll pods one at a time.'
+    ? 'No-restart is on — on Kubernetes 1.35+ pods resize in place until they are next recreated; older clusters roll pods one at a time.'
     : 'Turn on No-restart (in-place), or apply in a maintenance window.';
 
 // A removal has no restart to soften; the safeguard is a last look at what

@@ -2,11 +2,17 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"nudgebee/tickets-server/models"
 
 	pagerduty "github.com/PagerDuty/go-pagerduty"
 )
@@ -152,5 +158,167 @@ func TestPagerDutyIsNotFound(t *testing.T) {
 
 	if pagerDutyIsNotFound(errors.New("boom")) {
 		t.Error("pagerDutyIsNotFound(generic error) = true, want false")
+	}
+}
+
+// pdListHandler serves key ("services" or "users") as a PagerDuty list of total
+// rows, honoring limit and offset the way the API does. It answers 500 at
+// failAtOffset (-1 never fails) and counts requests.
+func pdListHandler(key string, total, failAtOffset int, requests *atomic.Int32) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit == 0 {
+			limit = 25
+		}
+		if offset == failAtOffset {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		rows := []map[string]string{}
+		for i := offset; i < min(offset+limit, total); i++ {
+			rows = append(rows, map[string]string{"id": fmt.Sprintf("P%d", i), "name": fmt.Sprintf("row %d", i)})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{key: rows, "limit": limit, "offset": offset, "more": offset+limit < total})
+	}
+}
+
+func pdListClient(t *testing.T, mux *http.ServeMux) *pagerduty.Client {
+	t.Helper()
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return pagerduty.NewClient("pd-test-token", pagerduty.WithAPIEndpoint(srv.URL))
+}
+
+func TestListPagerDutyServices_ReadsEveryPage(t *testing.T) {
+	var requests atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/services", pdListHandler("services", 230, -1, &requests))
+
+	services, err := ListPagerDutyServices(context.Background(), pdListClient(t, mux))
+	if err != nil {
+		t.Fatalf("ListPagerDutyServices() error = %v", err)
+	}
+	if len(services) != 230 || services[229].ID != "P229" {
+		t.Fatalf("got %d services, want all 230 in order", len(services))
+	}
+	if got := requests.Load(); got != 3 {
+		t.Errorf("requests = %d, want 3 pages of 100", got)
+	}
+}
+
+func TestListPagerDutyServices_MidPagingFailureReturnsNoRows(t *testing.T) {
+	var requests atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/services", pdListHandler("services", 230, 100, &requests))
+
+	services, err := ListPagerDutyServices(context.Background(), pdListClient(t, mux))
+	if err == nil {
+		t.Fatal("expected an error when page 2 fails")
+	}
+	if services != nil {
+		t.Errorf("got %d services, want none: a partial list must not reach the caller", len(services))
+	}
+}
+
+// A response that claims more rows forever must stop at the page cap and fail,
+// not return what it has as if complete.
+func TestListPagerDutyServices_StopsAtPageCap(t *testing.T) {
+	var requests atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/services", func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(`{"services":[{"id":"P1","name":"same row"}],"limit":100,"offset":0,"more":true}`))
+	})
+
+	if _, err := ListPagerDutyServices(context.Background(), pdListClient(t, mux)); err == nil {
+		t.Fatal("expected an error when more stays true past the cap")
+	}
+	if got := requests.Load(); got != pagerDutyMaxPages {
+		t.Errorf("requests = %d, want the cap of %d", got, pagerDutyMaxPages)
+	}
+}
+
+// An empty page that still claims more rows is a bad response, not the end of
+// the list: the rows so far are not complete, and asking again cannot help.
+func TestListPagerDutyServices_EmptyPageClaimingMoreFails(t *testing.T) {
+	var requests atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/services", func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Query().Get("offset") == "" {
+			_, _ = w.Write([]byte(`{"services":[{"id":"P1","name":"row"}],"limit":100,"offset":0,"more":true}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"services":[],"limit":100,"offset":1,"more":true}`))
+	})
+
+	services, err := ListPagerDutyServices(context.Background(), pdListClient(t, mux))
+	if err == nil {
+		t.Fatalf("expected an error, got %d services as if complete", len(services))
+	}
+	if services != nil {
+		t.Errorf("got %d services, want none: a partial list must not reach the caller", len(services))
+	}
+	if got := requests.Load(); got != 2 {
+		t.Errorf("requests = %d, want 2: the empty page must stop the walk", got)
+	}
+}
+
+func TestPagerDutyCreateMeta_ListsEveryUserAndService(t *testing.T) {
+	var users, services atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/users", pdListHandler("users", 130, -1, &users))
+	mux.HandleFunc("/services", pdListHandler("services", 230, -1, &services))
+
+	meta, err := pagerDutyCreateMeta(context.Background(), pdListClient(t, mux))
+	if err != nil {
+		t.Fatalf("pagerDutyCreateMeta() error = %v", err)
+	}
+	fields := meta.(map[string]interface{})["data"].([]Template)[0].Fields
+	if got := len(fields["assignee"].AllowedValues); got != 130 {
+		t.Errorf("assignee options = %d, want 130", got)
+	}
+	if got := len(fields["service"].AllowedValues); got != 230 {
+		t.Errorf("service options = %d, want 230", got)
+	}
+}
+
+func TestPagerDutyCreateMeta_MidPagingFailureFailsTheCall(t *testing.T) {
+	cases := map[string]struct{ usersFailAt, servicesFailAt int }{
+		"users":    {usersFailAt: 100, servicesFailAt: -1},
+		"services": {usersFailAt: -1, servicesFailAt: 100},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			mux := http.NewServeMux()
+			mux.HandleFunc("/users", pdListHandler("users", 130, tc.usersFailAt, &requests))
+			mux.HandleFunc("/services", pdListHandler("services", 230, tc.servicesFailAt, &requests))
+
+			if meta, err := pagerDutyCreateMeta(context.Background(), pdListClient(t, mux)); err == nil {
+				t.Fatalf("expected an error, got meta %#v", meta)
+			}
+		})
+	}
+}
+
+func TestListPagerDutyIncidents_ReportsMore(t *testing.T) {
+	for _, more := range []bool{true, false} {
+		t.Run(strconv.FormatBool(more), func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/incidents", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"incidents": []map[string]string{{"id": "Q1"}}, "more": more})
+			})
+
+			res, err := listPagerDutyIncidents(context.Background(), pdListClient(t, mux), models.ListParams{Limit: 1})
+			if err != nil {
+				t.Fatalf("listPagerDutyIncidents() error = %v", err)
+			}
+			if res.HasMore != more {
+				t.Errorf("HasMore = %v, want %v", res.HasMore, more)
+			}
+		})
 	}
 }

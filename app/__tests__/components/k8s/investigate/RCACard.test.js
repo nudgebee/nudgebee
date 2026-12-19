@@ -26,6 +26,20 @@ jest.mock('@shared/viewers/MarkDowns', () => ({
   default: ({ data }) => <pre data-testid='markdown-data'>{data}</pre>,
 }));
 
+const mockSnackbar = { success: jest.fn(), error: jest.fn(), info: jest.fn(), warning: jest.fn(), default: jest.fn() };
+// Each severity is wrapped, not passed by reference: the factory runs while `mockSnackbar` is still
+// in its temporal dead zone, so it may only be read when a toast is actually fired.
+jest.mock('@ui/Toast', () => {
+  const toast = {
+    success: (...args) => mockSnackbar.success(...args),
+    error: (...args) => mockSnackbar.error(...args),
+    info: (...args) => mockSnackbar.info(...args),
+    warning: (...args) => mockSnackbar.warning(...args),
+    default: (...args) => mockSnackbar.default(...args),
+  };
+  return { __esModule: true, toast, snackbar: toast, Toast: () => null, default: () => null };
+});
+
 describe('RCACard retained report rendering', () => {
   const renderFailedReport = async (analysis) => {
     apiKubernetes.generateRCA.mockResolvedValue({
@@ -116,6 +130,40 @@ describe('RCA version selection', () => {
     mockPrintPostmortem.mockClear();
     fireEvent.click(screen.getByTestId('rca-pdf-btn'));
     expect(mockPrintPostmortem).toHaveBeenCalledWith('old report', `postmortem-${dayjs(earlier).format('YYYY-MM-DD')}`);
+  });
+  it('confirms a finished download, and reports one that fails', async () => {
+    render(<RCAReport data={data} eventId='event' />);
+    mockSaveAs.mockClear();
+    mockSnackbar.success.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    await waitFor(() => expect(mockSnackbar.success).toHaveBeenCalledWith('Postmortem downloaded', { description: 'postmortem-event.md' }));
+
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockSnackbar.error.mockClear();
+    mockSaveAs.mockImplementationOnce(() => {
+      throw new Error('save blocked');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    await waitFor(() => expect(mockSnackbar.error).toHaveBeenCalledWith('Failed to download the report'));
+    expect(mockSnackbar.success).toHaveBeenCalledTimes(1);
+    errorLog.mockRestore();
+  });
+  it('confirms the print dialog opened, and reports one that cannot', () => {
+    render(<RCAReport data={data} eventId='event' />);
+    mockPrintPostmortem.mockClear();
+    mockSnackbar.info.mockClear();
+    fireEvent.click(screen.getByTestId('rca-pdf-btn'));
+    expect(mockSnackbar.info).toHaveBeenCalledWith('Opening the print dialog — choose "Save as PDF" to finish');
+
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockSnackbar.error.mockClear();
+    mockPrintPostmortem.mockImplementationOnce(() => {
+      throw new Error('no frame');
+    });
+    fireEvent.click(screen.getByTestId('rca-pdf-btn'));
+    expect(mockSnackbar.error).toHaveBeenCalledWith('Could not open the print dialog');
+    expect(mockSnackbar.info).toHaveBeenCalledTimes(1);
+    errorLog.mockRestore();
   });
   it.each([undefined, [], [data.rca_versions[0]]])('keeps the version control visible when history is unavailable (%j)', (rca_versions) => {
     render(<RCAReport data={{ ...data, rca_versions }} />);

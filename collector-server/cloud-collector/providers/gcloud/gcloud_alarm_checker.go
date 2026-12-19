@@ -1,11 +1,14 @@
 package gcloud
 
 import (
+	"errors"
 	"fmt"
 	"nudgebee/collector/cloud/common"
 	"nudgebee/collector/cloud/providers"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	monitoring "cloud.google.com/go/monitoring/apiv3/v2/monitoringpb"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -25,11 +28,18 @@ type AlarmCheckResult struct {
 	AlarmState  string
 }
 
-// IsAlarmMissing checks if alarm matching template exists for resource
+// ErrAlertPoliciesUnknown means the resource carries no alert policy listing:
+// the sync that stored it could not list the project's policies, or predates
+// the listing being stored for every resource. Whether the alarm exists is then
+// unknown, not missing.
+var ErrAlertPoliciesUnknown = errors.New("alert policies unknown")
+
+// IsAlarmMissing checks if alarm matching template exists for resource. It
+// returns ErrAlertPoliciesUnknown when the resource has no listing to check.
 func IsAlarmMissing(resource providers.Resource, template providers.AlarmTemplate, resourceFilter string) (bool, error) {
 	alertDetails, ok := resource.Meta["AlertPolicies"]
-	if !ok {
-		return true, nil
+	if !ok || alertDetails == nil {
+		return false, ErrAlertPoliciesUnknown
 	}
 
 	alertArray, ok := alertDetails.([]interface{})
@@ -84,6 +94,11 @@ func matchCondition(condition *monitoring.AlertPolicy_Condition, template provid
 		return false
 	}
 
+	policy, ok := parseMonitoringFilter(metricThreshold.Filter)
+	if !ok {
+		return false
+	}
+
 	// Check metric type. Prefer the template's authoritative metric_type_filter
 	// (the creator side already resolves from it, see resolveGCPMetricAndResource);
 	// the hardcoded getGCPMetricType mapping remains as fallback for templates
@@ -92,48 +107,108 @@ func matchCondition(condition *monitoring.AlertPolicy_Condition, template provid
 	if expectedMetric == "" {
 		expectedMetric = getGCPMetricType(template.Configuration.Namespace, template.Configuration.MetricName)
 	}
-	if !strings.Contains(metricThreshold.Filter, expectedMetric) {
-		return false
-	}
-
-	// Check resource filter
-	if resourceFilter != "" && !strings.Contains(metricThreshold.Filter, resourceFilter) {
-		return false
-	}
+	expected := []monitoringFilterClause{{key: "metric.type", op: "=", value: expectedMetric}}
 
 	// A template that pins metric labels (e.g. 5xx-only error rate) is not
-	// satisfied by a broader alert on the same metric — every pinned label
-	// must appear in the existing alert's filter. metricLabelClause keeps the
-	// expected form identical to what the creator emits (incl. unquoted
-	// numerics for INT64-typed labels).
+	// satisfied by a broader alert on the same metric. metricLabelClause keeps
+	// the expected form identical to what the creator emits.
 	for k, v := range template.Configuration.MetricLabelFilters {
-		if !containsMetricLabelClause(metricThreshold.Filter, metricLabelClause(k, v)) {
+		pinned, ok := parseMonitoringFilter(metricLabelClause(k, v))
+		if !ok {
+			return false
+		}
+		expected = append(expected, pinned...)
+	}
+	for _, clause := range expected {
+		if !slices.Contains(policy, clause) {
 			return false
 		}
 	}
 
+	if resourceFilter == "" {
+		return true
+	}
+	resourceClauses, ok := parseMonitoringFilter(resourceFilter)
+	if !ok {
+		return false
+	}
+
+	// A policy without the resource's own clause applies project-wide, which
+	// also covers the resource. Any other selector (a region, a system label, a
+	// metric label such as instance_name) narrows it to less than the resource.
+	// resource.type adds nothing: metric.type already implies it, and callers'
+	// filters name the service's resource type, not the template's.
+	for _, clause := range policy {
+		if clause.key != "resource.type" && !slices.Contains(expected, clause) && !slices.Contains(resourceClauses, clause) {
+			return false
+		}
+	}
 	return true
 }
 
-// containsMetricLabelClause reports whether filter contains the rendered
-// clause as a whole term. Unquoted numeric clauses need a boundary check: a
-// plain substring probe would let a longer number match (…=500 sits inside
-// …=5000), falsely satisfying the template and suppressing a recommendation.
-// The character after the match must therefore not be another digit. Quoted
-// string clauses end with a closing quote, for which the check is a no-op.
-func containsMetricLabelClause(filter, clause string) bool {
-	for from := 0; from <= len(filter)-len(clause); {
-		idx := strings.Index(filter[from:], clause)
-		if idx < 0 {
-			return false
+// monitoringFilterClause is one `key op value` term of a Cloud Monitoring filter.
+type monitoringFilterClause struct {
+	key, op, value string
+}
+
+var monitoringFilterClausePattern = regexp.MustCompile(`^([A-Za-z0-9_."-]+)\s*(!=|=)\s*("(?:[^"\\]|\\.)*"|[A-Za-z0-9_.-]+)$`)
+
+// parseMonitoringFilter reads a filter made only of AND-joined comparisons.
+// Anything else (OR, NOT, parentheses, one_of, starts_with, regex) returns
+// false: reporting a covered alarm as missing is visible, while treating an
+// uncovered resource as covered silently hides the recommendation.
+func parseMonitoringFilter(filter string) ([]monitoringFilterClause, bool) {
+	terms := splitMonitoringFilterTerms(filter)
+	clauses := make([]monitoringFilterClause, 0, len(terms))
+	for _, term := range terms {
+		match := monitoringFilterClausePattern.FindStringSubmatch(strings.TrimSpace(term))
+		if match == nil {
+			return nil, false
 		}
-		end := from + idx + len(clause)
-		if end >= len(filter) || filter[end] < '0' || filter[end] > '9' {
-			return true
+		value := match[3]
+		if strings.HasPrefix(value, `"`) {
+			value = value[1 : len(value)-1]
 		}
-		from = from + idx + 1
+		clauses = append(clauses, monitoringFilterClause{key: normalizeFilterKey(match[1]), op: match[2], value: value})
 	}
-	return false
+	return clauses, true
+}
+
+// splitMonitoringFilterTerms splits on AND outside quoted strings.
+func splitMonitoringFilterTerms(filter string) []string {
+	var terms []string
+	start, quoted := 0, false
+	for i := 0; i < len(filter); i++ {
+		switch {
+		case quoted && filter[i] == '\\':
+			i++
+		case filter[i] == '"':
+			quoted = !quoted
+		case !quoted && isFilterAndAt(filter, i):
+			terms = append(terms, filter[start:i])
+			start = i + len("AND")
+			i = start - 1
+		}
+	}
+	return append(terms, filter[start:])
+}
+
+func isFilterAndAt(filter string, i int) bool {
+	end := i + len("AND")
+	return i > 0 && end < len(filter) && filter[i:end] == "AND" &&
+		unicode.IsSpace(rune(filter[i-1])) && unicode.IsSpace(rune(filter[end]))
+}
+
+// normalizeFilterKey folds the equivalent selector spellings Cloud Monitoring
+// accepts: resource.label."x" and resource.labels.x name the same label.
+func normalizeFilterKey(key string) string {
+	key = strings.ReplaceAll(key, `"`, "")
+	for _, prefix := range []string{"resource", "metric"} {
+		if rest, ok := strings.CutPrefix(key, prefix+".label."); ok {
+			return prefix + ".labels." + rest
+		}
+	}
+	return key
 }
 
 // getGCPMetricType converts generic metric to GCP metric type

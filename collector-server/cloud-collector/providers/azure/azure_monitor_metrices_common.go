@@ -102,6 +102,14 @@ var azureServiceMetricsMap = map[string]map[string][]string{
 			"Availability",
 		},
 	},
+	// Private endpoints: traffic through the endpoint, so collecting them by
+	// default queries real metrics instead of queuing empty jobs.
+	"microsoft.network/privateendpoints": {
+		"privateendpoints": {
+			"PEBytesIn",
+			"PEBytesOut",
+		},
+	},
 	// Add more Azure services as needed
 }
 
@@ -132,6 +140,8 @@ var azureMetricsStatsMap = map[string][]string{
 	"UsedCapacity":               {"Average"},
 	"Transactions":               {"Total"},
 	"Ingress":                    {"Total"},
+	"PEBytesIn":                  {"Total"},
+	"PEBytesOut":                 {"Total"},
 	"Egress":                     {"Total"},
 	"Availability":               {"Average"},
 }
@@ -381,6 +391,7 @@ func getAzureMonitorMetrics(ctx providers.CloudProviderContext, account provider
 			"microsoft.network/expressroutecircuits": "Microsoft.Network/expressRouteCircuits",
 			"microsoft.network/frontdoors":           "Microsoft.Network/frontDoors",
 			"microsoft.network/loadbalancers":        "Microsoft.Network/loadBalancers",
+			"microsoft.network/privateendpoints":     "Microsoft.Network/privateEndpoints",
 			"microsoft.network/publicipaddresses":    "Microsoft.Network/publicIPAddresses",
 			"microsoft.network/virtualnetworks":      "Microsoft.Network/virtualNetworks",
 

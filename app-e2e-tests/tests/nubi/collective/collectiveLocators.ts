@@ -1,6 +1,7 @@
 // Not for OSS
 import { Page, Locator } from "@playwright/test";
 import { CommonLocators } from "../../GlobalLocators";
+import { MemoryUi } from "../memoryUi";
 
 // Nubi > b-Cortex > Memory > Collective (app/src/ee/components/memory2/CollectiveTab.jsx).
 // `grep -c data-testid` returns 0 for that file, and ds/Input, ds/Card, ds/Chip, ds/Button,
@@ -11,7 +12,10 @@ import { CommonLocators } from "../../GlobalLocators";
 // scoped to the b-Cortex dialog where the element carries no role at all (the header, the
 // two empty states, the modal body).
 export class CollectiveLocators extends CommonLocators {
+  readonly ui: MemoryUi;
   readonly memoryGroupTab: Locator;
+  readonly bCortexOuterDialog: Locator;
+  readonly outerAccountSelect: Locator;
   readonly collectiveTab: Locator;
   readonly patternsTab: Locator;
   readonly decisionsTab: Locator;
@@ -30,8 +34,10 @@ export class CollectiveLocators extends CommonLocators {
   readonly notificationsRegion: Locator;
   readonly bCortexDisabledPanel: Locator;
 
-  constructor(page: Page) {
+  // v2 passes the "Team knowledge" modal as root; v1 roots on the b-Cortex dialog.
+  constructor(page: Page, ui: MemoryUi = "v1", root?: Locator) {
     super(page);
+    this.ui = ui;
 
     // The b-Cortex tab strips are MUI Tabs (BCortexModal.jsx renders them through
     // shared/navigation/Tabs), so every tab is a real role=tab. Re-declared here rather
@@ -56,7 +62,8 @@ export class CollectiveLocators extends CommonLocators {
     // because MUI aria-hides this dialog while the stacked delete modal is open, and a
     // role lookup would then read "the modal closed" — the same trap nubiLocators.ts and
     // soulLocators.ts already document.
-    this.bCortexDialog = page.locator('[role="dialog"]').filter({ hasText: "b-Cortex" }).first();
+    this.bCortexOuterDialog = page.locator('[role="dialog"]').filter({ hasText: "b-Cortex" }).first();
+    this.bCortexDialog = root ?? this.bCortexOuterDialog;
 
     // TabHeader's description. This, not the title, is the "the Collective tab is mounted"
     // signal: the title starts with the bare word "Collective", which the Memory sub-tab
@@ -114,6 +121,8 @@ export class CollectiveLocators extends CommonLocators {
     // a sibling sub-tab, so a fallback that could resolve to any other select on the
     // surface would turn that assertion green against the wrong element.
     this.accountSelect = this.bCortexDialog.locator("#account-select");
+    // v2: the b-Cortex header behind the modal, where BCortexModal would render the picker.
+    this.outerAccountSelect = this.bCortexOuterDialog.locator("#account-select");
 
     // SnackbarComponent mounts at the app root, so it is a sibling of the dialog portals
     // and MUI marks it aria-hidden while one is open — getByRole finds nothing even though

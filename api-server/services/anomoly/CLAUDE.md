@@ -38,7 +38,7 @@ Frontend reads ◀──GraphQL── anomalies_list / anomalies_list_v2 / anoma
 | File | What |
 |---|---|
 | [`api/anomaly.go`](../api/anomaly.go) | RPC handler `handleAnomaly()`. Dispatches `anomaly_execute` (+ legacy `trigger_anomaly_execute` alias) and `anomaly_template_list`. Spawns an **async goroutine** and returns `200 {status:"triggered"}` — fire-and-forget. |
-| [`service.go`](service.go) | Orchestration core. `Execute()` (batch all accounts), `ExecuteForAccount()` (manual), `executeForAccountPairs()` (fan-out apps × configs, shuffles for load spread), `processSingleApplicationMlAsync()` (publish to RabbitMQ), `processSingleApplicationPrometheus()` (direct compare), `ProcessAnomaly()` (RabbitMQ consumer), `insertAnomaly()`, `GenerateAnomalyEvent()`, `collectEvidences()`. RabbitMQ consumer wired in `init()`. |
+| [`service.go`](service.go) | Orchestration core. `Execute()` (batch all accounts), `ExecuteForAccount()` (manual), `executeForAccountPairs()` (fan-out apps × configs, per-tenant share + interleave via `fair_share.go`), `processSingleApplicationMlAsync()` (publish to RabbitMQ), `processSingleApplicationPrometheus()` (direct compare), `ProcessAnomaly()` (RabbitMQ consumer), `insertAnomaly()`, `GenerateAnomalyEvent()`, `collectEvidences()`. RabbitMQ consumer wired in `init()`. |
 | [`model.go`](model.go) | `Anomaly` struct, `AnomalyType` enum (CPU, Memory, Latency, Network, ErrorRate, Replicas, CloudSpendAccount, CloudSpendService), `AnomalyTemplate`. |
 | [`anamoly_template.json`](anamoly_template.json) | Embedded config for the 5 metric types — `change_operator`, `title`, `buffer_percentage`. |
 | [`spend_anomaly.go`](spend_anomaly.go) | Separate Z-score spend detection (30-day baseline, Z≥3.0, ≥20% change). OPEN/RESOLVED state via `anomaly_status`. |
@@ -83,6 +83,27 @@ Event dedup fingerprint (`anomalyFingerprint()` in `service.go`, also the `event
 ML path is async. Message `AnomalyProcessingMessage` (`service.go`) published with **1h TTL** to
 `RabbitMqServicesAnomalyProcessingQueue`, consumed by `ProcessAnomaly()` at
 `RabbitMqServicesAnomalyProcessingConcurrency`. Consumer registered in `init()`.
+
+**Per-tenant share** ([`fair_share.go`](fair_share.go), #43446). Work grows with a tenant's apps, so
+one hourly run enqueues at most `NB_ANOMALY_HOURLY_BUDGET` checks (default 0 = no cap, so it is off until an environment sets it), split
+max-min fairly across tenants. A tenant over its share gets a window of its (sorted) work that moves
+by one share each hour. While the tenant's work and share hold steady, every app is checked once every
+`ceil(work / share)` hours. When either changes (apps come and go, or another tenant's demand moves
+the share) the window jumps, and an app is picked about `share / work` of the time with no hard bound
+on the gap. Tenants
+are interleaved round-robin at enqueue. Apps that would be skipped anyway (not a Deployment/
+StatefulSet, no ready pods) are filtered out first. A manual `anomaly_execute` for one account is not capped. The run logs `anomaly: tenant share for this run`
+with `eligible` / `enqueued` / `deferred` per tenant.
+
+**Deadline.** Each message carries `deadline` = run start + `NB_ANOMALY_WORK_ITEM_DEADLINE_MINUTES`
+(default 55, under the hourly run; 0 = no deadline). The consumer skips a message past it and logs
+`anomaly: work item expired before processing` — count that line to see expiries by tenant. The
+broker's 1h TTL stays as the backstop for when no consumer is running. Size the budget to what the
+consumers drain inside the deadline: pods × concurrency × deadline ÷ seconds per check.
+
+Known gap: a deferred app is evaluated over the usual window (last hour once it has history), so the
+hours between its checks are not scored. The coverage bound above is steady-state only; a persisted per-tenant
+cursor would make it hold through changes.
 
 ## Feature flags
 

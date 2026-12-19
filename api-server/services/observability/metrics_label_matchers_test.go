@@ -63,7 +63,7 @@ func TestNewRelicMatcher_BackticksDottedIdentifier(t *testing.T) {
 }
 
 func TestNewRelicMatcher_RejectsUnshapedOps(t *testing.T) {
-	for _, op := range []string{"_in", "_not_in", "_regex", "bogus"} {
+	for _, op := range []string{"_regex", "bogus"} {
 		t.Run(op, func(t *testing.T) {
 			_, err := nrqlMatcherClause(LabelMatcher{Label: "k", Operator: op, Value: "v"})
 			require.Error(t, err)
@@ -131,7 +131,7 @@ func TestDynatraceMatcher_OperatorCoverage(t *testing.T) {
 }
 
 func TestDynatraceMatcher_RejectsUnshapedOps(t *testing.T) {
-	for _, op := range []string{"_in", "_not_in", "_like", "_ilike", "_regex", "bogus"} {
+	for _, op := range []string{"_like", "_ilike", "_regex", "bogus"} {
 		t.Run(op, func(t *testing.T) {
 			_, err := dqlMatcherClause(LabelMatcher{Label: "k", Operator: op, Value: "v"})
 			require.Error(t, err)
@@ -190,7 +190,7 @@ func TestDatadogMatcher_OperatorCoverage(t *testing.T) {
 }
 
 func TestDatadogMatcher_RejectsUnshapedOps(t *testing.T) {
-	for _, op := range []string{"_in", "_not_in", "_ilike", "_regex", "bogus"} {
+	for _, op := range []string{"_ilike", "_regex", "bogus"} {
 		t.Run(op, func(t *testing.T) {
 			_, err := datadogMatcherClause(LabelMatcher{Label: "k", Operator: op, Value: "v"})
 			require.Error(t, err)
@@ -233,7 +233,7 @@ func TestSplunkMatcher_OperatorCoverage(t *testing.T) {
 }
 
 func TestSplunkMatcher_RejectsUnshapedOps(t *testing.T) {
-	for _, op := range []string{"_in", "_not_in", "_ilike", "_contains", "_regex", "bogus"} {
+	for _, op := range []string{"_ilike", "_contains", "_regex", "bogus"} {
 		t.Run(op, func(t *testing.T) {
 			_, err := splunkMatcherClause(LabelMatcher{Label: "k", Operator: op, Value: "v"})
 			require.Error(t, err)

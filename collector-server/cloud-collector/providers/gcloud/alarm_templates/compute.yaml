@@ -91,8 +91,8 @@ templates:
     alarm_type: "AVAILABILITY"
     metric_type: "UPTIME"
     category: "Configuration"
-    severity: "High"
-    description: "Uptime checks verify instance availability and responsiveness. Configure an uptime check for critical instances."
+    severity: "Medium"
+    description: "Uptime checks verify instance availability and responsiveness. An uptime check targets this instance but no alert policy watches it."
     configuration:
       namespace: "monitoring.googleapis.com"
       metric_name: "UptimeCheckPassed"
@@ -101,7 +101,7 @@ templates:
       statistic: "ALIGN_NEXT_OLDER"
       period: 60
       evaluation_periods: 2
-      comparison_operator: "COMPARISON_LT"
+      comparison_operator: "COMPARISON_GT"
       aggregation: "REDUCE_COUNT_FALSE"
     threshold_rules:
-      default: 1.0  # Alert if check fails
+      default: 1.0  # Alert when more than one location reports a failed check

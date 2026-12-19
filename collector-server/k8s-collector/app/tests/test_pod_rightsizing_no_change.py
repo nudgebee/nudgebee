@@ -50,6 +50,7 @@ if _APP_DIR not in sys.path:
     sys.path.insert(0, _APP_DIR)
 
 from handlers.event_handler import (  # noqa: E402
+    hold_hpa_resources,
     is_value_no_change_workload,
     process_resource_recommendation,
 )
@@ -144,3 +145,42 @@ class TestSingleRequestGap(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _cpu_and_memory():
+    return [
+        {"resource": "cpu", "allocated": {"request": 1.0}, "recommended": {"request": 0.2, "limit": None}},
+        {"resource": "memory", "allocated": {"request": 5.0}, "recommended": {"request": 4.0, "limit": 4.0}},
+    ]
+
+
+def _metric(kind, target_type, container=None):
+    return {"type": kind, "resource": "cpu", "target_type": target_type, "target": 70, "container": container}
+
+
+def test_hold_hpa_resources_follows_the_utilization_rule():
+    cases = [
+        (_metric("Resource", "Utilization"), "app", True),
+        (_metric("ContainerResource", "Utilization", "app"), "app", True),
+        (_metric("ContainerResource", "Utilization", "app"), "sidecar", False),
+        (_metric("Resource", "AverageValue"), "app", False),
+    ]
+    for metric, container, held in cases:
+        content = _cpu_and_memory()
+        hold_hpa_resources(content, {"metrics": [metric]}, container)
+        assert (content[0]["recommended"]["request"] == "?") is held
+        assert content[0].get("add_info", {}).get("held_by_hpa", False) is held
+        assert "held_by_hpa" not in content[1].get("add_info", {})
+
+
+def test_no_hpa_holds_nothing():
+    content = _cpu_and_memory()
+    hold_hpa_resources(content, None, "app")
+    assert content == _cpu_and_memory()
+
+
+def test_value_check_skips_held_entries():
+    content = _cpu_and_memory()
+    hold_hpa_resources(content, {"metrics": [_metric("Resource", "Utilization")]}, "app")
+    content[1]["recommended"]["request"] = 5.0
+    assert is_value_no_change_workload({"app": content})

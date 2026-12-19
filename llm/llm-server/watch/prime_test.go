@@ -73,6 +73,23 @@ func TestPrime_NotYetMet(t *testing.T) {
 	assert.False(t, out.Skipped)
 }
 
+// TestPrime_RunsOnTheWatchsConversation: the trial run records the targets it
+// reaches on the watch's conversation, as a real poll does, so a workspace
+// command isn't refused for an unknown conversation.
+func TestPrime_RunsOnTheWatchsConversation(t *testing.T) {
+	src := &fakeSource{kind: SourceKind("prime_conversation"), observation: Observation{Data: "in_progress"}}
+	installSource(t, src)
+	in := primeInput(src.kind, PredicateKindRegex, "completed")
+
+	out := Prime(superAdminCtx(), in, 5*time.Second)
+
+	require.NoError(t, out.Err)
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	assert.Equal(t, in.ConversationID, src.observed.ConversationID)
+	assert.NotEqual(t, in.ConversationID, src.observed.ID, "the probe keeps its own id")
+}
+
 // TestPrime_NegateIsApplied — "wait until X disappears" must be evaluated the
 // same way at priming time as it is on a real poll, or a watch whose condition
 // already holds gets registered anyway.

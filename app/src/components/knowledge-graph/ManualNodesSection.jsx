@@ -1,7 +1,8 @@
 // Nodes section of the Manual Declarations tab — nodes a user declares by
 // hand so dependencies can point at resources no collector has discovered.
 //
-// Owns the list fetch (kg_list_manual_nodes), the edit dialog and every
+// Owns the list fetch (kg_list_manual_nodes), the account / type filters,
+// the edit dialog and every
 // per-row mutation; the tab owns the schema, declaring and the JSON import,
 // and bumps refreshKey when they change the list. ManualNodesTable only
 // renders.
@@ -10,6 +11,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Box } from '@mui/material';
 import PropTypes from 'prop-types';
 import ListingLayout from '@ui/ListingLayout';
+import FilterDropdown from '@ui/FilterDropdown';
 import { Button } from '@ui/Button';
 import { toast as snackbar } from '@ui/Toast';
 import Loader from '@shared/Loader';
@@ -17,10 +19,14 @@ import apiKnowledgeGraph from '@api1/knowledge-graph';
 import ManualNodesTable from './ManualNodesTable';
 import EditManualNodeDialog from './EditManualNodeDialog';
 import ConfirmDialog from './ConfirmDialog';
+import { humanizeType } from './kgFilterCascade';
+import { accountKey, buildAccountOptions, buildTypeOptions, matchesAny, selectedValues } from './manualFilters';
 import { ds } from 'src/utils/colors';
 
-const ManualNodesSection = ({ open, schema, refreshKey }) => {
+const ManualNodesSection = ({ open, schema, cloudAccounts = [], refreshKey }) => {
   const [rows, setRows] = useState([]);
+  const [accountFilter, setAccountFilter] = useState([]);
+  const [typeFilter, setTypeFilter] = useState([]);
   const [loading, setLoading] = useState(false);
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [editRow, setEditRow] = useState(null);
@@ -33,6 +39,27 @@ const ManualNodesSection = ({ open, schema, refreshKey }) => {
         schema.filter((p) => p.cloud_account_id).map((p) => [p.cloud_account_id, p.account_name || p.account_number || p.cloud_account_id])
       ),
     [schema]
+  );
+
+  const accountOptions = useMemo(
+    () =>
+      buildAccountOptions(
+        rows.map((r) => accountKey(r.cloud_account_id)),
+        cloudAccounts
+      ),
+    [rows, cloudAccounts]
+  );
+  const typeOptions = useMemo(
+    () =>
+      buildTypeOptions(
+        rows.map((r) => r.specific_type),
+        humanizeType
+      ),
+    [rows]
+  );
+  const visibleRows = useMemo(
+    () => rows.filter((r) => matchesAny(accountFilter, [accountKey(r.cloud_account_id)]) && matchesAny(typeFilter, [r.specific_type])),
+    [rows, accountFilter, typeFilter]
   );
 
   const fetchRows = useCallback(async ({ showLoader = true } = {}) => {
@@ -166,6 +193,28 @@ const ManualNodesSection = ({ open, schema, refreshKey }) => {
     <>
       <ListingLayout id='manual-nodes-section'>
         <ListingLayout.Toolbar title='Nodes'>
+          <FilterDropdown
+            id='manual-nodes-account-filter'
+            // Portal out of the dialog so the panel stays inside the window.
+            disablePortal={false}
+            // Account names run long; the trigger-width panel would cut them off.
+            popoverWidth='360px'
+            label='Account'
+            options={accountOptions}
+            value={accountFilter}
+            onSelect={(e) => setAccountFilter(selectedValues(e))}
+            multiple
+          />
+          <FilterDropdown
+            id='manual-nodes-type-filter'
+            // Portal out of the dialog so the panel stays inside the window.
+            disablePortal={false}
+            label='Type'
+            options={typeOptions}
+            value={typeFilter}
+            onSelect={(e) => setTypeFilter(selectedValues(e))}
+            multiple
+          />
           <Box sx={{ flex: 1 }} />
           {rows.length > 0 && (
             <Button tone='danger' size='md' onClick={handleDeleteAllClick} id='manual-nodes-delete-all'>
@@ -180,7 +229,8 @@ const ManualNodesSection = ({ open, schema, refreshKey }) => {
             </Box>
           ) : (
             <ManualNodesTable
-              rows={rows}
+              rows={visibleRows}
+              filtered={rows.length > 0}
               accountNames={accountNames}
               onEditClick={(row) => {
                 setEditRow(row);
@@ -221,6 +271,8 @@ ManualNodesSection.propTypes = {
   open: PropTypes.bool.isRequired,
   // kg_get_manual_node_schema: account names and the edit form's fields.
   schema: PropTypes.array.isRequired,
+  // The tenant's cloud accounts, to name the Account filter's options.
+  cloudAccounts: PropTypes.array,
   // Bumped by the tab when a declaration or an import changed the list.
   refreshKey: PropTypes.number,
 };

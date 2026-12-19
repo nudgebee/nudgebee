@@ -73,7 +73,7 @@ func ParseTrivyCIS(stdout string, account ScanAccount) ([]Recommendation, error)
 			len(stdout), sampleByteCap, truncateUTF8Safe(stdout, sampleByteCap))
 	}
 	var report trivyCISReport
-	if err := json.Unmarshal([]byte(jsonStart), &report); err != nil {
+	if err := decodeReport(jsonStart, &report); err != nil {
 		return nil, fmt.Errorf("trivy_cis: parse json: %w", err)
 	}
 	out := make([]Recommendation, 0)

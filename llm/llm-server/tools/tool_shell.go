@@ -51,15 +51,36 @@ func (m ShellTool) GetType() core.NBToolType {
 
 func (m ShellTool) Description() string {
 	if config.Config.LlmServerWorkspaceNbctlEnabled {
-		return shellToolDescription + shellNbctlHint
+		return shellToolDescription + shellNbctlHintFor(m.AccountId)
 	}
 	return shellToolDescription
 }
 
+// shellNbctlHintFor is shellNbctlHint for one account. Where its log backend counts
+// lines itself (and count mode is on), the counting sentence sends log-line counts to
+// the logs tools instead of offering nbctl count queries the logs agent must not use.
+// The lookup is the cached one the orchestrator's nbctl nudge reads.
+func shellNbctlHintFor(accountId string) string {
+	if accountId == "" || !config.Config.LlmServerFetchLogsCountModeEnabled || !NbctlAccountProviders(accountId).LogsCanCount {
+		return shellNbctlHint
+	}
+	return strings.Replace(shellNbctlHint, shellNbctlCountAdvice, shellLogsCountAdvice, 1)
+}
+
+// shellNbctlCountAdvice is shellNbctlHint's counting sentence, verbatim;
+// shellLogsCountAdvice replaces it where the log backend counts.
+const (
+	shellNbctlCountAdvice = "For counts, " + shellNbctlCountAdviceBody
+	// shellNbctlCountAdviceBody is the nbctl way to count, kept in both sentences so an
+	// agent without the logs tools (k8s-native) still has it.
+	shellNbctlCountAdviceBody = "ask the provider to count instead of pulling lines: an Elasticsearch aggregation comes back in `.series`; a LogQL `count_over_time` comes back in `.logs`, each entry's `message` being the count. "
+	shellLogsCountAdvice      = "For counts of log lines (\"how many error lines per pod in the last hour\"), this account's log backend counts every matching line over exactly the window asked for: when you hold `fetch_logs_direct` or the `logs` tool, ask it for the count rather than nbctl. Otherwise, or when a script needs the count in a file, " + shellNbctlCountAdviceBody
+)
+
 // shellNbctlHint lists nbctl when it is enabled in the workspace.
 const shellNbctlHint = `
 
-	**nbctl (raw metrics and logs):** ` + "`nbctl metrics query --query '<query>' --start-time <RFC3339> --end-time <RFC3339> [--step 5m] -o json > cpu.json`" + `, ` + "`nbctl logs query --query '<query>' --start-time ... --end-time ... --limit 5000 -o json > logs.json`" + `, and ` + "`nbctl metrics list-metrics` / `list-labels --metric <m>` / `list-label-values --label <l>`, `nbctl logs list-labels` / `list-label-values --label-name <l>`" + `. Reads this conversation's account through Nubi and runs the query as written, so write it in the query language of the account's provider (your instructions name it). Run ` + "`nbctl logs list-labels --fields-only`" + ` first for the provider's own log field names, and pass ` + "`--index`" + ` for another Elasticsearch index (in-cluster Elasticsearch needs it). If nbctl reports an authentication error, run the command again: each command gets a fresh token, so do not run ` + "`nbctl configure`" + `. Level or severity is often a field inside the line rather than a label. ` + "`nbctl logs query -o json`" + ` prints one object, ` + "`{logs: [...], series: [...], truncated, partial, total}`" + `: read lines with ` + "`jq '.logs[]'`" + ` and check ` + "`truncated`" + ` / ` + "`partial`" + ` before treating the result as complete. For counts, ask the provider to count instead of pulling lines: an Elasticsearch aggregation comes back in ` + "`.series`" + `; a LogQL ` + "`count_over_time`" + ` comes back in ` + "`.logs`" + `, each entry's ` + "`message`" + ` being the count. ` + "`nbctl metrics query -o json`" + ` prints a list of ` + "`{query_key, payload: [{metric, timestamps, values}]}`" + ` with no ` + "`series`" + ` key (read it with ` + "`jq '.[].payload[]'`" + `); ` + "`-o raw`" + ` is for ` + "`nbctl logs query`" + ` only. Warnings (lines cut off at --limit, groups left out, failed queries) also go to stderr, so keep stderr when scripting. Redirect to a file for large results. Only the commands listed here are available; any other nbctl command is refused. ` + "`nbctl <command> --help`" + ` lists every flag; do not inspect the binary.`
+	**nbctl (raw metrics and logs):** ` + "`nbctl metrics query --query '<query>' --start-time <RFC3339> --end-time <RFC3339> [--step 5m] -o json > cpu.json`" + `, ` + "`nbctl logs query --query '<query>' --start-time ... --end-time ... --limit 5000 -o json > logs.json`" + `, and ` + "`nbctl metrics list-metrics` / `list-labels --metric <m>` / `list-label-values --label <l>`, `nbctl logs list-labels` / `list-label-values --label-name <l>`" + `. To see what exists for a selector, add ` + "`--match label=value`" + ` (repeatable) to either list-label-values: ` + "`nbctl metrics list-label-values --label __name__ --match namespace=<ns>`" + ` lists that namespace's metric names (metrics also take ` + "`!=`" + ` and ` + "`=~`" + `, plus ` + "`--start-time`/`--end-time`" + `), and ` + "`nbctl logs list-label-values --label-name pod --match namespace=<ns>`" + ` its pods. Use these rather than calling the Prometheus or Loki HTTP API. If the provider cannot filter, the values come back unfiltered with a warning on stderr. Reads this conversation's account through Nubi and runs the query as written, so write it in the query language of the account's provider (your instructions name it). Run ` + "`nbctl logs list-labels --fields-only`" + ` first for the provider's own log field names, and pass ` + "`--index`" + ` for another Elasticsearch index (in-cluster Elasticsearch needs it). If nbctl reports an authentication error, run the command again: each command gets a fresh token, so do not run ` + "`nbctl configure`" + `. Level or severity is often a field inside the line rather than a label. ` + "`nbctl logs query -o json`" + ` prints one object, ` + "`{logs: [...], series: [...], truncated, partial, total}`" + `: read lines with ` + "`jq '.logs[]'`" + ` and check ` + "`truncated`" + ` / ` + "`partial`" + ` before treating the result as complete. For counts, ask the provider to count instead of pulling lines: an Elasticsearch aggregation comes back in ` + "`.series`" + `; a LogQL ` + "`count_over_time`" + ` comes back in ` + "`.logs`" + `, each entry's ` + "`message`" + ` being the count. ` + "`nbctl metrics query -o json`" + ` prints a list of ` + "`{query_key, payload: [{metric, timestamps, values}]}`" + ` with no ` + "`series`" + ` key (read it with ` + "`jq '.[].payload[]'`" + `); ` + "`-o raw`" + ` is for ` + "`nbctl logs query`" + ` only. Warnings (lines cut off at --limit, groups left out, failed queries) also go to stderr, so keep stderr when scripting. Redirect to a file for large results. Only the commands listed here are available; any other nbctl command is refused. ` + "`nbctl <command> --help`" + ` lists every flag; do not inspect the binary.`
 
 var shellToolDescription = `Executes a shell command in an Alpine Linux workspace and returns the command output.
 
@@ -392,6 +413,10 @@ func (m ShellTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCa
 	outputformat := map[string]string{
 		"stdout": response,
 	}
+	// Keys marshal sorted, so the note leads the output and survives truncation.
+	if note := maskedFailureNote(response, originalCommand); note != "" {
+		outputformat[ShellFailedCommandsKey] = note
+	}
 	outputformatBytes, err := common.MarshalJson(outputformat)
 	if err != nil {
 		nbRequestContext.Ctx.GetLogger().Error("shell: unable to marshal response", "error", err.Error())
@@ -407,6 +432,61 @@ func (m ShellTool) Call(nbRequestContext core.NbToolContext, input core.NBToolCa
 		Type:   core.NBToolResponseTypeText,
 		Status: core.NBToolResponseStatusSuccess,
 	}, nil
+}
+
+// ShellFailedCommandsKey is the envelope key that names the commands that failed
+// inside a script that still exited 0. The planner reads it by this name.
+const ShellFailedCommandsKey = "failed_commands"
+
+// routedFailureMarker is the line the workspace shim (llm/code-analysis/cmd/shim)
+// prints to stderr when a kubectl, az, aws or gcloud call it routes fails. A script
+// that runs on after it (`|| true`, `; next`, `| head`) exits 0, and the failed
+// command's error text then reads like its result (#43627).
+var routedFailureMarker = regexp.MustCompile(`(?m)^Error from tool: (.+?)\s*$`)
+
+const (
+	maskedFailuresListed        = 3
+	maskedFailureLineMaxRunes   = 200
+	maskedFailureReasonMaxRunes = 80
+)
+
+// maskedFailureNote says which routed commands failed inside a script that exited
+// 0, quoting the last line each printed before failing; "" when none did. A
+// command that only reads files (cat, grep, jq, ...) is not checked: a saved
+// output re-read later carries the marker of the run that wrote it.
+func maskedFailureNote(output, originalCommand string) string {
+	if firstTokenIsFileReader(originalCommand) {
+		return ""
+	}
+	matches := routedFailureMarker.FindAllStringSubmatchIndex(output, -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	listed := make([]string, 0, maskedFailuresListed)
+	for _, m := range matches {
+		if len(listed) == maskedFailuresListed {
+			break
+		}
+		item := truncateRunes(output[m[2]:m[3]], maskedFailureReasonMaxRunes)
+		if last := lastNonEmptyLine(output[:m[0]]); last != "" {
+			item = truncateRunes(last, maskedFailureLineMaxRunes) + " (" + item + ")"
+		}
+		listed = append(listed, item)
+	}
+	return fmt.Sprintf("%d command(s) in this script failed although the script exited 0. "+
+		"Last output before each failure: %s. That output is the failure, not a result: report each as failed with the reason it gives, "+
+		"never as data such as an empty result or 0 rows.",
+		len(matches), strings.Join(listed, "; "))
+}
+
+func lastNonEmptyLine(s string) string {
+	lines := strings.Split(s, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" {
+			return line
+		}
+	}
+	return ""
 }
 
 // directShellKubectlType classifies the kubectl argv portion of a direct shell

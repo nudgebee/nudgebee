@@ -260,15 +260,3 @@ def write_to_clickhouse(
         clickhouse.insert_data("metrics", data_list)
     except Exception:
         logging.exception(f"Failed to insert row in clickhouse {json.dumps(data_list, default=str)}")
-
-
-def refresh_views() -> None:
-    t0 = datetime.now()
-    views: List[str] = []
-    for view in views:
-        try:
-            database.run_query(f"refresh materialized view concurrently {view}")
-        except Exception as e:
-            logging.exception("Unable to refresh view - " + view + ", " + str(e))
-
-        logging.info(f"time taken to refresh views - {(datetime.now() - t0).total_seconds()} secs")

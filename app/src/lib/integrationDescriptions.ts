@@ -19,6 +19,7 @@
  *    in the string and run it through `fillBrandTokens` inside
  *    `getIntegrationDescription` — not in the table.
  */
+import { fillBrandTokens } from '@hooks/useTenantBranding';
 
 // Keyed by the uppercased provider name. The catalog uses uppercase provider
 // ids ('PAGERDUTY_WEBHOOK'), the listing pages use the backend integration name
@@ -70,7 +71,7 @@ export const INTEGRATION_DESCRIPTIONS: Record<string, string> = {
   OPENOBSERVE_WEBHOOK: 'Receive OpenObserve alerts as events through an inbound webhook.',
   SIGNOZ_WEBHOOK: 'Receive SigNoz alerts as events through a webhook notification channel.',
   WORKFLOW_WEBHOOK: 'Trigger an automation from any tool through an inbound webhook.',
-  EVENT_WEBHOOK: 'Send alerts from any tool that can post JSON, in a documented format, straight into Nudgebee.',
+  EVENT_WEBHOOK: 'Send alerts from any tool that can post JSON, in a documented format, straight into {brand}.',
 
   // ── Databases, queues, caches ───────────────────────────────────
   POSTGRES: 'Run diagnostic SQL against a PostgreSQL database during investigations.',
@@ -147,5 +148,5 @@ export const getIntegrationDescription = (name?: string | null): string => {
     return '';
   }
   const key = String(name).toUpperCase();
-  return INTEGRATION_DESCRIPTIONS[key] || INTEGRATION_DESCRIPTIONS[INTEGRATION_KEY_ALIASES[key]] || '';
+  return fillBrandTokens(INTEGRATION_DESCRIPTIONS[key] || INTEGRATION_DESCRIPTIONS[INTEGRATION_KEY_ALIASES[key]] || '');
 };

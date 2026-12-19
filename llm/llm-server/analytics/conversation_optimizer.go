@@ -12,6 +12,7 @@ import (
 	"nudgebee/llm/prompts"
 	"nudgebee/llm/security"
 
+	"github.com/google/uuid"
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -431,7 +432,7 @@ func (chat *Store) GetConversationOptimizationProfile(sessionID, accountID strin
 	toolDurByAgentID := map[string]float64{} // tool wall-time per agent instance
 
 	for _, m := range mcScans {
-		p := pricing[m.Provider+":"+m.Model]
+		p, _ := llmruntime.LookupPricing(pricing, m.Provider, m.Model)
 		nonCached := m.InputTokens - m.CachedInputTokens
 		if nonCached < 0 {
 			nonCached = 0
@@ -746,6 +747,15 @@ type llmOptResponse struct {
 func GenerateConversationOptimization(ctx *security.RequestContext, sessionID, accountID, userID, trackConversationID, trackMessageID, agentInstructions string) (ConversationOptimization, error) {
 	if sessionID == "" || accountID == "" {
 		return ConversationOptimization{}, fmt.Errorf("GenerateConversationOptimization: session_id and account_id are required")
+	}
+
+	// A hidden conversation reads as an unknown session (see resolveConversationScope).
+	visible, err := GetStore().sessionVisible(ctx, accountID, sessionID)
+	if err != nil {
+		return ConversationOptimization{}, err
+	}
+	if !visible {
+		accountID = uuid.Nil.String()
 	}
 
 	profile, idx, err := GetStore().GetConversationOptimizationProfile(sessionID, accountID)

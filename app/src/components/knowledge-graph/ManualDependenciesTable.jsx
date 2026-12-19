@@ -125,6 +125,7 @@ const buildMenuItems = (row, declarableTypes) => {
 
 const ManualDependenciesTable = ({
   rows,
+  filtered = false,
   onResolveClick,
   onEditClick,
   onReresolveClick,
@@ -132,6 +133,13 @@ const ManualDependenciesTable = ({
   onDeclareNodeClick = () => {},
   declarableTypes = new Set(),
 }) => {
+  if (!rows.length && filtered) {
+    return (
+      <Typography sx={{ textAlign: 'center', py: ds.space[7], fontSize: ds.text.small, color: ds.gray[500] }}>
+        No dependencies match these filters.
+      </Typography>
+    );
+  }
   if (!rows.length) {
     return (
       <Box sx={{ textAlign: 'center', py: 6 }}>
@@ -218,6 +226,8 @@ const ManualDependenciesTable = ({
 
 ManualDependenciesTable.propTypes = {
   rows: PropTypes.array.isRequired,
+  // The rows were narrowed by a filter: an empty list is "no match", not "none yet".
+  filtered: PropTypes.bool,
   onResolveClick: PropTypes.func.isRequired,
   onEditClick: PropTypes.func.isRequired,
   onReresolveClick: PropTypes.func.isRequired,

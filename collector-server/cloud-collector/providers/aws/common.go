@@ -48,6 +48,13 @@ func isRegionEndpointMissing(err error) bool {
 // whole resources feature with a sync error. A mid-request timeout against a
 // reachable-but-slow region is NOT a dial-phase failure and still surfaces.
 func isRegionUnreachable(err error) bool {
+	// A failed DNS lookup means the endpoint could not be resolved from here, which
+	// says nothing about what exists in the region. It must be skipped like a failed
+	// dial rather than counted as an observed empty region.
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
 	var opErr *net.OpError
 	if errors.As(err, &opErr) {
 		return opErr.Op == "dial"

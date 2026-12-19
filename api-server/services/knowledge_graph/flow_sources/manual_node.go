@@ -3,6 +3,7 @@ package flow_sources
 import (
 	"errors"
 	"fmt"
+	"net"
 	"regexp"
 	"sort"
 	"strings"
@@ -271,6 +272,9 @@ func validateManualNodeDetails(n *ManualNode) error {
 		if err := checkPropertyShape(k, v, shape); err != nil {
 			return err
 		}
+		if err := checkDeclaredIP(k, v); err != nil {
+			return err
+		}
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
@@ -337,13 +341,43 @@ func validateCustomKindProperties(props map[string]interface{}) error {
 func manualPropertyShapes(n *ManualNode) map[string]core.PropertyShape {
 	allowed := tenantScopedProperties
 	if !n.IsTenantScoped() {
-		allowed = core.SchemaProperties(n.SpecificType)
+		allowed = accountKindProperties(n)
 	}
 	out := make(map[string]core.PropertyShape, len(allowed))
 	for _, p := range allowed {
 		out[p.Name] = p.Shape
 	}
 	return out
+}
+
+// declaredIPProperties hold an address the graph matches hosts on, so a
+// declared value must be one (the scan path drops non-IPs the same way).
+var declaredIPProperties = map[string]struct{}{"private_ip": {}, "public_ip": {}}
+
+func checkDeclaredIP(name string, v interface{}) error {
+	if _, ok := declaredIPProperties[name]; !ok {
+		return nil
+	}
+	// Blank means not set: the form drops empty fields, an API caller may not.
+	if s, isString := v.(string); isString && strings.TrimSpace(s) != "" && net.ParseIP(strings.TrimSpace(s)) == nil {
+		return fmt.Errorf("%s must be an IP address, got %q", name, s)
+	}
+	return nil
+}
+
+// accountKindProperties are the properties the account's builder offers for
+// the declaration's type: the list the declare form shows. The cloud and
+// Kubernetes builders offer the type's whole schema; the self-hosted one offers
+// less, because most of a SelfHostedVM's schema is what a scan found.
+func accountKindProperties(n *ManualNode) []core.ManualNodeProperty {
+	if b, ok := core.ManualNodeBuilderFor(n.CloudProvider); ok {
+		for _, k := range b.Kinds() {
+			if k.SpecificType == n.SpecificType {
+				return k.Properties
+			}
+		}
+	}
+	return core.SchemaProperties(n.SpecificType)
 }
 
 // checkPropertyShape checks a value against the shape the collector stores the

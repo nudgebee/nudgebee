@@ -26,6 +26,11 @@ from rag.core.documents import (
     module_retag_migration,
     platform_capability_sync,
 )
+from rag.core.documents.processing import (
+    integration_kbs_due_for_catchup,
+    mark_kb_catchup_attempt,
+)
+from utils.config import Config
 from utils.shared import set_global_trace, release_lock
 
 # Load .env *before* any os.environ.get below, so local development can
@@ -38,8 +43,8 @@ RAG_SERVER_PORT = int(os.environ.get("RAGSERVER_PORT", 9999))
 # Per-service bearer token gating every non-health route. Loaded at
 # module import. Enforcement is OPTIONAL: when RAG_SERVER_TOKEN is set,
 # the middleware requires a matching X-ACTION-TOKEN header on every
-# non-health route; when it is empty (not configured), auth is skipped
-# and requests pass through. This mirrors the llm-server caller, which
+# non-health route; when it is empty (not configured), the middleware
+# fails closed and rejects every non-health request (#43750). The caller
 # only attaches the header when its own token is set. The header on the
 # wire is X-ACTION-TOKEN (same convention as every other backend), but
 # the *value* is rag-server-specific so a leak of one backend's token
@@ -51,6 +56,12 @@ RAG_AUTH_EXEMPT_PATHS = {"/health"}
 # Setup logging
 setup_logger()
 logger = logging.getLogger(__name__)
+
+if not RAG_SERVER_TOKEN:
+    logger.warning(
+        "RAG_SERVER_TOKEN is empty — the auth middleware will reject every "
+        "non-health request until it is set (chart nudgebee_secret / .env)."
+    )
 
 lock_dir = "./.locks"
 
@@ -101,6 +112,26 @@ def _start_kb_title_fill():
         logger.info("KB title fill started in the background")
     except Exception as fill_exc:  # defensive: must never block startup
         logger.exception(f"Could not start KB title fill (non-fatal): {fill_exc}")
+
+
+def _catch_up_missed_kb_refresh():
+    """Reload integration knowledge bases that missed a refresh.
+
+    Split out of post_startup_task to keep it within flake8's complexity limit.
+    """
+    # Collections existing is not the same as being current: a pod
+    # that died partway through the daily refresh leaves the ones it
+    # never reached stale until the next day. Catch those up.
+    due = integration_kbs_due_for_catchup(Config.kb_catchup_window_hours, Config.kb_catchup_backoff_minutes)
+    if due:
+        logger.info(f"{len(due)} integration knowledge base(s) missed a refresh - catching up")
+        # Recorded before the load, so a pod that dies early still
+        # leaves an attempt and the next one waits out the backoff.
+        mark_kb_catchup_attempt(due)
+        result = load_module_docs(module="knowledge_base", account_ids=None)
+        logger.info(f"Catch-up loading result: {result}")
+    else:
+        logger.info("Found existing collections and no missed refresh - skipping document loading")
 
 
 def post_startup_task():
@@ -165,7 +196,7 @@ def post_startup_task():
                 result = load_module_docs(module=None, account_ids=None)
                 logger.info(f"Document loading result: {result}")
             else:
-                logger.info("Found existing collections - skipping document loading")
+                _catch_up_missed_kb_refresh()
 
             # Rebuild collections whose vectors came from a different embedding
             # model. Started last and on a background thread: registering is
@@ -260,10 +291,16 @@ def create_app() -> FastAPI:
         path = raw_path.rstrip("/") if raw_path != "/" else "/"
         if path in RAG_AUTH_EXEMPT_PATHS:
             return await call_next(request)
-        # Optional enforcement: with no token configured, auth is disabled
-        # and the request passes through unauthenticated.
+        # Fail closed: with no token configured, reject every non-exempt
+        # request rather than letting it through. The chart always provisions
+        # RAG_SERVER_TOKEN, so this only trips a misconfigured deployment.
+        # The empty-token state is logged once at startup, so don't log per
+        # request here — a scanned endpoint would otherwise flood the logs.
         if not RAG_SERVER_TOKEN:
-            return await call_next(request)
+            return JSONResponse(
+                status_code=401,
+                content={"error": "RAG_SERVER_TOKEN not configured"},
+            )
         provided = request.headers.get("X-ACTION-TOKEN", "")
         if not hmac.compare_digest(provided, RAG_SERVER_TOKEN):
             return JSONResponse(

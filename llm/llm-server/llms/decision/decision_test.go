@@ -2,6 +2,9 @@ package decision
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 
@@ -16,7 +19,7 @@ func TestNew(t *testing.T) {
 	assert.ErrorContains(t, err, "API token")
 	_, err = New(Config{Provider: ProviderCloudflare, Model: "clef", APIKey: "k"})
 	assert.ErrorContains(t, err, "account id")
-	_, err = New(Config{Provider: "googleai", Model: "m", APIKey: "k", Endpoint: "acct"})
+	_, err = New(Config{Provider: "vertexai", Model: "m", APIKey: "k", Endpoint: "acct"})
 	assert.ErrorContains(t, err, "unknown provider")
 
 	c, err := New(Config{Provider: ProviderCloudflare, Model: "clef-flash", APIKey: "k", Endpoint: "acct"})
@@ -39,17 +42,21 @@ func TestIsProvider(t *testing.T) {
 	assert.True(t, IsProvider(" Cloudflare "))
 	assert.True(t, IsProvider("typesafe"))
 	assert.True(t, IsProvider("openai"))
-	assert.False(t, IsProvider("googleai"))
+	assert.True(t, IsProvider("googleai"))
+	assert.False(t, IsProvider("vertexai"))
 	assert.False(t, IsProvider(""))
 
 	assert.True(t, IsDecisionOnlyProvider("cloudflare"))
 	assert.True(t, IsDecisionOnlyProvider("TypeSafe"))
 	assert.False(t, IsDecisionOnlyProvider("openai"), "OpenAI also serves chat models")
+	assert.False(t, IsDecisionOnlyProvider("googleai"), "Google also serves chat models")
 
 	assert.True(t, IsDecisionModel("openai", "gpt-6-luna"))
 	assert.False(t, IsDecisionModel("openai", "gpt-4o"))
 	assert.True(t, IsDecisionModel("typesafe", "jev-latest"))
 	assert.False(t, IsDecisionModel("googleai", "gpt-6-luna"))
+	assert.True(t, IsDecisionModel("googleai", "gemini-decision-1"))
+	assert.False(t, IsDecisionModel("googleai", "gemini-3.8-flash"))
 }
 
 func TestChoose_Live(t *testing.T) {
@@ -69,6 +76,9 @@ func TestChoose_Live(t *testing.T) {
 	}
 	if key := os.Getenv("DECISION_LIVE_OPENAI_API_KEY"); key != "" {
 		cases = append(cases, Config{Provider: ProviderOpenAI, Model: "gpt-6-luna", APIKey: key})
+	}
+	if key := os.Getenv("DECISION_LIVE_GEMINI_API_KEY"); key != "" {
+		cases = append(cases, Config{Provider: ProviderGoogleAI, Model: "gemini-decision-1", APIKey: key})
 	}
 	if len(cases) == 0 {
 		t.Skip("no decision-model credentials set")
@@ -93,4 +103,47 @@ func TestTruncate_KeepsCharactersWhole(t *testing.T) {
 	assert.Equal(t, "ab…", truncate([]byte("abcdef"), 2))
 	got := truncate([]byte("aé"), 2) // "é" is two bytes; cutting at 2 would split it
 	assert.Equal(t, "a…", got)
+}
+
+func TestChoose_GoogleAI(t *testing.T) {
+	var got map[string]any
+	status := http.StatusOK
+	reply := `{"answers":{"decision":{"type":"choice","choice":"EDIT","probabilities":{"ANSWER":0.04,"EDIT":0.96},"confidence":0.96}},"usage":{"total_input_tokens":42,"total_output_tokens":0,"total_tokens":42}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		assert.Equal(t, "k", r.Header.Get("x-goog-api-key"))
+		assert.Empty(t, r.Header.Get("Authorization"), "Google takes the key in x-goog-api-key only")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(reply))
+	}))
+	defer srv.Close()
+	c, err := New(Config{Provider: ProviderGoogleAI, Model: "gemini-decision-1", APIKey: "k"})
+	require.NoError(t, err)
+	assert.Equal(t, googleaiURL, c.url)
+	c.url = srv.URL
+
+	choice, err := c.Choose(context.Background(), "fix it", "Classify.", []Option{{"ANSWER", ""}, {"EDIT", "change"}})
+	require.NoError(t, err)
+	assert.Equal(t, "EDIT", choice.Choice)
+	require.NotNil(t, choice.Confidence)
+	assert.InDelta(t, 0.96, *choice.Confidence, 1e-9)
+	assert.Equal(t, map[string]float64{"ANSWER": 0.04, "EDIT": 0.96}, choice.Probabilities)
+	assert.Equal(t, 42, choice.InputTokens)
+	assert.Equal(t, "gemini-decision-1", choice.Model, "no model in the response: the configured one is used")
+
+	// Request shape: model, input, one choice question keyed "decision" with criteria as a map.
+	assert.Equal(t, "gemini-decision-1", got["model"])
+	assert.Equal(t, "fix it", got["input"])
+	q := got["questions"].(map[string]any)["decision"].(map[string]any)
+	assert.Equal(t, "choice", q["type"])
+	assert.Equal(t, "Classify.", q["instructions"])
+	assert.Equal(t, map[string]any{"ANSWER": "", "EDIT": "change"}, q["criteria"])
+
+	reply = `{"answers":{"other":{"type":"choice","choice":"EDIT"}}}`
+	_, err = c.Choose(context.Background(), "x", "y", nil)
+	assert.ErrorContains(t, err, "no answer")
+
+	status, reply = http.StatusBadRequest, `{"error":{"code":"safety","message":"blocked"}}`
+	_, err = c.Choose(context.Background(), "x", "y", nil)
+	assert.ErrorContains(t, err, "HTTP 400")
 }

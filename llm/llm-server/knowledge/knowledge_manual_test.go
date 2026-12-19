@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -23,7 +24,7 @@ func TestResolveManualKnowledgeCanonicalIdentity(t *testing.T) {
 	}
 	t.Cleanup(func() { knowledgeDatabase = oldDatabase })
 
-	mock.ExpectQuery(`SELECT id, name, .*LEFT.* FROM llm_knowledgebases WHERE account_id = \$1.*status = 'active' AND enabled`).WithArgs("account-a", sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "note_category"}).AddRow("manual-a", "Runbook", "FULL-CONTENT-TAIL", "sop"))
+	mock.ExpectQuery(`SELECT id, name, .*LEFT.* FROM llm_knowledgebases WHERE \(account_id = \$1 AND kb_type <> 'alert_playbook'\).*status = 'active' AND enabled`).WithArgs("account-a", sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "note_category"}).AddRow("manual-a", "Runbook", "FULL-CONTENT-TAIL", "sop"))
 	docs := RAGSearchResults{
 		{Document: "partial", Metadata: map[string]any{"collection": "kb_manual-a", "source": "/tmp/file.json"}},
 		{Document: "other chunk", Metadata: map[string]any{"collection": "kb_manual-a"}},
@@ -54,7 +55,7 @@ func TestResolveManualKnowledgeKeepsClassificationMetadata(t *testing.T) {
 	}
 	t.Cleanup(func() { knowledgeDatabase = oldDatabase })
 
-	mock.ExpectQuery(`SELECT id, name, .*LEFT.* FROM llm_knowledgebases WHERE account_id = \$1.*status = 'active' AND enabled`).WithArgs("account-a", sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "note_category"}).AddRow("manual-a", "Runbook", "FULL-CONTENT-TAIL", ""))
+	mock.ExpectQuery(`SELECT id, name, .*LEFT.* FROM llm_knowledgebases WHERE \(account_id = \$1 AND kb_type <> 'alert_playbook'\).*status = 'active' AND enabled`).WithArgs("account-a", sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "note_category"}).AddRow("manual-a", "Runbook", "FULL-CONTENT-TAIL", ""))
 	docs := RAGSearchResults{
 		{Document: "chunk", Metadata: map[string]any{"collection": "kb_manual-a", "kind": "sop", "capabilities": []any{"k8s.workload_restart"}}},
 	}
@@ -148,6 +149,28 @@ func TestRenderSkillsBlockNeverEmitsPDFData(t *testing.T) {
 func TestKnowledgeCandidateRejectsOversizedEntry(t *testing.T) {
 	candidate := KnowledgeCandidate{ID: "knowledge:oversized", Content: strings.Repeat("x", MaxKnowledgeCandidateBytes)}
 	require.ErrorContains(t, StoreKnowledgeCandidate(t.Name(), "conv", "msg", candidate), "exceeds")
-	_, ok := LoadKnowledgeCandidate(t.Name(), "conv", "msg", candidate.ID)
+	_, ok := LoadKnowledgeCandidate(context.Background(), t.Name(), "conv", "msg", candidate.ID)
 	assert.False(t, ok)
+}
+
+// A handle cached by a search made before the document was excluded must not
+// stay readable for the rest of its 30-minute cache life.
+func TestKnowledgeCandidateExcludedAfterCachingIsNotLoaded(t *testing.T) {
+	var candidate KnowledgeCandidate
+	SetKnowledgeDocumentHandle(&candidate, RAGSearchResult{Metadata: map[string]any{"collection": "sn_knowledge_base", "kb_number": "KB0012345"}})
+	candidate.ID = "knowledge:excluded"
+	require.Equal(t, "sn_knowledge_base|KB0012345", candidate.MarkKey)
+	require.NoError(t, StoreKnowledgeCandidate(t.Name(), "conv", "msg", candidate))
+	mock := mockKBDatabase(t)
+	query := `SELECT document_key, note_category FROM llm_kb_capability_entries`
+
+	mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"document_key", "note_category"}))
+	_, ok := LoadKnowledgeCandidate(context.Background(), t.Name(), "conv", "msg", candidate.ID)
+	assert.True(t, ok, "unmarked document stays loadable")
+
+	mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"document_key", "note_category"}).
+		AddRow("sn_knowledge_base|KB0012345", KBNoteCategoryExcluded))
+	_, ok = LoadKnowledgeCandidate(context.Background(), t.Name(), "conv", "msg", candidate.ID)
+	assert.False(t, ok, "excluded document is reported missing")
+	require.NoError(t, mock.ExpectationsWereMet())
 }

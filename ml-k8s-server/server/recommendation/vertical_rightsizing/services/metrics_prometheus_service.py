@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import asyncio
 import os
+import threading
 from datetime import datetime, timedelta
 from typing import Dict, Any, Iterable, Optional
 from concurrent.futures import ThreadPoolExecutor
@@ -55,21 +56,31 @@ MAX_CONCURRENT_METRICS_REQUESTS = int(
 # working rather than silently reverting to the default.
 # How many pod owners are packed into a single Prometheus query by load_pods
 OWNER_BATCH_SIZE = int(_tuning_env("RIGHTSIZING_OWNER_BATCH_SIZE", "KRR_OWNER_BATCH_SIZE", "100"))
-# Keyed by limit: one process can serve accounts on different transports, and a single
-# cached semaphore would pin every later account to whichever limit was created first.
-_metrics_semaphores: dict[int, asyncio.Semaphore] = {}
+# Keyed by event loop, then by limit. Each scan runs in its own loop (asyncio.run), and a
+# semaphore belongs to the first loop that waits on it: one shared across scans made every
+# later scan that waited on it fail its reads with "is bound to a different event loop".
+# Not a WeakKeyDictionary: a semaphore holds its loop, so the key would never be collected.
+# Closed loops are dropped instead, which asyncio.run does to its loop when the scan ends.
+# Keyed by limit too: one process can serve accounts on different transports.
+_metrics_semaphores: dict[asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]] = {}
+_metrics_semaphores_lock = threading.Lock()
 
 
 def _get_relay_semaphore(limit: int | None = None) -> asyncio.Semaphore:
-    """Get or create the metrics semaphore for this concurrency limit."""
+    """Get or create the running loop's metrics semaphore for this concurrency limit."""
     # Clamped: Semaphore(0) blocks forever and a negative value raises, so a mistyped
     # override would hang every scan rather than fail at startup.
     resolved = max(1, MAX_CONCURRENT_METRICS_REQUESTS if limit is None else limit)
-    semaphore = _metrics_semaphores.get(resolved)
-    if semaphore is None:
-        semaphore = asyncio.Semaphore(resolved)
-        _metrics_semaphores[resolved] = semaphore
-        logger.info(f"Initialized metrics semaphore with max {resolved} concurrent requests")
+    loop = asyncio.get_running_loop()
+    with _metrics_semaphores_lock:
+        for closed in [known for known in _metrics_semaphores if known.is_closed()]:
+            del _metrics_semaphores[closed]
+        by_limit = _metrics_semaphores.setdefault(loop, {})
+        semaphore = by_limit.get(resolved)
+        if semaphore is None:
+            semaphore = asyncio.Semaphore(resolved)
+            by_limit[resolved] = semaphore
+            logger.debug(f"Initialized metrics semaphore with max {resolved} concurrent requests")
     return semaphore
 
 

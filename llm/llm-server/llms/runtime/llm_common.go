@@ -64,19 +64,29 @@ const (
 const ThinkingLevelFastTask = ThinkingLevelLow
 
 var codeBlockPrefixRegex = regexp.MustCompile("^```[a-zA-Z]*\n")
+
+// llmConfigCacheEntry is one account's integration config, with the
+// integration it came from and that integration's updated_at as read in the
+// same query (see LLMIntegration.version).
+type llmConfigCacheEntry struct {
+	config        map[string]string
+	integrationId string // "" when the account has no config
+	version       string
+	ts            time.Time
+}
+
+type llmIntegrationsCacheEntry struct {
+	integrations []LLMIntegration
+	ts           time.Time
+}
+
 var (
-	llmIntegrationConfigCache = make(map[string]struct {
-		config map[string]string
-		ts     time.Time
-	})
+	llmIntegrationConfigCache      = make(map[string]llmConfigCacheEntry)
 	llmIntegrationConfigCacheMutex sync.RWMutex
 
 	// Per-integration view of the same rows, keyed by accountId. Shares the TTL
 	// and the invalidation path with the caches above.
-	llmIntegrationsCache = make(map[string]struct {
-		integrations []LLMIntegration
-		ts           time.Time
-	})
+	llmIntegrationsCache      = make(map[string]llmIntegrationsCacheEntry)
 	llmIntegrationsCacheMutex sync.RWMutex
 
 	modelSemaphores sync.Map // map[string]chan struct{}
@@ -98,6 +108,9 @@ type LLMIntegration struct {
 	Id     string
 	Name   string
 	Config map[string]string
+	// version is the integration's updated_at as read with Config ("" when
+	// NULL): the integration health writer acts only while it is unchanged.
+	version string
 }
 
 func getLlmSemaphore(accountId, provider, model string) chan struct{} {
@@ -244,9 +257,8 @@ const (
 	// ContextKeyPreserveInput forbids evidence truncation, summarization, fallback and continuation for audits.
 	ContextKeyPreserveInput LLMContextKey = "preserve_input"
 	ContextKeyClaimUsageID  LLMContextKey = "claim_usage_id"
-	// ContextKeyIterationsLeft is how many planning iterations a run whose answer
-	// is critiqued has left, counting the current one; set by the executor
-	// before each Plan.
+	// ContextKeyIterationsLeft is how many planning iterations a run has left,
+	// counting the current one; set by the executor before each Plan.
 	ContextKeyIterationsLeft LLMContextKey = "iterations_left"
 )
 
@@ -414,6 +426,9 @@ type LLMCallMetadata struct {
 	// Empty when the call never left the primary; callers fall back to their own value.
 	ServedModel    string
 	ServedProvider string
+	// OtherCredentialTried reports that a fallback on a different credential ran,
+	// so a failure's error may be that credential's, not the primary's.
+	OtherCredentialTried bool
 }
 
 type retryContext struct {
@@ -451,6 +466,11 @@ type retryContext struct {
 	// getLLMApiKey — resolve the SAME tier-specific key as the client-build
 	// path, instead of dropping the tier and falling back to the global key.
 	resolution *LLMConfigResolution
+	// otherCredentialTried is set once a fallback that calls through a different
+	// credential than the primary has run. A failed fallback restores resolution
+	// but its error can still become lastErr, so while this is set the final
+	// error cannot be blamed on the primary's credential (integration health).
+	otherCredentialTried bool
 	// Live status shown in the chat while this call retries (see llm_live_status.go).
 	liveStatusSet        bool
 	liveConfigName       string
@@ -534,7 +554,7 @@ func GenerateAndTrackLLMContent(ctx *security.RequestContext, userId string, acc
 	llm, err := NewLLMModel(provider, model, agentName, agentName != "", accountId, res)
 	if err != nil {
 		ctx.GetLogger().Error("Failed to initialize LLM model", "error", err, "agentName", agentName, "provider", provider, "model", model)
-		return nil, newLLMFailure(ctx, ErrLlmUnableToGenerate(err), accountId, provider, model, res)
+		return nil, newLLMFailure(ctx, ErrLlmUnableToGenerate(err), accountId, agentName, provider, model, res, false)
 	}
 
 	// Optimize chunk size to reduce continuation attempts.
@@ -698,7 +718,7 @@ func GenerateAndTrackLLMContent(ctx *security.RequestContext, userId string, acc
 			RecordTokenUsageFailure(ctx, conversationId, messageId, agentId, agentName,
 				provider, model, accountId, userId, callMetadata, err)
 		}
-		return nil, newLLMFailure(ctx, err, accountId, provider, model, res)
+		return nil, newLLMFailure(ctx, err, accountId, agentName, provider, model, res, callMetadata != nil && callMetadata.OtherCredentialTried)
 	}
 
 	// Add safety check for nil completion (should not happen after retry logic)
@@ -706,6 +726,8 @@ func GenerateAndTrackLLMContent(ctx *security.RequestContext, userId string, acc
 		ctx.GetLogger().Error("unable to generate content as data is nil", "error", err, "agentName", agentName, "agentId", agentId)
 		return nil, fmt.Errorf("LLM returned nil completion response after all retries exhausted")
 	}
+	// A working slot clears its integration health verdict (#43662).
+	recordLLMIntegrationSuccess(res, accountId, agentName, callMetadata != nil && callMetadata.OtherCredentialTried)
 
 	// Get detailed token info for the initial response. This is now the source of truth.
 	totalTokenInfo := getDetailedTokenInfo(completion, callMetadata.CacheInfo)
@@ -2055,6 +2077,9 @@ func tryFallbackModel(rc *retryContext, next FallbackModel, attempt int) (*llms.
 	}
 
 	rc.triedModels[next.key()] = true
+	if !sameLLMCredential(rc.resolution, next.Resolution) {
+		rc.otherCredentialTried = true
+	}
 	rc.ctx.GetLogger().Info("Trying fallback model",
 		"previousError", safeError(rc.lastErr),
 		"previousModel", previousModel,
@@ -2224,6 +2249,8 @@ func buildCallMetadata(rc *retryContext, success bool) *LLMCallMetadata {
 		ServedModel:       rc.currentModel,
 		ServedProvider:    rc.currentProvider,
 		ConfigSource:      configSourceOf(rc.resolution),
+
+		OtherCredentialTried: rc.otherCredentialTried,
 	}
 
 	if !success && rc.lastErr != nil {
@@ -4050,9 +4077,20 @@ func GetLLMIntegrationConfig(ctx *security.RequestContext, accountId string, ove
 	if len(overrides) > 0 && overrides[0] != nil {
 		return overrides[0], nil
 	}
+	cfg, _, _, err := getLLMIntegrationConfigWithSource(ctx, accountId)
+	return cfg, err
+}
+
+// getLLMIntegrationConfigWithSource is GetLLMIntegrationConfig without
+// overrides, also returning the integration the config came from and its
+// version (both "" when there is no config).
+func getLLMIntegrationConfigWithSource(ctx *security.RequestContext, accountId string) (map[string]string, string, string, error) {
+	if config.Config.GetBool("LLM_CONFIG_IGNORE_DB", false) {
+		return nil, "", "", nil
+	}
 	if accountId == "" {
 		slog.Debug("getLLMIntegrationConfig: empty accountId, returning nil")
-		return nil, nil
+		return nil, "", "", nil
 	}
 
 	slog.Debug("Getting LLM integration config", "accountId", accountId)
@@ -4062,32 +4100,31 @@ func GetLLMIntegrationConfig(ctx *security.RequestContext, accountId string, ove
 	llmIntegrationConfigCacheMutex.RUnlock()
 	if found && time.Since(cacheEntry.ts) < llmIntegrationConfigCacheTTL() {
 		slog.Debug("LLM integration config found in cache", "accountId", accountId, "configKeys", len(cacheEntry.config))
-		return cloneConfigMap(cacheEntry.config), nil
+		return cloneConfigMap(cacheEntry.config), cacheEntry.integrationId, cacheEntry.version, nil
 	}
 	slog.Debug("LLM integration config not in cache or expired, fetching from DB", "accountId", accountId)
 
 	dbManager, err := common.GetDatabaseManager(common.Metastore)
 	if err != nil {
 		slog.Error("Failed to get database manager for LLM integration config", "error", err, "accountId", accountId)
-		return nil, err
+		return nil, "", "", err
 	}
 
 	// Try account-level config first
-	configMap, err := fetchLLMIntegrationConfigByAccount(ctx, dbManager, accountId)
+	configMap, integrationId, version, err := fetchLLMIntegrationConfigAndIDByAccount(ctx, dbManager, accountId)
 	if err != nil {
-		return nil, err
+		return nil, "", "", err
 	}
 
 	if configMap != nil {
 		slog.Debug("LLM integration config loaded (account-level)", "accountId", accountId, "configKeys", len(configMap))
+	} else {
+		integrationId, version = "", ""
 	}
 	// Cache the resolved result (account-level or nil) under the account key.
 	// This avoids repeated DB queries for accounts without their own config.
 	llmIntegrationConfigCacheMutex.Lock()
-	llmIntegrationConfigCache[accountId] = struct {
-		config map[string]string
-		ts     time.Time
-	}{config: configMap, ts: time.Now()}
+	llmIntegrationConfigCache[accountId] = llmConfigCacheEntry{config: configMap, integrationId: integrationId, version: version, ts: time.Now()}
 	llmIntegrationConfigCacheMutex.Unlock()
 
 	if configMap == nil {
@@ -4096,7 +4133,7 @@ func GetLLMIntegrationConfig(ctx *security.RequestContext, accountId string, ove
 	// Copied on the way out for the same reason as the cache-hit path: the map
 	// just went into the cache, so handing the caller this reference would let a
 	// write reach shared state.
-	return cloneConfigMap(configMap), nil
+	return cloneConfigMap(configMap), integrationId, version, nil
 }
 
 // cloneConfigMap shallow-copies a cached config map so callers can never write
@@ -4132,9 +4169,10 @@ func cloneIntegrations(src []LLMIntegration) []LLMIntegration {
 	out := make([]LLMIntegration, len(src))
 	for i, integ := range src {
 		out[i] = LLMIntegration{
-			Id:     integ.Id,
-			Name:   integ.Name,
-			Config: make(map[string]string, len(integ.Config)),
+			Id:      integ.Id,
+			Name:    integ.Name,
+			Config:  make(map[string]string, len(integ.Config)),
+			version: integ.version,
 		}
 		for k, v := range integ.Config {
 			out[i].Config[k] = v
@@ -4186,10 +4224,7 @@ func GetLLMIntegrationsForAccount(ctx *security.RequestContext, accountId string
 	}
 
 	llmIntegrationsCacheMutex.Lock()
-	llmIntegrationsCache[accountId] = struct {
-		integrations []LLMIntegration
-		ts           time.Time
-	}{integrations: integrations, ts: time.Now()}
+	llmIntegrationsCache[accountId] = llmIntegrationsCacheEntry{integrations: integrations, ts: time.Now()}
 	llmIntegrationsCacheMutex.Unlock()
 
 	slog.Debug("Loaded LLM integrations for account", "accountId", accountId, "count", len(integrations))
@@ -4202,6 +4237,7 @@ func GetLLMIntegrationsForAccount(ctx *security.RequestContext, accountId string
 // i.name and icv.name are aliased apart: the scan is positional, but two
 // columns called "name" is a trap worth removing.
 const llmIntegrationRowsSelect = `SELECT i.id AS integration_id, i.name AS integration_name,
+					 COALESCE(CAST(i.updated_at AS text), '') AS integration_version,
 					 icv.name AS config_key, icv.value AS config_value, icv.is_encrypted,
 					 EXISTS (SELECT 1 FROM integrations_cloud_accounts ia
 							 WHERE ia.integration_id = i.id AND ia.cloud_account_id = :ac_id) AS linked,
@@ -4235,11 +4271,11 @@ func queryLLMIntegrations(ctx *security.RequestContext, dbManager *common.Databa
 
 	byId := map[string]*LLMIntegration{}
 	for rows.Next() {
-		var id string
+		var id, version string
 		var integrationName, key, value sql.NullString
 		var isEncrypted sql.NullBool
 		var c llmCandidate
-		if err := rows.Scan(&id, &integrationName, &key, &value, &isEncrypted, &c.Linked, &c.HasAccounts, &c.TenantDefault); err != nil {
+		if err := rows.Scan(&id, &integrationName, &version, &key, &value, &isEncrypted, &c.Linked, &c.HasAccounts, &c.TenantDefault); err != nil {
 			return nil, fmt.Errorf("failed to scan row for %s: %w", logId, err)
 		}
 		if !keep(c) {
@@ -4261,7 +4297,7 @@ func queryLLMIntegrations(ctx *security.RequestContext, dbManager *common.Databa
 		}
 		integ, ok := byId[id]
 		if !ok {
-			integ = &LLMIntegration{Id: id, Name: integrationName.String, Config: map[string]string{}}
+			integ = &LLMIntegration{Id: id, Name: integrationName.String, Config: map[string]string{}, version: version}
 			byId[id] = integ
 		}
 		integ.Config[key.String] = plain
@@ -4311,14 +4347,23 @@ func getTenantWideLLMIntegrations(ctx *security.RequestContext, tenantId string)
 // the choice rules. When no single integration can be chosen this returns
 // (nil, nil), which walks the caller down to the ENV layers.
 func fetchLLMIntegrationConfigByAccount(ctx *security.RequestContext, dbManager *common.DatabaseManager, accountId string) (map[string]string, error) {
+	cfg, _, _, err := fetchLLMIntegrationConfigAndIDByAccount(ctx, dbManager, accountId)
+	return cfg, err
+}
+
+// fetchLLMIntegrationConfigAndIDByAccount also returns the id of the chosen
+// integration and its version (see LLMIntegration.version), so callers can tell
+// which integration a config came from.
+func fetchLLMIntegrationConfigAndIDByAccount(ctx *security.RequestContext, dbManager *common.DatabaseManager, accountId string) (map[string]string, string, string, error) {
 	integrationId, err := selectAccountLLMIntegration(ctx, dbManager, accountId)
 	if err != nil || integrationId == "" {
-		return nil, err
+		return nil, "", "", err
 	}
-	query := `SELECT i.id, icv.name, icv.value, icv.is_encrypted FROM integrations i
+	query := `SELECT i.id, icv.name, icv.value, icv.is_encrypted, COALESCE(CAST(i.updated_at AS text), '') FROM integrations i
 			  JOIN integration_config_values icv ON i.id = icv.integration_id
 			  WHERE i.id = :integration_id`
-	return execLLMIntegrationConfigQuery(ctx, dbManager, query, map[string]any{"integration_id": integrationId}, accountId)
+	cfg, version, err := execLLMIntegrationConfigQuery(ctx, dbManager, query, map[string]any{"integration_id": integrationId}, accountId)
+	return cfg, integrationId, version, err
 }
 
 // selectAccountLLMIntegration picks the LLM integration an account resolves
@@ -4374,11 +4419,13 @@ func selectAccountLLMIntegration(ctx *security.RequestContext, dbManager *common
 }
 
 // execLLMIntegrationConfigQuery runs a named query and scans results into a config map.
+// The query selects id, name, value, is_encrypted and the integration's
+// version (see LLMIntegration.version), which is returned with the map.
 // Values flagged with is_encrypted are decrypted before being returned so callers
 // always see plaintext regardless of storage format. A decrypt failure is logged
 // and the row is skipped — we'd rather fall back to the default credential chain
 // or ENV-scoped value than hand the SDK an unusable ciphertext string.
-func execLLMIntegrationConfigQuery(ctx *security.RequestContext, dbManager *common.DatabaseManager, query string, params map[string]any, logId string) (map[string]string, error) {
+func execLLMIntegrationConfigQuery(ctx *security.RequestContext, dbManager *common.DatabaseManager, query string, params map[string]any, logId string) (map[string]string, string, error) {
 	var rows *sqlx.Rows
 	var err error
 	if ctx != nil {
@@ -4388,7 +4435,7 @@ func execLLMIntegrationConfigQuery(ctx *security.RequestContext, dbManager *comm
 	}
 	if err != nil {
 		slog.Error("Failed to query LLM integration config from DB", "error", err, "id", logId)
-		return nil, err
+		return nil, "", err
 	}
 	defer func() {
 		if err := rows.Close(); err != nil {
@@ -4397,23 +4444,23 @@ func execLLMIntegrationConfigQuery(ctx *security.RequestContext, dbManager *comm
 	}()
 	var configMap map[string]string
 	var foundRow bool
-	var seenId string
+	var seenId, version string
 	for rows.Next() {
 		var id string
 		// name, value, is_encrypted are NULL-able in integration_config_values; scan
 		// into Null* and treat NULL is_encrypted as false (conservative default).
 		var name, value sql.NullString
 		var isEncrypted sql.NullBool
-		if err := rows.Scan(&id, &name, &value, &isEncrypted); err != nil {
+		if err := rows.Scan(&id, &name, &value, &isEncrypted, &version); err != nil {
 			slog.Error("Failed to scan LLM integration config row", "error", err, "id", logId)
-			return nil, err
+			return nil, "", err
 		}
 		if seenId == "" {
 			seenId = id
 		} else if id != seenId {
 			slog.Error("LLM integration config: result set spans multiple integrations; refusing to merge",
 				"id", logId, "integrationId", seenId, "otherIntegrationId", id)
-			return nil, ErrAmbiguousLLMConfig
+			return nil, "", ErrAmbiguousLLMConfig
 		}
 		if !name.Valid || name.String == "" {
 			slog.Warn("LLM integration config: row has empty name; skipping", "id", logId, "integrationId", id)
@@ -4438,12 +4485,12 @@ func execLLMIntegrationConfigQuery(ctx *security.RequestContext, dbManager *comm
 	}
 	if err := rows.Err(); err != nil {
 		slog.Error("iterating LLM integration config rows", "error", err, "id", logId)
-		return nil, err
+		return nil, "", err
 	}
 	if !foundRow {
-		return nil, nil
+		return nil, "", nil
 	}
-	return configMap, nil
+	return configMap, version, nil
 }
 
 // normalizeModel removes vendor prefixes, timestamps and common suffixes

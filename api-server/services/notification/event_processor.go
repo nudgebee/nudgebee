@@ -63,7 +63,7 @@ func ProcessEvent(ctx *security.RequestContext, newEvent map[string]any) (err er
 		},
 	}
 
-	err = common.MqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message, common.MqPublishWithContext(ctx.GetContext()))
+	err = common.MqPublishNotification(ctx.GetContext(), message)
 	if err != nil {
 		ctx.GetLogger().Error("Error publishing message to queue", "error", err)
 		return err
@@ -100,7 +100,7 @@ func ProcessEventReturned(ctx *security.RequestContext, newEvent map[string]any)
 // publishNotification sends one message to notifications-server. A variable so
 // tests can read the message without a broker.
 var publishNotification = func(ctx *security.RequestContext, message map[string]any) error {
-	return common.MqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message, common.MqPublishWithContext(ctx.GetContext()))
+	return common.MqPublishNotification(ctx.GetContext(), message)
 }
 
 // publishFindingTransition publishes a stored event's change of state to
@@ -230,7 +230,7 @@ func TriggerNotificationForRecommendationResolution(ctx *security.RequestContext
 		},
 	}
 	ctx.GetLogger().Info(fmt.Sprintf("Publishing recommendation resolution to notification - %s", recommendation.Id), "message", slog.AnyValue(message))
-	err = common.MqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message, common.MqPublishWithContext(ctx.GetContext()))
+	err = common.MqPublishNotification(ctx.GetContext(), message)
 	if err != nil {
 		ctx.GetLogger().Error("Error publishing message to queue", "error", err)
 		return err
@@ -270,7 +270,7 @@ func TriggerNotificationForEventResolution(ctx *security.RequestContext, event m
 	}
 	// The event itself is not logged: its evidences carry recorded manifests and command output.
 	ctx.GetLogger().Info(fmt.Sprintf("Publishing event resolution to notification - %s", event.Id), "tenant_id", event.Tenant)
-	err = common.MqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message, common.MqPublishWithContext(ctx.GetContext()))
+	err = common.MqPublishNotification(ctx.GetContext(), message)
 	if err != nil {
 		ctx.GetLogger().Error("Error publishing message to queue", "error", err)
 		return err

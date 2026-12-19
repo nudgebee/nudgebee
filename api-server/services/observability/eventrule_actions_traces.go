@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"nudgebee/services/common"
 	"nudgebee/services/event"
@@ -2021,7 +2020,7 @@ func getDatadogTracesForAction(sc *security.RequestContext, apiKey, appKey, site
 			}
 		}
 	}()
-	bodyBytes, err := io.ReadAll(body.Body)
+	bodyBytes, err := readProviderBody(body.Body)
 	if err != nil {
 		return nil, event.EventEvidence{}, fmt.Errorf("failed to read datadog traces body: %w", err)
 	}

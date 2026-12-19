@@ -204,7 +204,7 @@ func executeRAGCall(ctx context.Context, payload ragQueryRequest) (RAGSearchResu
 		logger.Warn("rag: failed to parse response JSON", "error", err, "data", string(body))
 		return nil, err
 	}
-	return response, nil
+	return dropExcludedDocuments(ctx, payload.AccountID, response), nil
 }
 
 // Retrieves a single document from the RAG server

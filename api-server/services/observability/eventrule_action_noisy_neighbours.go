@@ -11,7 +11,7 @@ import (
 )
 
 // noisy_neighbours_enricher composes Prometheus queries against the host
-// node to identify the top memory-consuming co-tenant pods.
+// node to identify the top memory- and CPU-consuming co-tenant pods.
 //
 // Output shape:
 //
@@ -87,7 +87,19 @@ const (
 	// further — measured on the same kills, up to 20 points above the node's real
 	// peak against 15 at the derived step — and the node verdict keys on that total.
 	subjectPeakStepSeconds = 15
+
+	// nodeCPUBusyPct is the share of node CPU capacity, averaged over the window, at
+	// which the card calls the node contended on a throttling event.
+	nodeCPUBusyPct = 85
+	// subjectNearCPULimitPct is how close to its CPU limit a container's AVERAGE must
+	// be to read as "running at its limit". CFS enforces the quota per 100ms period,
+	// so a container averaging well below its limit is still throttled when it bursts.
+	subjectNearCPULimitPct = 80
 )
+
+// cpuThrottlingAggKey is the event the card explains in CPU terms. Every other key
+// in noisyNeighboursAggKeys gets the memory reading.
+const cpuThrottlingAggKey = "CPUThrottlingHigh"
 
 // oom_cause values on the card for OOM-kill events. Incident grouping reads the
 // field (triage.oomCauseFromEvidence) to decide whether a kill belongs to its
@@ -164,11 +176,33 @@ func (a *noisyNeighboursAction) Execute(ctx playbooks.PlaybookActionContext, raw
 	// killed between two scrapes has no sample to rank, and one that landed on the
 	// node moments before the kill has no history there at all — which is exactly
 	// what hid the second victim in the case this was reported for. The events
-	// table is the only record that it happened. See #39083.
-	data.CoKilled = coLocatedOOMKills(ctx, nodeName, podName, end)
+	// table is the only record that it happened. See #39083. A throttling card is
+	// about CPU and never shows them, so it skips the query.
+	data.CPUThrottling = ctx.GetEvent().AggregationKey == cpuThrottlingAggKey
+	if !data.CPUThrottling {
+		data.CoKilled = coLocatedOOMKills(ctx, nodeName, podName, end)
+	}
 	if isCoLocatedOOMKey(ctx.GetEvent().AggregationKey) {
+		kill, err := lookupKernelOOMKill(ctx, nodeName, end)
+		if err != nil {
+			ctx.GetLogger().Info("noisy_neighbours_enricher: kernel OOM lookup failed; verdict uses metrics only",
+				"node", nodeName, "pod", podName, "error", err)
+			kill = nil
+		}
+		data.KernelKill = usableKernelKill(kill, data.CoKilled)
+		// A pod that died between two scrapes has no limit in the metrics, which
+		// leaves the kernel's reading nothing to compare with. Its spec has one.
+		if rows, named := subjectLimitRows(data); data.KernelKill != nil && named && len(rows) == 0 {
+			limits, err := lookupPodMemoryLimits(ctx, namespace, podName)
+			if err != nil {
+				ctx.GetLogger().Info("noisy_neighbours_enricher: pod spec lookup failed; kernel reading has no limit to compare with",
+					"namespace", namespace, "pod", podName, "error", err)
+			}
+			data.SpecMemoryLimits = limits
+		}
 		data.OOMCause = oomCause(data)
 	}
+	data.SubjectContainer = ctx.GetEvent().Labels["container"]
 
 	return noisyNeighboursResponse(podName, namespace, rawParams, data)
 }
@@ -187,6 +221,11 @@ func (a *noisyNeighboursAction) Execute(ctx playbooks.PlaybookActionContext, raw
 // this verdict to decide whether those kills are one incident, so the verdict
 // cannot be derived from them.
 func oomCause(d *noisyNeighbourData) string {
+	// The kernel's reading at the kill comes first: it is the allocation that
+	// triggered the kill, which the last scrape before it can miss.
+	if _, pct, ok := kernelKillAgainstLimit(d); ok && pct >= subjectAtOwnLimitPct {
+		return oomCauseOwnLimit
+	}
 	if _, pct, ok := subjectNearestItsLimit(d); ok && pct >= subjectAtOwnLimitPct {
 		return oomCauseOwnLimit
 	}
@@ -270,6 +309,20 @@ type noisyNeighbourData struct {
 
 	// OOMCause is oomCause's verdict, set only for OOM-kill events.
 	OOMCause string
+
+	// KernelKill is the node's kernel record of this pod's kill, when exactly one
+	// matched. See eventrule_noisy_neighbours_kernel_kill.go.
+	KernelKill *kernelOOMKill
+	// SpecMemoryLimits is the subject's containers' memory limits from its pod
+	// spec, by container name. Read only when the metrics recorded none for it.
+	SpecMemoryLimits map[string]float64
+
+	// CPUThrottling marks a CPU-throttling event. Its insights are about CPU: the
+	// memory reading talks about a kill that did not happen.
+	CPUThrottling bool
+	// SubjectContainer is the container the alert names, when it names one. On a
+	// multi-container pod it is the one that was throttled.
+	SubjectContainer string
 }
 
 // noisyNeighbourKeys are the two families the card ranks, each fetched with the
@@ -660,13 +713,23 @@ func noisyNeighboursResponse(podName, namespace string, rawParams map[string]any
 // oomCause says the pod reached it, which needs a limit recorded for the subject —
 // three quarters of these events have none, so it cannot be the default reading.
 func noisyNeighboursInsights(d *noisyNeighbourData) []playbooks.PlaybookActionResponseInsight {
+	if d.CPUThrottling {
+		return cpuThrottlingInsights(d)
+	}
 	insights := []playbooks.PlaybookActionResponseInsight{}
 
 	// The card's own verdict first. Without it the headline was chosen from node
 	// figures alone, so a pod killed at its own limit on a busy node was told the
 	// node was to blame — and on-call went to the neighbours instead of the limit.
 	ownLimit := d.OOMCause == oomCauseOwnLimit
-	if ownLimit {
+	if kernelRow, kernelPct, ok := kernelKillAgainstLimit(d); ownLimit && ok && kernelPct >= subjectAtOwnLimitPct {
+		limit, _ := kernelRow["memory_limit"].(float64)
+		insights = append(insights, playbooks.PlaybookActionResponseInsight{
+			Message: fmt.Sprintf("This pod reached its own memory limit: the kernel killed process %q holding %s of container %v's %s limit (%.0f%%). The limit stopped it, not the node — raise the limit or find what grew.",
+				d.KernelKill.Process, formatBytes(d.KernelKill.RSS), kernelRow["name"], formatBytes(limit), kernelPct),
+			Severity: "HIGH",
+		})
+	} else if ownLimit {
 		row, pct, _ := subjectNearestItsLimit(d)
 		used, _ := row["memory_used"].(float64)
 		limit, _ := row["memory_limit"].(float64)
@@ -779,6 +842,108 @@ func noisyNeighboursInsights(d *noisyNeighbourData) []playbooks.PlaybookActionRe
 		})
 	}
 	return insights
+}
+
+// cpuThrottlingInsights explains a throttling event in CPU terms.
+//
+// CFS throttling is enforced by the container's own CPU limit and nothing else: a
+// neighbour cannot throttle it. What a busy neighbour can do is contend for the
+// node's cores, which slows every pod there, throttled or not. The card states the
+// first as the cause and reports the second only as separate context, so the reader
+// is not sent after a neighbour for a quota problem.
+func cpuThrottlingInsights(d *noisyNeighbourData) []playbooks.PlaybookActionResponseInsight {
+	insights := []playbooks.PlaybookActionResponseInsight{}
+	if !d.CPUMeasured {
+		return append(insights, playbooks.PlaybookActionResponseInsight{
+			Message:  "This account's metrics provider did not report CPU usage for this node, so the card cannot compare the pod with its CPU limit or its neighbours. CPU throttling is enforced by the container's own CPU limit.",
+			Severity: "INFO",
+		})
+	}
+
+	if row, pct, ok := subjectNearestItsCPULimit(d); ok {
+		used, _ := row["cpu_used"].(float64)
+		limit, _ := row["cpu_limit"].(float64)
+		message := fmt.Sprintf("CPU throttling is enforced by this container's own CPU limit, not by its neighbours: container %v averaged %.2f of its %.2f-core limit (%.0f%%) over the last %d minutes.",
+			row["name"], used, limit, pct, noisyNeighboursLookbackMinutes)
+		// Compared as printed, so the figure and the verdict beside it cannot disagree.
+		if math.Round(pct) >= subjectNearCPULimitPct {
+			message += " It is running at its limit — raise the limit, or find what made it busier."
+		} else {
+			message += " An average this far below the limit while throttled points to usage concentrated in bursts or part of the window, which the average hides — raise the limit, or remove it and keep the request."
+		}
+		insights = append(insights, playbooks.PlaybookActionResponseInsight{Message: message, Severity: "HIGH"})
+	} else {
+		insights = append(insights, playbooks.PlaybookActionResponseInsight{
+			Message:  "CPU throttling is enforced by this container's own CPU limit, but no CPU usage with a limit was recorded for this pod in the window, so the card cannot say how close it ran to it.",
+			Severity: "INFO",
+		})
+	}
+
+	// Node capacity alone is not a reading: with no container usage behind it,
+	// NodeCPUUsed is a sum over nothing and would read as "CPU to spare".
+	if d.NodeCPUCapacity > 0 && len(d.CPUNeighbours) > 0 {
+		usedPct := d.NodeCPUUsed / d.NodeCPUCapacity * 100
+		if math.Round(usedPct) >= nodeCPUBusyPct {
+			message := fmt.Sprintf("Node CPU also averaged %.0f%% of capacity (%.2f of %.2f cores).", usedPct, d.NodeCPUUsed, d.NodeCPUCapacity)
+			if top := topCPUNeighbour(d); top != nil {
+				used, _ := top["cpu_used"].(float64)
+				message += fmt.Sprintf(" The largest other consumer is %v/%v at %.2f cores.", top["namespace"], top["pod_name"], used)
+			}
+			message += " That is contention — it slows every pod on the node — and a separate problem from the throttling."
+			insights = append(insights, playbooks.PlaybookActionResponseInsight{Message: message, Severity: "MEDIUM"})
+		} else {
+			insights = append(insights, playbooks.PlaybookActionResponseInsight{
+				Message: fmt.Sprintf("Node CPU averaged %.0f%% of capacity (%.2f of %.2f cores) over the last %d minutes: no sign of neighbours contending for CPU.",
+					usedPct, d.NodeCPUUsed, d.NodeCPUCapacity, noisyNeighboursLookbackMinutes),
+				Severity: "INFO",
+			})
+		}
+	}
+	return insights
+}
+
+// subjectNearestItsCPULimit is the subject's container to report against its own CPU
+// limit, with its average as a percentage of that limit: the container the alert
+// names when it has a limit recorded, otherwise the one that ran closest to its
+// limit. ok is false when no container of the subject has a CPU limit recorded.
+func subjectNearestItsCPULimit(d *noisyNeighbourData) (row map[string]any, pct float64, ok bool) {
+	named := false
+	for _, r := range d.CPUNeighbours {
+		if r["is_subject"] == true && d.SubjectContainer != "" && r["name"] == d.SubjectContainer {
+			if limit, _ := r["cpu_limit"].(float64); limit > 0 {
+				named = true
+			}
+		}
+	}
+	for _, r := range d.CPUNeighbours {
+		if r["is_subject"] != true || (named && r["name"] != d.SubjectContainer) {
+			continue
+		}
+		used, _ := r["cpu_used"].(float64)
+		limit, _ := r["cpu_limit"].(float64)
+		if limit <= 0 {
+			continue
+		}
+		p := used / limit * 100
+		if math.IsNaN(p) {
+			continue
+		}
+		if !ok || p > pct {
+			row, pct, ok = r, p, true
+		}
+	}
+	return row, pct, ok
+}
+
+// topCPUNeighbour is the busiest CPU row that is not the subject. CPUNeighbours is
+// already sorted by usage, descending.
+func topCPUNeighbour(d *noisyNeighbourData) map[string]any {
+	for _, r := range d.CPUNeighbours {
+		if r["is_subject"] != true {
+			return r
+		}
+	}
+	return nil
 }
 
 func pluralPods(n int) string {

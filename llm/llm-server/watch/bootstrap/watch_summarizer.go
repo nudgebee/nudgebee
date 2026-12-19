@@ -147,6 +147,11 @@ func pickRawOutcome(w watch.Watch, status watch.Status, rawSummary, rawError str
 	switch status {
 	case watch.StatusCompleted:
 		if strings.TrimSpace(rawSummary) != "" {
+			// The predicate summary only carries the matched text (e.g. "0"); the
+			// final observation is what says how each tracked item ended.
+			if w.LastPollResult != nil && strings.TrimSpace(*w.LastPollResult) != "" {
+				return rawSummary + "\nfinal observation: " + *w.LastPollResult
+			}
 			return rawSummary
 		}
 		if w.FinalResult != nil {

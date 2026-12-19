@@ -479,6 +479,33 @@
   --ds-yellow-600: #e5b81f;
   --ds-yellow-700: #b58f12;
 
+  /* Brand roles — what a partner brand re-points instead of retinting a whole
+     scale. Each defaults to the house value it replaced, so a host that sets
+     none of them renders exactly as before. */
+  --ds-accent: var(--ds-yellow-500); /* active-nav bar, CTA tile, assistant glow */
+  --ds-accent-ink: var(--ds-brand-700); /* icon/text on --ds-accent */
+  --ds-accent-strong: var(--ds-yellow-600); /* deeper accent: loader ripple */
+  --ds-focus-ring: var(--ds-yellow-500);
+  --ds-header-divider: var(--ds-blue-100);
+  /* "Ask <assistant>" hand-off button. --ds-ai-stroke is an image (gradient)
+     so a brand can use a gradient outline; the defaults draw the primary tone. */
+  --ds-ai-fill: var(--ds-brand-500);
+  --ds-ai-fill-hover: var(--ds-brand-500);
+  --ds-ai-fill-active: var(--ds-brand-700);
+  --ds-ai-ink: var(--ds-background-100);
+  --ds-ai-stroke: linear-gradient(var(--ds-brand-600), var(--ds-brand-600));
+  --ds-ai-stroke-width: 1px;
+  /* Default chart series ramp. Hex only: Chart.js draws to canvas and
+     chartPlugins.withAlpha fades #rrggbb values only. */
+  --ds-chart-1: #5b9bd5;
+  --ds-chart-2: #70ad63;
+  --ds-chart-3: #9b79d0;
+  --ds-chart-4: #db7c92;
+  --ds-chart-5: #3fb8ae;
+  --ds-chart-6: #a6b23c;
+  --ds-chart-7: #c66ba6;
+  --ds-chart-8: #6e86a8;
+
   /* Type scale — six sizes, weights 400 / 500 / 600 only.
      One optional display size for hero metric values. Never add another. */
   --ds-text-caption: 11px;
@@ -563,4 +590,12 @@
     --ds-motion-micro: 1ms;
     --ds-motion-panel: 1ms;
   }
+}
+
+/* Opt-in keyboard focus ring for every focusable element. useThemeProvider
+   sets data-brand-focus-ring only when the active brand defines
+   --ds-focus-ring; hosts without one keep the browser default. */
+html[data-brand-focus-ring] :focus-visible {
+  outline: 2px solid var(--ds-focus-ring);
+  outline-offset: 2px;
 }

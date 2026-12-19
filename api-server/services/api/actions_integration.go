@@ -235,7 +235,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		c.JSON(200, resp)
 		// Audit is persisted by core.CreateIntegrationConfig (CreateAudit, DB) —
 		// no MQ publish here to avoid a duplicate write.
-		onIntegrationConfigChanged(ctx, llmTenantWideAccounts(ctx, request.IntegrationName, mergeAccountIds(request.AccountIds, preSaveAccountIds)))
+		onIntegrationConfigChanged(ctx, mergeAccountIds(request.AccountIds, preSaveAccountIds))
 		// Only announce on a genuine new binding (create). A config update of an
 		// existing space (e.g. toggling is_default) carries an IntegrationId and
 		// must not re-post the "now connected" card into the space.
@@ -326,7 +326,7 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		c.JSON(200, map[string]string{"status": "success"})
 		// Audit is persisted by core.DeleteIntegrationConfig (CreateAudit, DB) —
 		// no MQ publish here to avoid a duplicate write.
-		onIntegrationConfigChanged(ctx, llmTenantWideAccounts(ctx, request.IntegrationName, affectedAccountIds))
+		onIntegrationConfigChanged(ctx, affectedAccountIds)
 		if request.IntegrationName == integrations.IntegrationGoogleChatSpace {
 			notifyGoogleChatBinding(ctx.GetSecurityContext().GetTenantId(), request.IntegrationConfigName, "unbound")
 		}
@@ -450,7 +450,8 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 		// so a post-mutation lookup is safe — unlike the delete path. If a
 		// future contributor adds account-link side-effects to status
 		// updates, this lookup must move pre-mutation.
-		if ids, lerr := core.ListLinkedCloudAccountIDs(ctx, request.IntegrationName, request.IntegrationConfigName, ""); lerr != nil {
+		ids, lerr := core.ListLinkedCloudAccountIDs(ctx, request.IntegrationName, request.IntegrationConfigName, "")
+		if lerr != nil {
 			// Error level (not Warn): see integrations_delete_config rationale —
 			// silent staleness is the failure mode this PR exists to prevent.
 			ctx.GetLogger().Error("integrations: failed to list affected accounts after status update (best-effort, cache will stay stale until TTL)",
@@ -458,34 +459,54 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 				"tenant_id", ctx.GetSecurityContext().GetTenantId(),
 				"integration_name", request.IntegrationName,
 				"integration_config_name", request.IntegrationConfigName)
-		} else {
-			onIntegrationConfigChanged(ctx, llmTenantWideAccounts(ctx, request.IntegrationName, ids))
 		}
+		// Still runs on a failed lookup: the cache drop also covers every
+		// active account in the tenant.
+		onIntegrationConfigChanged(ctx, ids)
 		return
 
-	case "integrations_update_mcp_write_tools":
-		// Which of an MCP server's tools ask for approval (#40399), saved on
-		// its own so the MCP Servers view needn't re-submit the integration.
+	case "integrations_update_mcp_approval":
+		// An MCP server's approval settings (#40399, #43649): which tools ask
+		// (write_tools) and whether tools it doesn't mark read-only ask too
+		// (write_by_default). Each is optional and saved on its own, so the MCP
+		// Servers view needn't re-submit (and re-test) the integration.
 		requestInput, ok := actionPayload.Input["request"].(map[string]interface{})
 		if !ok {
 			c.JSON(400, common.ErrorActionBadRequest("invalid request input"))
 			return
 		}
 		integrationID, _ := requestInput["integration_id"].(string)
-		writeTools, _ := requestInput["write_tools"].(string)
-		if err := core.UpdateMCPWriteTools(ctx, integrationID, writeTools); err != nil {
+		var writeTools *string
+		if v, present := requestInput["write_tools"]; present && v != nil {
+			s, ok := v.(string)
+			if !ok {
+				c.JSON(400, common.ErrorActionBadRequest("write_tools must be a string"))
+				return
+			}
+			writeTools = &s
+		}
+		var writeByDefault *bool
+		if v, present := requestInput["write_by_default"]; present && v != nil {
+			b, ok := v.(bool)
+			if !ok {
+				c.JSON(400, common.ErrorActionBadRequest("write_by_default must be true or false"))
+				return
+			}
+			writeByDefault = &b
+		}
+		if err := core.UpdateMCPApproval(ctx, integrationID, writeTools, writeByDefault); err != nil {
 			RespondError(c, err)
 			return
 		}
 		c.JSON(200, map[string]string{"status": "success"})
 		// Each llm-server replica rebuilds the integration's tools, so the
 		// change applies to the next call.
-		if ids, lerr := core.ListLinkedCloudAccountIDsByIntegrationID(ctx, integrationID); lerr != nil {
-			ctx.GetLogger().Error("integrations: failed to list affected accounts after write_tools update (best-effort, cache will stay stale until TTL)",
+		ids, lerr := core.ListLinkedCloudAccountIDsByIntegrationID(ctx, integrationID)
+		if lerr != nil {
+			ctx.GetLogger().Error("integrations: failed to list affected accounts after MCP approval update (best-effort, cache will stay stale until TTL)",
 				"error", lerr, "integration_id", integrationID)
-		} else {
-			onIntegrationConfigChanged(ctx, ids)
 		}
+		onIntegrationConfigChanged(ctx, ids)
 		return
 
 	case "integrations_test_connection", "integrations_check_connection":

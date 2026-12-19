@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useRouter } from 'next/router';
 import PropTypes from 'prop-types';
-import RefreshIcon from '@mui/icons-material/Refresh';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import { Box } from '@mui/material';
 import { FiArrowRight } from 'react-icons/fi';
 import { MdOutlineCategory } from 'react-icons/md';
@@ -1888,15 +1888,9 @@ const KubernetesEventsTable = ({
                 disabled
               />
               <DownloadButton id='all-events-download' size='sm' onClick={() => ({ tableId: kubernetesEventsTable, fileName: 'event.csv' })} />
-              <DsButton
-                tone='secondary'
-                size='sm'
-                composition='icon-only'
-                icon={<RefreshIcon />}
-                aria-label='Refresh'
-                tooltip='Refresh'
+              <RefreshButton
                 id='all-events-refresh'
-                onClick={() => {
+                onRefresh={() => {
                   setSelectedDateRange((prev) => ({ ...prev, ...resolveEffectiveRange(prev) }));
                   setDateDisplayNonce((n) => n + 1);
                 }}

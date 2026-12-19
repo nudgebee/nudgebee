@@ -663,6 +663,32 @@ func parseBillingPeriodStart(commonPrefix, pathPrefix string) (time.Time, bool) 
 	return start, true
 }
 
+// openCurZipCsv reads a ZIP-compressed CUR file and opens the first .csv in
+// it. Every failure is an error: skipping the file would store the month
+// without its rows and replace the complete month already stored (#43333).
+func openCurZipCsv(ctx providers.CloudProviderContext, body io.Reader) (io.ReadCloser, error) {
+	zipBodyBytes, err := io.ReadAll(body)
+	if err != nil {
+		return nil, fmt.Errorf("read ZIP body: %w", err)
+	}
+	zipReader, err := zip.NewReader(bytes.NewReader(zipBodyBytes), int64(len(zipBodyBytes)))
+	if err != nil {
+		return nil, fmt.Errorf("open ZIP archive: %w", err)
+	}
+	for _, zf := range zipReader.File {
+		if !strings.HasSuffix(strings.ToLower(zf.Name), ".csv") {
+			continue
+		}
+		ctx.GetLogger().Info("Found CSV file in ZIP archive", "zipFileName", zf.Name)
+		rc, err := zf.Open()
+		if err != nil {
+			return nil, fmt.Errorf("open %q in ZIP archive: %w", zf.Name, err)
+		}
+		return rc, nil
+	}
+	return nil, errors.New("no .csv file in ZIP archive")
+}
+
 func getAwsUsageReport(ctx providers.CloudProviderContext, account providers.Account, month time.Month, year int) (providers.GetUsageReportResponse, error) {
 	items := []providers.UsageReportItem{}
 	err := streamAwsUsageReport(ctx, account, month, year, func(batch []providers.UsageReportItem) error {
@@ -717,11 +743,15 @@ func streamAwsUsageReport(ctx providers.CloudProviderContext, account providers.
 				// Check if error is NoSuchKey - file doesn't exist yet or was removed
 				var noSuchKey *types.NoSuchKey
 				if errors.As(err, &noSuchKey) {
-					slog.Warn("aws: cost report file not found, skipping",
+					// The manifest lists this file, so the month is incomplete
+					// without it — AWS is usually mid-way through rewriting the
+					// report. Fail the run so the stored month is kept (#43333).
+					ctx.GetLogger().Warn("aws: cost report file listed in manifest not found, failing the report",
 						"bucket", s3Bucket,
 						"key", key,
-						"hint", "File may not be generated yet or was removed")
-					return nil
+						"hint", "AWS may be regenerating the report; the next run retries")
+					return fmt.Errorf("%w: aws cost report file %q is listed in the manifest but missing: %w",
+						providers.ErrCostFetchFailedCredentialOK, key, err)
 				}
 				// For other S3 errors (permissions, etc), return the error
 				ctx.GetLogger().Error("failed to fetch cost report", "error", err, "bucket", s3Bucket, "key", key)
@@ -733,55 +763,21 @@ func streamAwsUsageReport(ctx providers.CloudProviderContext, account providers.
 				}
 			}()
 			var stream io.Reader
-			if compression == "GZIP" {
+			switch compression {
+			case "GZIP":
 				gzr, err := gzip.NewReader(result.Body)
 				if err != nil {
 					ctx.GetLogger().Error("failed to decompress cost report", "error", err, "bucket", s3Bucket, "key", key)
 					return err
 				}
 				stream = gzr
-			} else if compression == "ZIP" {
-				zipBodyBytes, err := io.ReadAll(result.Body)
+			case "ZIP":
+				csv, err := openCurZipCsv(ctx, result.Body)
 				if err != nil {
-					ctx.GetLogger().Error("failed to read S3 object body for ZIP", "error", err, "bucket", s3Bucket, "key", key)
-					return nil
+					ctx.GetLogger().Error("failed to read ZIP cost report", "error", err, "bucket", s3Bucket, "key", key)
+					return fmt.Errorf("%w: aws cost report file %q: %w", providers.ErrCostFetchFailedCredentialOK, key, err)
 				}
-
-				bytesReader := bytes.NewReader(zipBodyBytes)
-				zipReader, err := zip.NewReader(bytesReader, int64(len(zipBodyBytes)))
-				if err != nil {
-					ctx.GetLogger().Error("failed to create zip reader", "error", err, "bucket", s3Bucket, "key", key)
-					return nil
-				}
-
-				// Find the first .csv file in the archive
-				foundCsv := false
-				var zipFileReadCloser io.ReadCloser
-				for _, zf := range zipReader.File {
-					if strings.HasSuffix(strings.ToLower(zf.Name), ".csv") {
-						ctx.GetLogger().Info("Found CSV file in ZIP archive", "zipFileName", zf.Name, "key", key)
-						zipFileReadCloser, err = zf.Open()
-						if err != nil {
-							ctx.GetLogger().Error("failed to open file within zip archive", "error", err, "zipFileName", zf.Name, "bucket", s3Bucket, "key", key)
-							break
-						}
-						stream = zipFileReadCloser
-						foundCsv = true
-						break
-					}
-				}
-
-				if !foundCsv {
-					if zipFileReadCloser == nil {
-						ctx.GetLogger().Warn("No .csv file found or failed to open file within ZIP archive", "bucket", s3Bucket, "key", key)
-					} else {
-						if err := zipFileReadCloser.Close(); err != nil {
-							ctx.GetLogger().Error("unable to close zipFileReadCloser", "error", err)
-						}
-						ctx.GetLogger().Warn("No .csv file processed within ZIP archive", "bucket", s3Bucket, "key", key)
-					}
-					return nil
-				}
+				stream = csv
 			}
 
 			if stream == nil {

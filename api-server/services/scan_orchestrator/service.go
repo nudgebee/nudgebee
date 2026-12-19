@@ -19,6 +19,10 @@ var (
 	MaxScheduleRetries  = 3
 )
 
+// ErrAgentAtCap means the agent kept refusing the Job at its concurrency cap, so
+// nothing ran. A caller can try again later.
+var ErrAgentAtCap = errors.New("agent stayed at concurrency cap; abandoning")
+
 // RunScan drives one scanner end-to-end for one account: schedule the Job,
 // poll until it's done (or the deadline is hit), fetch logs, parse, return
 // recommendations.
@@ -28,15 +32,29 @@ var (
 // recommendation table (so the existing path stays the source of truth for
 // schema + archive semantics).
 func RunScan(ctx *security.RequestContext, account ScanAccount, scannerName string, params map[string]any) ([]Recommendation, error) {
+	stdout, err := runScanJob(ctx, account, scannerName, params)
+	if err != nil {
+		return nil, err
+	}
+	recs, err := ScannerCatalog[scannerName].Parse(stdout, account)
+	if err != nil {
+		return nil, fmt.Errorf("parse: %w", err)
+	}
+	ctx.GetLogger().Info("scan_orchestrator: completed", "scanner", scannerName, "account_id", account.AccountID, "recommendations", len(recs))
+	return recs, nil
+}
+
+// runScanJob runs the scanner's Job and returns its stdout.
+func runScanJob(ctx *security.RequestContext, account ScanAccount, scannerName string, params map[string]any) (string, error) {
 	scanner, ok := ScannerCatalog[scannerName]
 	if !ok {
-		return nil, fmt.Errorf("scan_orchestrator: unknown scanner %q", scannerName)
+		return "", fmt.Errorf("scan_orchestrator: unknown scanner %q", scannerName)
 	}
 	if account.AccountID == "" {
-		return nil, errors.New("scan_orchestrator: AccountID is required")
+		return "", errors.New("scan_orchestrator: AccountID is required")
 	}
 	if account.TenantID == "" {
-		return nil, errors.New("scan_orchestrator: TenantID is required")
+		return "", errors.New("scan_orchestrator: TenantID is required")
 	}
 
 	logger := ctx.GetLogger().With("scanner", scannerName, "account_id", account.AccountID, "tenant_id", account.TenantID)
@@ -49,7 +67,7 @@ func RunScan(ctx *security.RequestContext, account ScanAccount, scannerName stri
 	// Schedule (with bounded retry on concurrent_job_limit).
 	jobName, jobUUID, err := scheduleWithBackoff(account.AccountID, spec, deadline, logger)
 	if err != nil {
-		return nil, fmt.Errorf("schedule: %w", err)
+		return "", fmt.Errorf("schedule: %w", err)
 	}
 	logger = logger.With("job_name", jobName, "job_uuid", jobUUID)
 	logger.Info("scan_orchestrator: scheduled")
@@ -57,7 +75,7 @@ func RunScan(ctx *security.RequestContext, account ScanAccount, scannerName stri
 	// Poll.
 	final, err := pollUntilDone(account.AccountID, jobName, deadline, logger)
 	if err != nil {
-		return nil, fmt.Errorf("wait: %w", err)
+		return "", fmt.Errorf("wait: %w", err)
 	}
 	if final.Status != "Complete" {
 		// Terminal but not successful — typically Failed, which now includes a pod
@@ -72,13 +90,13 @@ func RunScan(ctx *security.RequestContext, account ScanAccount, scannerName stri
 				logger.Warn("scan_orchestrator: failed-job delete failed; relying on agent reaper/TTL", "error", delErr)
 			}
 		}
-		return nil, fmt.Errorf("scan_orchestrator: job %s ended in %s: %s", jobName, final.Status, final.FailureReason)
+		return "", fmt.Errorf("scan_orchestrator: job %s ended in %s: %s", jobName, final.Status, final.FailureReason)
 	}
 
 	// Fetch + parse.
 	logs, err := getJobLogs(account.AccountID, jobName)
 	if err != nil {
-		return nil, fmt.Errorf("logs: %w", err)
+		return "", fmt.Errorf("logs: %w", err)
 	}
 	// Logs are in hand — the Job has served its purpose. Delete it now (cascades
 	// to its pods) so cleanup doesn't depend on the cluster's TTLAfterFinished
@@ -92,15 +110,10 @@ func RunScan(ctx *security.RequestContext, account ScanAccount, scannerName stri
 		logger.Warn("scan_orchestrator: stdout truncated", "bytes_dropped", logs.StdoutBytesDropped)
 	}
 	if strings.TrimSpace(logs.Stdout) == "" {
-		return nil, fmt.Errorf("scan_orchestrator: job %s produced no output", jobName)
+		return "", fmt.Errorf("scan_orchestrator: job %s produced no output", jobName)
 	}
 
-	recs, err := scanner.Parse(logs.Stdout, account)
-	if err != nil {
-		return nil, fmt.Errorf("parse: %w", err)
-	}
-	logger.Info("scan_orchestrator: completed", "recommendations", len(recs))
-	return recs, nil
+	return logs.Stdout, nil
 }
 
 func scheduleWithBackoff(accountID string, spec JobSpec, deadline time.Time, logger *slog.Logger) (jobName, jobUUID string, err error) {
@@ -119,7 +132,7 @@ func scheduleWithBackoff(accountID string, spec JobSpec, deadline time.Time, log
 		logger.Info("scan_orchestrator: agent at concurrency cap, backing off", "attempt", attempt+1)
 		time.Sleep(ScheduleRetryWait)
 	}
-	return "", "", errors.New("agent stayed at concurrency cap; abandoning")
+	return "", "", ErrAgentAtCap
 }
 
 func pollUntilDone(accountID, jobName string, deadline time.Time, logger *slog.Logger) (jobStatus, error) {

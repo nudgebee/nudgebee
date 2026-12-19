@@ -53,6 +53,39 @@ func TestOwnGithubAppTokenAndClientUseTheIntegrationsServer(t *testing.T) {
 	assert.Equal(t, server.URL+"/api/v3/", client.BaseURL.String())
 }
 
+// Only GitHub's own 404 says the installation is gone. Its JSON is compact for this
+// client and pretty-printed for others, so the body has to be parsed.
+func TestGithubTokenExchangeReportsMissingInstallation(t *testing.T) {
+	cases := map[string]struct {
+		status int
+		body   string
+		want   bool
+	}{
+		"github 404":        {http.StatusNotFound, `{"message":"Not Found","documentation_url":"https://docs.github.com/rest/reference/apps#create-an-installation-access-token-for-an-app","status":"404"}`, true},
+		"pretty github 404": {http.StatusNotFound, "{\n  \"message\": \"Not Found\",\n  \"status\": \"404\"\n}", true},
+		"proxy 404 page":    {http.StatusNotFound, `<html><body>404 Not Found</body></html>`, false},
+		"empty 404":         {http.StatusNotFound, ``, false},
+		"other json 404":    {http.StatusNotFound, `{"message":"no route"}`, false},
+		"rejected":          {http.StatusUnauthorized, `{"message":"Bad credentials"}`, false},
+		"outage":            {http.StatusBadGateway, `{"message":"Not Found"}`, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			app, _ := ownApp(t, server.URL)
+
+			_, err := GetGithubAppInstallationToken(context.Background(), app, 77)
+			require.Error(t, err)
+			assert.Equal(t, tc.want, errors.Is(err, ErrGithubInstallationNotFound), err.Error())
+			assert.ErrorContains(t, err, "failed to create installation token")
+		})
+	}
+}
+
 func TestGithubAppInstallationIDFallsBackToUser(t *testing.T) {
 	var app GithubApp
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -13,6 +13,7 @@ from abc import ABC, abstractmethod
 import numpy as np
 import pydantic as pd
 
+from server.exception import MetricsReadError
 from server.utils.utils import safe_get
 from server.recommendation.vertical_rightsizing.models.result import PodsTimeData
 from server.recommendation.vertical_rightsizing.models.objects import K8sObjectData
@@ -187,14 +188,17 @@ class PrometheusMetric(BaseMetric):
                 start_time=data.start_time,
                 end_time=data.end_time,
                 step=data.step,
+                strict=True,
             )
             return response
         else:
             # regular query, lighter on preformance
             try:
-                response = self.prometheus.custom_query(query=data.query)
+                response = self.prometheus.custom_query(query=data.query, strict=True)
             except Exception as e:
-                raise ValueError(f"Failed to run query: {data.query}") from e
+                # A read failure, so the scan can tell a source that is not answering from a
+                # bug of ours. Still a ValueError for any caller that catches that.
+                raise MetricsReadError(f"Failed to run query: {data.query}") from e
             results = response
             # format the results to return the same format as custom_query_range
             for result in results:

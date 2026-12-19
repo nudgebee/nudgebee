@@ -99,6 +99,12 @@ func (m *MockOptimizerRepository) GetActiveTasksForRecommendations(ctx context.C
 	return args.Get(0).(map[uuid.UUID]model.AutoOptimizeTask), args.Error(1)
 }
 
+func (m *MockOptimizerRepository) GetRecommendationsSettledInPlace(ctx context.Context, autoPilotID uuid.UUID, planFingerprint string, recommendationIDs []uuid.UUID) (map[uuid.UUID]struct{}, error) {
+	args := m.Called(ctx, autoPilotID, planFingerprint, recommendationIDs)
+	settled, _ := args.Get(0).(map[uuid.UUID]struct{})
+	return settled, args.Error(1)
+}
+
 func (m *MockOptimizerRepository) GetActiveResolutionsForRecommendations(ctx context.Context, recommendationIDs []uuid.UUID) (map[uuid.UUID][]model.RecommendationResolution, error) {
 	args := m.Called(ctx, recommendationIDs)
 	return args.Get(0).(map[uuid.UUID][]model.RecommendationResolution), args.Error(1)

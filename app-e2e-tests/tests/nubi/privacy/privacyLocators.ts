@@ -1,6 +1,53 @@
 // Not for OSS
 import { Page, Locator } from "@playwright/test";
 import { CommonLocators } from "../../GlobalLocators";
+import { MemoryUi } from "../memoryUi";
+
+type LayerKey = "soul" | "preferences" | "patterns" | "decisions" | "sessions" | "collective";
+
+// Copy per memory UI shape (PrivacyTab.jsx, ScopeToggle.jsx); branded strings are regexes that skip the assistant name.
+const PRIVACY_COPY: Record<
+  MemoryUi,
+  {
+    personalDescription: RegExp;
+    globalScopeLabel: string;
+    masterHelp: string | RegExp;
+    layerHelp: Record<LayerKey, string>;
+    toastOn: string;
+    toastOff: string;
+  }
+> = {
+  v1: {
+    personalDescription: /Turning a layer off stops injection/,
+    globalScopeLabel: "Global",
+    masterHelp: "Master switch. When off, no layer is injected.",
+    layerHelp: {
+      soul: "Communication style, voice, and values.",
+      preferences: "Explicit defaults like namespace, cloud, channels.",
+      patterns: "Behaviour patterns inferred across your chats.",
+      decisions: "Choices you made during investigations.",
+      sessions: "Short-term working memory within a chat.",
+      collective: "Team-wide knowledge shared across users.",
+    },
+    toastOn: "Layer enabled",
+    toastOff: "Layer disabled",
+  },
+  v2: {
+    personalDescription: /Turning something off stops .+ using it; nothing is deleted\./,
+    globalScopeLabel: "Team",
+    masterHelp: /^When off, .+ uses no memory in your chats\.$/,
+    layerHelp: {
+      soul: "Tone, length and format of answers.",
+      preferences: "Your settings, rules and the preferences it picked up.",
+      patterns: "What you usually look at, learned from your chats.",
+      decisions: "Choices made during investigations.",
+      sessions: "Notes from a chat, used when you continue it.",
+      collective: "Knowledge shared with everyone in your workspace.",
+    },
+    toastOn: "Turned on",
+    toastOff: "Turned off",
+  },
+};
 
 // Nubi > b-Cortex > Memory > Privacy (app/src/ee/components/memory2/PrivacyTab.jsx).
 // `grep -c data-testid` returns 0 for that file and for the ScopeToggle it
@@ -11,8 +58,13 @@ import { CommonLocators } from "../../GlobalLocators";
 // have no accessible name at all — each is reached by walking up from its own
 // help line, the only string unique to its row.
 export class PrivacyLocators extends CommonLocators {
+  readonly ui: MemoryUi;
+  readonly toastOn: string;
+  readonly toastOff: string;
   readonly privacyTab: Locator;
   readonly patternsTab: Locator;
+  readonly memoriesTab: Locator;
+  readonly forgetEverythingButton: Locator;
   readonly bCortexDialog: Locator;
   readonly personalDescription: Locator;
   readonly tenantDescription: Locator;
@@ -41,8 +93,12 @@ export class PrivacyLocators extends CommonLocators {
   readonly bCortexDisabledPanel: Locator;
   readonly notificationsRegion: Locator;
 
-  constructor(page: Page) {
+  constructor(page: Page, ui: MemoryUi = "v1") {
     super(page);
+    this.ui = ui;
+    const copy = PRIVACY_COPY[ui];
+    this.toastOn = copy.toastOn;
+    this.toastOff = copy.toastOff;
 
     // The Nubi panel entry point and its "b-Cortex" button are not redeclared —
     // tests/nubi/nubiLocators.ts owns them and openPrivacyTab() drives them.
@@ -59,6 +115,8 @@ export class PrivacyLocators extends CommonLocators {
     // Memory's own default sub-tab, so it's always reachable without a filter
     // check of its own the way Privacy itself needs one.
     this.patternsTab = page.getByRole("tab", { name: "Patterns", exact: true });
+    // v2 has no Patterns tab; its default Memory sub-tab is Memories.
+    this.memoriesTab = page.getByRole("tab", { name: "Memories", exact: true });
 
     // Everything below scopes to the b-Cortex dialog so a matching string on the
     // page behind the modal cannot satisfy it. Filtered on "Privacy" because
@@ -74,7 +132,7 @@ export class PrivacyLocators extends CommonLocators {
     // so each doubles as the assertion that a scope switch took effect. Matched
     // as substrings that exclude the tenant's assistant name, which is branding
     // config and differs per tenant, and that carry no typographic punctuation.
-    this.personalDescription = this.bCortexDialog.getByText(/Turning a layer off stops injection/).first();
+    this.personalDescription = this.bCortexDialog.getByText(copy.personalDescription).first();
     this.tenantDescription = this.bCortexDialog.getByText(/Tenant-wide opt-out/).first();
 
     // ds/Banner renders plain copy, so this is a scoped text match by necessity.
@@ -88,25 +146,25 @@ export class PrivacyLocators extends CommonLocators {
     // another control; a text fallback would match the scope labels in the copy.
     this.scopeToggle = this.bCortexDialog.getByRole("group", { name: "Memory scope" }).first();
     this.personalScopeOption = this.scopeToggle.getByRole("radio", { name: "Personal" });
-    this.globalScopeOption = this.scopeToggle.getByRole("radio", { name: "Global" });
+    this.globalScopeOption = this.scopeToggle.getByRole("radio", { name: copy.globalScopeLabel, exact: true });
 
     // Rows are anchored on their help line, not their label: four of the seven
     // labels ("Soul", "Preferences", "Sessions", "Privacy" itself) are also
     // b-Cortex tab labels inside this same dialog, so a label match would resolve
     // to the tab strip. Every help line here is unique to its own row.
-    this.masterRow = this.privacyRow("Master switch. When off, no layer is injected.");
+    this.masterRow = this.privacyRow(copy.masterHelp);
     this.masterSwitch = this.rowSwitch(this.masterRow);
-    this.soulRow = this.privacyRow("Communication style, voice, and values.");
+    this.soulRow = this.privacyRow(copy.layerHelp.soul);
     this.soulSwitch = this.rowSwitch(this.soulRow);
-    this.preferencesRow = this.privacyRow("Explicit defaults like namespace, cloud, channels.");
+    this.preferencesRow = this.privacyRow(copy.layerHelp.preferences);
     this.preferencesSwitch = this.rowSwitch(this.preferencesRow);
-    this.patternsRow = this.privacyRow("Behaviour patterns inferred across your chats.");
+    this.patternsRow = this.privacyRow(copy.layerHelp.patterns);
     this.patternsSwitch = this.rowSwitch(this.patternsRow);
-    this.decisionsRow = this.privacyRow("Choices you made during investigations.");
+    this.decisionsRow = this.privacyRow(copy.layerHelp.decisions);
     this.decisionsSwitch = this.rowSwitch(this.decisionsRow);
-    this.sessionsRow = this.privacyRow("Short-term working memory within a chat.");
+    this.sessionsRow = this.privacyRow(copy.layerHelp.sessions);
     this.sessionsSwitch = this.rowSwitch(this.sessionsRow);
-    this.collectiveRow = this.privacyRow("Team-wide knowledge shared across users.");
+    this.collectiveRow = this.privacyRow(copy.layerHelp.collective);
     this.collectiveSwitch = this.rowSwitch(this.collectiveRow);
 
     // The six layers the master switch gates, in the order PrivacyTab renders
@@ -144,6 +202,9 @@ export class PrivacyLocators extends CommonLocators {
     // open. That drops it out of the accessibility tree, so getByRole finds
     // nothing even though the node is in the DOM — matched by attribute instead.
     this.notificationsRegion = page.locator('[aria-label="Notifications"]');
+
+    // v2 only (ForgetEverythingCard.jsx); asserted to render, never clicked.
+    this.forgetEverythingButton = this.bCortexDialog.getByRole("button", { name: "Forget everything about me", exact: true });
   }
 
   // One PrivacyRow, found by walking up from its own help line: the help sits in
@@ -152,8 +213,9 @@ export class PrivacyLocators extends CommonLocators {
   // Anchoring on the help text rather than on position means a reordered list
   // cannot silently point a switch assertion at another layer. Single-rung
   // because this walk is itself the scoping step for rowSwitch.
-  privacyRow(help: string): Locator {
-    return this.bCortexDialog.getByText(help, { exact: true }).locator("xpath=../..").first();
+  privacyRow(help: string | RegExp): Locator {
+    const helpLine = typeof help === "string" ? this.bCortexDialog.getByText(help, { exact: true }) : this.bCortexDialog.getByText(help);
+    return helpLine.locator("xpath=../..").first();
   }
 
   // The switch inside one row. Both rungs are scoped to that row, because

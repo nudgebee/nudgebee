@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"nudgebee/runbook/api"
+	"nudgebee/runbook/common"
 	"nudgebee/runbook/config"
 	"nudgebee/runbook/internal/events"
 	"nudgebee/runbook/internal/storage"
@@ -213,6 +214,12 @@ func main() {
 		}()
 	}
 
+	// Process-wide, and only honoured before the first worker is created.
+	if size := config.Config.TemporalStickyCacheSize; size > 0 {
+		worker.SetStickyWorkflowCacheSize(size)
+		slog.Info("temporal sticky workflow cache size set", "size", size)
+	}
+	startPprofServer(config.Config.PprofAddress)
 	executor, err := workflow.NewWorkflowExecutor(dbStore, configService, temporalClient, dc)
 	if err != nil {
 		slog.Error("unable to create workflow executor", "error", err)
@@ -245,14 +252,32 @@ func main() {
 	// only if the queue already has a consumer (e.g. both configured to one queue).
 
 	// Initialize and start Event Consumer
-	eventConsumer := events.NewConsumer(eventRegistry, workflowService, logger)
-	if err := eventConsumer.Start(config.Config.RabbitMqRunbookEventExchange, config.Config.RabbitMqRunbookEventRoutingKey, config.Config.RabbitMqRunbookEventQueue); err != nil {
-		slog.Error("failed to register event consumer, continuing without it", "error", err)
+	// The consumer registers now so its queue exists, but each message waits
+	// for the registry's first load (started below) before it is matched.
+	eventConsumer := events.NewConsumer(eventRegistry, workflowService, logger,
+		time.Duration(config.Config.RunbookServerEventTriggerRetryWindowSeconds)*time.Second)
+	events.RegisterRegistryReadyGauge(eventRegistry)
+	eventQueue := config.Config.RabbitMqRunbookEventQueue
+	if eventQueue == config.LegacyRunbookEventQueue {
+		// Declaring the old name durable would fail; keep it as it was.
+		slog.Warn("event consumer configured with the legacy non-durable queue; events in it are lost if RabbitMQ restarts", "queue", eventQueue)
+		if err := eventConsumer.Start(config.Config.RabbitMqRunbookEventExchange, config.Config.RabbitMqRunbookEventRoutingKey, eventQueue); err != nil {
+			slog.Error("failed to register event consumer, continuing without it", "error", err)
+		}
+	} else {
+		if err := eventConsumer.Start(config.Config.RabbitMqRunbookEventExchange, config.Config.RabbitMqRunbookEventRoutingKey, eventQueue, common.MqConsumeWithDurableQueue()); err != nil {
+			slog.Error("failed to register event consumer, continuing without it", "error", err)
+		}
+		// Move the exchange binding off the old non-durable queue, process
+		// what is left in it, then delete it.
+		go common.MqRetireQueue(context.Background(), config.Config.RabbitMqRunbookEventExchange, config.Config.RabbitMqRunbookEventRoutingKey,
+			config.LegacyRunbookEventQueue, eventQueue, eventConsumer.ProcessMessage)
 	}
 
 	// Resume llm.event_investigate activities when llm-server signals completion.
 	// Failure to register is non-fatal — workflows fall back to activity timeout.
-	investigationCompletionConsumer := events.NewInvestigationCompletionConsumer(temporalClient, logger)
+	investigationCompletionConsumer := events.NewInvestigationCompletionConsumer(temporalClient, logger,
+		time.Duration(config.Config.RunbookServerEventTriggerRetryWindowSeconds)*time.Second)
 	if err := investigationCompletionConsumer.Start(); err != nil {
 		slog.Error("failed to register investigation completion consumer, continuing without it", "error", err)
 	}
@@ -290,6 +315,10 @@ func main() {
 	})
 	systemWorker.RegisterWorkflow(system.SystemCleanupWorkflow)
 	systemWorker.RegisterWorkflow(system.CronWebhookWorkflow)
+	systemWorker.RegisterActivityWithOptions(systemActivities.SystemJobActivity, activity.RegisterOptions{
+		Name: system.JobActivityName,
+	})
+	systemWorker.RegisterWorkflow(system.SystemJobWorkflow)
 
 	// Template sync runs as a Temporal-scheduled workflow on the system queue.
 	if templateSyncer != nil {
@@ -342,23 +371,24 @@ func main() {
 		}
 
 		sysManager := system.NewSystemJobManager(temporalClient, slog.Default())
-		if err := sysManager.EnsureSchedules(context.Background(), cronTriggers); err != nil {
-			// One retry to ride out a transient Temporal frontend stall on a single
-			// UpdateSchedule RPC (the SDK's default per-call timeout is ~10s, so a
-			// single slow call here would otherwise crash-loop the pod).
-			slog.Warn("failed to ensure system schedules, retrying once", "error", err)
-			time.Sleep(5 * time.Second)
-			if err := sysManager.EnsureSchedules(context.Background(), cronTriggers); err != nil {
-				slog.Error("failed to ensure system schedules, terminating", "error", err)
-				os.Exit(1)
-			}
-		}
+		// Never exit on failure here. On an existing install the schedules are
+		// already in Temporal, so a failed pass only delays spec updates (and the
+		// background retry below still creates missing ones); a restart cannot fix a schedule wedged on the Temporal side and just
+		// crash-loops the pod (#37137, and again when cron-slo-execute's
+		// scheduler workflow stalled after Postgres connection exhaustion).
+		ensureErr := sysManager.EnsureSchedules(context.Background(), cronTriggers)
 
 		// Ensure Search Attributes
 		// This might fail if the user (temporal client) doesn't have permissions (e.g. generic worker vs admin).
 		// We log warn but don't exit, as they might already exist.
 		if err := system.EnsureSearchAttributes(context.Background(), temporalClient, slog.Default(), "default"); err != nil {
 			slog.Warn("Failed to ensure search attributes (this is expected if not admin)", "error", err)
+		}
+
+		for backoff := 30 * time.Second; ensureErr != nil; backoff = min(backoff*2, 10*time.Minute) {
+			slog.Error("failed to ensure system schedules, retrying in background", "retry_in", backoff, "error", ensureErr)
+			time.Sleep(backoff)
+			ensureErr = sysManager.EnsureSchedules(context.Background(), cronTriggers)
 		}
 	}()
 	// ---------------------------
@@ -383,7 +413,8 @@ func main() {
 
 	// Start Recommendation Poller for optimization triggers
 	pollInterval := time.Duration(config.Config.OptimizationRecommendationPollIntervalSeconds) * time.Second
-	recommendationPoller := events.NewRecommendationPoller(dbStore, eventRegistry, workflowService, logger, pollInterval)
+	recommendationPoller := events.NewRecommendationPoller(dbStore, eventRegistry, workflowService, logger, pollInterval,
+		time.Duration(config.Config.OptimizationStartupLookbackSeconds)*time.Second)
 	go recommendationPoller.Start(ctx)
 
 	// Ensure the Temporal Schedule that drives periodic template sync (opt-in).

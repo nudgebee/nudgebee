@@ -2147,13 +2147,10 @@ func (ah *AgenticAnalyzeHandler) performFollowupAnalysis(ctx context.Context, cf
 	}
 
 	provider := req.GitRepository.Provider
-	if (provider == "" || provider == "github") && req.PRURL != "" {
-		if detected := string(gitprovider.DetectProvider(req.PRURL)); detected == "gitlab" {
+	if provider == "" || provider == "github" {
+		if detected := string(gitprovider.DetectProvider(req.PRURL)); detected != "" {
 			provider = detected
 		}
-	}
-	if provider == "" {
-		provider = string(gitprovider.DetectProvider(req.PRURL))
 	}
 
 	// Set up workspace directory — clone the repo and checkout PR branch

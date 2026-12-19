@@ -31,6 +31,10 @@ const RESTART_IMPACT_BY_KIND = {
   daemonset: 'Replaces the pod on every node it runs on.',
 };
 
+// The memory field is in Mi. Kubernetes reads a bare number as bytes, and Number() takes the
+// exponent form a number input allows, which no quantity accepts beside a unit.
+const withMemoryUnit = (body) => (body.size ? { ...body, size: `${Number(body.size)}Mi` } : body);
+
 // Reads who deploys this workload from the manifest recorded with the change. The snapshot is
 // serialised snake_case, so owner references may arrive under either spelling.
 const workloadManagerFromManifest = (manifest) => {
@@ -408,6 +412,7 @@ const InvestigateResolution = ({
                     label={CPU_LIMIT_ALERT_KEYS.includes(aggregationKey) ? 'Increase CPU To' : 'Increase Memory To'}
                     type='number'
                     onChange={(value) => setRequestBody({ size: value, increase_replicas: '', restart: false, revert: false })}
+                    suffix={MEMORY_LIMIT_ALERT_KEYS.includes(aggregationKey) ? 'Mi' : undefined}
                     size='sm'
                   />
                 }
@@ -553,7 +558,7 @@ const InvestigateResolution = ({
               ...(cardId && { card_id: cardId }),
               ...(revertsSelectedChange && { change_event_id: activeChangeId }),
             }
-          : { ...requestBody, ...(cardId && { card_id: cardId }) },
+          : { ...(MEMORY_LIMIT_ALERT_KEYS.includes(aggregationKey) ? withMemoryUnit(requestBody) : requestBody), ...(cardId && { card_id: cardId }) },
         'kubernetes',
         {},
         'event'

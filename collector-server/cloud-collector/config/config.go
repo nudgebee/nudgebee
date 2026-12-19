@@ -29,6 +29,12 @@ type appConfig struct {
 	CloudCollectorCliMaxOutputBytes              int    `mapstructure:"cloud_collector_cli_max_output_bytes"`
 	CloudCollectorCliTimeoutSeconds              int    `mapstructure:"cloud_collector_cli_timeout_seconds"`
 
+	// CloudCollectorBillingRollup folds short-lived billed resources (EBS snapshots,
+	// ECS and GuardDuty tasks) into one resource per group in the cost sync (#45144).
+	// On by default; set CLOUD_COLLECTOR_BILLING_ROLLUP=false and re-run a month
+	// to get its per-id rows back.
+	CloudCollectorBillingRollup bool `mapstructure:"cloud_collector_billing_rollup"`
+
 	Env     string `mapstructure:"env"`
 	BaseUrl string `mapstructure:"base_url"`
 
@@ -56,25 +62,17 @@ type appConfig struct {
 	RabbitMqNotificationsQueue    string `mapstructure:"rabbit_mq_notifications_queue"`
 	RabbitMqNotificationsExchange string `mapstructure:"rabbit_mq_notifications_exchange"`
 
-	RabbitMqCloudAccountCostReportQueue       string `mapstructure:"rabbit_mq_cloud_account_cost_report_queue"`
-	RabbitMqCloudAccountCostReportExchange    string `mapstructure:"rabbit_mq_cloud_account_cost_report_exchange"`
-	RabbitMqCloudAccountCostReportDLQQueue    string `mapstructure:"rabbit_mq_cloud_account_cost_report_dlq_queue"`
-	RabbitMqCloudAccountCostReportDLQExchange string `mapstructure:"rabbit_mq_cloud_account_cost_report_dlq_exchange"`
+	RabbitMqCloudAccountCostReportQueue    string `mapstructure:"rabbit_mq_cloud_account_cost_report_queue"`
+	RabbitMqCloudAccountCostReportExchange string `mapstructure:"rabbit_mq_cloud_account_cost_report_exchange"`
 
-	RabbitMqCloudAccountMetricsQueue       string `mapstructure:"rabbit_mq_cloud_account_metrics_queue"`
-	RabbitMqCloudAccountMetricsExchange    string `mapstructure:"rabbit_mq_cloud_account_metrics_exchange"`
-	RabbitMqCloudAccountMetricsDLQQueue    string `mapstructure:"rabbit_mq_cloud_account_metrics_dlq_queue"`
-	RabbitMqCloudAccountMetricsDLQExchange string `mapstructure:"rabbit_mq_cloud_account_metrics_dlq_exchange"`
+	RabbitMqCloudAccountMetricsQueue    string `mapstructure:"rabbit_mq_cloud_account_metrics_queue"`
+	RabbitMqCloudAccountMetricsExchange string `mapstructure:"rabbit_mq_cloud_account_metrics_exchange"`
 
-	RabbitMqCloudAccountEventsQueue       string `mapstructure:"rabbit_mq_cloud_account_events_queue"`
-	RabbitMqCloudAccountEventsExchange    string `mapstructure:"rabbit_mq_cloud_account_events_exchange"`
-	RabbitMqCloudAccountEventsDLQQueue    string `mapstructure:"rabbit_mq_cloud_account_events_dlq_queue"`
-	RabbitMqCloudAccountEventsDLQExchange string `mapstructure:"rabbit_mq_cloud_account_events_dlq_exchange"`
+	RabbitMqCloudAccountEventsQueue    string `mapstructure:"rabbit_mq_cloud_account_events_queue"`
+	RabbitMqCloudAccountEventsExchange string `mapstructure:"rabbit_mq_cloud_account_events_exchange"`
 
-	RabbitMqCloudAccountPostReportQueue       string `mapstructure:"rabbit_mq_cloud_account_post_report_queue"`
-	RabbitMqCloudAccountPostReportExchange    string `mapstructure:"rabbit_mq_cloud_account_post_report_exchange"`
-	RabbitMqCloudAccountPostReportDLQQueue    string `mapstructure:"rabbit_mq_cloud_account_post_report_dlq_queue"`
-	RabbitMqCloudAccountPostReportDLQExchange string `mapstructure:"rabbit_mq_cloud_account_post_report_dlq_exchange"`
+	RabbitMqCloudAccountPostReportQueue    string `mapstructure:"rabbit_mq_cloud_account_post_report_queue"`
+	RabbitMqCloudAccountPostReportExchange string `mapstructure:"rabbit_mq_cloud_account_post_report_exchange"`
 
 	RabbitMqKGUpdateExchange string `mapstructure:"rabbit_mq_kg_update_exchange"`
 	// KGUpdateNotificationsEnabled gates every knowledge-graph update this
@@ -99,9 +97,13 @@ type appConfig struct {
 	CloudCollectorNotificationSlackChannel          string `mapstructure:"cloud_collector_notifications_slack_channel"`
 
 	// Azure Pricing API Configuration
-	AzurePricingEnabled  bool `mapstructure:"azure_pricing_enabled"`
-	AzurePricingCacheTTL int  `mapstructure:"azure_pricing_cache_ttl_hours"`
-	AzurePricingFallback bool `mapstructure:"azure_pricing_fallback_enabled"`
+	AzurePricingEnabled bool `mapstructure:"azure_pricing_enabled"`
+	// AzureMonitoringInventoryEnabled turns on the flow log, data collection
+	// rule, App Insights and Azure Monitor workspace collectors. Off, they report
+	// ErrUnsupported and nothing of theirs is stored or archived.
+	AzureMonitoringInventoryEnabled bool `mapstructure:"azure_monitoring_inventory_enabled"`
+	AzurePricingCacheTTL            int  `mapstructure:"azure_pricing_cache_ttl_hours"`
+	AzurePricingFallback            bool `mapstructure:"azure_pricing_fallback_enabled"`
 
 	// Azure Event Grid Configuration
 	// Event Grid events are delivered to the /process_azure_eventgrid_events webhook by api-server.
@@ -214,8 +216,10 @@ func init() {
 	viper.SetDefault("nudgebee_encryption_key", "")
 
 	viper.SetDefault("cloud_collector_server_db_url", "postgresql://postgres:postgres@localhost:5432/nudgebee?sslmode=disable")
-	// Default max connections for PostgreSQL. Tune based on production load and DB server specs.
-	viper.SetDefault("cloud_collector_server_db_max_connection", 50)
+	// Per pod. Counts against Postgres max_connections with every other pool
+	// (docs/sizing-and-tiers.md, "Postgres connection budget"). About 15 goroutines
+	// hold a connection at once (4 MQ consumers, 10 EventBridge workers).
+	viper.SetDefault("cloud_collector_server_db_max_connection", 15)
 	viper.SetDefault("cloud_collector_server_db_min_connection", 1)
 	viper.SetDefault("cloud_collector_server_db_idle_minutes", 10)
 
@@ -234,18 +238,12 @@ func init() {
 
 	viper.SetDefault("rabbit_mq_cloud_account_metrics_queue", "cloud_account_metrics")
 	viper.SetDefault("rabbit_mq_cloud_account_metrics_exchange", "cloud_account_metrics_exchange")
-	viper.SetDefault("rabbit_mq_cloud_account_metrics_dlq_queue", "cloud_account_metrics_dlq")
-	viper.SetDefault("rabbit_mq_cloud_account_metrics_dlq_exchange", "cloud_account_metrics_dlq_exchange")
 
 	viper.SetDefault("rabbit_mq_cloud_account_events_queue", "cloud_account_events")
 	viper.SetDefault("rabbit_mq_cloud_account_events_exchange", "cloud_account_events_exchange")
-	viper.SetDefault("rabbit_mq_cloud_account_events_dlq_queue", "cloud_account_events.dlq")
-	viper.SetDefault("rabbit_mq_cloud_account_events_dlq_exchange", "cloud_account_events_exchange_dlx")
 
 	viper.SetDefault("rabbit_mq_cloud_account_post_report_queue", "cloud_account_post_report")
 	viper.SetDefault("rabbit_mq_cloud_account_post_report_exchange", "cloud_account_post_report_exchange")
-	viper.SetDefault("rabbit_mq_cloud_account_post_report_dlq_queue", "cloud_account_post_report.dlq")
-	viper.SetDefault("rabbit_mq_cloud_account_post_report_dlq_exchange", "cloud_account_post_report_exchange_dlx")
 
 	viper.SetDefault("rabbit_mq_kg_update_exchange", "kg_update_exchange")
 	viper.SetDefault("kg_update_notifications_enabled", false)
@@ -299,6 +297,7 @@ func init() {
 	viper.SetDefault("cloud_collector_server_cost_processing_workers_max", 1)
 	// Max number of trailing months of historical CUR data to backfill at new-account onboarding (0 disables).
 	viper.SetDefault("cloud_collector_server_cost_backfill_months", 6)
+	viper.SetDefault("cloud_collector_billing_rollup", true)
 	viper.SetDefault("cloud_collector_server_metrics_workers_max", 1)
 	viper.SetDefault("cloud_collector_server_events_workers_max", 1)
 	viper.SetDefault("cloud_collector_cli_max_concurrent", 8)
@@ -320,6 +319,7 @@ func init() {
 
 	// Azure Pricing defaults
 	viper.SetDefault("azure_pricing_enabled", true)
+	viper.SetDefault("azure_monitoring_inventory_enabled", false)
 	viper.SetDefault("azure_pricing_cache_ttl_hours", 24)
 	viper.SetDefault("azure_pricing_fallback_enabled", true)
 

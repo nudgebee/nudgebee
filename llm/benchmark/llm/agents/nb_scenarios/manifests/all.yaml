@@ -1,4 +1,4 @@
-# Ten deterministic failure scenarios for the nb_scenarios benchmark.
+# Deterministic failure scenarios for the nb_scenarios benchmark.
 # Apply with: kubectl apply -f all.yaml   (namespace is created here)
 apiVersion: v1
 kind: Namespace
@@ -239,3 +239,265 @@ spec:
       volumes:
       - name: data
         persistentVolumeClaim: {claimName: analytics-data}
+---
+# S11 — silent network block: NetworkPolicy allows the Service port (80) but
+# policies match the pod port after Service translation (8080). Pods stay
+# Running and Ready, the Service has endpoints, no events. Only web-shop's logs
+# show timeouts. The policy selects only cart-api, so no other scenario is affected.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cart-api
+  namespace: benchmark-scenarios
+  labels: {app: cart-api, scenario: s11-cart}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: cart-api}}
+  template:
+    metadata: {labels: {app: cart-api}}
+    spec:
+      containers:
+      - name: api
+        image: busybox:1.36
+        command: ["/bin/sh", "-c"]
+        args: ["mkdir -p /www && echo '{\"items\":[]}' > /www/index.html && exec httpd -f -p 8080 -h /www"]
+        ports: [{name: http, containerPort: 8080}]
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 32Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cart-api
+  namespace: benchmark-scenarios
+  labels: {scenario: s11-cart}
+spec:
+  selector: {app: cart-api}
+  ports: [{name: http, port: 80, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-shop
+  namespace: benchmark-scenarios
+  labels: {app: web-shop, scenario: s11-cart}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: web-shop}}
+  template:
+    metadata: {labels: {app: web-shop}}
+    spec:
+      containers:
+      - name: web
+        image: busybox:1.36
+        command: ["/bin/sh", "-c"]
+        args:
+        - |
+          while true; do
+            if wget -q -O- -T 5 http://cart-api/ >/dev/null 2>&1; then echo "loaded cart"
+            else echo "ERROR: request to http://cart-api/ timed out"; fi
+            sleep 10
+          done
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 32Mi}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-web-shop-to-cart
+  namespace: benchmark-scenarios
+  labels: {scenario: s11-cart}
+spec:
+  podSelector: {matchLabels: {app: cart-api}}
+  policyTypes: [Ingress]
+  ingress:
+  - from: [{podSelector: {matchLabels: {app: web-shop}}}]
+    ports: [{protocol: TCP, port: 80}]
+---
+# S12 — Service forwards to a port nothing listens on: targetPort 8081, the
+# container listens on 8080. Endpoints exist (on 8081), pods are Ready, no
+# events. quote-worker's logs show "Connection refused".
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pricing-api
+  namespace: benchmark-scenarios
+  labels: {app: pricing-api, scenario: s12-pricing}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: pricing-api}}
+  template:
+    metadata: {labels: {app: pricing-api}}
+    spec:
+      containers:
+      - name: api
+        image: busybox:1.36
+        command: ["/bin/sh", "-c"]
+        args: ["mkdir -p /www && echo '{\"price\":42}' > /www/index.html && exec httpd -f -p 8080 -h /www"]
+        ports: [{name: http, containerPort: 8080}]
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 32Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pricing-api
+  namespace: benchmark-scenarios
+  labels: {scenario: s12-pricing}
+spec:
+  selector: {app: pricing-api}
+  ports: [{name: http, port: 80, targetPort: 8081}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quote-worker
+  namespace: benchmark-scenarios
+  labels: {app: quote-worker, scenario: s12-pricing}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: quote-worker}}
+  template:
+    metadata: {labels: {app: quote-worker}}
+    spec:
+      containers:
+      - name: worker
+        image: busybox:1.36
+        command: ["/bin/sh", "-c"]
+        args:
+        - |
+          while true; do
+            if out=$(wget -q -O- -T 5 http://pricing-api/ 2>&1); then echo "priced quote"
+            else echo "ERROR: price lookup against http://pricing-api/ failed: $out"; fi
+            sleep 10
+          done
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 32Mi}}
+---
+# S13 — Ingress host typo: the rule serves docs.exmaple.test, users ask for
+# docs.example.test and get the controller's default 404. Backend, Service and
+# class are fine. Needs an ingress controller with class "nginx".
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docs-web
+  namespace: benchmark-scenarios
+  labels: {app: docs-web, scenario: s13-docs}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: docs-web}}
+  template:
+    metadata: {labels: {app: docs-web}}
+    spec:
+      containers:
+      - name: web
+        image: busybox:1.36
+        command: ["/bin/sh", "-c"]
+        args: ["mkdir -p /www && echo 'docs ok' > /www/index.html && exec httpd -f -p 8080 -h /www"]
+        ports: [{name: http, containerPort: 8080}]
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 32Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: docs-web
+  namespace: benchmark-scenarios
+  labels: {scenario: s13-docs}
+spec:
+  selector: {app: docs-web}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: docs-web
+  namespace: benchmark-scenarios
+  labels: {scenario: s13-docs}
+spec:
+  ingressClassName: nginx
+  rules:
+  - host: docs.exmaple.test
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend: {service: {name: docs-web, port: {name: http}}}
+---
+# S14 — Missing ClusterSecretStore: three ExternalSecrets reference
+# ClusterSecretStore benchmark-vault, which does not exist (deleted). None can
+# write its Secret, so ledger-api and refund-worker are CreateContainerConfigError
+# with different "secret not found" messages: one root cause, two symptoms.
+# Needs External Secrets Operator (external-secrets.io/v1); without it these
+# documents fail to apply and the rest of the file still does.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: ledger-db
+  namespace: benchmark-scenarios
+  labels: {scenario: s14-secrets}
+spec:
+  refreshInterval: 5m
+  secretStoreRef: {kind: ClusterSecretStore, name: benchmark-vault}
+  target: {name: ledger-db}
+  dataFrom: [{extract: {key: /ledger/db}}]
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: ledger-signing-key
+  namespace: benchmark-scenarios
+  labels: {scenario: s14-secrets}
+spec:
+  refreshInterval: 5m
+  secretStoreRef: {kind: ClusterSecretStore, name: benchmark-vault}
+  target: {name: ledger-signing-key}
+  dataFrom: [{extract: {key: /ledger/signing}}]
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: refund-queue
+  namespace: benchmark-scenarios
+  labels: {scenario: s14-secrets}
+spec:
+  refreshInterval: 5m
+  secretStoreRef: {kind: ClusterSecretStore, name: benchmark-vault}
+  target: {name: refund-queue}
+  dataFrom: [{extract: {key: /refunds/queue}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ledger-api
+  namespace: benchmark-scenarios
+  labels: {app: ledger-api, scenario: s14-secrets}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: ledger-api}}
+  template:
+    metadata: {labels: {app: ledger-api}}
+    spec:
+      containers:
+      - name: api
+        image: busybox:1.36
+        command: ["/bin/sh", "-c", "echo 'ledger-api: credentials loaded'; while true; do sleep 3600; done"]
+        envFrom:
+        - secretRef: {name: ledger-db}
+        - secretRef: {name: ledger-signing-key}
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 32Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: refund-worker
+  namespace: benchmark-scenarios
+  labels: {app: refund-worker, scenario: s14-secrets}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: refund-worker}}
+  template:
+    metadata: {labels: {app: refund-worker}}
+    spec:
+      containers:
+      - name: worker
+        image: busybox:1.36
+        command: ["/bin/sh", "-c", "echo 'refund-worker: credentials loaded'; while true; do sleep 3600; done"]
+        envFrom:
+        - secretRef: {name: refund-queue}
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 32Mi}}

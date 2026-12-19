@@ -249,7 +249,7 @@ def _run_poller(common_service, entry, thread_ts):
         # The request closes its own session when it returns, and a closed
         # session reopens on its next query with nothing left to close it, so
         # this thread gets a session of its own.
-        poller_service = CommonService(common_service.engine, common_service.slack_app, common_service.teams_app)
+        poller_service = CommonService(common_service.engine, common_service.slack_app)
         poller_service.app_id = common_service.app_id
         _poll(poller_service, entry, thread_ts)
     except Exception as e:

@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import NextAuth, { type NextAuthOptions, type Account, type Session } from 'next-auth';
 import type { AdapterUser, AdapterSession, VerificationToken, AdapterAccount } from 'next-auth/adapters';
-import type { JWT } from 'next-auth/jwt';
 import GoogleProvider from 'next-auth/providers/google';
 import EmailProvider from 'next-auth/providers/email';
 import OktaProvider from 'next-auth/providers/okta';
@@ -12,7 +11,7 @@ import AzureADB2CProvider from 'next-auth/providers/azure-ad-b2c';
 import Auth0Provider from 'next-auth/providers/auth0';
 import { Client } from 'ldapts';
 import axios from 'axios';
-import { isSessionRevoked, revokeAllUserSessions } from '@lib/sessionRevocation';
+import { isSessionRevoked, logRevokeFailed, revokeAllUserSessions } from '@lib/sessionRevocation';
 
 import {
   updateUserAccountAccessed,
@@ -45,6 +44,7 @@ async function isBeeUsername(username: string | null | undefined): Promise<boole
 }
 import { adapterUserUpdateDataOnUserRoles, groupBelongsToTenant } from '@lib/userPermissionMapper';
 import { pickDefaultTenant } from '@lib/defaultTenant';
+import { resolveSessionContext, type SessionContext } from '@lib/sessionContext';
 import { findTenantByDomain } from '@lib/tenantLookup';
 import { shouldRejectUnverifiedOAuthEmail } from '@lib/oauthEmailVerification';
 import { dummyCredsAdminEmail } from '@lib/dummyCredsAdmin';
@@ -94,14 +94,20 @@ export interface NudgebeeSession extends Session {
   // whole dynamic-RBAC layer is off and every UI gate must behave exactly as it
   // did before the feature existed. Read by isCustomRolesEnabled().
   customRolesEnabled?: boolean;
-  // Account-bound grants per account ({account id: ["<module>:<class>"]}), for
-  // users holding any `scoped:` key. Served per session fetch, never stored in
-  // the token. Read by hasGrantOnAccount().
+  // Account-bound grants per account ({account id: ["<module>:<class>"]}), from
+  // @lib/sessionContext like the rest of the grant set. Never stored in the
+  // token. Read by hasGrantOnAccount().
   boundGrants?: Record<string, string[]>;
   // License tier from services-server. Used by EE-bundle components to
   // self-gate at render time — needed when the EE bundle is present in
   // the monorepo build but the deployment is configured as a non-saas tier.
   tier?: LicenseTier;
+  // True for a short window right after a real sign-in (token.signedInAt,
+  // set only in the jwt callback's `if (user)` branch). Lets the
+  // account-tenant gate auto-switch tenants silently only immediately after
+  // login — any later read (refresh, a new tab, a stale session) is false,
+  // so a mismatched accountId always prompts instead of switching unasked.
+  justSignedIn?: boolean;
   // Deployment-level UI toggles (UI_ENABLE_*), surfaced so client code that
   // isn't a page can gate on them. The pages that own these surfaces read the
   // same env vars in their own getServerSideProps; this carries the values to
@@ -125,10 +131,17 @@ export interface UiFeatureFlags {
    * — the feature is inert, as if it had never shipped. On for `test` while
    * it's still being validated; left off on `prod` until that's done. */
   setupCenter: boolean;
+  /** DIAGNOSTICS_ENABLED — the Admin > Diagnostics tab. Set only by the
+   * self-hosted install chart; services-server refuses the bundle without it. */
+  diagnostics: boolean;
 }
 
 const _userAccessUpdateCache = new Map<string, number>();
 const USER_ACCESS_THROTTLE_MS = 5 * 60 * 1000;
+// How long after a real sign-in session.justSignedIn stays true. Generous
+// enough to cover redirect + first page load + the account-tenant gate's own
+// lookup, short enough that a refresh or a new tab minutes later reads false.
+const JUST_SIGNED_IN_WINDOW_MS = 15 * 1000;
 
 function cleanupUserAccessCache() {
   if (_userAccessUpdateCache.size < 1000) return;
@@ -1185,20 +1198,20 @@ async function jwtUpdateTokenForCredentialToken(token: any, user: any, oauthAcco
     const finalUser = await adapterUser(nbUser.data.users[0]);
     token.id = finalUser.id;
     token.sub = finalUser.id;
-    token.roles = finalUser.roles;
     token.tenant = finalUser.tenant;
     oauthAccount.expires_at = 60 * 60;
   }
 }
 
 async function jwtUpdateTokenForOAuth(token: any, user: any, oauthAccount: any, _trigger: any, _session: any) {
-  token.accessToken = oauthAccount.access_token;
+  // idToken is forwarded upstream as a credential by the Grafana / relay
+  // proxies and the Slack install flow, so it stays in the token. access_token,
+  // refresh_token and expires_at were stored but never read — there is no
+  // refresh-access-token path — and a Google id_token-sized blob each is a
+  // large share of the cookie budget (#34723), so they are not persisted.
   token.idToken = oauthAccount.id_token;
-  token.refreshToken = oauthAccount.refresh_token;
-  token.expiresAt = oauthAccount.expires_at;
   token.email_verified = true;
   const nudgebeeUser = user as NudgebeeUser;
-  token.roles = nudgebeeUser?.roles;
   token.tenant = token?.tenant ?? nudgebeeUser?.tenant;
 }
 
@@ -1255,77 +1268,23 @@ async function jwtUpdateTokenOnUpdateTrigger(token: any, session: any, trigger: 
     if (tenantId && tenantId !== currentTenantId) {
       // `updated` counts the tenant_users rows flipped to is_default; the upstream
       // handler refuses (0 rows / error) for a user who is not a member of the
-      // tenant, so this doubles as the membership check below. Role rows alone
-      // are not membership: rows written into a tenant the user never joined
-      // must not switch them into it.
+      // tenant, so this doubles as the membership check. Role rows alone are not
+      // membership: rows written into a tenant the user never joined must not
+      // switch them into it.
       const update = await updateTenantUser(tenantId, userEmail);
       const isTenantMember = (update?.data?.data?.users_update_default_tenant?.updated ?? 0) > 0;
-      if (isTenantMember && response?.data?.length > 0) {
+      // The grant set for the new tenant is no longer copied into the token — it
+      // is resolved per read from the api-server keyed on (user, tenant), so
+      // moving `token.tenant` IS the switch (#34723), and this condition is the
+      // only thing standing between a user and another tenant's grants: the
+      // api-server resolves whatever role rows exist for the pair, member or
+      // not. It admits:
+      //   - a member of the tenant, with or without built-in role rows (a member
+      //     holding none is the normal shape for dynamic-RBAC access, whose
+      //     grants live in custom_role_assignments);
+      //   - a super admin, scoped down to read-only by the session callback.
+      if (isTenantMember || token.isSuperAdmin || token.isSuperAdminReadonly) {
         token.tenant = { id: tenantId, name: tenantName };
-        const roles = [];
-        const accountIds = [];
-        const readOnlyAccountIds = [];
-        const namespacedAccountIds = [];
-        const namespacedReadOnlyAccountIds = [];
-        const k8sNamespaces: any = {};
-        for (const role of response.data) {
-          if (role.entity_type === 'tenant') {
-            roles.push(role.role);
-          } else if (role.entity_type === 'account' && role.role === 'account_admin') {
-            accountIds.push(role.entity_id);
-            roles.push(role.role);
-          } else if (role.entity_type === 'account' && role.role === 'account_admin_readonly') {
-            readOnlyAccountIds.push(role.entity_id);
-            roles.push(role.role);
-          } else if (role.entity_type === 'k8s_namespace' && role.role === 'k8s_namespace_admin') {
-            const entity = role.entity_id?.split(':');
-            if (!k8sNamespaces[entity[0]]) {
-              k8sNamespaces[entity[0]] = [entity[1]];
-            } else {
-              k8sNamespaces[entity[0]].push(entity[1]);
-            }
-            namespacedAccountIds.push(entity[0]);
-            roles.push(role.role);
-          } else if (role.entity_type === 'k8s_namespace' && role.role === 'k8s_namespace_admin_readonly') {
-            const entity = role.entity_id?.split(':');
-            if (!k8sNamespaces[entity[0]]) {
-              k8sNamespaces[entity[0]] = [entity[1]];
-            } else {
-              k8sNamespaces[entity[0]].push(entity[1]);
-            }
-            namespacedReadOnlyAccountIds.push(entity[0]);
-            roles.push(role.role);
-          }
-        }
-        token.roles = [...new Set(roles)];
-        token.accountIds = [...new Set(accountIds)];
-        token.readOnlyAccountIds = [...new Set(readOnlyAccountIds)];
-        token.namespacedAccountIds = [...new Set(namespacedAccountIds)];
-        token.namespacedReadOnlyAccountIds = [...new Set(namespacedReadOnlyAccountIds)];
-        token.k8sNamespaces = k8sNamespaces;
-      } else if (token.isSuperAdmin || token.isSuperAdminReadonly) {
-        // Super admin with no direct access to this tenant → readonly
-        token.tenant = { id: tenantId, name: tenantName };
-        token.roles = ['tenant_admin_readonly'];
-        token.accountIds = [];
-        token.readOnlyAccountIds = [];
-        token.namespacedAccountIds = [];
-        token.namespacedReadOnlyAccountIds = [];
-        token.k8sNamespaces = {};
-      } else if (isTenantMember) {
-        // Member of the tenant holding no built-in role rows — the normal shape
-        // for dynamic-RBAC access, whose grants live in custom_role_assignments
-        // and are invisible to users_list_tenant_roles. Without this the switch
-        // silently no-ops: the default tenant moves in the database while the
-        // token stays on the old one. Grants for the new tenant are resolved by
-        // the custom-permission pass that runs right after this function.
-        token.tenant = { id: tenantId, name: tenantName };
-        token.roles = [];
-        token.accountIds = [];
-        token.readOnlyAccountIds = [];
-        token.namespacedAccountIds = [];
-        token.namespacedReadOnlyAccountIds = [];
-        token.k8sNamespaces = {};
       }
       const switched = (typeof token.tenant === 'object' ? token.tenant?.id : token.tenant) === tenantId;
       auditSwitch(switched ? 'SUCCESS' : 'FAILURE', { id: tenantId, name: tenantName }, switched ? undefined : 'not_a_member');
@@ -1371,89 +1330,82 @@ function getSessionUpdateSeconds() {
   return expiration;
 }
 
-// How stale a session's baked-in dynamic-RBAC grant set may get before the jwt
-// callback re-resolves it from the database. Bounds two things: how long a
-// revoked grant (or a CUSTOM_ROLES switch flipped off) keeps being honored by the
-// gateway, and how long a newly granted permission takes to appear without a
-// re-login. Small enough to be operationally sane, large enough that the
-// /api/auth/session poll doesn't turn into a per-minute RPC per tab.
-const PERMISSIONS_REFRESH_MS = 5 * 60 * 1000;
+// Populate the client-visible authorization payload on the session.
+//
+// The token carries identity only (#34723) — the grant set is resolved per read
+// from the api-server, which owns the single authoritative cache and busts it on
+// every grant mutation. That is what makes a revoked role stop working without
+// waiting for the cookie to rotate.
+//
+// On an unresolvable payload (api-server down and nothing cached on this pod,
+// see @lib/sessionContext) the session is left with empty grants and marked
+// `error = 'AuthorizationUnavailable'` rather than being torn down: the user
+// stays signed in, the gateway answers their requests with 503 rather than 401,
+// and the next session poll after the api-server recovers restores the grants.
+async function applySessionAuthorization(nudgeBeeSession: NudgebeeSession, token: any) {
+  const userId = (token.id ?? token.sub) as string | undefined;
+  const tenantId = (token.tenant as any)?.id as string | undefined;
+  const isSuperAdmin = !!(token.isSuperAdmin || token.isSuperAdminReadonly);
 
-// Built-in roles are baked into the token at sign-in and on a tenant switch, and
-// were never read again, so a demoted or removed admin kept the old roles for as
-// long as the session lived — and sessions slide. The gateway admits on them, and
-// so do services that take the forwarded x-user-roles without asking the database
-// (the AI Gateway's settings and request-body reads, ticket-server's integration
-// settings, notifications-server's rules). Re-read them on the grants' cadence,
-// with the lookup and row mapping a tenant switch uses. A failed lookup keeps the
-// current roles: an outage must not strip everyone's access, and a throw here
-// would reach the callback's catch, which ends the session. A super-admin session
-// is left as it is: its tenant roles were synthesized on the switch.
-async function refreshTenantRoles(token: JWT): Promise<void> {
-  const email = token.email as string | undefined;
-  const tenantId = (token.tenant as { id?: string } | undefined)?.id;
-  if (!email || !tenantId || token.isSuperAdmin || token.isSuperAdminReadonly) return;
-  try {
-    const response = await listUserTenantRoles(email, tenantId);
-    if (!response || response.errored) return;
-    const roles: string[] = [];
-    const accountIds: string[] = [];
-    const readOnlyAccountIds: string[] = [];
-    const namespacedAccountIds: string[] = [];
-    const namespacedReadOnlyAccountIds: string[] = [];
-    const k8sNamespaces: Record<string, string[]> = {};
-    // No tenant filter: the lookup already returns only this tenant's rows, and
-    // blanks entity_id on tenant rows, which the filter would then drop.
-    adapterUserUpdateDataOnUserRoles(
-      response.data,
-      roles,
-      accountIds,
-      readOnlyAccountIds,
-      namespacedAccountIds,
-      namespacedReadOnlyAccountIds,
-      k8sNamespaces
-    );
-    token.roles = [...new Set(roles)];
-    token.accountIds = [...new Set(accountIds)];
-    token.readOnlyAccountIds = [...new Set(readOnlyAccountIds)];
-    token.namespacedAccountIds = [...new Set(namespacedAccountIds)];
-    token.namespacedReadOnlyAccountIds = [...new Set(namespacedReadOnlyAccountIds)];
-    token.k8sNamespaces = k8sNamespaces;
-  } catch (err) {
-    console.error('refreshTenantRoles: keeping the current roles', err);
-  }
-}
-
-// Account-bound grants per account for users holding any `scoped:` key, for the
-// UI's per-account gates (hasGrantOnAccount in @lib/auth). Served in the session
-// JSON, never stored in the token: a role bound to many accounts would otherwise
-// grow the cookie with every account. Cached per (user, tenant) for
-// PERMISSIONS_REFRESH_MS, the same staleness the token's own keys have. A failed
-// lookup serves an empty map, so per-account gates answer false, and is cached
-// for BOUND_GRANTS_FAILURE_TTL_MS so an outage doesn't add a failing call to
-// every session poll.
-const BOUND_GRANTS_FAILURE_TTL_MS = 30 * 1000;
-const BOUND_GRANTS_CACHE_MAX = 1000;
-const _boundGrantsCache = new Map<string, { expires: number; grants: Record<string, string[]> }>();
-
-async function boundGrantsFor(userId: string, tenantId: string): Promise<Record<string, string[]>> {
-  const key = `${userId}:${tenantId}`;
-  const now = Date.now();
-  const hit = _boundGrantsCache.get(key);
-  if (hit && now < hit.expires) return hit.grants;
-  const resolved = await resolveUserCustomPermissions(userId, tenantId);
-  const grants = resolved.enabled ? resolved.boundGrants : {};
-  if (_boundGrantsCache.size >= BOUND_GRANTS_CACHE_MAX) {
-    for (const [k, v] of _boundGrantsCache) {
-      if (now >= v.expires) _boundGrantsCache.delete(k);
+  let ctx: SessionContext | null = null;
+  if (userId && tenantId) {
+    try {
+      ctx = await resolveSessionContext(userId, tenantId);
+    } catch (err: any) {
+      console.error('session: unable to resolve authorization payload', err?.message);
     }
-    // Still full: drop the oldest insertion so the map stays bounded.
-    if (_boundGrantsCache.size >= BOUND_GRANTS_CACHE_MAX) _boundGrantsCache.delete(_boundGrantsCache.keys().next().value!);
   }
-  _boundGrantsCache.delete(key);
-  _boundGrantsCache.set(key, { expires: now + (resolved.enabled ? PERMISSIONS_REFRESH_MS : BOUND_GRANTS_FAILURE_TTL_MS), grants });
-  return grants;
+
+  if (!ctx) {
+    nudgeBeeSession.roles = [];
+    nudgeBeeSession.accountIds = [];
+    nudgeBeeSession.readOnlyAccountIds = [];
+    nudgeBeeSession.namespacedAccountIds = [];
+    nudgeBeeSession.namespacedReadOnlyAccountIds = [];
+    nudgeBeeSession.k8sNamespaces = {};
+    nudgeBeeSession.permissions = [];
+    nudgeBeeSession.customRolesEnabled = false;
+    nudgeBeeSession.boundGrants = {};
+    if (userId && tenantId) {
+      nudgeBeeSession.error = 'AuthorizationUnavailable';
+    }
+    return;
+  }
+
+  // A super admin viewing a tenant they hold no role in resolves to an empty
+  // role set. Their cross-tenant reach is an elevation flag on the token, not a
+  // user_roles row, so the api-server cannot know about it — scope them to
+  // read-only here, matching what the tenant-switch path used to write into the
+  // token directly.
+  nudgeBeeSession.roles = ctx.roles.length === 0 && isSuperAdmin ? ['tenant_admin_readonly'] : ctx.roles;
+  nudgeBeeSession.accountIds = ctx.accountIds;
+  nudgeBeeSession.readOnlyAccountIds = ctx.readOnlyAccountIds;
+  nudgeBeeSession.namespacedAccountIds = ctx.namespacedAccountIds;
+  nudgeBeeSession.namespacedReadOnlyAccountIds = ctx.namespacedReadOnlyAccountIds;
+  nudgeBeeSession.k8sNamespaces = ctx.k8sNamespaces;
+  nudgeBeeSession.permissions = ctx.permissions;
+  nudgeBeeSession.customRolesEnabled = ctx.customRolesEnabled;
+  nudgeBeeSession.boundGrants = ctx.boundGrants;
 }
+
+// Grant-set claims older sessions carry in the token. The grant set is resolved
+// per read from the api-server now (applySessionAuthorization), so these are
+// dead weight in the cookie and are dropped on the next jwt callback.
+// accessToken / refreshToken / expiresAt were stored but never read.
+const LEGACY_TOKEN_GRANT_KEYS = [
+  'roles',
+  'accountIds',
+  'readOnlyAccountIds',
+  'namespacedAccountIds',
+  'namespacedReadOnlyAccountIds',
+  'k8sNamespaces',
+  'permissions',
+  'customRolesEnabled',
+  'permissionsResolvedAt',
+  'accessToken',
+  'refreshToken',
+  'expiresAt',
+] as const;
 
 export const authOptions: NextAuthOptions = {
   adapter: GQLAdapter(),
@@ -1516,58 +1468,32 @@ export const authOptions: NextAuthOptions = {
 
         if (user) {
           token.id = user.id;
-          token.accountIds = token.accountIds ?? (user as NudgebeeUser).accountIds;
-          token.readOnlyAccountIds = token.readOnlyAccountIds ?? (user as NudgebeeUser).readOnlyAccountIds;
-          token.namespacedAccountIds = token.namespacedAccountIds ?? (user as NudgebeeUser).namespacedAccountIds;
-          token.namespacedReadOnlyAccountIds = token.namespacedReadOnlyAccountIds ?? (user as NudgebeeUser).namespacedReadOnlyAccountIds;
-          token.k8sNamespaces = token.k8sNamespaces ?? (user as NudgebeeUser).k8sNamespaces;
           token.hasMultipleTenantAccess = (user as NudgebeeUser).hasMultipleTenantAccess;
+          // `user` is only set on the request that completes a sign-in (see
+          // the audit-log comment below), so this timestamp marks a real,
+          // server-verified authentication — not a client-supplied flag.
+          // session()'s justSignedIn exposes a short window after it, read
+          // once by the account-tenant gate to allow a silent tenant switch
+          // only right after login, never for an already-open session.
+          token.signedInAt = Date.now();
 
           // Optional deployment-side token enrichment (registered via
           // registerTokenEnricher; default is a no-op).
           const userId = (user?.id || token?.id || token?.sub) as string;
           await enrichAuthToken(token as Record<string, unknown>, userId);
-
-          // Dynamic-RBAC: resolve the user's custom-role grants for the active
-          // tenant and bake them into the token so the gateway gate can check
-          // them without a per-request DB hit. token.tenant is set by the
-          // jwtUpdateTokenFor* helpers above. `customRolesEnabled` carries the
-          // tenant's CUSTOM_ROLES feature state so the UI can tell "feature off"
-          // (keep the built-in-role behavior untouched) from "no grants held".
-          const resolved = await resolveUserCustomPermissions(userId, (token.tenant as any)?.id);
-          token.permissions = resolved.permissions;
-          token.customRolesEnabled = resolved.enabled;
-          token.permissionsResolvedAt = Date.now();
         }
         await jwtUpdateTokenOnUpdateTrigger(token, session, trigger);
-        // Tenant switch changes the effective grant set — re-resolve.
-        if (trigger === 'update' && token.id && (token.tenant as any)?.id) {
-          const reresolved = await resolveUserCustomPermissions(token.id as string, (token.tenant as any).id);
-          token.permissions = reresolved.permissions;
-          token.customRolesEnabled = reresolved.enabled;
-          token.permissionsResolvedAt = Date.now();
-        } else if (!user && token.id && (token.tenant as any)?.id) {
-          // Bounded refresh on an existing session. Grants and the CUSTOM_ROLES
-          // switch itself live in the database, but the gateway reads them off the
-          // JWT — without this they would be frozen at login, so a revoked grant
-          // (or the whole feature being turned off) would keep working for as long
-          // as the user stayed signed in, and a newly granted one would need a
-          // re-login. Rate-limited to PERMISSIONS_REFRESH_MS because this callback
-          // also runs on every /api/auth/session poll.
-          const resolvedAt = typeof token.permissionsResolvedAt === 'number' ? token.permissionsResolvedAt : 0;
-          if (Date.now() - resolvedAt > PERMISSIONS_REFRESH_MS) {
-            const refreshed = await resolveUserCustomPermissions(token.id as string, (token.tenant as any).id);
-            token.permissions = refreshed.permissions;
-            token.customRolesEnabled = refreshed.enabled;
-            await refreshTenantRoles(token);
-            token.permissionsResolvedAt = Date.now();
-          }
+        // The grant set is no longer stored in the token (#34723). Sessions
+        // minted before that still carry it, and the cookie slides, so without
+        // this they would keep the oversized payload until the next sign-in.
+        for (const key of LEGACY_TOKEN_GRANT_KEYS) {
+          delete token[key];
         }
         // With super admin off, drop super-admin role strings.
         const restricted = restrictSuperAdmin(token);
         if (user && restricted) {
           // `user` is only set on the request that completes a sign-in, after the
-          // tenant and grants above are final.
+          // tenant above is final.
           const tenant = token.tenant as { id?: string; name?: string } | undefined;
           recordLoginAudit({
             status: 'SUCCESS',
@@ -1589,41 +1515,18 @@ export const authOptions: NextAuthOptions = {
       // this will expose tokens on session api causing possible security issue, for now disablig it
       try {
         const nudgeBeeSession = session as NudgebeeSession;
+        // Seed from the token first so applySessionAuthorization can raise its
+        // own error without this assignment clobbering it afterwards.
+        nudgeBeeSession.error = token?.error as string;
         if (token) {
-          nudgeBeeSession.roles = (token.roles as string[]) ?? [];
           nudgeBeeSession.tenant = { name: (token.tenant as any)?.name, id: (token.tenant as any)?.id };
-          nudgeBeeSession.accountIds = [];
-          if (token.accountIds) {
-            nudgeBeeSession.accountIds = token.accountIds as string[];
-          }
-          nudgeBeeSession.readOnlyAccountIds = [];
-          if (token.readOnlyAccountIds) {
-            nudgeBeeSession.readOnlyAccountIds = token.readOnlyAccountIds as string[];
-          }
-          nudgeBeeSession.namespacedAccountIds = [];
-          if (token.namespacedAccountIds) {
-            nudgeBeeSession.namespacedAccountIds = token.namespacedAccountIds as string[];
-          }
-          nudgeBeeSession.namespacedReadOnlyAccountIds = [];
-          if (token.namespacedReadOnlyAccountIds) {
-            nudgeBeeSession.namespacedReadOnlyAccountIds = token.namespacedReadOnlyAccountIds as string[];
-          }
-          nudgeBeeSession.k8sNamespaces = {};
-          if (token.k8sNamespaces) {
-            nudgeBeeSession.k8sNamespaces = token.k8sNamespaces;
-          }
           nudgeBeeSession.hasMultipleTenantAccess = !!token.hasMultipleTenantAccess;
-          nudgeBeeSession.permissions = (token.permissions as string[]) ?? [];
-          nudgeBeeSession.customRolesEnabled = !!token.customRolesEnabled;
-          nudgeBeeSession.boundGrants = {};
-          if (token.id && (token.tenant as any)?.id && nudgeBeeSession.permissions.some((p) => p.startsWith('scoped:'))) {
-            nudgeBeeSession.boundGrants = await boundGrantsFor(token.id as string, (token.tenant as any).id);
-          }
+          nudgeBeeSession.justSignedIn = typeof token.signedInAt === 'number' && Date.now() - token.signedInAt < JUST_SIGNED_IN_WINDOW_MS;
+          await applySessionAuthorization(nudgeBeeSession, token);
         }
         const licenseDetails = await getLicenseDetails();
         nudgeBeeSession.tier = licenseDetails.tier;
 
-        nudgeBeeSession.error = token.error as string;
         nudgeBeeSession.appVersion = process.env.NEXT_PUBLIC_APP_VERSION;
         // Read per request (this callback runs server-side on every session
         // fetch), so flipping the pod's env takes effect without a rebuild or a
@@ -1631,6 +1534,7 @@ export const authOptions: NextAuthOptions = {
         nudgeBeeSession.uiFeatures = {
           llmGateway: process.env.UI_ENABLE_LLM_GATEWAY === 'true',
           setupCenter: process.env.UI_ENABLE_SETUP_CENTER === 'true',
+          diagnostics: process.env.DIAGNOSTICS_ENABLED === 'true',
         };
         nudgeBeeSession.isSuperAdmin = !!token.isSuperAdmin;
         nudgeBeeSession.isSuperAdminReadonly = !!token.isSuperAdminReadonly;
@@ -1870,6 +1774,7 @@ export const authOptions: NextAuthOptions = {
           await revokeAllUserSessions(userId, expiresAtSec);
         } catch (err) {
           console.error('signOut: failed to revoke sessions for', userId, err);
+          logRevokeFailed('threw');
         }
       } else {
         console.log('signOut called without resolvable user id', message);

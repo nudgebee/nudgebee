@@ -2,11 +2,13 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"nudgebee/llm/security"
 	"nudgebee/llm/services_server"
 	"nudgebee/llm/tools/core"
+	"nudgebee/llm/workspace"
 	"strings"
 	"sync"
 	"testing"
@@ -305,7 +307,7 @@ func TestFilterAndCapLabelValues_FiltersCaseInsensitivelyAndSorts(t *testing.T) 
 		{Value: "GKE-node-a:9100"},
 	}
 
-	values, matched, truncated := filterAndCapLabelValues(raw, "gke-NODE")
+	values, _, matched, truncated := filterAndCapLabelValues(raw, "gke-NODE")
 
 	assert.Equal(t, []string{"GKE-node-a:9100", "gke-node-b:9100"}, values)
 	assert.Equal(t, 2, matched)
@@ -315,7 +317,7 @@ func TestFilterAndCapLabelValues_FiltersCaseInsensitivelyAndSorts(t *testing.T) 
 func TestFilterAndCapLabelValues_NoFilterKeepsAllNonEmpty(t *testing.T) {
 	raw := []core.ObservabilityMetricsLabelValue{{Value: "b"}, {Value: ""}, {Value: "a"}}
 
-	values, matched, truncated := filterAndCapLabelValues(raw, "")
+	values, _, matched, truncated := filterAndCapLabelValues(raw, "")
 
 	assert.Equal(t, []string{"a", "b"}, values)
 	assert.Equal(t, 2, matched)
@@ -330,7 +332,7 @@ func TestFilterAndCapLabelValues_ReportsPreCapCountWhenTruncated(t *testing.T) {
 		raw = append(raw, core.ObservabilityMetricsLabelValue{Value: fmt.Sprintf("pod-%04d", i)})
 	}
 
-	values, matched, truncated := filterAndCapLabelValues(raw, "")
+	values, _, matched, truncated := filterAndCapLabelValues(raw, "")
 
 	assert.Len(t, values, maxPrometheusLabelValuesInResponse)
 	assert.Equal(t, maxPrometheusLabelValuesInResponse+50, matched, "matched must be the pre-cap total")
@@ -340,7 +342,7 @@ func TestFilterAndCapLabelValues_ReportsPreCapCountWhenTruncated(t *testing.T) {
 func TestFilterAndCapLabelValues_NoMatchesReturnsZero(t *testing.T) {
 	raw := []core.ObservabilityMetricsLabelValue{{Value: "10.0.0.2:9100"}}
 
-	values, matched, truncated := filterAndCapLabelValues(raw, "nonexistent")
+	values, _, matched, truncated := filterAndCapLabelValues(raw, "nonexistent")
 
 	assert.Empty(t, values)
 	assert.Equal(t, 0, matched)
@@ -418,13 +420,225 @@ func TestListMetricsLabelValuesTool_SchemaContract(t *testing.T) {
 	assert.Equal(t, ToolMetricsLabelValues, tool.Name())
 	schema := tool.InputSchema()
 	assert.Equal(t, []string{"label"}, schema.Required)
-	for _, key := range []string{"label", "filter", "metric"} {
+	for _, key := range []string{"label", "filter", "metric", "match", "start_time", "end_time"} {
 		assert.Contains(t, schema.Properties, key)
 	}
+	// The discovery the agent used to do through /api/v1/series must be named here.
+	assert.Contains(t, tool.Description(), `{"label": "__name__", "match": ["namespace=demo"]}`)
 	// metrics_labels_list returns names; this tool is the only source of values.
 	// The descriptions must not blur that, or the planner picks the wrong one.
 	assert.Contains(t, tool.Description(), "VALUES")
 	assert.Contains(t, ListMetricsLabelsTool{}.Description(), "labels")
+}
+
+func TestParseLabelMatchers(t *testing.T) {
+	got, err := parseLabelMatchers([]string{"namespace=demo", `pod=~"checkout-.*"`, "container!=POD", "msg=a!=b", " "})
+	require.NoError(t, err)
+	assert.Equal(t, []map[string]any{
+		{"label": "namespace", "operator": "_eq", "value": "demo"},
+		{"label": "pod", "operator": "_regex", "value": "checkout-.*"},
+		{"label": "container", "operator": "_neq", "value": "POD"},
+		{"label": "msg", "operator": "_eq", "value": "a!=b"},
+	}, got)
+
+	// The shapes a model reaches for when it is thinking in raw PromQL. Each must come
+	// back as an error that says how to pass it, not reach the backend as a bad matcher.
+	for _, bad := range []string{`{namespace="demo"}`, `namespace="demo",pod="x"`, "namespace", "=demo", "namespace="} {
+		_, err := parseLabelMatchers([]string{bad})
+		assert.Error(t, err, bad)
+	}
+}
+
+func TestListMetricsLabelValuesTool_BadMatchOrWindowIsBadInput(t *testing.T) {
+	tool := ListMetricsLabelValuesTool{Provider: "prometheus"}
+	for _, args := range []map[string]any{
+		{"label": "__name__", "match": []any{`{namespace="demo"}`}},
+		{"label": "__name__", "match": "namespace=demo", "start_time": "an hour ago"},
+		{"label": "__name__", "start_time": "2026-11-03T11:00:00Z", "end_time": "2026-11-03T10:00:00Z"},
+	} {
+		resp, err := tool.Call(core.NbToolContext{}, core.NBToolCallRequest{Arguments: args})
+		require.NoError(t, err)
+		assert.Equal(t, core.NBToolResponseStatusError, resp.Status, args)
+		assert.True(t, resp.IsBadInput, args)
+	}
+}
+
+// stubLabelValues stands in for the label-values backend and records each request.
+func stubLabelValues(t *testing.T, answer func(req map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error)) *[]map[string]any {
+	t.Helper()
+	var reqs []map[string]any
+	orig := listMetricsLabelValues
+	listMetricsLabelValues = func(_ security.RequestContext, _, _, _ string, request ...map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		reqs = append(reqs, request[0])
+		return answer(request[0])
+	}
+	t.Cleanup(func() { listMetricsLabelValues = orig })
+	return &reqs
+}
+
+func callLabelValues(t *testing.T, tool ListMetricsLabelValuesTool, args map[string]any) map[string]any {
+	t.Helper()
+	t.Cleanup(func() {
+		metricsLabelValuesCache.Range(func(k, _ any) bool { metricsLabelValuesCache.Delete(k); return true })
+	})
+	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: "a"}
+	resp, err := tool.Call(ctx, core.NBToolCallRequest{Arguments: args})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out), resp.Data)
+	return out
+}
+
+func labelValues(values ...string) core.ObservabilityMetricsLabelValuesResponse {
+	out := core.ObservabilityMetricsLabelValuesResponse{}
+	for _, v := range values {
+		out.Values = append(out.Values, core.ObservabilityMetricsLabelValue{Value: v})
+	}
+	return out
+}
+
+// A provider that cannot apply match is not offered it, so the model never
+// spends a turn on a refusal.
+func TestListMetricsLabelValuesTool_MatchOnlyWhereProviderScopes(t *testing.T) {
+	for _, provider := range []string{"prometheus", ""} {
+		tool := ListMetricsLabelValuesTool{Provider: provider}
+		assert.Contains(t, tool.InputSchema().Properties, "match", provider)
+		assert.Contains(t, tool.Description(), `"match"`, provider)
+	}
+	for _, provider := range []string{"ES", "datadog", "chronosphere"} {
+		tool := ListMetricsLabelValuesTool{Provider: provider}
+		assert.NotContains(t, tool.InputSchema().Properties, "match", provider)
+		assert.NotContains(t, tool.InputSchema().Properties, "start_time", provider)
+		assert.NotContains(t, tool.Description(), "match", provider)
+	}
+}
+
+// match passed anyway on such a provider is answered in the same call: the values,
+// marked as not scoped, instead of an error the model has to retry around.
+func TestListMetricsLabelValuesTool_UnscopableProviderAnswersUnscoped(t *testing.T) {
+	reqs := stubLabelValues(t, func(map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		return labelValues("api", "web"), nil
+	})
+
+	out := callLabelValues(t, ListMetricsLabelValuesTool{Provider: "datadog"}, map[string]any{"label": "service", "match": []any{"namespace=demo"}})
+
+	require.Len(t, *reqs, 1, "one backend call")
+	assert.NotContains(t, fmt.Sprint((*reqs)[0]), "label_matchers")
+	assert.Equal(t, false, out["scoped"])
+	assert.Contains(t, out["note"], "cannot filter by 'match'")
+	assert.Equal(t, []any{"api", "web"}, out["values"])
+}
+
+// A refusal the tool did not expect (the provider resolved differently than the one
+// it was built for) is retried once without matchers, inside the same tool call.
+func TestListMetricsLabelValuesTool_RefusalIsRetriedUnscoped(t *testing.T) {
+	reqs := stubLabelValues(t, func(req map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		if params, _ := req["request"].(map[string]any); params["label_matchers"] != nil {
+			return core.ObservabilityMetricsLabelValuesResponse{}, errors.New("services: metrics_list_label_values failed with status 500: observability: label_matchers are not supported by this account's metrics provider; list the label's values without them")
+		}
+		return labelValues("up"), nil
+	})
+
+	out := callLabelValues(t, ListMetricsLabelValuesTool{Provider: "prometheus"}, map[string]any{"label": "__name__", "match": []any{"namespace=demo"}})
+
+	require.Len(t, *reqs, 2)
+	assert.Equal(t, false, out["scoped"])
+	assert.Equal(t, []any{"up"}, out["values"])
+}
+
+// A scoped answer carries no "scoped" marker and its matchers reach the backend.
+func TestListMetricsLabelValuesTool_ScopedLookupSendsMatchers(t *testing.T) {
+	reqs := stubLabelValues(t, func(map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		return labelValues("http_requests_total"), nil
+	})
+
+	out := callLabelValues(t, ListMetricsLabelValuesTool{Provider: "prometheus"}, map[string]any{
+		"label": "__name__", "match": []any{"namespace=demo"}, "start_time": "2026-11-03T10:00:00Z", "end_time": "2026-11-03T11:00:00Z",
+	})
+
+	require.Len(t, *reqs, 1)
+	params, _ := (*reqs)[0]["request"].(map[string]any)
+	assert.Equal(t, []map[string]any{{"label": "namespace", "operator": "_eq", "value": "demo"}}, params["label_matchers"])
+	assert.Equal(t, time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC).UnixMilli(), (*reqs)[0]["start_time"])
+	assert.NotContains(t, out, "scoped")
+}
+
+// A list past the cap keeps its inline size and puts everything in a file. In a dev run
+// the agent got 100 of 583 metric names and went to VictoriaMetrics over HTTP for the rest.
+func TestListMetricsLabelValuesTool_TruncatedListIsSavedToWorkspace(t *testing.T) {
+	saved := &esSaveCapture{}
+	origWm := wm
+	wm = saved
+	t.Cleanup(func() { wm = origWm })
+
+	names := make([]string, 0, 150)
+	for i := 0; i < 150; i++ {
+		names = append(names, fmt.Sprintf("metric_%03d", i))
+	}
+	reqs := stubLabelValues(t, func(map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		return labelValues(names...), nil
+	})
+
+	tool := ListMetricsLabelValuesTool{Provider: "prometheus"}
+	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: "a", ConversationId: "c"}
+	args := map[string]any{"label": "__name__", "match": []any{"namespace=demo"}}
+	t.Cleanup(func() {
+		metricsLabelValuesCache.Range(func(k, _ any) bool { metricsLabelValuesCache.Delete(k); return true })
+	})
+	resp, err := tool.Call(ctx, core.NBToolCallRequest{Arguments: args})
+	require.NoError(t, err)
+
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out), resp.Data)
+	assert.Len(t, out["values"], maxPrometheusLabelValuesInResponse, "the inline cap stays")
+	assert.Contains(t, out["note"], saved.path, "the note names the file")
+	assert.Equal(t, strings.Join(names, "\n")+"\n", saved.body, "the file has every value")
+	require.Len(t, resp.References, 1)
+	assert.Equal(t, saved.path, resp.References[0].Url)
+
+	// A file lives in one conversation's workspace, so the next call must not be
+	// served a cached response that names it.
+	_, err = tool.Call(ctx, core.NBToolCallRequest{Arguments: args})
+	require.NoError(t, err)
+	assert.Len(t, *reqs, 2)
+}
+
+// If the file can't be written the capped list still comes back, with the filter advice.
+func TestListMetricsLabelValuesTool_SaveFailureKeepsCappedList(t *testing.T) {
+	origWm := wm
+	wm = failingSave{WorkspaceManager: origWm}
+	t.Cleanup(func() { wm = origWm })
+
+	names := make([]string, 0, 150)
+	for i := 0; i < 150; i++ {
+		names = append(names, fmt.Sprintf("metric_%03d", i))
+	}
+	stubLabelValues(t, func(map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		return labelValues(names...), nil
+	})
+
+	out := callLabelValues(t, ListMetricsLabelValuesTool{Provider: "prometheus"}, map[string]any{"label": "__name__"})
+
+	assert.Len(t, out["values"], maxPrometheusLabelValuesInResponse)
+	assert.Contains(t, out["note"], "Pass a 'filter'")
+	assert.NotContains(t, out["note"], "file_ref")
+}
+
+type failingSave struct{ workspace.WorkspaceManager }
+
+func (failingSave) SaveFile(*security.RequestContext, string, string, string, string) error {
+	return errors.New("workspace unavailable")
+}
+
+func TestLabelValuesCacheKey_MatchAndWindowAreDistinct(t *testing.T) {
+	base := labelValuesCacheKey{accountId: "acct", provider: "prometheus", label: "__name__"}
+	scoped := base
+	scoped.match = "namespace=demo"
+	windowed := scoped
+	windowed.startTime = "2026-11-03T10:00:00Z"
+	assert.NotEqual(t, base, scoped, "a namespace-scoped list must not be served the cluster-wide one")
+	assert.NotEqual(t, scoped, windowed)
 }
 
 // The empty-result guidance is the agent's only cue at the exact moment it would
@@ -1180,6 +1394,32 @@ func TestMetricsBackendAcceptsDottedNamesWithoutAccount(t *testing.T) {
 	assert.False(t, metricsBackendAcceptsDottedNames(""))
 }
 
+// TestBackendReadsOwnQueryText pins the backends exempt from the PromQL grammar.
+// SolarWinds' query text fails that grammar on its "|" every time, so without the
+// exemption no SolarWinds query could reach api-server; every other backend,
+// and an unknown account, keeps the gate.
+func TestBackendReadsOwnQueryText(t *testing.T) {
+	assert.NotEmpty(t, validatePromQLSyntax(`k8s.pod.cpu.usage.seconds.rate | filter: k8s.namespace.name:shop | aggregateBy: SUM`),
+		"SolarWinds query text must be one the PromQL grammar refuses, or the exemption is moot")
+
+	for _, tc := range []struct {
+		provider string
+		want     bool
+	}{
+		{"solarwinds", true},
+		{" SolarWinds ", true},
+		{"signoz", false},
+		{"sciencelogic", false},
+		{"prometheus", false},
+		{"", false},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			assert.Equal(t, tc.want, backendReadsOwnQueryText(tc.provider))
+		})
+	}
+	assert.False(t, metricsBackendReadsOwnQueryText(""))
+}
+
 func TestSearchMetricsHeader(t *testing.T) {
 	assert.Equal(t, "Found 3 matching metrics:\n\n", searchMetricsHeader(3))
 
@@ -1239,28 +1479,135 @@ func TestPrometheusCall_InstantSkipsWindowNotes(t *testing.T) {
 	assert.Zero(t, f.request.StepInterval)
 }
 
-// The source link keeps Prometheus's and Datadog's names, reads "Query Metrics" for
-// every other store, and is left out where the Query Metrics tab cannot run what it
-// would carry: an SL1 selector, or the search word Elasticsearch / Splunk Enterprise
-// discovery passes in.
+// #42990: "connect" matched 87 families in alphabetical order and the old cap of 30
+// dropped nudgebee_agent_relay_* before the agent saw it.
+func TestCapMetricFamiliesKeepsLateAlphabeticalFamilies(t *testing.T) {
+	var series []core.ObservabilityMetricsSeries
+	for i := 0; i < 86; i++ {
+		series = append(series, core.ObservabilityMetricsSeries{Metric: fmt.Sprintf("db_connection_%02d_total", i)})
+	}
+	series = append(series,
+		core.ObservabilityMetricsSeries{Metric: "nudgebee_agent_relay_connected"},
+		core.ObservabilityMetricsSeries{Metric: "nudgebee_agent_relay_connected_total"}, // same family
+	)
+
+	kept, total := capMetricFamilies(series)
+
+	assert.Equal(t, 87, total)
+	assert.Len(t, kept, 87)
+	assert.Equal(t, "nudgebee_agent_relay_connected", kept[len(kept)-1].Metric)
+
+	for i := 0; i < 50; i++ {
+		series = append(series, core.ObservabilityMetricsSeries{Metric: fmt.Sprintf("zz_%02d", i)})
+	}
+	kept, total = capMetricFamilies(series)
+	assert.Equal(t, 137, total)
+	assert.Len(t, kept, maxPrometheusMetricsInResponse)
+}
+
+// ScienceLogic SL1 can hold more devices than the value cap: the filter is applied
+// on SL1, so a device past the cap can still be found. Other providers keep
+// filtering locally only.
+func TestListMetricsLabelValuesTool_ScienceLogicFiltersOnTheServer(t *testing.T) {
+	reqs := stubLabelValues(t, func(map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		return labelValues("FL1-Linux-02"), nil
+	})
+	out := callLabelValues(t, ListMetricsLabelValuesTool{Provider: "sciencelogic"}, map[string]any{"label": "device", "filter": "Linux"})
+	require.Len(t, *reqs, 1)
+	params, _ := (*reqs)[0]["request"].(map[string]any)
+	assert.Equal(t, "Linux", params["filter"])
+	assert.Equal(t, []any{"FL1-Linux-02"}, out["values"])
+
+	reqs = stubLabelValues(t, func(map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		return labelValues("node-1"), nil
+	})
+	callLabelValues(t, ListMetricsLabelValuesTool{Provider: "prometheus"}, map[string]any{"label": "instance", "filter": "node"})
+	params, _ = (*reqs)[0]["request"].(map[string]any)
+	assert.NotContains(t, params, "filter")
+
+	reqs = stubLabelValues(t, func(map[string]any) (core.ObservabilityMetricsLabelValuesResponse, error) {
+		return labelValues("CPU Overall Usage %"), nil
+	})
+	callLabelValues(t, ListMetricsLabelValuesTool{Provider: "sciencelogic"}, map[string]any{"label": "presentation", "metric": `sl1{device="FL1-Linux-02"}`})
+	params, _ = (*reqs)[0]["request"].(map[string]any)
+	assert.Equal(t, `sl1{device="FL1-Linux-02"}`, params["metric_name"], "the device selector reaches SL1 intact")
+}
+
+// Every query gets a step source, which opens the query and what it returned for every
+// provider. Only Prometheus on the conversation's own account also gets the Query Metrics
+// link: that tab re-runs a linked query only for Prometheus, against that account.
 func TestMetricsQueryReferences(t *testing.T) {
 	ctx := core.NbToolContext{AccountId: "acct"}
-	cases := []struct {
-		provider, label string
-	}{
-		{"", "Query Prometheus"},
-		{"prometheus", "Query Prometheus"},
-		{"Datadog", "Query Datadog Metrics"},
-		{"cubeapm", "Query Metrics"},
-		{" openobserve ", "Query Metrics"},
+	stepOnly := func(provider string, c core.NbToolContext) {
+		refs := metricsQueryReferences(c, provider, "up")
+		require.Len(t, refs, 1, provider)
+		assert.Equal(t, core.ReferenceTypeStep, refs[0].Type, provider)
+		assert.Equal(t, "up", refs[0].Query, provider)
+		assert.Empty(t, refs[0].Url, provider)
 	}
-	for _, c := range cases {
-		refs := metricsQueryReferences(ctx, c.provider, "up")
-		require.Len(t, refs, 1, c.provider)
-		assert.Equal(t, c.label, refs[0].Text, c.provider)
-		assert.Contains(t, refs[0].Url, "/kubernetes/details/acct", c.provider)
+	for _, p := range []string{"", "prometheus", " Prometheus "} {
+		refs := metricsQueryReferences(ctx, p, "up")
+		require.Len(t, refs, 2, p)
+		assert.Equal(t, core.ReferenceTypeStep, refs[0].Type, p)
+		assert.Equal(t, "Query Prometheus", refs[1].Text, p)
+		assert.Contains(t, refs[1].Url, "/kubernetes/details/acct", p)
 	}
-	for _, p := range []string{"sciencelogic", " ScienceLogic ", "ES", "elasticsearch", "opensearch", "splunk_enterprise"} {
-		assert.Empty(t, metricsQueryReferences(ctx, p, "cpu"), p)
+	for _, p := range []string{"cubeapm", "openobserve", "victoria-metrics", "datadog", "sciencelogic", "ES", "splunk_enterprise"} {
+		stepOnly(p, ctx)
 	}
+
+	delegated := ctx
+	delegated.QueryConfig.DelegatedTarget = &core.ExecutionTarget{AccountID: "other"}
+	stepOnly("prometheus", delegated)
+	sameAccount := ctx
+	sameAccount.QueryConfig.DelegatedTarget = &core.ExecutionTarget{AccountID: "acct"}
+	assert.Len(t, metricsQueryReferences(sameAccount, "prometheus", "up"), 2, "a target on the conversation's own account keeps the link")
+}
+
+// prometheus_execute records the store it queried, so the app names the step after it;
+// not for a query that ran on another account's cluster.
+func TestMetricsStepDetails(t *testing.T) {
+	ctx := core.NbToolContext{AccountId: "acct"}
+	assert.Equal(t, map[string]any{core.MetricsProviderMetadataKey: "sciencelogic"}, metricsStepDetails(ctx, " sciencelogic "))
+	assert.Nil(t, metricsStepDetails(ctx, ""))
+	delegated := ctx
+	delegated.QueryConfig.DelegatedTarget = &core.ExecutionTarget{AccountID: "other"}
+	assert.Nil(t, metricsStepDetails(delegated, "sciencelogic"))
+}
+
+// Through Call: prometheus_execute switches to the target's account before it builds
+// its sources, so the own-account guard must read the context from before that switch.
+func TestPrometheusExecuteTool_DelegatedQueryGetsOnlyTheStep(t *testing.T) {
+	orig := promQueryMetrics
+	promQueryMetrics = func(_ security.RequestContext, r core.ObservabilityMetricsQueryRequest) (core.ObservabilityMetricsQueryResponse, error) {
+		series := core.ObservabilityMetricsQuerySeries{Metric: map[string]string{"pod": "web-1"}, Timestamps: []int64{1, 2}, Values: []float64{0.2, 0.3}}
+		return core.ObservabilityMetricsQueryResponse{Results: []core.ObservabilityMetricsQueryResult{{QueryKey: "query", Payload: []core.ObservabilityMetricsQuerySeries{series}}}}, nil
+	}
+	t.Cleanup(func() { promQueryMetrics = orig })
+
+	call := func(ctx core.NbToolContext) core.NBToolResponse {
+		resp, err := PrometheusExecuteTool{Provider: "prometheus"}.Call(ctx, core.NBToolCallRequest{Command: "up"})
+		require.NoError(t, err)
+		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+		return resp
+	}
+	links := func(resp core.NBToolResponse) (n int) {
+		for _, r := range resp.References {
+			if r.Url != "" && r.Type != core.ReferenceTypeStep {
+				n++
+			}
+		}
+		return n
+	}
+
+	own := call(newTriageToolContext("conv"))
+	assert.Equal(t, "prometheus", own.AdditionalDetails[core.MetricsProviderMetadataKey])
+	assert.Equal(t, 1, links(own), "own account keeps the Query Prometheus link")
+
+	delegated := newTriageToolContext("conv")
+	delegated.TargetAccountId = "target"
+	delegated.QueryConfig.DelegatedTarget = &core.ExecutionTarget{AccountID: "target"}
+	resp := call(delegated)
+	assert.NotContains(t, resp.AdditionalDetails, core.MetricsProviderMetadataKey)
+	assert.Zero(t, links(resp), "a query on another account gets only its step")
 }

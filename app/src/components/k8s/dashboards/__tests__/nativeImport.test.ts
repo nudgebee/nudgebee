@@ -122,6 +122,14 @@ describe('convertNativeDashboard', () => {
     expect(panel).toMatchObject({ provider: 'ES', provider_index: 'logs-*' });
   });
 
+  it('keeps a CloudWatch region, and drops one the server would reject', () => {
+    const cloudwatch = { ...PANEL, region: 'eu-west-1' };
+    const prometheus = { ...PANEL, id: 5, provider: 'prometheus', region: 'eu-west-1' };
+    const garbage = { ...PANEL, id: 6, region: 'Europe' };
+    const panels = convertNativeDashboard({ ...DASHBOARD, definition: { panels: [cloudwatch, prometheus, garbage] } }, SCOPE).definition.panels;
+    expect(panels.map((p) => p.region)).toEqual(['eu-west-1', undefined, undefined]);
+  });
+
   it('drops a provider the server would reject, rather than failing the whole import', () => {
     // A command panel has no provider to pin, and an index needs a provider.
     const kubectl = { ...PANEL, type: 'table', datasource: 'kubectl', provider: 'ES', targets: [{ ref_id: 'A', expr: 'get pods' }] };

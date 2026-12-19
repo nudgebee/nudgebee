@@ -12,9 +12,24 @@ let queryMetricsCardIdx = 0;
 // only made readable: 0.0004 stays 0.0004 rather than 0.00.
 const formatUnitless = (value) => formatMetricValue(value, null);
 
+// The highlights the action wrote with the evidence ("Memory used: 13.4% at 19:06 UTC,
+// peak 95.9% at 19:23 UTC"), when it wrote any. They are stored as an array or as its
+// JSON text.
+const authoredInsights = (insight) => {
+  const list = typeof insight === 'string' ? safeJSONParse(insight) : insight;
+  return Array.isArray(list) ? list.filter((item) => item?.message) : [];
+};
+
 class QueryMetricsCard {
-  constructor(query, evidenceData, event) {
-    this.id = `QueryMetricsCard_${queryMetricsCardIdx++}`;
+  // The id is the event plus the evidence's position on it. The page builds its card list
+  // more than once and keeps the first card for each id, so the id has to be the same on
+  // every build; a running counter gave the same evidence a new id each time, and the card
+  // was shown twice. The event id keeps two events' cards apart.
+  constructor(query, evidenceData, event, evidenceIndex) {
+    this.id =
+      evidenceIndex === undefined || evidenceIndex === null
+        ? `QueryMetricsCard_${queryMetricsCardIdx++}`
+        : `QueryMetricsCard_${event?.id ?? ''}_${evidenceIndex}`;
     this.text = evidenceData?.additional_info?.title || `Metrics Explorer`;
     this.icon = MetricsInvestigateIcon;
     this.resolveButton = false;
@@ -38,7 +53,8 @@ class QueryMetricsCard {
         );
         if (hasData) {
           this.preparedEvidences = (parsedJson?.data || parsedJson).results;
-          this.insightData = summarizeQueryMetrics(this.preparedEvidences);
+          const authored = authoredInsights(this.evidenceData?.insight);
+          this.insightData = authored.length ? authored : summarizeQueryMetrics(this.preparedEvidences);
           this.renderContent = true;
         }
       }

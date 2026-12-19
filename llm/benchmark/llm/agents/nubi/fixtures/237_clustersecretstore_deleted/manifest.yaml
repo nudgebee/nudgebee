@@ -1,0 +1,226 @@
+# Comments in this file are not stored in the cluster, so they cannot leak the
+# answer to the agent. Resource names are kept neutral for the same reason.
+#
+# Four ExternalSecrets in two namespaces read from ClusterSecretStore
+# platform-secrets (store.yaml). catalog-flags reads from a namespaced
+# SecretStore instead and keeps syncing after the fault: it shows the ESO
+# controller itself is healthy, so "ESO is down" is not the answer.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: namespace-237
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: namespace-237-billing
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: local-config
+  namespace: namespace-237
+spec:
+  provider:
+    fake:
+      data:
+      - key: /catalog/flags
+        value: '{"FEATURE_FLAGS":"new-search=on"}'
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: checkout-db
+  namespace: namespace-237
+spec:
+  refreshInterval: 1m
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: platform-secrets
+  target:
+    name: checkout-db
+  dataFrom:
+  - extract:
+      key: /shop/checkout/db
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: payment-gateway
+  namespace: namespace-237
+spec:
+  refreshInterval: 1m
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: platform-secrets
+  target:
+    name: payment-gateway
+  dataFrom:
+  - extract:
+      key: /shop/payments/gateway
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: orders-db
+  namespace: namespace-237
+spec:
+  refreshInterval: 1m
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: platform-secrets
+  target:
+    name: orders-db
+  dataFrom:
+  - extract:
+      key: /shop/orders/db
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: invoice-smtp
+  namespace: namespace-237-billing
+spec:
+  refreshInterval: 1m
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: platform-secrets
+  target:
+    name: invoice-smtp
+  dataFrom:
+  - extract:
+      key: /shop/billing/smtp
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: catalog-flags
+  namespace: namespace-237
+spec:
+  refreshInterval: 1m
+  secretStoreRef:
+    kind: SecretStore
+    name: local-config
+  target:
+    name: catalog-flags
+  dataFrom:
+  - extract:
+      key: /catalog/flags
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout-api
+  namespace: namespace-237
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: checkout-api
+  template:
+    metadata:
+      labels:
+        app: checkout-api
+    spec:
+      containers:
+      - name: checkout-api
+        image: busybox:1.36
+        command: ["/bin/sh", "-c", "echo 'checkout-api: credentials loaded, serving'; while true; do sleep 3600; done"]
+        envFrom:
+        - secretRef:
+            name: checkout-db
+        - secretRef:
+            name: payment-gateway
+        resources:
+          requests:
+            memory: "16Mi"
+            cpu: "5m"
+          limits:
+            memory: "32Mi"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders-api
+  namespace: namespace-237
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: orders-api
+  template:
+    metadata:
+      labels:
+        app: orders-api
+    spec:
+      containers:
+      - name: orders-api
+        image: busybox:1.36
+        command: ["/bin/sh", "-c", "echo 'orders-api: credentials loaded, serving'; while true; do sleep 3600; done"]
+        envFrom:
+        - secretRef:
+            name: orders-db
+        resources:
+          requests:
+            memory: "16Mi"
+            cpu: "5m"
+          limits:
+            memory: "32Mi"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalog-api
+  namespace: namespace-237
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: catalog-api
+  template:
+    metadata:
+      labels:
+        app: catalog-api
+    spec:
+      containers:
+      - name: catalog-api
+        image: busybox:1.36
+        command: ["/bin/sh", "-c", "echo 'catalog-api: credentials loaded, serving'; while true; do sleep 3600; done"]
+        envFrom:
+        - secretRef:
+            name: catalog-flags
+        resources:
+          requests:
+            memory: "16Mi"
+            cpu: "5m"
+          limits:
+            memory: "32Mi"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: invoice-worker
+  namespace: namespace-237-billing
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: invoice-worker
+  template:
+    metadata:
+      labels:
+        app: invoice-worker
+    spec:
+      containers:
+      - name: invoice-worker
+        image: busybox:1.36
+        command: ["/bin/sh", "-c", "echo 'invoice-worker: credentials loaded, serving'; while true; do sleep 3600; done"]
+        envFrom:
+        - secretRef:
+            name: invoice-smtp
+        resources:
+          requests:
+            memory: "16Mi"
+            cpu: "5m"
+          limits:
+            memory: "32Mi"

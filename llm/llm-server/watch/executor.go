@@ -313,6 +313,9 @@ func (e *Executor) terminate(rctx *security.RequestContext, logger *slog.Logger,
 	// LLM call fails or no summarizer is wired — preserves the pre-summarizer
 	// behaviour where the notifier rendered a canned template.
 	deliverable := summary
+	if t.Observation != nil {
+		w.LastPollResult = t.Observation // w predates this poll; hand the summarizer the terminal observation
+	}
 	if factory := getSummarizerFactory(); factory != nil {
 		summarizer, sErr := factory(rctx, w)
 		if sErr != nil {
@@ -367,9 +370,10 @@ func (e *Executor) terminate(rctx *security.RequestContext, logger *slog.Logger,
 }
 
 // buildRequestContext constructs a watch-scoped *security.RequestContext.
-// Crucially the conversation_id is NOT injected — polls run in an
-// isolated session so they do not pollute the user's conversation
-// history. Only the terminal notification touches the conversation.
+// Polls run on the watch's conversation (toolSource.Observe) so the targets
+// they reach are recorded there, but with a synthetic message id, so they add
+// nothing to its history. Only the terminal notification writes to the
+// conversation.
 // errNoSecurityContextBuilder: the watch package was not wired (bootstrap skipped); a poll then bails untouched.
 var errNoSecurityContextBuilder = errors.New("watch: no security context builder registered")
 

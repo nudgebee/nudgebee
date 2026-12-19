@@ -49,7 +49,7 @@ func (t *LLMNubiTask) Execute(taskCtx types.TaskContext, params map[string]any) 
 	if err := rejectCrossAccountApprovals(taskCtx, accountID, approvedTools); err != nil {
 		return nil, err
 	}
-	requestContext := taskCtx.GetNewRequestContext()
+	requestContext := llmRequestContext(taskCtx)
 	resp, err := llm.ProcessRequest(requestContext, applyWorkflowTrace(taskCtx, sessionScope, llm.LLMRequest{
 		Message:           params["message"].(string),
 		AccountId:         accountID,

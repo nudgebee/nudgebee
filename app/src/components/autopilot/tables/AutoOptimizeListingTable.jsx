@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ListingLayout } from '@ui/ListingLayout';
 import FilterDropdown from '@ui/FilterDropdown';
 import CustomSearch from '@shared/CustomSearch';
@@ -8,9 +8,6 @@ import ThreeDotsMenu from '@shared/ds/ThreeDotsMenu';
 import { Label } from '@ui/Label';
 import DateTime from '@shared/format/Datetime';
 import { useRouter } from 'next/router';
-import { Modal } from '@ui/Modal';
-import { Button } from '@ui/Button';
-import { Banner } from '@ui/Banner';
 import { Box } from '@mui/material';
 import { hasWriteAccess } from '@lib/auth';
 import { useData } from '@context/DataContext';
@@ -22,28 +19,36 @@ import CustomLink from '@shared/CustomLink';
 import { validate as isValidUUID } from 'uuid';
 import CustomTable from '@shared/tables/CustomTable2';
 import AutoPilotApprovalStatusListingModal from '@components/autopilot/AutoPilotApprovalStatusListingModal';
-import { toast as snackbar } from '@ui/Toast';
+import AutoOptimizeStatusDialog from '@components/autopilot/AutoOptimizeStatusDialog';
+import { displayStatus, isDryRun, isRunning } from '@components/autopilot/dryRunStatus';
 import { ds } from '@utils/colors';
+import CloudProviderIcon from '@shared/icons/CloudIcon';
 import LastExecutedTime from '@components/autopilot/LastExecutedTime';
 
+const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
+
 const LISTING_HEADER = [
-  'Name',
-  'Status',
-  { name: 'Category', width: '15%' },
-  'Resource',
-  'Last Executed Time',
-  'Next Scheduled',
-  'Created At',
-  'Created By',
-  'Updated By',
-  '',
+  { name: 'Name', width: '17%' },
+  { name: 'Status', width: '10%' },
+  { name: 'Category', width: '13%' },
+  { name: 'Resource', width: '15%' },
+  { name: 'Account', width: '9%' },
+  { name: 'Last Executed Time', width: '8%' },
+  { name: 'Next Scheduled', width: '7%' },
+  { name: 'Created At', width: '6%' },
+  { name: 'Created By', width: '6%' },
+  { name: 'Updated By', width: '6%' },
+  { name: '', width: '3%' },
 ];
 
 const STATUS_OPTIONS = [
   { label: 'Active', value: 'Active' },
   { label: 'Disabled', value: 'Disabled' },
-  { label: 'Dryrun', value: 'Dryrun' },
-  { label: 'Draft', value: 'DRAFT' },
+];
+
+const DRY_RUN_OPTIONS = [
+  { label: 'Yes', value: 'true' },
+  { label: 'No', value: 'false' },
 ];
 
 const CATEGORY_OPTIONS = [
@@ -60,12 +65,14 @@ const AutoOptimizeListingTable = ({
   refresh,
   autoOptimizeData,
   accountOptions = [],
-  selectedAccountId = '',
+  selectedAccountIds,
   isAccountsLoading = false,
   onAccountChange,
 }) => {
   const router = useRouter();
   const autoPilotListId = 'auto-pilot';
+  const fallbackAccountId = selectedAccountIds[0] ?? '';
+  const latestListRequest = useRef(0);
   const { setAutoOptimizeNameRequest } = useData();
   const categoryMap = {
     vertical_rightsize: 'Scheduled Vertical RightSizing',
@@ -78,10 +85,12 @@ const AutoOptimizeListingTable = ({
   const [totalCount, setTotalCount] = useState(0);
   const [currentPage, setCurrentPage] = useState(0);
   const [selectedStatus, setSelectedStatus] = useState('Active');
+  const [selectedDryRun, setSelectedDryRun] = useState('');
   const [selectedName, setSelectedName] = useState('');
   const [appliedName, setAppliedName] = useState('');
   const [loading, setLoading] = useState(false);
   const [activeToggleMenuOpen, setActiveToggleMenuOpen] = useState(false);
+  const [goLiveSelected, setGoLiveSelected] = useState(false);
   const [selectedAutopilot, setSelectedAutopilot] = useState({ name: '', status: '', id: '', account_id: '' });
   const [recordsPerPage, setRecordsPerPage] = useState(apiUser.getUserPreferencesTablePageSize());
   const [selectedCategory, setSelectedCategory] = useState('');
@@ -89,7 +98,7 @@ const AutoOptimizeListingTable = ({
   const [waitingForApprovalIds, setWaitingForApprovalIds] = useState(new Set());
 
   const getMenuItems = (item) => {
-    if (!hasWriteAccess(item?.account_id || selectedAccountId || router.query?.KubernetesDetails)) {
+    if (!hasWriteAccess(item?.account_id || fallbackAccountId || router.query?.KubernetesDetails)) {
       return [];
     }
 
@@ -98,7 +107,13 @@ const AutoOptimizeListingTable = ({
       label: 'Edit',
       id: 'edit',
     });
-    if (item.status == 'Active') {
+    if (isRunning(item)) {
+      if (item.status === 'Dryrun') {
+        menuItems.push({
+          label: 'Go live',
+          id: 'go-live',
+        });
+      }
       menuItems.push({
         label: 'Disable',
         id: 'toggle-enabled',
@@ -123,14 +138,19 @@ const AutoOptimizeListingTable = ({
     setData([]);
     setTotalCount(0);
 
-    if (selectedAccountId) {
-      query['accountId'] = selectedAccountId;
+    if (selectedAccountIds.length === 1) {
+      query['accountId'] = selectedAccountIds[0];
+    } else if (selectedAccountIds.length > 1) {
+      query['accountIds'] = selectedAccountIds;
     }
     if (defaultQuery) {
       query = { ...query, ...defaultQuery };
     }
     if (selectedStatus) {
       query['status'] = selectedStatus;
+    }
+    if (selectedDryRun) {
+      query['dryRun'] = selectedDryRun;
     }
     const nameToUse = appliedName || router.query?.name;
     if (nameToUse) {
@@ -147,12 +167,16 @@ const AutoOptimizeListingTable = ({
       setAutoOptimizeNameRequest(item?.name);
     };
 
+    const requestId = ++latestListRequest.current;
     setLoading(true);
     apiAutoPilot
       .listAutoPilot(recordsPerPage, currentPage * recordsPerPage, query)
       .then(async (res) => {
         const ids = (res?.data?.auto_pilot_listing ?? []).map((item) => item.id);
         const waitingForApproval = await apiAutoPilot.getAutoPilotIdsWaitingForApproval(ids).catch(() => new Set());
+        if (requestId !== latestListRequest.current) {
+          return;
+        }
         setWaitingForApprovalIds(waitingForApproval);
         let data = res?.data?.auto_pilot_listing?.map((item) => {
           return [
@@ -167,13 +191,12 @@ const AutoOptimizeListingTable = ({
               },
             },
             {
-              component: waitingForApproval.has(item?.id) ? (
+              component: (
                 <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: ds.space[1] }}>
-                  <Label margin='auto' text={item?.status} />
-                  <Label tone='warning' text='Waiting for approval' />
+                  <Label text={displayStatus(item)} />
+                  {isDryRun(item) && <Label tone='info'>Dry Run</Label>}
+                  {waitingForApproval.has(item?.id) && <Label tone='warning'>Waiting for approval</Label>}
                 </Box>
-              ) : (
-                <Label margin='auto' text={item?.status} />
               ),
             },
             { component: <Text value={categoryMap[item?.category] ?? item?.category} /> },
@@ -218,6 +241,7 @@ const AutoOptimizeListingTable = ({
                 </CustomLink>
               ),
             },
+            { component: <Text value={item?.account_name ?? '-'} /> },
             { component: <LastExecutedTime lastExecutedTime={item?.last_executed_time} lastScheduleTime={item?.last_schedule_time} /> },
             {
               component:
@@ -228,7 +252,7 @@ const AutoOptimizeListingTable = ({
             { component: <Text value={item?.user_updated_by ? item?.user_updated_by?.display_name : '-'} /> },
 
             {
-              component: hasWriteAccess(item.account_id || selectedAccountId || defaultQuery?.accountId) ? (
+              component: hasWriteAccess(item.account_id || fallbackAccountId || defaultQuery?.accountId) ? (
                 <ThreeDotsMenu sx={{ ...action.primary }} menuItems={getMenuItems(item)} data={item} onMenuClick={onMenuClick} />
               ) : (
                 <></>
@@ -243,16 +267,29 @@ const AutoOptimizeListingTable = ({
         setLoading(false);
       })
       .catch(() => {
-        setLoading(false);
+        if (requestId === latestListRequest.current) {
+          setLoading(false);
+        }
       });
   };
 
   useEffect(() => {
     listAutoPilot();
-  }, [currentPage, recordsPerPage, selectedStatus, selectedAccountId, router.query?.name, selectedCategory, refresh, appliedName]);
+  }, [
+    currentPage,
+    recordsPerPage,
+    selectedStatus,
+    selectedDryRun,
+    selectedAccountIds.join(','),
+    router.query?.name,
+    selectedCategory,
+    refresh,
+    appliedName,
+  ]);
 
   const onMenuClick = (menuItem, data) => {
-    if (menuItem.id === 'toggle-enabled') {
+    if (menuItem.id === 'toggle-enabled' || menuItem.id === 'go-live') {
+      setGoLiveSelected(menuItem.id === 'go-live');
       setActiveToggleMenuOpen(true);
       setSelectedAutopilot(data);
     } else {
@@ -277,30 +314,6 @@ const AutoOptimizeListingTable = ({
     setRecordsPerPage(limit);
   };
 
-  const handleSubmit = () => {
-    apiAutoPilot
-      .updateAutoPilotStatus(
-        selectedAutopilot.id,
-        selectedAutopilot?.account_id || selectedAccountId,
-        selectedAutopilot.status == 'Active' ? 'Disabled' : 'Active'
-      )
-      .then((res) => {
-        if (res?.data.errors) {
-          snackbar.error(
-            `Failed to update ${selectedAutopilot.status == 'Active' ? 'Disabled' : 'Active'} status on autopilot "${selectedAutopilot.name}"`
-          );
-        } else {
-          snackbar.success(`Autopilot "${selectedAutopilot.name}" ${selectedAutopilot.status == 'Active' ? 'disabled' : 'enabled'} Successfully`);
-          listAutoPilot();
-          setActiveToggleMenuOpen(false);
-        }
-      })
-      .catch(() => {
-        snackbar.error(
-          `Failed to update ${selectedAutopilot.status == 'Active' ? 'Disabled' : 'Active'} status on autopilot "${selectedAutopilot.name}"`
-        );
-      });
-  };
   return (
     <>
       <AutoPilotApprovalStatusListingModal
@@ -312,51 +325,30 @@ const AutoOptimizeListingTable = ({
           setAutoOptimizeData();
         }}
       />
-      <Modal
+      <AutoOptimizeStatusDialog
         open={activeToggleMenuOpen}
-        handleClose={() => setActiveToggleMenuOpen(false)}
-        width='sm'
-        title={`${selectedAutopilot.status == 'Active' ? 'Disable' : 'Enable'} Auto Optimize`}
-      >
-        <Box sx={{ pt: 3, pb: 1, display: 'flex', flexDirection: 'column', gap: 2 }}>
-          {selectedAutopilot.status == 'Active' ? (
-            <Banner
-              tone='warning'
-              title={`Disable "${selectedAutopilot.name}"?`}
-              message={`This will stop the schedule from running. Existing recommendations are not reverted. You can re-enable any time.${
-                waitingForApprovalIds.has(selectedAutopilot.id)
-                  ? ' Its run waiting for approval will be cancelled, so none of its planned changes will be applied.'
-                  : ''
-              }`}
-              surface='section'
-            />
-          ) : (
-            <Banner
-              tone='info'
-              title={`Enable "${selectedAutopilot.name}"?`}
-              message='Schedule will resume on its next configured tick.'
-              surface='section'
-            />
-          )}
-        </Box>
-        <Box sx={{ display: 'flex', gap: 1.5, mt: 3, mb: 3, justifyContent: 'flex-end' }}>
-          <Button id='cancel-toggle-autopilot' tone='secondary' size='md' onClick={() => setActiveToggleMenuOpen(false)}>
-            Cancel
-          </Button>
-          <Button id='confirm-toggle-autopilot' tone={selectedAutopilot.status == 'Active' ? 'danger' : 'primary'} size='md' onClick={handleSubmit}>
-            {selectedAutopilot.status == 'Active' ? 'Disable' : 'Enable'}
-          </Button>
-        </Box>
-      </Modal>
+        rule={selectedAutopilot}
+        accountId={fallbackAccountId}
+        goLive={goLiveSelected}
+        waitingForApproval={waitingForApprovalIds.has(selectedAutopilot.id)}
+        onClose={() => setActiveToggleMenuOpen(false)}
+        onChanged={listAutoPilot}
+      />
       <ListingLayout id='box-layout-auto-pilot'>
         <ListingLayout.Toolbar actions={<DownloadButton onClick={() => ({ tableId: autoPilotListId })} />}>
           <FilterDropdown
             id='auto-pilot-filter-account'
             label='Account'
+            multiple
+            grouped
+            groupIcon={renderAccountGroupIcon}
             options={accountOptions}
-            value={selectedAccountId}
+            value={accountOptions.filter((option) => selectedAccountIds.includes(option.value))}
             isOptionsLoading={isAccountsLoading}
-            onSelect={onAccountChange}
+            onSelect={(_e, items) => {
+              onAccountChange((Array.isArray(items) ? items : []).map((item) => item.value));
+              setCurrentPage(0);
+            }}
           />
           <FilterDropdown
             id='auto-pilot-filter-status'
@@ -365,6 +357,16 @@ const AutoOptimizeListingTable = ({
             value={selectedStatus}
             onSelect={(e) => {
               setSelectedStatus(e?.target?.value);
+              setCurrentPage(0);
+            }}
+          />
+          <FilterDropdown
+            id='auto-pilot-filter-dry-run'
+            label='Dry Run'
+            options={DRY_RUN_OPTIONS}
+            value={selectedDryRun}
+            onSelect={(e) => {
+              setSelectedDryRun(e?.target?.value);
               setCurrentPage(0);
             }}
           />
@@ -412,7 +414,7 @@ const AutoOptimizeListingTable = ({
             totalRows={totalCount}
             loading={loading}
             tableHeadingCenter={['Status']}
-            stickyColumnIndex='10'
+            stickyColumnIndex='11'
             pageNumber={currentPage + 1}
           />
         </ListingLayout.Body>
@@ -430,7 +432,7 @@ AutoOptimizeListingTable.propTypes = {
   refresh: PropTypes.bool,
   autoOptimizeData: PropTypes.object,
   accountOptions: PropTypes.array,
-  selectedAccountId: PropTypes.string,
+  selectedAccountIds: PropTypes.arrayOf(PropTypes.string).isRequired,
   isAccountsLoading: PropTypes.bool,
   onAccountChange: PropTypes.func,
 };

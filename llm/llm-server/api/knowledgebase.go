@@ -8,6 +8,7 @@ import (
 	"nudgebee/llm/knowledge"
 
 	agentcore "nudgebee/llm/agents/core"
+	"nudgebee/llm/budget"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
@@ -111,10 +112,10 @@ type kbMapToAgentRequest struct {
 	AlwaysLoad *bool `json:"always_load,omitempty"`
 }
 
-// kbAlwaysLoadStatus is 400 for a refused always-load request (#40899) and
-// 500 for anything else.
+// kbAlwaysLoadStatus is 400 for a refused always-load request (#40899) or a
+// refused triage-policy change (#44040), and 500 for anything else.
 func kbAlwaysLoadStatus(err error) int {
-	if knowledge.IsAlwaysLoadRuleError(err) {
+	if knowledge.IsAlwaysLoadRuleError(err) || knowledge.IsTriagePolicyRuleError(err) {
 		return 400
 	}
 	return 500
@@ -162,7 +163,7 @@ type kbSetDocumentCategoryRequest struct {
 	AccountId   string `json:"account_id"`
 	KbId        string `json:"kb_id"`
 	DocumentKey string `json:"document_key"`
-	// NoteCategory is "sop", "fact", or "" to clear the mark.
+	// NoteCategory is "sop", "fact", "excluded", or "" to clear the mark.
 	NoteCategory string `json:"note_category"`
 }
 
@@ -845,6 +846,85 @@ func kbGetDocument(c *gin.Context, context *security.RequestContext, payload map
 	c.JSON(200, BuildApiResponse(resp, nil))
 }
 
+// kbGenerateDocumentPlan starts reviewing one document as an SOP (#38459) and
+// returns at once with the review's state; ai_get_kb_document_plan reads the
+// plan when it is done (#44600). It is a job that costs a model call, so it
+// needs the same Execute access as syncing a knowledge base, not just read access.
+func kbGenerateDocumentPlan(c *gin.Context, context *security.RequestContext, payload map[string]any) {
+	var request kbDocumentsRequest
+	if err := common.DecodeMapToStruct(payload, &request); err != nil {
+		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: err.Error()}}))
+		return
+	}
+	if request.AccountId == "" || request.KbId == "" || request.DocumentId == "" {
+		c.JSON(400, BuildApiResponse(nil, []error{errors.New("kb: account_id, kb_id and document_id are required")}))
+		return
+	}
+	if !context.GetSecurityContext().HasAccountAccess(request.AccountId, security.SecurityAccessTypeUpdate) &&
+		!grantedRun(context.GetSecurityContext(), request.AccountId, moduleAiKbs) {
+		c.JSON(403, BuildApiResponse(nil, []error{common.Error{Message: errorKBUserAccessMessage}}))
+		return
+	}
+	if budget.CheckBudgetAndRespond(c, context.GetSecurityContext().GetTenantId(), request.AccountId, budget.ModuleUserInvestigation, context.GetLogger()) {
+		return
+	}
+	state, err := knowledge.StartKBDocumentReview(context, request.AccountId, request.KbId, request.DocumentId, kbDocumentPlanMessage)
+	if err != nil {
+		context.GetLogger().Error("kb: failed to start document review", "error", err, "kb_id", request.KbId)
+		if errors.Is(err, knowledge.ErrKBDocumentReviewBusy) || errors.Is(err, knowledge.ErrKBDocumentReviewFinishing) {
+			c.JSON(503, BuildApiResponse(nil, []error{common.Error{Message: err.Error()}}))
+			return
+		}
+		c.JSON(500, BuildApiResponse(nil, []error{common.Error{Message: "kb: the review could not be started; try again"}}))
+		return
+	}
+	c.JSON(200, BuildApiResponse(state, nil))
+}
+
+// kbGetDocumentPlan returns the state of a document's latest review: running,
+// done with the plan, failed with its message, or none (#44600).
+func kbGetDocumentPlan(c *gin.Context, context *security.RequestContext, payload map[string]any) {
+	var request kbDocumentsRequest
+	if err := common.DecodeMapToStruct(payload, &request); err != nil {
+		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: err.Error()}}))
+		return
+	}
+	if request.AccountId == "" || request.KbId == "" || request.DocumentId == "" {
+		c.JSON(400, BuildApiResponse(nil, []error{errors.New("kb: account_id, kb_id and document_id are required")}))
+		return
+	}
+	if !context.GetSecurityContext().HasAccountAccess(request.AccountId, security.SecurityAccessTypeRead) &&
+		!granted(context.GetSecurityContext(), request.AccountId, moduleAiKbs, "Read", "Write") {
+		c.JSON(403, BuildApiResponse(nil, []error{common.Error{Message: errorKBUserAccessMessage}}))
+		return
+	}
+	c.JSON(200, BuildApiResponse(knowledge.GetKBDocumentReview(request.AccountId, request.KbId, request.DocumentId), nil))
+}
+
+// kbDocumentPlanMessage is the text a failed review shows the user. An
+// unexpected failure (database, search index) keeps its detail in the log only.
+func kbDocumentPlanMessage(err error) string {
+	if kbDocumentPlanStatus(err) >= 500 && !errors.Is(err, knowledge.ErrSOPReviewNoCatalog) && !errors.Is(err, knowledge.ErrSOPReviewModel) {
+		return "kb: the document could not be reviewed; try again"
+	}
+	return err.Error()
+}
+
+// kbDocumentPlanStatus maps the review's own errors to a status; anything else
+// came from loading the document and keeps that mapping.
+func kbDocumentPlanStatus(err error) int {
+	switch {
+	case errors.Is(err, knowledge.ErrSOPReviewNoText), errors.Is(err, knowledge.ErrSOPReviewUnsupported):
+		return 422
+	case errors.Is(err, knowledge.ErrSOPReviewNoCatalog):
+		return 503
+	case errors.Is(err, knowledge.ErrSOPReviewModel):
+		return 502
+	default:
+		return kbDocumentsStatus(err)
+	}
+}
+
 func kbGetDocumentSource(c *gin.Context, context *security.RequestContext, payload map[string]any) {
 	var request kbDocumentsRequest
 	if err := common.DecodeMapToStruct(payload, &request); err != nil {
@@ -908,7 +988,7 @@ func kbUpsertDocumentCategory(c *gin.Context, context *security.RequestContext, 
 		return
 	}
 	if !knowledge.ValidKBNoteCategory(request.NoteCategory) {
-		c.JSON(400, BuildApiResponse(nil, []error{errors.New("kb: note_category must be 'sop', 'fact', or empty to clear")}))
+		c.JSON(400, BuildApiResponse(nil, []error{errors.New("kb: note_category must be 'sop', 'fact', 'excluded', or empty to clear")}))
 		return
 	}
 	if !context.GetSecurityContext().HasAccountAccess(request.AccountId, security.SecurityAccessTypeUpdate) &&
@@ -1122,6 +1202,9 @@ func handleKnowledgebaseApis(r *gin.Engine, tracer trace.Tracer, meter metric.Me
 		case "ai_update_kb_enabled":
 			common.MetricsApiRequestsTotal("kb_update_enabled")
 			kbUpdateEnabled(c, context, payload)
+		case "ai_get_triage_policy_state":
+			common.MetricsApiRequestsTotal("kb_get_triage_policy_state")
+			kbGetTriagePolicyState(c, context, payload)
 		case "ai_delete_kb":
 			common.MetricsApiRequestsTotal("kb_delete")
 			kbDelete(c, context, payload)
@@ -1158,6 +1241,12 @@ func handleKnowledgebaseApis(r *gin.Engine, tracer trace.Tracer, meter metric.Me
 		case "ai_get_kb_document_source":
 			common.MetricsApiRequestsTotal("kb_get_document_source")
 			kbGetDocumentSource(c, context, payload)
+		case "ai_generate_kb_document_plan":
+			common.MetricsApiRequestsTotal("kb_generate_document_plan")
+			kbGenerateDocumentPlan(c, context, payload)
+		case "ai_get_kb_document_plan":
+			common.MetricsApiRequestsTotal("kb_get_document_plan")
+			kbGetDocumentPlan(c, context, payload)
 		case "ai_list_kb_run_documents":
 			common.MetricsApiRequestsTotal("kb_list_run_documents")
 			kbListRunDocuments(c, context, payload)

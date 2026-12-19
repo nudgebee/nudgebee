@@ -1,0 +1,84 @@
+name: Helm Chart Render
+
+# Renders the on-prem umbrella chart the way an install does, for the default
+# values, every sizing tier and the monitoring overlay. A chart that fails to
+# render fails every install and upgrade, and nothing else checks this before
+# merge: a new nudgebee_secret key without its $knownKeys entry broke every
+# default install on main (#43340). The PrometheusRule check keeps the bundled
+# Postgres alerts from silently rendering empty again. The registry overlay
+# check renders an install moved to a private registry and fails on any image
+# or pull secret left behind; it rotted unseen while it ran only by hand.
+on:
+  pull_request:
+    paths:
+      - 'deploy/kubernetes/**'
+      - '.github/workflows/helm-chart-render.yaml'
+      # Read by the registry overlay check: its script and the Go image defaults
+      # it compares with the chart.
+      - 'scripts/registry_overlay.py'
+      - 'api-server/services/config/config.go'
+      - 'api-server/services/scan_orchestrator/images.go'
+      - 'llm/llm-server/config/config.go'
+      - 'runbook-server/config/config.go'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: Render nudgebee chart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.14.2
+
+      - name: Build chart dependencies
+        working-directory: deploy/kubernetes/nudgebee
+        run: helm dependency build .
+
+      - name: Render default values, each tier and the monitoring overlay
+        working-directory: deploy/kubernetes/nudgebee
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/render.yaml"
+          # The two values an install must supply; placeholders only.
+          required=(--set nudgebee_secret.NUDGEBEE_LICENSE=ci --set nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef)
+          render() { echo "helm template $*"; helm template nudgebee . -n nudgebee "${required[@]}" "$@" > "$out"; }
+          render
+          for tier in small medium large; do render -f values.yaml -f "values-$tier.yaml"; done
+          render -f values.yaml -f values-monitoring.yaml
+          # The Postgres alerts must render as rules, not an empty list.
+          if ! grep -q 'alert: PostgresInstanceDown' "$out"; then
+            echo "::error::The postgresql PrometheusRule rendered without the Postgres alerts (postgresql.metrics.prometheusRule.rules)."
+            exit 1
+          fi
+          if ! grep -q 'alert: RedisMemoryHigh' "$out"; then
+            echo "::error::The redis PrometheusRule rendered without the Redis alerts (redis.metrics.prometheusRule.rules)."
+            exit 1
+          fi
+          echo "OK: chart renders for default, small, medium, large and monitoring."
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Set up yq
+        uses: dcarbone/install-yq-action@v1.3.1
+
+      # Reports only for now: the 1.17.0 script cannot retarget five images OSS
+      # ships (the UBI nginx sidecar, the Temporal postgres-client init
+      # container and three from the bundled nudgebee-agent chart). The script
+      # changes that cover them arrive with the 1.18 sync; make this blocking
+      # again then.
+      - name: Check an install from a private registry
+        continue-on-error: true
+        run: python3 scripts/registry_overlay.py check

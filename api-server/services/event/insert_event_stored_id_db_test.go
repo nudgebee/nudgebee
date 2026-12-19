@@ -28,6 +28,8 @@ func insertEventTestDB(t *testing.T) *sqlx.DB {
 		subject_owner text, subject_owner_kind text, nb_status text, principal text,
 		UNIQUE (tenant, cloud_account_id, finding_id))`)
 	require.NoError(t, err)
+	_, err = db.Exec(postProcessStateTestDDL)
+	require.NoError(t, err)
 	database.RegisterDatabaseManagerHook(database.Metastore, func() (*database.DatabaseManager, error) {
 		return &database.DatabaseManager{Db: db}, nil
 	})
@@ -82,6 +84,33 @@ func TestInsertEvent_UpdateReturnsAndPublishesTheStoredId_DB(t *testing.T) {
 		assert.Equal(t, stored, id)
 		assert.Equal(t, []string{stored}, published)
 	})
+}
+
+// #44687: an event with no starts_at is stored with starts_at = created_at, and
+// a later update that carries no starts_at keeps the stored one.
+func TestInsertEvent_MissingStartsAtDefaultsToCreatedAt_DB(t *testing.T) {
+	db := insertEventTestDB(t)
+
+	created := time.Date(2026, 11, 18, 18, 8, 54, 0, time.UTC)
+	ev := Event{
+		Tenant: resolveTestTenant, AccountId: resolveTestAccount, FindingId: "investigate-no-start",
+		Title: "Investigate", Source: "automation", Status: EventStatusFiring, CreatedAt: &created,
+	}
+	_, err := InsertEvent(ev, "")
+	require.NoError(t, err)
+
+	readStartsAt := func() time.Time {
+		var s time.Time
+		require.NoError(t, db.QueryRowx(`SELECT starts_at FROM events WHERE finding_id = $1`, "investigate-no-start").Scan(&s))
+		return s
+	}
+	assert.True(t, readStartsAt().Equal(created))
+
+	later := created.Add(time.Hour)
+	ev.CreatedAt = &later
+	_, err = InsertEvent(ev, "")
+	require.NoError(t, err)
+	assert.True(t, readStartsAt().Equal(created), "an update without starts_at keeps the stored value")
 }
 
 // A scheduled job's re-detection of a still-firing alert re-runs event-trigger

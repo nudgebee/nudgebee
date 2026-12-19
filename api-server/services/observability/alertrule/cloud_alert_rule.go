@@ -38,7 +38,7 @@ func (s *CloudAlertRuleSource) CreateAlertRule(ctx *security.RequestContext, ale
 	}
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return nil, fmt.Errorf("cloud-collector API error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, respBody)
 	}
 
 	var result struct {
@@ -87,7 +87,7 @@ func (s *CloudAlertRuleSource) UpdateAlertRule(ctx *security.RequestContext, ext
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("cloud-collector API error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, respBody)
 	}
 
 	return &AlertRuleResult{
@@ -127,7 +127,7 @@ func (s *CloudAlertRuleSource) DeleteAlertRule(ctx *security.RequestContext, acc
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("cloud-collector API error (status %d): %s", resp.StatusCode, string(respBody))
+		return common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, respBody)
 	}
 
 	return nil

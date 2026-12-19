@@ -2831,3 +2831,33 @@ func TestLokiGroupLogsByPatternLastSeen(t *testing.T) {
 		assert.Equal(t, []int64{windowEndMs / 1000}, out.Groups[0].Timestamps)
 	})
 }
+
+func TestLokiScopedLabelValuesQuery(t *testing.T) {
+	got, err := lokiScopedLabelValuesQuery("start=1000&end=2000", map[string]string{"namespace": "demo", "app": "we\"ird\n"})
+	require.NoError(t, err)
+	params, err := url.ParseQuery(got)
+	require.NoError(t, err)
+	assert.Equal(t, `{app="we\"ird\n",namespace="demo"}`, params.Get("query"))
+	assert.Equal(t, "1000", params.Get("start"), "the caller's window is kept")
+	assert.Equal(t, "2000", params.Get("end"))
+
+	_, err = lokiScopedLabelValuesQuery("", map[string]string{`namespace="x"} or {a`: "b"})
+	assert.Error(t, err, "a label name cannot carry selector syntax")
+}
+
+// Sources that apply CurrentFilters / label_matchers say so; FetchLogLabelValues and
+// FetchMetricLabelValues refuse the filters for every other source.
+func TestScopedLabelValuesSources(t *testing.T) {
+	for _, src := range []LogSource{&LokiSource{}, &LokiSaasSource{}, &OtelClickhouseLogSource{}, &SolarWindsLogSource{}, &SplunkEnterpriseLogSource{}} {
+		_, ok := src.(ScopedLogLabelValuesSource)
+		assert.Truef(t, ok, "%T", src)
+	}
+	for _, src := range []MetricSource{&PrometheusMetricSource{}, &PrometheusSaasMetricSource{}, &SL1MetricSource{}} {
+		_, ok := src.(ScopedMetricLabelValuesSource)
+		assert.Truef(t, ok, "%T", src)
+	}
+	_, ok := LogSource(&ElasticSaasSource{}).(ScopedLogLabelValuesSource)
+	assert.False(t, ok)
+	_, ok = MetricSource(&DatadogMetricSource{}).(ScopedMetricLabelValuesSource)
+	assert.False(t, ok)
+}

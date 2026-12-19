@@ -13,9 +13,14 @@ import (
 )
 
 type ConversationUsageMetricsRequest struct {
-	ConversationId string `json:"conversation_id" validate:"required"` // Note: This is actually the session_id
-	AccountId      string `json:"account_id" mapstructure:"required" validate:"required"`
-	UserId         string `json:"user_id" mapstructure:"required"`
+	// ConversationId is the conversation's own id (llm_conversations.id). When set it wins:
+	// the account is read from the stored conversation and SessionId/AccountId are ignored.
+	ConversationId string `json:"conversation_id"`
+	// SessionId (llm_conversations.session_id) with AccountId selects the conversation
+	// when ConversationId is not sent.
+	SessionId string `json:"session_id"`
+	AccountId string `json:"account_id"`
+	UserId    string `json:"user_id" mapstructure:"required"`
 }
 
 type ConversationUsageMetricsResponse struct {
@@ -23,7 +28,10 @@ type ConversationUsageMetricsResponse struct {
 }
 
 type ConversationMetrics struct {
+	// ConversationId is the conversation's own id (llm_conversations.id); SessionId is
+	// its session_id, the key the queries run on.
 	ConversationId         string           `json:"conversation_id"`
+	SessionId              string           `json:"session_id"`
 	Messages               []MessageMetrics `json:"messages"`
 	TotalCostUsd           float64          `json:"total_cost_usd"`
 	TotalInputTokens       int              `json:"total_input_tokens"`
@@ -141,39 +149,36 @@ type AgentMetrics struct {
 }
 
 func HandleConversationUsageMetricsApi(ctx *security.RequestContext, request ConversationUsageMetricsRequest) (ConversationUsageMetricsResponse, error) {
-	// Honor a dynamic-RBAC ai_conversations:Read grant, not just built-in account
-	// roles — this per-conversation usage view is part of the conversation read
-	// surface (classifier maps ai_get_conversation_usage_metrics → ai_conversations).
-	if !ctx.GetSecurityContext().CanReadAccountData(request.AccountId, "ai_conversations") {
-		return ConversationUsageMetricsResponse{}, fmt.Errorf("HandleConversationUsageMetricsApi: forbidden account_id")
+	// Honor a dynamic-RBAC ai_conversations:Read grant, not just built-in account roles —
+	// this per-conversation usage view is part of the conversation read surface (classifier
+	// maps ai_get_conversation_usage_metrics → ai_conversations).
+	accountId, sessionId, err := GetStore().resolveConversationScope(ctx, request.ConversationId, request.SessionId, request.AccountId, "ai_conversations")
+	if err != nil {
+		return ConversationUsageMetricsResponse{}, fmt.Errorf("HandleConversationUsageMetricsApi: %w", err)
 	}
-
-	// All metrics queries key off session_id, but callers may pass a conversation id
-	// (e.g. workflow/autopilot conversations opened by conversation_id, whose session_id is
-	// a wf__… id). Normalize once here so every downstream lookup resolves either way.
-	request.ConversationId = GetStore().ResolveSessionId(request.ConversationId)
+	request.AccountId, request.SessionId = accountId, sessionId
 
 	// Get aggregated token usage (for backward compatibility)
-	agents, err := GetStore().GetConversationTokenUsage(request.ConversationId, request.AccountId)
+	agents, err := GetStore().GetConversationTokenUsage(request.SessionId, request.AccountId)
 	if err != nil {
 		return ConversationUsageMetricsResponse{}, err
 	}
 
 	// Get detailed token usage records for new metrics
-	detailedRecords, err := GetStore().GetConversationTokenUsageDetailed(request.ConversationId, request.AccountId)
+	detailedRecords, err := GetStore().GetConversationTokenUsageDetailed(request.SessionId, request.AccountId)
 	if err != nil {
 		return ConversationUsageMetricsResponse{}, err
 	}
 
 	// Get tool calls statistics
-	toolStats, err := GetStore().GetConversationToolCallsStats(request.ConversationId, request.AccountId)
+	toolStats, err := GetStore().GetConversationToolCallsStats(request.SessionId, request.AccountId)
 	if err != nil {
 		// Log error but don't fail - tool stats are optional
 		toolStats = ToolCallsStats{}
 	}
 
 	// Get time breakdown
-	timeBreakdown, err := GetStore().GetConversationTimeBreakdown(request.ConversationId, request.AccountId)
+	timeBreakdown, err := GetStore().GetConversationTimeBreakdown(request.SessionId, request.AccountId)
 	if err != nil {
 		// Log error but don't fail - time breakdown is optional
 		timeBreakdown = TimeBreakdown{}
@@ -236,13 +241,13 @@ func HandleConversationUsageMetricsApi(ctx *security.RequestContext, request Con
 	// at/after it. This makes a tool's details show only the reasoning that led to that
 	// call (slices sum to the agent total) instead of repeating the agent total on each.
 	reasoningByToolCall := make(map[string]ToolReasoning)
-	toolAgents, taErr := GetStore().GetConversationToolCallAgents(request.ConversationId, request.AccountId)
+	toolAgents, taErr := GetStore().GetConversationToolCallAgents(request.SessionId, request.AccountId)
 	if taErr != nil {
 		// Non-fatal: the response is still correct without reasoning attribution.
 		// But it must be visible — this query failed on every call for as long as
 		// it has existed and the swallowed error is why nobody noticed.
 		getLogger(ctx).Error("conversation-usage: failed to load tool call agents",
-			"error", taErr, "conversation_id", request.ConversationId)
+			"error", taErr, "session_id", request.SessionId)
 	} else {
 		// Tool calls grouped by agent, each list already chronological (query ORDER BY).
 		toolsByAgent := make(map[string][]ToolCallAgent)
@@ -356,7 +361,7 @@ func HandleConversationUsageMetricsApi(ctx *security.RequestContext, request Con
 	// storage rolls up into account/tenant budgets, not conversation metrics.
 	// tenant_id pulled from security context for defense-in-depth tenant isolation.
 	tenantId := ctx.GetSecurityContext().GetTenantId()
-	if storageCost, scErr := GetStore().GetConversationLifecycleStorageCost(request.ConversationId, tenantId); scErr == nil {
+	if storageCost, scErr := GetStore().GetConversationLifecycleStorageCost(request.SessionId, tenantId); scErr == nil {
 		totalCost += storageCost
 	}
 
@@ -427,8 +432,14 @@ func HandleConversationUsageMetricsApi(ctx *security.RequestContext, request Con
 		}
 	}
 
+	// The metrics are aggregated over the session, so conversationId above is the first
+	// conversation found in it. When the caller named one, echo that one back.
+	if request.ConversationId != "" {
+		conversationId = request.ConversationId
+	}
 	conversation := ConversationMetrics{
 		ConversationId:              conversationId,
+		SessionId:                   request.SessionId,
 		Messages:                    messages,
 		TotalCostUsd:                totalCost,
 		TotalInputTokens:            totalInputTokens,
@@ -526,7 +537,7 @@ func calculateModelUsageStats(records []TokenUsageDetailedRecord, tenantId strin
 		// did, wildly inflating cost.
 		if record.CostUsd.Valid {
 			stat.CostUsd += record.CostUsd.Float64
-		} else if pricing, ok := costs[record.LLMProvider+":"+record.LLMModel]; ok {
+		} else if pricing, ok := llmruntime.LookupPricing(costs, record.LLMProvider, record.LLMModel); ok {
 			nonCachedTokens := record.InputTokens - record.CachedInputTokens
 			if nonCachedTokens < 0 {
 				nonCachedTokens = 0
@@ -583,7 +594,7 @@ func calculateCacheSavings(records []TokenUsageDetailedRecord, actualCost float6
 		totalCachedTokens += record.CachedInputTokens
 		totalPromptTokens += llmruntime.PromptTokens(record.LLMProvider, record.InputTokens, record.CacheCreationTokens)
 
-		if pricing, ok := costs[record.LLMProvider+":"+record.LLMModel]; ok {
+		if pricing, ok := llmruntime.LookupPricing(costs, record.LLMProvider, record.LLMModel); ok {
 			// "Without cache" hypothetical: the whole prompt billed at the
 			// non-cached rate, no cache creation, same output and thinking.
 			// For Anthropic and Bedrock the prompt includes the cache-write

@@ -363,6 +363,31 @@ _SIGNALS = (
 # such a post is stamped with healthCheckedAt.
 _CLEARED_WHEN_OMITTED = ("clickhouseLogsCollected",)
 
+# connection_status keys the server writes; an agent's activity_stats must not set them.
+# The merge below is additive, so a key left in would overwrite the server's value.
+# - relayLastSeenAt, relayConnection, agentBuild, datasources: relay-server. Cross-tenant
+#   jobs cast relayLastSeenAt with ::timestamptz, so one bad value fails them for every tenant.
+# - healthCheckedAt: this handler, stamped below.
+# - providerStatus, schedule_jobs, opencostServerSide, hpa_*: api-server.
+# agentWSEnabled and agentUrl stay agent-owned: they select relay-server's HTTP fallback
+# for agents that cannot hold a websocket, which relay-server honours only on self-hosted
+# installs that set RELAY_AGENT_HTTP_FALLBACK.
+# Add a key here when a server-side writer starts owning one.
+_SERVER_OWNED_KEYS = (
+    "relayLastSeenAt",
+    "relayConnection",
+    "agentBuild",
+    "datasources",
+    "healthCheckedAt",
+    "providerStatus",
+    "schedule_jobs",
+    "opencostServerSide",
+    "hpa_supported",
+    "hpa_unsupported_reason",
+    "hpa_sync_error",
+    "hpa_synced_at",
+)
+
 
 def _signal_providers(stats: Dict[str, Any]) -> Dict[str, Optional[str]]:
     """The provider an agent names for each signal, keyed by the signal's provider type.
@@ -414,6 +439,16 @@ def handle_telemetry(tenant_id: str, cloud_account_id: str, agent_id: str, data:
             logging.warning(f"Invalid activity_stats format: {activity_stats}")
             activity_stats = {}
 
+    # Merged with ||, anything but an object turns the row's connection_status into an
+    # array, where every ->> read returns NULL.
+    if not isinstance(activity_stats, dict):
+        logging.warning(f"Invalid activity_stats format: {activity_stats}")
+        activity_stats = {}
+
+    # Dropped before the checks below: a post carrying nothing else reports no flags.
+    for key in _SERVER_OWNED_KEYS:
+        activity_stats.pop(key, None)
+
     reported_at = datetime.datetime.now(datetime.timezone.utc)
 
     # healthCheckedAt is server-owned, like providerStatus — the agent never sends it,
@@ -426,13 +461,11 @@ def handle_telemetry(tenant_id: str, cloud_account_id: str, agent_id: str, data:
     # refreshes it — so read it as "the agent last reported its health at", which is
     # what Agent Details shows next to an agent-served signal.
     #
-    # Only stamped for a non-empty dict: an empty or malformed activity_stats refreshes
-    # no flag, so dating one would claim a freshness the row does not have. The
-    # isinstance guard also catches a JSON array, which the str-normalisation above
-    # lets through untouched.
+    # Only stamped when non-empty: an empty or malformed activity_stats refreshes no
+    # flag, so dating one would claim a freshness the row does not have.
     reported_stats = activity_stats
     cleared_keys = []
-    if isinstance(activity_stats, dict) and activity_stats:
+    if activity_stats:
         reported_stats = {**activity_stats, "healthCheckedAt": reported_at.strftime("%Y-%m-%dT%H:%M:%SZ")}
         cleared_keys = [key for key in _CLEARED_WHEN_OMITTED if key not in activity_stats]
 

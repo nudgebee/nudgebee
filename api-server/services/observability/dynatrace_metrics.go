@@ -3,7 +3,6 @@ package observability
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"nudgebee/services/common"
 	"nudgebee/services/integrations"
@@ -153,15 +152,7 @@ func buildDQLFilterFromMatchers(matchers []LabelMatcher) (string, error) {
 	}
 	sorted := make([]LabelMatcher, len(matchers))
 	copy(sorted, matchers)
-	sort.Slice(sorted, func(i, j int) bool {
-		if sorted[i].Label != sorted[j].Label {
-			return sorted[i].Label < sorted[j].Label
-		}
-		if sorted[i].Operator != sorted[j].Operator {
-			return sorted[i].Operator < sorted[j].Operator
-		}
-		return sorted[i].Value < sorted[j].Value
-	})
+	sort.Slice(sorted, func(i, j int) bool { return matcherSortKey(sorted[i]) < matcherSortKey(sorted[j]) })
 	parts := make([]string, 0, len(sorted))
 	for _, m := range sorted {
 		clause, err := dqlMatcherClause(m)
@@ -185,7 +176,21 @@ func dqlMatcherClause(m LabelMatcher) (string, error) {
 	case "_contains":
 		return fmt.Sprintf("contains(`%s`, \"%s\")", field, value), nil
 	case "_in", "_not_in":
-		return "", fmt.Errorf("operator %q not yet supported in DQL builder; pending list-value editor", m.Operator)
+		// DQL's in() matches any element of an array: in(`k`, array("a", "b")).
+		values, err := matcherValues(m)
+		if err != nil {
+			return "", err
+		}
+		quoted := make([]string, len(values))
+		for i, v := range values {
+			// Backslash first, so a value ending in `\` cannot escape its closing quote.
+			quoted[i] = `"` + strings.ReplaceAll(strings.ReplaceAll(v, `\`, `\\`), `"`, `\"`) + `"`
+		}
+		clause := fmt.Sprintf("in(`%s`, array(%s))", field, strings.Join(quoted, ", "))
+		if m.Operator == "_not_in" {
+			return "not " + clause, nil
+		}
+		return clause, nil
 	default:
 		return "", fmt.Errorf("unsupported operator %q for DQL", m.Operator)
 	}
@@ -438,7 +443,7 @@ func fetchDynatraceMetricListViaAutocomplete(baseURL, apiToken, filter string) (
 	if err != nil {
 		return nil, fmt.Errorf("failed to call Dynatrace autocomplete endpoint: %w", err)
 	}
-	bodyBytes, readErr := io.ReadAll(res.Body)
+	bodyBytes, readErr := readProviderBody(res.Body)
 	_ = res.Body.Close()
 	if readErr != nil {
 		return nil, fmt.Errorf("failed to read Dynatrace autocomplete response: %w", readErr)
@@ -517,7 +522,7 @@ func fetchDTMetricDimensionsViaAutocomplete(baseURL, apiToken, metricID string) 
 	if err != nil {
 		return nil, fmt.Errorf("failed to call Dynatrace dimension autocomplete: %w", err)
 	}
-	bodyBytes, readErr := io.ReadAll(res.Body)
+	bodyBytes, readErr := readProviderBody(res.Body)
 	_ = res.Body.Close()
 	if readErr != nil {
 		return nil, fmt.Errorf("failed to read Dynatrace dimension autocomplete response: %w", readErr)

@@ -42,6 +42,52 @@ func storedRows(rows ...[3]any) *sqlmock.Rows {
 	return r
 }
 
+// keptSecretsTestType is a stub registered for the connection-field checks in
+// ResolveKeptSecrets: url is a schema-testable connection field, password is a
+// plain secret, token is both (like Confluence's), and label is neither.
+const keptSecretsTestType = "kept_secrets_stub"
+const keptSecretsIntegrationId = "3f1e2d4c-5b6a-4978-8a9b-0c1d2e3f4a5c"
+
+type keptSecretsStub struct{ stubIntegration }
+
+func (keptSecretsStub) ConfigSchema() IntegrationSchema {
+	return IntegrationSchema{Type: ToolSchemaTypeObject, Properties: map[string]IntegrationSchemaProperty{
+		"url":      {Type: ToolSchemaTypeString, IsTestable: true},
+		"password": {Type: ToolSchemaTypeString, IsEncrypted: true},
+		"token":    {Type: ToolSchemaTypeString, IsTestable: true, IsEncrypted: true},
+		"label":    {Type: ToolSchemaTypeString},
+	}}
+}
+
+func init() {
+	RegisterIntegration(keptSecretsStub{stubIntegration{name: keptSecretsTestType}})
+}
+
+// unannotatedTestType marks no field IsTestable — the shape of Jira,
+// ServiceNow, GitLab, Freshdesk, etc.
+const unannotatedTestType = "unannotated_stub"
+const unannotatedIntegrationId = "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"
+
+type unannotatedStub struct{ stubIntegration }
+
+func (unannotatedStub) ConfigSchema() IntegrationSchema {
+	return IntegrationSchema{Type: ToolSchemaTypeObject, Properties: map[string]IntegrationSchemaProperty{
+		"url":      {Type: ToolSchemaTypeString},
+		"username": {Type: ToolSchemaTypeString},
+		"password": {Type: ToolSchemaTypeString, IsEncrypted: true},
+	}}
+}
+
+func init() {
+	RegisterIntegration(unannotatedStub{stubIntegration{name: unannotatedTestType}})
+}
+
+func expectKindLookup(t *testing.T, integrationId, integrationType string) {
+	t.Helper()
+	pkgMock.ExpectQuery(`SELECT type, COALESCE\(NULLIF\(source`).WithArgs(integrationId, testTenant).
+		WillReturnRows(sqlmock.NewRows([]string{"type", "source"}).AddRow(integrationType, "user"))
+}
+
 func TestResolveKeptSecrets(t *testing.T) {
 	withTestEncryptionKey(t)
 
@@ -56,27 +102,192 @@ func TestResolveKeptSecrets(t *testing.T) {
 		assert.NoError(t, pkgMock.ExpectationsWereMet())
 	})
 
-	t.Run("a kept secret is the saved one, never the client's ciphertext", func(t *testing.T) {
+	t.Run("a kept secret is the saved one, never the client's ciphertext, when the connection is unchanged", func(t *testing.T) {
 		ctx := ctxForTenant(t, testTenant)
 		pkgMock.ExpectQuery(matchStoredConfigValues.String()).
-			WithArgs("int-kept", testTenant).
+			WithArgs(keptSecretsIntegrationId, testTenant).
 			WillReturnRows(storedRows(
 				[3]any{"url", "https://es.example:9200", false},
 				[3]any{"password", mustEncrypt(t, "saved-password"), true},
 			))
+		expectKindLookup(t, keptSecretsIntegrationId, keptSecretsTestType)
 		// Ciphertext of some other secret — what an attacker would send to have it read.
 		foreign := mustEncrypt(t, "someone-elses-secret")
 
-		got, err := ResolveKeptSecrets(ctx, "int-kept", []IntegrationConfigValue{
-			{Name: "url", Value: "https://attacker.example"},
+		got, err := ResolveKeptSecrets(ctx, keptSecretsIntegrationId, []IntegrationConfigValue{
+			{Name: "url", Value: "https://es.example:9200"},
 			{Name: "password", Value: foreign, IsEncrypted: true},
 		})
 
 		require.NoError(t, err)
 		assert.Equal(t, []IntegrationConfigValue{
-			{Name: "url", Value: "https://attacker.example"},
+			{Name: "url", Value: "https://es.example:9200"},
 			{Name: "password", Value: "saved-password"},
 		}, got)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("a kept secret is refused when the request repoints a testable connection field (#43887)", func(t *testing.T) {
+		ctx := ctxForTenant(t, testTenant)
+		pkgMock.ExpectQuery(matchStoredConfigValues.String()).
+			WithArgs(keptSecretsIntegrationId, testTenant).
+			WillReturnRows(storedRows(
+				[3]any{"url", "https://es.example:9200", false},
+				[3]any{"password", mustEncrypt(t, "saved-password"), true},
+			))
+		expectKindLookup(t, keptSecretsIntegrationId, keptSecretsTestType)
+
+		_, err := ResolveKeptSecrets(ctx, keptSecretsIntegrationId, []IntegrationConfigValue{
+			{Name: "url", Value: "https://attacker.example"},
+			{Name: "password", Value: "", IsEncrypted: true},
+		})
+
+		require.ErrorIs(t, err, ErrKeptSecretNewConnection)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("a non-testable field can change freely alongside a kept secret", func(t *testing.T) {
+		ctx := ctxForTenant(t, testTenant)
+		pkgMock.ExpectQuery(matchStoredConfigValues.String()).
+			WithArgs(keptSecretsIntegrationId, testTenant).
+			WillReturnRows(storedRows(
+				[3]any{"url", "https://es.example:9200", false},
+				[3]any{"label", "old-name", false},
+				[3]any{"password", mustEncrypt(t, "saved-password"), true},
+			))
+		expectKindLookup(t, keptSecretsIntegrationId, keptSecretsTestType)
+
+		got, err := ResolveKeptSecrets(ctx, keptSecretsIntegrationId, []IntegrationConfigValue{
+			{Name: "url", Value: "https://es.example:9200"},
+			{Name: "label", Value: "renamed"},
+			{Name: "password", Value: "", IsEncrypted: true},
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, []IntegrationConfigValue{
+			{Name: "url", Value: "https://es.example:9200"},
+			{Name: "label", Value: "renamed"},
+			{Name: "password", Value: "saved-password"},
+		}, got)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("a secret that is itself schema-testable can be rotated without matching ciphertext, while another kept secret still requires the connection to match", func(t *testing.T) {
+		ctx := ctxForTenant(t, testTenant)
+		pkgMock.ExpectQuery(matchStoredConfigValues.String()).
+			WithArgs(keptSecretsIntegrationId, testTenant).
+			WillReturnRows(storedRows(
+				[3]any{"url", "https://es.example:9200", false},
+				[3]any{"password", mustEncrypt(t, "saved-password"), true},
+				[3]any{"token", mustEncrypt(t, "saved-token"), true},
+			))
+		expectKindLookup(t, keptSecretsIntegrationId, keptSecretsTestType)
+
+		got, err := ResolveKeptSecrets(ctx, keptSecretsIntegrationId, []IntegrationConfigValue{
+			{Name: "url", Value: "https://es.example:9200"},
+			{Name: "password", Value: "", IsEncrypted: true},
+			{Name: "token", Value: "brand-new-plaintext-token", IsEncrypted: false},
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, []IntegrationConfigValue{
+			{Name: "url", Value: "https://es.example:9200"},
+			{Name: "password", Value: "saved-password"},
+			{Name: "token", Value: "brand-new-plaintext-token", IsEncrypted: false},
+		}, got)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("a kept secret is refused when a known field changes and the schema marks none testable (#43887)", func(t *testing.T) {
+		ctx := ctxForTenant(t, testTenant)
+		pkgMock.ExpectQuery(matchStoredConfigValues.String()).
+			WithArgs(unannotatedIntegrationId, testTenant).
+			WillReturnRows(storedRows(
+				[3]any{"url", "https://real.example", false},
+				[3]any{"username", "svc-account", false},
+				[3]any{"password", mustEncrypt(t, "saved-password"), true},
+			))
+		expectKindLookup(t, unannotatedIntegrationId, unannotatedTestType)
+
+		_, err := ResolveKeptSecrets(ctx, unannotatedIntegrationId, []IntegrationConfigValue{
+			{Name: "url", Value: "https://attacker.example"},
+			{Name: "username", Value: "svc-account"},
+			{Name: "password", Value: "", IsEncrypted: true},
+		})
+
+		require.ErrorIs(t, err, ErrKeptSecretNewConnection)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("a kept secret still resolves with no testable field when every known field matches", func(t *testing.T) {
+		ctx := ctxForTenant(t, testTenant)
+		pkgMock.ExpectQuery(matchStoredConfigValues.String()).
+			WithArgs(unannotatedIntegrationId, testTenant).
+			WillReturnRows(storedRows(
+				[3]any{"url", "https://real.example", false},
+				[3]any{"username", "svc-account", false},
+				[3]any{"password", mustEncrypt(t, "saved-password"), true},
+			))
+		expectKindLookup(t, unannotatedIntegrationId, unannotatedTestType)
+
+		got, err := ResolveKeptSecrets(ctx, unannotatedIntegrationId, []IntegrationConfigValue{
+			{Name: "url", Value: "https://real.example"},
+			{Name: "username", Value: "svc-account"},
+			{Name: "password", Value: "", IsEncrypted: true},
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, []IntegrationConfigValue{
+			{Name: "url", Value: "https://real.example"},
+			{Name: "username", Value: "svc-account"},
+			{Name: "password", Value: "saved-password"},
+		}, got)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("a field absent from the schema does not trip the no-testable-field fallback", func(t *testing.T) {
+		ctx := ctxForTenant(t, testTenant)
+		pkgMock.ExpectQuery(matchStoredConfigValues.String()).
+			WithArgs(unannotatedIntegrationId, testTenant).
+			WillReturnRows(storedRows(
+				[3]any{"url", "https://real.example", false},
+				[3]any{"password", mustEncrypt(t, "saved-password"), true},
+			))
+		expectKindLookup(t, unannotatedIntegrationId, unannotatedTestType)
+
+		got, err := ResolveKeptSecrets(ctx, unannotatedIntegrationId, []IntegrationConfigValue{
+			{Name: "url", Value: "https://real.example"},
+			// Not a schema field, so must not count as a connection change.
+			{Name: IntegrationConfigName, Value: "My Jira"},
+			{Name: "password", Value: "", IsEncrypted: true},
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, []IntegrationConfigValue{
+			{Name: "url", Value: "https://real.example"},
+			{Name: IntegrationConfigName, Value: "My Jira"},
+			{Name: "password", Value: "saved-password"},
+		}, got)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("a kept secret is refused when the saved integration type no longer resolves in the registry", func(t *testing.T) {
+		ctx := ctxForTenant(t, testTenant)
+		const deregisteredIntegrationId = "6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e"
+		pkgMock.ExpectQuery(matchStoredConfigValues.String()).
+			WithArgs(deregisteredIntegrationId, testTenant).
+			WillReturnRows(storedRows(
+				[3]any{"url", "https://real.example", false},
+				[3]any{"password", mustEncrypt(t, "saved-password"), true},
+			))
+		expectKindLookup(t, deregisteredIntegrationId, "no_longer_registered_type")
+
+		_, err := ResolveKeptSecrets(ctx, deregisteredIntegrationId, []IntegrationConfigValue{
+			{Name: "url", Value: "https://real.example"},
+			{Name: "password", Value: "", IsEncrypted: true},
+		})
+
+		require.ErrorIs(t, err, ErrKeptSecretNewConnection)
 		assert.NoError(t, pkgMock.ExpectationsWereMet())
 	})
 

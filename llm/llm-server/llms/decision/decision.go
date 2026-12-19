@@ -1,8 +1,9 @@
 // Package decision is a client for hosted decision models: models that pick one
 // answer from a fixed list and return a probability for each, instead of
 // generating text. Providers: Cloudflare's Clef on Workers AI and TypeSafe's Jev,
-// which share the "state + typed questions" request shape, and OpenAI Decisions,
-// which has its own. See docs/classification-api.md.
+// which share the "state + typed questions" request shape, and OpenAI Decisions
+// and Google's Gemini Decisions API, which each have their own. See
+// docs/classification-api.md.
 package decision
 
 import (
@@ -23,12 +24,14 @@ const (
 	ProviderCloudflare = "cloudflare"
 	ProviderTypeSafe   = "typesafe"
 	ProviderOpenAI     = "openai"
+	ProviderGoogleAI   = "googleai"
 )
 
 const (
 	cloudflareAccountsURL = "https://api.cloudflare.com/client/v4/accounts/%s/ai/run"
 	typesafeURL           = "https://api.typesafe.ai/v1/systemone"
 	openaiURL             = "https://api.openai.com/v1/decisions"
+	googleaiURL           = "https://generativelanguage.googleapis.com/v1beta/decisions"
 	defaultTimeout        = 10 * time.Second
 	// questionKey is the single question id sent per request; ids are not seen by the model.
 	questionKey = "decision"
@@ -40,6 +43,7 @@ var Models = map[string][]string{
 	ProviderCloudflare: {"clef", "clef-flash"},
 	ProviderTypeSafe:   {"jev-latest"},
 	ProviderOpenAI:     {"gpt-6-luna"},
+	ProviderGoogleAI:   {"gemini-decision-1"},
 }
 
 func normalize(provider string) string { return strings.ToLower(strings.TrimSpace(provider)) }
@@ -51,8 +55,8 @@ func IsProvider(provider string) bool {
 }
 
 // IsDecisionOnlyProvider reports whether provider sells only decision models, so
-// it must never serve a chat call. OpenAI also sells chat models (gpt-6-luna is
-// both), so for it only the decision slot marks a model as decision-only.
+// it must never serve a chat call. OpenAI and Google also sell chat models, so
+// for them only the decision slot marks a model as decision-only.
 func IsDecisionOnlyProvider(provider string) bool {
 	p := normalize(provider)
 	return p == ProviderCloudflare || p == ProviderTypeSafe
@@ -70,7 +74,7 @@ func IsDecisionModel(provider, model string) bool {
 
 // Config selects a provider and model and carries its credentials.
 type Config struct {
-	Provider string // ProviderCloudflare, ProviderTypeSafe or ProviderOpenAI
+	Provider string // ProviderCloudflare, ProviderTypeSafe, ProviderOpenAI or ProviderGoogleAI
 	Model    string // one of Models[Provider]
 	APIKey   string
 	// Endpoint is Cloudflare's account id or a full ".../ai/run" base URL. The
@@ -131,6 +135,8 @@ func New(cfg Config) (*Client, error) {
 		target = typesafeURL
 	case ProviderOpenAI:
 		target = openaiURL
+	case ProviderGoogleAI:
+		target = googleaiURL
 	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
@@ -145,8 +151,11 @@ func (c *Client) Model() string { return c.cfg.Model }
 // Choose asks one "choice" question about state.
 func (c *Client) Choose(ctx context.Context, state, instructions string, options []Option) (Choice, error) {
 	payload, decode := any(jevRequest(c.cfg.Model, state, instructions, options)), decodeJev
-	if c.provider == ProviderOpenAI {
+	switch c.provider {
+	case ProviderOpenAI:
 		payload, decode = openaiRequestFor(c.cfg.Model, state, instructions, options), decodeOpenAI
+	case ProviderGoogleAI:
+		payload, decode = googleaiRequestFor(c.cfg.Model, state, instructions, options), decodeGoogleAI
 	}
 	raw, err := c.post(ctx, payload)
 	if err != nil {
@@ -172,7 +181,11 @@ func (c *Client) post(ctx context.Context, payload any) ([]byte, error) {
 		return nil, fmt.Errorf("decision: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	if c.provider == ProviderGoogleAI {
+		req.Header.Set("x-goog-api-key", c.cfg.APIKey)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	}
 	// Cloudflare's edge rejects Go's default user agent on some routes.
 	req.Header.Set("User-Agent", "nudgebee-llm-server")
 

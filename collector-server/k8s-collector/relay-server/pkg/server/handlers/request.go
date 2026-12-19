@@ -190,7 +190,7 @@ func NewRequestHandler(
 			defer metrics.AsyncMetricsInstance.DecInFlight(metrics.AttrAccount(accountID))
 		}
 
-		ctx, cancel := context.WithTimeout(ctx, cfg.HTTP.WriteTimeout)
+		ctx, cancel := context.WithTimeout(ctx, requestTimeout(rawBody, cfg.HTTP.WriteTimeout))
 		defer cancel()
 
 		// Extract once for error logging
@@ -307,4 +307,18 @@ func proxyRoutingKey(ctx context.Context, store db.AgentStore, prober mq.Consume
 		}
 	}
 	return own
+}
+
+// requestTimeout is how long a /request waits for the agent: the relay's own
+// limit, shortened to the caller's top-level timeout_seconds when it sent one.
+// The resulting deadline travels with the message (mq.HeaderRelayDeadline) and
+// on to the agent as relay_timeout_ms, so a caller that gives up after 30s no
+// longer leaves the agent working on its request for the full 180s.
+func requestTimeout(rawBody []byte, limit time.Duration) time.Duration {
+	secs := gjson.GetBytes(rawBody, "timeout_seconds").Float()
+	// Compare in seconds first: a huge value would overflow the Duration.
+	if secs <= 0 || secs >= limit.Seconds() {
+		return limit
+	}
+	return time.Duration(secs * float64(time.Second))
 }

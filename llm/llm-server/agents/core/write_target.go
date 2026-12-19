@@ -126,7 +126,7 @@ func confirmationQuestionWithTarget(question string, action NBAgentPlannerToolAc
 	if question != "" {
 		return fmt.Sprintf("On %s:\n%s", target.where(), question)
 	}
-	return fmt.Sprintf("Tool(%s) is trying to %s resources on %s. Do you want to continue?\nCommand - %s", action.Tool, requestType, target.where(), confirmationDisplayInput(action.ToolInput))
+	return writeCardQuestion(action, requestType, target.where())
 }
 
 // destinationOf is where a write lands, for the approval card: the other

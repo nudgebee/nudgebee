@@ -1646,6 +1646,8 @@ func applyScoreAdjustmentToExistingEvents(ctx context.Context, db *sqlx.DB, rule
 				  AND ec.classified_by <> $%d
 			)`, argIndex)
 	args = append(args, systemUserID)
+	// An additive rule must not move an event whose level the KB policy set (#44040).
+	conditions += policyDecidedExclusion
 
 	query := fmt.Sprintf(`
 		WITH new_scores AS (
@@ -1756,6 +1758,10 @@ func applyPriorityPinToExistingEvents(ctx context.Context, db *sqlx.DB, rule *Tr
 			  AND ec.classified_by <> $%d
 		)`, argIndex)
 	args = append(args, systemUserID)
+	// Nor an event the customer's KB policy decided (#44040): the policy names the
+	// device, the pin only the alert class, and precedence is
+	// event correction > KB policy > class pin.
+	conditions += policyDecidedExclusion
 
 	// Tag score_factors on every pinned event (merge, not clobber) so the whole class shows the
 	// "corrected by human" provenance — not just the representative event the correction was made

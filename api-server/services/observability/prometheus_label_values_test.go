@@ -3,8 +3,12 @@ package observability
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"nudgebee/services/relay"
+	"strings"
 	"testing"
 
+	"github.com/agiledragon/gomonkey/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -108,4 +112,36 @@ func TestMetricNameSelectorEscapesOnce(t *testing.T) {
 	assert.Equal(t, `{__name__="up"}`, metricNameSelector("up"))
 	assert.Equal(t, `{__name__="foo\"bar"}`, metricNameSelector(`foo"bar`))
 	assert.Equal(t, `{__name__="back\\slash"}`, metricNameSelector(`back\slash`))
+}
+
+// label_matchers alone scope the lookup: __name__ with {namespace="demo"} is how an
+// investigation lists the metric names a namespace has without the /api/v1/series
+// dump that once ran to 484 MB.
+func TestPrometheusFetchMetricLabelValues_MatchersWithoutMetric(t *testing.T) {
+	var gotPath string
+	patches := gomonkey.ApplyFunc(relay.ExecuteRelayProxyApi, func(_ string, _ map[string]any, apiPath string) (map[string]any, error) {
+		gotPath = apiPath
+		return map[string]any{"status": "success", "data": []any{"http_requests_total", "up"}}, nil
+	})
+	defer patches.Reset()
+
+	values, err := (&PrometheusMetricSource{}).FetchMetricLabelValues(mockRequestContext(), FetchMetricsLabelValueRequest{
+		AccountId: "acc",
+		Label:     "__name__",
+		StartTime: 1700000000000,
+		EndTime:   1700003600000,
+		Request: map[string]any{"label_matchers": []any{
+			map[string]any{"label": "namespace", "operator": "_eq", "value": "demo"},
+		}},
+	})
+	require.NoError(t, err)
+	assert.Len(t, values, 2)
+
+	path, rawQuery, _ := strings.Cut(gotPath, "?")
+	assert.Equal(t, "prometheus-v2/api/v1/label/__name__/values", path)
+	q, err := url.ParseQuery(rawQuery)
+	require.NoError(t, err)
+	assert.Equal(t, `{namespace="demo"}`, q.Get("match[]"))
+	assert.Equal(t, "1700000000", q.Get("start"))
+	assert.Equal(t, "1700003600", q.Get("end"))
 }

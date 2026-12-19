@@ -25,7 +25,7 @@ func (t *ApprovalTask) GetName() string {
 
 // GetDescription returns a brief description of the task.
 func (t *ApprovalTask) GetDescription() string {
-	return "Pause and wait for a team member to approve before continuing."
+	return "Pause until a team member picks an option. The next steps run whichever option is picked, reject included; to run a step only on approval, set its Condition (if) to \"{{ Tasks['<approval_id>'].output.status == 'approve' }}\"."
 }
 
 // GetDisplayName returns a human-readable name for the task.
@@ -344,7 +344,7 @@ func (t *ApprovalTask) InputSchema() *types.Schema {
 			},
 			"approval_options": {
 				Type:        types.PropertyTypeArray,
-				Description: "Approval options",
+				Description: "Options the approver can pick; the pick becomes output.status. No option stops the automation by itself: steps after this one run on any pick unless their Condition (if) checks output.status.",
 				Required:    false,
 				Default:     []any{"approve", "reject"},
 				Order:       7,
@@ -373,7 +373,7 @@ func (t *ApprovalTask) OutputSchema() *types.Schema {
 				// conditions that silently never fire: the approval succeeds,
 				// the workflow completes, and the gated task is skipped with no
 				// error anywhere. Custom approval_options come through verbatim.
-				Description: "The approval_options value the approver chose — \"approve\" or \"reject\" by default, or your custom option verbatim. Compare against your approval_options, not against \"approved\"/\"rejected\".",
+				Description: "The approval_options value the approver chose — \"approve\" or \"reject\" by default, or your custom option verbatim. Compare against your approval_options, not against \"approved\"/\"rejected\". Gate later steps on it, e.g. if: \"{{ Tasks['<approval_id>'].output.status == 'approve' }}\".",
 				Required:    true,
 			},
 			"approver": {

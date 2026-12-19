@@ -73,7 +73,7 @@ func (s *bigQueryService) GetResources(ctx providers.CloudProviderContext, accou
 		}
 		if err != nil {
 			RecordGCPPermissionError(ctx, err)
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping BigQuery datasets — API disabled or permission denied", "error", err)
 				break
 			}
@@ -147,7 +147,7 @@ func (s *bigQueryService) getTablesInDataset(ctx providers.CloudProviderContext,
 		}
 		if err != nil {
 			RecordGCPPermissionError(ctx, err)
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping BigQuery tables — API disabled or permission denied", "error", err, "dataset", dataset.DatasetID)
 			} else {
 				ctx.GetLogger().Error("failed to list tables", "error", err, "dataset", dataset.DatasetID)

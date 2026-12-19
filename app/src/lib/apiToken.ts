@@ -4,6 +4,7 @@ import { encodeSessionJWT } from '@lib/internal';
 import { getUserAuthByTokenSha256, updateUserAccountAccessed } from '@lib/UserService';
 import { isBeeAccount } from '@lib/userKind';
 import { roleBelongsToTenant } from '@lib/userPermissionMapper';
+import { resolveSessionContext } from '@lib/sessionContext';
 import cache from '@lib/cache';
 
 // Prefix stamped on every Nudgebee Personal Access Token when the api-server
@@ -76,12 +77,9 @@ export type SessionUser = {
 };
 
 /**
- * Derive the session grants from a user_auths row + its user's role rows.
- *
- * Kept as its own function so the session a PAT holder gets has exactly one
- * definition. If a second copy ever appears it will drift on RBAC, and the
- * drift will only show up as one flow being able to do something the other
- * cannot.
+ * The pre-#44141 key session: grants from a user_auths row + its user's tenant
+ * role rows only. Used only while API_KEY_SESSION_FROM_CONTEXT_DISABLED is set;
+ * resolveKeySession is the definition keys use otherwise.
  */
 export function buildSessionUser(userAccount: any): SessionUser {
   const accountIds: string[] = [];
@@ -138,8 +136,64 @@ export type BearerSession = {
   expiresInSec: number;
 };
 
+// Kill switch for #44141, read per call: `true` puts keys back on buildSessionUser,
+// the pre-#44141 grants. Remove it, and buildSessionUser with it, one on-prem
+// release after #44141 ships.
+export function keySessionFromContextDisabled(): boolean {
+  return process.env.API_KEY_SESSION_FROM_CONTEXT_DISABLED === 'true';
+}
+
+// A key's session holds what its owner holds in the key's tenant: the same roles
+// and custom grants the browser session loads (rpcGateway attachSessionAuthorization),
+// from the same source. Before #44141 keys read only the owner's tenant-wide built-in
+// roles, so custom-role, account-, namespace- and group-role owners got a key that
+// could not do what they can, and the `tenant_usage` marker let it do what they can't.
+async function resolveKeySession(userAccount: any): Promise<{ sessionUser: SessionUser; permissions: string[] }> {
+  const userId = userAccount.user?.id;
+  const tenantId = userAccount.tenant_id;
+  const empty = {
+    id: userId,
+    roles: [] as string[],
+    tenant: { id: tenantId },
+    accountIds: [] as string[],
+    readOnlyAccountIds: [] as string[],
+    namespacedAccountIds: [] as string[],
+    namespacedReadOnlyAccountIds: [] as string[],
+  };
+  // No tenant on the key row: nothing to load, so it holds nothing. The gateway
+  // answers no_tenant_role, as it does for a cookie with no tenant.
+  if (!userId || !tenantId) {
+    return { sessionUser: empty, permissions: [] };
+  }
+  let ctx;
+  try {
+    ctx = await resolveSessionContext(userId, tenantId);
+  } catch (err: any) {
+    // AuthUnavailableError, not rpcGateway's AuthorizationUnavailableError: the
+    // latter tells identity-only routes to fall back to the cookie, which for a
+    // key would act as the cookie's user (@lib/sessionToken).
+    throw new AuthUnavailableError(`Authorization unavailable: ${err?.message ?? err}`);
+  }
+  return {
+    sessionUser: {
+      ...empty,
+      // Copies: these arrays are cached in sessionContext and shared with the
+      // browser sessions of the same user.
+      roles: [...ctx.roles],
+      accountIds: [...ctx.accountIds],
+      readOnlyAccountIds: [...ctx.readOnlyAccountIds],
+      namespacedAccountIds: [...ctx.namespacedAccountIds],
+      namespacedReadOnlyAccountIds: [...ctx.namespacedReadOnlyAccountIds],
+    },
+    permissions: [...ctx.permissions],
+  };
+}
+
 export async function createBearerSession(userAccount: any): Promise<BearerSession> {
-  const sessionUser = buildSessionUser(userAccount);
+  const fromContext = !keySessionFromContextDisabled();
+  const { sessionUser, permissions } = fromContext
+    ? await resolveKeySession(userAccount)
+    : { sessionUser: buildSessionUser(userAccount), permissions: [] as string[] };
   const claims = buildSessionClaims(userAccount);
   const nowSec = Math.floor(Date.now() / 1000);
   // A session must never outlive the credential that produced it. Without this
@@ -155,20 +209,18 @@ export async function createBearerSession(userAccount: any): Promise<BearerSessi
   if (tokenScopes) {
     (claims as Record<string, unknown>).token_scopes = tokenScopes;
   }
-  const signedJwt = await encodeSessionJWT(sessionUser, claims, expiresAtSec, nowSec);
-  // Read roles back off sessionUser rather than from the local list: for a user
-  // holding no roles at all, encodeSessionJWT appends the `tenant_usage` marker
-  // in place. Reading it back keeps this object identical to what
-  // synthesizeJwtFromBearer would derive from signedJwt.
+  const signedJwt = await encodeSessionJWT(sessionUser, claims, expiresAtSec, nowSec, { usageMarker: !fromContext });
+  // Read roles back off sessionUser rather than from the local list:
+  // encodeSessionJWT strips super-admin roles in place and, on the kill-switch
+  // path only, appends the `tenant_usage` marker for a user holding none.
   const jwt = {
     id: sessionUser.id,
     sub: sessionUser.id,
     tenant: { id: sessionUser.tenant.id },
     roles: sessionUser.roles,
-    // encodeSessionJWT sets no `permissions` claim, so the bearer flow has
-    // always presented an empty grant list here. Dynamic-RBAC grants are
-    // re-resolved from the DB by the upstream Go handlers.
-    permissions: [],
+    // The gateway's custom-grant gate reads these. They are not a signed claim;
+    // upstream Go handlers re-resolve grants from the DB and never read them.
+    permissions,
     accountIds: sessionUser.accountIds,
     readOnlyAccountIds: sessionUser.readOnlyAccountIds,
     namespacedAccountIds: sessionUser.namespacedAccountIds,

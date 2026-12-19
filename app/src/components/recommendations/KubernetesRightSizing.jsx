@@ -1,5 +1,5 @@
 import { Box } from '@mui/material';
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { formatMemory } from '@lib/formatter';
 import recommendationApi, { RECOMMENDATION_STATUS } from '@api1/recommendation';
 import k8sApi from '@api1/kubernetes';
@@ -28,7 +28,7 @@ import { useNubiGlobalChat } from '@context/NubiGlobalChatContext';
 import { buildNubiOptimizePrompt } from 'src/utils/nubiPromptBuilder';
 import { getNubiIconUrl, useTenantBranding } from '@hooks/useTenantBranding';
 import Tooltip from '@ui/Tooltip';
-import { syncFilterFromQuery } from '@utils/common';
+import { syncFilterFromQuery, latestUpdatedAt } from '@utils/common';
 
 // DS V2 primitives — phased in alongside the legacy components. Visual swap only;
 // API calls, handlers, and modal forms (AutoOptimizeForm and friends) untouched.
@@ -42,11 +42,15 @@ import CustomTable from '@shared/tables/CustomTable';
 import { Button as DsButton } from '@ui/Button';
 import { DropdownMenu as DsDropdownMenu } from '@ui/DropdownMenu';
 import { ScanRefreshButton } from './ScanRefreshButton';
+import RightsizingScanStatus from './RightsizingScanStatus';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import FilterDropdown from '@ui/FilterDropdown';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import { Comparison as DsComparison, ComparisonGroup as DsComparisonGroup } from '@ui/Comparison';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import { FixInProgressChip } from '@components/optimise-new/FixInProgressMarker';
+import { loadFixesInProgress } from '@components/optimise-new/fixInProgress';
 
 // Leading provider icon for each cloud-provider group header in the Account filter.
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
@@ -71,6 +75,10 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
   const [rowsPerPage, setRowsPerPage] = useState(apiUser.getUserPreferencesTablePageSize());
   const [kubernetesRightSizing, setKubernetesRightSizing] = useState([]);
   const [kubernetesRightSizingCount, setKubernetesRightSizingCount] = useState(0);
+  const [lastRefreshed, setLastRefreshed] = useState(null);
+  const scanStatusRef = useRef(null);
+  // The account's scan status; not inside one workload's tab or a group view, whose rows it does not describe.
+  const showScanStatus = !isOptimisePage && !props?.accountObjectId && !resourceIds && !groupName;
   const [kubernetesRightSizingEstimatedSaving, setKubernetesRightSizingEstimatedSaving] = useState(0);
   const [openKubernetesRightSizingUpdateForm, setOpenKubernetesRightSizingUpdateForm] = useState(false);
   const [namespaceFilter, setNamespaceFilter] = useState([]);
@@ -79,7 +87,11 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
   const [selectedWorkloadType, setSelectedWorkloadType] = useState('');
   const [workloadNameFilter, setWorkloadNameFilter] = useState([]);
   const [selectedWorkloadName, setSelectedWorkloadName] = useState(enabledFilters ? router.query.workloadName || '' : '');
-  const [recommendationStatus, setRecommendationStatus] = useState([{ label: 'Open', value: 'Open' }]);
+  // In-progress rows stay listed (marked with the fix that is running), as on the Optimize page.
+  const [recommendationStatus, setRecommendationStatus] = useState([
+    { label: 'Open', value: 'Open' },
+    { label: 'In Progress', value: 'InProgress' },
+  ]);
   const [loading, setLoading] = useState(false);
   const [page, setPage] = useState(0);
   const [resolveModalRec, setResolveModalRec] = useState(null);
@@ -197,7 +209,9 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
         accountObjectId: props?.accountObjectId,
         resource_ids: resourceIds,
       })
-      .then((res) => {
+      .then(async (res) => {
+        const fixesInProgress = await loadFixesInProgress(res?.data?.recommendation);
+        setLastRefreshed(latestUpdatedAt(res?.data?.recommendation || []));
         let k8sRecommendationData = res?.data?.recommendation?.map((item) => {
           const data = [];
           let hasAutopilotConfigured = false;
@@ -265,7 +279,7 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
                   </Box>
                 )}
                 {item.ticket && <CustomTicketLink ticketURL={item.ticket?.url} ticketID={item.ticket?.ticket_id} />}
-                {item.resolution && (
+                {item.resolution && !fixesInProgress.has(item.id) && (
                   <PRLink
                     prURL={item.resolution.type_reference_id}
                     statusMessage={item.resolution.status_message}
@@ -357,7 +371,8 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
                 onClick={(e) => e.stopPropagation()}
                 sx={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 'var(--ds-space-1)' }}
               >
-                {hasWriteAccess(item.account_id || selectedAccountId) && (
+                {fixesInProgress.has(item.id) && <FixInProgressChip fix={fixesInProgress.get(item.id)} id={`rs-fix-in-progress-${item.id}`} />}
+                {!fixesInProgress.has(item.id) && hasWriteAccess(item.account_id || selectedAccountId) && (
                   <DsButton
                     tone='secondary'
                     size='xs'
@@ -616,7 +631,26 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
           data-testid='rs-filter-toolbar'
           actions={
             <>
-              {!isOptimisePage && <ScanRefreshButton accountId={selectedAccountId} jobName='krr_scan' idPrefix='rs' />}
+              {!isOptimisePage && (
+                <ScanRefreshButton
+                  accountId={selectedAccountId}
+                  jobName='krr_scan'
+                  idPrefix='rs'
+                  lastRefreshed={showScanStatus ? undefined : lastRefreshed}
+                  beforeQueue={showScanStatus ? () => scanStatusRef.current?.beforeQueue() : undefined}
+                  onQueued={showScanStatus ? () => scanStatusRef.current?.queued() : undefined}
+                />
+              )}
+              {showScanStatus && (
+                <RightsizingScanStatus
+                  ref={scanStatusRef}
+                  accountId={selectedAccountId}
+                  kind='vertical'
+                  idPrefix='rs'
+                  fallbackLastScan={lastRefreshed}
+                  onFinished={listRecommendations}
+                />
+              )}
               {selectedAccountId && (
                 <DsDropdownMenu
                   align='end'
@@ -637,6 +671,7 @@ const KubernetesRightSizing = ({ enabledSummary = true, enabledFilters = true, i
                   }
                 />
               )}
+              {!isOptimisePage && <RefreshButton id='rs-refresh' onRefresh={listRecommendations} loading={loading} />}
             </>
           }
         >

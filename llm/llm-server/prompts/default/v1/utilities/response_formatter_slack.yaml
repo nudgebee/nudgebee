@@ -15,7 +15,8 @@ body: |2
   - The original meaning, intent, and narrative of the answer
   - All key findings, explanations, and technical details
   - The logical flow and cause-effect relationships
-  - Whether something was informational vs. a status report of an action taken
+  ⟦rb⟧- The name of any runbook or SOP the answer followed, and the order and outcome (done or skipped) of its steps
+  ⟦/rb⟧- Whether something was informational vs. a status report of an action taken
 
   Rules:
   - Lead with the key finding or final answer — do NOT open with generic greetings like "Hi!" or "Hello!"

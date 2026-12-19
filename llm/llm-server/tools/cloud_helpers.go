@@ -133,6 +133,151 @@ func extractCommandFromToolInput(input string) string {
 	return input
 }
 
+// cloudGlobalFlags are each cloud CLI's global options, which may stand
+// between the CLI and its service or verb (aws --region us-east-1 ec2 ...):
+// true when the option takes the next word as its value.
+var cloudGlobalFlags = map[string]map[string]bool{
+	"aws": {
+		"--region": true, "--output": true, "--profile": true, "--endpoint-url": true, "--query": true, "--color": true,
+		"--ca-bundle": true, "--cli-read-timeout": true, "--cli-connect-timeout": true, "--cli-binary-format": true,
+		"--debug": false, "--no-verify-ssl": false, "--no-paginate": false, "--no-sign-request": false,
+		"--no-cli-pager": false, "--cli-auto-prompt": false, "--no-cli-auto-prompt": false,
+	},
+	"gcloud": {
+		"--project": true, "--account": true, "--configuration": true, "--format": true, "--flatten": true,
+		"--verbosity": true, "--billing-project": true, "--impersonate-service-account": true,
+		"--access-token-file": true, "--trace-token": true,
+		"--quiet": false, "-q": false, "--log-http": false, "--no-user-output-enabled": false,
+	},
+	"gsutil": {"-o": true, "-h": true, "-u": true, "-m": false, "-q": false, "-d": false, "-D": false},
+	"bq":     {"--project_id": true, "--location": true, "--format": true, "--dataset_id": true, "--quiet": false, "-q": false},
+	"az": {
+		"--subscription": true, "--output": true, "-o": true, "--query": true,
+		"--debug": false, "--verbose": false, "--only-show-errors": false,
+	},
+}
+
+// cloudCommandWords returns the words of a cloud CLI command that are not
+// options, lowercased, in order: its service, resource groups, verb and
+// positional arguments. A global option of executable and its value are
+// skipped wherever they stand; the first other option ends the words, since
+// what follows it may be that option's value.
+func cloudCommandWords(executable string, args []string) []string {
+	globals := cloudGlobalFlags[executable]
+	var words []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "-") {
+			words = append(words, strings.ToLower(arg))
+			continue
+		}
+		name, _, hasValue := strings.Cut(arg, "=")
+		takesValue, global := globals[name]
+		if !global {
+			break
+		}
+		if takesValue && !hasValue {
+			i++
+		}
+	}
+	return words
+}
+
+// remoteScriptRule is a cloud CLI call that runs a script, written in the
+// command, on a VM: what it does is that script, so the static rules leave it to
+// the LLM classifier instead of calling it a write by its verb.
+type remoteScriptRule struct {
+	binary   string
+	commands [][]string      // the call's words after the binary, exactly
+	options  map[string]bool // the options it may use, true when one takes a value
+	runs     string          // the option naming what runs
+	scripts  map[string]bool // values of runs that run the command's own script
+}
+
+// remoteScriptRules: anything else these CLIs run on a VM (another SSM document
+// or Azure command id, a managed run command, AKS command invoke) stays a write.
+// An option not listed (output to S3 or a storage blob, a notification, a
+// service role, an input file, an abbreviation, an Azure --subscription or --ids
+// that could name another subscription) leaves the call a write too.
+var remoteScriptRules = []remoteScriptRule{
+	{
+		binary:   "aws",
+		commands: [][]string{{"ssm", "send-command"}},
+		options: map[string]bool{
+			"--document-name": true, "--instance-ids": true, "--targets": true, "--parameters": true,
+			"--comment": true, "--timeout-seconds": true, "--max-concurrency": true, "--max-errors": true,
+			"--region": true, "--output": true, "--query": true, "--no-cli-pager": false, "--no-paginate": false,
+		},
+		runs:    "--document-name",
+		scripts: map[string]bool{"AWS-RunShellScript": true, "AWS-RunPowerShellScript": true},
+	},
+	{
+		binary:   "az",
+		commands: [][]string{{"vm", "run-command", "invoke"}, {"vmss", "run-command", "invoke"}},
+		options: map[string]bool{
+			"--command-id": true, "--scripts": true, "--parameters": true,
+			"--resource-group": true, "-g": true, "--name": true, "-n": true, "--instance-id": true,
+			"--output": true, "-o": true, "--query": true, "--only-show-errors": false,
+		},
+		runs:    "--command-id",
+		scripts: map[string]bool{"RunShellScript": true, "RunPowerShellScript": true},
+	},
+}
+
+// remoteScriptCall reports a call of binary matching one of its
+// remoteScriptRules: one of its commands, only its options, a script-running
+// value for its runs option, and no value read from a file or URL, so the script
+// the LLM classifier judges is the one in the command.
+func remoteScriptCall(binary string, parts []string) bool {
+	if len(parts) < 3 || parts[0] != binary {
+		return false
+	}
+	for _, rule := range remoteScriptRules {
+		if rule.binary == binary && rule.matches(parts) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r remoteScriptRule) matches(parts []string) bool {
+	words := cloudCommandWords(r.binary, parts[1:])
+	if !slices.ContainsFunc(r.commands, func(command []string) bool { return slices.Equal(words, command) }) {
+		return false
+	}
+	runsScript := false
+	for i := 1; i < len(parts); i++ {
+		if localOrRemoteValue(parts, i) != "" {
+			return false
+		}
+		if !strings.HasPrefix(parts[i], "-") {
+			continue // a command word, or an option's value (--instance-ids and --scripts take several)
+		}
+		name, value, hasValue := strings.Cut(parts[i], "=")
+		takesValue, allowed := r.options[name]
+		if !allowed || hasValue && !takesValue {
+			return false
+		}
+		if takesValue && !hasValue {
+			if i+1 >= len(parts) {
+				return false
+			}
+			i++
+			value = parts[i]
+			if localOrRemoteValue(parts, i) != "" {
+				return false
+			}
+		}
+		if name == r.runs {
+			if !r.scripts[value] {
+				return false
+			}
+			runsScript = true
+		}
+	}
+	return runsScript
+}
+
 // isCloudCLIInfoFlag reports a command that only displays help or version
 // information. See isHelpRequest for why a help flag elsewhere does not count.
 func isCloudCLIInfoFlag(parts []string) core.ToolRequestType {

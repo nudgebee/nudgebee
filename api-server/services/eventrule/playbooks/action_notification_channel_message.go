@@ -1,6 +1,7 @@
 package playbooks
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -93,7 +94,7 @@ func (a *notificationChannelMessageAction) Execute(ctx PlaybookActionContext, ra
 			"status_code", resp.StatusCode,
 			"response", string(bodyBytes),
 		)
-		return nil, fmt.Errorf("notification service returned error: %s (status: %d)", string(bodyBytes), resp.StatusCode)
+		return nil, common.PeerResponseError(context.Background(), "notification service", resp.StatusCode, bodyBytes)
 	}
 
 	// Parse response

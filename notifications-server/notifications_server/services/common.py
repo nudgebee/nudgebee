@@ -11,7 +11,6 @@ from typing import Optional
 import nh3
 from slack_sdk.errors import SlackApiError
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.sql.functions import func
 
 from notifications_server.clients.google_chat_app_client import GoogleChatAppClient
 from notifications_server.clients.google_chat_client import GoogleChatClient
@@ -23,7 +22,6 @@ from notifications_server.models.db_base import BaseDB
 from notifications_server.models.models import (
     ChannelAccountMapping,
     SentNotifications,
-    ConfigurationStore,
     Integration,
     IntegrationConfigValue,
 )
@@ -64,6 +62,9 @@ USER_LIST_RATE_LIMITED = "Slack is limiting how often users can be listed. Try a
 USER_LIST_UNAVAILABLE = "Unable to list users"
 USER_LIST_RECONNECT = "Slack access was revoked or lacks the users:read scope. Reconnect Slack in Integrations."
 # Slack errors a retry can't fix: the token or its scopes need a reconnect.
+CHANNEL_LIST_UNAVAILABLE = "Unable to list channels"
+CHANNEL_LIST_RECONNECT = "Slack access was revoked or lacks a required scope. Reconnect Slack in Integrations."
+
 SLACK_RECONNECT_ERRORS = {"invalid_auth", "not_authed", "token_revoked", "account_inactive", "missing_scope"}
 # After a 429, users.list is not called again for this tenant+team until Retry-After
 # passes (per pod). (tenant, team_id) -> epoch seconds.
@@ -139,9 +140,8 @@ def latest_slack_notification(session, fingerprint, tenant_id=None, account_id=N
 
 
 class CommonService:
-    def __init__(self, engine, slack_app, teams_app):
+    def __init__(self, engine, slack_app):
         self.slack_app = slack_app
-        self.teams_app = teams_app
         self.engine = engine
         self._scoped_session = BaseDB.session(self.engine)
         self.session = self._scoped_session()
@@ -198,14 +198,22 @@ class CommonService:
             elif platform == "discord":
                 return self.get_discord_channels(messaging_platform)
             return {}
+        except SlackApiError as e:
+            self.session.rollback()
+            LOG.error("Slack channel list failed for tenant %s: %s", tenant, e)
+            error_code = e.response.get("error") if hasattr(e.response, "get") else None
+            if error_code in SLACK_RECONNECT_ERRORS:
+                return {"error": {"code": "reconnect_required", "message": CHANNEL_LIST_RECONNECT}}
+            return {"error": {"code": "provider_error", "message": CHANNEL_LIST_UNAVAILABLE}}
         except Exception as e:
             self.session.rollback()
             LOG.critical("Unable to get channel list for %s, %s", platform, e)
-            return {}
+            return {"error": {"code": "internal_error", "message": CHANNEL_LIST_UNAVAILABLE}}
 
     def get_slack_channels(self, messaging_platform):
         channels = []
         next_cursor = None
+        rate_limited = False
 
         while True:
             try:
@@ -217,6 +225,7 @@ class CommonService:
                     LOG.warning(
                         "Slack rate limited during channel list, returning %d channels fetched so far", len(channels)
                     )
+                    rate_limited = True
                     break
                 raise
 
@@ -230,6 +239,8 @@ class CommonService:
             else:
                 break
 
+        if rate_limited:
+            return {"data": channels, "hint": "partial"}
         return {"data": channels}
 
     def get_discord_channels(self, messaging_platform):
@@ -2308,19 +2319,6 @@ class CommonService:
             if not user_email:
                 LOG.warning(f"No email found for AAD user {aad_user_id}")
                 return None
-
-            mapping = (
-                self.session.query(ConfigurationStore)
-                .filter(
-                    ConfigurationStore.config_type == "teams_user_mapping",
-                    func.lower(ConfigurationStore.key) == user_email.lower(),
-                    ConfigurationStore.is_active.is_(True),
-                )
-                .first()
-            )
-            if mapping:
-                LOG.debug(f"Mapped Teams email {user_email} to {mapping.value}")
-                return mapping.value
 
             LOG.debug(f"Successfully retrieved email for AAD user {aad_user_id}")
             return user_email

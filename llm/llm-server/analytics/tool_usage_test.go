@@ -1,6 +1,7 @@
 package analytics
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -185,7 +186,7 @@ func TestListToolUsage_NoAccounts(t *testing.T) {
 
 var toolCallCols = []string{
 	"id", "tool_name", "tool_type", "status", "agent_id", "agent_name",
-	"conversation_id", "conversation_title", "account_id", "duration_seconds",
+	"conversation_id", "session_id", "conversation_title", "account_id", "duration_seconds",
 	"created_at", "parameters", "response", "stderr",
 }
 
@@ -201,9 +202,9 @@ func TestListToolCalls_FailuresFilter(t *testing.T) {
 	mock.ExpectQuery("FROM llm_conversation_tool_calls tc").WillReturnRows(
 		sqlmock.NewRows(toolCallCols).
 			AddRow("tcl-1", "shell", "tool", "fail", "ag-1", "Kubectl Agent",
-				"sess-A", "OOM killed pod", "acc-1", 2.8, now, "kubectl get pods", "", "exit 1: OOMKilled").
+				"row-A", "sess-A", "OOM killed pod", "acc-1", 2.8, now, "kubectl get pods", "", "exit 1: OOMKilled").
 			AddRow("tcl-2", "shell", "tool", "error", "ag-2", "Kubectl Agent",
-				"sess-B", "Disk pressure", "acc-1", 3.1, now, "df -h", "timeout after 30s", ""))
+				"row-B", "sess-B", "Disk pressure", "acc-1", 3.1, now, "df -h", "timeout after 30s", ""))
 
 	filter := UsageMetricsFilter{AccountIDs: []string{"acc-1"}, StartDate: now.Add(-24 * time.Hour), EndDate: now}
 
@@ -213,7 +214,12 @@ func TestListToolCalls_FailuresFilter(t *testing.T) {
 
 	assert.Equal(t, "shell", out.ToolName)
 	require.Len(t, out.Rows, 2)
-	assert.Equal(t, "sess-A", out.Rows[0].ConversationID) // session_id cross-link
+	assert.Equal(t, "row-A", out.Rows[0].ConversationID) // conversation id cross-link
+	assert.Equal(t, "sess-A", out.Rows[0].SessionID)
+	raw, err := json.Marshal(out.Rows[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"conversation_id":"row-A"`)
+	assert.Contains(t, string(raw), `"session_id":"sess-A"`)
 	assert.Equal(t, "exit 1: OOMKilled", out.Rows[0].Stderr)
 	assert.Equal(t, "timeout after 30s", out.Rows[1].Response)
 }

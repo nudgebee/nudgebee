@@ -1479,6 +1479,12 @@ func executeSqlQuery(caller context.Context, source database.DatabaseManagerType
 	if source == "" {
 		return nil, fmt.Errorf("source not found")
 	}
+	// The engine quotes values into its SQL. On the metastore it runs that SQL on
+	// the read-only metastore, so a value that escapes its quotes can neither add a
+	// statement nor write (#43650 and #43654 were values that got out).
+	if source == database.Metastore {
+		source = database.MetastoreReadOnly
+	}
 
 	databaseManager, err := database.GetDatabaseManager(source)
 	if err != nil {
@@ -1500,11 +1506,7 @@ func executeSqlQuery(caller context.Context, source database.DatabaseManagerType
 		}
 	}()
 
-	// start with default initial capacity
-	if limit <= 0 {
-		limit = 1000
-	}
-	rowsMap := make([]QueryRow, 0, limit)
+	rowsMap := make([]QueryRow, 0, initialRowCapacity(limit))
 	columns, err := rows.Columns()
 	if err != nil {
 		slog.Error("sql: unable to get columns", "error", err)

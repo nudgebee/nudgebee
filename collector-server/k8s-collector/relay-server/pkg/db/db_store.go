@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 
 	"nudgebee/relay-server/pkg/cache"
 	"nudgebee/relay-server/pkg/utils"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	_ "github.com/lib/pq"
 	"golang.org/x/crypto/bcrypt"
@@ -97,6 +99,11 @@ type pgStore struct {
 	// ownerCache maps accountID+"\x00"+datasourceKey → ownerCacheEntry, so
 	// routing a proxy request does not cost a DB round-trip per call.
 	ownerCache sync.Map
+
+	// agentHTTPFallback is config Agent.HTTPFallback. When false, the
+	// agent-reported agentWSEnabled / agentUrl are ignored and every request
+	// goes over RabbitMQ (#43927).
+	agentHTTPFallback bool
 }
 
 type agentCacheEntry struct {
@@ -135,14 +142,20 @@ const (
 	ownerCacheTTL = 30 * time.Second
 )
 
+// relayApplicationName is the Postgres application_name the relay connects
+// with. The default-provider audit trigger maps it to the RELAY_SERVER actor
+// for writes that carry no audit context (e.g. stale datasource cleanup).
+const relayApplicationName = "relay-server"
+
 // NewPostgresStore opens the DB and returns a pgStore.
 func NewPostgresStore(
 	dsn, encryptionKey string,
 	maxOpenConns, maxIdleConns int,
 	connMaxLifetime time.Duration,
 	wsCache cache.Cache,
+	agentHTTPFallback bool,
 ) (AgentStore, error) {
-	db, err := sqlx.Open("postgres", dsn)
+	db, err := sqlx.Open("postgres", withFallbackAppName(dsn, relayApplicationName))
 	if err != nil {
 		return nil, fmt.Errorf("opening db: %w", err)
 	}
@@ -152,7 +165,7 @@ func NewPostgresStore(
 	if err := db.Ping(); err != nil {
 		return nil, fmt.Errorf("pinging db: %w", err)
 	}
-	return &pgStore{db: db, encryptionKey: encryptionKey, wsCache: wsCache}, nil
+	return &pgStore{db: db, encryptionKey: encryptionKey, wsCache: wsCache, agentHTTPFallback: agentHTTPFallback}, nil
 }
 
 func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (bool, string, string, string, error) {
@@ -296,7 +309,18 @@ func (p *pgStore) IsWSEnabled(ctx context.Context, accountID, agentType string) 
 		}
 		return false, "", err
 	}
-	return entry.Allowed, entry.Fallback, nil
+	allowed, fallback := p.wsRouting(entry)
+	return allowed, fallback, nil
+}
+
+// wsRouting returns whether to use the websocket route and, if not, the HTTP
+// fallback URL. It applies the flag on read rather than when the entry is built,
+// so entries cached before the flag changed (up to 30 minutes) obey it too.
+func (p *pgStore) wsRouting(entry *wsCacheEntry) (allowed bool, fallbackURL string) {
+	if !p.agentHTTPFallback {
+		return true, ""
+	}
+	return entry.Allowed, entry.Fallback
 }
 
 // IsAgentConnected likewise calls getWSEntry and inspects Status.
@@ -342,7 +366,8 @@ func (p *pgStore) GetAgentStatus(ctx context.Context, accountID, agentType strin
 		}
 	}
 
-	return entry.Status == "CONNECTED", entry.Allowed, entry.Fallback, prometheusAdditionalLabel, nil
+	allowed, fallback := p.wsRouting(entry)
+	return entry.Status == "CONNECTED", allowed, fallback, prometheusAdditionalLabel, nil
 }
 
 // AccountTenant returns the tenant owning accountID, "" when the account does not exist.
@@ -729,6 +754,15 @@ func (p *pgStore) UpsertAgentDatasources(ctx context.Context, accountID, agentTy
 
 	var errs []error
 	for _, ds := range datasources {
+		// The agent reports what the server pushed it too. A pushed
+		// datasource's id is its integration's id (see QueryProxyDatasources),
+		// so it is an integration already; registering it again would add a
+		// second, agent-owned row with the same name. Leaving it out of
+		// upsertedIDs also removes such a copy written before this check.
+		if isPushedDatasourceID(ds.ID) {
+			continue
+		}
+
 		// Map proxy type to integration type name
 		integrationType := proxyTypeToIntegrationType(ds.ProxyType, ds.Type)
 		if integrationType == "" {
@@ -841,6 +875,15 @@ func (p *pgStore) UpsertAgentDatasources(ctx context.Context, accountID, agentTy
 	}
 
 	return errors.Join(errs...)
+}
+
+// isPushedDatasourceID reports whether an inventory item is one the server
+// pushed: those carry their integration's UUID as id, while the agent's own
+// datasources are "local:<name>" and derived ones (a discovery datasource's
+// ssh access) add a suffix to their parent's id.
+func isPushedDatasourceID(id string) bool {
+	_, err := uuid.Parse(id)
+	return err == nil
 }
 
 // removeStaleAgentDatasources releases this agent's claim on every
@@ -1205,4 +1248,23 @@ func isDualModeProxy(proxyType string) bool {
 	default:
 		return false
 	}
+}
+
+// withFallbackAppName names this pool's connections in pg_stat_activity
+// (application_name) so connection use can be attributed per service. It is
+// only a fallback: an application_name in the DSN, or PGAPPNAME, wins. It is
+// set on this DSN rather than through PGAPPNAME so the other Postgres
+// connections the process opens (to customer databases) are not tagged.
+func withFallbackAppName(dsn, name string) string {
+	if dsn == "" || strings.Contains(dsn, "fallback_application_name=") {
+		return dsn
+	}
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		return dsn + sep + "fallback_application_name=" + url.QueryEscape(name)
+	}
+	return dsn + " fallback_application_name=" + name
 }

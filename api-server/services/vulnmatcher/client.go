@@ -5,6 +5,7 @@
 package vulnmatcher
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -202,11 +203,11 @@ func Match(req MatchRequest) (MatchResponse, error) {
 		if jsonErr := json.Unmarshal(body, &apiErr); jsonErr == nil && apiErr.Code != "" {
 			return out, &MatchError{Code: apiErr.Code, Message: apiErr.Message}
 		}
-		return out, fmt.Errorf("vuln-matcher: match returned 422: %s", string(body))
+		return out, common.PeerResponseError(context.Background(), "vulnerability matcher", 422, body)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return out, fmt.Errorf("vuln-matcher: match returned status %d: %s", resp.StatusCode, string(body))
+		return out, common.PeerResponseError(context.Background(), "vulnerability matcher", resp.StatusCode, body)
 	}
 
 	if err := json.Unmarshal(body, &out); err != nil {
@@ -225,7 +226,7 @@ func Capabilities() (CapabilitiesResponse, error) {
 		common.HttpWithTimeout(defaultTimeout),
 	)
 	if err != nil {
-		return out, fmt.Errorf("vuln-matcher: capabilities request failed: %w", err)
+		return out, common.PeerTransportError(context.Background(), "vulnerability matcher", err)
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
@@ -239,7 +240,7 @@ func Capabilities() (CapabilitiesResponse, error) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return out, fmt.Errorf("vuln-matcher: capabilities returned status %d: %s", resp.StatusCode, string(body))
+		return out, common.PeerResponseError(context.Background(), "vulnerability matcher", resp.StatusCode, body)
 	}
 
 	if err := json.Unmarshal(body, &out); err != nil {

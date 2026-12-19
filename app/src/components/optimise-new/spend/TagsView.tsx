@@ -27,7 +27,7 @@ import { useTagKeys, useTagResources, useTagValueResources, useTagValueServices,
 import { useSpendMonth } from './spendMonth';
 import type { TagFilter } from '@api1/spend-tags';
 import { buildKeyCoverage, buildSplit, defaultTagKey, keyScope, type KeyCoverage, type SplitBlock, type SplitRow } from './allocationModel';
-import { formatMoney } from './spendModel';
+import { formatChangePct, formatMoney } from './spendModel';
 import { BandHeader, BandNotice, Caption, Tile, isK8s, num } from './spendParts';
 
 // ─── Tags view ─────────────────────────────────────────────────────────────
@@ -54,7 +54,7 @@ const SplitChangeCell = ({ row, symbol }: { row: SplitRow; symbol: string }) => 
       {formatMoney(row.change, symbol)}
       {row.changePct !== null ? (
         <Box component='span' sx={{ ml: ds.space[2] }}>
-          {up ? '▲' : '▼'} {Math.abs(row.changePct).toFixed(1)}%
+          {up ? '▲' : '▼'} {formatChangePct(row.changePct)}
         </Box>
       ) : (
         up && <Caption sx={{ ml: ds.space[2] }}>· new</Caption>
@@ -153,6 +153,8 @@ const UntaggedResourcesDrawer = ({
 const NO_SPLIT = '\u0000none';
 // How a cleared split reads in the URL.
 const NO_SPLIT_PARAM = 'none';
+// The service of every bill line, which the server splits by like a tag key.
+const SERVICE_KEY = 'nb_service_name';
 
 /** Every key's reach, shown when no key is split: the starting point for picking one. */
 const KeyOverview = ({
@@ -452,11 +454,14 @@ const TagSplitSection = ({
   onOpenValue,
   onOpenService,
   onFocusAccount,
+  byService = false,
 }: {
   block: SplitBlock;
   keyLabel: string;
   filtered: boolean;
   scopeNote: string;
+  /** A split by service rather than by a tag: every line has a service, and a service is not a value to filter by. */
+  byService?: boolean;
   accounts: Record<string, SpendAccount>;
   /** Each account's bill this month in this block's currency. */
   accountBills: Record<string, number>;
@@ -481,7 +486,7 @@ const TagSplitSection = ({
     .map((r) => [
       {
         component:
-          r.kind === 'value' ? (
+          r.kind === 'value' && !byService ? (
             <Button tone='link' size='sm' id={`spend-tag-value-${block.currency}-${r.label}`} onClick={() => onOpenValue(block.currency, r)}>
               {r.label}
             </Button>
@@ -595,15 +600,17 @@ const TagSplitSection = ({
           {block.dataThrough ? ` · through ${formatDataThrough(block.dataThrough)}` : ''}
           {scopeNote ? ` · ${scopeNote}` : ''}
         </Caption>
-        <Typography sx={{ ml: 'auto', fontSize: ds.text.small, color: ds.gray[700] }}>
-          {keyLabel} covers <strong>{pctLabel(block.coveredPct)}%</strong>
-          {taggable > 0 && block.total > 0 ? (
-            <>
-              {' '}
-              · <strong>{pctLabel((taggable / block.total) * 100)}%</strong> could carry it
-            </>
-          ) : null}
-        </Typography>
+        {!byService && (
+          <Typography sx={{ ml: 'auto', fontSize: ds.text.small, color: ds.gray[700] }}>
+            {keyLabel} covers <strong>{pctLabel(block.coveredPct)}%</strong>
+            {taggable > 0 && block.total > 0 ? (
+              <>
+                {' '}
+                · <strong>{pctLabel((taggable / block.total) * 100)}%</strong> could carry it
+              </>
+            ) : null}
+          </Typography>
+        )}
       </Box>
       <TagSplitBar block={block} keyLabel={keyLabel} />
       {tableData.length > 0 && <CustomTable id={`spend-tag-split-${block.currency}`} headers={headers} tableData={tableData} />}
@@ -619,12 +626,14 @@ const TagSplitSection = ({
           }}
         >
           <Box sx={{ display: 'flex', alignItems: 'baseline', gap: ds.space[2], flexWrap: 'wrap' }}>
-            <Typography sx={{ fontSize: ds.text.body, fontWeight: ds.weight.semibold, color: ds.gray[700] }}>No {keyLabel} tag</Typography>
+            <Typography sx={{ fontSize: ds.text.body, fontWeight: ds.weight.semibold, color: ds.gray[700] }}>
+              {byService ? 'No service named' : `No ${keyLabel} tag`}
+            </Typography>
             <Caption>
               {formatMoney(none.mtd, symbol)} · {pctLabel(none.share)}% of the bill
             </Caption>
           </Box>
-          {services.length > 0 && (
+          {services.length > 0 && !byService && (
             <>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2], flexWrap: 'wrap' }}>
                 <Caption sx={{ color: ds.gray[700] }}>
@@ -780,7 +789,7 @@ const TagValueDrawer = ({
                 delta={
                   row.changePct !== null
                     ? {
-                        value: `${Math.abs(row.changePct).toFixed(1)}%`,
+                        value: formatChangePct(row.changePct),
                         direction: row.change > 0 ? 'up' : row.change < 0 ? 'down' : 'flat',
                         tone: row.change > 0 ? 'waste' : 'savings',
                         period: `${month.label.vsLong} (${formatMoney(row.lm, symbol)})`,
@@ -904,10 +913,25 @@ export const AllocationView = ({
   const totalsForKey = useCallback((key: string) => keyScope(keys.data || [], key), [keys.data]);
   const coverage = useMemo(() => buildKeyCoverage(keys.data || []).filter((k) => !tagFilter || k.key !== tagFilter.key), [keys.data, tagFilter]);
   const ready = keys.status === 'ok' && windows.status === 'ok';
-  const tagKey = !ready || picked === NO_SPLIT ? null : picked && coverage.some((k) => k.key === picked) ? picked : defaultTagKey(coverage);
+  // Under a tag filter the lines may carry no key but the filter's own. Their
+  // spend is then split by service, measured against the filter key's scope;
+  // with no such spend there is nothing to split.
+  const filterHasSpend = Boolean(tagFilter) && totalsForKey(tagFilter?.key || '').length > 0;
+  const byService = ready && Boolean(tagFilter) && coverage.length === 0 && filterHasSpend;
+  const noFilteredSpend = Boolean(tagFilter) && coverage.length === 0 && !filterHasSpend;
+  const tagKey = !ready
+    ? null
+    : byService
+    ? SERVICE_KEY
+    : picked === NO_SPLIT
+    ? null
+    : picked && coverage.some((k) => k.key === picked)
+    ? picked
+    : defaultTagKey(coverage);
+  const scopeKey = byService ? tagFilter?.key || null : tagKey;
   const pickKey = (key: string | null) => setPicked(key === null ? NO_SPLIT : key);
-  const keyAccountIds = useMemo(() => accountsForKey(tagKey), [tagKey, accountsForKey]);
-  const totals = useMemo(() => (tagKey ? totalsForKey(tagKey) : []), [tagKey, totalsForKey]);
+  const keyAccountIds = useMemo(() => accountsForKey(scopeKey), [scopeKey, accountsForKey]);
+  const totals = useMemo(() => (scopeKey ? totalsForKey(scopeKey) : []), [scopeKey, totalsForKey]);
   const { values, retryValues } = useTagValues(keyAccountIds, tagKey, month.key, filters);
   // Each account's bill per currency: its whole bill, or under a tag filter
   // its filtered spend, which the split's rows add up to.
@@ -940,9 +964,12 @@ export const AllocationView = ({
     },
     [providersOf, allProviders]
   );
-  const scopeNote = tagKey ? leftOutNote(tagKey) : '';
+  // When every cloud in scope is one whose tags we do not read, no billing sync will bring any.
+  const unreadOnly = allProviders.length > 0 && allProviders.every(tagsNotRead);
+  const unreadLabel = [...new Set(allProviders.map(providerLabel))].join(' and ');
+  const scopeNote = scopeKey ? leftOutNote(scopeKey) : '';
   const selected = coverage.find((k) => k.key === tagKey);
-  const keyLabel = selected?.label || '';
+  const keyLabel = byService ? 'Service' : selected?.label || '';
   const blocks = useMemo(() => (values.data && tagKey ? buildSplit(values.data, totals, keyLabel) : []), [values.data, totals, keyLabel, tagKey]);
 
   const coverageStatus: BandStatus = accounts.status === 'error' ? 'error' : windows.status !== 'ok' ? windows.status : keys.status;
@@ -1077,12 +1104,24 @@ export const AllocationView = ({
             onRetry={windows.status === 'ok' ? retryKeys : onRetrySpend}
           />
         )}
-        {coverageStatus === 'ok' && coverage.length === 0 && (
+        {coverageStatus === 'ok' && tagFilter && noFilteredSpend && (
+          <EmptyState
+            id='spend-tag-filter-empty'
+            size='inline'
+            title={`No spend on ${month.label.possessive} cloud bill for ${tagFilter.label}`}
+            description='Pick another month, or clear the tag filter to see every tag.'
+          />
+        )}
+        {coverageStatus === 'ok' && !tagFilter && coverage.length === 0 && (
           <EmptyState
             id='spend-tag-empty'
             size='inline'
-            title={`No tags on ${month.label.possessive} cloud bill`}
-            description='Tags your cloud accounts put on billing lines show up here once the next billing sync brings them in.'
+            title={unreadOnly ? `${unreadLabel} tags aren't read yet` : `No tags on ${month.label.possessive} cloud bill`}
+            description={
+              unreadOnly
+                ? `${unreadLabel} bills are read without their tags, so there is nothing to split by tag in this scope.`
+                : 'Tags your cloud accounts put on billing lines show up here once the next billing sync brings them in.'
+            }
           />
         )}
         {coverageStatus === 'ok' && coverage.length > 0 && (
@@ -1121,6 +1160,7 @@ export const AllocationView = ({
               block={block}
               keyLabel={keyLabel}
               filtered={Boolean(tagFilter)}
+              byService={byService}
               scopeNote={scopeNote}
               accounts={accountMap}
               accountBills={accountBills[block.currency] || {}}

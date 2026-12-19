@@ -151,6 +151,8 @@ func (s *optimizerService) GenerateTasks(ctx context.Context, autoOptimizeID uui
 		}
 	}
 
+	filteredRecs = s.dropSettledInPlace(ctx, ao, filteredRecs)
+
 	generator, err := s.factory.GetGenerator(ao.Category)
 	if err != nil {
 		return nil, fmt.Errorf("no generator for category %s: %w", ao.Category, err)
@@ -239,6 +241,36 @@ func (s *optimizerService) GenerateTasks(ctx context.Context, autoOptimizeID uui
 	}
 
 	return tasks, nil
+}
+
+// dropSettledInPlace removes recommendations this rule already resized in place
+// while no newer pod has appeared. They stay Open so a recreated pod can be
+// resized again, and without this each run would plan a no-op and ask for its
+// approval. A Dry Run keeps them, to report on every workload. On a lookup
+// failure every recommendation stays: the task still skips pods at target.
+func (s *optimizerService) dropSettledInPlace(ctx context.Context, ao *model.AutoOptimize, recs []model.RecommendationWithResource) []model.RecommendationWithResource {
+	if ao.Category != "vertical_rightsize" || ao.IsDryRun() || len(recs) == 0 {
+		return recs
+	}
+	recIDs := make([]uuid.UUID, len(recs))
+	for i, r := range recs {
+		recIDs[i] = r.ID
+	}
+	settled, err := s.dao.GetRecommendationsSettledInPlace(ctx, ao.ID, ao.PlanFingerprint(), recIDs)
+	if err != nil {
+		slog.Error("Failed to check for in-place resizes, keeping every recommendation", "auto_optimize_id", ao.ID, "error", err)
+		return recs
+	}
+	remaining := make([]model.RecommendationWithResource, 0, len(recs))
+	for _, r := range recs {
+		if _, ok := settled[r.ID]; !ok {
+			remaining = append(remaining, r)
+		}
+	}
+	if dropped := len(recs) - len(remaining); dropped > 0 {
+		slog.Info("Skipped recommendations already resized in place", "count", dropped, "auto_optimize_id", ao.ID)
+	}
+	return remaining
 }
 
 func isControllerType(kind string) bool {
@@ -359,6 +391,7 @@ func (s *optimizerService) checkPreFlight(ctx context.Context, ao *model.AutoOpt
 	now := time.Now().UTC()
 	if ao.EndAt != nil && ao.EndAt.Before(now) {
 		slog.Info("Auto optimize expired, disabling", "id", ao.ID, "end_at", *ao.EndAt)
+		ao.Attributes.DryRun = ao.IsDryRun()
 		ao.Status = model.AutoOptimizeStatusDisabled
 		if err := s.dao.SaveAutoOptimize(ctx, *ao); err != nil {
 			return false, fmt.Errorf("failed to disable expired auto optimize %s: %w", ao.ID, err)

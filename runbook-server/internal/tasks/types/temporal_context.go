@@ -28,7 +28,9 @@ type TemporalTaskContext struct {
 	userID          string
 	workflowName    string
 	userDisplayName string
-	dryRun          bool
+	// sourceWorkflowID is the saved automation a dry run was started from, if any.
+	sourceWorkflowID string
+	dryRun           bool
 }
 
 func (t *TemporalTaskContext) GetContext() context.Context {
@@ -75,6 +77,10 @@ func (t *TemporalTaskContext) GetUserDisplayName() string {
 	return t.userDisplayName
 }
 
+func (t *TemporalTaskContext) GetSourceWorkflowID() string {
+	return t.sourceWorkflowID
+}
+
 func (t *TemporalTaskContext) GetDataConverter() converter.DataConverter {
 	return t.dataConverter
 }
@@ -99,25 +105,26 @@ func (t *TemporalTaskContext) IsDryRun() bool {
 	return t.dryRun
 }
 
-func NewTemporalTaskContextFromActivity(ctx context.Context, tenantID, accountID, workflowID, eventID, userID, workflowName, userDisplayName string, temporalClient client.Client, temporalDataConverter converter.DataConverter, store model.WorkflowStore, logger temporalLog.Logger, isDryRun bool) TaskContext {
+func NewTemporalTaskContextFromActivity(ctx context.Context, tenantID, accountID, workflowID, eventID, userID, workflowName, userDisplayName, sourceWorkflowID string, temporalClient client.Client, temporalDataConverter converter.DataConverter, store model.WorkflowStore, logger temporalLog.Logger, isDryRun bool) TaskContext {
 	activityInfo := activity.GetInfo(ctx)
 
 	tc := TemporalTaskContext{
-		context:         ctx,
-		dataConverter:   temporalDataConverter,
-		logger:          logger,
-		temporalClient:  temporalClient,
-		store:           store,
-		tenantID:        tenantID,
-		accountID:       accountID,
-		workflowID:      workflowID,
-		workflowRunID:   activityInfo.WorkflowExecution.RunID,
-		eventID:         eventID,
-		taskID:          activityInfo.ActivityID,
-		userID:          userID,
-		workflowName:    workflowName,
-		userDisplayName: userDisplayName,
-		dryRun:          isDryRun,
+		context:          ctx,
+		dataConverter:    temporalDataConverter,
+		logger:           logger,
+		temporalClient:   temporalClient,
+		store:            store,
+		tenantID:         tenantID,
+		accountID:        accountID,
+		workflowID:       workflowID,
+		workflowRunID:    activityInfo.WorkflowExecution.RunID,
+		eventID:          eventID,
+		taskID:           activityInfo.ActivityID,
+		userID:           userID,
+		workflowName:     workflowName,
+		userDisplayName:  userDisplayName,
+		sourceWorkflowID: sourceWorkflowID,
+		dryRun:           isDryRun,
 	}
 
 	return &tc

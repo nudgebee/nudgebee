@@ -16,6 +16,20 @@ type QueryBuilder struct {
 	Limit     int              `json:"limit,omitempty"`
 	Offset    int              `json:"offset,omitempty"`
 	Index     string           `json:"index,omitempty"`
+	// Count, when set (an empty object included), asks the log backend to count the
+	// lines matching Where instead of returning them. Logs only.
+	Count *LogCountRequest `json:"count,omitempty"`
+}
+
+// LogCountRequest mirrors services-server's observability.LogCountRequest, the
+// query_request.count of a logs_query request (count mode).
+type LogCountRequest struct {
+	// GroupBy names up to three fields to count by; empty is one count.
+	GroupBy []string `json:"group_by,omitempty"`
+	// Interval is the bucket size (5m, 1h, 1d); empty is one count per group over the window.
+	Interval string `json:"interval,omitempty"`
+	// Limit is the most groups returned, largest first: default 100, at most 1000.
+	Limit int `json:"limit,omitempty"`
 }
 
 type QueryWhereClause struct {
@@ -200,6 +214,18 @@ func BuildLogQueryBuilder(nbRequestContext NbToolContext, input string) (QueryBu
 
 	if s, ok := serializedData["index"].(string); ok && s != "" {
 		queryObject.Index = s
+	}
+
+	if rawCount := serializedData["count"]; rawCount != nil {
+		countMap, ok := rawCount.(map[string]any)
+		if !ok {
+			return queryObject, fmt.Errorf("invalid count: want {\"group_by\": [\"<field>\"], \"interval\": \"<5m|1h>\", \"limit\": <groups>}, got %T", rawCount)
+		}
+		count := LogCountRequest{}
+		if err := common.DecodeMapToStruct(countMap, &count); err != nil {
+			return queryObject, fmt.Errorf("invalid count: want {\"group_by\": [\"<field>\"], \"interval\": \"<5m|1h>\", \"limit\": <groups>} (decode error: %w)", err)
+		}
+		queryObject.Count = &count
 	}
 
 	return queryObject, err

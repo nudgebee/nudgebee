@@ -55,7 +55,7 @@ func (m LoadSkillsTool) callWorkspaceKnowledge(ctx core.NbToolContext, input cor
 	deadline, cancel := context.WithTimeout(ctx.Ctx.GetContext(), 90*time.Second)
 	defer cancel()
 	ctx.Ctx = security.NewRequestContext(deadline, ctx.Ctx.GetSecurityContext(), ctx.Ctx.GetLogger(), ctx.Ctx.GetTracer(), ctx.Ctx.GetMeter())
-	c, found := knowledge.LoadKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, name)
+	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, name)
 	if strings.HasPrefix(name, "knowledge:") && !found {
 		return knowledgeFailure(fmt.Errorf("candidate expired; run search_skills again"))
 	}
@@ -134,7 +134,7 @@ func (m LoadSkillsTool) callWorkspaceKnowledge(ctx core.NbToolContext, input cor
 	if err != nil {
 		return knowledgeFailure(err)
 	}
-	refs := []core.NBToolResponseReference{{Text: c.Title, Url: c.ReferenceID, Type: "knowledge_base", Description: knowledge.KnowledgePurposeGuidance(c.Purpose), Snippet: strings.ToValidUTF8(page.String(), ""), Handle: c.ID, SourceUrl: c.URL}}
+	refs := []core.NBToolResponseReference{knowledgeDocumentReference(c, strings.ToValidUTF8(page.String(), ""))}
 	result := fmt.Sprintf("%s\nTitle: %s\nHandle: %s\nSize: %d bytes. Use load_skills with this handle and keyword or start_line for selective reads.\n%s", knowledge.KnowledgePurposeGuidance(c.Purpose), c.Title, c.ID, c.Bytes, text)
 	if c.Path != "" {
 		refs = append(refs, core.NBToolResponseReference{Text: c.Title, Url: c.Path, Type: "file", Query: c.ID, Description: knowledge.KnowledgePurposeGuidance(c.Purpose) + " Read through load_skills using " + c.ID})
@@ -374,4 +374,27 @@ func readKnowledgeLinesFromByte(source io.Reader, version, keyword string, start
 		}
 	}
 	return output.String(), nil
+}
+
+// knowledgeDocumentReference is the reference recorded when a retrieved knowledge document is read.
+// It carries the document's identity so the document can be read again after the turn-scoped
+// handle that loaded it has expired.
+func knowledgeDocumentReference(c knowledge.KnowledgeCandidate, snippet string) core.NBToolResponseReference {
+	kbID, documentID := c.SourceKBID, c.DocumentID
+	if kbID == "" && c.KBID != "" {
+		// A manual knowledge base is its own document.
+		kbID, documentID = c.KBID, c.KBID
+	}
+	return core.NBToolResponseReference{
+		Text:        c.Title,
+		Url:         c.ReferenceID,
+		Type:        "knowledge_base",
+		Description: knowledge.KnowledgePurposeGuidance(c.Purpose),
+		Snippet:     snippet,
+		KBID:        kbID,
+		DocumentID:  documentID,
+		Purpose:     string(c.Purpose),
+		Handle:      c.ID,
+		SourceUrl:   c.URL,
+	}
 }

@@ -26,6 +26,7 @@ const WorkflowAgentName = "automation"
 // "trigger executions" orchestrators delegated here to run one — this agent then paged
 // every automation by name to find an ID, costing minutes per request.
 const automationAgentDescription = "Manages the automation lifecycle: list, inspect, create, fix, version, and investigate executions (delegating to AutomationBuilder for construction). " +
+	"Use it to build anything meant to keep running on its own, such as monitoring every deploy, even when the user calls it an agent: build it rather than describe the setup steps. " +
 	"NOT the way to run an automation: each automation you may run is its own `automation_<name>` tool — call that directly. " +
 	"If no such tool matches, the automation is not available to you."
 
@@ -195,7 +196,9 @@ func (a WorkflowAgent) GetSystemPrompt(ctx *security.RequestContext, query core.
 			"and it lists ALL of them including ones you may not run. Use workflow_search for that — always,",
 			"even if a name in this list looks like a match.",
 			"Never offer to RUN something from this list: only an automation with ai_invocable=true AND status=ACTIVE",
-			"can be run by you, and the server will refuse the rest.",
+			"can be run by you, and the server will refuse the rest. ai_invocable is the owner's setting and you cannot change it:",
+			"when asked to run one that is off, say it is not enabled for the AI assistant and that someone who can edit it",
+			"turns on \"Allow the AI assistant to run this automation\" in its settings. Never plan a workflow_update to switch it on.",
 		},
 		tools.ToolWorkflowGet: {
 			"Get full details of an automation. Args: id (string, required), account_id (string, for an automation under other_accounts).",
@@ -208,6 +211,7 @@ func (a WorkflowAgent) GetSystemPrompt(ctx *security.RequestContext, query core.
 		},
 		tools.ToolWorkflowUpdate: {
 			"Update an existing automation definition. Args: id (string, required), definition (object, required).",
+			"It never switches on ai_invocable or ai_auto_approve; the server does not let you turn them on.",
 		},
 		tools.ToolWorkflowExecutions: {
 			"List executions of an automation. Args: id (string, required), limit (optional), status (optional), account_id (when the automation is in another account).",

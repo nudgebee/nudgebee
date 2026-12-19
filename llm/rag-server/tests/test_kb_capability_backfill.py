@@ -254,6 +254,24 @@ def test_only_active_enabled_knowledgebases_are_listed(monkeypatch):
     assert [kb.name for kb in backfill._pending_knowledgebases()] == ["kb_kb-1"]
 
 
+def test_alert_playbook_rows_are_never_listed(monkeypatch):
+    # An alert playbook is internal state kept in llm_knowledgebases with no
+    # collection; the engine stand-in only answers a query that leaves it out.
+    monkeypatch.setattr(
+        db_query,
+        "engine",
+        _fake_engine(
+            {
+                "kb.enabled = true AND kb.kb_type <> 'alert_playbook'": [
+                    SimpleNamespace(id="kb-1", account_id="acct-1", kb_type="manual", integration_id=None)
+                ]
+            }
+        ),
+    )
+
+    assert [kb.name for kb in backfill._pending_knowledgebases()] == ["kb_kb-1"]
+
+
 def test_an_integration_kb_row_without_an_integration_id_is_a_manual_collection(monkeypatch):
     rows = [SimpleNamespace(id="kb-1", account_id="acct-1", kb_type="integration", integration_id=None)]
     monkeypatch.setattr(db_query, "engine", _fake_engine({"FROM llm_knowledgebases": rows}))
@@ -1431,14 +1449,16 @@ def test_the_worker_runs_on_a_named_daemon_thread_that_does_not_block_startup(mo
 # Re-extracting capabilities for documents labelled before a catalog existed
 
 
-STAMPED = {**LABELS, "capabilities_extracted": True}
+# What the current extractor writes when it really ran against a catalog.
+EXTRACTED = {"capabilities_extracted": True, "capabilities_extractor": processing.CAPABILITY_EXTRACTOR_VERSION}
+STAMPED = {**LABELS, **EXTRACTED}
 
 
 def test_a_labelled_document_without_the_extraction_stamp_is_reclassified_once_a_catalog_exists(
     classifier, catalog, rollup
 ):
     catalog.ready = True
-    classifier.labels = {**LABELS, "capabilities": ["kubectl_execute"], "capabilities_extracted": True}
+    classifier.labels = {**LABELS, "capabilities": ["kubectl_execute"], **EXTRACTED}
     client = _Client({"kb_kb-1": [_pt(UUID_A, md={"source": "manual", **{**LABELS, "capabilities": []}})]})
 
     result = backfill._backfill_collection(client, _manual(), budget=10, summarised={"kb_kb-1"})
@@ -1458,6 +1478,25 @@ def test_once_stamped_the_document_is_never_reclassified_and_the_run_is_cheap(cl
     assert result == backfill.CollectionResult()
     assert classifier.calls == []
     assert client.only_cheap_probes()
+
+
+def test_a_document_stamped_by_an_older_extractor_is_extracted_once_more_then_left_alone(classifier, catalog):
+    # #40555: SOPs stamped empty by the prompt that listed capability names without their
+    # descriptions were never revisited. A version bump re-extracts them exactly once.
+    catalog.ready = True
+    classifier.labels = {**LABELS, "capabilities": ["kubectl_execute"], **EXTRACTED}
+    old = {"source": "manual", **LABELS, "capabilities": [], "capabilities_extracted": True}
+    client = _Client({"kb_kb-1": [_pt(UUID_A, md=old)]})
+
+    first = backfill._backfill_collection(client, _manual(), budget=10, summarised={"kb_kb-1"})
+    second = backfill._backfill_collection(client, _manual(), budget=10, summarised={"kb_kb-1"})
+
+    assert first.attempted == 1 and first.labelled_documents == 1
+    md = client.metadata("kb_kb-1")[UUID_A]
+    assert md["capabilities"] == ["kubectl_execute"]
+    assert md["capabilities_extractor"] == processing.CAPABILITY_EXTRACTOR_VERSION
+    assert md["kind"] == "sop" and md["shape"] == "decision_tree", "the existing kind and shape stay"
+    assert second == backfill.CollectionResult() and len(classifier.calls) == 1
 
 
 def test_a_document_without_the_stamp_is_left_alone_while_there_is_no_catalog(classifier, catalog):
@@ -1516,7 +1555,7 @@ def test_reextraction_keeps_the_kind_and_shape_a_document_already_has(classifier
         "kind": "knowledge",
         "shape": "narrative_reference",
         "capabilities": ["kubectl_execute"],
-        "capabilities_extracted": True,
+        **EXTRACTED,
     }
     client = _Client({"kb_kb-1": [_pt(UUID_A, md={"source": "manual", **{**LABELS, "capabilities": []}})]})
 
@@ -1544,7 +1583,7 @@ def test_a_reextraction_that_did_not_extract_writes_nothing(classifier, catalog)
 
 def test_a_half_labelled_document_is_still_labelled_in_full_when_a_catalog_exists(classifier, catalog):
     catalog.ready = True
-    classifier.labels = {**LABELS, "capabilities": ["kubectl_execute"], "capabilities_extracted": True}
+    classifier.labels = {**LABELS, "capabilities": ["kubectl_execute"], **EXTRACTED}
     client = _Client(
         {
             "kb_kb-1": [

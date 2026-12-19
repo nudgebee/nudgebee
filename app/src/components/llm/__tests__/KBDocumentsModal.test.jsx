@@ -373,17 +373,17 @@ describe('KBDocumentsModal Fact/SOP marks', () => {
 
   it('shows each document its stored mark, and none when it has no mark', async () => {
     renderModal({ canEdit: true });
-    const marked = await screen.findByRole('group', { name: 'Mark Escalation guide as a fact or an SOP' });
+    const marked = await screen.findByRole('group', { name: 'Mark Escalation guide as a fact, an SOP, or excluded' });
     expect(within(marked).getByRole('radio', { name: 'Fact' })).toHaveAttribute('aria-checked', 'true');
 
-    const unmarked = screen.getByRole('group', { name: 'Mark Runbook: restart auth-svc as a fact or an SOP' });
+    const unmarked = screen.getByRole('group', { name: 'Mark Runbook: restart auth-svc as a fact, an SOP, or excluded' });
     expect(within(unmarked).getByRole('radio', { name: 'Default' })).toHaveAttribute('aria-checked', 'true');
   });
 
   it('offers no control on a document that cannot be marked', async () => {
     renderModal({ canEdit: true });
     await screen.findByText('Loose page');
-    expect(screen.queryByRole('group', { name: 'Mark Loose page as a fact or an SOP' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Mark Loose page as a fact, an SOP, or excluded' })).not.toBeInTheDocument();
   });
 
   it('marks a document as an SOP, keyed on document_key rather than the point id', async () => {
@@ -391,7 +391,7 @@ describe('KBDocumentsModal Fact/SOP marks', () => {
     apiKnowledgeBase.setKBDocumentCategory.mockResolvedValue({ data: { status: 'ok' }, errors: [] });
     renderModal({ canEdit: true });
 
-    const group = await screen.findByRole('group', { name: 'Mark Runbook: restart auth-svc as a fact or an SOP' });
+    const group = await screen.findByRole('group', { name: 'Mark Runbook: restart auth-svc as a fact, an SOP, or excluded' });
     await user.click(within(group).getByRole('radio', { name: 'SOP' }));
 
     expect(apiKnowledgeBase.setKBDocumentCategory).toHaveBeenCalledWith('acct-1', 'kb-1', RUNBOOK_KEY, 'sop');
@@ -413,7 +413,7 @@ describe('KBDocumentsModal Fact/SOP marks', () => {
     renderModal({ canEdit: true });
 
     expect(await screen.findByText('2 accounts differ')).toBeInTheDocument();
-    const group = screen.getByRole('group', { name: 'Mark Runbook: restart auth-svc as a fact or an SOP' });
+    const group = screen.getByRole('group', { name: 'Mark Runbook: restart auth-svc as a fact, an SOP, or excluded' });
     await user.click(within(group).getByRole('radio', { name: 'SOP' }));
 
     await waitFor(() => expect(screen.queryByText('2 accounts differ')).not.toBeInTheDocument());
@@ -424,7 +424,7 @@ describe('KBDocumentsModal Fact/SOP marks', () => {
     apiKnowledgeBase.setKBDocumentCategory.mockResolvedValue({ data: { status: 'ok' }, errors: [] });
     renderModal({ canEdit: true });
 
-    const group = await screen.findByRole('group', { name: 'Mark Escalation guide as a fact or an SOP' });
+    const group = await screen.findByRole('group', { name: 'Mark Escalation guide as a fact, an SOP, or excluded' });
     await user.click(within(group).getByRole('radio', { name: 'Default' }));
 
     expect(apiKnowledgeBase.setKBDocumentCategory).toHaveBeenCalledWith('acct-1', 'kb-1', GUIDE_KEY, '');
@@ -435,18 +435,42 @@ describe('KBDocumentsModal Fact/SOP marks', () => {
     apiKnowledgeBase.setKBDocumentCategory.mockResolvedValue({ data: null, errors: [{ message: 'kb: permission denied' }] });
     renderModal({ canEdit: true });
 
-    const group = await screen.findByRole('group', { name: 'Mark Escalation guide as a fact or an SOP' });
+    const group = await screen.findByRole('group', { name: 'Mark Escalation guide as a fact, an SOP, or excluded' });
     await user.click(within(group).getByRole('radio', { name: 'SOP' }));
 
     expect(await screen.findByText('kb: permission denied')).toBeInTheDocument();
     expect(within(group).getByRole('radio', { name: 'Fact' })).toHaveAttribute('aria-checked', 'true');
   });
 
+  // Excluded keeps the page indexed and listed; the backend drops it from every search.
+  it('excludes a document from investigations', async () => {
+    const user = userEvent.setup();
+    apiKnowledgeBase.setKBDocumentCategory.mockResolvedValue({ data: { status: 'ok' }, errors: [] });
+    renderModal({ canEdit: true });
+
+    const group = await screen.findByRole('group', { name: 'Mark Runbook: restart auth-svc as a fact, an SOP, or excluded' });
+    await user.click(within(group).getByRole('radio', { name: 'Exclude' }));
+
+    expect(apiKnowledgeBase.setKBDocumentCategory).toHaveBeenCalledWith('acct-1', 'kb-1', RUNBOOK_KEY, 'excluded');
+    await waitFor(() => expect(within(group).getByRole('radio', { name: 'Exclude' })).toHaveAttribute('aria-checked', 'true'));
+  });
+
+  it('shows a read-only viewer an excluded document as Exclude, not Fact', async () => {
+    apiKnowledgeBase.getKBDocuments.mockResolvedValue({
+      data: { items: [{ id: 'p1', title: 'Test runbook', url: null, document_key: RUNBOOK_KEY, note_category: 'excluded' }], nextOffset: null },
+      errors: [],
+    });
+    renderModal();
+    const row = (await screen.findByText('Test runbook')).closest('[data-testid="kb-document-row"]');
+    expect(within(row).getByText('Exclude')).toBeInTheDocument();
+    expect(within(row).queryByText('Fact')).not.toBeInTheDocument();
+  });
+
   it('shows a read-only viewer the mark without a way to change it', async () => {
     renderModal();
     const row = (await screen.findByText('Escalation guide')).closest('[data-testid="kb-document-row"]');
     expect(within(row).getByText('Fact')).toBeInTheDocument();
-    expect(screen.queryByRole('group', { name: /as a fact or an SOP/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: /as a fact, an SOP, or excluded/ })).not.toBeInTheDocument();
     // The label alone says nothing about what it does, so the legend is shown too.
     expect(screen.getByTestId('kb-document-category-legend')).toHaveTextContent('Select an account to change');
   });

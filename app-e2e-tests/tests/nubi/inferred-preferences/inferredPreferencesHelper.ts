@@ -1,8 +1,11 @@
 // Not for OSS
+import { createHash } from "crypto";
 import { Locator, Page, expect } from "@playwright/test";
 import { LoginPage } from "../../../pages/LoginPage";
 import { NubiLocators } from "../nubiLocators";
-import { ensureInferredPreferences, skipWhenMissing } from "../memoryFixtures";
+import { ensureInferredPreferences, memoryGql, skipWhenMissing } from "../memoryFixtures";
+import { openBCortexMemory } from "../memoryUi";
+import { expandRelevantList, landOnMemories, remountOverview, waitForOverviewLoaded } from "../memoryOverviewHelper";
 import { InferredPreferencesLocators } from "./inferredPreferencesLocators";
 
 // The tab sits three round trips deep — login, the Nubi panel, then the b-Cortex modal — and CI
@@ -39,7 +42,11 @@ export async function openInferredTab(page: Page): Promise<InferredPreferencesLo
   // reason, if the backend infers none from what Nubi is told.
   await ensureInferredPreferences(page, 1);
   await nubi.openPanel();
-  await nubi.openBCortex(locators.preferencesGroupTab);
+  locators.ui = await openBCortexMemory(page);
+  if (locators.ui === "v2") {
+    await landOnMemories(locators.v2);
+    return locators;
+  }
   await locators.preferencesGroupTab.click();
   await locators.inferredTab.waitFor({ state: "visible", timeout: MOUNT_TIMEOUT });
   await locators.inferredTab.click();
@@ -60,6 +67,10 @@ export async function openInferredTab(page: Page): Promise<InferredPreferencesLo
 // still held in React state. The unmount is waited on via the tab's own header rather than via a
 // row: Typed renders controls of its own, and the header is the one string only Inferred shows.
 export async function remountInferredTab(locators: InferredPreferencesLocators): Promise<void> {
+  if (locators.ui === "v2") {
+    await remountOverview(locators.v2);
+    return;
+  }
   await locators.typedTab.click();
   await locators.tabHeaderTitle.waitFor({ state: "detached", timeout: MOUNT_TIMEOUT });
   await locators.inferredTab.click();
@@ -128,5 +139,94 @@ export async function restoreUnkept(locators: InferredPreferencesLocators, value
     await expect(keepBtn).toBeVisible({ timeout: MOUNT_TIMEOUT });
   } catch (error) {
     console.warn(`[cleanup] the inferred preference this test kept could not be put back to unkept: ${error}`);
+  }
+}
+
+// v2: an unkept inferred preference is a "<assistant> guessed" row of the Memories page (memoryOverviewModel.js).
+export interface PrefEntry {
+  id: string;
+  key: string;
+  value: unknown;
+  description?: string;
+  origin?: string;
+  source?: string;
+  confirmed_at?: string | null;
+  status?: string;
+  agent_module?: string | null;
+}
+
+export async function listPrefs(page: Page): Promise<PrefEntry[]> {
+  const data = await memoryGql(page, "ai_memory_list", { layer: "prefs", scope: "user", user_id: "", agent_module: "" });
+  return data?.entries ?? [];
+}
+
+// The text the Memories page renders for a preference.
+export function prefText(p: PrefEntry): string {
+  return (p.description || (typeof p.value === "string" ? p.value : JSON.stringify(p.value)) || "").trim();
+}
+
+const isGuess = (p: PrefEntry): boolean =>
+  (p.origin === "inferred" || p.source === "inferred") && !(p.origin === "inferred" && p.confirmed_at) && p.status !== "retired";
+
+// A guess whose text no other preference shares, so the row found by search is this one.
+export async function pickUnkeptGuess(page: Page): Promise<PrefEntry> {
+  const all = await listPrefs(page);
+  const candidates = all.filter((p) => isGuess(p) && prefText(p) && all.filter((o) => prefText(o) === prefText(p)).length === 1);
+  skipWhenMissing(candidates.length, 1, "unkept inferred preference listed under Needs your review on b-Cortex > Memory > Memories");
+  return candidates[0];
+}
+
+// v2 has no Unkeep control, so a Keep the case made is undone through the app's own prefsUnconfirm action.
+export async function restorePrefUnkept(page: Page, target: PrefEntry): Promise<void> {
+  try {
+    const find = async () => (await listPrefs(page)).find((p) => p.id === target.id || (p.key === target.key && (p.agent_module || "") === (target.agent_module || "")));
+    if (!(await find())?.confirmed_at) {
+      return;
+    }
+    await memoryGql(page, "ai_memory_unconfirm", { layer: "prefs", scope: "user", user_id: "", key: target.key, agent_module: target.agent_module || "" });
+    if ((await find())?.confirmed_at) {
+      throw new Error("preference still kept after ai_memory_unconfirm");
+    }
+  } catch (error) {
+    console.warn(`[cleanup] the inferred preference this test kept could not be put back to unkept: ${error}`);
+  }
+}
+
+// "Needs your review" filters the list to guesses; settles once the reload after the click is done.
+export async function openReviewQueue(locators: InferredPreferencesLocators): Promise<void> {
+  const v2 = locators.v2;
+  await v2.reviewCard.click();
+  await waitForOverviewLoaded(v2);
+  await expect(v2.guessRows.first().or(v2.nothingHereMessage)).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expandRelevantList(v2);
+}
+
+// Saves a "You told" sentence preference the case owns, under a note_<hash> key like the backend derives.
+export async function createSentencePref(page: Page, text: string): Promise<PrefEntry> {
+  const key = `note_${createHash("sha256").update(text.toLowerCase()).digest("hex").slice(0, 12)}`;
+  await memoryGql(page, "ai_memory_upsert", { layer: "prefs", scope: "user", user_id: "", key, value: text, agent_module: "" });
+  const created = (await listPrefs(page)).find((p) => p.key === key);
+  if (!created) {
+    throw new Error(`ai_memory_upsert did not list the preference "${text}" afterwards`);
+  }
+  return created;
+}
+
+export async function prefExists(page: Page, key: string): Promise<boolean> {
+  return (await listPrefs(page)).some((p) => p.key === key);
+}
+
+// Teardown for a preference the case created; warns instead of throwing so the real failure stays visible.
+export async function deletePrefIfPresent(page: Page, key: string): Promise<void> {
+  try {
+    if (!(await prefExists(page, key))) {
+      return;
+    }
+    await memoryGql(page, "ai_memory_delete", { layer: "prefs", scope: "user", user_id: "", key, agent_module: "" });
+    if (await prefExists(page, key)) {
+      throw new Error("preference still listed after ai_memory_delete");
+    }
+  } catch (error) {
+    console.warn(`[cleanup] the preference this test created could not be deleted: ${error}`);
   }
 }

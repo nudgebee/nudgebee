@@ -1,48 +1,54 @@
 package user
 
 import (
+	"context"
+	"fmt"
+	"log/slog"
 	"nudgebee/services/common"
+	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
-	"strconv"
+	"strings"
 	"time"
+
+	"github.com/lib/pq"
 )
 
-// Server-side session JWT denylist, backed by the shared cache namespace
-// (`common/cache` — Redis in prod, bigcache in single-node). NextAuth uses a
-// stateless JWT strategy, so a captured token survives logout until natural
-// expiry unless we record the revocation server-side. Two revocation shapes
-// share the namespace, keyed differently:
+// Server-side session JWT denylist, stored in public.session_revocations.
+// NextAuth uses a stateless JWT strategy, so a captured token survives logout
+// until natural expiry unless the revocation is recorded server-side. Two
+// revocation shapes share the table, keyed differently:
 //
 //   - per-jti key (`jti:<jti>`): revokes exactly one token. No writer since
 //     the Bearer-logout route was removed; the read path stays because rows
-//     written before then are still honoured. Value is unused ("1");
-//     presence == revoked.
+//     written before then are still honoured. Presence == revoked.
 //   - user-wide key (`user:<user_id>`): revokes every token whose iat is
 //     earlier than `revoked_at` for that user. Written by NextAuth's signOut
-//     event. Value is the revocation's unix-epoch timestamp so the read
-//     path can compare it against the token's iat — that's how we
-//     distinguish "this session was revoked" from "a fresh login after the
-//     revocation issued a new token, allow it".
+//     event. Comparing against the token's iat is how a session that was
+//     revoked is told apart from a fresh login after the revocation.
 //
-// Per-key TTL handled by the cache layer — no manual prune, no migration.
-// The trade-off vs a Postgres table: a Redis flush or non-persistent restart
-// wipes the denylist, so revoked tokens become valid again until natural
-// expiry. With JWT TTL pinned to 1h that's an acceptable worst case.
+// Postgres is the only store (#43454). These rows used to live only in the
+// Redis cache, so a Redis outage read every token as not revoked and a wipe
+// forgot every logout. A Redis cache in front was rejected: the app stops
+// waiting for this check after 1s, before a Redis-error fallback could answer,
+// and the check is already an HTTP round trip, so one indexed lookup costs
+// little. See docs/session-revocation-durable-spec.md.
 
-const sessionRevocationNamespace = "session_revocations"
+// sessionRevocationQueryTimeout bounds the check's query so a saturated
+// Metastore pool fails fast, well inside the app's 1s budget for the whole
+// check (app/src/lib/sessionRevocation.ts). An error here is a skipped check
+// in the app, which lets the request through, as it always has.
+const sessionRevocationQueryTimeout = 300 * time.Millisecond
 
-// Max lifetime any single revocation row needs to outlive — covers the
-// largest possible (NEXTAUTH_SESSION_EXPIRATION_HOURS) override. The cache
-// layer enforces per-key TTL passed at Set time; this just bounds how long
-// the namespace's default eviction policy keeps unset-expiration entries.
-const sessionRevocationMaxLifetime = 24 * time.Hour
+// sessionRevocationWriteTimeout bounds a logout's write and cleanup.
+const sessionRevocationWriteTimeout = 5 * time.Second
 
-func init() {
-	common.CacheCreateNamespace(
-		sessionRevocationNamespace,
-		common.CacheNamespaceWithExpiration(sessionRevocationMaxLifetime),
-	)
-}
+// sessionRevocationPruneBatch caps how many expired rows one logout deletes.
+const sessionRevocationPruneBatch = 1000
+
+const (
+	revocationUserKeyPrefix = "user:"
+	revocationJtiKeyPrefix  = "jti:"
+)
 
 type AuthDeleteSessionRequest struct {
 	UserId string `json:"user_id" mapstructure:"user_id" validate:"required"`
@@ -50,7 +56,7 @@ type AuthDeleteSessionRequest struct {
 	Jti string `json:"jti" mapstructure:"jti"`
 	// Unix seconds. Token's `exp` claim for per-jti, or now+max-session-TTL
 	// for user-wide. Past this point the token would naturally expire, so
-	// the revocation row can be evicted.
+	// the revocation row can be deleted.
 	ExpiresAt int64 `json:"expires_at" mapstructure:"expires_at" validate:"required"`
 }
 
@@ -71,40 +77,63 @@ type AuthCheckSessionResponse struct {
 	Revoked bool `json:"revoked"`
 }
 
+func requestContext(ctx *security.RequestContext) context.Context {
+	if ctx != nil {
+		if c := ctx.GetContext(); c != nil {
+			return c
+		}
+	}
+	return context.Background()
+}
+
 func DeleteSession(ctx *security.RequestContext, request AuthDeleteSessionRequest) (AuthDeleteSessionResponse, error) {
 	if err := common.ValidateStruct(request); err != nil {
 		return AuthDeleteSessionResponse{}, err
 	}
 
-	now := time.Now().Unix()
-	// Clamp TTL: if expires_at is already in the past (clock skew, bad
-	// input), give the entry a token short lifetime rather than failing
-	// silently. 1 minute is enough for the in-flight request to still be
-	// caught by an immediate replay.
-	ttl := time.Until(time.Unix(request.ExpiresAt, 0))
-	if ttl < time.Minute {
-		ttl = time.Minute
+	now := time.Now()
+	// Clamp: if expires_at is already in the past (clock skew, bad input),
+	// keep the row a minute rather than writing one that is already dead, so
+	// an immediate replay of the in-flight request is still caught.
+	expiresAt := time.Unix(request.ExpiresAt, 0)
+	if expiresAt.Before(now.Add(time.Minute)) {
+		expiresAt = now.Add(time.Minute)
 	}
 
+	key := revocationUserKeyPrefix + request.UserId
 	if request.Jti != "" {
-		// Per-jti revocation. Value is presence-only.
-		if err := common.CacheSet(sessionRevocationNamespace,
-			"jti:"+request.Jti, []byte("1"),
-			common.CacheSetWithExpiration(ttl),
-		); err != nil {
-			return AuthDeleteSessionResponse{}, err
-		}
-	} else {
-		// User-wide revocation. Value is the unix-epoch revocation time so
-		// the read path can compare against the token's iat. If the user
-		// already had a recent user-wide revocation, the newer (greater)
-		// value wins automatically — store.WithExpiration replaces the key.
-		if err := common.CacheSet(sessionRevocationNamespace,
-			"user:"+request.UserId, []byte(strconv.FormatInt(now, 10)),
-			common.CacheSetWithExpiration(ttl),
-		); err != nil {
-			return AuthDeleteSessionResponse{}, err
-		}
+		key = revocationJtiKeyPrefix + request.Jti
+	}
+
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return AuthDeleteSessionResponse{}, fmt.Errorf("session revocation: %w", err)
+	}
+	c, cancel := context.WithTimeout(requestContext(ctx), sessionRevocationWriteTimeout)
+	defer cancel()
+
+	// A repeated logout keeps the later revoked_at (every token issued before
+	// it is revoked) and the later expiry.
+	if _, err := dbms.Db.ExecContext(c, `
+		INSERT INTO public.session_revocations (key, revoked_at, expires_at)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (key) DO UPDATE SET
+			revoked_at = GREATEST(session_revocations.revoked_at, EXCLUDED.revoked_at),
+			expires_at = GREATEST(session_revocations.expires_at, EXCLUDED.expires_at)`,
+		key, now.Unix(), expiresAt); err != nil {
+		return AuthDeleteSessionResponse{}, fmt.Errorf("session revocation: recording %s: %w", strings.SplitN(key, ":", 2)[0], err)
+	}
+
+	// Best effort, outside the upsert: SKIP LOCKED so concurrent logouts never
+	// wait on each other's cleanup, and a failure only delays it.
+	if _, err := dbms.Db.ExecContext(c, `
+		DELETE FROM public.session_revocations
+		WHERE key IN (
+			SELECT key FROM public.session_revocations
+			WHERE expires_at < now()
+			LIMIT $1
+			FOR UPDATE SKIP LOCKED)`, sessionRevocationPruneBatch); err != nil {
+		slog.Warn("session revocation: pruning expired rows failed", "error", err)
 	}
 
 	return AuthDeleteSessionResponse{Revoked: true}, nil
@@ -115,23 +144,53 @@ func CheckSession(ctx *security.RequestContext, request AuthCheckSessionRequest)
 		return AuthCheckSessionResponse{}, err
 	}
 
-	// User-wide check first: cheap presence + integer compare. Covers the
-	// NextAuth signOut path (which always writes a user-wide key, never a
-	// jti) so this is the hot path.
-	if raw, ok := common.CacheGet(sessionRevocationNamespace, "user:"+request.UserId); ok {
-		revokedAt, err := strconv.ParseInt(string(raw), 10, 64)
-		if err == nil && revokedAt > request.Iat {
-			return AuthCheckSessionResponse{Revoked: true}, nil
-		}
-	}
-
-	// Per-jti check second. Skipped for pre-jti tokens (empty jti) — those
-	// rely on the user-wide check above.
+	keys := []string{revocationUserKeyPrefix + request.UserId}
 	if request.Jti != "" {
-		if _, ok := common.CacheGet(sessionRevocationNamespace, "jti:"+request.Jti); ok {
-			return AuthCheckSessionResponse{Revoked: true}, nil
-		}
+		keys = append(keys, revocationJtiKeyPrefix+request.Jti)
 	}
 
-	return AuthCheckSessionResponse{Revoked: false}, nil
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return AuthCheckSessionResponse{}, fmt.Errorf("session revocation: %w", err)
+	}
+	c, cancel := context.WithTimeout(requestContext(ctx), sessionRevocationQueryTimeout)
+	defer cancel()
+
+	rows, err := dbms.Db.QueryContext(c, `
+		SELECT key, revoked_at FROM public.session_revocations
+		WHERE key = ANY($1) AND expires_at > now()`, pq.Array(keys))
+	if err != nil {
+		return AuthCheckSessionResponse{}, fmt.Errorf("session revocation: checking: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	found := map[string]int64{}
+	for rows.Next() {
+		var key string
+		var revokedAt int64
+		if err := rows.Scan(&key, &revokedAt); err != nil {
+			return AuthCheckSessionResponse{}, fmt.Errorf("session revocation: checking: %w", err)
+		}
+		found[key] = revokedAt
+	}
+	if err := rows.Err(); err != nil {
+		return AuthCheckSessionResponse{}, fmt.Errorf("session revocation: checking: %w", err)
+	}
+
+	return AuthCheckSessionResponse{Revoked: isRevoked(found, request)}, nil
+}
+
+// isRevoked decides from the live rows found for the request's keys.
+func isRevoked(found map[string]int64, request AuthCheckSessionRequest) bool {
+	// User-wide: every token issued before the logout. A token issued after
+	// it is a fresh login and stays valid.
+	if revokedAt, ok := found[revocationUserKeyPrefix+request.UserId]; ok && revokedAt > request.Iat {
+		return true
+	}
+	if request.Jti != "" {
+		if _, ok := found[revocationJtiKeyPrefix+request.Jti]; ok {
+			return true
+		}
+	}
+	return false
 }

@@ -113,7 +113,10 @@ test.describe("Nubi Gateway Config Tab", () => {
       // The form opens on what the tier currently resolves to, so a blank model
       // here would mean the row's effective mapping never reached the dialog.
       await expect(locators.tierProviderSelect).toHaveText(/\S/);
-      await expect(locators.tierModelInput).toHaveValue(/\S/);
+      // Older builds render the model as a text input, newer ones as a select trigger.
+      const modelTag = await locators.tierModelField.evaluate((el) => el.tagName);
+      if (modelTag === "INPUT") await expect(locators.tierModelField).toHaveValue(/\S/);
+      else await expect(locators.tierModelField).toHaveText(/\S/);
       await expect(locators.tierSaveBtn).toBeVisible();
 
       await locators.tierCancelBtn.click();

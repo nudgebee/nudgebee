@@ -174,6 +174,39 @@ func TestReadGrantMissing(t *testing.T) {
 	assert.Equal(t, "", readGrantMissing(security.WithGrantScopedRun(person), listEvents, "acct-a"))
 }
 
+// The knowledge-graph tools read every account of the tenant (api-server scopes
+// KG reads to the tenant only), so a custom grant reaches them only
+// tenant-wide: kg:Read bound to the run's account does not open them (nor show
+// them to the model), a tenant-wide kg Read or Write grant does, and a built-in
+// role on the account keeps its access.
+func TestKnowledgeGraphToolsNeedATenantWideGrant(t *testing.T) {
+	tenantWide := func(grant string) *security.RequestContext {
+		raw, err := json.Marshal(map[string]any{"TenantId": "t", "UserId": "u", "AccountIds": []string{"acct-a", "acct-b"},
+			"CustomPermissions": map[string]bool{grant: true}})
+		require.NoError(t, err)
+		var sc security.SecurityContext
+		require.NoError(t, json.Unmarshal(raw, &sc))
+		return security.NewRequestContext(t.Context(), &sc, nil, nil, nil)
+	}
+	for _, name := range []string{"kg_search_nodes", "kg_traverse", "kg_get_node"} {
+		t.Run(name, func(t *testing.T) {
+			tool := &namedTool{name: name}
+			for _, grant := range []string{"kg:Read", "kg:Write"} {
+				bound := grantedContext(t, map[string]bool{grant: true})
+				assert.Equal(t, "a tenant-wide kg:Read grant", readGrantMissing(bound, tool, "acct-a"), "%s bound to the account", grant)
+				assert.Empty(t, ToolsForPrompt(bound, "acct-a", []toolcore.NBTool{tool}))
+				assert.Equal(t, "", readGrantMissing(tenantWide(grant), tool, "acct-a"), "tenant-wide %s", grant)
+			}
+			assert.Equal(t, "a tenant-wide kg:Read grant", readGrantMissing(tenantWide("kg:Execute"), tool, "acct-a"))
+			assert.Equal(t, "a tenant-wide kg:Read grant", readGrantMissing(tenantWide("k8s:Read"), tool, "acct-a"))
+			assert.Equal(t, "", readGrantMissing(builtInContext(t, "account_admin"), tool, "acct-a"), "built-in roles unchanged")
+			assert.Equal(t, "", readGrantMissing(builtInContext(t, "account_admin_readonly"), tool, "acct-a"))
+		})
+	}
+	// Other modules keep the bound grant.
+	assert.Equal(t, "", readGrantMissing(grantedContext(t, map[string]bool{"k8s:Read": true}), &kubectlLike{}, "acct-a"))
+}
+
 // The model is shown only the tools a grants-only person may read through; the
 // input list (the account's cached list) is never changed, and a built-in role
 // sees every tool.

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/lib/pq"
 	"golang.org/x/sync/errgroup"
@@ -20,6 +21,10 @@ const (
 	// filterQueryConcurrency caps how many filter queries one request runs at
 	// once, and so how much of the connection pool (20 per pod) it can hold.
 	filterQueryConcurrency = 4
+
+	// maxLabelFilterWindow bounds the time window of label_key and label_value
+	// requests (see validateLabelFilterWindow).
+	maxLabelFilterWindow = 31 * 24 * time.Hour
 )
 
 // SQL query templates for each filter type - WITH COUNT (slower)
@@ -366,7 +371,7 @@ func GetEventFilterValues(ctx *security.RequestContext, req GetEventFilterValues
 			if err != nil {
 				// Log error but don't fail - return empty result
 				ctx.GetLogger().Error("filter query failed", "type", filterType, "error", err)
-				result = &FilterResult{FilterType: filterType, Values: []FilterValueItem{}, Total: 0}
+				result = &FilterResult{FilterType: filterType, Values: []FilterValueItem{}, Total: 0, Error: "Unable to load filter values"}
 			}
 
 			mu.Lock()
@@ -406,10 +411,42 @@ func validateFilterRequest(req GetEventFilterValuesRequest) error {
 		return fmt.Errorf("label_key is required when filter_types includes 'label_value'")
 	}
 
+	if err := validateLabelFilterWindow(req, time.Now()); err != nil {
+		return err
+	}
+
 	if req.TimeColumn != nil && *req.TimeColumn != EventFilterTimeColumnCreatedAt && *req.TimeColumn != EventFilterTimeColumnStartsAt {
 		return fmt.Errorf("invalid time_column: %s", *req.TimeColumn)
 	}
 
+	return nil
+}
+
+// validateLabelFilterWindow requires label_key and label_value requests to name a
+// time window of at most maxLabelFilterWindow. The label queries read the labels
+// jsonb of every event they match, and no index can serve them: the labels GIN
+// index is jsonb_path_ops, which supports neither jsonb_object_keys nor key
+// existence. The window is what keeps them bounded, through
+// events_tenant_cloud_created_idx. Without one, label keys took 17s on dev for one
+// tenant (#43351). No caller in this repo sends either type, so this rejects the
+// request rather than narrowing it to a default window the caller didn't ask for.
+func validateLabelFilterWindow(req GetEventFilterValuesRequest, now time.Time) error {
+	hasLabelFilter := slices.ContainsFunc(req.FilterTypes, func(ft EventFilterType) bool {
+		return ft == EventFilterTypeLabelKey || ft == EventFilterTypeLabelValue
+	})
+	if !hasLabelFilter {
+		return nil
+	}
+	if req.StartTime == nil {
+		return fmt.Errorf("start_time is required when filter_types includes 'label_key' or 'label_value'")
+	}
+	end := now
+	if req.EndTime != nil {
+		end = *req.EndTime
+	}
+	if end.Sub(*req.StartTime) > maxLabelFilterWindow {
+		return fmt.Errorf("the time window for 'label_key' and 'label_value' can be at most %d days", int(maxLabelFilterWindow.Hours()/24))
+	}
 	return nil
 }
 
@@ -436,24 +473,22 @@ func getAccessibleAccountIDs(ctx *security.RequestContext, requestedAccountID *s
 	// is empty for them; without this they'd hit "no accessible accounts found".
 	hasEventsGrant := sc.HasPermission("events", "Read") || sc.HasPermission("events", "Write")
 
-	// If specific account requested, verify access.
+	// If specific account requested, verify access: a built-in role, or an events
+	// grant that is tenant-wide (in-tenant accounts only) or bound to the account.
 	if requestedAccountID != nil && *requestedAccountID != "" {
-		if sc.HasAccountAccess(*requestedAccountID, security.SecurityAccessTypeRead) {
-			return []string{*requestedAccountID}, nil
-		}
-		// The events grant authorizes any account within the caller's tenant.
-		if hasEventsGrant && slices.Contains(sc.GetAccountIds(), *requestedAccountID) {
+		if sc.CanReadAccountData(*requestedAccountID, "events") {
 			return []string{*requestedAccountID}, nil
 		}
 		return nil, fmt.Errorf("access denied to account: %s", *requestedAccountID)
 	}
 
 	// No specific account: aggregate across the accessible accounts. The events
-	// grant reads tenant-wide; otherwise scope to the built-in role's accounts.
+	// grant reads tenant-wide; otherwise scope to the built-in role's accounts
+	// plus the accounts an events grant is bound to.
 	if hasEventsGrant {
 		return sc.GetAccountIds(), nil
 	}
-	return sc.ListAccountIds(), nil
+	return sc.ListAccountIdsWithGrants("events"), nil
 }
 
 // executeFilterQuery executes the appropriate query for the filter type
@@ -478,7 +513,7 @@ func executeFilterQuery(
 		pq.Array(accountIDs),
 		req.StartTime,
 		req.EndTime,
-		limit,
+		limit + 1, // one extra row tells us the limit cut the list short
 	}
 
 	// Select query based on filter type and whether counts are needed
@@ -586,9 +621,20 @@ func executeFilterQuery(
 		return nil, fmt.Errorf("row iteration error: %w", err)
 	}
 
+	values, hasMore := trimFilterValues(values, limit)
 	return &FilterResult{
 		FilterType: filterType,
 		Values:     values,
 		Total:      len(values),
+		HasMore:    hasMore,
 	}, nil
+}
+
+// trimFilterValues cuts values fetched with limit+1 back to limit and reports
+// whether the extra row was there, i.e. whether more values exist.
+func trimFilterValues(values []FilterValueItem, limit int) ([]FilterValueItem, bool) {
+	if len(values) > limit {
+		return values[:limit], true
+	}
+	return values, false
 }

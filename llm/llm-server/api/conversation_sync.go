@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"nudgebee/llm/agents/core"
 	"nudgebee/llm/budget"
@@ -10,7 +12,6 @@ import (
 	"nudgebee/llm/config"
 	"nudgebee/llm/events"
 	"nudgebee/llm/security"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -119,10 +120,7 @@ func checkBudgetAndRestartMessage(dao core.IConversationDao, message core.Conver
 	}
 
 	// Determine module based on session_id
-	module := budget.ModuleUserInvestigation
-	if strings.HasPrefix(conversation.SessionID, events.SessionIdPrefixEvent) {
-		module = budget.ModuleInvestigation
-	}
+	module := budget.ModuleForSession(conversation.SessionID)
 
 	// Check budget limits before restarting
 	budgetExceeded, budgetErrorMsg := budget.CheckBudgetLimitsForReply(conversation.TenantID.String(), message.AccountID.String(), module, logger)
@@ -149,11 +147,31 @@ func checkBudgetAndRestartMessage(dao core.IConversationDao, message core.Conver
 		return nil, false
 	}
 
-	logger.Info("sync: budget check passed, restarting conversation message")
+	// A message whose run takes its server down is orphaned again on every restart, and each restart kills the
+	// other work on whichever pod picks it up. Counted only here, once every reason to wait has passed.
+	restarts, err := dao.CountMessageRestart(message.ID.String())
+	if err != nil {
+		logger.Warn("sync: could not count the restart, leaving the message for the next sweep", "error", err)
+		return nil, false
+	}
+	if restarts > maxMessageRestarts {
+		logger.Warn("sync: message already restarted too many times, marking conversation as failed instead of restarting",
+			"restarts", restarts-1)
+		_ = dao.UpdateConversationMessage(message.ID.String(), restartLimitNote, core.ConversationStatusFailed)
+		_ = dao.UpdateConversationStatus(conversation.ID.String(), core.ConversationStatusFailed)
+		return nil, false
+	}
+
+	logger.Info("sync: budget check passed, restarting conversation message", "restart", restarts)
 	return ctx, true
 }
 
 const recoveryAccessDeniedNote = "Could not confirm your access to this account, so this answer was not resumed."
+
+// maxMessageRestarts is how many times recovery restarts one message before failing it.
+const maxMessageRestarts = 3
+
+const restartLimitNote = "This answer was stopped: the server restarted while working on it several times. Please ask again."
 
 func syncDeadWorkerMessages() error {
 	dao := core.GetConversationDao()
@@ -170,8 +188,22 @@ func syncDeadWorkerMessages() error {
 	})
 
 	slog.Info("sync: restarting conversation messages for dead workers", "count", len(messages))
+	reapRunsBeforeRestart(messages)
 	restartMessages(dao, messages)
 	return nil
+}
+
+// reapRunsBeforeRestart marks Unknown the runs whose claimer is gone before its turns are re-run, so a restarted
+// turn reads "outcome unknown" and does not act on "running now" (#42888). Listed first, reaped second: a worker
+// row removed between the two reads only enlarges what is reaped, never what is restarted. A failed reap still
+// restarts: the run reaper's next tick catches it.
+func reapRunsBeforeRestart(messages []core.ConversationMessage) {
+	if len(messages) == 0 {
+		return
+	}
+	if err := reapRemediationRuns(); err != nil {
+		slog.Error("sync: runs of dead workers not reaped before restart", "error", err)
+	}
 }
 
 // syncOwnOrphanMessages restarts the in-progress messages this worker owns. It runs
@@ -198,6 +230,11 @@ func syncOwnOrphanMessages() error {
 		return isOwnOrphanRecoverable(message, cutoff)
 	})
 
+	// Every boot reaps the runs this process claimed before it restarted (#42888), whether or not a turn was
+	// orphaned with them: a run from the panel or Slack has no turn, and the leader's reaper only knows its own name.
+	if err := reapRemediationRuns(); err != nil {
+		slog.Error("sync: own runs not reaped at boot", "error", err)
+	}
 	if len(messages) == 0 {
 		return nil
 	}
@@ -440,6 +477,28 @@ func syncStuckEventAnalyses() error {
 			continue
 		}
 
+		// A conversation that recovery stopped restarting because its run kept taking its server down (#43430) is not
+		// re-run here: a fresh run would start the same crash loop with a new restart count.
+		if conv.Status == core.ConversationStatusFailed {
+			hit, hitErr := conversationHitRestartLimit(dbManager, conv.ID.String())
+			if hitErr != nil {
+				slog.Error("sync: could not check the conversation's restart count, leaving the analysis for the next sweep", "error", hitErr, "event_id", a.EventId)
+				continue
+			}
+			if hit {
+				slog.Warn("sync: marking event analysis as failed — its conversation was restarted too many times",
+					"event_id", a.EventId, "session", parentSessionId)
+				failCtx := security.NewRequestContextForTenantAccountAdmin(tenantId, security.GetSystemUserId(), []string{a.AccountId})
+				failResp, terminal, failErr := failAbandonedEventAnalysis(failCtx, a, dbManager, abandonReasonRestartLimit)
+				if failErr != nil {
+					slog.Error("sync: failed to mark restart-limited analysis as failed", "error", failErr, "event_id", a.EventId)
+				} else if terminal {
+					publishAnalysisCompletedTerminal(context.WithoutCancel(failCtx.GetContext()), a.AccountId, a.EventId, failResp, failResp.Status)
+				}
+				continue
+			}
+		}
+
 		// If the analysis has been IN_PROGRESS for too long without a running or completed conversation,
 		// mark it as FAILED to stop the infinite retry loop.
 		// If the conversation reached COMPLETED, do not abandon it solely because of event-row age —
@@ -520,9 +579,26 @@ func syncStuckEventAnalyses() error {
 }
 
 const (
-	abandonReasonStuck   = "recovery abandoned: analysis stuck for over 24 hours"
-	abandonReasonStopped = "stopped before it finished: the investigation was ended (an approval or question went unanswered, or someone stopped it)"
+	abandonReasonRestartLimit = "stopped: the server restarted while working on this investigation several times"
+	abandonReasonStuck        = "recovery abandoned: analysis stuck for over 24 hours"
+	abandonReasonStopped      = "stopped before it finished: the investigation was ended (an approval or question went unanswered, or someone stopped it)"
 )
+
+// conversationHitRestartLimit reports whether recovery stopped restarting the conversation's latest message because
+// its run kept taking its server down (checkBudgetAndRestartMessage). Only the latest message counts: the remediation
+// loop keeps one conversation per alert, and an earlier run's capped message says nothing about this one.
+func conversationHitRestartLimit(db *common.DatabaseManager, conversationID string) (bool, error) {
+	var hit bool
+	err := db.Db.Get(&hit, `SELECT COALESCE((metadata->>'recovery_restarts')::int, 0) > $2
+		FROM llm_conversation_messages WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT 1`, conversationID, maxMessageRestarts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("sync: read restart count: %w", err)
+	}
+	return hit, nil
+}
 
 // abandonReason says why an abandoned analysis failed. A TERMINATED
 // conversation was ended on purpose (Stop, or the waiting-expiry job), not
@@ -568,7 +644,7 @@ func syncPendingEventAnalysisTerminals(ctx *security.RequestContext, db *common.
 	ids := make([]string, 0)
 	seen := make(map[string]bool)
 	for page := 0; page < 100; page++ {
-		batch, next, err := common.ScanPendingTokenEvents(scanCtx, pendingAnalysisScan.cursor)
+		batch, next, err := events.ScanPendingTokenEvents(scanCtx, pendingAnalysisScan.cursor)
 		if err != nil {
 			ctx.GetLogger().Warn("sync: unable to enumerate pending investigation tokens", "error", err)
 			break
@@ -600,6 +676,10 @@ func reconcilePendingEventAnalysisTerminal(ctx *security.RequestContext, db *com
 	}
 	if response, terminal := getConfirmedTerminalAnalysis(ctx, EventAnalysisRequest{EventId: eventID, AccountId: accountID}, db); terminal {
 		publish(context.WithoutCancel(ctx.GetContext()), accountID, eventID, response, response.Status)
+		return
+	}
+	if err := events.RefreshPendingTokens(ctx.GetContext(), eventID); err != nil {
+		ctx.GetLogger().Warn("sync: unable to keep pending investigation tokens alive", "event_id", eventID, "error", err)
 	}
 }
 

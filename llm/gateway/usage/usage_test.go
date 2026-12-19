@@ -324,3 +324,35 @@ func TestRollUp_OneRowPerModel(t *testing.T) {
 	assert.Equal(t, map[string]int64{"vllm": 577, "openai": 73, "anthropic": 10}, providers)
 	assert.Equal(t, int64(660), m.Totals.TotalRequests)
 }
+
+// #40446: $0 requests with tokens roll up as unpriced per model, so the Models tab can say
+// "No price" instead of a free-looking $0.000; a priced model reports none.
+func TestRollUp_CountsUnpricedRequests(t *testing.T) {
+	m := &Metrics{Breakdowns: map[string][]GroupRow{}}
+	rollUp(m, []pmRow{
+		{Provider: "vllm", Model: "Qwen/Qwen3.6-35B-A3B-FP8", Requests: 229, Input: 3_100_000, Output: 351_200, Unpriced: 229},
+		{Provider: "openai", Model: "Qwen/Qwen3.6-35B-A3B-FP8", Requests: 3, Unpriced: 0},
+		{Provider: "googleai", Model: "gemini-3.8-flash", Requests: 9, Input: 57_700, Output: 7_000, Cost: 0.07},
+	})
+
+	unpriced := map[string]int64{}
+	for _, g := range m.Breakdowns["model"] {
+		unpriced[g.Key] = g.UnpricedRequests
+	}
+	assert.Equal(t, map[string]int64{"Qwen/Qwen3.6-35B-A3B-FP8": 229, "gemini-3.8-flash": 0}, unpriced)
+}
+
+// Each time-series point carries the input/output split, and the two add up to Tokens (#40390).
+func TestFoldTimeSeries_SplitsTokens(t *testing.T) {
+	d1 := time.Date(2026, 10, 7, 0, 0, 0, 0, time.UTC)
+	d2 := d1.AddDate(0, 0, 1)
+	out := foldTimeSeries([]tsRow{
+		{Bucket: d1, Requests: 40, Input: 352_200, Output: 29_127, Cost: 1.5},
+		{Bucket: d2, Requests: 3, Input: 900, Output: 100, Cost: 0.01},
+	})
+
+	assert.Equal(t, []TimeSeriesRow{
+		{Bucket: d1, Key: "overall", CostUsd: 1.5, Requests: 40, Tokens: 381_327, InputTokens: 352_200, OutputTokens: 29_127},
+		{Bucket: d2, Key: "overall", CostUsd: 0.01, Requests: 3, Tokens: 1_000, InputTokens: 900, OutputTokens: 100},
+	}, out)
+}

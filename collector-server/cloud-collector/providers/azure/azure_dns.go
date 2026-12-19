@@ -227,12 +227,14 @@ func (s *dnsService) GetRecommendations(ctx providers.CloudProviderContext, acco
 		if err != nil {
 			// Log the error but continue to the next resource
 			ctx.GetLogger().Error("failed to parse DNS Zone ID, skipping recommendations for resource", "resourceId", resource.Id, "error", err)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to parse DNS Zone ID, skipping recommendations for resource")
 			continue
 		}
 
 		recordSetClient, err := armdns.NewRecordSetsClient(subscriptionID, cred, getAzureAuditOpts(ctx))
 		if err != nil {
 			ctx.GetLogger().Error("failed to create record set client, skipping recommendations for resource", "resourceId", resource.Id, "error", err)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to create record set client, skipping recommendations for resource")
 			continue
 		}
 

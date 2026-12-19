@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"nudgebee/services/query"
+	"nudgebee/services/security"
 	"strconv"
 	"strings"
 	"testing"
@@ -156,6 +157,7 @@ func TestValidateReferencedLabelValues(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "zzzzzz")
 		assert.Contains(t, err.Error(), "verify the value")
+		assert.Contains(t, err.Error(), "values found: dev, prod", "nothing is close, so the values that do exist are listed")
 		assert.NotContains(t, err.Error(), "logs_list_label_values") // don't name a tool the caller may lack
 	})
 
@@ -195,6 +197,103 @@ func TestValidateReferencedLabelValues(t *testing.T) {
 		wantStart := int64(endTime - valueValidationLookback*1000)
 		assert.Equal(t, wantStart, src.lastValuesReq.StartTime)
 	})
+}
+
+// scopedFakeLabelSource answers a value lookup that carries CurrentFilters from
+// scopedValues, the way Loki answers one with a stream selector.
+type scopedFakeLabelSource struct {
+	*fakeLabelSource
+	scopedValues map[string][]string
+}
+
+func (f *scopedFakeLabelSource) LabelValuesApplyCurrentFilters() {}
+
+func (f *scopedFakeLabelSource) QueryLabelValues(ctx *security.RequestContext, req FetchLogLabelValuesRequest) ([]OutputLogLabelValue, error) {
+	if len(req.CurrentFilters) == 0 {
+		return f.fakeLabelSource.QueryLabelValues(ctx, req)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.valuesReqs = append(f.valuesReqs, req)
+	out := []OutputLogLabelValue{}
+	for _, v := range f.scopedValues[req.LabelName] {
+		out = append(out, OutputLogLabelValue{Value: v})
+	}
+	return out, nil
+}
+
+// An investigation that filters namespace=demo, pod=<wrong> needs the pods of demo, not
+// every pod in the cluster: without them it went to Loki's /series API directly.
+func TestValidateReferencedLabelValues_ScopedByOtherExactFilters(t *testing.T) {
+	ctx := mockRequestContext()
+	logReq := FetchLogRequest{AccountId: "acct", StartTime: 1000, EndTime: 2000}
+
+	t.Run("lists the values found alongside the other filters", func(t *testing.T) {
+		src := &scopedFakeLabelSource{
+			fakeLabelSource: &fakeLabelSource{labelValues: map[string][]string{
+				"namespace": {"demo", "prod"},
+				"pod":       {"billing-1", "checkout-7d9f", "frontend-55c"},
+			}},
+			scopedValues: map[string][]string{"namespace": {"demo"}, "pod": {"checkout-7d9f", "frontend-55c"}},
+		}
+		err := validateReferencedLabelValues(ctx, src, logReq, map[string][]whereFieldValue{
+			"namespace": eqVals("demo"),
+			"pod":       eqVals("zzzzzz"),
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "values found: checkout-7d9f, frontend-55c")
+		assert.NotContains(t, err.Error(), "billing-1", "a pod from another namespace is not an answer")
+		assert.Contains(t, err.Error(), "found together with the query's other filters", "the list must not read as every pod")
+
+		var podReq FetchLogLabelValuesRequest
+		for _, r := range src.valuesReqs {
+			if r.LabelName == "pod" {
+				podReq = r
+			}
+		}
+		assert.Equal(t, map[string]string{"namespace": "demo"}, podReq.CurrentFilters)
+	})
+
+	t.Run("an empty scoped lookup is retried unscoped", func(t *testing.T) {
+		// Both filters are wrong, so each scoped lookup is empty; the typo must still be named.
+		src := &scopedFakeLabelSource{
+			fakeLabelSource: &fakeLabelSource{labelValues: map[string][]string{
+				"namespace": {"demo", "prod"},
+				"pod":       {"checkout-7d9f"},
+			}},
+		}
+		err := validateReferencedLabelValues(ctx, src, logReq, map[string][]whereFieldValue{
+			"namespace": eqVals("demoo"),
+			"pod":       eqVals("zzzzzz"),
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `"demoo"`)
+		assert.Contains(t, err.Error(), "demo")
+	})
+
+	t.Run("a source that cannot scope is never sent filters", func(t *testing.T) {
+		src := &fakeLabelSource{labelValues: map[string][]string{"namespace": {"demo"}, "pod": {"checkout-7d9f"}}}
+		_ = validateReferencedLabelValues(ctx, src, logReq, map[string][]whereFieldValue{
+			"namespace": eqVals("demo"),
+			"pod":       eqVals("zzzzzz"),
+		})
+		for _, r := range src.valuesReqs {
+			assert.Empty(t, r.CurrentFilters)
+		}
+	})
+}
+
+func TestKnownValuesSample(t *testing.T) {
+	assert.Equal(t, "", knownValuesSample(nil))
+	assert.Equal(t, " (values found: a, b)", knownValuesSample([]string{"b", "a"}))
+
+	many := make([]string, 0, 25)
+	for i := 0; i < 25; i++ {
+		many = append(many, fmt.Sprintf("v%02d", i))
+	}
+	got := knownValuesSample(many)
+	assert.True(t, strings.HasPrefix(got, " (25 values found, e.g. v00, v01"), got)
+	assert.NotContains(t, got, "v20", "capped at 20")
 }
 
 // TestValidateReferencedLabelValues_MultipleWrongLabelsAreDeterministic guards the

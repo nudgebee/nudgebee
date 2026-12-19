@@ -150,6 +150,13 @@ func resumeFollowupLocked(ctx *security.RequestContext, req NBAgentRequest) (NBA
 	if !agentBelongsToAccount(agent, req.AccountId) {
 		return NBAgentResponse{}, fmt.Errorf("resume_v2: agent %s not found", req.AgentId)
 	}
+	// Cross-conversation guard, as in HandleFollowupDismiss: the caller was
+	// checked on req.ConversationId (its account, visibility and run policy),
+	// so the agent answered must be one of that conversation's, not another
+	// conversation's of the same account.
+	if agent.ConversationID.String() != req.ConversationId {
+		return NBAgentResponse{}, fmt.Errorf("resume_v2: agent %s not found", req.AgentId)
+	}
 
 	// If the loaded agent's implementation isn't registered — the case for
 	// sub-agents constructed on-the-fly by tool wrappers (delegate_agent's
@@ -744,6 +751,12 @@ func finalizeCompletedConversation(ctx *security.RequestContext, req NBAgentRequ
 	if err := GetConversationDao().UpdateConversationStatus(req.ConversationId, ConversationStatusCompleted); err != nil {
 		ctx.GetLogger().Warn("resume_v2: failed to mark conversation complete", "error", err)
 	}
+	// req.MessageId is the turn's own message: resumeFollowupLocked points it at the agent's generation message.
+	savedStatus := resp.Status
+	if savedStatus == "" {
+		savedStatus = ConversationStatusCompleted
+	}
+	runAfterAnswerSaved(ctx, req, savedStatus)
 
 	if resp.AgentName == llmruntime.ToolLlm {
 		return

@@ -202,7 +202,9 @@ func toolCreateTool(c *gin.Context, context *security.RequestContext, payload ma
 		return
 	}
 
-	resp, err := core.CreateCustomTool(context, request.AccountId, core.ToolDto{
+	// Container tools are deprecated: after its checks, CreateCustomTool
+	// refuses every new tool, so this only reports why.
+	_, err = core.CreateCustomTool(context, request.AccountId, core.ToolDto{
 		Name:         request.Tool.Name,
 		Description:  request.Tool.Description,
 		Config:       config,
@@ -215,12 +217,7 @@ func toolCreateTool(c *gin.Context, context *security.RequestContext, payload ma
 		Visibility:   request.Tool.Visibility,
 		AccountIds:   request.Tool.AccountIds,
 	})
-	if err != nil {
-		c.JSON(serviceErrorStatus(err), BuildApiResponse(nil, []error{toApiError(err)}))
-		return
-	}
-
-	c.JSON(200, BuildApiResponse(resp, nil))
+	c.JSON(serviceErrorStatus(err), BuildApiResponse(nil, []error{toApiError(err)}))
 }
 
 func toolDeleteTool(c *gin.Context, context *security.RequestContext, payload map[string]any) {

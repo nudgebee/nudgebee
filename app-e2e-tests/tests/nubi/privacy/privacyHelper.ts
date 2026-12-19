@@ -4,6 +4,7 @@ import { LoginPage } from "../../../pages/LoginPage";
 import { NubiLocators } from "../nubiLocators";
 import { PrivacyLocators } from "./privacyLocators";
 import { waitForGraphQLAndValidate } from "../../utils/GraphQLNetworkWatcher";
+import { openBCortexMemory } from "../memoryUi";
 
 // app/src/api1/memory/index.ts wraps every layer call as Memory_<action>, and
 // the consent toggles ride the generic get/upsert pair rather than an endpoint
@@ -32,11 +33,10 @@ export async function waitForPrivacyLoaded(locators: PrivacyLocators): Promise<v
 export async function openPrivacyTab(page: Page): Promise<PrivacyLocators> {
   const loginPage = new LoginPage(page);
   const nubi = new NubiLocators(page);
-  const locators = new PrivacyLocators(page);
 
   await loginPage.doFullLogin();
   await nubi.openPanel();
-  await nubi.bcortexBtn.click();
+  const locators = new PrivacyLocators(page, await openBCortexMemory(page));
   await locators.privacyTab.waitFor({ state: "visible", timeout: 20000 });
   await locators.privacyTab.click();
 
@@ -58,7 +58,7 @@ export async function openPrivacyTab(page: Page): Promise<PrivacyLocators> {
 // unique to this tab, so a matching string on the tab being switched to cannot
 // keep it from ever detaching.
 export async function remountPrivacyTab(page: Page, locators: PrivacyLocators, testName: string): Promise<void> {
-  await locators.patternsTab.click();
+  await (locators.ui === "v2" ? locators.memoriesTab : locators.patternsTab).click();
   await locators.masterRow.waitFor({ state: "detached", timeout: 20000 });
 
   // Asserting the consent read actually left the browser is what makes the
@@ -89,7 +89,7 @@ export async function setLayerEnabled(
   testName: string
 ): Promise<void> {
   await expect(toggle).toBeEnabled({ timeout: 15000 });
-  const expectedToast = enabled ? "Layer enabled" : "Layer disabled";
+  const expectedToast = enabled ? locators.toastOn : locators.toastOff;
   await waitForGraphQLAndValidate(
     page,
     async () => {

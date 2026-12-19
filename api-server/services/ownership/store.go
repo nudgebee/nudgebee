@@ -352,15 +352,12 @@ func loadWorkloadMetas(d *sqlx.DB, tenantId string, ids []string) (map[string]wo
 	if len(ids) == 0 {
 		return out, nil
 	}
-	query, args, err := sqlx.In(`
+	// Casts the array, not the column, so idx_k8s_workloads_tenant_cloud_resource is usable.
+	rows, err := d.Queryx(`
 		SELECT cloud_resource_id::text AS id, cloud_account_id::text AS account, namespace, name, labels
 		FROM k8s_workloads
-		WHERE tenant_id = ?::uuid AND is_active AND cloud_resource_id::text IN (?)`, tenantId, ids)
-	if err != nil {
-		return out, err
-	}
-	query = d.Rebind(query)
-	rows, err := d.Queryx(query, args...)
+		WHERE tenant_id = $1::uuid AND is_active AND cloud_resource_id = ANY($2::uuid[])`,
+		tenantId, pq.Array(ids))
 	if err != nil {
 		return out, err
 	}

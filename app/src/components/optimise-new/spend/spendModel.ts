@@ -2,12 +2,26 @@ import type { SpendAnomalyMarker } from '@api1/spend-anomaly';
 import { primarySpendWindow, spendWindowsByAccount, type DailySpend, type SpendService, type SpendWindow } from '@api1/spend-windows';
 import { CATEGORY_LABELS } from '../utils';
 
+export const isK8s = (provider: string) => !['aws', 'amazon', 'azure', 'microsoft', 'gcp', 'google'].includes((provider || '').toLowerCase());
+
+/** The name the screen shows for a service. A cluster's spend is node cost, stored with no service tag. */
+export const serviceLabel = (service: string, provider: string) => (service === 'Untagged' && isK8s(provider) ? 'Node cost' : service);
+
 /** "$6,512", "₹4,056.7k": whole units below 100k, thousands above. */
 export function formatMoney(value: number, symbol: string): string {
   const sign = value < 0 ? '-' : '';
   const abs = Math.abs(value);
   if (abs >= 100000) return `${sign}${symbol}${(abs / 1000).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}k`;
   return `${sign}${symbol}${Math.round(abs).toLocaleString('en-US')}`;
+}
+
+/** Changes past this read as ">999%": against a near-zero baseline the exact figure means nothing. */
+export const CHANGE_PCT_CAP = 999;
+
+/** A change's size without its sign, "47.8%", or ">999%" past the cap. */
+export function formatChangePct(pct: number, format: (abs: number) => string | number = (abs) => abs.toFixed(1)): string {
+  const abs = Math.abs(pct);
+  return abs > CHANGE_PCT_CAP ? `>${CHANGE_PCT_CAP}%` : `${format(abs)}%`;
 }
 
 export interface SavingsRow {
@@ -286,12 +300,14 @@ export function sortTableRows(rows: TableRow[], sort: { key: TableSortKey; order
   });
 }
 
-/** Whether a row matches the search: its account name or one of its top services. */
+/** Whether a row matches the search: its account name or one of its top services, by the names the screen shows. */
 export function matchesSearch(row: TableRow, query: string, services: SpendService[]): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   if (row.name.toLowerCase().includes(q)) return true;
-  return services.some((s) => s.accountId === row.accountId && (s.currency || 'USD') === row.currency && s.service.toLowerCase().includes(q));
+  return services.some(
+    (s) => s.accountId === row.accountId && (s.currency || 'USD') === row.currency && serviceLabel(s.service, row.provider).toLowerCase().includes(q)
+  );
 }
 
 // ─── Spend anomalies ───────────────────────────────────────────────────────

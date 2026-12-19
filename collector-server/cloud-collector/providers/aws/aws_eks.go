@@ -73,6 +73,7 @@ func (a *amazonEks) GetResources(ctx providers.CloudProviderContext, account pro
 			})
 			if err != nil {
 				ctx.GetLogger().Error("failed to fetch eks cluster details", "error", err, "clusterName", clusterName, "accountNumber", account.AccountNumber, "region", regionName)
+				providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to fetch eks cluster details")
 				continue
 			}
 

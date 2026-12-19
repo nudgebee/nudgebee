@@ -79,7 +79,7 @@ func reasonOf(err error) string {
 func TestBoundAutomationRefusedWithoutARunGate(t *testing.T) {
 	s := &Service{store: &MockWorkflowStore{}, taskRegistry: tasks.NewInitializedTaskRegistry()}
 	ctx := security.NewRequestContextForTenantAccountAdmin("t1", "u1", []string{"acct"})
-	_, err := s.runWorkflow(ctx, "acct", "wf-bound", boundAutomation(), nil, model.WorkflowTriggerManual, map[string]any{})
+	_, err := s.runWorkflow(ctx, "acct", "wf-bound", boundAutomation(), nil, model.WorkflowTriggerManual, map[string]any{}, "")
 	require.Error(t, err)
 	assert.Equal(t, "bound_automation", reasonOf(err))
 }
@@ -90,7 +90,7 @@ func TestBoundAutomationAsksTheRunGate(t *testing.T) {
 	s := &Service{store: &MockWorkflowStore{}, taskRegistry: tasks.NewInitializedTaskRegistry()}
 	s.SetRunGate(gate)
 	ctx := security.NewRequestContextForTenantAccountAdmin("t1", "u1", []string{"acct"})
-	_, err := s.runWorkflow(ctx, "acct", "wf-bound", boundAutomation(), nil, model.WorkflowTriggerManual, map[string]any{})
+	_, err := s.runWorkflow(ctx, "acct", "wf-bound", boundAutomation(), nil, model.WorkflowTriggerManual, map[string]any{}, "")
 	require.ErrorContains(t, err, "refused by the gate")
 	assert.Equal(t, 1, gate.calls)
 }
@@ -139,7 +139,7 @@ func TestBoundTriggerStartedByHandAsksTheGateAndRunsAsTheOwner(t *testing.T) {
 		}).Return(&MockWorkflowRun{}, nil).Once()
 
 	ctx := security.NewRequestContextForTenantAccountAdmin("test-tenant", "person", []string{"test-account"})
-	runID, err := service.runWorkflow(ctx, "test-account", "wf-trigger", boundTrigger(), nil, model.WorkflowTriggerManual, map[string]any{})
+	runID, err := service.runWorkflow(ctx, "test-account", "wf-trigger", boundTrigger(), nil, model.WorkflowTriggerManual, map[string]any{}, "")
 	require.NoError(t, err)
 	assert.Equal(t, 1, gate.triggerCalls)
 	assert.Equal(t, 0, gate.calls, "a trigger is not an automation")
@@ -161,7 +161,7 @@ func TestBoundTriggerKeepsTheRequesterWithoutRunAsOwner(t *testing.T) {
 		Run(func(args mock.Arguments) { ran = args.Get(3).(*model.Workflow) }).Return(&MockWorkflowRun{}, nil).Once()
 
 	ctx := security.NewRequestContextForTenantAccountAdmin("test-tenant", "person", []string{"test-account"})
-	_, err := service.runWorkflow(ctx, "test-account", "wf-trigger", boundTrigger(), nil, model.WorkflowTriggerManual, map[string]any{})
+	_, err := service.runWorkflow(ctx, "test-account", "wf-trigger", boundTrigger(), nil, model.WorkflowTriggerManual, map[string]any{}, "")
 	require.NoError(t, err)
 	assert.Equal(t, "person", ran.PrincipalUserID)
 	assert.False(t, ran.RestrictToAccountConfigs, "a tenant admin's own run keeps tenant-wide configs")
@@ -174,7 +174,7 @@ func TestBoundTriggerGateRefusalAndOtherStarts(t *testing.T) {
 	service, _, _, _ := newExecuteTestService()
 	gate := &fakeRunGate{err: errors.New("refused by the gate")}
 	service.SetRunGate(gate)
-	_, err := service.runWorkflow(ctx, "test-account", "wf-trigger", boundTrigger(), nil, model.WorkflowTriggerManual, map[string]any{})
+	_, err := service.runWorkflow(ctx, "test-account", "wf-trigger", boundTrigger(), nil, model.WorkflowTriggerManual, map[string]any{}, "")
 	require.ErrorContains(t, err, "refused by the gate")
 
 	for _, trig := range []model.WorkflowTrigger{model.WorkflowTriggerEvent, model.WorkflowTriggerSchedule} {
@@ -182,7 +182,7 @@ func TestBoundTriggerGateRefusalAndOtherStarts(t *testing.T) {
 		gate := &fakeRunGate{err: errors.New("must not be asked")}
 		service.SetRunGate(gate)
 		mockTemporal.On("ExecuteWorkflow", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&MockWorkflowRun{}, nil).Once()
-		_, err := service.runWorkflow(ctx, "test-account", "wf-trigger", boundTrigger(), nil, trig, map[string]any{})
+		_, err := service.runWorkflow(ctx, "test-account", "wf-trigger", boundTrigger(), nil, trig, map[string]any{}, "")
 		require.NoError(t, err, string(trig))
 		assert.Equal(t, 0, gate.triggerCalls, string(trig))
 	}
@@ -197,7 +197,7 @@ func TestBoundTriggerNotStartedIsReported(t *testing.T) {
 		Return(nil, errors.New("temporal unavailable")).Once()
 
 	ctx := security.NewRequestContextForTenantAccountAdmin("test-tenant", "person", []string{"test-account"})
-	_, err := service.runWorkflow(ctx, "test-account", "wf-trigger", boundTrigger(), nil, model.WorkflowTriggerManual, map[string]any{})
+	_, err := service.runWorkflow(ctx, "test-account", "wf-trigger", boundTrigger(), nil, model.WorkflowTriggerManual, map[string]any{}, "")
 	require.ErrorContains(t, err, "temporal unavailable")
 	require.ErrorContains(t, cause, "temporal unavailable")
 }

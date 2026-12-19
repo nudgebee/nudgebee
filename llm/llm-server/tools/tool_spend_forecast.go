@@ -7,6 +7,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
@@ -43,6 +44,7 @@ func (t SpendForecastTool) Description() string {
 	return "This month's cloud spend so far, the same days last month, last month's total, the daily run rate and the projected month-end, " +
 		"from the same figures the app's spend screens show. Use for 'what will the bill be this month?', 'are we on track?', " +
 		"'which accounts went up most this month?' (scope=all_accounts) and 'top services this month' or 'which services grew most?' (by_service=true). " +
+		"For a past calendar month ('what did we spend in October?') pass month; for year to date pass with_ytd. " +
 		"Returns one row per account and billing currency, each with data_through (the last day whose billing is final)."
 }
 
@@ -59,7 +61,16 @@ func (t SpendForecastTool) InputSchema() core.ToolSchema {
 			"by_service": {
 				Type: core.ToolSchemaTypeBoolean,
 				Description: "true: each account's top 5 services this month by spend and its 5 biggest changes against the same days last month, " +
-					"plus movers, the 5 biggest changes per currency across the accounts read, instead of account totals.",
+					"plus movers, the 5 biggest changes per currency across the accounts read, and account_totals, each account's own figures.",
+			},
+			"month": {
+				Type: core.ToolSchemaTypeString,
+				Description: "A calendar month, YYYY-MM (for example 2026-10), as the FinOps tab's month picker reads it: that month's spend through its last final day, " +
+					"against the month before. Omit for this month.",
+			},
+			"with_ytd": {
+				Type:        core.ToolSchemaTypeBoolean,
+				Description: "true: add ytd_spend, spend from 1 January through the month read, per account (and per currency in totals).",
 			},
 		},
 		Required: []string{},
@@ -84,6 +95,14 @@ func (t SpendForecastTool) Call(nbCtx core.NbToolContext, input core.NBToolCallR
 		return spendForecastError(fmt.Sprintf("scope must be %q or %q", spendForecastScopeAccount, spendForecastScopeAllAccounts)), nil
 	}
 	byService, _ := input.Arguments["by_service"].(bool)
+	withYTD, _ := input.Arguments["with_ytd"].(bool)
+	month, monthErr := finopsMonth(input.Arguments)
+	if monthErr != "" {
+		return spendForecastError(monthErr), nil
+	}
+	if month == time.Now().UTC().Format("2006-01") {
+		month = ""
+	}
 
 	note := ""
 	if scope == spendForecastScopeAllAccounts {
@@ -100,68 +119,108 @@ func (t SpendForecastTool) Call(nbCtx core.NbToolContext, input core.NBToolCallR
 		}
 	}
 	accountID := ""
+	names := map[string]string{}
+	var accountIDs []string
 	if scope == spendForecastScopeAccount {
 		accountID = nbCtx.DataAccountID()
 		if accountID == "" {
 			return spendForecastError("no account to read: this conversation has no account; pass scope=all_accounts or a target"), nil
 		}
+		accountIDs = []string{accountID}
+	} else {
+		// The tab lists active accounts; a disabled one keeps its old billing rows.
+		accounts, err := finopsAccounts(nbCtx, "")
+		if err != nil {
+			return spendForecastError(fmt.Sprintf("could not read the accounts: %s", err.Error())), nil
+		}
+		if len(accounts) == 0 {
+			return spendForecastError("the user can read no active account"), nil
+		}
+		for _, a := range accounts {
+			names[a.ID] = a.Name
+		}
+		accountIDs = finopsAccountIDs(accounts)
 	}
 
-	data, err := doRPCQueryRequest(nbCtx, "spend_windows_v2", spendForecastQuery(accountID, byService))
-	if err != nil {
-		if nbCtx.Ctx != nil {
-			nbCtx.Ctx.GetLogger().Warn("spend_forecast: spend_windows_v2 query failed", "error", err, "scope", scope)
+	withYearToDate := withYTD || accountID != ""
+	rows, hasMore, readErr := spendForecastRead(nbCtx, spendForecastQuery(accountIDs, byService, month, withYearToDate), scope)
+	if readErr != "" {
+		return spendForecastError(readErr), nil
+	}
+	// accountRows are each account's own figures. By service they are a second
+	// read at account grain, so an answer quotes the account's projection and
+	// last month instead of adding up its services or borrowing one's change.
+	accountRows := rows
+	if byService {
+		var accountHasMore bool
+		accountRows, accountHasMore, readErr = spendForecastRead(nbCtx, spendForecastQuery(accountIDs, false, month, withYearToDate), scope)
+		if readErr != "" {
+			return spendForecastError(readErr), nil
 		}
-		return spendForecastError(fmt.Sprintf("could not read spend: %s. If it says the user lacks permission, tell the user that spend needs the Spend permission.", err.Error())), nil
-	}
-	var parsed struct {
-		Rows    []map[string]any `json:"rows"`
-		HasMore bool             `json:"has_more"`
-	}
-	if err := json.Unmarshal([]byte(data), &parsed); err != nil {
-		return spendForecastError(fmt.Sprintf("could not read spend: unexpected response: %s", err.Error())), nil
+		hasMore = hasMore || accountHasMore
 	}
 
 	out := spendForecastResult{
 		Scope:        scope,
 		Grain:        "account",
-		Rows:         make([]map[string]any, 0, len(parsed.Rows)),
+		Rows:         make([]map[string]any, 0, len(rows)),
 		AccountsRead: []spendForecastAccount{},
 		Note:         note + spendForecastNote,
 		Account:      accountID,
 	}
-	if parsed.HasMore {
-		out.Note += " The list was cut at " + fmt.Sprint(len(parsed.Rows)) + " rows and is not complete, and neither are the totals or movers: name the accounts you need with target, or drop by_service."
+	if hasMore {
+		out.Note += " The list was cut at " + fmt.Sprint(len(rows)) + " rows and is not complete, and neither are the totals or movers: name the accounts you need with target, or drop by_service."
 	}
 	if byService {
 		out.Grain = "service"
 		out.Note += " " + spendForecastServiceNote
 	}
-	names := map[string]string{}
-	unprojected := false
-	for _, row := range parsed.Rows {
+	if month != "" {
+		out.Month = month
+		out.Note += " " + fmt.Sprintf(spendForecastClosedMonthNote, month)
+	}
+	listed := map[string]bool{}
+	accountOf := func(row map[string]any) string {
 		id, _ := row["account_id"].(string)
-		if _, seen := names[id]; !seen {
-			names[id] = spendForecastAccountName(id)
+		if !listed[id] {
+			listed[id] = true
+			if names[id] == "" {
+				names[id] = spendForecastAccountName(id)
+			}
 			out.AccountsRead = append(out.AccountsRead, spendForecastAccount{AccountID: id, AccountName: names[id]})
 		}
-		out.Rows = append(out.Rows, spendForecastRow(row, names[id], byService))
-		if _, ok := row["projected_month_end"].(float64); !byService && !ok {
-			unprojected = true
+		if month != "" {
+			// A closed month has nothing left to project.
+			delete(row, "projected_month_end")
+			delete(row, "run_rate_daily")
 		}
+		return id
+	}
+	for _, row := range rows {
+		id := accountOf(row)
+		out.Rows = append(out.Rows, spendForecastRow(row, names[id], byService))
 	}
 	if byService {
-		out.Movers = spendForecastRankMovers(parsed.Rows, out.Rows)
+		out.AccountTotals = make([]map[string]any, 0, len(accountRows))
+		for _, row := range accountRows {
+			id := accountOf(row)
+			out.AccountTotals = append(out.AccountTotals, spendForecastRow(row, names[id], false))
+		}
+		out.Movers = spendForecastRankMovers(rows, out.Rows)
 		if len(out.Movers) == 0 && len(out.Rows) > 0 {
 			out.Note += " No service changed against the same days last month, so there are no movers: say so."
 		}
-	} else if unprojected {
-		out.Note += " " + spendForecastNoProjectionNote
 	}
-	if len(out.Rows) == 0 {
+	for _, row := range accountRows {
+		if _, ok := row["projected_month_end"].(float64); month == "" && !ok {
+			out.Note += " " + spendForecastNoProjectionNote
+			break
+		}
+	}
+	if len(accountRows) == 0 {
 		out.Note = note + "No billing rows for this scope: the account may have no billing data connected yet. Do not read this as zero spend."
 	}
-	earliest, latest, undated := spendForecastDataThroughRange(parsed.Rows)
+	earliest, latest, undated := spendForecastDataThroughRange(accountRows)
 	switch {
 	case earliest == "":
 	case earliest == latest && !undated:
@@ -171,10 +230,10 @@ func (t SpendForecastTool) Call(nbCtx core.NbToolContext, input core.NBToolCallR
 	default:
 		out.Note += fmt.Sprintf(" data_through differs by account (%s to %s): give each account its own date, never one date for all.", earliest, latest)
 	}
-	if scope == spendForecastScopeAllAccounts && !byService {
-		out.Totals = spendForecastTotals(parsed.Rows)
+	if scope == spendForecastScopeAllAccounts {
+		out.Totals = spendForecastTotals(accountRows)
 		for _, t := range out.Totals {
-			if t.AccountsProjected < t.Accounts {
+			if month == "" && t.AccountsProjected < t.Accounts {
 				out.Note += " " + spendForecastPartialProjectionNote
 				break
 			}
@@ -188,13 +247,40 @@ func (t SpendForecastTool) Call(nbCtx core.NbToolContext, input core.NBToolCallR
 	return core.NBToolResponse{Data: string(body), Type: core.NBToolResponseTypeJson, Status: core.NBToolResponseStatusSuccess}, nil
 }
 
+// spendForecastRead runs one spend_windows_v2 query and returns its rows,
+// whether the engine cut the list, and an error message for the model.
+func spendForecastRead(nbCtx core.NbToolContext, query map[string]any, scope string) ([]map[string]any, bool, string) {
+	data, err := doRPCQueryRequest(nbCtx, "spend_windows_v2", query)
+	if err != nil {
+		if nbCtx.Ctx != nil {
+			nbCtx.Ctx.GetLogger().Warn("spend_forecast: spend_windows_v2 query failed", "error", err, "scope", scope)
+		}
+		return nil, false, fmt.Sprintf("could not read spend: %s. If it says the user lacks permission, tell the user that spend needs the Spend permission.", err.Error())
+	}
+	var parsed struct {
+		Rows    []map[string]any `json:"rows"`
+		HasMore bool             `json:"has_more"`
+	}
+	if err := json.Unmarshal([]byte(data), &parsed); err != nil {
+		return nil, false, fmt.Sprintf("could not read spend: unexpected response: %s", err.Error())
+	}
+	return parsed.Rows, parsed.HasMore, ""
+}
+
 const spendForecastNote = "Figures run through data_through, the last day whose billing is final; the newest day is still being restated. " +
 	"Each row is one billing currency: never add rows with different currency_type. " +
 	"projected_month_end = month to date + run_rate_daily (the median day of the last 7) × days left."
 
 const spendForecastServiceNote = "Each account's service rows are its top 5 by spend (service_rank 1-5) and its 5 biggest changes " +
 	"(mover_rank 1-5, by the size of mtd_change, this month minus the same days last month); a row can be both. " +
-	"For which services grew, fell or changed most, quote movers as given, never rank the rows yourself."
+	"For which services grew, fell or changed most, quote movers as given, never rank the rows yourself. " +
+	"A service row's mtd_spend, lm_full_spend, projected_month_end and projected_vs_last_month_pct are that service's own. " +
+	"The account's own figures are in account_totals, one row per account and currency (and summed per currency in totals across accounts): " +
+	"quote only those for the account's spend, last month, projection or change, never a sum of service rows and never one service's change."
+
+const spendForecastClosedMonthNote = "These are the figures for %s, a closed month: mtd_spend is the month's spend through data_through, " +
+	"lm_same_period_spend is the whole month before when data_through is the month's last day (else its same days), and nothing is projected. " +
+	"Call the month by its name, never \"this month\"."
 
 const spendForecastNoProjectionNote = "projected_month_end is null for an account with no final day this month yet " +
 	"(usually the first day or two of a month): say it is too early to project that account, never call it 0."
@@ -208,15 +294,18 @@ type spendForecastAccount struct {
 }
 
 type spendForecastResult struct {
-	Scope        string                 `json:"scope"`
-	Grain        string                 `json:"grain"`
-	Account      string                 `json:"account_id,omitempty"`
-	DataThrough  string                 `json:"data_through,omitempty"`
-	Totals       []spendForecastTotal   `json:"totals,omitempty"`
-	Movers       []spendForecastMovers  `json:"movers,omitempty"`
-	Rows         []map[string]any       `json:"rows"`
-	AccountsRead []spendForecastAccount `json:"accounts_read"`
-	Note         string                 `json:"note"`
+	Scope       string `json:"scope"`
+	Grain       string `json:"grain"`
+	Month       string `json:"month,omitempty"`
+	Account     string `json:"account_id,omitempty"`
+	DataThrough string `json:"data_through,omitempty"`
+	// AccountTotals are each account's own figures when Rows are its services.
+	AccountTotals []map[string]any       `json:"account_totals,omitempty"`
+	Totals        []spendForecastTotal   `json:"totals,omitempty"`
+	Movers        []spendForecastMovers  `json:"movers,omitempty"`
+	Rows          []map[string]any       `json:"rows"`
+	AccountsRead  []spendForecastAccount `json:"accounts_read"`
+	Note          string                 `json:"note"`
 }
 
 // spendForecastTotal is one billing currency's sum across the accounts read,
@@ -228,6 +317,7 @@ type spendForecastTotal struct {
 	LmSamePeriodSpend       float64  `json:"lm_same_period_spend"`
 	ChangeVsSamePeriodPct   *float64 `json:"change_vs_same_period_pct"`
 	LmFullSpend             float64  `json:"lm_full_spend"`
+	YtdSpend                *float64 `json:"ytd_spend,omitempty"`
 	ProjectedMonthEnd       *float64 `json:"projected_month_end"`
 	AccountsProjected       int      `json:"accounts_projected"`
 	ProjectedVsLastMonthPct *float64 `json:"projected_vs_last_month_pct,omitempty"`
@@ -272,15 +362,15 @@ var (
 	spendForecastServiceColumns = []string{"resource_service_name", "service_rank", "share_of_account_pct", "mtd_change", "mover_rank"}
 )
 
-// spendForecastQuery builds the /rpc/query input. Without an account id the
-// engine limits rows to the accounts the user can read. Columns are always
-// named, so the engine never computes the account grain's biggest-mover scan;
-// year to date is read for one account only, where it is cheap.
-func spendForecastQuery(accountID string, byService bool) map[string]any {
+// spendForecastQuery builds the /rpc/query input for the accounts read, and a
+// month when one is named. Columns are always named, so the engine never
+// computes the account grain's biggest-mover scan; year to date is read when
+// asked for (always for one account, where it is cheap), never by service.
+func spendForecastQuery(accountIDs []string, byService bool, month string, withYTD bool) map[string]any {
 	columns := append([]string{}, spendForecastWindowColumns...)
-	where := map[string]any{}
-	if accountID != "" {
-		where["account_id"] = map[string]any{"_eq": accountID}
+	where := map[string]any{"account_id": finopsAccountFilter(accountIDs)}
+	if month != "" {
+		where["month"] = map[string]any{"_eq": month}
 	}
 	orderBy := []map[string]any{{"column": "mtd_spend", "order": "desc"}}
 	if byService {
@@ -290,7 +380,7 @@ func spendForecastQuery(accountID string, byService bool) map[string]any {
 			{"service_rank": map[string]any{"_lte": spendForecastTopServices}},
 		}
 		orderBy = []map[string]any{{"column": "account_id", "order": "asc"}, {"column": "service_rank", "order": "asc"}}
-	} else if accountID != "" {
+	} else if withYTD {
 		columns = append(columns, "ytd_spend")
 	}
 	return map[string]any{"columns": columns, "where": where, "order_by": orderBy}
@@ -330,6 +420,7 @@ func spendForecastRow(row map[string]any, accountName string, byService bool) ma
 func spendForecastTotals(rows []map[string]any) []spendForecastTotal {
 	byCurrency := map[string]*spendForecastTotal{}
 	projectedSum := map[string]float64{}
+	ytdSum := map[string]float64{}
 	lastMonthProjected := map[string]float64{}
 	order := []string{}
 	for _, row := range rows {
@@ -344,6 +435,10 @@ func spendForecastTotals(rows []map[string]any) []spendForecastTotal {
 		t.MtdSpend += spendForecastFloat(row, "mtd_spend")
 		t.LmSamePeriodSpend += spendForecastFloat(row, "lm_same_period_spend")
 		t.LmFullSpend += spendForecastFloat(row, "lm_full_spend")
+		if ytd, ok := row["ytd_spend"].(float64); ok {
+			ytdSum[currency] += ytd
+			t.YtdSpend = new(float64)
+		}
 		if projected, ok := row["projected_month_end"].(float64); ok {
 			t.AccountsProjected++
 			projectedSum[currency] += projected
@@ -377,6 +472,10 @@ func spendForecastTotals(rows []map[string]any) []spendForecastTotal {
 		t.MtdSpend = math.Round(t.MtdSpend*100) / 100
 		t.LmSamePeriodSpend = math.Round(t.LmSamePeriodSpend*100) / 100
 		t.LmFullSpend = math.Round(t.LmFullSpend*100) / 100
+		if t.YtdSpend != nil {
+			ytd := math.Round(ytdSum[currency]*100) / 100
+			t.YtdSpend = &ytd
+		}
 		out = append(out, t)
 	}
 	return out

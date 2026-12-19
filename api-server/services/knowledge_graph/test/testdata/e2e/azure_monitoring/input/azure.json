@@ -1,0 +1,362 @@
+[
+  {
+    "id": "vnet-app",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.network/virtualnetworks/vnet-app",
+    "name": "vnet-app",
+    "type": "virtualnetworks",
+    "service_name": "microsoft.network/virtualnetworks",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.network/virtualnetworks/vnet-app",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.network/virtualnetworks/vnet-app",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.Network/virtualNetworks/vnet-app",
+      "name": "vnet-app",
+      "type": "Microsoft.Network/virtualNetworks",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.0.0.0/16"
+          ]
+        },
+        "subnets": []
+      }
+    }
+  },
+  {
+    "id": "aks-poc",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.containerservice/managedclusters/aks-poc",
+    "name": "aks-poc",
+    "type": "managedclusters",
+    "service_name": "microsoft.containerservice/managedclusters",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.containerservice/managedclusters/aks-poc",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.containerservice/managedclusters/aks-poc",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.ContainerService/managedClusters/aks-poc",
+      "name": "aks-poc",
+      "type": "Microsoft.ContainerService/managedClusters",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "kubernetesVersion": "1.30.4",
+        "addonProfiles": {
+          "omsagent": {
+            "enabled": true,
+            "config": {
+              "logAnalyticsWorkspaceResourceID": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.OperationalInsights/workspaces/law-poc"
+            }
+          }
+        },
+        "azureMonitorProfile": {
+          "metrics": {
+            "enabled": true
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "law-poc",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.operationalinsights/workspaces/law-poc",
+    "name": "law-poc",
+    "type": "workspaces",
+    "service_name": "microsoft.operationalinsights/workspaces",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.operationalinsights/workspaces/law-poc",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.operationalinsights/workspaces/law-poc",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.OperationalInsights/workspaces/law-poc",
+      "name": "law-poc",
+      "type": "Microsoft.OperationalInsights/workspaces",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "retentionInDays": 30
+      }
+    }
+  },
+  {
+    "id": "law-flowlogs",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.operationalinsights/workspaces/law-flowlogs",
+    "name": "law-flowlogs",
+    "type": "workspaces",
+    "service_name": "microsoft.operationalinsights/workspaces",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.operationalinsights/workspaces/law-flowlogs",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.operationalinsights/workspaces/law-flowlogs",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.OperationalInsights/workspaces/law-flowlogs",
+      "name": "law-flowlogs",
+      "type": "Microsoft.OperationalInsights/workspaces",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "retentionInDays": 30
+      }
+    }
+  },
+  {
+    "id": "aks-poc-prometheus",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.monitor/accounts/aks-poc-prometheus",
+    "name": "aks-poc-prometheus",
+    "type": "accounts",
+    "service_name": "microsoft.monitor/accounts",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.monitor/accounts/aks-poc-prometheus",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.monitor/accounts/aks-poc-prometheus",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.Monitor/accounts/aks-poc-prometheus",
+      "name": "aks-poc-prometheus",
+      "type": "Microsoft.Monitor/accounts",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "provisioningState": "Succeeded"
+      }
+    }
+  },
+  {
+    "id": "stflowlogs",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.storage/storageaccounts/stflowlogs",
+    "name": "stflowlogs",
+    "type": "storageaccounts",
+    "service_name": "microsoft.storage/storageaccounts",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.storage/storageaccounts/stflowlogs",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.storage/storageaccounts/stflowlogs",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.Storage/storageAccounts/stflowlogs",
+      "name": "stflowlogs",
+      "type": "Microsoft.Storage/storageAccounts",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "supportsHttpsTrafficOnly": true
+      }
+    }
+  },
+  {
+    "id": "appi-poc",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/components/appi-poc",
+    "name": "appi-poc",
+    "type": "components",
+    "service_name": "microsoft.insights/components",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/components/appi-poc",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/components/appi-poc",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.Insights/components/appi-poc",
+      "name": "appi-poc",
+      "type": "Microsoft.Insights/components",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "WorkspaceResourceId": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.OperationalInsights/workspaces/law-poc",
+        "Application_Type": "web"
+      }
+    }
+  },
+  {
+    "id": "MSCI-eastus-aks-poc",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/datacollectionrules/msci-eastus-aks-poc",
+    "name": "MSCI-eastus-aks-poc",
+    "type": "datacollectionrules",
+    "service_name": "microsoft.insights/datacollectionrules",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/datacollectionrules/msci-eastus-aks-poc",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/datacollectionrules/msci-eastus-aks-poc",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.Insights/dataCollectionRules/MSCI-eastus-aks-poc",
+      "name": "MSCI-eastus-aks-poc",
+      "type": "Microsoft.Insights/dataCollectionRules",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "kind": "Linux",
+        "destinations": {
+          "logAnalytics": [
+            {
+              "name": "ciworkspace",
+              "workspaceResourceId": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.OperationalInsights/workspaces/law-poc"
+            }
+          ]
+        }
+      },
+      "nb_associations": [
+        "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.containerservice/managedclusters/aks-poc"
+      ]
+    }
+  },
+  {
+    "id": "MSProm-eastus-aks-poc",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/datacollectionrules/msprom-eastus-aks-poc",
+    "name": "MSProm-eastus-aks-poc",
+    "type": "datacollectionrules",
+    "service_name": "microsoft.insights/datacollectionrules",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/datacollectionrules/msprom-eastus-aks-poc",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/datacollectionrules/msprom-eastus-aks-poc",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.Insights/dataCollectionRules/MSProm-eastus-aks-poc",
+      "name": "MSProm-eastus-aks-poc",
+      "type": "Microsoft.Insights/dataCollectionRules",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "kind": "Linux",
+        "destinations": {
+          "monitoringAccounts": [
+            {
+              "name": "MonitoringAccount1",
+              "accountResourceId": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.Monitor/accounts/aks-poc-prometheus"
+            }
+          ]
+        }
+      },
+      "nb_associations": [
+        "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.containerservice/managedclusters/aks-poc"
+      ]
+    }
+  },
+  {
+    "id": "dcr-logs-and-metrics",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/datacollectionrules/dcr-logs-and-metrics",
+    "name": "dcr-logs-and-metrics",
+    "type": "datacollectionrules",
+    "service_name": "microsoft.insights/datacollectionrules",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/datacollectionrules/dcr-logs-and-metrics",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/datacollectionrules/dcr-logs-and-metrics",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.Insights/dataCollectionRules/dcr-logs-and-metrics",
+      "name": "dcr-logs-and-metrics",
+      "type": "Microsoft.Insights/dataCollectionRules",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "destinations": {
+          "logAnalytics": [
+            {
+              "name": "la",
+              "workspaceResourceId": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.OperationalInsights/workspaces/law-poc"
+            }
+          ],
+          "monitoringAccounts": [
+            {
+              "name": "m",
+              "accountResourceId": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.Monitor/accounts/aks-poc-prometheus"
+            }
+          ]
+        }
+      },
+      "nb_associations": [
+        "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.containerservice/managedclusters/aks-poc"
+      ]
+    }
+  },
+  {
+    "id": "dcr-platform-metrics",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/datacollectionrules/dcr-platform-metrics",
+    "name": "dcr-platform-metrics",
+    "type": "datacollectionrules",
+    "service_name": "microsoft.insights/datacollectionrules",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/datacollectionrules/dcr-platform-metrics",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.insights/datacollectionrules/dcr-platform-metrics",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.Insights/dataCollectionRules/dcr-platform-metrics",
+      "name": "dcr-platform-metrics",
+      "type": "Microsoft.Insights/dataCollectionRules",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "destinations": {
+          "azureMonitorMetrics": {
+            "name": "azureMonitorMetrics-default"
+          }
+        }
+      },
+      "nb_associations": [
+        "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-poc/providers/microsoft.containerservice/managedclusters/aks-poc"
+      ]
+    }
+  },
+  {
+    "id": "vnet-app-flowlog",
+    "resourse_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/networkwatcherrg/providers/microsoft.network/networkwatchers/networkwatcher_eastus/flowlogs/vnet-app-flowlog",
+    "name": "vnet-app-flowlog",
+    "type": "flowlogs",
+    "service_name": "microsoft.network/networkwatchers/flowlogs",
+    "account": "azure-e2e",
+    "region": "eastus",
+    "cloud_provider": "Azure",
+    "is_active": true,
+    "external_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/networkwatcherrg/providers/microsoft.network/networkwatchers/networkwatcher_eastus/flowlogs/vnet-app-flowlog",
+    "arn": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/networkwatcherrg/providers/microsoft.network/networkwatchers/networkwatcher_eastus/flowlogs/vnet-app-flowlog",
+    "meta": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/NetworkWatcherRG/providers/Microsoft.Network/networkWatchers/NetworkWatcher_eastus/flowLogs/vnet-app-flowlog",
+      "name": "vnet-app-flowlog",
+      "type": "Microsoft.Network/networkWatchers/flowLogs",
+      "location": "eastus",
+      "tags": {},
+      "nb_source": "api",
+      "properties": {
+        "enabled": true,
+        "targetResourceId": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.Network/virtualNetworks/vnet-app",
+        "storageId": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.Storage/storageAccounts/stflowlogs",
+        "flowAnalyticsConfiguration": {
+          "networkWatcherFlowAnalyticsConfiguration": {
+            "enabled": true,
+            "workspaceResourceId": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-poc/providers/Microsoft.OperationalInsights/workspaces/law-flowlogs"
+          }
+        }
+      }
+    }
+  }
+]

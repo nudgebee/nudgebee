@@ -68,7 +68,9 @@ const getServiceDisplayName = (serviceName: string): string => {
     AmazonVPC: 'VPCs',
     AmazonEFS: 'EFS File Systems',
     AmazonRoute53: 'Route 53 Hosted Zones',
-    AmazonCloudWatch: 'CloudWatch Alarms',
+    // Log Groups, not Alarms: the collector stores only log groups under
+    // AmazonCloudWatch — alarms live in Alert Manager as event rules (#41940).
+    AmazonCloudWatch: 'CloudWatch Log Groups',
     AWSDirectConnect: 'Direct Connect Connections',
     AWSELB: 'Load Balancers',
     AmazonNeptune: 'Neptune Clusters',
@@ -616,8 +618,6 @@ const UtilizationAndHealth = ({ accountId, clusterSummary = {}, serviceName }: a
 
   const handleOptimizeClick = () => {
     const url = new URL(window.location.href);
-    url.searchParams.set('tab', '1');
-    url.searchParams.set('subtab', '0');
     url.hash = 'optimize/right-sizing';
     router.push(url.toString());
   };

@@ -1,6 +1,7 @@
 package gcloud
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -51,7 +52,7 @@ func (s *memorystoreService) GetResources(ctx providers.CloudProviderContext, ac
 			break
 		}
 		if err != nil {
-			if isGCPPermissionOrNotFoundError(err) {
+			if swallowGCPListError(ctx, err) {
 				ctx.GetLogger().Warn("skipping Memorystore instances — API disabled, permission denied, or region unsupported", "error", err, "region", region)
 				return resources, nil
 			}
@@ -127,6 +128,10 @@ func (s *memorystoreService) GetRecommendations(ctx providers.CloudProviderConte
 		for _, template := range memorystoreAlarmTemplates {
 			resourceFilter := GetResourceFilterForService(ServiceNameMemorystore, instancePath)
 			isMissing, err := IsAlarmMissing(resource, template, resourceFilter)
+			if errors.Is(err, ErrAlertPoliciesUnknown) {
+				recommendations = append(recommendations, providers.UnevaluatedRecommendation(template.Name, providers.RecommendationCategoryConfiguration, resource))
+				continue
+			}
 			if err != nil {
 				ctx.GetLogger().Warn("Failed to check if alarm is missing", "error", err, "template", template.Name)
 				continue

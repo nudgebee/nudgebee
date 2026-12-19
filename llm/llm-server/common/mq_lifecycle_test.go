@@ -323,6 +323,21 @@ func TestMqConsume_ConcurrencySetsHandlersAndPrefetch(t *testing.T) {
 	}
 }
 
+// A durable consumer declares its queue durable with a message TTL; a plain one declares neither.
+func TestMqConsumeDurable_DeclaresDurableQueueWithTTL(t *testing.T) {
+	fleet := useFakeMq(t, nil)
+	require.NoError(t, MqConsumeDurable("ex", "rk", "q-durable", 2, time.Hour, noopProcessor))
+	c := waitConsumer(t, fleet)
+	assert.True(t, c.opts.QueueOptions.Durable)
+	assert.Equal(t, time.Hour.Milliseconds(), c.opts.QueueOptions.Args["x-message-ttl"])
+	assert.Equal(t, 2, c.opts.Concurrency)
+
+	require.NoError(t, MqConsume("ex", "rk", "q-plain", 1, noopProcessor))
+	plain := waitConsumer(t, fleet)
+	assert.False(t, plain.opts.QueueOptions.Durable)
+	assert.Nil(t, plain.opts.QueueOptions.Args["x-message-ttl"])
+}
+
 // Invariant 3, the OSS incident: completion publish finds its channel closed. Old code -> MqClose ->
 // Close waits on the publishing handler -> this test hung in deliver().
 func TestMqPublish_ClosedChannelInsideHandler_DoesNotStopConsumersOrDeadlock(t *testing.T) {
@@ -822,4 +837,40 @@ func TestMqConnWatcher_ReDialsAConnectionClosedTooLong(t *testing.T) {
 	assert.GreaterOrEqual(t, dials.Load(), int32(2), "a new connection is dialed")
 	assert.EqualValues(t, 1, first.closeCalls.Load())
 	assert.LessOrEqual(t, fleet.maxActive.Load(), int32(1), "never two live consumers for one queue")
+}
+
+type recordingPublisher struct {
+	fakePublisher
+	options []rabbitmq.PublishOptions
+}
+
+func (p *recordingPublisher) Publish(_ []byte, _ []string, opts ...func(*rabbitmq.PublishOptions)) error {
+	options := rabbitmq.PublishOptions{}
+	for _, opt := range opts {
+		opt(&options)
+	}
+	p.options = append(p.options, options)
+	return nil
+}
+
+func TestMqPublish_DeliveryMode(t *testing.T) {
+	const key = "delivery_ex:delivery_rk"
+	publisher := &recordingPublisher{}
+	rbmqMux.Lock()
+	rbmqPublishers[key] = publisher
+	rbmqMux.Unlock()
+	t.Cleanup(func() {
+		rbmqMux.Lock()
+		delete(rbmqPublishers, key)
+		rbmqMux.Unlock()
+	})
+
+	require.NoError(t, MqPublishPersistent(context.Background(), "delivery_ex", "delivery_rk", "a", "b"))
+	require.NoError(t, MqPublish("delivery_ex", "delivery_rk", "c"))
+
+	require.Len(t, publisher.options, 3)
+	assert.Equal(t, uint8(rabbitmq.Persistent), publisher.options[0].DeliveryMode)
+	assert.Equal(t, uint8(rabbitmq.Persistent), publisher.options[1].DeliveryMode)
+	assert.Equal(t, "delivery_ex", publisher.options[0].Exchange)
+	assert.NotEqual(t, uint8(rabbitmq.Persistent), publisher.options[2].DeliveryMode)
 }

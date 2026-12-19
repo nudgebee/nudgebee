@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import pytest
 
+from server.metrics.api_server_metrics import ApiServerMetricsError
 from server.recommendation.vertical_rightsizing.models.allocations import ResourceAllocations
 from server.recommendation.vertical_rightsizing.models.objects import K8sObjectData, PodData
 from server.recommendation.vertical_rightsizing.services.metrics_datadog_service import DatadogMetricsService
@@ -43,6 +44,17 @@ def _object():
 
 
 class TestDatadogThroughApiServer:
+    def test_a_failed_read_raises_so_the_scan_can_tell_it_from_no_history(self):
+        service = DatadogMetricsService(config=None, account_id="acct", executor=None, tenant_id="tenant")
+
+        async def boom(*args):
+            raise ApiServerMetricsError("api-server said 500")
+
+        service._async_query_datadog = boom
+
+        with pytest.raises(ApiServerMetricsError):
+            asyncio.run(service.gather_data(_object(), _Strategy(["MaxMemoryLoader"]), timedelta(days=14)))
+
     def test_the_query_goes_to_api_server_as_datadog(self):
         service = DatadogMetricsService(config=None, account_id="acct", executor=None, tenant_id="tenant")
 

@@ -2,6 +2,7 @@ package observability
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -391,4 +392,47 @@ func TestCountsQueryMatched(t *testing.T) {
 			assert.Equal(t, tc.want, countsQueryMatched(tc.details))
 		})
 	}
+}
+
+// A search Elasticsearch stopped at its time budget returns whatever each shard
+// found, with totals that look exact. It must fail, not reach a caller (UI,
+// event cards, Nubi) as a complete answer.
+func TestElasticSaasSource_QueryLogsDetailed_TimedOutFails(t *testing.T) {
+	var sentBody map[string]any
+	timedOut := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &sentBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"timed_out": %t, "hits": {"total": {"value": 2, "relation": "eq"}, "hits": [{"_source": {"message": "a"}}, {"_source": {"message": "b"}}]}}`, timedOut)
+	}))
+	defer srv.Close()
+
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	patches.ApplyFunc(GetElasticsearchConfig, func(_ *security.RequestContext, _ string) (*ElasticsearchConfig, error) {
+		return &ElasticsearchConfig{Url: srv.URL, LogIndex: "logs-*"}, nil
+	})
+	req := FetchLogRequest{AccountId: "acc", Query: `{"query": {"match_all": {}}}`, Limit: 10, StartTime: 1, EndTime: 2}
+
+	_, _, err := (&ElasticSaasSource{}).QueryLogsDetailed(mockRequestContext(), req)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "stopped the log search at its 25s time budget")
+	assert.Equal(t, esSearchTimeout, sentBody["timeout"], "the cluster is told to stop at the budget")
+
+	timedOut = false
+	_, details, err := (&ElasticSaasSource{}).QueryLogsDetailed(mockRequestContext(), req)
+	require.NoError(t, err, "a search that finished in time is returned as before")
+	assert.False(t, details.TimedOut)
+}
+
+// Log searches carry a server-side timeout unless the caller set their own.
+func TestFinalizeESLogQueryBody_SetsSearchTimeout(t *testing.T) {
+	body, err := finalizeESLogQueryBody(`{"query":{"match_all":{}}}`, 1, 2, 10, 0, nil)
+	require.NoError(t, err)
+	assert.Equal(t, esSearchTimeout, body["timeout"])
+
+	body, err = finalizeESLogQueryBody(`{"query":{"match_all":{}},"timeout":"5s"}`, 1, 2, 10, 0, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "5s", body["timeout"])
 }

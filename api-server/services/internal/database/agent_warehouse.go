@@ -44,13 +44,17 @@ func (s agentWarehouseStmt) executeChronosphereRequestWithRetry(requestData map[
 		baseDelay  = 1 * time.Second
 	)
 
+	const attemptTimeout = 30 * time.Second
+	// Lets the relay, and through it the agent, stop when this attempt does.
+	requestData["timeout_seconds"] = attemptTimeout.Seconds()
+
 	requestBody, err := common.MarshalJson(requestData)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %v", err)
 	}
 
 	var lastErr error
-	httpClient := &http.Client{Transport: common.HttpClient().Transport, Timeout: 30 * time.Second}
+	httpClient := &http.Client{Transport: common.HttpClient().Transport, Timeout: attemptTimeout}
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		// Bail out if the request context is already done. A pooled connection can
@@ -99,7 +103,7 @@ func (s agentWarehouseStmt) executeChronosphereRequestWithRetry(requestData map[
 
 		// Handle HTTP error status codes (retry only on 503)
 		if resp.StatusCode == http.StatusServiceUnavailable {
-			lastErr = fmt.Errorf("service unavailable (503): %s", string(response))
+			lastErr = common.PeerResponseError(s.ctx, "Nudgebee agent", resp.StatusCode, response)
 			slog.Warn("Chronosphere API returned 503 Service Unavailable",
 				"request_type", requestType,
 				"attempt", attempt+1,
@@ -108,7 +112,7 @@ func (s agentWarehouseStmt) executeChronosphereRequestWithRetry(requestData map[
 		}
 
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("HTTP error (status %d): %s", resp.StatusCode, string(response))
+			return nil, common.PeerResponseError(s.ctx, "Nudgebee agent", resp.StatusCode, response)
 		}
 
 		// Parse JSON response

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"nudgebee/llm/security"
+	"nudgebee/llm/security/boundgranttest"
 	toolcore "nudgebee/llm/tools/core"
 )
 
@@ -76,4 +77,23 @@ func TestCustomAgentAccountWriteGrants(t *testing.T) {
 			}
 		})
 	}
+}
+
+// boundGrantTests names, for each action security.BoundGrantOwners gives to this
+// package, the test whose grant bound to the account is admitted and whose same
+// grant bound to another account is refused.
+var boundGrantTests = map[string]func(*testing.T){
+	"ai_create_agent":                  TestCustomAgentAccountWriteGrants,
+	"ai_update_agent":                  TestCustomAgentAccountWriteGrants,
+	"ai_delete_agent":                  TestCustomAgentAccountWriteGrants,
+	"ai_create_agent_extension":        TestCustomAgentAccountWriteGrants,
+	"ai_update_agent_account_override": TestOrgAgentSharingGrants,
+}
+
+// The gateway admits an account-bound grant for an llm-server action only when
+// actions.yaml flags it account_enforced or account_agnostic; each action
+// security.BoundGrantOwners gives to this package must name its test above,
+// and each named test runs here.
+func TestBoundGrantActionsNameATest(t *testing.T) {
+	boundgranttest.Run(t, "agents/core", boundGrantTests)
 }

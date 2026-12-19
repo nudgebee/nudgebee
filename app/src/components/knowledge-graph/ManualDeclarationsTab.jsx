@@ -3,7 +3,8 @@
 // point at when no collector has discovered them (NB-39830).
 //
 // Owns the schema fetch both sections need, creating a node or a dependency,
-// and the JSON import that declares both at once. Each section owns its own
+// the JSON import that declares both at once, and the tenant's cloud accounts
+// both sections' Account filters are named from. Each section owns its own
 // list, filters and per-row actions; refreshKey tells a section its list
 // changed from out here.
 
@@ -14,6 +15,7 @@ import { Button } from '@ui/Button';
 import { UploadIcon, PlusIcon, PlusIconSecondary } from '@assets';
 import SafeIcon from '@shared/icons/SafeIcon';
 import apiKnowledgeGraph from '@api1/knowledge-graph';
+import apiHome from '@api1/home';
 import ManualNodesSection from './ManualNodesSection';
 import ManualDependenciesSection from './ManualDependenciesSection';
 import JsonImportDialog from './JsonImportDialog';
@@ -23,6 +25,7 @@ import { ds } from 'src/utils/colors';
 
 const ManualDeclarationsTab = ({ open }) => {
   const [schema, setSchema] = useState([]);
+  const [cloudAccounts, setCloudAccounts] = useState([]);
   const [importOpen, setImportOpen] = useState(false);
   const [nodeDialogOpen, setNodeDialogOpen] = useState(false);
   const [depDialogOpen, setDepDialogOpen] = useState(false);
@@ -43,6 +46,10 @@ const ManualDeclarationsTab = ({ open }) => {
         setSchema(Array.isArray(payload) ? payload : []);
       })
       .catch((err) => console.error('Failed to fetch the manual node schema:', err));
+    apiHome
+      .getCloudAccounts()
+      .then((accounts) => setCloudAccounts(Array.isArray(accounts) ? accounts : []))
+      .catch((err) => console.error('Failed to fetch cloud accounts:', err));
   }, [open]);
 
   return (
@@ -85,8 +92,8 @@ const ManualDeclarationsTab = ({ open }) => {
         </Button>
       </Box>
 
-      <ManualNodesSection open={open} schema={schema} refreshKey={nodesRefresh} />
-      <ManualDependenciesSection open={open} schema={schema} refreshKey={depsRefresh} onNodesChanged={refreshNodes} />
+      <ManualNodesSection open={open} schema={schema} cloudAccounts={cloudAccounts} refreshKey={nodesRefresh} />
+      <ManualDependenciesSection open={open} schema={schema} cloudAccounts={cloudAccounts} refreshKey={depsRefresh} onNodesChanged={refreshNodes} />
 
       <JsonImportDialog
         open={importOpen}

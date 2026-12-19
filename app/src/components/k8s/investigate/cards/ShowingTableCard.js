@@ -2,6 +2,7 @@ import CustomTable2 from '@shared/tables/CustomTable2';
 import { getTableData } from './util';
 import { titleCase } from '@lib/formatter';
 import LogsIcon from '@assets/investigation/logs-blue.svg';
+import { isAuthoredEvidence } from './authoredEvidence';
 
 class ShowingTableCard {
   constructor(data, index) {
@@ -22,7 +23,7 @@ class ShowingTableCard {
     // Automation-written table evidence says so in its header, linking to the run
     // when there was one. Enricher evidence carries neither and renders as before.
     this.sourceWorkflow = data?.additional_info?.source_workflow;
-    this.authoredByAutomation = data?.additional_info?.actual_action_name === 'workflow_evidence';
+    this.authoredByAutomation = isAuthoredEvidence(data);
   }
 
   canRenderContent = async () => {

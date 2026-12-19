@@ -22,12 +22,11 @@ func TestRecommendationAndRuleActionsRefuseAnotherTenantsAccount(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	cases := []struct {
-		name        string
-		action      string
-		input       map[string]any
-		run         func(*ActionRequest, *gin.Context)
-		contexts    int  // how many times the handler builds a security context
-		confirmMiss bool // IsTenantAccount re-checks a cache miss against the database
+		name     string
+		action   string
+		input    map[string]any
+		run      func(*ActionRequest, *gin.Context)
+		contexts int // how many times the handler builds a security context
 	}{
 		{
 			name:   "recommendation_export",
@@ -54,12 +53,11 @@ func TestRecommendationAndRuleActionsRefuseAnotherTenantsAccount(t *testing.T) {
 			run:    func(a *ActionRequest, c *gin.Context) { handleEventRuleAction(a, c, nil, nil, slog.Default()) },
 		},
 		{
-			name:        "alertmanager_list_actions",
-			action:      "alertmanager_list_actions",
-			input:       map[string]any{"cloud_account_id": accessTestForeignAccount, "source": "prometheus", "query": "up"},
-			run:         func(a *ActionRequest, c *gin.Context) { handleEventRuleAction(a, c, nil, nil, slog.Default()) },
-			contexts:    2, // once for the audit event, once again inside the case
-			confirmMiss: true,
+			name:     "alertmanager_list_actions",
+			action:   "alertmanager_list_actions",
+			input:    map[string]any{"cloud_account_id": accessTestForeignAccount, "source": "prometheus", "query": "up"},
+			run:      func(a *ActionRequest, c *gin.Context) { handleEventRuleAction(a, c, nil, nil, slog.Default()) },
+			contexts: 2, // once for the audit event, once again inside the case
 		},
 	}
 
@@ -71,11 +69,6 @@ func TestRecommendationAndRuleActionsRefuseAnotherTenantsAccount(t *testing.T) {
 				mock.ExpectQuery("SELECT id FROM cloud_accounts WHERE tenant").
 					WithArgs(accessTestTenant).
 					WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(accessTestOwnAccount))
-			}
-			if tc.confirmMiss {
-				mock.ExpectQuery("SELECT EXISTS \\(SELECT 1 FROM cloud_accounts").
-					WithArgs(accessTestForeignAccount, accessTestTenant).
-					WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 			}
 
 			rec := httptest.NewRecorder()

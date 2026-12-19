@@ -1,6 +1,7 @@
 package clients
 
 import (
+	"nudgebee/tickets-server/common"
 	"strings"
 
 	pagerduty "github.com/PagerDuty/go-pagerduty"
@@ -10,6 +11,7 @@ const defaultPagerDutyAPIEndpoint = "https://api.pagerduty.com"
 
 func CreatePagerdutyClient(authToken string) *pagerduty.Client {
 	client := pagerduty.NewClient(authToken)
+	client.HTTPClient = common.HttpClient()
 	return client
 }
 
@@ -20,7 +22,9 @@ func CreatePagerdutyClient(authToken string) *pagerduty.Client {
 // default endpoint.
 func CreatePagerdutyClientWithURL(authToken, rawURL string) *pagerduty.Client {
 	endpoint := NormalizePagerDutyEndpoint(rawURL)
-	return pagerduty.NewClient(authToken, pagerduty.WithAPIEndpoint(endpoint))
+	client := pagerduty.NewClient(authToken, pagerduty.WithAPIEndpoint(endpoint))
+	client.HTTPClient = common.HttpClient()
+	return client
 }
 
 func NormalizePagerDutyEndpoint(rawURL string) string {

@@ -104,4 +104,13 @@ func TestEventTriggerSchemaReference(t *testing.T) {
 	} {
 		assert.Contains(t, ref, want, "event-trigger reference must mention %q", want)
 	}
+
+	// Only offer phases api-server emits; runbook-server rejects the rest on save (#43158).
+	schema := getWorkflowSchema()
+	for _, prompt := range []string{ref, schema} {
+		assert.Contains(t, prompt, "investigation.failed")
+		for _, dead := range []string{"event.triaged", "event.updated", "event.resolved", "event.closed", "investigation.waiting", "investigation.enqueued"} {
+			assert.NotContains(t, prompt, dead, "builder must not offer non-emitted phase %q", dead)
+		}
+	}
 }

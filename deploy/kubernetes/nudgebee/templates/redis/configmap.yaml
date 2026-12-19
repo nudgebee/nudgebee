@@ -11,6 +11,12 @@ data:
   redis.conf: |-
     port {{ int (default 6379 ((.Values.redis.master.containerPorts | default (dict)).redis)) }}
     dir {{ .Values.redis.master.persistence.path }}
+    {{- with include "nudgebee.redis.maxmemory" . }}
+    # Refuse writes (OOM error) at this size instead of being OOM-killed at the
+    # pod limit. noeviction: evicting would silently drop locks and sessions.
+    maxmemory {{ . }}
+    maxmemory-policy noeviction
+    {{- end }}
     {{- with .Values.redis.commonConfiguration }}
     {{- . | nindent 4 }}
     {{- end }}

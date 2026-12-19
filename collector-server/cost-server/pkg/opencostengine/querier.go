@@ -40,20 +40,23 @@ const (
 
 // nudgebeeQuerier wraps the upstream Prometheus MetricsQuerier. It overrides the
 // two "allocated" queries (which otherwise rely on the in-cluster OpenCost
-// exporter's metrics) and the four cAdvisor usage queries (so they cannot
-// reassign a pod's node). The other MetricsQuerier methods delegate to the
-// embedded upstream querier unchanged.
+// exporter's metrics), the four cAdvisor usage queries (so they cannot
+// reassign a pod's node), and the node and volume price queries and the
+// pod-to-volume query (see instance_pricing.go). The other MetricsQuerier
+// methods delegate to the embedded upstream querier unchanged.
 type nudgebeeQuerier struct {
 	source.MetricsQuerier // embedded upstream querier (delegated methods)
 	contexts              *prom.ContextFactory
 	cfg                   *prom.OpenCostPrometheusConfig
+	pricer                *instancePricer
 }
 
-func newNudgebeeQuerier(pds *prom.PrometheusDataSource) *nudgebeeQuerier {
+func newNudgebeeQuerier(pds *prom.PrometheusDataSource, pricer *instancePricer) *nudgebeeQuerier {
 	return &nudgebeeQuerier{
 		MetricsQuerier: pds.Metrics(),
 		contexts:       pds.PrometheusContexts(),
 		cfg:            pds.PrometheusConfig(),
+		pricer:         pricer,
 	}
 }
 

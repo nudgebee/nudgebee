@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/prometheus/prometheus/promql/parser"
 
@@ -46,6 +49,15 @@ const (
 	// maxChartSeries is the topk a per-series chart query is capped to. The panel
 	// draws at most 20 series; on dev the writer's per-pod CPU chart returned 593.
 	maxChartSeries = 10
+	// maxGeneratedVariables bounds the dropdown row; each query variable is one
+	// more request when the dashboard opens.
+	maxGeneratedVariables = 5
+	maxThresholdSteps     = 5
+	maxDataLinks          = 3
+	// A threshold hold is whole minutes from two to sixty, in seconds — the range
+	// the panel editor offers (app panelThresholds.ts FOR_MIN/MAX_SECONDS).
+	minThresholdHold = 120
+	maxThresholdHold = 3600
 )
 
 // generatedPanelTypes are the dashboard panel types a generated draft may use.
@@ -56,20 +68,68 @@ var generatedPanelTypes = map[string]bool{
 	"stat":       true,
 	"gauge":      true,
 	"bar":        true,
+	"pie":        true,
+	"histogram":  true,
 	"table":      true,
 	"text":       true,
 }
 
 // panelTypeAliases folds names a model reaches for into the dashboard's own.
 var panelTypeAliases = map[string]string{
-	"line":       "timeseries",
-	"graph":      "timeseries",
-	"chart":      "timeseries",
-	"singlestat": "stat",
-	"number":     "stat",
-	"barchart":   "bar",
-	"markdown":   "text",
+	"line":         "timeseries",
+	"graph":        "timeseries",
+	"chart":        "timeseries",
+	"singlestat":   "stat",
+	"number":       "stat",
+	"barchart":     "bar",
+	"piechart":     "pie",
+	"donut":        "pie",
+	"doughnut":     "pie",
+	"distribution": "histogram",
+	"markdown":     "text",
 }
+
+// thresholdPanelTypes are the panels that colour by threshold: stat and gauge
+// judge their one number, timeseries each line (app panelThresholds.ts
+// hasThresholds). A step anywhere else is stored config nothing draws.
+var thresholdPanelTypes = map[string]bool{"stat": true, "gauge": true, "timeseries": true}
+
+var thresholdColorAliases = map[string]string{
+	"red": "red", "amber": "amber", "green": "green", "blue": "blue",
+	"yellow": "amber", "orange": "amber",
+}
+
+var thresholdOpAliases = map[string]string{
+	"gte": "gte", "gt": "gt", "lte": "lte", "lt": "lt",
+	">=": "gte", ">": "gt", "<=": "lte", "<": "lt",
+}
+
+// variableNamePattern is what the dashboard server accepts as a variable name
+// (api-server dashboard/service.go).
+var variableNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// variableTokenPattern matches a reference to a dashboard variable — `$name`,
+// `${name}` or `${name:format}` — the token the page substitutes (app
+// templating.ts TOKEN_RE). A name cannot start with a digit, so `$1` in
+// label_replace's replacement stays a capture group, as it does on the page.
+var variableTokenPattern = regexp.MustCompile(`\$\{([A-Za-z_]\w*)(?::[\w-]+)?\}|\$([A-Za-z_]\w*)`)
+
+// clusterComma is a comma after the __CLUSTER__ placeholder. The relay replaces
+// the placeholder with `cluster="…" , ` (comma included) or with nothing, so a
+// comma written after it always leaves `, ,` or `{,` and the query cannot run.
+// A live run on dev wrote `{__CLUSTER__, mountpoint="/"}` in every query and
+// lost the whole dashboard to it.
+var clusterComma = regexp.MustCompile(`__CLUSTER__\s*,\s*`)
+
+// dropClusterComma removes that comma, leaving the space the prompt asks for.
+func dropClusterComma(expr string) string {
+	return clusterComma.ReplaceAllString(expr, "__CLUSTER__ ")
+}
+
+// variableEqualityMatcher finds `label="$var"` and `label!="$var"`. A variable
+// is sent as a regex — `a|b` for two picks, `.*` for All — so as an equality
+// matcher it matches nothing until exactly one value is picked.
+var variableEqualityMatcher = regexp.MustCompile(`(!?)=(\s*"\$\{?)(\w+)`)
 
 // DashboardBuilderAgent is a Custom agent: it runs the writer, then normalises and
 // checks its answer. It is not registered in the agent catalogue — like
@@ -127,7 +187,7 @@ func (a *DashboardBuilderAgent) GetName() string { return DashboardBuilderAgentN
 func (a *DashboardBuilderAgent) GetNameAliases() []string { return []string{"Dashboard Builder"} }
 
 func (a *DashboardBuilderAgent) GetDescription() string {
-	return `Builds a custom dashboard draft (metrics and text panels) from a natural-language description, using metric names that exist on the account. Generation only — it never saves the dashboard.`
+	return `Builds a custom dashboard draft (timeseries, stat, gauge, bar, pie, histogram, table and text panels, with thresholds, variable dropdowns and drill-down links where asked) from a natural-language description, using metric names that exist on the account. Generation only — it never saves the dashboard.`
 }
 
 func (a *DashboardBuilderAgent) GetSystemPrompt(ctx *security.RequestContext, query core.NBAgentRequest) core.NBAgentPrompt {
@@ -228,19 +288,57 @@ type generatedDashboard struct {
 }
 
 type generatedDefinition struct {
-	Panels []generatedPanel `json:"panels"`
+	Panels    []generatedPanel    `json:"panels"`
+	Variables []generatedVariable `json:"variables,omitempty"`
 }
 
 type generatedPanel struct {
-	Id          int               `json:"id"`
-	Title       string            `json:"title"`
-	Description string            `json:"description,omitempty"`
-	Type        string            `json:"type"`
-	Datasource  string            `json:"datasource"`
-	GridPos     generatedGridPos  `json:"grid_pos"`
-	Targets     []generatedTarget `json:"targets,omitempty"`
-	Unit        string            `json:"unit,omitempty"`
-	Content     string            `json:"content,omitempty"`
+	Id          int                    `json:"id"`
+	Title       string                 `json:"title"`
+	Description string                 `json:"description,omitempty"`
+	Type        string                 `json:"type"`
+	Datasource  string                 `json:"datasource"`
+	GridPos     generatedGridPos       `json:"grid_pos"`
+	Targets     []generatedTarget      `json:"targets,omitempty"`
+	Unit        string                 `json:"unit,omitempty"`
+	Content     string                 `json:"content,omitempty"`
+	Options     *generatedPanelOptions `json:"options,omitempty"`
+}
+
+// generatedPanelOptions is the subset of a panel's `options` a draft may carry,
+// in the shape the dashboard stores (app api1/dashboards/types.ts).
+type generatedPanelOptions struct {
+	Thresholds []generatedThreshold `json:"thresholds,omitempty"`
+	DataLinks  []generatedDataLink  `json:"data_links,omitempty"`
+}
+
+// generatedThreshold is one step: the panel takes Color when its value is on the
+// Op side of Value. Op absent means gte; For (seconds) absent means the latest
+// sample alone decides.
+type generatedThreshold struct {
+	Value float64 `json:"value"`
+	Color string  `json:"color"`
+	Op    string  `json:"op,omitempty"`
+	For   int     `json:"for,omitempty"`
+}
+
+type generatedDataLink struct {
+	Title string `json:"title"`
+	Url   string `json:"url"`
+}
+
+// generatedVariable is one dashboard dropdown. Only the metrics kinds: a
+// `query` variable lists LabelKey's values across what Query returns, a
+// `custom` one offers Values. The `nudgebee` kind reads event tables the
+// writer knows nothing about.
+type generatedVariable struct {
+	Name     string   `json:"name"`
+	Label    string   `json:"label,omitempty"`
+	Type     string   `json:"type"`
+	Query    string   `json:"query,omitempty"`
+	LabelKey string   `json:"label_key,omitempty"`
+	Values   []string `json:"values,omitempty"`
+	Multi    bool     `json:"multi,omitempty"`
 }
 
 type generatedGridPos struct {
@@ -259,12 +357,19 @@ type generatedTarget struct {
 // writerDashboard is what the writer is asked for. It accepts panels either at the
 // top level or under definition, since both shapes appear in the examples a model
 // has seen, and is lenient about a panel's width/height spelling.
+//
+// The optional fields added with the newer dashboard options (variables,
+// thresholds, data links) are kept raw and read element by element: a strict
+// decode failing on one of them would fail the whole answer, as a mistyped
+// target once did.
 type writerDashboard struct {
-	Title       string        `json:"title"`
-	Description string        `json:"description"`
-	Panels      []writerPanel `json:"panels"`
+	Title       string          `json:"title"`
+	Description string          `json:"description"`
+	Panels      []writerPanel   `json:"panels"`
+	Variables   json.RawMessage `json:"variables"`
 	Definition  struct {
-		Panels []writerPanel `json:"panels"`
+		Panels    []writerPanel   `json:"panels"`
+		Variables json.RawMessage `json:"variables"`
 	} `json:"definition"`
 }
 
@@ -281,6 +386,79 @@ type writerPanel struct {
 		H flexInt `json:"h"`
 	} `json:"grid_pos"`
 	Targets []writerTarget `json:"targets"`
+	// Thresholds and DataLinks are asked for at the panel's top level; Options
+	// is where the dashboard stores them, and a model may write them there too.
+	Thresholds json.RawMessage `json:"thresholds"`
+	DataLinks  json.RawMessage `json:"data_links"`
+	Options    json.RawMessage `json:"options"`
+}
+
+type writerThreshold struct {
+	Value any    `json:"value"`
+	Color string `json:"color"`
+	Op    string `json:"op"`
+	For   any    `json:"for"`
+}
+
+type writerDataLink struct {
+	Title string `json:"title"`
+	Url   string `json:"url"`
+}
+
+type writerVariable struct {
+	Name     string `json:"name"`
+	Label    string `json:"label"`
+	Type     string `json:"type"`
+	Query    string `json:"query"`
+	LabelKey string `json:"label_key"`
+	Values   any    `json:"values"`
+	Multi    any    `json:"multi"`
+}
+
+func (d writerDashboard) variables() []writerVariable {
+	if list := lenientList[writerVariable](d.Variables); len(list) > 0 {
+		return list
+	}
+	return lenientList[writerVariable](d.Definition.Variables)
+}
+
+func (p writerPanel) options() (opts struct {
+	Thresholds json.RawMessage `json:"thresholds"`
+	DataLinks  json.RawMessage `json:"data_links"`
+}) {
+	_ = json.Unmarshal(p.Options, &opts) // anything that is not an object reads as no options
+	return opts
+}
+
+func (p writerPanel) thresholds() []writerThreshold {
+	if list := lenientList[writerThreshold](p.Thresholds); len(list) > 0 {
+		return list
+	}
+	return lenientList[writerThreshold](p.options().Thresholds)
+}
+
+func (p writerPanel) dataLinks() []writerDataLink {
+	if list := lenientList[writerDataLink](p.DataLinks); len(list) > 0 {
+		return list
+	}
+	return lenientList[writerDataLink](p.options().DataLinks)
+}
+
+// lenientList decodes a JSON array element by element, skipping elements that do
+// not decode; anything that is not an array reads as empty.
+func lenientList[T any](raw json.RawMessage) []T {
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil
+	}
+	out := make([]T, 0, len(items))
+	for _, item := range items {
+		var v T
+		if err := json.Unmarshal(item, &v); err == nil {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 type writerTarget struct {
@@ -357,6 +535,14 @@ func normaliseGeneratedDashboard(raw string) (generatedDashboard, error) {
 		draft.Title = "Generated dashboard"
 	}
 
+	// Variables first: a panel query is checked against the names declared here.
+	variables, variableWarnings := normaliseGeneratedVariables(parsed.variables())
+	draft.Warnings = append(draft.Warnings, variableWarnings...)
+	declared := map[string]bool{}
+	for _, v := range variables {
+		declared[v.Name] = true
+	}
+
 	for i, p := range panels {
 		label := strings.TrimSpace(p.Title)
 		if label == "" {
@@ -366,7 +552,7 @@ func normaliseGeneratedDashboard(raw string) (generatedDashboard, error) {
 			draft.Warnings = append(draft.Warnings, fmt.Sprintf("Kept the first %d panels; %d more were left out.", maxGeneratedPanels, len(panels)-i))
 			break
 		}
-		panel, warning := normaliseGeneratedPanel(p, len(draft.Definition.Panels)+1)
+		panel, warning := normaliseGeneratedPanel(p, len(draft.Definition.Panels)+1, declared)
 		if warning != "" {
 			draft.Warnings = append(draft.Warnings, fmt.Sprintf("%q: %s", label, warning))
 		}
@@ -376,13 +562,390 @@ func normaliseGeneratedDashboard(raw string) (generatedDashboard, error) {
 	}
 
 	if len(draft.Definition.Panels) == 0 {
+		// A writer that finds nothing to chart says why in the description (no
+		// metric for logs or events, say); that is the only answer the user gets.
 		reason := "the answer contained no panels"
 		if len(draft.Warnings) > 0 {
 			reason = strings.Join(draft.Warnings, "; ")
+		} else if description := strings.TrimSpace(parsed.Description); description != "" {
+			reason = description
 		}
 		return generatedDashboard{}, fmt.Errorf("dashboard generation: no usable panels — %s", reason)
 	}
+
+	used, unusedWarnings := usedVariables(variables, draft.Definition.Panels)
+	draft.Definition.Variables = used
+	draft.Warnings = append(draft.Warnings, unusedWarnings...)
 	return draft, nil
+}
+
+// normaliseGeneratedVariables keeps the variables the dashboard server and the
+// page can use, with a note for each one dropped.
+func normaliseGeneratedVariables(raw []writerVariable) ([]generatedVariable, []string) {
+	var kept []generatedVariable
+	var warnings []string
+	seen := map[string]bool{}
+	for i, v := range raw {
+		name := strings.TrimPrefix(strings.TrimSpace(v.Name), "$")
+		label := name
+		if label == "" {
+			label = fmt.Sprintf("%d", i+1)
+		}
+		drop := func(reason string) {
+			warnings = append(warnings, fmt.Sprintf("Variable $%s: dropped — %s", label, reason))
+		}
+		if len(kept) == maxGeneratedVariables {
+			warnings = append(warnings, fmt.Sprintf("Kept the first %d variables; %d more were left out.", maxGeneratedVariables, len(raw)-i))
+			break
+		}
+		if !variableNamePattern.MatchString(name) {
+			drop("a name is letters, digits and underscores")
+			continue
+		}
+		if seen[name] {
+			drop("declared twice")
+			continue
+		}
+		variable := generatedVariable{
+			Name:  name,
+			Label: strings.TrimSpace(v.Label),
+			Type:  strings.ToLower(strings.TrimSpace(v.Type)),
+			Multi: flexBool(v.Multi),
+		}
+		switch variable.Type {
+		case "", "query":
+			variable.Type = "query"
+			variable.Query = dropClusterComma(strings.TrimSpace(v.Query))
+			variable.LabelKey = strings.TrimSpace(v.LabelKey)
+			if variable.Query == "" || variable.LabelKey == "" {
+				drop("a query variable needs a query and the label to list")
+				continue
+			}
+			if err := checkGeneratedPromQL(variable.Query); err != nil {
+				drop(fmt.Sprintf("its query does not parse (%s)", err))
+				continue
+			}
+		case "custom":
+			variable.Values = flexStrings(v.Values)
+			if len(variable.Values) == 0 {
+				drop("a custom variable needs at least one value")
+				continue
+			}
+		default:
+			drop(fmt.Sprintf("type %q is not one a generated dashboard can use (query or custom)", v.Type))
+			continue
+		}
+		seen[name] = true
+		kept = append(kept, variable)
+	}
+
+	// A variable's query can use another variable, as a panel's can — but not
+	// itself: its options would depend on its own pick. Dropping one can strand
+	// another that uses it, earlier or later in the list, so repeat until none drops.
+	declared := map[string]bool{}
+	for _, v := range kept {
+		declared[v.Name] = true
+	}
+	stranded := map[string][]string{}
+	for changed := true; changed; {
+		changed = false
+		for _, v := range kept {
+			if v.Type != "query" || !declared[v.Name] {
+				continue
+			}
+			declared[v.Name] = false
+			if missing := undeclaredVariables(v.Query, declared); len(missing) > 0 {
+				stranded[v.Name] = missing
+				changed = true
+				continue
+			}
+			declared[v.Name] = true
+		}
+	}
+	out := kept[:0]
+	for _, v := range kept {
+		if missing, ok := stranded[v.Name]; ok {
+			warnings = append(warnings, fmt.Sprintf("Variable $%s: dropped — its query uses %s, which the dashboard does not declare", v.Name, joinVariableNames(missing)))
+			continue
+		}
+		if v.Type == "query" {
+			v.Query = regexMatchVariables(v.Query, declared)
+		}
+		out = append(out, v)
+	}
+	return out, warnings
+}
+
+// usedVariables drops the variables no kept panel (or other kept variable)
+// refers to: a dropdown that changes nothing reads as a broken one.
+func usedVariables(variables []generatedVariable, panels []generatedPanel) ([]generatedVariable, []string) {
+	if len(variables) == 0 {
+		return nil, nil
+	}
+	referenced := map[string]bool{}
+	for _, p := range panels {
+		for _, t := range p.Targets {
+			for _, name := range referencedVariableNames(t.Expr) {
+				referenced[name] = true
+			}
+		}
+	}
+	for _, v := range variables {
+		for _, name := range referencedVariableNames(v.Query) {
+			if name != v.Name {
+				referenced[name] = true
+			}
+		}
+	}
+	var kept []generatedVariable
+	var warnings []string
+	for _, v := range variables {
+		if !referenced[v.Name] {
+			warnings = append(warnings, fmt.Sprintf("Variable $%s: dropped — no panel uses it", v.Name))
+			continue
+		}
+		kept = append(kept, v)
+	}
+	return kept, warnings
+}
+
+func referencedVariableNames(expr string) []string {
+	var names []string
+	seen := map[string]bool{}
+	for _, m := range variableTokenPattern.FindAllStringSubmatch(expr, -1) {
+		name := m[1]
+		if name == "" {
+			name = m[2]
+		}
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func undeclaredVariables(expr string, declared map[string]bool) []string {
+	var missing []string
+	for _, name := range referencedVariableNames(expr) {
+		if !declared[name] {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+func joinVariableNames(names []string) string {
+	return "$" + strings.Join(names, ", $")
+}
+
+// regexMatchVariables turns `label="$var"` into `label=~"$var"` (and `!=` into
+// `!~`) for declared variables, since the page sends a variable as a regex.
+// Models write the equality form often, and with it the panel would show nothing
+// until exactly one value is picked.
+func regexMatchVariables(expr string, declared map[string]bool) string {
+	return variableEqualityMatcher.ReplaceAllStringFunc(expr, func(match string) string {
+		m := variableEqualityMatcher.FindStringSubmatch(match)
+		if !declared[m[3]] {
+			return match
+		}
+		op := "=~"
+		if m[1] == "!" {
+			op = "!~"
+		}
+		return op + m[2] + m[3]
+	})
+}
+
+// normaliseThresholds keeps the steps the panel can draw. Each step is all or
+// nothing: a step whose colour, comparison or hold cannot be read is dropped
+// rather than guessed, since guessing changes when the panel turns red.
+func normaliseThresholds(panelType string, raw []writerThreshold) ([]generatedThreshold, []string) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if !thresholdPanelTypes[panelType] {
+		return nil, []string{"dropped its thresholds — only stat, gauge and timeseries panels colour by threshold"}
+	}
+	var steps []generatedThreshold
+	var notes []string
+	note := func(n string) {
+		for _, existing := range notes {
+			if existing == n {
+				return
+			}
+		}
+		notes = append(notes, n)
+	}
+	for _, t := range raw {
+		if len(steps) == maxThresholdSteps {
+			note(fmt.Sprintf("kept the first %d threshold steps", maxThresholdSteps))
+			break
+		}
+		value, ok := flexFloat(t.Value)
+		if !ok {
+			note("dropped a threshold step with no numeric value")
+			continue
+		}
+		color, ok := thresholdColorAliases[strings.ToLower(strings.TrimSpace(t.Color))]
+		if !ok {
+			note(fmt.Sprintf("dropped a threshold step with colour %q (red, amber, green or blue)", t.Color))
+			continue
+		}
+		op := ""
+		if opText := strings.ToLower(strings.TrimSpace(t.Op)); opText != "" {
+			if op, ok = thresholdOpAliases[opText]; !ok {
+				note(fmt.Sprintf("dropped a threshold step with comparison %q (gte, gt, lte or lt)", t.Op))
+				continue
+			}
+			if op == "gte" {
+				op = "" // the stored default
+			}
+		}
+		hold, ok := thresholdHoldSeconds(t.For)
+		if !ok {
+			note("dropped a threshold step whose hold is not whole minutes from 2 to 60")
+			continue
+		}
+		// A stat or gauge judges one sample; the page leaves a step with a hold
+		// undrawn there, so it would look like a threshold that never fires.
+		if hold > 0 && panelType != "timeseries" {
+			note("dropped a threshold step with a hold — only a timeseries panel can hold a threshold over time")
+			continue
+		}
+		steps = append(steps, generatedThreshold{Value: value, Color: color, Op: op, For: hold})
+	}
+	return steps, notes
+}
+
+// thresholdHoldSeconds reads a hold given as seconds or as a duration ("5m").
+// Absent or zero is no hold; anything else must be a whole number of minutes
+// from two to sixty.
+func thresholdHoldSeconds(raw any) (int, bool) {
+	var seconds float64
+	switch v := raw.(type) {
+	case nil:
+		return 0, true
+	case float64:
+		seconds = v
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return 0, true
+		}
+		if n, err := strconv.ParseFloat(s, 64); err == nil {
+			seconds = n
+		} else if d, err := time.ParseDuration(s); err == nil {
+			seconds = d.Seconds()
+		} else {
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	if seconds == 0 {
+		return 0, true
+	}
+	if seconds != math.Trunc(seconds) || int(seconds)%60 != 0 || seconds < minThresholdHold || seconds > maxThresholdHold {
+		return 0, false
+	}
+	return int(seconds), true
+}
+
+// normaliseDataLinks keeps the drill-down links the dashboard server will store:
+// on a timeseries panel, titled, pointing at a path inside the product.
+func normaliseDataLinks(panelType string, raw []writerDataLink) ([]generatedDataLink, []string) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if panelType != "timeseries" {
+		return nil, []string{"dropped its data links — only a timeseries panel has points to click"}
+	}
+	var links []generatedDataLink
+	var notes []string
+	for _, l := range raw {
+		if len(links) == maxDataLinks {
+			notes = append(notes, fmt.Sprintf("kept the first %d data links", maxDataLinks))
+			break
+		}
+		title := strings.TrimSpace(l.Title)
+		url := strings.TrimSpace(l.Url)
+		if title == "" || !validDataLinkUrl(url) {
+			notes = append(notes, fmt.Sprintf("dropped data link %q — it needs a title and a path inside the product starting with /", title))
+			continue
+		}
+		links = append(links, generatedDataLink{Title: title, Url: url})
+	}
+	return links, notes
+}
+
+// validDataLinkUrl mirrors the dashboard server's validLinkUrl
+// (api-server dashboard/table_columns.go): every viewer follows a stored link,
+// so only a relative in-app path is accepted — no scheme, no `//`, no
+// whitespace or control characters, no backslash (`/\host` parses as `//host`).
+func validDataLinkUrl(url string) bool {
+	if !strings.HasPrefix(url, "/") || strings.HasPrefix(url, "//") {
+		return false
+	}
+	for _, r := range url {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+// flexFloat reads a number or a numeric string.
+func flexFloat(raw any) (float64, bool) {
+	switch v := raw.(type) {
+	case float64:
+		return v, !math.IsNaN(v) && !math.IsInf(v, 0)
+	case string:
+		n, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		return n, err == nil && !math.IsNaN(n) && !math.IsInf(n, 0)
+	}
+	return 0, false
+}
+
+// flexBool reads true, "true" or "yes"; anything else is false.
+func flexBool(raw any) bool {
+	switch v := raw.(type) {
+	case bool:
+		return v
+	case string:
+		s := strings.ToLower(strings.TrimSpace(v))
+		return s == "true" || s == "yes"
+	}
+	return false
+}
+
+// flexStrings reads a list of strings or numbers, or one comma-separated string,
+// dropping blanks and repeats.
+func flexStrings(raw any) []string {
+	var items []string
+	switch v := raw.(type) {
+	case string:
+		items = strings.Split(v, ",")
+	case []any:
+		for _, item := range v {
+			switch x := item.(type) {
+			case string:
+				items = append(items, x)
+			case float64:
+				items = append(items, strconv.FormatFloat(x, 'f', -1, 64))
+			}
+		}
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item != "" && !seen[item] {
+			seen[item] = true
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func (d writerDashboard) panels() []writerPanel {
@@ -414,8 +977,9 @@ func decodeWriterDashboard(text string) (writerDashboard, bool) {
 }
 
 // normaliseGeneratedPanel returns the panel to keep (nil to drop it) and a note on
-// what was dropped or changed ("" when nothing was).
-func normaliseGeneratedPanel(p writerPanel, id int) (*generatedPanel, string) {
+// what was dropped or changed ("" when nothing was). declared names the
+// dashboard's variables, the only `$name` tokens a query may use.
+func normaliseGeneratedPanel(p writerPanel, id int, declared map[string]bool) (*generatedPanel, string) {
 	panelType := strings.ToLower(strings.TrimSpace(p.Type))
 	if alias, ok := panelTypeAliases[panelType]; ok {
 		panelType = alias
@@ -458,7 +1022,7 @@ func normaliseGeneratedPanel(p writerPanel, id int) (*generatedPanel, string) {
 
 	var notes []string
 	for _, t := range p.Targets {
-		expr := strings.TrimSpace(t.Expr)
+		expr := dropClusterComma(strings.TrimSpace(t.Expr))
 		if expr == "" {
 			continue
 		}
@@ -466,11 +1030,19 @@ func normaliseGeneratedPanel(p writerPanel, id int) (*generatedPanel, string) {
 			notes = append(notes, fmt.Sprintf("kept the first %d queries", maxTargetsPerPanel))
 			break
 		}
+		// Left in, an undeclared `$name` is sent literally and the panel is empty.
+		if missing := undeclaredVariables(expr, declared); len(missing) > 0 {
+			notes = append(notes, fmt.Sprintf("dropped a query that uses %s, which the dashboard does not declare", joinVariableNames(missing)))
+			continue
+		}
+		expr = regexMatchVariables(expr, declared)
 		if err := checkGeneratedPromQL(expr); err != nil {
 			notes = append(notes, fmt.Sprintf("dropped a query that does not parse (%s)", err))
 			continue
 		}
-		if panelType == "timeseries" || panelType == "bar" {
+		// A pie draws one slice per series, so it is capped like a chart. A
+		// histogram is not: it pools every series' samples into one distribution.
+		if panelType == "timeseries" || panelType == "bar" || panelType == "pie" {
 			if capped, ok := capChartSeries(expr); ok {
 				expr = capped
 				notes = append(notes, fmt.Sprintf("limited a per-series query to the top %d series at each point in time", maxChartSeries))
@@ -489,15 +1061,31 @@ func normaliseGeneratedPanel(p writerPanel, id int) (*generatedPanel, string) {
 		}
 		return nil, "dropped — " + reason
 	}
+
+	thresholds, thresholdNotes := normaliseThresholds(panelType, p.thresholds())
+	links, linkNotes := normaliseDataLinks(panelType, p.dataLinks())
+	notes = append(append(notes, thresholdNotes...), linkNotes...)
+	if len(thresholds) > 0 || len(links) > 0 {
+		panel.Options = &generatedPanelOptions{Thresholds: thresholds, DataLinks: links}
+	}
 	return panel, strings.Join(notes, "; ")
+}
+
+// promQLAsRun is an expression as the parser should see it: without the
+// __CLUSTER__ placeholder (the metrics layer expands it) and with every variable
+// token as `.*`, the value the page sends for All.
+func promQLAsRun(expr string) string {
+	return variableTokenPattern.ReplaceAllString(strings.ReplaceAll(expr, "__CLUSTER__", ""), ".*")
 }
 
 // checkGeneratedPromQL parses one expression the way promql_query checks its own
 // answers: the __CLUSTER__ placeholder is removed first (it is not PromQL; the
 // metrics layer expands it), and semicolon-joined multi-queries are refused rather
-// than split, because one panel target is one query.
+// than split, because one panel target is one query. Variables are read as All,
+// so one used outside a label matcher (`[$window]`) fails here as it would on
+// the page.
 func checkGeneratedPromQL(expr string) error {
-	clean := strings.ReplaceAll(expr, "__CLUSTER__", "")
+	clean := promQLAsRun(expr)
 	if strings.Contains(clean, ";") {
 		return fmt.Errorf("one query per target, found ';'")
 	}
@@ -529,7 +1117,7 @@ func checkGeneratedPromQL(expr string) error {
 // each step of a range query, so a chart can show more than 10 distinct series
 // across its window when the leaders change; it bounds each step, not the window.
 func capChartSeries(expr string) (string, bool) {
-	parsed, err := promQLParser.ParseExpr(strings.ReplaceAll(expr, "__CLUSTER__", ""))
+	parsed, err := promQLParser.ParseExpr(promQLAsRun(expr))
 	if err != nil || parsed.Type() != parser.ValueTypeVector {
 		return expr, false
 	}
@@ -561,7 +1149,17 @@ func returnsManySeries(node parser.Node) bool {
 		case parser.COUNT_VALUES:
 			return true // one series per distinct value
 		}
-		return n.Without || len(n.Grouping) > 0
+		if n.Without {
+			return true
+		}
+		// Grouped only by labels with a fixed handful of values, the result
+		// cannot pass the cap, and capping it only adds a warning to the panel.
+		for _, label := range n.Grouping {
+			if !fewValuedLabels[label] {
+				return true
+			}
+		}
+		return false
 	case *parser.BinaryExpr:
 		return returnsManySeries(n.LHS) || returnsManySeries(n.RHS)
 	case *parser.Call:
@@ -592,6 +1190,12 @@ func returnsManySeries(node parser.Node) bool {
 	}
 	return false
 }
+
+// fewValuedLabels hold a fixed set of at most 10 values: pod phase (5), node
+// condition and CPU mode (10). The live run on dev warned "limited to the top
+// 10" on a pod-by-phase chart of 5 series. `status` is left out: on HTTP
+// metrics it is the status code, with no fixed bound.
+var fewValuedLabels = map[string]bool{"phase": true, "condition": true, "mode": true}
 
 func unwrapParens(node parser.Expr) parser.Expr {
 	for {
@@ -673,7 +1277,7 @@ func (w *dashboardWriterAgent) GetName() string { return dashboardWriterAgentNam
 func (w *dashboardWriterAgent) GetNameAliases() []string { return []string{"Dashboard Writer"} }
 
 func (w *dashboardWriterAgent) GetDescription() string {
-	return `Writes a custom dashboard as JSON (metrics and text panels with PromQL queries) from a description, after checking which metrics exist.`
+	return `Writes a custom dashboard as JSON (metrics and text panels with PromQL queries, optional thresholds, variables and drill-down links) from a description, after checking which metrics exist.`
 }
 
 func (w *dashboardWriterAgent) GetPlannerType() core.AgentPlannerType {
@@ -731,7 +1335,7 @@ func discoveryOutputCap() int {
 func (w *dashboardWriterAgent) GetSystemPrompt(ctx *security.RequestContext, query core.NBAgentRequest) core.NBAgentPrompt {
 	instructions := []string{
 		"**GOAL:** Design one monitoring dashboard for the user's description and return it as a single JSON object. You only write the dashboard; it is not saved or executed here. The user reviews it in the dashboard editor before saving.",
-		"**Plan the panels first:** pick the 4–10 signals that best answer the description. Lead with a row of headline numbers (stat or gauge), then trends over time (timeseries), then breakdowns (bar or table). Add one text panel only if the description asks for notes or context.",
+		"**Plan the panels first:** pick the 4–10 signals that best answer the description. Lead with a row of headline numbers (stat or gauge), then trends over time (timeseries), then breakdowns (bar, pie or table) and distributions (histogram). Add one text panel only if the description asks for notes or context.",
 		"**Ground every query in real metrics:**",
 		"   - For Kubernetes cluster, node, pod and container signals, prefer the ground truth metrics listed in the constraints.",
 		"   - For anything else (redis, kafka, postgres, jvm, nginx, an application's own metrics), call `metrics_list` once per technology keyword and use only metric names it returns.",
@@ -742,17 +1346,35 @@ func (w *dashboardWriterAgent) GetSystemPrompt(ctx *security.RequestContext, que
 		"   - ALWAYS include the `__CLUSTER__` label (with no value) as the first label in every metric selector, e.g. `sum(rate(container_cpu_usage_seconds_total{__CLUSTER__ namespace=\"default\"}[5m]))`.",
 		"   - One expression per target. Never join queries with `;`.",
 		"   - Use `rate()` over a range (typically `[5m]`) for counters; never chart a raw counter.",
+		"   - A counter (`_total`) on a stat or gauge is `increase(...[1h])` (or the window the description names), with the window in the title — \"Restarts (1h)\". Its raw value counts since the process started and only grows, so a limit on it would stay red. This holds when the description says \"total\".",
 		"   - Stat and gauge panels must reduce to a single number (wrap in `sum(...)`, `avg(...)` or `max(...)`); they are evaluated as instant queries.",
 		"   - Timeseries and bar panels should aggregate by a meaningful label (`sum by (namespace) (...)`) and keep to roughly 20 series or fewer — use `topk(10, ...)` for per-pod or per-container breakdowns.",
 		"   - Use 'instance' label for node filtering, not 'node' label.",
 		"   - For latency, use a P99 `histogram_quantile` over `_bucket` series rather than an average.",
 		"**Panel fields:**",
-		"   - `type`: one of timeseries, stat, gauge, bar, table, text.",
+		"   - `type`: one of timeseries, stat, gauge, bar, pie, histogram, table, text.",
+		"      - `pie`: each series' share of a whole right now — one slice per series from an instant query, positive values only. Group by one label and keep to about 10 slices: `topk(10, sum by (namespace) (...))`.",
+		"      - `histogram`: how values are spread over the time range — every sample of every series is pooled into equal-width buckets. Use a per-pod or per-instance query without topk (CPU per pod, request rate per instance). It is not for `_bucket` series; use a P99 timeseries for latency.",
 		"   - `width`: columns out of 12 — use 3 for stat/gauge tiles, 6 for charts side by side, 12 for a full-width chart or text.",
 		"   - `unit`: a short suffix shown after the number (`%`, `bytes`, `cores`, `req/s`, `ms`, `pods`). It is display text only and does not scale values — divide in the query if you want MiB or percent.",
 		"   - `targets`: one or more `{ \"expr\": \"<PromQL>\", \"legend_format\": \"{{label}}\" }`. `legend_format` is optional.",
 		"   - `content`: text panels only, plain prose or simple markdown.",
-		"**Do not** add account, cluster or namespace selection fields to panels — the dashboard is scoped to an account when it is opened.",
+		"**Thresholds (optional, stat, gauge and timeseries only):**",
+		"   - Add `thresholds` when the description names a limit or SLO, and for utilisation percentages, error rates and restarts where a limit is conventional. Leave them out elsewhere.",
+		"   - Each step: `{ \"value\": <number>, \"color\": \"red|amber|green|blue\", \"op\": \"gte|gt|lte|lt\" }`. The panel takes the colour when its value is on that side of `value`; `op` defaults to `gte`. `value` is in the query's own units (90 for a 0–100 percentage, 0.9 for a 0–1 ratio).",
+		"   - Upper limits: amber at the warning level, red at the critical one (utilisation: amber 80, red 90). Lower limits (ready nodes, availability): use `lt` or `lte`.",
+		"   - Timeseries only: `for` (seconds, whole minutes from 120 to 3600) makes a step fire only when a line stays past it that long — `\"for\": 300` for \"above 90% for 5 minutes\". Never put `for` on a stat or gauge.",
+		"**Variables (optional dropdowns):**",
+		"   - Declare top-level `variables` only when the description asks to filter or choose (by namespace, node, pod, service, instance, …). Each becomes a dropdown at the top of the dashboard; at most 5.",
+		"   - Query variable: `{ \"name\": \"namespace\", \"label\": \"Namespace\", \"type\": \"query\", \"query\": \"kube_pod_status_phase{__CLUSTER__}\", \"label_key\": \"namespace\", \"multi\": true }` — the dropdown lists the values of `label_key` across the series `query` returns, so pick a metric that carries that label, with `__CLUSTER__` in its selector.",
+		"   - Custom variable: `{ \"name\": \"phase\", \"type\": \"custom\", \"values\": [\"Running\", \"Pending\", \"Failed\"] }`.",
+		"   - Use a variable in a query as `label=~\"$name\"` — always `=~`, never `=`, because All is sent as `.*` and several picks as `a|b`. Use it only inside a label matcher.",
+		"   - Every variable must be used by at least one panel, and every `$name` in a query must be declared.",
+		"**Drill-down links (optional, timeseries only):**",
+		"   - Add `data_links` only when the description asks for links or drill-downs: `[{ \"title\": \"Open cluster\", \"url\": \"/kubernetes/details/{{__account_id}}\" }]`.",
+		"   - `url` is a path inside the product starting with `/`, never a full URL. Placeholders: a series label (`{{namespace}}`), `{{__account_id}}`, `{{__from}}`, `{{__to}}`, `{{__time}}`. The only destination you can rely on is `/kubernetes/details/{{__account_id}}`; use another path only if the description gives it.",
+		"   - A link is titled for where it goes. Asked to link each node, pod or service to its own page, link the cluster, title it \"Open cluster\" (never \"Node page\" or similar), and say in the dashboard description that per-item pages cannot be linked.",
+		"**Do not** add account, cluster, time-range or refresh fields — the dashboard is scoped to an account and given a time range when it is opened.",
 	}
 	availableFns := getAvailablePrometheusFunctions()
 	if len(availableFns) > 0 {
@@ -792,7 +1414,7 @@ func (w *dashboardWriterAgent) GetSystemPrompt(ctx *security.RequestContext, que
 		Instructions: templateLiterals(instructions),
 		Constraints:  templateLiterals(constraints),
 		Examples:     examples,
-		OutputFormat: templateLiteral(`A single JSON object: {"title": "...", "description": "...", "panels": [{"title": "...", "description": "...", "type": "timeseries|stat|gauge|bar|table|text", "width": 3-12, "unit": "...", "targets": [{"expr": "<PromQL>", "legend_format": "{{label}}"}], "content": "<text panels only>"}]}. CRITICAL: queries MUST ONLY use functions listed in the **CRITICAL - FUNCTION RESTRICTION** section.`),
+		OutputFormat: templateLiteral(`A single JSON object: {"title": "...", "description": "...", "variables": [<optional, see Variables>], "panels": [{"title": "...", "description": "...", "type": "timeseries|stat|gauge|bar|pie|histogram|table|text", "width": 3-12, "unit": "...", "targets": [{"expr": "<PromQL>", "legend_format": "{{label}}"}], "thresholds": [<optional, stat/gauge/timeseries>], "data_links": [<optional, timeseries>], "content": "<text panels only>"}]}. CRITICAL: queries MUST ONLY use functions listed in the **CRITICAL - FUNCTION RESTRICTION** section.`),
 		ToolUsage:    toolUsage,
 	}
 }
@@ -805,12 +1427,24 @@ func dashboardWriterExamples() []core.NBAgentPromptExample {
 			Question: "Kubernetes cluster health: CPU, memory, pod restarts and node count",
 			Answer: `{"title": "Cluster health", "description": "CPU, memory, restarts and node readiness across the cluster.", "panels": [` +
 				`{"title": "Ready nodes", "type": "stat", "width": 3, "unit": "nodes", "targets": [{"expr": "sum(kube_node_status_condition{__CLUSTER__ condition=\"Ready\", status=\"true\"})"}]}, ` +
-				`{"title": "Cluster CPU utilisation", "type": "gauge", "width": 3, "unit": "%", "targets": [{"expr": "100 * sum(rate(node_cpu_seconds_total{__CLUSTER__ mode!=\"idle\"}[5m])) / sum(machine_cpu_cores{__CLUSTER__})"}]}, ` +
-				`{"title": "Cluster memory utilisation", "type": "gauge", "width": 3, "unit": "%", "targets": [{"expr": "100 * (1 - sum(node_memory_MemAvailable_bytes{__CLUSTER__}) / sum(node_memory_MemTotal_bytes{__CLUSTER__}))"}]}, ` +
+				`{"title": "Cluster CPU utilisation", "type": "gauge", "width": 3, "unit": "%", "thresholds": [{"value": 80, "color": "amber"}, {"value": 90, "color": "red"}], "targets": [{"expr": "100 * sum(rate(node_cpu_seconds_total{__CLUSTER__ mode!=\"idle\"}[5m])) / sum(machine_cpu_cores{__CLUSTER__})"}]}, ` +
+				`{"title": "Cluster memory utilisation", "type": "gauge", "width": 3, "unit": "%", "thresholds": [{"value": 80, "color": "amber"}, {"value": 90, "color": "red"}], "targets": [{"expr": "100 * (1 - sum(node_memory_MemAvailable_bytes{__CLUSTER__}) / sum(node_memory_MemTotal_bytes{__CLUSTER__}))"}]}, ` +
 				`{"title": "Pod restarts (1h)", "type": "stat", "width": 3, "unit": "restarts", "targets": [{"expr": "sum(increase(kube_pod_container_status_restarts_total{__CLUSTER__}[1h]))"}]}, ` +
 				`{"title": "CPU by namespace", "type": "timeseries", "width": 6, "unit": "cores", "targets": [{"expr": "topk(10, sum by (namespace) (rate(container_cpu_usage_seconds_total{__CLUSTER__ container!=\"\"}[5m])))", "legend_format": "{{namespace}}"}]}, ` +
 				`{"title": "Memory by namespace", "type": "timeseries", "width": 6, "unit": "bytes", "targets": [{"expr": "topk(10, sum by (namespace) (container_memory_working_set_bytes{__CLUSTER__ container!=\"\"}))", "legend_format": "{{namespace}}"}]}]}`,
-			Explanation: "All metrics are ground truth Kubernetes metrics, so no discovery call was needed. Headline tiles first, then per-namespace trends limited with topk.",
+			Explanation: "All metrics are ground truth Kubernetes metrics, so no discovery call was needed. Headline tiles first, with conventional utilisation thresholds on the gauges, then per-namespace trends limited with topk.",
+		},
+		{
+			Question: "Workloads by namespace with a namespace filter: restarts, memory share, how CPU is spread across pods, and deployments missing replicas for 10 minutes, linking to the cluster",
+			Answer: `{"title": "Workloads by namespace", "description": "Restarts, memory and CPU for the namespaces picked above.", ` +
+				`"variables": [{"name": "namespace", "label": "Namespace", "type": "query", "query": "kube_pod_status_phase{__CLUSTER__}", "label_key": "namespace", "multi": true}], "panels": [` +
+				`{"title": "Pod restarts (1h)", "type": "stat", "width": 4, "unit": "restarts", "thresholds": [{"value": 1, "color": "amber"}, {"value": 5, "color": "red"}], "targets": [{"expr": "sum(increase(kube_pod_container_status_restarts_total{__CLUSTER__ namespace=~\"$namespace\"}[1h]))"}]}, ` +
+				`{"title": "Memory share by namespace", "type": "pie", "width": 4, "unit": "bytes", "targets": [{"expr": "topk(10, sum by (namespace) (container_memory_working_set_bytes{__CLUSTER__ container!=\"\", namespace=~\"$namespace\"}))", "legend_format": "{{namespace}}"}]}, ` +
+				`{"title": "CPU per pod (distribution)", "type": "histogram", "width": 4, "unit": "cores", "targets": [{"expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{__CLUSTER__ container!=\"\", namespace=~\"$namespace\"}[5m]))"}]}, ` +
+				`{"title": "Unavailable replicas by deployment", "type": "timeseries", "width": 12, "unit": "replicas", "thresholds": [{"value": 1, "color": "red", "for": 600}], ` +
+				`"data_links": [{"title": "Open cluster", "url": "/kubernetes/details/{{__account_id}}"}], ` +
+				`"targets": [{"expr": "topk(10, sum by (namespace, deployment) (kube_deployment_status_replicas_unavailable{__CLUSTER__ namespace=~\"$namespace\"}))", "legend_format": "{{namespace}}/{{deployment}}"}]}]}`,
+			Explanation: "A namespace dropdown was asked for, so one query variable lists namespaces and every panel filters with namespace=~\"$namespace\". A pie shows shares, a histogram the spread across pods, and the replica chart turns red only after 10 minutes unavailable.",
 		},
 		{
 			Question: "Redis overview",

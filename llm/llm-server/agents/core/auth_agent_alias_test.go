@@ -1,7 +1,9 @@
 package core
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"nudgebee/llm/llms/classify"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
+	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
 )
 
@@ -184,6 +187,47 @@ func TestIsAgentToolAuthorizedToProcessRequest_DeterministicMutationAuthoritativ
 	require.Nil(t, finish2)
 	require.NotNil(t, reqType2)
 	require.Equal(t, toolcore.ToolRequestTypeRead, *reqType2)
+}
+
+// An SSM or Azure run-command script call is judged by its script through the LLM classifier,
+// so a read-only diagnostic runs as a read and a script that changes the host
+// is a write; any other document stays a write whatever the model answers.
+func TestIsAgentToolAuthorizedToProcessRequest_RemoteScriptByItsScript(t *testing.T) {
+	ctx := llmOverrideContext()
+	agent := mockAgentWithTools{mockPlainAgent: mockPlainAgent{name: "test_agent"}, tools: []toolcore.NBTool{tools.AwsCliTool{}, tools.AzureCliTool{}}}
+	request := NBAgentRequest{AccountId: "test-account", ConversationId: "test-conv"}
+	cases := []struct {
+		name, command, answer string
+		want                  toolcore.ToolRequestType
+		llmCalls              int
+		tool                  string
+	}{
+		{"Azure read-only PowerShell", `az vm run-command invoke -g rg -n vm1 --command-id RunPowerShellScript --scripts "Get-Process | Sort-Object CPU -Descending"`, "read", toolcore.ToolRequestTypeRead, 1, tools.ToolExecuteAzureCliCommand},
+		{"Azure Restart-Service", `az vm run-command invoke -g rg -n vm1 --command-id RunPowerShellScript --scripts "Restart-Service W3SVC"`, "update", toolcore.ToolRequestTypeUpdate, 1, tools.ToolExecuteAzureCliCommand},
+		{"Azure other command id", "az vm run-command invoke -g rg -n vm1 --command-id EnableAdminAccount", "read", toolcore.ToolRequestTypeCreate, 0, tools.ToolExecuteAzureCliCommand},
+		{"read-only PowerShell", `aws ssm send-command --instance-ids i-0abc --document-name AWS-RunPowerShellScript --parameters 'commands=["Get-Process | Sort-Object CPU -Descending | Select-Object -First 10"]' --region us-east-1`, "read", toolcore.ToolRequestTypeRead, 1, ""},
+		{"read-only shell", `aws ssm send-command --instance-ids i-0abc --document-name AWS-RunShellScript --parameters 'commands=["df -h"]'`, "read", toolcore.ToolRequestTypeRead, 1, ""},
+		{"Restart-Service", `aws ssm send-command --instance-ids i-0abc --document-name AWS-RunPowerShellScript --parameters 'commands=["Restart-Service W3SVC"]'`, "update", toolcore.ToolRequestTypeUpdate, 1, ""},
+		{"Remove-Item", `aws ssm send-command --instance-ids i-0abc --document-name AWS-RunPowerShellScript --parameters 'commands=["Remove-Item C:\\Logs\\*.log -Force"]'`, "delete", toolcore.ToolRequestTypeDelete, 1, ""},
+		{"unsure model asks", `aws ssm send-command --instance-ids i-0abc --document-name AWS-RunShellScript --parameters 'commands=["./diag.sh"]'`, "unknown", toolcore.ToolRequestTypeUpdate, 1, ""},
+		{"other document", `aws ssm send-command --instance-ids i-0abc --document-name AWS-ApplyPatchBaseline --parameters 'Operation=Install'`, "read", toolcore.ToolRequestTypeCreate, 0, ""},
+		{"output to S3", `aws ssm send-command --instance-ids i-0abc --document-name AWS-RunShellScript --parameters 'commands=["df -h"]' --output-s3-bucket-name logs`, "read", toolcore.ToolRequestTypeCreate, 0, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeLLMModel{response: tc.answer}
+			withFakeLLMModel(t, fake)
+			input, err := json.Marshal(map[string]string{"command": tc.command})
+			require.NoError(t, err)
+			finish, reqType, err := IsAgentToolAuthorizedToProcessRequest(ctx, agent, request,
+				NBAgentPlannerToolAction{Tool: cmp.Or(tc.tool, tools.ToolExecuteAwsCliCommand), ToolInput: string(input)})
+			require.NoError(t, err)
+			require.Nil(t, finish)
+			require.NotNil(t, reqType)
+			require.Equal(t, tc.want, *reqType)
+			require.Equal(t, tc.llmCalls, fake.callCount())
+		})
+	}
 }
 
 func TestIsAgentToolAuthorizedToProcessRequest_QueryConfigDiscovery(t *testing.T) {

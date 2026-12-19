@@ -8,10 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	llmruntime "nudgebee/llm/llms/runtime"
 	nbprompts "nudgebee/llm/prompts"
 	"nudgebee/llm/security"
+	"nudgebee/llm/tools"
 	toolcore "nudgebee/llm/tools/core"
 
 	"github.com/stretchr/testify/assert"
@@ -1314,6 +1316,38 @@ func TestReAct3BuildScratchpad_FailureStillGetsFailureMarker(t *testing.T) {
 	scratchpad := planner.buildScratchpad(steps)
 	assert.Contains(t, scratchpad, "[TOOL-FAILED]")
 	assert.NotContains(t, scratchpad, "[SUCCESS-NO-OUTPUT]")
+}
+
+// TestReAct3BuildScratchpad_FailedCommandsGetPartFailedMarker: a script that ran on
+// past a failed command exits 0, and the shell tool names those commands first in
+// its output (#43627). The marker must survive the output being cut at source.
+func TestReAct3BuildScratchpad_FailedCommandsGetPartFailedMarker(t *testing.T) {
+	envelope, err := common.MarshalJson(map[string]string{
+		tools.ShellFailedCommandsKey: "1 command(s) in this script failed although the script exited 0.",
+		"stdout":                     strings.Repeat("row of real data\n", 2000),
+	})
+	require.NoError(t, err)
+	cut := llmruntime.SmartTruncateToolOutput(string(envelope), 2048)
+	require.Less(t, len(cut), len(envelope))
+
+	planner := &NBReActPlanner3{}
+	step := func(obs string) []NBAgentPlannerToolActionStep {
+		return []NBAgentPlannerToolActionStep{{
+			Action: NBAgentPlannerToolAction{
+				Tool:      "shell_execute",
+				ToolInput: `{"command":"az monitor log-analytics query -w law-1 --analytics-query 'Heartbeat' || true"}`,
+				ToolID:    "shell_execute-001",
+			},
+			Observation: obs,
+			Status:      ToolStatusSuccess,
+		}}
+	}
+
+	scratchpad := planner.buildScratchpad(step(cut))
+	assert.Contains(t, scratchpad, "[PART-FAILED]")
+	assert.NotContains(t, scratchpad, "[TOOL-FAILED]")
+
+	assert.NotContains(t, planner.buildScratchpad(step(`{"stdout":"all good"}`)), "[PART-FAILED]")
 }
 
 // TestReAct3EmptyResult_FooterExitCodeMatchesSuccessMarker: an empty-but-successful

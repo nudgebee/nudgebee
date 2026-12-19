@@ -67,11 +67,19 @@ def _apply_migrations():
     Compares SQLAlchemy model definitions against the actual DB schema and
     adds any missing columns with ALTER TABLE.  This is a lightweight
     alternative to Alembic — sufficient for additive-only changes (new
-    columns).  It does NOT handle column renames, type changes, or drops.
+    columns).
+
+    Bespoke renames are handled up-front (see _rename_deprecated_columns);
+    the additive scan below then treats the destination column as already
+    present. Renames MUST be applied before the additive step to avoid the
+    scan adding an empty destination column while the source still holds
+    the data.
     """
     from sqlalchemy import inspect as sa_inspect
 
     from benchmark_server.models.benchmark_run import Base
+
+    _rename_deprecated_columns()
 
     inspector = sa_inspect(db_engine)
     inspector.clear_cache()
@@ -130,6 +138,140 @@ def _apply_migrations():
                     col.name,
                     exc,
                 )
+
+        # Indexes declared on the model after the table existed. A worker that
+        # loses a concurrent-startup race logs and moves on.
+        for index in table.indexes:
+            try:
+                index.create(db_engine, checkfirst=True)
+            except Exception as exc:
+                logger.warning(
+                    "Migration: failed to create index %s: %s", index.name, exc
+                )
+
+
+def _rename_deprecated_columns():
+    """One-shot column renames the additive-only scan can't handle.
+
+    Each rename entry runs a single ALTER TABLE RENAME COLUMN inside a
+    guarded IF-EXISTS block, so subsequent server starts are no-ops. Safe
+    to leave in place — the operation is idempotent (missing source or
+    already-present destination both short-circuit inside the DO block).
+
+    Add new entries here when renaming a persisted column. Non-Postgres
+    dialects are not covered by this helper — they still need to hand-
+    rename before upgrading.
+    """
+    # text is imported at module scope (line 5) so it's already in this
+    # function's global scope; re-importing locally is explicit for readers
+    # scanning just this function.
+    from sqlalchemy import inspect as sa_inspect, text  # noqa: F811
+
+    if not db_engine or db_engine.dialect.name != "postgresql":
+        return
+
+    renames = [
+        # (table, old_name, new_name) — new_name must match the current model.
+        ("benchmark_runs", "log_provider_override", "k8s_orchestrator_mode"),
+    ]
+
+    # Value-level compatibility: the old `log_provider_override` column stored
+    # "k8s" (meaning "force kubectl log fetching") — a legacy concept tied to
+    # the removed override plumbing. The new `k8s_orchestrator_mode` column
+    # accepts a different, disjoint value set (delegating / direct / lean /
+    # native). Preserving "k8s" as-is under the new column would break
+    # Literal validation on the next rerun (Pydantic 422). Nulling it out is
+    # semantically honest — the new field's concept (orchestrator variant
+    # selection) is disjoint from the old one (log backend override), so a
+    # rerun should fall back to Default (defer to env) rather than inherit
+    # a fabricated mode. Applied both for the rename-only path and the
+    # both-columns-present reconciliation. Currently a single value; a list
+    # in the WHERE stays trivial to extend if another legacy value appears.
+    incompatible_legacy_value = "k8s"
+
+    inspector = sa_inspect(db_engine)
+    inspector.clear_cache()
+    for table, old, new in renames:
+        if not inspector.has_table(table):
+            continue
+
+        # Multi-instance safety: pods can start up concurrently during a
+        # rolling deploy. Pre-lock column reads give a stale view — pod A can
+        # complete the rename/drop between pod B's inspector read and pod B's
+        # lock acquisition, and pod B would then run RENAME/DROP against a
+        # column that no longer exists (fatal). Take ACCESS EXCLUSIVE upfront
+        # and re-inspect columns inside the transaction, so late-arriving
+        # instances see the freshly-migrated schema and safely skip. The lock
+        # also handles the pre-existing reconcile-path concern (row-exclusive
+        # → access-exclusive upgrade deadlocks against concurrent readers).
+        try:
+            with db_engine.begin() as conn:
+                conn.execute(text(f'LOCK TABLE "{table}" IN ACCESS EXCLUSIVE MODE'))
+                current_cols = {c["name"] for c in sa_inspect(conn).get_columns(table)}
+                if old not in current_cols:
+                    continue  # another instance completed the migration
+                if new in current_cols:
+                    # Both columns present — an interrupted rename or a manual
+                    # backfill. Copy non-nulls from old to new and drop old.
+                    null_legacy_sql = (
+                        f'UPDATE "{table}" SET "{old}" = NULL WHERE "{old}" = :legacy'
+                    )
+                    copy_sql = (
+                        f'UPDATE "{table}" SET "{new}" = "{old}" '
+                        f'WHERE "{new}" IS NULL AND "{old}" IS NOT NULL'
+                    )
+                    drop_sql = f'ALTER TABLE "{table}" DROP COLUMN "{old}"'
+                    null_result = conn.execute(
+                        text(null_legacy_sql), {"legacy": incompatible_legacy_value}
+                    )
+                    if null_result.rowcount:
+                        logger.info(
+                            "Migration: nulled %d row(s) in %s.%s "
+                            "carrying legacy value %r (incompatible with new schema)",
+                            null_result.rowcount,
+                            table,
+                            old,
+                            incompatible_legacy_value,
+                        )
+                    conn.execute(text(copy_sql))
+                    conn.execute(text(drop_sql))
+                    logger.info(
+                        "Migration: backfilled + dropped %s.%s "
+                        "(destination %s already existed)",
+                        table,
+                        old,
+                        new,
+                    )
+                else:
+                    # Rename-only path.
+                    rename_sql = (
+                        f'ALTER TABLE "{table}" RENAME COLUMN "{old}" TO "{new}"'
+                    )
+                    null_legacy_sql = (
+                        f'UPDATE "{table}" SET "{new}" = NULL WHERE "{new}" = :legacy'
+                    )
+                    conn.execute(text(rename_sql))
+                    null_result = conn.execute(
+                        text(null_legacy_sql), {"legacy": incompatible_legacy_value}
+                    )
+                    if null_result.rowcount:
+                        logger.info(
+                            "Migration: nulled %d row(s) in %s.%s "
+                            "carrying legacy value %r (incompatible with new schema)",
+                            null_result.rowcount,
+                            table,
+                            new,
+                            incompatible_legacy_value,
+                        )
+                    logger.info("Migration: renamed column %s.%s → %s", table, old, new)
+        except Exception as exc:
+            logger.warning(
+                "Migration: failed to migrate %s.%s → %s: %s",
+                table,
+                old,
+                new,
+                exc,
+            )
 
 
 def _recover_orphaned_infra():

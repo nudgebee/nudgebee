@@ -496,6 +496,93 @@ var shellArgumentOnlyUtilities = map[string]struct{}{
 	"wc": {}, "xxd": {},
 }
 
+// readOnlyShellUtilities only read their input and write to stdout. sort is
+// listed but refused with -o; xxd is left out because a second file argument
+// writes it.
+var readOnlyShellUtilities = map[string]struct{}{
+	"cat": {}, "cut": {}, "echo": {}, "egrep": {}, "fgrep": {}, "grep": {},
+	"false": {}, "head": {}, "jq": {}, "ls": {}, "od": {}, "printf": {},
+	"rgrep": {}, "sort": {}, "tail": {}, "tr": {}, "true": {}, "uniq": {},
+	"wc": {},
+}
+
+// ReadOnlySafe reports whether a command cannot change anything: a single
+// pipeline (no chaining or substitution) whose every stage starts with a
+// read-only utility, writing no file.
+func (m ShellTool) ReadOnlySafe(input string) bool {
+	cmd := strings.TrimSpace(stripShellComments(extractCommandFromToolInput(input)))
+	if cmd == "" || hasShellGateControlSyntax(cmd) || shellWritesFile(cmd) {
+		return false
+	}
+	for _, stage := range splitShellPipeline(cmd) {
+		lead, cleaned := extractLeadingShellCommand(stripShellRedirections(stage))
+		// Only a utility found on PATH: ./cat or /tmp/cat could be anything.
+		if strings.ContainsAny(lead, "/\\") {
+			return false
+		}
+		name := lead
+		if _, ok := readOnlyShellUtilities[name]; !ok {
+			return false
+		}
+		if name == "sort" && sortWritesFile(cleaned) {
+			return false
+		}
+	}
+	return true
+}
+
+// ReadOnlyClassifierPrompt is the whole-command prompt a read-only mode uses
+// for a command ReadOnlySafe cannot vouch for (a script reading local files).
+func (m ShellTool) ReadOnlyClassifierPrompt() string { return shellRequestTypePrompt }
+
+// shellWritesFile reports an unquoted output redirection to anything other
+// than /dev/null or another file descriptor.
+func shellWritesFile(input string) bool {
+	var singleQuoted, doubleQuoted, escaped bool
+	for i := 0; i < len(input); i++ {
+		char := input[i]
+		switch {
+		case escaped:
+			escaped = false
+			continue
+		case char == '\\' && !singleQuoted:
+			escaped = true
+			continue
+		case char == '\'' && !doubleQuoted:
+			singleQuoted = !singleQuoted
+			continue
+		case char == '"' && !singleQuoted:
+			doubleQuoted = !doubleQuoted
+			continue
+		}
+		if singleQuoted || doubleQuoted || char != '>' {
+			continue
+		}
+		rest := strings.TrimLeft(strings.TrimPrefix(input[i+1:], ">"), " \t")
+		if after, ok := strings.CutPrefix(rest, "/dev/null"); ok && (after == "" || strings.ContainsRune(" \t\n;|&<>()", rune(after[0]))) {
+			continue
+		}
+		if len(rest) >= 2 && rest[0] == '&' && rest[1] >= '0' && rest[1] <= '9' {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func sortWritesFile(args string) bool {
+	tokens, err := shlex.Split(args)
+	if err != nil {
+		return true // unparseable: not proven safe
+	}
+	for _, tok := range tokens {
+		if strings.HasPrefix(tok, "--output") || (strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") && strings.ContainsRune(tok, 'o')) {
+			return true
+		}
+	}
+	return false
+}
+
 func isShellArgumentOnlyUtility(command string) bool {
 	_, ok := shellArgumentOnlyUtilities[command]
 	return ok

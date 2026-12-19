@@ -114,6 +114,7 @@ func RegisterRoutes(r *gin.Engine, client *bifrost.Bifrost, sink metering.Sink, 
 		pricer:   pricer,
 		router:   router,
 		pipeline: newControlPipeline(router, limiter, pricer, creds),
+		creds:    creds,
 	}
 	// Auth runs first (the pipeline keys off the resolved identity), then the handler
 	// runs the pipeline and forwards.
@@ -149,6 +150,7 @@ type handler struct {
 	pricer   *metering.Pricer
 	router   routing.Resolver // for pre-pipeline tier-alias lane resolution on /v1
 	pipeline *Pipeline
+	creds    CredResolver // binds each failover target's own tenant credential
 }
 
 func (h *handler) handle(c *gin.Context) {
@@ -368,7 +370,7 @@ func (h *handler) unary(c *gin.Context, bctx *schemas.BifrostContext, req *schem
 		status := statusOf(bErr)
 		// A transient failure with fallbacks configured tries the fallback(s) before
 		// surfacing the error (the primary attempt stays byte-perfect passthrough).
-		if h.tryFailoverUnary(c, bctx, rm, status) {
+		if h.tryFailoverUnary(c, bctx, rm, schemas.ModelProvider(rm.decision.RequestedProvider), status) {
 			return
 		}
 		writeBifrostError(c, bErr)
@@ -377,7 +379,7 @@ func (h *handler) unary(c *gin.Context, bctx *schemas.BifrostContext, req *schem
 	}
 	// A provider may return a transient status in the response itself (not a bErr) —
 	// fail over before forwarding it to the client.
-	if isRetryable(resp.StatusCode) && h.tryFailoverUnary(c, bctx, rm, resp.StatusCode) {
+	if isRetryable(resp.StatusCode) && h.tryFailoverUnary(c, bctx, rm, schemas.ModelProvider(rm.decision.RequestedProvider), resp.StatusCode) {
 		return
 	}
 	if rm.filterModels && resp.StatusCode == http.StatusOK {
@@ -433,7 +435,7 @@ func (h *handler) stream(c *gin.Context, bctx *schemas.BifrostContext, cancel fu
 	stream, bErr := h.client.PassthroughStream(bctx, rm.provider, req)
 	if bErr != nil {
 		// Pre-header failure: nothing sent yet, so a fallback can take over the stream.
-		if h.tryFailoverStream(c, bctx, cancel, rm, statusOf(bErr)) {
+		if h.tryFailoverStream(c, bctx, cancel, rm, schemas.ModelProvider(rm.decision.RequestedProvider), statusOf(bErr)) {
 			handled = true
 			return
 		}
@@ -447,7 +449,7 @@ func (h *handler) stream(c *gin.Context, bctx *schemas.BifrostContext, cancel fu
 		return
 	}
 	if first.BifrostError != nil {
-		if h.tryFailoverStream(c, bctx, cancel, rm, statusOf(first.BifrostError)) {
+		if h.tryFailoverStream(c, bctx, cancel, rm, schemas.ModelProvider(rm.decision.RequestedProvider), statusOf(first.BifrostError)) {
 			handled = true
 			return
 		}
@@ -621,6 +623,10 @@ func (h *handler) meter(ctx context.Context, rm *reqMeta, status int, headers ma
 		// built-in), so one tenant's negotiated rate never bleeds onto another's cost.
 		ev.CostUsd = h.pricer.CostUSD(ev.TenantID, ev.Model, ev.InputTokens, ev.OutputTokens, ev.CacheReadTokens, ev.CacheWriteTokens)
 		ev.CacheSavingsUsd = h.pricer.CacheSavingsUSD(ev.TenantID, ev.Model, ev.CacheReadTokens, ev.CacheWriteTokens)
+	}
+	// No catalog price: fall back to the cost the provider billed (OpenRouter sends usage.cost).
+	if h.pricer == nil || !h.pricer.Priced(ev.TenantID, ev.Model) {
+		ev.CostUsd = reportedCostUSD(usage)
 	}
 	// Skip recording non-inference admin calls (cache/list/countTokens) unless enabled
 	// — they have no model and 0 tokens, so they'd only clutter the dashboard. The
@@ -924,4 +930,16 @@ func upstreamErrorCode(status int) string {
 
 func writeJSONError(c *gin.Context, status int, typ, msg string) {
 	c.JSON(status, gin.H{"error": gin.H{"type": typ, "message": msg}})
+}
+
+// reportedCostUSD is the cost the provider itself put on the response, or 0 when it sent none.
+func reportedCostUSD(u *schemas.BifrostPassthroughUsage) float64 {
+	if u == nil || u.LLMUsage == nil || u.LLMUsage.Cost == nil {
+		return 0
+	}
+	c := u.LLMUsage.Cost
+	if c.TotalCost > 0 {
+		return c.TotalCost
+	}
+	return c.InputTokensCost + c.OutputTokensCost + c.ReasoningTokensCost + c.CitationTokensCost + c.SearchQueriesCost + c.RequestCost
 }

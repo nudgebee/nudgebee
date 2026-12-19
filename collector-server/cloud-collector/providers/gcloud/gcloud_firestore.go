@@ -41,7 +41,7 @@ func (s *firestoreService) GetResources(ctx providers.CloudProviderContext, acco
 		Parent: fmt.Sprintf("projects/%s", session.ProjectId),
 	})
 	if err != nil {
-		if isGCPPermissionOrNotFoundError(err) {
+		if swallowGCPListError(ctx, err) {
 			ctx.GetLogger().Warn("skipping Firestore databases — API disabled or permission denied", "error", err)
 			return nil, nil
 		}

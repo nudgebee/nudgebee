@@ -209,4 +209,36 @@ describe('DownloadButton', () => {
       expect(mockSaveAs).toHaveBeenCalledWith(expect.any(Blob), 'partial.png');
     });
   });
+
+  describe('failure reporting', () => {
+    const rejecting = () => jest.fn().mockRejectedValue(new Error('save blocked'));
+
+    it('hands the error to onDone when a caller opts in', async () => {
+      const onDone = jest.fn();
+      render(<DownloadButton onClick={rejecting()} onDone={onDone} />);
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('download-btn'));
+      });
+      expect(onDone).toHaveBeenCalledWith(expect.any(Error));
+    });
+
+    it('logs the error rather than swallowing it when no caller opts in', async () => {
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+      render(<DownloadButton onClick={rejecting()} />);
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('download-btn'));
+      });
+      expect(errorLog).toHaveBeenCalledWith('Download failed:', expect.any(Error));
+      errorLog.mockRestore();
+    });
+
+    it('reports a completed download through onDone with no error', async () => {
+      const onDone = jest.fn();
+      render(<DownloadButton onClick={jest.fn().mockResolvedValue({ data: 'x', fileName: 'x.txt' })} onDone={onDone} />);
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('download-btn'));
+      });
+      expect(onDone).toHaveBeenCalledWith();
+    });
+  });
 });

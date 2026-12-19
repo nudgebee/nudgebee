@@ -28,6 +28,10 @@ interface FilterDropdownProps {
   required?: boolean;
   selectionWithinGroup?: boolean;
   popoverAlign?: 'left' | 'right';
+  /** Panel width; defaults to the trigger width with a 220px floor. */
+  popoverWidth?: string | number;
+  /** Cut long option labels in the middle instead of the end, keeping their last characters. */
+  middleEllipsis?: boolean;
   /** Icon-only trigger: a 24px square showing just this icon; `label` becomes its aria-label. */
   icon?: React.ReactNode;
   /** Controlled search text; kept when the panel closes and always shows the search box. */

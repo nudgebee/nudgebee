@@ -175,6 +175,10 @@ def get_trace(name: str) -> trace.Tracer:
 
 
 class DBConfig:
+    # Names this service's Postgres connections in pg_stat_activity so connection
+    # use can be attributed per service; libpq reads PGAPPNAME. A value already set,
+    # or an application_name in the URL, wins.
+    os.environ.setdefault("PGAPPNAME", "ml-server")
     url = os.environ.get("ML_INFERENCE_DATABASE_URL", "")
     if not url:
         raise ValueError("ML_INFERENCE_DATABASE_URL environment variable not set")

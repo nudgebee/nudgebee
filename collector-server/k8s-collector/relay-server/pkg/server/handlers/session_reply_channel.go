@@ -75,10 +75,10 @@ func (p *sessionReplyChannel) close() {
 }
 
 // fitReplyToBroker returns reply unchanged when the broker will take it, and
-// otherwise a small 413 reply naming both sizes. The agent's websocket takes
+// otherwise a small 413 reply naming both sizes. The agent's websocket allows
 // bigger messages than the broker's default max_message_size, so a reply can
-// reach the relay and still be refused on publish; failing it here tells the
-// caller why at once instead of after its full timeout.
+// clear the relay's read limit and still be refused on publish; failing it
+// here tells the caller why at once instead of after its full timeout.
 func fitReplyToBroker(reply []byte, requestID string, limit int64) (out []byte, fitted bool) {
 	if limit <= 0 || int64(len(reply)) <= limit {
 		return reply, false

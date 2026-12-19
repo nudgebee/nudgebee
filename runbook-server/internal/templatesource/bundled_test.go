@@ -3,13 +3,17 @@ package templatesource
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
+
+	"nudgebee/runbook/internal/model"
+	"nudgebee/runbook/internal/tasks"
 )
 
-const expectedBundledCount = 23
+const expectedBundledCount = 24
 
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -192,5 +196,59 @@ definition:
 	}
 	if rt.Slug != "ok" {
 		t.Fatalf("unexpected slug %q", rt.Slug)
+	}
+}
+
+// TestBundledTemplatesPassSaveValidation: templates re-sync to every tenant on
+// startup, so each step and hook must pass the same schema check a save runs.
+func TestBundledTemplatesPassSaveValidation(t *testing.T) {
+	bundle, err := NewBundledSource().Fetch(context.Background())
+	if err != nil {
+		t.Fatalf("bundled fetch failed: %v", err)
+	}
+	registry := tasks.NewInitializedTaskRegistry()
+	checked := 0
+	validate := func(slug, owner, taskType string, params map[string]any) {
+		task, err := registry.GetTask(taskType)
+		if err != nil {
+			t.Errorf("%s/%s: %v", slug, owner, err)
+			return
+		}
+		if task.InputSchema() == nil {
+			return
+		}
+		checked++
+		if err := task.InputSchema().Validate(params); err != nil {
+			t.Errorf("%s/%s: %v", slug, owner, err)
+		}
+	}
+	validateHooks := func(slug, owner string, hooks *model.Hooks) {
+		if hooks == nil {
+			return
+		}
+		for _, actions := range [][]model.Action{hooks.Success, hooks.Failure, hooks.Always} {
+			for i, action := range actions {
+				validate(slug, fmt.Sprintf("%s hook[%d]", owner, i), action.Type, action.Params)
+			}
+		}
+	}
+	var validateTasks func(slug string, steps []model.Task)
+	validateTasks = func(slug string, steps []model.Task) {
+		for _, step := range steps {
+			validate(slug, step.ID, step.Type, step.Params)
+			validateHooks(slug, step.ID, step.Hooks)
+			validateTasks(slug, step.Tasks)
+		}
+	}
+	for _, tmpl := range bundle.Templates {
+		var def model.WorkflowDefinition
+		if err := json.Unmarshal([]byte(tmpl.DefinitionJSON), &def); err != nil {
+			t.Fatalf("%s: definition is not valid JSON: %v", tmpl.Slug, err)
+		}
+		validateHooks(tmpl.Slug, "workflow", def.Hooks)
+		validateTasks(tmpl.Slug, def.Tasks)
+	}
+	if checked == 0 {
+		t.Fatal("no steps validated; definition shape changed and this guard checks nothing")
 	}
 }

@@ -84,3 +84,51 @@ it('Retry on the error state refetches the applied filters', async () => {
   await screen.findByTestId('kg-empty-filtered');
   expect(apiKubernetes1.knowledgeGraph.mock.calls.at(-1)[0]).toEqual(failedRequest);
 });
+
+// #43880: the filter options carry the tenant's node count, which picks the
+// unfiltered view. When they fail to load, every way back to the graph (Retry,
+// and Apply, which the error leaves enabled) must reload them. Requesting the
+// whole graph without them showed a populated tenant as "Building your
+// Knowledge Graph".
+describe('when the filter options fail to load', () => {
+  // A populated tenant, too large to render unfiltered.
+  const POPULATED_OPTIONS = { data: { data: { kg_get_filter_options: { data: { node_count: 3294 } } } } };
+
+  it.each([
+    // queryGraphQL resolves on these instead of throwing.
+    ['an HTTP 500', { data: '', status: 500 }],
+    ['a network failure', {}],
+    ['an errors array', GATEWAY_502],
+  ])('%s shows the load error and requests no graph', async (_, failedResponse) => {
+    apiKubernetes1.knowledgeGraphFilterOptions.mockResolvedValueOnce(failedResponse);
+    render(<KnowledgeGraph />);
+
+    await screen.findByTestId('kg-load-error');
+    expect(toast.error).toHaveBeenCalledWith('Failed to load filter options.');
+    expect(screen.queryByTestId('kg-empty-populating')).not.toBeInTheDocument();
+    expect(apiKubernetes1.knowledgeGraph).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Retry', () => screen.getByTestId('kg-load-error-retry-btn')],
+    ['Apply', applyButton],
+  ])('%s reloads the filter options instead of requesting the whole graph', async (_, button) => {
+    apiKubernetes1.knowledgeGraphFilterOptions.mockResolvedValueOnce({ data: '', status: 500 }).mockResolvedValue(POPULATED_OPTIONS);
+    render(<KnowledgeGraph />);
+    await screen.findByTestId('kg-load-error');
+
+    fireEvent.click(button());
+
+    await screen.findByText('Graph Too Large to Render');
+    expect(apiKubernetes1.knowledgeGraphFilterOptions).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('kg-empty-populating')).not.toBeInTheDocument();
+    expect(apiKubernetes1.knowledgeGraph).not.toHaveBeenCalled();
+  });
+
+  it('a tenant whose options load with no nodes still shows the building state', async () => {
+    render(<KnowledgeGraph />);
+
+    await screen.findByTestId('kg-empty-populating');
+    expect(screen.queryByTestId('kg-load-error')).not.toBeInTheDocument();
+  });
+});

@@ -168,7 +168,7 @@ func TestKnowledgeWorkspaceToolRoundTrip(t *testing.T) {
 	require.Len(t, first.References, 2)
 	// The reference carries the page from its start, not the keyword's numbered read window.
 	require.Equal(t, body[:min(len(body), knowledge.MaxKnowledgeReferenceBytes)], first.References[0].Snippet)
-	cached, ok := knowledge.LoadKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, c.ID)
+	cached, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, c.ID)
 	require.True(t, ok)
 	require.Empty(t, cached.Content)
 	require.NotEmpty(t, cached.Path)
@@ -219,7 +219,7 @@ func TestKnowledgeIdenticalExcerptsRetainDistinctHandles(t *testing.T) {
 	require.Len(t, ids, 2)
 	require.NotEqual(t, ids[0][1], ids[1][1])
 	for _, id := range ids {
-		candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, id[1])
+		candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id[1])
 		require.True(t, ok)
 		require.Empty(t, candidate.KBID)
 	}
@@ -267,7 +267,7 @@ func TestKnowledgeLocalServices(t *testing.T) {
 	require.Contains(t, resp.Data, "PAY-ESC-2")
 	require.Less(t, len(fmt.Sprint(resp.Data)), config.Config.LlmServerKnowledgeReadBytes)
 	require.Len(t, resp.References, 2)
-	cached, ok := knowledge.LoadKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, id)
+	cached, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id)
 	require.True(t, ok)
 	require.Empty(t, cached.Content)
 	again, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": id, "start_line": 150001}})
@@ -452,7 +452,7 @@ func TestKnowledgePDFNamedLoadPreservesPurpose(t *testing.T) {
 			require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, fmt.Sprint(resp.Data))
 			require.Contains(t, fmt.Sprint(resp.Data), knowledge.KnowledgePurposeGuidance(knowledge.KnowledgePurpose("manual", category)))
 			id := regexp.MustCompile(`knowledge:[a-f0-9]+`).FindString(fmt.Sprint(resp.Data))
-			candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, id)
+			candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id)
 			require.True(t, ok)
 			require.Equal(t, knowledge.KnowledgePurpose("manual", category), candidate.Purpose)
 			require.Empty(t, candidate.KBID)

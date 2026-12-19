@@ -271,6 +271,8 @@ func (t *LogsTask) InputSchema() *types.Schema {
 				Description: "Elasticsearch query type.",
 				Required:    false,
 				Options:     []string{"dsl"},
+				// Passed through to the log provider, which also runs kql and ppl.
+				OpenOptions: true,
 				Default:     "dsl",
 				Order:       7,
 				Hidden:      true,
@@ -312,6 +314,8 @@ func (t *LogsTask) InputSchema() *types.Schema {
 				Title:       "Relative Range",
 				Default:     "1h",
 				Options:     []string{"5m", "15m", "30m", "1h", "3h", "6h", "12h", "24h"},
+				// Any Go duration works (e.g. 2h); the list is the picker's presets.
+				OpenOptions: true,
 				Order:       11,
 			},
 			"start_time": {

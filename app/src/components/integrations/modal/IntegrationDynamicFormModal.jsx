@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
-import { getBrandTitle } from '@hooks/useTenantBranding';
+import { getAssistantName, getBrandTitle } from '@hooks/useTenantBranding';
 import { FormControlLabel, Box, Typography, Grid, Collapse } from '@mui/material';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import VisibilityIcon from '@mui/icons-material/Visibility';
@@ -36,11 +36,17 @@ import { DeleteIconRed as NewDelete, infoIcon } from '@assets';
 import SafeIcon from '@shared/icons/SafeIcon';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import apiTicketIntegrations from '@api1/tickets';
-import cache from '@lib/cache';
+import { invalidateProviderCache } from '@utils/providerCacheKeys';
 import VmAgentCredentialsDialog from './VmAgentCredentialsDialog';
 import k8sApi from '@api1/kubernetes';
 import { clustersCollectingClickHouseLogs, showsAgentProviderToggle } from './clickHouseLogsToggle';
-import { buildAlertmanagerReceiverSnippet, buildScienceLogicSnippet, buildWebhookBaseUrl, buildWebhookUrl } from '@lib/webhookUrl';
+import {
+  buildAlertmanagerReceiverSnippet,
+  buildHeaderAuthValue,
+  buildScienceLogicSnippet,
+  buildWebhookBaseUrl,
+  buildWebhookUrl,
+} from '@lib/webhookUrl';
 import { docsUrl } from '@lib/externalUrls';
 import ModelAliasList from '@components/common/forms/ModelAliasList';
 import McpWriteToolsField from '@components/common/forms/McpWriteToolsField';
@@ -197,6 +203,17 @@ const TRACE_INTEGRATIONS = new Set([
 // screens cannot drift: the server stores and applies trace filters in exactly this
 // vocabulary (canonicalTraceFields in observability/service.go).
 const ALL_TRACE_LABEL_FIELDS = [...TRACE_LABEL_FIELDS, ...TRACE_LABEL_ADVANCED_FIELDS];
+
+// Account options (grouped by cloud_provider) of accounts with no in-cluster relay agent.
+const CLOUD_ACCOUNT_PROVIDERS = ['AWS', 'Azure', 'GCP', 'CloudFoundry'];
+const withoutCloudAccounts = (options) => options.filter((o) => !CLOUD_ACCOUNT_PROVIDERS.includes(o.group));
+
+// The accounts a database connection may be linked to in a connection mode (#43986).
+// In k8s mode it is reached through the cluster's relay agent, which a cloud account
+// does not have. In vm_agent mode it is reached through a forager, which can be added
+// to any account, so a Cloud SQL or RDS database can sit on the cloud account that
+// holds its logs.
+const accountOptionsForMode = (options, connectionMode) => (connectionMode === 'vm_agent' ? options : withoutCloudAccounts(options));
 
 // Label stays the bare canonical name on purpose: these dropdowns are inputs whose VALUE
 // is the canonical field, and the Default Trace Filters card round-trips the displayed
@@ -542,6 +559,10 @@ const IntegrationDynamicFormModal = ({
         const isVmAgent = (integrationName || '').toLowerCase() === 'vm_agent' || configs.type === 'vm_agent';
         const showAllAccounts =
           isWebhook || isVmAgent || (!isAgentSource && CLOUD_CAPABLE_INTEGRATIONS.includes((integrationName || '').toLowerCase()));
+        // A database connection's account list follows its connection mode (see
+        // accountOptionsForMode), so it changes when the user switches the mode.
+        const followsConnectionMode = !showAllAccounts && configs.category === 'database' && !!configs.properties?.connection_mode;
+        const initialConnectionMode = editData?.integration_config_values?.connection_mode ?? configs.properties?.connection_mode?.default;
         for (const key in updatedConfig.properties) {
           const field = updatedConfig.properties[key];
           if (field.auto_generate_func && field.auto_generate_func === 'listAccounts') {
@@ -549,21 +570,23 @@ const IntegrationDynamicFormModal = ({
               setLoadingOptions((prev) => ({ ...prev, [key]: true }));
               const res = await apiUser.listAccounts();
               if (res.length > 0) {
-                // Drop cloud accounts for integrations that only support K8s
-                // clusters (they'd have no relay agent / no cloud data path and
-                // fail at save). Allow-listed providers and webhooks keep the
-                // full list (see showAllAccounts above).
-                const accounts = showAllAccounts
-                  ? res
-                  : res.filter((account) => !['AWS', 'Azure', 'GCP', 'CloudFoundry'].includes(account.cloud_provider));
                 // Group each option by its cloud_provider (K8S/AWS/Azure/GCP) so the
                 // dropdown separates cloud accounts from K8s clusters — same grouping
                 // the Account filter on the Troubleshoot page uses.
-                const cloudAccounts = accounts.map((account) => ({
+                const allAccounts = res.map((account) => ({
                   label: account.account_name,
                   value: account.id,
                   group: account.cloud_provider || 'Other',
                 }));
+                // Drop cloud accounts for integrations that only support K8s
+                // clusters (they'd have no relay agent / no cloud data path and
+                // fail at save). Allow-listed providers and webhooks keep the
+                // full list (see showAllAccounts above).
+                let cloudAccounts = showAllAccounts ? allAccounts : withoutCloudAccounts(allAccounts);
+                if (followsConnectionMode) {
+                  updatedConfig.properties[key].all_possible_values = allAccounts;
+                  cloudAccounts = accountOptionsForMode(allAccounts, initialConnectionMode);
+                }
                 updatedConfig.properties[key].possible_values = cloudAccounts;
                 // Group only when there's more than one account type to separate
                 // (e.g. K8S + AWS for Datadog); a single-type list stays flat so it
@@ -1111,8 +1134,35 @@ const IntegrationDynamicFormModal = ({
       setConnectionVerified(false);
       setEsIndexes([]);
     }
+    // A database connection's mode decides which accounts it may sit on
+    // (accountOptionsForMode): offer the new mode's accounts, and drop a picked
+    // account the new mode does not offer.
+    const allAccountOptions = key === 'connection_mode' ? config.properties?.account_id?.all_possible_values : undefined;
+    const modeAccountOptions = allAccountOptions ? accountOptionsForMode(allAccountOptions, value) : undefined;
+    if (modeAccountOptions) {
+      setConfig((prevConfig) => ({
+        ...prevConfig,
+        properties: {
+          ...prevConfig.properties,
+          account_id: {
+            ...prevConfig.properties.account_id,
+            possible_values: modeAccountOptions,
+            grouped: new Set(modeAccountOptions.map((a) => a.group)).size > 1,
+          },
+        },
+      }));
+    }
     setFormValues((prevValues) => {
       let updatedValues = { ...prevValues, [key]: value };
+      if (modeAccountOptions) {
+        const offered = new Set(modeAccountOptions.map((a) => a.value));
+        const picked = updatedValues.account_id;
+        if (Array.isArray(picked)) {
+          updatedValues.account_id = picked.filter((id) => offered.has(id));
+        } else if (picked && !offered.has(picked)) {
+          updatedValues.account_id = '';
+        }
+      }
       if (key == 'account_id' && Array.isArray(value)) {
         // Multi-select autocomplete passes [{label, value}, ...] — flatten to ids.
         // Single-select passes a scalar already (handled by the spread above).
@@ -1183,11 +1233,7 @@ const IntegrationDynamicFormModal = ({
         }
 
         // Invalidate cached provider for the affected account
-        const providerCacheSuffix = { default_log_provider: '-log', default_traces_provider: '-traces', default_metrics_provider: '-metrics' };
-        const suffix = providerCacheSuffix[providerKey];
-        if (suffix) {
-          cache.del(`${cloudAccountId}${suffix}`);
-        }
+        invalidateProviderCache(cloudAccountId, providerKey);
 
         snackbar.success(`Account mapping ${newValue ? 'enabled' : 'disabled'} successfully`);
       } else {
@@ -2013,6 +2059,10 @@ const IntegrationDynamicFormModal = ({
         url: docsUrl('/docs/integrations/Webhooks/datadog_webhook/#step-2-configure-datadog-webhook-integration'),
         text: 'how to configure Datadog Webhook payload',
       },
+      headerAuth: {
+        format: 'json',
+        message: 'In the Datadog webhook, use the URL below and paste this into Custom Headers:',
+      },
     },
     azure_monitor_webhook: {
       endpoint: 'azure-monitor',
@@ -2037,6 +2087,10 @@ const IntegrationDynamicFormModal = ({
         url: docsUrl('/docs/integrations/Webhooks/servicenow_webhook/'),
         text: 'how to configure ServiceNow Webhook',
       },
+      headerAuth: {
+        format: 'header',
+        message: 'In the ServiceNow REST message, use the URL below and add an HTTP header named Authorization with this value:',
+      },
     },
     newrelic_webhook: {
       endpoint: 'newrelic',
@@ -2045,6 +2099,10 @@ const IntegrationDynamicFormModal = ({
         url: docsUrl('/docs/integrations/Webhooks/newrelic_webhook/'),
         text: 'how to configure New Relic Webhook',
       },
+      headerAuth: {
+        format: 'token',
+        message: 'In the New Relic destination, use the URL below, turn on Use authorization, choose Bearer Token and enter this token:',
+      },
     },
     dynatrace_webhook: {
       endpoint: 'dynatrace',
@@ -2052,6 +2110,11 @@ const IntegrationDynamicFormModal = ({
       learnMore: {
         url: docsUrl('/docs/integrations/Webhooks/dynatrace_webhook/'),
         text: 'how to configure Dynatrace Webhook',
+      },
+      headerAuth: {
+        format: 'header',
+        message:
+          'In Dynatrace (the workflow HTTP Request task, or Additional HTTP headers on a classic custom integration), use the URL below and add a header named Authorization with this value:',
       },
     },
     splunk_webhook: {
@@ -2062,12 +2125,22 @@ const IntegrationDynamicFormModal = ({
         text: 'how to configure Splunk Webhook',
       },
     },
+    splunk_observability_webhook: {
+      endpoint: 'splunk-observability',
+      message:
+        'In Splunk Observability Cloud, add a Webhook notification integration with the following URL and add it as a recipient of each detector rule. Keep the default message body: a request without detectorId, incidentId or status is rejected with the reason',
+    },
     grafana_webhook: {
       endpoint: 'grafana',
       message: 'Configure the following URL in your Grafana alerting webhook contact point',
       learnMore: {
         url: docsUrl('/docs/integrations/Webhooks/grafana_webhook/'),
         text: 'how to configure Grafana Webhook',
+      },
+      headerAuth: {
+        format: 'token',
+        message:
+          'In the Grafana contact point, use the URL below and under Optional Webhook settings set the Authorization header Scheme to Bearer and Credentials to this token:',
       },
     },
     solarwinds_webhook: {
@@ -2085,6 +2158,11 @@ const IntegrationDynamicFormModal = ({
         url: docsUrl('/docs/integrations/Webhooks/elasticsearch_webhook/'),
         text: 'how to configure Elasticsearch/Kibana Webhook',
       },
+      headerAuth: {
+        format: 'header',
+        message:
+          'In the Kibana connector, use the URL below and under HTTP headers add a header named Authorization (type Secret where offered) with this value:',
+      },
     },
     openobserve_webhook: {
       endpoint: 'openobserve',
@@ -2092,6 +2170,10 @@ const IntegrationDynamicFormModal = ({
       learnMore: {
         url: docsUrl('/docs/integrations/Webhooks/openobserve_webhook/'),
         text: 'how to configure OpenObserve Webhook',
+      },
+      headerAuth: {
+        format: 'header',
+        message: 'In the OpenObserve destination, use the URL below and under Headers add the key Authorization with this value:',
       },
       // OpenObserve delivers whatever the alert Template renders — there is no
       // fixed payload schema — so the destination is only half the setup. The
@@ -2162,13 +2244,53 @@ const IntegrationDynamicFormModal = ({
     const token = editData?.integration_config_values?.token;
     return typeof token === 'string' ? buildWebhookUrl(integrationName, token) : '';
   }, [editData, integrationName]);
-  // The header-auth setup the create screen offers (the Alertmanager receiver),
-  // rebuilt for a reopened row, so the edit view does not leave the
-  // token-in-URL as the only thing to copy.
+  // The header-auth setup the create screen offers (Alertmanager receiver,
+  // ScienceLogic snippet), rebuilt for a reopened row, so the edit view does not
+  // leave the token-in-URL as the only thing to copy.
   const existingWebhookTemplate =
     existingWebhookUrl && webhookConfig[integrationName]?.buildTemplate
       ? webhookConfig[integrationName].buildTemplate(editData?.integration_config_values?.token)
       : '';
+  // Senders that can set headers (webhookConfig[...].headerAuth) are shown how
+  // to send the token as `Authorization: Bearer` to a URL with no token in it:
+  // a sender logs the URL when a delivery fails, but not its headers.
+  const renderHeaderAuth = (name, token, testId) => {
+    const headerAuth = webhookConfig[name]?.headerAuth;
+    const baseUrl = buildWebhookBaseUrl(name);
+    if (!headerAuth || typeof token !== 'string' || !token || !baseUrl) {
+      return null;
+    }
+    const value = buildHeaderAuthValue(headerAuth.format, token);
+    return (
+      <Box data-testid={testId} sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[2] }}>
+        <Typography variant='body2' sx={{ fontSize: 'var(--ds-text-body)', color: ds.gray[600] }}>
+          {`To keep the token out of the URL, send it in a header instead. ${headerAuth.message}`}
+        </Typography>
+        {[
+          { key: 'url', text: baseUrl },
+          { key: 'value', text: value },
+        ].map(({ key, text }) => (
+          <Box
+            key={key}
+            data-testid={`${testId}-${key}`}
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: ds.space[2],
+              border: `1px solid ${ds.brand[200]}`,
+              borderRadius: ds.radius.lg,
+              p: ds.space[4],
+            }}
+          >
+            <Typography sx={{ flex: 1, color: ds.gray[600], fontSize: 'var(--ds-text-body)', fontFamily: ds.font.mono, wordBreak: 'break-all' }}>
+              {text}
+            </Typography>
+            <CopyButton text={text} size='sm' />
+          </Box>
+        ))}
+      </Box>
+    );
+  };
 
   // List rows carry integrations_cloud_accounts / integration_config_values as
   // JSON strings; the edit row arrives already parsed. Accept either.
@@ -2325,6 +2447,8 @@ const IntegrationDynamicFormModal = ({
           </Typography>
           <CopyButton text={url} />
         </Box>
+
+        {config.headerAuth && <Box sx={{ mb: ds.space[4] }}>{renderHeaderAuth(integrationName, response.value, 'new-webhook-header-auth')}</Box>}
 
         {template && (
           <>
@@ -2639,6 +2763,8 @@ const IntegrationDynamicFormModal = ({
                       </Box>
                     </Box>
                   )}
+                  {existingWebhookUrl &&
+                    renderHeaderAuth(integrationName, editData?.integration_config_values?.token, 'existing-webhook-header-auth')}
                   {webhookConfig[integrationName]?.learnMore && (
                     <Typography variant='body2' sx={{ fontSize: 'var(--ds-text-body)', color: ds.gray[400] }}>
                       Learn more about{' '}
@@ -3377,9 +3503,9 @@ const IntegrationDynamicFormModal = ({
                       helpText={
                         <>
                           Filters always applied to every trace query for the selected account — the traces screen, investigation evidence and
-                          nubi&apos;s answers (e.g. a shared backend scoped to one environment: <em>workload_namespace = production</em>). Use the
-                          canonical field name, not the backend&apos;s: it is translated per provider, so it survives a provider change. Conditions in
-                          a card are combined with AND.
+                          {getAssistantName()}&apos;s answers (e.g. a shared backend scoped to one environment:{' '}
+                          <em>workload_namespace = production</em>). Use the canonical field name, not the backend&apos;s: it is translated per
+                          provider, so it survives a provider change. Conditions in a card are combined with AND.
                         </>
                       }
                       lockedText='Run Test Connection to configure default trace filters.'

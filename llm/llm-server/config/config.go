@@ -196,6 +196,10 @@ type appConfig struct {
 	// LlmServerLogValidateRequestEnabled: canonical log fetch names the mistyped label instead of returning empty. Default true.
 	LlmServerLogValidateRequestEnabled bool `mapstructure:"llm_server_log_validate_request_enabled"`
 
+	// LlmServerFetchLogsCountModeEnabled: a canonical log query may ask a backend with supports_log_count to count lines
+	// instead of returning them. Default true; off takes the form out of the prompts and drops a well-formed `count` the model emits (a malformed one is an error either way).
+	LlmServerFetchLogsCountModeEnabled bool `mapstructure:"llm_server_fetch_logs_count_mode_enabled"`
+
 	// LlmServerTraceValidateRequestEnabled: trace counterpart of LlmServerLogValidateRequestEnabled. Default true.
 	LlmServerTraceValidateRequestEnabled bool `mapstructure:"llm_server_trace_validate_request_enabled"`
 
@@ -369,6 +373,10 @@ type appConfig struct {
 	// Task queue for one-replica work from other services ({type, keys, sender}). Must match services-server's defaults.
 	RabbitMqLlmServerTasksExchange string `mapstructure:"rabbit_mq_llm_server_tasks_exchange"`
 	RabbitMqLlmServerTasksQueue    string `mapstructure:"rabbit_mq_llm_server_tasks_queue"`
+	// Memory maintenance: the leader publishes one task per user; every replica takes tasks from this queue.
+	RabbitMqMemoryMaintenanceQueue string `mapstructure:"rabbit_mq_memory_maintenance_queue"`
+	// MemoryMaintenanceConcurrency is how many memory-maintenance users each replica works on at once.
+	MemoryMaintenanceConcurrency int `mapstructure:"llm_memory_maintenance_concurrency"`
 
 	// notifications-server's exchange, shared with api-server & cloud-collector. Must match api-server's defaults, else
 	// the weekly digest silently goes nowhere.
@@ -401,9 +409,6 @@ type appConfig struct {
 	AsyncPlanExecutionWorkerCount      int  `mapstructure:"llm_server_async_plan_execution_worker_count"`
 	AsyncRefWorkerCount                int  `mapstructure:"llm_server_async_ref_worker_count"`
 	PlannerParallelExecEnabled         bool `mapstructure:"llm_server_planner_parallel_exec_enabled"`
-	// PlannerWorkerPoolSubmitTimeoutSeconds bounds how long a parallel action
-	// waits to be accepted onto ExecutePlannerWorkerPool's queue (#36378).
-	PlannerWorkerPoolSubmitTimeoutSeconds int `mapstructure:"llm_server_planner_worker_pool_submit_timeout_seconds"`
 
 	// DropExtraAgentMentions: "@a @b q" -> "@b q" (false, default) or "q" (true). Routing always uses the first mention.
 	DropExtraAgentMentions bool `mapstructure:"llm_server_drop_extra_agent_mentions"`
@@ -545,7 +550,12 @@ type appConfig struct {
 	CacheRedisServerPort         int    `mapstructure:"redis_server_port"`
 
 	// Feature flags
-	RemediationAgentEnabled bool `mapstructure:"remediation_agent_enabled"`
+	// FeatureConversationTargetVisibilityEnabled hides a Nubi conversation from
+	// an account-scoped reader (not its owner) when it touched an account or
+	// integration that reader cannot read (llm_conversation_targets). Same flag as
+	// api-server's. Tenant-wide readers are unaffected. Default off.
+	FeatureConversationTargetVisibilityEnabled bool `mapstructure:"feature_conversation_target_visibility_enabled"`
+	RemediationAgentEnabled                    bool `mapstructure:"remediation_agent_enabled"`
 	// RemediationFollowupMaxRuns: plans per alert per 24h whose runs get a follow-up & new proposal
 	// (api/remediation_followup.go); past it the follow-up only says a person must decide. <= 0 = no cap.
 	RemediationFollowupMaxRuns      int  `mapstructure:"llm_server_remediation_followup_max_runs"`
@@ -573,8 +583,8 @@ type appConfig struct {
 	// LlmServerThinkToolEnabled: `think` tool for the six orchestrators. Off since 2026-07-12: 88% of calls were
 	// narration (#33080) and none changed the next action. Delete the tool if signal stays flat.
 	LlmServerThinkToolEnabled bool `mapstructure:"llm_server_think_tool_enabled"`
-	// LlmServerMCPToolsOnDemandEnabled: orchestrators list MCP integrations and find tools via search_tools instead of
-	// declaring all every round (#41585). On in dev only; rollback LLM_SERVER_MCP_TOOLS_ON_DEMAND_ENABLED=false.
+	// LlmServerMCPToolsOnDemandEnabled: orchestrators and FinOps list MCP integrations and find tools via search_tools
+	// instead of declaring all every round (#41585, #43424). Rollback LLM_SERVER_MCP_TOOLS_ON_DEMAND_ENABLED=false.
 	LlmServerMCPToolsOnDemandEnabled bool `mapstructure:"llm_server_mcp_tools_on_demand_enabled"`
 	// LlmServerOrchestratorQueryModelDownshiftEnabled: top-level plain-retrieval turns on Reasoning-tier orchestrators run
 	// on Summary tier. Same signal as the lean prompt (promptVariantForRequest), so tier, prompt & cache slot agree;
@@ -710,6 +720,9 @@ type appConfig struct {
 	// KBRerankMinScore: below this best-candidate score insert nothing (177/300 prod questions had no answer in the
 	// corpus). Not tuned yet, set from traced traffic. 0 = insert any candidate.
 	KBRerankMinScore float64 `mapstructure:"llm_kb_rerank_min_score"`
+	// KBRerankMaxKept: most KB results the judge may keep for one question, best first — more than one when
+	// several each answer it, e.g. two runbooks for one alert (#42824). 1 = the single-document judge. Default 3.
+	KBRerankMaxKept int `mapstructure:"llm_kb_rerank_max_kept"`
 	// MemoryRerankMinScore: coarse cosine floor (0..1) before the LLM rerank; only cuts the obvious tail since same-domain
 	// hits cluster ~0.85. Default 0.8, 0 disables; skipped if it would leave < 2 candidates.
 	MemoryRerankMinScore float64 `mapstructure:"llm_memory_rerank_min_score"`
@@ -728,6 +741,14 @@ type appConfig struct {
 	// explicit prefs, session) is injected. Default false — the ambient core is
 	// the baseline; the heavier query-dependent layers are opt-in per env.
 	MemoryInjectEnabled bool `mapstructure:"llm_memory_inject_enabled"`
+	// MemoryRerankTimeoutMs: deadline for one rerank call. Past it the call is abandoned and the layer keeps its
+	// candidates in the order retrieval gave them (fail-open), so a slow reranker cannot stall the turn.
+	// 0 or less falls back to the built-in default; the deadline cannot be switched off.
+	MemoryRerankTimeoutMs int `mapstructure:"llm_memory_rerank_timeout_ms"`
+	// MemoryComposeTimeoutMs: how long a turn waits for the memory block before answering without it. Kept clear of
+	// MemoryRerankTimeoutMs times the layers that each get a rerank, so this is a backstop for a hang rather than a
+	// cap that fires while reranking is still working. 0 or less falls back to the built-in default; it cannot be off.
+	MemoryComposeTimeoutMs int `mapstructure:"llm_memory_compose_timeout_ms"`
 	// MemoryToolsEnabled: memory_read & memory_write tools (appendMemoryToolName) plus the post-answer saver; the
 	// extractor skips turns those already saved. See ee/memory/docs/memory-tools-plan.md.
 	MemoryToolsEnabled bool `mapstructure:"llm_memory_tools_enabled"`
@@ -735,13 +756,15 @@ type appConfig struct {
 	MemoryRefsInAnswer bool `mapstructure:"llm_memory_refs_in_answer"`
 	// MemorySaverSources: conversation sources the saver runs for; unattended runs save team knowledge only.
 	MemorySaverSources string `mapstructure:"llm_memory_saver_sources"`
-	// MemoryPrestepEnabled: chat injects memory only when a small pre-step model says it's needed (style & session
-	// notes always). Off -> every consented layer every turn. Spec: #41234.
-	MemoryPrestepEnabled         bool `mapstructure:"llm_memory_prestep_enabled"`
-	MemoryPrestepTimeoutSeconds  int  `mapstructure:"llm_memory_prestep_timeout_seconds"`
-	MemoryRagProjectorBatchSize  int  `mapstructure:"llm_memory_rag_projector_batch_size"`
-	MemoryRagProjectorIntervalMs int  `mapstructure:"llm_memory_rag_projector_interval_ms"`
-	MemoryRagProjectorWorkers    int  `mapstructure:"llm_memory_rag_projector_workers"`
+	// LlmServerAlertPlaybookExcludedKeys: comma-separated alert keys (aggregation keys) left out of alert playbooks,
+	// such as detector names that cover many unrelated alerts.
+	LlmServerAlertPlaybookExcludedKeys string `mapstructure:"llm_server_alert_playbook_excluded_keys"`
+	// LlmServerAlertPlaybookExcludedNamespaces: comma-separated namespaces whose runs never change a playbook, such as
+	// test namespaces whose deliberate faults would otherwise be learned as standing causes.
+	LlmServerAlertPlaybookExcludedNamespaces string `mapstructure:"llm_server_alert_playbook_excluded_namespaces"`
+	MemoryRagProjectorBatchSize              int    `mapstructure:"llm_memory_rag_projector_batch_size"`
+	MemoryRagProjectorIntervalMs             int    `mapstructure:"llm_memory_rag_projector_interval_ms"`
+	MemoryRagProjectorWorkers                int    `mapstructure:"llm_memory_rag_projector_workers"`
 
 	// Phase 2 layer toggles
 	MemoryLayerPatternsEnabled   bool `mapstructure:"llm_memory_layer_patterns_enabled"`
@@ -870,7 +893,11 @@ func init() {
 	// inprocess since 2026-08-04 (parity on dev: 5 secrets + 7 PII, zero false-fires). NER tenants: set it to http.
 	viper.SetDefault("llm_server_egressfilter_pii_backend", "inprocess")
 	viper.SetDefault("ml_k8s_server_url", "http://ml-k8s-server:9999")
-	viper.SetDefault("llm_server_db_max_connection", 150)
+	// Per pod. Counts against Postgres max_connections with every other pool
+	// (docs/sizing-and-tiers.md, "Postgres connection budget"). Each event-analysis
+	// run pins one connection for its lock (api/event_analysis_lock.go), up to 7 a
+	// pod, so this must stay well above that.
+	viper.SetDefault("llm_server_db_max_connection", 30)
 	viper.SetDefault("llm_server_db_min_connection", 1)
 	viper.SetDefault("llm_server_db_idle_minutes", 10)
 	// 50: what the deleted ReWoo->ReAct3 upgrade set; orchestrating agents always run ReAct3 now.
@@ -1009,7 +1036,6 @@ func init() {
 	viper.SetDefault("server_heartbeat_frequency_second", 15)
 	viper.SetDefault("server_heartbeat_timeout_second", 30)
 	viper.SetDefault("llm_server_async_plan_execution_worker_count", 10)
-	viper.SetDefault("llm_server_planner_worker_pool_submit_timeout_seconds", 30)
 	viper.SetDefault("llm_server_async_ref_worker_count", 10)
 	viper.SetDefault("llm_server_async_api_worker_count", 100)
 	viper.SetDefault("llm_server_async_api_queue_size", 1000)
@@ -1042,6 +1068,8 @@ func init() {
 	viper.SetDefault("llm_server_mq_troubleshoot_queue", "llm_server_event_investigate")
 	viper.SetDefault("rabbit_mq_llm_server_tasks_exchange", "llm_server_tasks")
 	viper.SetDefault("rabbit_mq_llm_server_tasks_queue", "llm_server_tasks")
+	viper.SetDefault("rabbit_mq_memory_maintenance_queue", "llm_server_memory_maintenance")
+	viper.SetDefault("llm_memory_maintenance_concurrency", 2)
 
 	viper.SetDefault("rabbit_mq_event_investigate_completed_exchange", "llm_server_event_investigate_completed")
 	viper.SetDefault("rabbit_mq_event_investigate_completed_routing_key", "llm_server_event_investigate_completed")
@@ -1086,6 +1114,8 @@ func init() {
 	viper.SetDefault("llm_server_fs_evidence_recall_enabled", true)
 	viper.SetDefault("llm_server_event_evidence_overflow_threshold", 2000)
 	viper.SetDefault("llm_server_log_validate_request_enabled", true)
+	// Off by default: each environment turns it on once its counts are checked.
+	viper.SetDefault("llm_server_fetch_logs_count_mode_enabled", false)
 	viper.SetDefault("llm_server_trace_validate_request_enabled", true)
 	viper.SetDefault("llm_server_drop_extra_agent_mentions", false)
 	viper.SetDefault("llm_server_trace_agent_v2_enabled", false)
@@ -1143,6 +1173,7 @@ func init() {
 	viper.SetDefault("redis_user_password", "")
 
 	// Feature flags - default to false to use old implementation
+	viper.SetDefault("feature_conversation_target_visibility_enabled", false)
 	viper.SetDefault("llm_server_summarization_parallel_enabled", true)
 	viper.SetDefault("conversation_context_enabled", true)
 	viper.SetDefault("conversation_history_window_size", 6)
@@ -1156,7 +1187,7 @@ func init() {
 	viper.SetDefault("llm_server_orchestrator_thinking_level", "")
 	// Off since 2026-07-12, see LlmServerThinkToolEnabled. LLM_SERVER_THINK_TOOL_ENABLED=true restores it.
 	viper.SetDefault("llm_server_think_tool_enabled", false)
-	viper.SetDefault("llm_server_mcp_tools_on_demand_enabled", false)
+	viper.SetDefault("llm_server_mcp_tools_on_demand_enabled", true)
 	viper.SetDefault("llm_server_kg_get_node_enabled", false)
 	viper.SetDefault("llm_server_evaluation_enabled", false)
 
@@ -1228,18 +1259,21 @@ func init() {
 	viper.SetDefault("llm_kb_title_sop_words", DefaultKBTitleSOPWords)
 	viper.SetDefault("llm_kb_title_sop_exclusions", DefaultKBTitleSOPExclusions)
 	viper.SetDefault("llm_kb_rerank_min_score", 0.0)
+	viper.SetDefault("llm_kb_rerank_max_kept", 3)
 	// Weights favour query match (similarity+relevancy) over decay, renormalized per row.
 	viper.SetDefault("llm_memory_rerank_w_similarity", 0.35)
 	viper.SetDefault("llm_memory_rerank_w_relevancy", 0.45)
 	viper.SetDefault("llm_memory_rerank_w_decay", 0.20)
 	viper.SetDefault("llm_memory_rerank_threshold", 0.6)
 	viper.SetDefault("llm_memory_inject_enabled", false)
+	viper.SetDefault("llm_memory_rerank_timeout_ms", 8000)
+	viper.SetDefault("llm_memory_compose_timeout_ms", 30000)
 	viper.SetDefault("llm_memory_tools_enabled", false)
 	viper.SetDefault("llm_memory_refs_in_answer", true)
 	viper.SetDefault("llm_memory_saver_sources", "UserInvestigation,UserInvestigationCli,Investigation,InstantNotification")
-	viper.SetDefault("llm_memory_prestep_enabled", false)
+	viper.SetDefault("llm_server_alert_playbook_excluded_keys", "")
+	viper.SetDefault("llm_server_alert_playbook_excluded_namespaces", "")
 	viper.SetDefault("llm_server_notebook_v2_enabled", true)
-	viper.SetDefault("llm_memory_prestep_timeout_seconds", 5)
 	viper.SetDefault("llm_memory_rag_timeout_ms", 800)
 	viper.SetDefault("llm_memory_rag_overfetch_multiplier", 3)
 	viper.SetDefault("llm_memory_rag_projector_batch_size", 50)

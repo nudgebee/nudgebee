@@ -9,7 +9,7 @@ from enum import Enum
 from server.metrics.prometheus_metrics import fetch_metrics
 from datetime import datetime, timedelta
 import json
-from server.exception import CancelPrediction
+from server.exception import CancelPrediction, MetricsReadError
 
 logger = logging.getLogger(__name__)
 
@@ -625,12 +625,15 @@ class AnomalyAlgoAbstract:
             raise ValueError(f"Invalid anomaly type: {self.config.anomaly_type}")
 
         # 3/6) Load historical training data, by utilisation key where the spec names one.
-        data, _ = self.load_metric_series(
-            spec,
-            config,
-            start_time=config.start_time,
-            end_time=config.end_time,
-        )
+        try:
+            data, _ = self.load_metric_series(
+                spec,
+                config,
+                start_time=config.start_time,
+                end_time=config.end_time,
+            )
+        except MetricsReadError as e:
+            raise CancelPrediction(f"anomaly: skipping this run: {e}") from e
         if data is None:
             logger.warning(f"anomaly :got no data for config {config.model_dump_json()} aborting")
             raise CancelPrediction(f"anomaly :got no data for config {config.model_dump_json()} aborting")

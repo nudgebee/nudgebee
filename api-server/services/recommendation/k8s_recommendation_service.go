@@ -49,21 +49,40 @@ func finishAccountJob(key string) {
 	runningAccountJobsMu.Unlock()
 }
 
-func clearRecommendationData(ctx *security.RequestContext, dbms *database.DatabaseManager, accountId string, category string, ruleName string) error {
-	_, err := dbms.Db.Exec(` update recommendation
+// clearRecommendationData archives a producer's Open rows, except those whose
+// account_object_id is in keepObjectIds. IS NOT TRUE keeps a nil keep-set, or a row
+// with no object id, archivable: either makes the comparison NULL.
+func clearRecommendationData(ctx *security.RequestContext, tx *sqlx.Tx, accountId string, category string, ruleName string, keepObjectIds []string) error {
+	_, err := tx.Exec(` update recommendation
 	set
 		status = $1
 	where
 		cloud_account_id = $2
 		and category = $3
 		and rule_name = $4
-		and status = $5`, models.RecommendationStatusArchive, accountId, category, ruleName, models.RecommendationStatusOpen)
+		and status = $5
+		and (account_object_id = any($6)) is not true`, models.RecommendationStatusArchive, accountId, category, ruleName, models.RecommendationStatusOpen, pq.Array(keepObjectIds))
 	if err != nil {
 		ctx.GetLogger().Error("error clearing recommendation data", "error", err)
 		return err
 	}
 
 	return nil
+}
+
+// replaceRecommendationData swaps a producer's Open rows for a fresh scan in one
+// transaction, so a failed write leaves the old rows in place. Call it only once
+// every read has succeeded: empty data means the scan found nothing, and the rows
+// are archived. keepObjectIds names objects the scan could not read, whose rows
+// stay as they are.
+func replaceRecommendationData(ctx *security.RequestContext, dbms *database.DatabaseManager, accountId string, category string, ruleName string, data []map[string]any, keepObjectIds []string) error {
+	_, err := dbms.DoInTransaction(func(tx *sqlx.Tx) (any, error) {
+		if err := clearRecommendationData(ctx, tx, accountId, category, ruleName, keepObjectIds); err != nil {
+			return nil, err
+		}
+		return nil, upsertRecommendationData(ctx, tx, accountId, data)
+	})
+	return err
 }
 
 // archiveRecommendationsForInactiveResources archives Open recommendations whose
@@ -148,7 +167,7 @@ func archiveOpenRecommendationsOnDisabledAccounts(ctx context.Context, db *sqlx.
 // dismissed. clearRecommendationData tombstones Open rows only, which is the
 // other half of the same invariant; retiring user-owned rows whose resource is
 // gone belongs to archiveRecommendationsForInactiveResources, not to this path.
-func upsertRecommendationData(ctx *security.RequestContext, dbms *database.DatabaseManager, accountId string, data []map[string]any) error {
+func upsertRecommendationData(ctx *security.RequestContext, tx *sqlx.Tx, accountId string, data []map[string]any) error {
 	if len(data) == 0 {
 		return nil
 	}
@@ -159,7 +178,7 @@ func upsertRecommendationData(ctx *security.RequestContext, dbms *database.Datab
 	for _, d := range data {
 		ComputeAndSetFinOpsScoreFields(d)
 	}
-	err := pgbatch.NamedExec(dbms.Db, ` INSERT INTO recommendation
+	err := pgbatch.NamedExec(tx, ` INSERT INTO recommendation
 		(status, tenant_id, cloud_account_id, recommendation, severity, category, rule_name, estimated_savings, recommendation_action, resource_id, account_object_id, updated_at, finops_score, finops_band, finops_score_breakdown)
 		values (:status, :tenant_id, :cloud_account_id, :recommendation, :severity, :category, :rule_name, :estimated_savings, :recommendation_action, :resource_id, :account_object_id, :updated_at, :finops_score, :finops_band, :finops_score_breakdown)
 		ON CONFLICT (rule_name, cloud_account_id, resource_id, category, account_object_id)
@@ -196,16 +215,11 @@ func processAbandonedRecommendations(ctx *security.RequestContext, accountId str
 	observationPeriodDays := settings.ObservationDays
 
 	ctx.GetLogger().Info("Processing abandoned recommendations", "account_id", accountId)
-	err = clearRecommendationData(ctx, dbms, accountId, "RightSizing", recommendationName)
-	if err != nil {
-		ctx.GetLogger().Error("error clearing abandoned resource recommendations", "error", err)
-		return err
-	}
 
 	// Network traffic is fetched live from the account's configured metrics provider (Prometheus,
 	// Datadog, Chronosphere, ...) rather than read from the cloud_resource_metrics table, which is
 	// populated by a separate ETL that can silently go stale and yield false "no abandoned" results.
-	abandonedResources, err := findAbandonedWorkloads(ctx, dbms, accountId, observationPeriodDays, networkThreshold)
+	abandonedResources, unread, err := findAbandonedWorkloads(ctx, dbms, accountId, observationPeriodDays, networkThreshold)
 	if err != nil {
 		ctx.GetLogger().Error("error finding abandoned workloads", "error", err, "account_id", accountId)
 		return err
@@ -213,7 +227,6 @@ func processAbandonedRecommendations(ctx *security.RequestContext, accountId str
 
 	if len(abandonedResources) == 0 {
 		ctx.GetLogger().Info("No abandoned resources found", "account_id", accountId)
-		return nil
 	}
 
 	recommendations := make([]map[string]any, 0)
@@ -250,14 +263,25 @@ func processAbandonedRecommendations(ctx *security.RequestContext, accountId str
 		recommendations = append(recommendations, recommendation)
 	}
 
-	err = upsertRecommendationData(ctx, dbms, accountId, recommendations)
+	err = replaceRecommendationData(ctx, dbms, accountId, "RightSizing", recommendationName, recommendations, unread)
 	if err != nil {
-		ctx.GetLogger().Error("error upserting abandoned resource recommendations", "error", err)
+		ctx.GetLogger().Error("error refreshing abandoned resource recommendations", "error", err)
 		return err
 	}
 
 	return nil
 }
+
+// spotNodeExcluded keeps pods whose node (alias intnc) is not spot. The k8s
+// collector normalises the node's capacity type into k8s_nodes.node_type from
+// the Karpenter, EKS, AKS, GKE and spot.io labels, so this reads that column
+// rather than re-deriving it from a subset of the labels.
+const spotNodeExcluded = `coalesce(lower(intnc.node_type), 'on-demand') != 'spot'`
+
+// spotSavingsRate is the share of on-demand cost a move to spot is expected to
+// save. Providers advertise up to 90%; AWS spot prices for the instance types in
+// use average about 62%, so the estimate uses a flat 60% on every cloud.
+const spotSavingsRate = "0.6"
 
 // spotEligibleWorkloadsQuery selects long-running workloads (Deployment/
 // ReplicaSet/Rollout) whose currently-running pods sit on non-spot nodes and
@@ -265,12 +289,25 @@ func processAbandonedRecommendations(ctx *security.RequestContext, accountId str
 // excluded via `cr.status = 'Running'` so they neither pollute the node/cost
 // aggregation nor surface workloads whose only on-demand association came from
 // a dead pod. Bind param $1 is the cloud account id.
-const spotEligibleWorkloadsQuery = `select cr2.cloud_account_id::varchar , cr2.cloud_resource_id::varchar, cr2."name" as controller_name, cr2.namespace as namespace, cr2.kind as type, ( avg(s.amount) * 30 ) - ( avg(s.amount) * 30 * .10 ) as "estimated_saving", max(cr2.meta ->> 'total_pods'::text) as "total_pods", string_agg(distinct case when (intnc.meta -> 'node_info' -> 'labels' ->> 'karpenter.sh/capacity-type'::text) is not null then intnc.meta -> 'node_info' -> 'labels' ->> 'karpenter.sh/capacity-type'::text when (intnc.meta -> 'node_info' -> 'labels' ->> 'eks.amazonaws.com/capacityType'::text) is not null then intnc.meta -> 'node_info' -> 'labels' ->> 'eks.amazonaws.com/capacityType'::text else 'on-demand'::text end, ',') as node_type, string_agg(distinct (intnc.meta -> 'node_info' -> 'labels'::text) ->>'node.kubernetes.io/instance-type'::text, ',') as node_flavor, avg(crd.resource_cost) as instance_cost_on_demand from k8s_pods cr left join k8s_workloads cr2 on cr.meta ->>'controller'::text = cr2."name" and cr.meta ->> 'namespace' = cr2.namespace and cr2.cloud_account_id = cr.cloud_account_id left join k8s_nodes intnc on intnc.tenant_id = cr.tenant_id and intnc.cloud_account_id = cr.cloud_account_id and (cr.meta ->> 'node'::text) = intnc.name left join spends s on s.cloud_account = cr.cloud_account_id and s.cloud_resource_id = cr.cloud_resource_id left join cloud_resource_details crd on crd.resource_type = (((intnc.meta ->'node_info'::text) -> 'labels'::text) ->> 'node.kubernetes.io/instance-type'::text) and crd.resource_region = (((intnc.meta -> 'node_info'::text) -> 'labels'::text) ->> 'topology.kubernetes.io/region'::text) where cr.meta ->> 'controllerKind' in ('ReplicaSet', 'Deployment', 'Rollout') and cr2.is_active is not false and cr.is_active is not false and cr.status = 'Running' and (cr2.meta ->> 'total_pods'::text):: int > 1 and cr.meta ->> 'namespace' not in ('kube-system', 'nudgebee-agent') and (cr.meta ->> 'node'::text) is not null and lower(case when (intnc.meta -> 'node_info' -> 'labels' ->> 'karpenter.sh/capacity-type'::text) is not null then intnc.meta -> 'node_info' -> 'labels' ->> 'karpenter.sh/capacity-type'::text when (intnc.meta -> 'node_info' -> 'labels' ->> 'eks.amazonaws.com/capacityType'::text) is not null then intnc.meta -> 'node_info' -> 'labels' ->>'eks.amazonaws.com/capacityType'::text else 'on-demand'::text end) != 'spot' and cr2.cloud_account_id = $1 group by cr2.cloud_resource_id, cr2.cloud_account_id, cr2.namespace, cr2.kind, cr.meta ->> 'namespace', cr2.name`
+//
+// estimated_saving is the average full-day pod spend over the last 30 days,
+// times the workload's running pods on non-spot nodes, times 30 days, times
+// spotSavingsRate. The pod count is count(distinct) because the spends join
+// repeats each pod row. Pricing is averaged per instance type and region in a
+// lateral subquery, so a type with several pricing rows does not weigh its pods'
+// spend more than others in the average. A workload with no spend in the window
+// gets NULL (not estimated), not 0.
+const spotEligibleWorkloadsQuery = `select cr2.cloud_account_id::varchar , cr2.cloud_resource_id::varchar, cr2."name" as controller_name, cr2.namespace as namespace, cr2.kind as type, avg(s.amount) * count(distinct cr.cloud_resource_id) * 30 * ` + spotSavingsRate + ` as "estimated_saving", max(cr2.meta ->> 'total_pods'::text) as "total_pods", string_agg(distinct case when (intnc.meta -> 'node_info' -> 'labels' ->> 'karpenter.sh/capacity-type'::text) is not null then intnc.meta -> 'node_info' -> 'labels' ->> 'karpenter.sh/capacity-type'::text when (intnc.meta -> 'node_info' -> 'labels' ->> 'eks.amazonaws.com/capacityType'::text) is not null then intnc.meta -> 'node_info' -> 'labels' ->> 'eks.amazonaws.com/capacityType'::text else 'on-demand'::text end, ',') as node_type, string_agg(distinct (intnc.meta -> 'node_info' -> 'labels'::text) ->>'node.kubernetes.io/instance-type'::text, ',') as node_flavor, avg(crd.resource_cost) as instance_cost_on_demand from k8s_pods cr left join k8s_workloads cr2 on cr.meta ->>'controller'::text = cr2."name" and cr.meta ->> 'namespace' = cr2.namespace and cr2.cloud_account_id = cr.cloud_account_id left join k8s_nodes intnc on intnc.tenant_id = cr.tenant_id and intnc.cloud_account_id = cr.cloud_account_id and (cr.meta ->> 'node'::text) = intnc.name left join spends s on s.cloud_account = cr.cloud_account_id and s.cloud_resource_id = cr.cloud_resource_id and s.date >= current_date - 30 and s.date < current_date left join lateral ( select avg(d.resource_cost) as resource_cost from cloud_resource_details d where d.resource_type = (((intnc.meta ->'node_info'::text) -> 'labels'::text) ->> 'node.kubernetes.io/instance-type'::text) and d.resource_region = (((intnc.meta -> 'node_info'::text) -> 'labels'::text) ->> 'topology.kubernetes.io/region'::text) ) crd on true where cr.meta ->> 'controllerKind' in ('ReplicaSet', 'Deployment', 'Rollout') and cr2.is_active is not false and cr.is_active is not false and cr.status = 'Running' and (cr2.meta ->> 'total_pods'::text):: int > 1 and cr.meta ->> 'namespace' not in ('kube-system', 'nudgebee-agent') and (cr.meta ->> 'node'::text) is not null and ` + spotNodeExcluded + ` and cr2.cloud_account_id = $1 group by cr2.cloud_resource_id, cr2.cloud_account_id, cr2.namespace, cr2.kind, cr.meta ->> 'namespace', cr2.name`
 
 // spotEligibleCronJobQuery selects recurring CronJobs whose recent (last 7 days)
 // job pods ran on non-spot nodes, deduped to one row per CronJob. Job pods are
 // resolved to their owning CronJob via the workload's job_data.parents; one-off
 // Jobs with no CronJob parent are excluded. Bind param $1 is the cloud account id.
+//
+// estimated_saving is the spend of those job pods over the last 7 full days,
+// scaled to 30 days, times spotSavingsRate. The spend is summed once per CronJob
+// over its distinct pod ids, after grouping, so the node and CronJob joins
+// cannot repeat a pod's spend.
 //
 // pod_info is MATERIALIZED on purpose (load-bearing). Every join predicate in the
 // CTE is a jsonb extraction (meta->>'namespace', ->'config'->'labels'->>'job-name',
@@ -283,7 +320,7 @@ const spotEligibleWorkloadsQuery = `select cr2.cloud_account_id::varchar , cr2.c
 // (account-scoped pod scan), after which the downstream joins are bounded index
 // probes. Measured 17h -> ~7s cold / sub-second warm on the worst account, same
 // rows returned. Same fix shape as the image-scanner running_images CTE.
-const spotEligibleCronJobQuery = `WITH pod_info AS MATERIALIZED ( SELECT cr.tenant_id, cr.cloud_account_id, cr.meta -> 'config' -> 'labels' ->> 'job-name' AS job_name, cr.meta ->> 'namespace'::text AS namespace, cr.meta ->>'node'::text AS node, cr.last_seen, cr2.meta -> 'job_data' -> 'parents' -> 0 ->> 'name' AS cronjob_name, cr2.meta -> 'job_data' -> 'parents' -> 0 ->> 'kind' AS parent_kind FROM k8s_pods cr LEFT JOIN k8s_workloads cr2 ON cr2."name" = cr.meta -> 'config' -> 'labels' ->> 'job-name' AND cr2.meta ->> 'namespace' = cr.meta ->> 'namespace' AND cr2.tenant_id = cr.tenant_id AND cr2.cloud_account_id = cr.cloud_account_id where cr.meta -> 'config' -> 'labels' ->> 'job-name' is not null and cr.cloud_account_id = $1 ) SELECT pod_info.cronjob_name as controller_name, pod_info.namespace, 0 AS estimated_saving, pod_info.cloud_account_id, pod_info.tenant_id, max(cj.cloud_resource_id::text) AS resource_id, 'CronJob' AS type FROM pod_info INNER JOIN k8s_nodes intnc ON intnc.tenant_id = pod_info.tenant_id AND intnc.cloud_account_id = pod_info.cloud_account_id AND pod_info.node = intnc.name INNER JOIN k8s_workloads cj ON cj."name" = pod_info.cronjob_name AND cj.meta ->> 'namespace' = pod_info.namespace AND cj.tenant_id = pod_info.tenant_id AND cj.cloud_account_id = pod_info.cloud_account_id AND cj.kind = 'CronJob' WHERE pod_info.cronjob_name IS NOT NULL AND pod_info.parent_kind = 'CronJob' AND pod_info.last_seen > NOW() - INTERVAL '7 day' AND lower(case when (intnc.meta -> 'node_info' -> 'labels' ->> 'karpenter.sh/capacity-type'::text) is not null then intnc.meta -> 'node_info' -> 'labels' ->> 'karpenter.sh/capacity-type'::text when (intnc.meta -> 'node_info' -> 'labels' ->> 'eks.amazonaws.com/capacityType'::text) is not null then intnc.meta -> 'node_info' -> 'labels' ->> 'eks.amazonaws.com/capacityType'::text else 'on-demand'::text end) != 'spot' GROUP BY pod_info.cronjob_name, pod_info.namespace, pod_info.cloud_account_id, pod_info.tenant_id`
+const spotEligibleCronJobQuery = `WITH pod_info AS MATERIALIZED ( SELECT cr.tenant_id, cr.cloud_account_id, cr.cloud_resource_id AS pod_id, cr.meta -> 'config' -> 'labels' ->> 'job-name' AS job_name, cr.meta ->> 'namespace'::text AS namespace, cr.meta ->>'node'::text AS node, cr.last_seen, cr2.meta -> 'job_data' -> 'parents' -> 0 ->> 'name' AS cronjob_name, cr2.meta -> 'job_data' -> 'parents' -> 0 ->> 'kind' AS parent_kind FROM k8s_pods cr LEFT JOIN k8s_workloads cr2 ON cr2."name" = cr.meta -> 'config' -> 'labels' ->> 'job-name' AND cr2.meta ->> 'namespace' = cr.meta ->> 'namespace' AND cr2.tenant_id = cr.tenant_id AND cr2.cloud_account_id = cr.cloud_account_id where cr.meta -> 'config' -> 'labels' ->> 'job-name' is not null and cr.cloud_account_id = $1 ), cronjobs AS ( SELECT pod_info.cronjob_name as controller_name, pod_info.namespace, pod_info.cloud_account_id, pod_info.tenant_id, max(cj.cloud_resource_id::text) AS resource_id, array_agg(DISTINCT pod_info.pod_id) AS pod_ids FROM pod_info INNER JOIN k8s_nodes intnc ON intnc.tenant_id = pod_info.tenant_id AND intnc.cloud_account_id = pod_info.cloud_account_id AND pod_info.node = intnc.name INNER JOIN k8s_workloads cj ON cj."name" = pod_info.cronjob_name AND cj.meta ->> 'namespace' = pod_info.namespace AND cj.tenant_id = pod_info.tenant_id AND cj.cloud_account_id = pod_info.cloud_account_id AND cj.kind = 'CronJob' WHERE pod_info.cronjob_name IS NOT NULL AND pod_info.parent_kind = 'CronJob' AND pod_info.last_seen > NOW() - INTERVAL '7 day' AND ` + spotNodeExcluded + ` GROUP BY pod_info.cronjob_name, pod_info.namespace, pod_info.cloud_account_id, pod_info.tenant_id ) SELECT c.controller_name, c.namespace, coalesce(sp.amount, 0) / 7 * 30 * ` + spotSavingsRate + ` AS estimated_saving, c.cloud_account_id, c.tenant_id, c.resource_id, 'CronJob' AS type FROM cronjobs c LEFT JOIN LATERAL ( SELECT sum(s.amount) AS amount FROM spends s WHERE s.cloud_account = c.cloud_account_id AND s.cloud_resource_id = ANY(c.pod_ids) AND s.date >= current_date - 7 AND s.date < current_date ) sp ON true`
 
 // spotRecommendationQueryTimeout caps a single per-account spot-candidate query.
 // These queries join k8s_pods/k8s_workloads/k8s_nodes on jsonb-extracted keys, so
@@ -349,12 +386,6 @@ func processSpotInstanceRecommendations(ctx *security.RequestContext, accountId 
 	}()
 
 	ctx.GetLogger().Info("Processing spot recommendations", "account_id", accountId)
-
-	err := clearRecommendationData(ctx, dbms, accountId, "K8sSpotRecommendation", "Spot instance recommendation")
-	if err != nil {
-		ctx.GetLogger().Error("error clearing spot instance recommendations", "error", err)
-		return err
-	}
 
 	eligiblePods, err := getSpotEligibleWorkloads(ctx.GetContext(), dbms.Db, accountId)
 	if err != nil {
@@ -422,9 +453,9 @@ func processSpotInstanceRecommendations(ctx *security.RequestContext, accountId 
 		recommendations = append(recommendations, recommendation)
 	}
 
-	err = upsertRecommendationData(ctx, dbms, accountId, recommendations)
+	err = replaceRecommendationData(ctx, dbms, accountId, "K8sSpotRecommendation", "Spot instance recommendation", recommendations, nil)
 	if err != nil {
-		ctx.GetLogger().Error("error upserting spot instance recommendations", "error", err)
+		ctx.GetLogger().Error("error refreshing spot instance recommendations", "error", err)
 		return err
 	}
 
@@ -697,12 +728,6 @@ func processHealthCheckRecommendations(ctx *security.RequestContext, accountId s
 
 	ctx.GetLogger().Info("Processing health check recommendations", "account_id", accountId)
 
-	err := clearRecommendationData(ctx, dbms, accountId, "Configuration", recommendationName)
-	if err != nil {
-		ctx.GetLogger().Error("error clearing health check recommendations", "error", err)
-		return err
-	}
-
 	rows, err := dbms.Db.Queryx(healthCheckWorkloadsQuery("events", "k8s_workloads"), accountId)
 	if err != nil {
 		ctx.GetLogger().Error("error querying workloads for health check recommendations", "error", err)
@@ -725,19 +750,14 @@ func processHealthCheckRecommendations(ctx *security.RequestContext, accountId s
 		}
 		workloads = append(workloads, d)
 	}
-	// clearRecommendationData already archived this account's health-check
-	// recommendations, so a truncated read here would drop them permanently.
+	// A truncated read would archive the recommendations of every workload it missed.
 	if err := rows.Err(); err != nil {
 		ctx.GetLogger().Error("error iterating workloads for health check recommendations", "error", err)
 		return err
 	}
 
-	if len(workloads) == 0 {
-		ctx.GetLogger().Info("No workloads found for health check recommendations")
-		return nil
-	}
-
 	recommendations := make([]map[string]any, 0)
+	unread := make([]string, 0)
 	for _, row := range workloads {
 		cloudResourceId := row["cloud_resource_id"].(string)
 		workloadName := row["name"].(string)
@@ -752,6 +772,7 @@ func processHealthCheckRecommendations(ctx *security.RequestContext, accountId s
 		var metaMap map[string]interface{}
 		if err := common.UnmarshalJson(meta, &metaMap); err != nil {
 			ctx.GetLogger().Error("error unmarshalling meta", "error", err)
+			unread = append(unread, cloudResourceId)
 			continue
 		}
 
@@ -802,6 +823,7 @@ func processHealthCheckRecommendations(ctx *security.RequestContext, accountId s
 		jsonStr, err := common.MarshalJson(recommendationDetail)
 		if err != nil {
 			ctx.GetLogger().Error("error marshalling health check recommendation", "error", err)
+			unread = append(unread, cloudResourceId)
 			continue
 		}
 
@@ -824,12 +846,11 @@ func processHealthCheckRecommendations(ctx *security.RequestContext, accountId s
 
 	if len(recommendations) == 0 {
 		ctx.GetLogger().Info("No health check recommendations to insert")
-		return nil
 	}
 
-	err = upsertRecommendationData(ctx, dbms, accountId, recommendations)
+	err = replaceRecommendationData(ctx, dbms, accountId, "Configuration", recommendationName, recommendations, unread)
 	if err != nil {
-		ctx.GetLogger().Error("error upserting health check recommendations", "error", err)
+		ctx.GetLogger().Error("error refreshing health check recommendations", "error", err)
 		return err
 	}
 
@@ -845,7 +866,7 @@ func processHealthCheckRecommendations(ctx *security.RequestContext, accountId s
 // would only fire when the whole loop is done — pinning one pooled Metastore
 // connection per account for the rest of the run.
 func countActiveAgentsForAccount(ctx *security.RequestContext, dbms *database.DatabaseManager, accountID string) (int, error) {
-	response, err := dbms.Db.Queryx("select id from agent where last_connected_at > now() - interval '1 DAY' and cloud_account_id= $1", accountID)
+	response, err := dbms.Db.Queryx("select a.id from agent a where "+database.AgentAliveWithinDay+" and a.cloud_account_id = $1", accountID)
 	if err != nil {
 		return 0, err
 	}

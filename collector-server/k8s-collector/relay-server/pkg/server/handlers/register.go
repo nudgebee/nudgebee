@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"sync"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
@@ -25,6 +28,7 @@ import (
 	"nudgebee/relay-server/pkg/audit"
 	"nudgebee/relay-server/pkg/config"
 	"nudgebee/relay-server/pkg/db"
+	"nudgebee/relay-server/pkg/models"
 	"nudgebee/relay-server/pkg/mq"
 	"nudgebee/relay-server/pkg/server/health"
 	"nudgebee/relay-server/pkg/server/metrics"
@@ -64,6 +68,93 @@ func sessionQueueNames(accountID, agentType, agentID string) []string {
 		return []string{shared}
 	}
 	return []string{own, shared}
+}
+
+// oversizedMessage describes an agent message that was over the read limit
+// and discarded. RequestID is empty when it could not be recovered.
+type oversizedMessage struct {
+	RequestID string
+	Size      int64
+}
+
+// oversizedTailBytes is how much of the end of an oversized message is kept
+// while it is discarded, to find a request_id the agent wrote after the
+// payload.
+const oversizedTailBytes = 4 << 10
+
+// envelopeRequestIDAtEnd matches a request_id followed only by scalar fields
+// and the envelope's closing brace — the order a Go map marshals to puts
+// status_code after it — so an id nested in the payload, which is followed by
+// more than one closing bracket, is never mistaken for it.
+var envelopeRequestIDAtEnd = regexp.MustCompile(`"request_id"\s*:\s*"([^"\\]*)"(?:\s*,\s*"\w+"\s*:\s*(?:"[^"\\]*"|-?[\d.eE+-]+|true|false|null))*\s*}\s*$`)
+
+// readAgentMessage reads one websocket message, holding at most limit bytes.
+//
+// A message over limit is read to its end and thrown away, and returned as an
+// oversizedMessage rather than an error, so the session keeps running. That is
+// why this does not use the connection's SetReadLimit: gorilla answers a
+// message over that limit by closing the connection, which fails every other
+// request in flight to the agent, not just the one with the huge reply.
+func readAgentMessage(ws *websocket.Conn, limit int64) ([]byte, *oversizedMessage, error) {
+	_, r, err := ws.NextReader()
+	if err != nil {
+		return nil, nil, err
+	}
+	head, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if int64(len(head)) <= limit {
+		return head, nil, nil
+	}
+	tail := &tailWriter{max: oversizedTailBytes}
+	rest, err := io.Copy(tail, r)
+	if err != nil {
+		return nil, nil, err
+	}
+	// request_id normally precedes the payload, where gjson finds it in the
+	// truncated head; otherwise it may be the envelope's last field.
+	id := gjson.GetBytes(head, "request_id").String()
+	if id == "" {
+		if m := envelopeRequestIDAtEnd.FindSubmatch(tail.buf); m != nil {
+			id = string(m[1])
+		}
+	}
+	return nil, &oversizedMessage{RequestID: id, Size: int64(len(head)) + rest}, nil
+}
+
+// oversizedReply is the reply handed to the request whose agent reply was
+// over the limit, in the AgentResponse shape callers already treat as a
+// failure (see the "agent connection lost" reply below).
+func oversizedReply(m *oversizedMessage, limit int64) []byte {
+	reply, _ := json.Marshal(models.AgentResponse{
+		StatusCode: http.StatusRequestEntityTooLarge,
+		Action:     "error",
+		RequestID:  m.RequestID,
+		Data: fmt.Sprintf("agent reply was %.1f MiB, over the relay's %.1f MiB message limit, so it was discarded; ask for less data (a narrower query, a filter or a limit)",
+			float64(m.Size)/(1<<20), float64(limit)/(1<<20)),
+	})
+	return reply
+}
+
+// tailWriter keeps the last max bytes written to it.
+type tailWriter struct {
+	buf []byte
+	max int
+}
+
+func (t *tailWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	if n >= t.max {
+		t.buf = append(t.buf[:0], p[n-t.max:]...)
+		return n, nil
+	}
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - t.max; over > 0 {
+		copy(t.buf, t.buf[over:])
+		t.buf = t.buf[:t.max]
+	}
+	return n, nil
 }
 
 // RegisterHandler sets up a /register WebSocket that forwards RPCs to RabbitMQ in parallel,
@@ -227,9 +318,14 @@ func RegisterHandler(
 		})
 
 		// —— initial greeting ——
-		_, greet, err := ws.ReadMessage()
+		maxMessageBytes := cfg.WS.MaxMessageBytes
+		greet, over, err := readAgentMessage(ws, maxMessageBytes)
 		if err != nil {
 			logger.Error("greeting read failed", "err", err)
+			return
+		}
+		if over != nil {
+			logger.Error("greeting over the message size limit", "bytes", over.Size, "limit_bytes", maxMessageBytes)
 			return
 		}
 		logger.Info("greeting", "payload", string(greet))
@@ -306,6 +402,8 @@ func RegisterHandler(
 		// —— shared state for dispatching replies ——
 		wsWriteCh := make(chan []byte)
 		replies := newReplyRouter()
+		// Signed requests forwarded and not yet settled; see inFlightRequests.
+		inFlight := newInFlightRequests()
 		// Replies go out on their own channel; see sessionReplyChannel.
 		replyCh := newSessionReplyChannel(connMgr.GetChannel)
 
@@ -398,12 +496,67 @@ func RegisterHandler(
 			}
 		})
 
+		// —— closer: close the socket as soon as the session ends ——
+		//
+		// The reader blocks in NextReader and never looks at egCtx, and while
+		// the agent keeps pinging its read deadline keeps moving. Without this,
+		// a session ended by any other goroutine (the probe below, a failed
+		// write) left the socket open: eg.Wait stayed blocked on the reader, the
+		// row stayed CONNECTED, and the agent, still answered by our pongs,
+		// never redialled. Not under wsMu: Close is safe alongside other calls,
+		// and a blocked write can hold wsMu for writeWait.
+		eg.Go(func() error {
+			<-egCtx.Done()
+			ws.Close() // nolint:errcheck
+			return nil
+		})
+
+		// —— probe: end the session if the agent stops answering ——
+		probe := &sessionProbe{
+			interval:   cfg.Health.SessionProbeInterval,
+			firstDelay: sessionProbeFirstDelay,
+			timeout:    sessionProbeTimeout,
+			maxMisses:  sessionProbeMaxMisses,
+			replies:    replies,
+			send:       safeSend,
+			// Signed as a real request to this agent type is, so a proxy
+			// agent that verifies signatures answers it without logging a
+			// verification failure.
+			sign: func(payload []byte) []byte {
+				switch {
+				case agentType == db.AgentTypeProxy:
+					return signPayload(payload, signer, logger)
+				case agentType == "k8s" && cfg.Signing.SignK8sEnabled:
+					return signK8sPayload(payload, signer, logger)
+				}
+				return payload
+			},
+			record: func(result string) {
+				if metrics.SessionProbes != nil {
+					metrics.SessionProbes.Add(ctx, 1, metric.WithAttributes(
+						metrics.AttrAccount(accountID), attribute.String("result", result)))
+				}
+			},
+		}
+		eg.Go(func() error {
+			err := probe.run(egCtx)
+			if errors.Is(err, errSessionUnresponsive) {
+				logger.Error("agent stopped answering probes; ending session so it reconnects",
+					"account", accountID, "agent_type", agentType, "agent_id", agentID,
+					"misses", sessionProbeMaxMisses, "session_age", time.Since(sessionStart).Truncate(time.Second).String())
+				if metrics.SessionsClosedUnresponsive != nil {
+					metrics.SessionsClosedUnresponsive.Add(ctx, 1, metric.WithAttributes(metrics.AttrAccount(accountID)))
+				}
+			}
+			return err
+		})
+
 		// —— reader: demultiplex replies from client, handle unsolicited agent messages ——
 		eg.Go(func() error {
 			var dispatch datasourceDispatch
 			for {
 				ws.SetReadDeadline(time.Now().Add(pongWait)) // nolint:errcheck
-				_, raw, err := ws.ReadMessage()
+				raw, over, err := readAgentMessage(ws, maxMessageBytes)
 				if err != nil {
 					if ce, ok := err.(*websocket.CloseError); ok {
 						logger.Info("ws read closed", "code", ce.Code)
@@ -411,12 +564,25 @@ func RegisterHandler(
 					}
 					return fmt.Errorf("ws read error: %w", err)
 				}
+				if over != nil {
+					// Fail only the request this reply was for, at once,
+					// instead of leaving it to time out.
+					logger.Warn("agent message over the size limit, discarded",
+						"request_id", over.RequestID, "bytes", over.Size, "limit_bytes", maxMessageBytes)
+					metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(
+						metrics.AttrAccount(accountID), attribute.String("reason", "over_ws_limit")))
+					if over.RequestID == "" {
+						continue
+					}
+					raw = oversizedReply(over, maxMessageBytes)
+				}
 				var msg struct {
 					RequestID string `json:"request_id"`
 					Action    string `json:"action"`
 				}
 				if err := json.Unmarshal(raw, &msg); err != nil {
-					metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(metrics.AttrAccount(accountID)))
+					metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(
+						metrics.AttrAccount(accountID), attribute.String("reason", "malformed")))
 					continue
 				}
 
@@ -513,6 +679,20 @@ func RegisterHandler(
 							)
 
 							deliveryLogger.Info("processing action")
+							// A redelivery of a request this session is still
+							// waiting on: the channel dropped before its ack. The
+							// first copy answers the caller; forwarding this one
+							// would only earn a replayed-nonce rejection that can
+							// reach the caller first. See inFlightRequests.
+							skip, endInFlight := inFlight.claim(d)
+							defer endInFlight()
+							if skip {
+								deliveryLogger.Warn("redelivered request is still in flight here, not forwarding it again")
+								d.Ack(false) // nolint
+								metrics.WS_RepliesDelivered.Add(ctx, 1, metric.WithAttributes(
+									metrics.AttrAccount(accountID), attribute.String("delivery", "redelivered_in_flight")))
+								return nil
+							}
 
 							// Spend what is left of the publisher's budget
 							// instead of starting a fresh full-length timer.
@@ -545,8 +725,9 @@ func RegisterHandler(
 							ch, release := replies.register(d.CorrelationId)
 							defer release()
 
-							// forward to WebSocket
-							safeSend(d.Body)
+							// forward to WebSocket, telling the agent how long
+							// we will wait so it stops work nobody is waiting for
+							safeSend(withRelayTimeout(d.Body, budget))
 							deliveryLogger.Debug("awaiting reply")
 
 							// When the caller is in this process, it closes this
@@ -597,6 +778,8 @@ func RegisterHandler(
 								if fitted {
 									deliveryLogger.Warn("agent reply over the broker's message limit, replying 413 instead",
 										"bytes", replySize, "limit", cfg.RabbitMQ.MaxMessageBytes)
+									metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(
+										metrics.AttrAccount(accountID), attribute.String("reason", "over_broker_limit")))
 								}
 								err := replyCh.publish(d.ReplyTo, amqp.Publishing{
 									ContentType:   "application/json",
@@ -607,7 +790,8 @@ func RegisterHandler(
 								if err != nil {
 									deliveryLogger.Error("publish failed in register", "err", err)
 									d.Nack(false, false) // nolint
-									metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(metrics.AttrAccount(accountID)))
+									metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(
+										metrics.AttrAccount(accountID), attribute.String("reason", "publish_failed")))
 								} else {
 									deliveryLogger.Info("reply published successfully")
 									d.Ack(false) // nolint
@@ -950,4 +1134,20 @@ func advertisesDiscoverySweep(meta map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// withRelayTimeout adds relay_timeout_ms — how much longer the relay will wait
+// for this request's reply — to the message sent to the agent. A duration, not
+// a timestamp, because the agent runs on the customer's clock. It is added
+// after signing and is safe to: the k8s signature covers only the `body`
+// bytes, which sjson leaves untouched, and the proxy signature covers named
+// fields. Agents that predate the field ignore it. On failure the message goes
+// out unchanged, which only means the agent falls back to its own timeout.
+func withRelayTimeout(msg []byte, budget time.Duration) []byte {
+	ms := max(budget.Milliseconds(), 1)
+	out, err := sjson.SetBytes(msg, "relay_timeout_ms", ms)
+	if err != nil {
+		return msg
+	}
+	return out
 }

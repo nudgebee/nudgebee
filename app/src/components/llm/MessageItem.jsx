@@ -10,9 +10,11 @@ import KubernetesLLMRequestResponse from './KubernetesLLMRequestResponseV2';
 import { AskNudgebeeErrorIcon, AskNudgebeeInProgressIcon, AskNudgebeeSkipIcon, AskNudgebeeSuccessIcon, RunningIcon } from '@assets';
 import capitalize from 'lodash/capitalize';
 import { unwrapTypedValueString } from '@utils/common';
+import { plainFollowupText } from './utils/followupRecord';
 import { ds } from '@utils/colors';
 import { Button } from '@ui/Button';
 import ReferencesPopover from './common/ReferencesModal';
+import { uniqueReferences, withoutOwnStepReference } from '@components/llm/utils/stepReferences';
 import ResponseMetaRail from './common/ResponseMetaRail';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
@@ -78,7 +80,7 @@ const getCardTitle = (data, { indented = false } = {}) => {
       }
       answerSuffix = ' → ' + answer;
     }
-    response = 'Followup Question: ' + unwrapTypedValueString(data.text) + answerSuffix;
+    response = 'Followup Question: ' + plainFollowupText(unwrapTypedValueString(data.text)) + answerSuffix;
   } else if (isInProgress) {
     response = data.query || '';
   } else {
@@ -176,6 +178,11 @@ const MessageItem = ({
     }
     return Array.isArray(message.references) ? message.references : [];
   }, [message.references]);
+  // A task row's sources leave out its own step source, which would open this row.
+  const rowReferences = React.useMemo(
+    () => withoutOwnStepReference(parsedReferences, message.id ?? message.tool_id),
+    [parsedReferences, message.id, message.tool_id]
+  );
 
   // Per-message metadata is a generic JSONB slot the backend writes for
   // subsystems that want to surface structured signals next to the bubble
@@ -203,16 +210,7 @@ const MessageItem = ({
   // chip rather than a synthesized score.
   const confidence = parsedMetadata?.confidence ?? null;
 
-  const getUniqueReferencesCount = (references) => {
-    if (!references || references.length === 0) {
-      return 0;
-    }
-    const seenUrls = new Set();
-    references.forEach((ref) => {
-      seenUrls.add(ref.url);
-    });
-    return seenUrls.size;
-  };
+  const getUniqueReferencesCount = (references) => uniqueReferences(references).length;
   const { assistantName } = useTenantBranding();
   const messageType = message.tool ?? message.type;
   const statusIcon = getStatusIcon(message.response_status);
@@ -542,7 +540,7 @@ const MessageItem = ({
                     />
                     <ExecutedTargetChip metadata={message.metadata} status={message.response_status} />
                     <ApprovedByRuleChip metadata={message.metadata} />
-                    {parsedReferences.length > 0 && (
+                    {rowReferences.length > 0 && (
                       <Box
                         onMouseEnter={(e) => setReferencesAnchorEl(e.currentTarget)}
                         onClick={(e) => {
@@ -576,13 +574,13 @@ const MessageItem = ({
                         >
                           <path d='M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm-1 2l5 5h-5V4zM6 20V4h5v7h7v9H6z' />
                         </svg>
-                        {`${getUniqueReferencesCount(parsedReferences)} source${getUniqueReferencesCount(parsedReferences) !== 1 ? 's' : ''}`}
-                        {parsedReferences.some((r) => r.type === 'file') && (
+                        {`${getUniqueReferencesCount(rowReferences)} source${getUniqueReferencesCount(rowReferences) !== 1 ? 's' : ''}`}
+                        {rowReferences.some((r) => r.type === 'file') && (
                           <FileDownloadIcon sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-blue-500)' }} />
                         )}
                       </Box>
                     )}
-                    {parsedReferences.length > 0 && (
+                    {rowReferences.length > 0 && (
                       <ReferencesPopover
                         anchorEl={referencesAnchorEl}
                         open={Boolean(referencesAnchorEl)}
@@ -592,9 +590,12 @@ const MessageItem = ({
                           }
                           setReferencesAnchorEl(null);
                         }}
-                        references={parsedReferences}
+                        references={rowReferences}
                         accountId={accountId}
                         conversationId={conversationId}
+                        onOpenStep={
+                          onNavigateToTask ? (rowId) => onNavigateToTask(groupIndex, null, { rowId: String(rowId).toLowerCase() }) : undefined
+                        }
                       />
                     )}
                   </Box>

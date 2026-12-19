@@ -21,7 +21,6 @@ import (
 	"nudgebee/llm/budget"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
-	"nudgebee/llm/events"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
 	"nudgebee/llm/security/egressfilter"
@@ -123,6 +122,25 @@ type ConversationApiRequest struct {
 	// guessing from SessionId's shape (core.resolvePlatform), so callers that
 	// don't send it yet, and in-flight conversations, are unaffected.
 	Platform string `json:"platform,omitempty"`
+	// userChat is set by the chat handler, never decoded: the request is a
+	// person's own message (userChatMessage). Its message row, queued or
+	// not, is marked with core.MessageOriginUserChat.
+	userChat bool
+}
+
+// userChatMessage reports whether a chat request is a person's own message: sent from a chat surface (the app, the
+// CLI, a chat channel) by a user other than the system user, and not an answer to a follow-up or an approval, a
+// dismissal, or a pick of one of an alert's fixes (whose text the server writes). An automation's request is not.
+func userChatMessage(request ConversationApiRequest) bool {
+	if request.UserId == "" || request.UserId == security.GetSystemUserId() {
+		return false
+	}
+	switch request.Source {
+	case "", core.ConversationSourceUserInvestigation, core.ConversationSourceUserInvestigationCLI, core.ConversationSourceInstantNotification:
+	default:
+		return false
+	}
+	return !followupAnswer(request) && request.RemediationPick == nil
 }
 
 type ConversationTerminateApiRequest struct {
@@ -360,6 +378,12 @@ func queueConversationMessage(
 	if err != nil {
 		return uuid.Nil, err
 	}
+	// Best-effort: the message stays queued either way.
+	if request.userChat {
+		if err := core.MarkUserChatMessage(queuedMessageId.String()); err != nil {
+			slog.Warn("chains: unable to mark the queued message as a person's chat message", "error", err, "message_id", queuedMessageId.String())
+		}
+	}
 	return queuedMessageId, nil
 }
 
@@ -509,10 +533,7 @@ func dispatchQueuedMessage(parent *security.RequestContext, conversation core.Co
 		}
 		logger := slog.With("account_id", msg.AccountID, "conversation_id", msg.ConversationID, "message_id", msg.ID, "user_id", msg.UserID)
 		ctx := security.NewRequestContext(context.Background(), sc, logger, parent.GetTracer(), parent.GetMeter())
-		module := budget.ModuleUserInvestigation
-		if strings.HasPrefix(conversation.SessionID, events.SessionIdPrefixEvent) {
-			module = budget.ModuleInvestigation
-		}
+		module := budget.ModuleForSession(conversation.SessionID)
 		if exceeded, reason := budget.CheckBudgetLimitsForReply(sc.GetTenantId(), msg.AccountID.String(), module, logger); exceeded {
 			fail(errors.New(reason))
 			return
@@ -836,10 +857,18 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 		// executed one attribute the same author.
 		request.UserId = attributionUserId(agentContext.GetSecurityContext(), request.UserId)
 
-		// Check if user has access to account
-		if !agentContext.GetSecurityContext().HasAccountAccess(request.AccountId, security.SecurityAccessTypeRead) &&
-			!granted(agentContext.GetSecurityContext(), request.AccountId, moduleAiMisc, "Read", "Write", "Execute") {
+		// Every request here runs the agent or resumes its run (or dismisses a
+		// follow-up, which ends it): ai_misc Execute, whatever action name the
+		// caller sends, so a Read or Write grant does none of it. Gating on the
+		// endpoint, not on the gateway's action names, also covers the internal
+		// callers (api-server, runbook-server, notifications-server send "chat")
+		// and any action routed here later.
+		if !agentContext.GetSecurityContext().CanRunAI(request.AccountId) {
 			c.JSON(http.StatusForbidden, BuildApiResponse(nil, []error{errors.New(errorUserAccessMessage)}))
+			return
+		}
+
+		if !isNewConversation && refuseHiddenConversation(c, agentContext.GetSecurityContext(), request.ConversationId) {
 			return
 		}
 
@@ -865,10 +894,7 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 		}
 
 		// Check budget limits for tenant and account
-		module := budget.ModuleUserInvestigation
-		if strings.HasPrefix(request.SessionId, events.SessionIdPrefixEvent) {
-			module = budget.ModuleInvestigation
-		}
+		module := budget.ModuleForSession(request.SessionId)
 
 		timer.mark("session_and_access")
 		budgetExceeded := checkChatBudgetAndRespond(c, agentContext.GetSecurityContext().GetTenantId(), request.AccountId, request.SessionId, request.AgentId, agentContext.GetSecurityContext().GetUserId(), existingConversation, module, logger)
@@ -882,6 +908,9 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			c.JSON(code, BuildApiResponse(nil, []error{common.Error{Message: message}}))
 			return
 		}
+		// Judged once, here, and stored on the message row (queued or not): a resumed turn rebuilds its request
+		// from the stored conversation, so nothing later can tell from the request.
+		request.userChat = userChatMessage(request)
 
 		// Queue only after identity, account access, and budget validation. Reload
 		// here so session-based requests follow the same path as explicit IDs.
@@ -1105,7 +1134,7 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 		timer.mark("routing")
 		// Execute the agent
 		handleRequestExecution(c, agentContext, request.Async, request.UserId, "chains_chat", logger, func(ctx *security.RequestContext) (core.NBAgentResponse, error) {
-			return core.HandleConversationSessionRequest(ctx, agent, request.UserId, request.AccountId, request.SessionId, request.Query, core.ConversationSessionRequestWithSource(source), core.ConversationSessionRequestWithCallerSource(callerSource), core.ConversationSessionRequestWithConversationId(conversationId), core.ConversationSessionRequestWithMessageId(messageId), core.ConversationSessionRequestWithAgentId(agentId), core.ConversationSessionRequestWithConfig(request.Config), core.ConversationSessionRequestWithClientTools(request.ClientTools), core.ConversationSessionRequestWithCapabilities(request.Capabilities), core.ConversationSessionRequestWithIsNewConversation(isNewConversation), core.ConversationSessionRequestWithImages(request.Images), core.ConversationSessionRequestWithChannelContext(request.ChannelContext), core.ConversationSessionRequestWithChannelContextRefs(request.ChannelContextRefs), core.ConversationSessionRequestWithReplyRef(request.ReplyRef), core.ConversationSessionRequestWithAskerRef(request.AskerRef), core.ConversationSessionRequestWithRunProfile(newRunProfile), core.ConversationSessionRequestWithPlatform(request.Platform))
+			return core.HandleConversationSessionRequest(ctx, agent, request.UserId, request.AccountId, request.SessionId, request.Query, core.ConversationSessionRequestWithSource(source), core.ConversationSessionRequestWithCallerSource(callerSource), core.ConversationSessionRequestWithConversationId(conversationId), core.ConversationSessionRequestWithMessageId(messageId), core.ConversationSessionRequestWithAgentId(agentId), core.ConversationSessionRequestWithConfig(request.Config), core.ConversationSessionRequestWithClientTools(request.ClientTools), core.ConversationSessionRequestWithCapabilities(request.Capabilities), core.ConversationSessionRequestWithIsNewConversation(isNewConversation), core.ConversationSessionRequestWithImages(request.Images), core.ConversationSessionRequestWithChannelContext(request.ChannelContext), core.ConversationSessionRequestWithChannelContextRefs(request.ChannelContextRefs), core.ConversationSessionRequestWithReplyRef(request.ReplyRef), core.ConversationSessionRequestWithAskerRef(request.AskerRef), core.ConversationSessionRequestWithRunProfile(newRunProfile), core.ConversationSessionRequestWithPlatform(request.Platform), core.ConversationSessionRequestWithUserChatOrigin(request.userChat))
 		}, core.NBAgentResponse{
 			Response:       []string{"Your request has been received and will be processed asynchronously."},
 			Query:          request.Query,
@@ -1352,11 +1381,12 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			return
 		}
 
-		// Check budget limits for tenant and account
-		module := budget.ModuleUserInvestigation
-		if strings.HasPrefix(request.SessionId, events.SessionIdPrefixEvent) {
-			module = budget.ModuleInvestigation
+		if refuseHiddenReference(c, agentContext.GetSecurityContext(), request.AccountId, request.ConversationId, request.SessionId) {
+			return
 		}
+
+		// Check budget limits for tenant and account
+		module := budget.ModuleForSession(request.SessionId)
 
 		if checkChatBudgetAndRespond(c, agentContext.GetSecurityContext().GetTenantId(), request.AccountId, request.SessionId, request.AgentId, agentContext.GetSecurityContext().GetUserId(), nil, module, logger) {
 			return
@@ -1655,6 +1685,21 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			return
 		}
 
+		// A hidden conversation's message answers as the wrong id does above.
+		if err := core.RequireConversationVisible(agentContext.GetSecurityContext(), request.ConversationId); err != nil {
+			if !errors.Is(err, core.ErrConversationNotFound) {
+				logger.Error("api: unable to check conversation visibility", "error", err, "conversation_id", request.ConversationId)
+				c.JSON(http.StatusInternalServerError, BuildApiResponse(nil, []error{errConversationVisibilityCheck}))
+				return
+			}
+			c.JSON(http.StatusBadRequest, BuildApiResponse(nil, []error{
+				common.Error{
+					Message: "api: message_id not found",
+				},
+			}))
+			return
+		}
+
 		//TODO validate message_id and agent_id and if they are applicable && correct
 		_, err = uuid.Parse(request.MessageId)
 		if err != nil {
@@ -1771,6 +1816,10 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			return
 		}
 
+		if refuseHiddenConversation(c, agentContext.GetSecurityContext(), request.ConversationId) {
+			return
+		}
+
 		err = core.GetConversationDao().TerminateConversation(agentContext, request.AccountId, request.ConversationId)
 		if err != nil {
 			logger.Error("api: error terminating conversation message", "error", err)
@@ -1862,6 +1911,10 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 		if !agentContext.GetSecurityContext().HasAccountAccess(request.AccountId, security.SecurityAccessTypeRead) &&
 			!grantedRun(agentContext.GetSecurityContext(), request.AccountId, moduleAiGeneration) {
 			c.JSON(http.StatusForbidden, BuildApiResponse(nil, []error{errors.New(errorUserAccessMessage)}))
+			return
+		}
+
+		if refuseHiddenReference(c, agentContext.GetSecurityContext(), request.AccountId, request.ConversationId, request.ConversationId) {
 			return
 		}
 
@@ -1970,6 +2023,10 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			return
 		}
 
+		if refuseHiddenReference(c, agentContext.GetSecurityContext(), request.AccountId, request.ConversationId, request.ConversationId) {
+			return
+		}
+
 		logger.Info("api: processing request", "request", slog.AnyValue(request))
 
 		source := core.ConversationSourceLogQuery
@@ -1979,10 +2036,7 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 
 		var logQueryChain = agents.NewLogQueryAgent(request.AccountId, request.LogProvider, request.Index, request.Limit)
 		// Check budget limits for tenant and account
-		module := budget.ModuleUserInvestigation
-		if strings.HasPrefix(request.SessionId, events.SessionIdPrefixEvent) {
-			module = budget.ModuleInvestigation
-		}
+		module := budget.ModuleForSession(request.SessionId)
 
 		if budget.CheckBudgetAndRespond(c, agentContext.GetSecurityContext().GetTenantId(), request.AccountId, module, logger) {
 			return
@@ -2179,6 +2233,10 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			return
 		}
 
+		if conversationId.Valid && refuseHiddenConversation(c, agentContext.GetSecurityContext(), request.ConversationId) {
+			return
+		}
+
 		source := core.ConversationSourceWorkflowBuilder
 		if request.Source != "" {
 			source = request.Source
@@ -2238,6 +2296,10 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 		// Check if user has access to account
 		if !agentContext.GetSecurityContext().HasAccountAccess(request.AccountId, security.SecurityAccessTypeRead) {
 			c.JSON(http.StatusForbidden, BuildApiResponse(nil, []error{errors.New(errorUserAccessMessage)}))
+			return
+		}
+
+		if refuseHiddenReference(c, agentContext.GetSecurityContext(), request.AccountId, request.ConversationId, request.ConversationId) {
 			return
 		}
 
@@ -2326,10 +2388,10 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			return
 		}
 
-		if request.ConversationId == "" {
+		if request.ConversationId == "" && (request.SessionId == "" || request.AccountId == "") {
 			c.JSON(http.StatusBadRequest, BuildApiResponse(nil, []error{
 				common.Error{
-					Message: "api: conversationId is required",
+					Message: "api: conversation_id, or session_id and account_id, is required",
 				},
 			}))
 			return
@@ -2723,9 +2785,9 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			return
 		}
 
-		if request.ConversationId == "" || request.AccountId == "" {
+		if request.ConversationId == "" && (request.SessionId == "" || request.AccountId == "") {
 			c.JSON(http.StatusBadRequest, BuildApiResponse(nil, []error{
-				common.Error{Message: "api: conversation_id and account_id are required"},
+				common.Error{Message: "api: conversation_id, or session_id and account_id, is required"},
 			}))
 			return
 		}
@@ -2788,9 +2850,9 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			return
 		}
 
-		if request.ConversationId == "" || request.AccountId == "" || request.AgentId == "" {
+		if request.AgentId == "" || (request.ConversationId == "" && (request.SessionId == "" || request.AccountId == "")) {
 			c.JSON(http.StatusBadRequest, BuildApiResponse(nil, []error{
-				common.Error{Message: "api: conversation_id, account_id and agent_id are required"},
+				common.Error{Message: "api: agent_id, and conversation_id or (session_id and account_id), are required"},
 			}))
 			return
 		}
@@ -3333,6 +3395,9 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 			logger = logger.With("session_id", request.SessionId)
 			conversation, err = core.GetConversationDao().GetLatestConversationBySessionIDWithMessages(request.SessionId, request.AccountId)
 		}
+		if err == nil {
+			err = core.RequireConversationVisible(agentContext.GetSecurityContext(), conversation.ID.String())
+		}
 
 		if err != nil {
 			logger.Error("api: error getting conversation", "error", err)
@@ -3413,7 +3478,7 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 
 		logger = agentContext.GetLogger()
 
-		conversations, err := core.GetConversationDao().ListConversations(request.AccountId, request.UserId, request.Title, string(request.Source), request.Limit, request.Offset)
+		conversations, err := core.GetConversationDao().ListConversations(request.AccountId, request.UserId, request.Title, string(request.Source), request.Limit, request.Offset, core.ConversationVisibilityFor(agentContext.GetSecurityContext()))
 		if err != nil {
 			logger.Error("api: error listing conversations", "error", err)
 			c.JSON(http.StatusInternalServerError, BuildApiResponse(nil, []error{
@@ -3496,6 +3561,9 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 
 		// Check if conversation is already in progress to prevent race conditions
 		conv, err := core.GetConversationDao().GetConversation(request.ConversationId)
+		if err == nil && refuseHiddenConversation(c, agentContext.GetSecurityContext(), request.ConversationId) {
+			return
+		}
 		// A governed run takes results only from whom its owner allows,
 		// refused before any result is written.
 		if err == nil && !core.MayActOnConversation(conv, core.ActingUser(agentContext, "")) {
@@ -3770,6 +3838,9 @@ func handleCompletionApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter
 
 		if conversation.AccountID.String() != req.AccountId {
 			c.JSON(http.StatusForbidden, BuildApiResponse(nil, []error{errors.New(errorUserAccessMessage)}))
+			return
+		}
+		if refuseHiddenConversation(c, agentContext.GetSecurityContext(), req.ConversationId) {
 			return
 		}
 		if budget.CheckBudgetAndRespond(c, agentContext.GetSecurityContext().GetTenantId(), req.AccountId, budget.ModuleUserInvestigation, slog.Default()) {

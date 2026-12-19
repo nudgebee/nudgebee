@@ -15,6 +15,9 @@ import (
 
 // withActionToken attaches the optional X-ACTION-TOKEN to notifications-server
 // calls when NOTIFICATION_SERVER_TOKEN is configured.
+// notificationPeer names notifications-server in an error a user may read.
+const notificationPeer = "notification service"
+
 func withActionToken(headers map[string]string) map[string]string {
 	if config.Config.NotificationServerToken != "" {
 		headers["X-ACTION-TOKEN"] = config.Config.NotificationServerToken
@@ -163,7 +166,7 @@ func SendNotification(ctx *security.RequestContext, request SendImNotificationRe
 	}
 
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {
-		return SendImNotificationResponse{}, fmt.Errorf("notifications: unable to process request - %s", string(body))
+		return SendImNotificationResponse{}, common.PeerResponseError(ctx.GetContext(), notificationPeer, resp.StatusCode, body)
 	}
 
 	responses := []SendImNotificationResponse{}
@@ -244,7 +247,7 @@ func SendDirectMessage(ctx *security.RequestContext, request SendDirectMessageRe
 	}
 
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {
-		return SendDirectMessageResponse{}, fmt.Errorf("notifications: unable to send direct message - %s", string(body))
+		return SendDirectMessageResponse{}, common.PeerResponseError(ctx.GetContext(), notificationPeer, resp.StatusCode, body)
 	}
 
 	var response struct {
@@ -378,7 +381,7 @@ func GetThreadMessages(ctx *security.RequestContext, request GetThreadMessagesRe
 	}
 
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {
-		return GetThreadMessagesResponse{}, fmt.Errorf("notifications: unable to get thread messages - %s", string(body))
+		return GetThreadMessagesResponse{}, common.PeerResponseError(ctx.GetContext(), notificationPeer, resp.StatusCode, body)
 	}
 
 	var response GetThreadMessagesResponse
@@ -488,7 +491,7 @@ func SendEmail(ctx *security.RequestContext, request SendEmailRequest) (SendEmai
 	}
 
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {
-		return SendEmailResponse{Success: false, Error: string(body)}, fmt.Errorf("notifications: unable to send email - %s", string(body))
+		return SendEmailResponse{Success: false, Error: "the notification service could not send the email"}, common.PeerResponseError(ctx.GetContext(), notificationPeer, resp.StatusCode, body)
 	}
 
 	var response SendEmailResponse
@@ -581,7 +584,7 @@ func AddReaction(ctx *security.RequestContext, request AddReactionRequest) (AddR
 	}
 
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {
-		return AddReactionResponse{Success: false, Error: string(body)}, fmt.Errorf("notifications: unable to add reaction - %s", string(body))
+		return AddReactionResponse{Success: false, Error: "the notification service could not add the reaction"}, common.PeerResponseError(ctx.GetContext(), notificationPeer, resp.StatusCode, body)
 	}
 
 	var response AddReactionResponse
@@ -652,7 +655,7 @@ func JoinChannel(ctx *security.RequestContext, request JoinChannelRequest) (map[
 	}
 
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {
-		return nil, fmt.Errorf("notifications: unable to join channel - %s", string(body))
+		return nil, common.PeerResponseError(ctx.GetContext(), notificationPeer, resp.StatusCode, body)
 	}
 
 	var response map[string]any
@@ -738,7 +741,7 @@ func CreateChannel(ctx *security.RequestContext, request CreateChannelRequest) (
 	}
 
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {
-		return CreateChannelResponse{}, fmt.Errorf("notifications: unable to create channel - %s", string(body))
+		return CreateChannelResponse{}, common.PeerResponseError(ctx.GetContext(), notificationPeer, resp.StatusCode, body)
 	}
 
 	var response struct {
@@ -834,7 +837,7 @@ func AddChannelMembers(ctx *security.RequestContext, request AddChannelMembersRe
 	}
 
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {
-		return AddChannelMembersResponse{}, fmt.Errorf("notifications: unable to add members - %s", string(body))
+		return AddChannelMembersResponse{}, common.PeerResponseError(ctx.GetContext(), notificationPeer, resp.StatusCode, body)
 	}
 
 	var response struct {

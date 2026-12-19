@@ -195,10 +195,19 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             return;
           case 'forbidden':
             res.status(403).json(
-              rpcError(rpcId, RPC_FORBIDDEN, `Role '${result.error.role}' is not permitted to invoke '${method}'`, {
-                role: result.error.role,
-                allowedRoles: result.error.allowedRoles,
-              })
+              rpcError(
+                rpcId,
+                RPC_FORBIDDEN,
+                // A grants-only caller (custom roles, no built-in role) has no role to
+                // name; same wording as the GraphQL path (rpcGateway forwardErrorMessage).
+                result.error.role
+                  ? `Role '${result.error.role}' is not permitted to invoke '${method}'`
+                  : `Your permissions do not allow '${method}'`,
+                {
+                  role: result.error.role,
+                  allowedRoles: result.error.allowedRoles,
+                }
+              )
             );
             return;
           case 'token_scope_denied':

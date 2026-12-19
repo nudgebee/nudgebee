@@ -140,7 +140,9 @@ func buildOpenObservePerPodQuery(c openObservePerPodCandidate, meta RequestMetad
 //
 // A role nobody publishes comes back EMPTY WITH A NOTE naming what was probed, never
 // silence: a caller reading only the payload cannot tell an unpublished family from a
-// workload that used nothing, and one of those is a bug while the other is a fact.
+// workload that used nothing, and one of those is a bug while the other is a fact. A role
+// nothing answered and a probe failed on carries that failure instead: the probe was never
+// answered, so it says nothing about whether the family is published.
 func fetchOpenObservePerPod(ctx *security.RequestContext, req GetUtilisationTrendRequest,
 	meta RequestMetadata, integrationSource string, keys []string) ([]QueryResult, error) {
 	rateWindow := meta.RateWindow
@@ -192,11 +194,17 @@ func fetchOpenObservePerPod(ctx *security.RequestContext, req GetUtilisationTren
 	}
 
 	resolved := map[openObservePerPodRole]QueryResult{}
+	failed := map[openObservePerPodRole]QueryResult{}
 	probed := map[openObservePerPodRole][]string{}
 	for role := range needed {
 		for i, c := range OpenObservePerPodCandidates[role] {
 			probed[role] = append(probed[role], c.Family)
-			r, ok := byKey[ooPerPodQueryKey(role, i)]
+			probe := ooPerPodQueryKey(role, i)
+			r, ok := byKey[probe]
+			if _, already := failed[role]; ok && r.Error != nil && !already {
+				r.Query = queries[probe]
+				failed[role] = r
+			}
 			if !ok || r.Error != nil || len(r.Payload) == 0 {
 				continue
 			}
@@ -215,6 +223,11 @@ func fetchOpenObservePerPod(ctx *security.RequestContext, req GetUtilisationTren
 		role := spec.Role
 		r, found := resolved[role]
 		if !found {
+			if failure, didFail := failed[role]; didFail {
+				failure.QueryKey, failure.Payload = key, []Result{}
+				results = append(results, failure)
+				continue
+			}
 			note := fmt.Sprintf("OpenObserve published none of the families this key is collected from (%s)",
 				strings.Join(probed[role], ", "))
 			results = append(results, QueryResult{QueryKey: key, Payload: []Result{}, Note: note})

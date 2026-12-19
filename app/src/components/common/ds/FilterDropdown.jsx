@@ -38,6 +38,11 @@
  * ellipsis at that cap (full text in a tooltip only when clipped), so it shows
  * in full whenever the row has room.
  *
+ * Middle ellipsis: `middleEllipsis` cuts a long option label in the middle instead
+ * of the end ("1118053-WIPRO…ancalcs-PoC-AWS"), keeping its last characters. For
+ * lists of names that share a long prefix (accounts), where an end cut leaves every
+ * row reading the same. The row's accessible name stays the whole label.
+ *
  * Option search: search matches an option's visible label plus an optional
  * `searchText` field. Set `searchText` when the label is intentionally short but
  * you still want the full text to be searchable (e.g. a row showing a node name
@@ -74,6 +79,7 @@ import { toKebabCase } from '@utils/common';
 import { OverlayCheckbox } from './internal/Overlay';
 import { Skeleton } from './Skeleton';
 import SafeIcon from '@shared/icons/SafeIcon';
+import { MiddleEllipsisParts } from '@shared/format/MiddleEllipsisText';
 
 const VIRTUALIZATION_THRESHOLD = 200;
 const OPTION_HEIGHT = 36;
@@ -153,6 +159,9 @@ const PlusIcon = () => (
   </svg>
 );
 
+// Set by the `middleEllipsis` prop; read by OptionItem, which both option lists render.
+const MiddleEllipsisContext = React.createContext(false);
+
 /**
  * OptionLabel — option-row label that truncates with an ellipsis and shows a
  * tooltip with the full text *only when clipped*. Open state is controlled so we
@@ -162,7 +171,7 @@ const PlusIcon = () => (
  * Overflow is read off the event target (not a ref) because CustomTooltip clones
  * its child and owns the child's ref. Mirrors OverlayItemLabel in internal/Overlay.
  */
-function OptionLabel({ label }) {
+function OptionLabel({ label, middle = false }) {
   const [overflowing, setOverflowing] = useState(false);
   const [open, setOpen] = useState(false);
 
@@ -185,12 +194,21 @@ function OptionLabel({ label }) {
     >
       <span
         onMouseEnter={(e) => {
-          const el = e.currentTarget;
+          // A middle cut happens in the head half, the span's first child.
+          const el = middle ? e.currentTarget.firstChild : e.currentTarget;
           setOverflowing(el.scrollWidth > el.clientWidth);
         }}
-        style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'inherit' }}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          color: 'inherit',
+          ...(middle && { display: 'flex', whiteSpace: 'pre' }),
+        }}
       >
-        {label}
+        {middle ? <MiddleEllipsisParts text={String(label ?? '')} /> : label}
       </span>
     </CustomTooltip>
   );
@@ -198,9 +216,11 @@ function OptionLabel({ label }) {
 
 OptionLabel.propTypes = {
   label: PropTypes.string,
+  middle: PropTypes.bool,
 };
 
 const OptionItem = React.memo(function OptionItem({ opt, selected, multiple, onToggle }) {
+  const middleEllipsis = React.useContext(MiddleEllipsisContext);
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -215,6 +235,8 @@ const OptionItem = React.memo(function OptionItem({ opt, selected, multiple, onT
       aria-selected={selected}
       onClick={() => onToggle(opt)}
       onKeyDown={handleKeyDown}
+      // The middle-cut label is two spans, which would put a space inside the accessible name.
+      {...(middleEllipsis && { 'aria-label': [opt?.badge, getLabel(opt), opt?.type].filter(Boolean).join(' ') })}
       sx={{
         display: 'flex',
         alignItems: 'center',
@@ -247,7 +269,7 @@ const OptionItem = React.memo(function OptionItem({ opt, selected, multiple, onT
           <Label text={opt.badge} tone='info' maxWidth='100%' displayTooltip tooltipCharLimit={18} />
         </Box>
       )}
-      <OptionLabel label={getLabel(opt)} />
+      <OptionLabel label={getLabel(opt)} middle={middleEllipsis} />
       {opt?.type && (
         <Box sx={{ ml: 'auto', flexShrink: 0, maxWidth: 'min(240px, 40%)' }}>
           {/* Label capitalizes by default; pass typeTextTransform='none' for
@@ -823,6 +845,7 @@ function FilterDropdownButton({
   showSelectedIcon = false,
   popoverWidth,
   popoverAlign = 'left',
+  middleEllipsis = false,
   onSelect,
   onOpen,
   disabled = false,
@@ -1107,7 +1130,7 @@ function FilterDropdownButton({
   const inputId = toKebabCase(id || label || '');
 
   return (
-    <>
+    <MiddleEllipsisContext.Provider value={middleEllipsis}>
       <Box
         component='button'
         type='button'
@@ -1457,7 +1480,7 @@ function FilterDropdownButton({
           />
         )}
       </Popover>
-    </>
+    </MiddleEllipsisContext.Provider>
   );
 }
 
@@ -1513,6 +1536,7 @@ FilterDropdownButton.propTypes = {
   clearable: PropTypes.bool,
   disablePortal: PropTypes.bool,
   showSelectedIcon: PropTypes.bool,
+  middleEllipsis: PropTypes.bool,
   onSelect: PropTypes.func,
   onOpen: PropTypes.func,
   disabled: PropTypes.bool,

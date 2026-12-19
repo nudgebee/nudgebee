@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional, Union, cast
 
 import pandas as pd
 import requests
+from server.exception import MetricsReadError
 from server.metrics.api_server_metrics import (
     _step_seconds,
     query_utilisation_via_api_server,
@@ -57,7 +58,11 @@ def fetch_metrics(
     instant: bool = False,
     raw: bool = False,
     tenant_id: str = "",
+    strict: bool = False,
 ) -> list:
+    """Run the queries. A failed query raises, except that a raw caller gets [] and a missing
+    agent leaves its column empty. ``strict`` raises in both of those cases too, for a caller
+    that has to tell a failed read from a source with no samples."""
     with get_trace(__name__).start_as_current_span("fetch_metrics"):
         try:
             results = []
@@ -82,6 +87,8 @@ def fetch_metrics(
                         instant=instant,
                     )
                 except AgentNotConnectedError:
+                    if strict:
+                        raise
                     # Only the eBPF columns need the agent. Losing them is a column of
                     # zeros on the shared hourly grid, not a reason to drop the columns
                     # the account's own provider just answered.
@@ -91,9 +98,12 @@ def fetch_metrics(
                     )
                     entries = []
                 except ApiServerMetricsError as e:
+                    # Only raw callers take [] for a failure. An empty column on the
+                    # hourly grid reads as measured zeros, so the others get the error.
+                    if strict or not raw:
+                        raise
                     logger.warning(
-                        f"API server metrics failed for account {account_id} query {query}: {e}; "
-                        f"leaving this column empty and keeping the rest."
+                        f"API server metrics failed for account {account_id} query {query}: {e}; returning no data."
                     )
                     entries = []
 
@@ -114,11 +124,11 @@ def fetch_metrics(
                     logger.debug(f"length of r_list query : {query} : {len(r_list)}")
                     results.append(r_list)
         except Exception as e:
-            if raw:
+            if raw and not strict:
                 return []
             msg = f"Fetch metrics failed :{e}"
             logger.error(msg)
-            raise ValueError(msg)
+            raise MetricsReadError(msg) from e
         if duration is not None:
             return merge_lists(results)
         else:
@@ -407,6 +417,7 @@ class Prometheus(Metrics):
         step: str = "",
         instant: bool = False,
         raw: bool = False,
+        strict: bool = False,
     ) -> list:
         results = fetch_metrics(
             queries_obj=[query],
@@ -418,6 +429,7 @@ class Prometheus(Metrics):
             instant=instant,
             raw=raw,
             tenant_id=self.tenant_id,
+            strict=strict,
         )
         return results
 
@@ -425,12 +437,18 @@ class Prometheus(Metrics):
         # do nothing
         pass
 
-    def custom_query(self, query: str, start_time: Optional[datetime] = None, end_time: Optional[datetime] = None):
+    def custom_query(
+        self,
+        query: str,
+        start_time: Optional[datetime] = None,
+        end_time: Optional[datetime] = None,
+        strict: bool = False,
+    ):
         if end_time is None:
             end_time = datetime.now(UTC)
         if start_time is None:
             start_time = datetime.now(UTC) - timedelta(days=14)
-        response = self.query_metrics(query, start_time, end_time, "", True, raw=True)
+        response = self.query_metrics(query, start_time, end_time, "", True, raw=True, strict=strict)
         if len(response) > 0:
             # A series without a metric or a value is skipped rather than returned as a [None, None] row.
             return [
@@ -443,6 +461,6 @@ class Prometheus(Metrics):
             ]
         return response
 
-    def custom_query_range(self, query: str, start_time: datetime, end_time: datetime, step: str):
-        response = self.query_metrics(query, start_time, end_time, step, raw=True)
+    def custom_query_range(self, query: str, start_time: datetime, end_time: datetime, step: str, strict: bool = False):
+        response = self.query_metrics(query, start_time, end_time, step, raw=True, strict=strict)
         return response

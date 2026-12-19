@@ -3,7 +3,6 @@ package observability
 import (
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"nudgebee/services/common"
 	"nudgebee/services/integrations"
@@ -336,7 +335,7 @@ func fetchDynatraceLogLabelsViaAutocomplete(baseURL, apiToken string) ([]OutputL
 	if err != nil {
 		return nil, fmt.Errorf("failed to call Dynatrace autocomplete endpoint: %w", err)
 	}
-	bodyBytes, readErr := io.ReadAll(res.Body)
+	bodyBytes, readErr := readProviderBody(res.Body)
 	_ = res.Body.Close()
 	if readErr != nil {
 		return nil, fmt.Errorf("failed to read Dynatrace autocomplete response: %w", readErr)

@@ -169,6 +169,7 @@ func (a *awsRoute53) GetResources(ctx providers.CloudProviderContext, account pr
 		result, err := healthCheckPaginator.NextPage(context.TODO())
 		if err != nil {
 			ctx.GetLogger().Error("failed to fetch route53 health checks", "error", err, "accountNumber", account.AccountNumber)
+			providers.MarkCrawlIncomplete(ctx.GetContext(), "failed to fetch route53 health checks")
 			break
 		}
 

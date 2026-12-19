@@ -40,7 +40,7 @@ func leakSourceFixOnly() RemediationPlan {
 
 func stubFiring(t *testing.T, firing bool) {
 	t.Helper()
-	swap(t, &alertStillFiring, func(context.Context, string, string) bool { return firing })
+	swap(t, &mitigationAsked, func(context.Context, string, string) bool { return firing })
 	swap(t, &shownTargetState, &targetStateMemo{seen: map[string]time.Time{}})
 }
 
@@ -74,9 +74,45 @@ func TestFiringPlanRefusal_SourceFixNeedsAMitigation(t *testing.T) {
 		ExecuteCommand: "kubectl set resources deployment leaky-app -n demo --limits=memory=1Gi", TradeOff: "buys time; the leak continues"})
 	assert.NoError(t, firingPlanRefusal(context.Background(), "acct", "evt-leak-b", withMitigation))
 
+	// #42850: when no command buys time, no_mitigation says why on the first call and the plan is stored; it does not
+	// excuse a plan that put the fix in hardening.
+	saidWhy := leakSourceFixOnly()
+	saidWhy.NoMitigation = "the leak is in the application's own cache; a restart only resets it for minutes"
+	assert.NoError(t, firingPlanRefusal(context.Background(), "acct", "evt-leak-e", saidWhy))
+	hardening := leakHardeningOnly()
+	hardening.NoMitigation = "nothing to run"
+	assert.Error(t, firingPlanRefusal(context.Background(), "acct", "evt-leak-f", hardening))
+
 	stubFiring(t, false)
 	assert.NoError(t, firingPlanRefusal(context.Background(), "acct", "evt-leak-c", leakHardeningOnly()), "not firing: no refusal")
 	assert.NoError(t, firingPlanRefusal(context.Background(), "acct", "evt-leak-d", leakSourceFixOnly()))
+}
+
+// A firing alert asks for a mitigation, except a failed CI job: its fix is a change in its repository and nothing
+// run on the account buys it time (#42850: half of the refused first plans were CI jobs).
+func TestAsksForMitigation(t *testing.T) {
+	assert.True(t, asksForMitigation(planEventFacts{Status: "FIRING", FindingType: "issue"}))
+	assert.False(t, asksForMitigation(planEventFacts{Status: "FIRING", FindingType: "github_workflow_job"}))
+	assert.False(t, asksForMitigation(planEventFacts{Status: "RESOLVED", FindingType: "issue"}))
+}
+
+// The reason no command buys time is shown with the plan, once; a plan with a command keeps no reason.
+func TestNoteNoMitigation(t *testing.T) {
+	plan := leakSourceFixOnly()
+	plan.Summary = "Bound the cache."
+	plan.NoMitigation = " a restart only resets the cache for minutes. "
+	noteNoMitigation(&plan)
+	noteNoMitigation(&plan)
+	assert.Equal(t, "Bound the cache. No mitigation now: a restart only resets the cache for minutes.", plan.Summary)
+	assert.Equal(t, "a restart only resets the cache for minutes.", plan.NoMitigation)
+
+	withCommand := leakSourceFixOnly()
+	withCommand.Actions = append(withCommand.Actions, RemediationAction{Action: "Raise the memory limit", Kind: RemediationKindMitigation,
+		ExecuteCommand: "kubectl set resources deployment leaky-app -n demo --limits=memory=1Gi"})
+	withCommand.Summary, withCommand.NoMitigation = "Bound the cache.", "none"
+	noteNoMitigation(&withCommand)
+	assert.Equal(t, "Bound the cache.", withCommand.Summary)
+	assert.Empty(t, withCommand.NoMitigation)
 }
 
 // The code fix for the worker OOM, written as an action: validation keeps it as a fix delivered in source, with its repo
@@ -105,12 +141,12 @@ func TestSourceFixIsKeptAsAFix(t *testing.T) {
 	assert.NoError(t, firingPlanRefusal(context.Background(), "acct", "evt-worker-oom", plan), "a fix and a mitigation: stored")
 }
 
-// The cards and get_remediation_plan say what a source step is, like the tab: the change, where and in which repo,
-// made in source and then marked done; not "a person makes this change".
+// The cards and get_remediation_plan say what a source step is, like the tab: the change and where, never the model's
+// repository (#42887), made in source and then marked done; not "a person makes this change".
 func TestSourceStepTextAgreesWithTheTab(t *testing.T) {
 	code := RemediationAction{Action: "Bound fetch output", Kind: RemediationKindFix, Delivery: DeliverySource,
 		RequiredChange: &RequiredChange{Where: "code", Target: "worker/fetch.go", Change: "set MaxOutputSize", Repo: "example/worker"}}
-	assert.Equal(t, "Code fix in worker/fetch.go (example/worker): set MaxOutputSize", sourceChangeText(code))
+	assert.Equal(t, "Code fix in worker/fetch.go: set MaxOutputSize", sourceChangeText(code))
 	deploy := leakSourceFixOnly().Actions[0]
 	assert.Equal(t, "Change in the deployment source in Deployment demo/leaky-app container command script: bound the cache to 10000 entries with LRU eviction",
 		sourceChangeText(deploy))
@@ -122,7 +158,7 @@ func TestSourceStepTextAgreesWithTheTab(t *testing.T) {
 	assert.NotContains(t, decision, "a person makes this change")
 
 	// The Slack thread's fix options say the same, and offer no Run for it.
-	last := optionText(deploy, 0, -1)
+	last := optionText(deploy, 0, -1, "")
 	assert.Contains(t, last, "_change in the deployment source_")
 	assert.Contains(t, last, "bound the cache to 10000 entries with LRU eviction in Deployment demo/leaky-app")
 	assert.NotContains(t, last, "A person makes this change")
@@ -135,7 +171,6 @@ func TestSourceStepTextAgreesWithTheTab(t *testing.T) {
 	config.Config.BaseUrl = "https://app.example.com"
 	choose := optionButton(deploy, 0, nil, "e1")
 	assert.Equal(t, threadButton{Kind: "link", Label: "Choose the repo in NudgeBee", Option: 1, Url: "https://app.example.com/investigate?id=e1"}, choose)
-	assert.Equal(t, choose, optionButton(deploy, 0, []optionRepo{{Option: 1, Repo: "acme/infra", Known: repoKnownIntegration}}, "e1"), "a connected guess is confirmed on the tab")
 	assert.Equal(t, threadButton{Kind: "pr", Label: "Raise a PR", Option: 1},
 		optionButton(deploy, 0, []optionRepo{{Option: 1, Repo: "https://github.com/acme/infra", Known: repoKnownWorkload}}, "e1"))
 
@@ -164,4 +199,25 @@ func TestFiringPlanRefusalOnTheStorePath(t *testing.T) {
 	require.Error(t, err, "the alert fires (status FIRING)")
 	assert.Contains(t, err.Error(), "still firing")
 	require.NoError(t, store(), "sent again unchanged: stored")
+
+	// #42850: a source-only plan that says why no command buys time is stored on its first call, with the reason in
+	// its summary.
+	saidWhy := leakSourceFixOnly()
+	saidWhy.Summary = "Bound the cache in the Deployment's script."
+	saidWhy.NoMitigation = "a restart only resets the cache for minutes"
+	raw, err = json.Marshal(saidWhy)
+	require.NoError(t, err)
+	plan, _, err := storeNewPlanWith(f.ctx(), f.account, f.event, writtenPlan(string(raw)), 1, planStoreOptions{})
+	require.NoError(t, err, "no_mitigation: stored on the first call")
+	assert.Contains(t, plan.Summary, "No mitigation now: a restart only resets the cache for minutes.")
+
+	// A failed CI job is not asked for a mitigation: its source-only plan is stored on the first call.
+	_, err = f.db.Exec(`UPDATE events SET finding_type = 'github_workflow_job' WHERE id = $1`, f.event)
+	require.NoError(t, err)
+	ciFix := leakSourceFixOnly()
+	ciFix.Actions[0].Action = "Fix the failing test"
+	raw, err = json.Marshal(ciFix)
+	require.NoError(t, err)
+	_, _, err = storeNewPlanWith(f.ctx(), f.account, f.event, writtenPlan(string(raw)), 1, planStoreOptions{})
+	require.NoError(t, err, "a CI job's source-only plan: stored on the first call")
 }

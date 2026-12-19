@@ -61,3 +61,13 @@ func (s *ActionApprovalTokenTestSuite) TestRefusalKeepsItsCode() {
 func TestActionApprovalTokenTestSuite(t *testing.T) {
 	suite.Run(t, new(ActionApprovalTokenTestSuite))
 }
+
+func (s *ActionApprovalTokenTestSuite) TestRefusalCarriesItsReason() {
+	s.workflowService.On("CompleteApprovalTaskByToken", mock.Anything, mock.Anything, mock.Anything).
+		Return(common.Error{Code: http.StatusConflict, Reason: "not_running", Message: "execution is no longer running (COMPLETED)"}).Once()
+
+	w := s.call(map[string]any{"account_id": "acc-1", "token": "abcd:acc-1:temporal-1:exec-1:ask", "status": "approve"})
+
+	s.Equal(http.StatusConflict, w.Code)
+	s.JSONEq(`{"errors":[{"message":"execution is no longer running (COMPLETED)","code":"not_running"}]}`, w.Body.String())
+}

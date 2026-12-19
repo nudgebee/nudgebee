@@ -229,7 +229,7 @@ def test_unavailable_loaders_return_empty_rather_than_zero():
     assert set(result) == set(NUDGEBEE_METRIC_KEYS)
 
 
-def test_gather_data_returns_empty_metrics_when_the_query_fails():
+def test_gather_data_raises_when_the_query_fails():
     service = _service()
 
     def boom(body):
@@ -237,9 +237,8 @@ def test_gather_data_returns_empty_metrics_when_the_query_fails():
 
     service._search = boom
 
-    result = asyncio.run(service.gather_data(_object(), _Strategy(NUDGEBEE_METRIC_KEYS), timedelta(days=14)))
-    assert set(result) == set(NUDGEBEE_METRIC_KEYS)
-    assert all(v == {} for v in result.values())
+    with pytest.raises(RuntimeError):
+        asyncio.run(service.gather_data(_object(), _Strategy(NUDGEBEE_METRIC_KEYS), timedelta(days=14)))
 
 
 def test_load_pods_discovers_pods_without_narrowing_by_a_known_list():

@@ -353,12 +353,64 @@ def _with_retrieval_metadata(ranked, rank):
     return document
 
 
+def _document_key(document) -> tuple[str | None, str | None]:
+    """Which document a chunk came from. A parent id is only unique per collection."""
+    metadata = getattr(document, "metadata", None) or {}
+    return metadata.get("collection"), ranking.parent_key(document)
+
+
+def _best_chunk_per_document(scored_docs: list) -> list:
+    """Keep the first chunk of each document from a best-first list.
+
+    A knowledge hit opens its whole document, so a second chunk of the same one is
+    a duplicate entry that also takes a slot from another document.
+    """
+    seen = set()
+    best = []
+    for doc, score in scored_docs:
+        key = _document_key(doc)
+        if key not in seen:
+            seen.add(key)
+            best.append((doc, score))
+    return best
+
+
 def _candidate_identity(document) -> tuple[str | None, str | None]:
     """The document's title and link, for naming it to a reader."""
     metadata = getattr(document, "metadata", None) or {}
     title = metadata.get("title") or None
     url = metadata.get("url") or None
     return (str(title) if title else None, str(url) if url else None)
+
+
+def _trace_unranked(trace, n_retrieved, docs_reranked, returned, one_per_document):
+    """Record the unranked path's outcome. It serves callers that ask for no
+    reranking, and without this it wrote a row carrying only the query: no counts,
+    no candidates, indistinguishable from a search that never ran."""
+    trace.n_retrieved = n_retrieved
+    trace.n_injected = len(returned)
+    kept = {id(doc) for doc, _ in returned}
+    kept_documents = {_document_key(doc) for doc, _ in returned} if one_per_document else set()
+    for index, (doc, sim) in enumerate(docs_reranked):
+        title, url = _candidate_identity(doc)
+        if id(doc) in kept:
+            status = "returned"
+        elif _document_key(doc) in kept_documents:
+            status = "dropped_sibling"
+        else:
+            status = "dropped_rank"
+        trace.candidates.append(
+            TraceCandidate(
+                rank_in=index,
+                rank_out=index if id(doc) in kept else None,
+                ref=ranking.parent_key(doc),
+                chunk=doc.page_content or "",
+                status=status,
+                sim=sim,
+                title=title,
+                url=url,
+            )
+        )
 
 
 def get_matching_documents(
@@ -474,28 +526,11 @@ def get_matching_documents(
             logger.info("Skipping reranking (use_reranking=False)")
             docs_reranked = similar_docs_flat
 
-        returned = docs_reranked[:no_of_results]
+        one_per_document = module == "knowledge_base"
+        candidates = _best_chunk_per_document(docs_reranked) if one_per_document else docs_reranked
+        returned = candidates[:no_of_results]
         if trace is not None:
-            # The unranked path serves callers that ask for no reranking, and it
-            # was writing a row carrying only the query — no counts, no
-            # candidates, indistinguishable from a search that never ran.
-            trace.n_retrieved = len(similar_docs_flat)
-            trace.n_injected = len(returned)
-            kept = {id(doc) for doc, _ in returned}
-            for index, (doc, sim) in enumerate(docs_reranked):
-                title, url = _candidate_identity(doc)
-                trace.candidates.append(
-                    TraceCandidate(
-                        rank_in=index,
-                        rank_out=index if id(doc) in kept else None,
-                        ref=ranking.parent_key(doc),
-                        chunk=doc.page_content or "",
-                        status="returned" if id(doc) in kept else "dropped_rank",
-                        sim=sim,
-                        title=title,
-                        url=url,
-                    )
-                )
+            _trace_unranked(trace, len(similar_docs_flat), docs_reranked, returned, one_per_document)
         logger.info(f"Request complete - Returned {len(returned)} docs")
         return returned, token_usage, trace
     except Exception as e:

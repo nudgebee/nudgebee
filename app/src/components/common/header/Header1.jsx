@@ -16,6 +16,7 @@ import ClusterIconBlue from '@assets/header/ClusterIconBlue.icon.svg';
 import AgentIconBlue from '@assets/header/agent_icon_blue.icon.svg';
 import HomeIconBlue from '@assets/header/HomeIconBlue.icon.svg';
 import OptimiseIconBlue from '@assets/header/OptimiseIconBlue.icon.svg';
+import GatewayIconBlue from '@assets/header/GatewayIconBlue.icon.svg';
 import TicketIconBlue from '@assets/header/TicketIconBlue.icon.svg';
 import TroubleshootIconBlue from '@assets/header/TroubleshootIconBlue.icon.svg';
 import HelpOutlineDarkIcon from '@assets/new/help-circle-dark.svg';
@@ -364,6 +365,15 @@ const Header1 = ({ showBorder = false }) => {
         name: 'Optimize',
         route: '/optimise-old',
         icon: OptimiseIconBlue,
+        showActiveCluster: false,
+        clusterDetailButton: false,
+      },
+      {
+        // Tenant-level: usage is scoped to the caller, not to an account, so no
+        // account dropdown (same as Optimize, which this page used to be a tab of).
+        name: 'AI Gateway',
+        route: '/ai-gateway',
+        icon: GatewayIconBlue,
         showActiveCluster: false,
         clusterDetailButton: false,
       },
@@ -812,7 +822,7 @@ const Header1 = ({ showBorder = false }) => {
           sx={{
             width: '100%',
             background: ds.background[100],
-            borderBottom: `2px solid ${ds.blue[100]}`,
+            borderBottom: `2px solid ${ds.headerDivider}`,
           }}
         >
           <Box
@@ -1005,7 +1015,7 @@ const Header1 = ({ showBorder = false }) => {
                       minWidth={ds.space.mul(0, 112)}
                       groupByCloudProvider
                       showPadding={true}
-                      showAutoEllipsis={true}
+                      showMiddleEllipsis
                       isDisabled={Boolean(anchorActiveTab.disableDropdown)}
                       disableRouteChanges={setupLocked}
                     />

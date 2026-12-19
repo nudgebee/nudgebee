@@ -62,7 +62,7 @@ interface AskNubiIconButtonProps {
 
 /** The row-level icon button, matching the Cost tab's RowActions. */
 export const AskNubiIconButton = ({ id, assistantName, onClick }: AskNubiIconButtonProps) => {
-  const label = `Ask ${assistantName || 'Nubi'}`;
+  const label = `Ask ${assistantName || 'the assistant'}`;
   return (
     <Tooltip title={label} placement='top'>
       <span>

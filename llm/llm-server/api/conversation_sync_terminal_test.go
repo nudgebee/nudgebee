@@ -60,8 +60,8 @@ func TestPendingAnalysisRetriesConfirmationAfterFinalStagePersisted(t *testing.T
 	t.Cleanup(func() { config.Config.CacheProvider = originalProvider })
 	const eventID = "pending-terminal-retry-test"
 	const accountID = "account"
-	require.NoError(t, common.RegisterPendingToken(context.Background(), eventID, "workflow-token"))
-	t.Cleanup(func() { _, _ = common.DrainPendingTokens(context.Background(), eventID) })
+	require.NoError(t, events.RegisterPendingToken(context.Background(), eventID, "workflow-token"))
+	t.Cleanup(func() { _, _ = events.DrainPendingTokens(context.Background(), eventID) })
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
@@ -74,7 +74,7 @@ func TestPendingAnalysisRetriesConfirmationAfterFinalStagePersisted(t *testing.T
 		require.Equal(t, eventID, event)
 		require.Equal(t, string(events.AnalysisStatusCompleted), status)
 		require.Equal(t, "consolidated findings", response.DetailedResponse)
-		tokens, err := common.DrainPendingTokens(ctx, event)
+		tokens, err := events.DrainPendingTokens(ctx, event)
 		require.NoError(t, err)
 		require.Equal(t, []string{"workflow-token"}, tokens)
 	}
@@ -117,5 +117,39 @@ func TestAbandonReason(t *testing.T) {
 	require.Equal(t, abandonReasonStopped, abandonReason(core.ConversationStatusTerminated))
 	for _, s := range []core.ConversationStatus{core.ConversationStatusFailed, core.ConversationStatusKilled, ""} {
 		require.Equal(t, abandonReasonStuck, abandonReason(s), s)
+	}
+}
+
+// Only the latest message counts: with the remediation loop one conversation holds every run for an alert, and an
+// earlier run's capped message must not fail a later one (#43430).
+func TestConversationHitRestartLimit(t *testing.T) {
+	query := regexp.QuoteMeta(`SELECT COALESCE((metadata->>'recovery_restarts')::int, 0) > $2 FROM llm_conversation_messages WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT 1`)
+	for _, tc := range []struct {
+		name    string
+		rows    *sqlmock.Rows
+		err     error
+		want    bool
+		wantErr bool
+	}{
+		{"latest message capped", sqlmock.NewRows([]string{"hit"}).AddRow(true), nil, true, false},
+		{"latest message not capped", sqlmock.NewRows([]string{"hit"}).AddRow(false), nil, false, false},
+		{"no messages", sqlmock.NewRows([]string{"hit"}), nil, false, false},
+		{"read fails", nil, errors.New("database unavailable"), false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			q := mock.ExpectQuery(query).WithArgs("conv-1", maxMessageRestarts)
+			if tc.err != nil {
+				q.WillReturnError(tc.err)
+			} else {
+				q.WillReturnRows(tc.rows)
+			}
+			hit, err := conversationHitRestartLimit(&common.DatabaseManager{Db: sqlx.NewDb(db, "postgres")}, "conv-1")
+			require.Equal(t, tc.wantErr, err != nil)
+			require.Equal(t, tc.want, hit)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
 	}
 }

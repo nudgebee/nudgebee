@@ -40,13 +40,20 @@ var llmProviders = []string{"anthropic", "azure", "bedrock", "googleai", "huggin
 // decision. They live in the "decision" slot (llm_tier_*_decision), which chat
 // never uses. Cloudflare and TypeSafe sell only decision models, so they are
 // rejected in every chat key. OpenAI's decision model (gpt-6-luna) is also a
-// chat model, so for OpenAI only the slot separates the two. Keep in sync with
-// llm-server's llms/decision package.
+// chat model, so for OpenAI only the slot separates the two. Google AI is a chat
+// provider, but its decision model (gemini-decision-1) cannot chat, so that
+// model is rejected in every chat model key. Keep in sync with llm-server's
+// llms/decision package.
 var decisionModels = map[string][]string{
 	"cloudflare": {"clef", "clef-flash"},
 	"typesafe":   {"jev-latest"},
 	"openai":     {"gpt-6-luna"},
+	"googleai":   {"gemini-decision-1"},
 }
+
+// decisionOnlyModels are decision models sold by a chat provider that cannot
+// serve chat themselves.
+var decisionOnlyModels = map[string]bool{"gemini-decision-1": true}
 
 // cloudflareAccountID matches a Cloudflare account id (hex).
 var cloudflareAccountID = regexp.MustCompile(`^[A-Fa-f0-9]{16,64}$`)
@@ -712,13 +719,13 @@ func (m LLM) testConnection(rc *security.RequestContext, values []core.Integrati
 		common.HttpWithTimeout(90*time.Second),
 	)
 	if err != nil {
-		return fmt.Errorf("could not reach llm-server: %w", err)
+		return common.PeerTransportError(reqCtx, "AI service", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("connectivity test failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return common.PeerResponseError(reqCtx, "AI service", resp.StatusCode, body)
 	}
 
 	var parsed struct {
@@ -862,7 +869,7 @@ func buildAggregateProbeError(results []llmProbeResultJSON, summary string) stri
 			s = strings.TrimSpace(s)
 			r := 99
 			switch {
-			case s == "global":
+			case s == "global" || s == "credential":
 				r = 0
 			case strings.HasPrefix(s, "tier-") && !strings.HasSuffix(s, "-fallback"):
 				r = 1
@@ -896,14 +903,21 @@ func buildAggregateProbeError(results []llmProbeResultJSON, summary string) stri
 		shown = shown[:maxLines]
 	}
 
+	// A credential-only probe (no model in the config) carries no model name.
+	target := func(f failure) string {
+		if f.Model == "" {
+			return fmt.Sprintf("%s (%s)", f.Provider, f.Source)
+		}
+		return fmt.Sprintf("%s (%s · %s)", f.Provider, f.Model, f.Source)
+	}
 	var b strings.Builder
 	if len(failures) == 1 {
 		f := shown[0]
-		fmt.Fprintf(&b, "%s (%s · %s): %s", f.Provider, f.Model, f.Source, humanizeProviderError(f.Error))
+		fmt.Fprintf(&b, "%s: %s", target(f), humanizeProviderError(f.Error))
 	} else {
 		fmt.Fprintf(&b, "%d model(s) failed connectivity test:", len(failures))
 		for _, f := range shown {
-			fmt.Fprintf(&b, "\n  - %s (%s · %s): %s", f.Provider, f.Model, f.Source, humanizeProviderError(f.Error))
+			fmt.Fprintf(&b, "\n  - %s: %s", target(f), humanizeProviderError(f.Error))
 		}
 		if hidden > 0 {
 			fmt.Fprintf(&b, "\n  ... and %d more failed", hidden)
@@ -953,7 +967,11 @@ func humanizeProviderError(raw string) string {
 		strings.Contains(lower, "incorrect api key") ||
 		strings.Contains(lower, "api key not valid") ||
 		strings.Contains(lower, "authentication failed") ||
-		strings.Contains(lower, "invalid credentials") {
+		strings.Contains(lower, "invalid credentials") ||
+		// AWS SigV4 shapes from a Bedrock credential probe: unknown access key,
+		// wrong secret key.
+		strings.Contains(lower, "unrecognizedclientexception") ||
+		strings.Contains(lower, "invalidsignatureexception") {
 		return "Authentication failed — check that the API key / access key is correct and active"
 	}
 
@@ -1166,6 +1184,13 @@ func validateDecisionModel(cfg map[string]string) []error {
 		if isProviderKey && isDecisionOnlyProvider(value) {
 			errs = append(errs, fmt.Errorf("%s: %s is only available as a decision model and cannot be used for chat", name, value))
 		}
+		if name != "llm_tier_model_decision" && strings.Contains(name, "model") {
+			for _, m := range strings.Split(value, ",") {
+				if m = strings.TrimSpace(m); decisionOnlyModels[strings.ToLower(m)] {
+					errs = append(errs, fmt.Errorf("%s: %s is only available as a decision model and cannot be used for chat", name, m))
+				}
+			}
+		}
 	}
 
 	provider := strings.ToLower(strings.TrimSpace(cfg["llm_tier_provider_decision"]))
@@ -1177,7 +1202,7 @@ func validateDecisionModel(cfg map[string]string) []error {
 	}
 	models, ok := decisionModels[provider]
 	if !ok {
-		errs = append(errs, fmt.Errorf("llm_tier_provider_decision %q is invalid; must be cloudflare, typesafe or openai", provider))
+		errs = append(errs, fmt.Errorf("llm_tier_provider_decision %q is invalid; must be cloudflare, typesafe, openai or googleai", provider))
 	}
 	required := []string{"llm_tier_model_decision", "llm_tier_api_key_decision"}
 	if provider == "cloudflare" {

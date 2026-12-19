@@ -414,6 +414,13 @@ func (s *AWSSource) shouldIncludeResource(resource *sources.CloudResourceRow) bo
 		return false
 	}
 
+	// A cost-sync roll-up row ("EBS snapshots", "<cluster> tasks") stands for
+	// many billed ids at once; it is a cost bucket, not a resource, and has no
+	// state, ARN or relationships to graph (#45144).
+	if awsResourceIsRollup(resource) {
+		return false
+	}
+
 	// If no filter is configured, include all resources
 	if len(s.config.ServiceTypeFilter) == 0 {
 		return true

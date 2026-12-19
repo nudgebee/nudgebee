@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -568,17 +569,7 @@ func (d *DatabaseManager) BuildInClause(values ...any) string {
 		case float32:
 			return fmt.Sprintf("%f", v)
 		case string:
-			strVal := v
-			if d.Db != nil {
-				driver := d.Db.DriverName()
-				if driver == "clickhouse" || driver == "bigquery" {
-					strVal = strings.ReplaceAll(strVal, "\\", "\\\\")
-				}
-			}
-			// Prevent SQL Injection by escaping single quotes.
-			// Standard SQL uses doubling of single quotes.
-			// This works for Postgres, BigQuery, and ClickHouse (which also supports standard SQL escaping).
-			return fmt.Sprintf("'%s'", strings.ReplaceAll(strVal, "'", "''"))
+			return d.quoteString(v)
 		case uuid.UUID:
 			return fmt.Sprintf("'%s'", v.String())
 		case bool:
@@ -596,7 +587,7 @@ func (d *DatabaseManager) BuildInClause(values ...any) string {
 			return "NULL"
 		case sql.NullString:
 			if v.Valid {
-				return fmt.Sprintf("'%s'", v.String)
+				return d.quoteString(v.String)
 			}
 			return "NULL"
 		case sql.NullBool:
@@ -629,10 +620,26 @@ func (d *DatabaseManager) BuildInClause(values ...any) string {
 			}
 			return "NULL"
 		default:
-			return fmt.Sprintf("'%v'", v)
+			return d.quoteString(fmt.Sprint(v))
 		}
 	})
 	return strings.Join(valueStr, ",")
+}
+
+// quoteString makes s a string literal for this database. It is the only way
+// BuildInClause quotes text a caller supplied, so no branch can quote a value
+// without escaping it.
+func (d *DatabaseManager) quoteString(s string) string {
+	if d.Db != nil {
+		driver := d.Db.DriverName()
+		if driver == "clickhouse" || driver == "bigquery" {
+			s = strings.ReplaceAll(s, "\\", "\\\\")
+		}
+	}
+	// Prevent SQL Injection by escaping single quotes.
+	// Standard SQL uses doubling of single quotes.
+	// This works for Postgres, BigQuery, and ClickHouse (which also supports standard SQL escaping).
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
 // applyPoolBounds caps a pool explicitly. Without it database/sql defaults
@@ -743,8 +750,18 @@ func newClickhouseDatabaseManager() (*DatabaseManager, error) {
 	}, nil
 }
 
+// metastoreAppName is the application_name metastore pools fall back to, so
+// pg_stat_activity shows which server role opened a connection.
+func metastoreAppName() string {
+	appName := "services-server"
+	if config.Config.ServerRole != "" && config.Config.ServerRole != config.ServerRoleAll {
+		appName += "-" + config.Config.ServerRole
+	}
+	return appName
+}
+
 func newPostgresDatabaseManager() (*DatabaseManager, error) {
-	db, err := sqlx.Open("postgres", config.Config.ServiceDBUrl)
+	db, err := sqlx.Open("postgres", withFallbackAppName(config.Config.ServiceDBUrl, metastoreAppName()))
 	if err != nil {
 		slog.Error("error connecting to postgres", "error", err)
 		return nil, err
@@ -775,8 +792,12 @@ var databaseManagerMu sync.RWMutex
 type DatabaseManagerType string
 
 const (
-	Warehouse                  DatabaseManagerType = "warehouse"
-	Metastore                  DatabaseManagerType = "metastore"
+	Warehouse DatabaseManagerType = "warehouse"
+	Metastore DatabaseManagerType = "metastore"
+	// MetastoreReadOnly is the metastore for queries that must not write: every
+	// query runs as one statement in a read-only transaction, and Exec, Prepare and
+	// Begin are refused. See readOnlyConnector.
+	MetastoreReadOnly          DatabaseManagerType = "metastore_readonly"
 	AgentWarehouse             DatabaseManagerType = "agent_warehouse"
 	AgentWarehouseBigQuery     DatabaseManagerType = "agent_warehouse_bigquery"
 	AgentMetrices              DatabaseManagerType = "cloud_collector_metrices"
@@ -837,6 +858,14 @@ func GetDatabaseManager(name DatabaseManagerType) (*DatabaseManager, error) {
 		databaseManager[name] = manager
 		return manager, nil
 
+	case MetastoreReadOnly:
+		manager, err := newReadOnlyMetastoreDatabaseManager()
+		if err != nil {
+			return nil, err
+		}
+		databaseManager[name] = manager
+		return manager, nil
+
 	case AgentWarehouse:
 		manager, err := newAgentWarehouseDatabaseManager()
 		if err != nil {
@@ -886,4 +915,23 @@ func Close() {
 			slog.Error("error closing database", "error", err)
 		}
 	}
+}
+
+// withFallbackAppName names this pool's connections in pg_stat_activity
+// (application_name) so connection use can be attributed per service. It is
+// only a fallback: an application_name in the DSN, or PGAPPNAME, wins. It is
+// set on this DSN rather than through PGAPPNAME so the other Postgres
+// connections the process opens (to customer databases) are not tagged.
+func withFallbackAppName(dsn, name string) string {
+	if dsn == "" || strings.Contains(dsn, "fallback_application_name=") {
+		return dsn
+	}
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		return dsn + sep + "fallback_application_name=" + url.QueryEscape(name)
+	}
+	return dsn + " fallback_application_name=" + name
 }

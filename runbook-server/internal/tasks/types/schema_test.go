@@ -156,3 +156,113 @@ func TestSchemaValidation(t *testing.T) {
 		assert.Contains(t, err.Error(), "invalid type for parameter 'url'")
 	})
 }
+
+func TestSchemaValidateOptions(t *testing.T) {
+	schema := &Schema{Properties: map[string]Property{
+		"mode":    {Type: PropertyTypeString, Options: []string{"kubernetes", "ssh"}},
+		"stats":   {Type: PropertyTypeArray, Options: []string{"Average", "Sum"}},
+		"free":    {Type: PropertyTypeString},
+		"dynamic": {Type: PropertyTypeString, Options: []string{"a"}, OptionsSource: &OptionsSource{Type: "live"}},
+		"event": {Type: PropertyTypeObject, Schema: &Schema{Properties: map[string]Property{
+			"priority": {Type: PropertyTypeString, Options: []string{"LOW", "HIGH"}},
+		}}},
+	}}
+
+	cases := []struct {
+		name    string
+		params  map[string]any
+		wantErr string
+	}{
+		{name: "allowed option", params: map[string]any{"mode": "ssh"}},
+		{name: "allowed option, other case and spacing", params: map[string]any{"mode": " SSH "}},
+		{name: "templated value", params: map[string]any{"mode": "{{ inputs.mode }}"}},
+		{name: "templated block", params: map[string]any{"mode": "{% if x %}ssh{% endif %}"}},
+		{name: "free text field", params: map[string]any{"free": "anything"}},
+		{name: "options fetched live are not fixed", params: map[string]any{"dynamic": "b"}},
+		{name: "empty value is unset", params: map[string]any{"mode": ""}},
+		{name: "array of allowed options", params: map[string]any{"stats": []any{"Average", "sum"}}},
+		{name: "nested allowed option", params: map[string]any{"event": map[string]any{"priority": "high"}}},
+		{name: "invalid option", params: map[string]any{"mode": "local"}, wantErr: `invalid value for parameter 'mode': "local" is not one of the allowed values [kubernetes, ssh]`},
+		{name: "invalid array element", params: map[string]any{"stats": []any{"Average", "p99"}}, wantErr: `"p99" is not one of the allowed values [Average, Sum]`},
+		{name: "invalid []string element", params: map[string]any{"stats": []string{"Max"}}, wantErr: `"Max"`},
+		{name: "non-string array element", params: map[string]any{"stats": []any{"Average", 123}}, wantErr: `"123" is not one of the allowed values`},
+		{name: "invalid nested option", params: map[string]any{"event": map[string]any{"priority": "urgent"}}, wantErr: `event.invalid value for parameter 'priority'`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := schema.Validate(tc.params)
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				assert.Empty(t, schema.OptionViolations(tc.params))
+				return
+			}
+			assert.ErrorContains(t, err, tc.wantErr)
+			assert.NotEmpty(t, schema.OptionViolations(tc.params))
+		})
+	}
+
+	t.Run("violations name nested params, not values", func(t *testing.T) {
+		got := schema.OptionViolations(map[string]any{"mode": "local", "event": map[string]any{"priority": "urgent"}})
+		assert.ElementsMatch(t, []string{"mode", "event.priority"}, got)
+	})
+}
+
+func TestSchemaValidateNormalizesOptions(t *testing.T) {
+	schema := &Schema{Properties: map[string]Property{
+		"algorithm": {Type: PropertyTypeString, Options: []string{"md5", "sha256"}},
+		"method":    {Type: PropertyTypeString, Options: []string{"GET", "POST"}},
+		"auth_type": {Type: PropertyTypeString, Options: []string{"", "bearer"}},
+		"duration":  {Type: PropertyTypeString, Options: []string{"5m", "1h"}, OpenOptions: true},
+		"token":     {Type: PropertyTypeString, RequiredWhen: &RequiredWhen{Field: "auth_type", Value: []string{"bearer"}}},
+		"event": {Type: PropertyTypeObject, Schema: &Schema{Properties: map[string]Property{
+			"priority": {Type: PropertyTypeString, Options: []string{"INFO", "HIGH"}},
+		}}},
+	}}
+
+	tests := []struct {
+		name    string
+		params  map[string]any
+		want    map[string]any
+		wantErr string
+	}{
+		{name: "exact option is kept", params: map[string]any{"algorithm": "sha256"}, want: map[string]any{"algorithm": "sha256"}},
+		{name: "other case is rewritten to the option", params: map[string]any{"algorithm": "SHA256"}, want: map[string]any{"algorithm": "sha256"}},
+		{name: "rewrites towards an upper-case option", params: map[string]any{"method": "post"}, want: map[string]any{"method": "POST"}},
+		{name: "surrounding whitespace is trimmed", params: map[string]any{"algorithm": " md5 "}, want: map[string]any{"algorithm": "md5"}},
+		{name: "template value is not checked", params: map[string]any{"algorithm": "{{ inputs.algo }}"}, want: map[string]any{"algorithm": "{{ inputs.algo }}"}},
+		{name: "block template value is not checked", params: map[string]any{"algorithm": "{% if x %}md5{% endif %}"}, want: map[string]any{"algorithm": "{% if x %}md5{% endif %}"}},
+		{name: "open field keeps an unlisted value", params: map[string]any{"duration": "2h"}, want: map[string]any{"duration": "2h"}},
+		{name: "open field still fixes case", params: map[string]any{"duration": "1H"}, want: map[string]any{"duration": "1h"}},
+		{name: "nested option is rewritten", params: map[string]any{"event": map[string]any{"priority": "high"}}, want: map[string]any{"event": map[string]any{"priority": "HIGH"}}},
+		{
+			name:    "unlisted value is rejected with the options",
+			params:  map[string]any{"algorithm": "sha3"},
+			wantErr: `invalid value for parameter 'algorithm': "sha3" is not one of the allowed values [md5, sha256]`,
+		},
+		{
+			name:    "nested unlisted value names the path",
+			params:  map[string]any{"event": map[string]any{"priority": "urgent"}},
+			wantErr: `event.invalid value for parameter 'priority': "urgent"`,
+		},
+		{
+			name:    "rewritten value drives RequiredWhen",
+			params:  map[string]any{"auth_type": "Bearer"},
+			wantErr: "missing required parameter: 'token'",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := schema.Validate(tt.params)
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, tt.want, tt.params)
+		})
+	}
+
+	t.Run("open field is never a run-time violation", func(t *testing.T) {
+		assert.Empty(t, schema.OptionViolations(map[string]any{"duration": "2h"}))
+	})
+}

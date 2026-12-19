@@ -90,7 +90,7 @@ Runs the workflow when a Nudgebee event (alert, anomaly, Kubernetes change, …)
 
 *   **`event_type`** (string or list of strings, optional): Event types to listen for. Empty means every type.
 *   **`filter`** (string, optional): A Jinja expression evaluated against `event`; the workflow runs when it renders `true`. One of `event_type` or `filter` is required.
-*   **`on`** (string, optional): Lifecycle phase to fire on. Default `event.created`.
+*   **`on`** (string, optional): Lifecycle phase to fire on: `event.created` (default), `investigation.completed` or `investigation.failed`. Other phases (`event.triaged`, `event.updated`, `event.resolved`, `event.closed`, `investigation.waiting`) are not emitted yet and are rejected on save.
 *   **`accounts`** (list of account IDs, optional): Accounts whose events fire this workflow. Empty means the workflow's own account only. When set, only the listed accounts fire it — list the own account too if it should keep firing. Every listed account must be an account ID in the workflow's tenant, readable by whoever saves it. Triggers are read from the saved draft, so the list takes effect on save, not on publish.
 
 Steps still default to the **workflow's** account. In a workflow that listens to several accounts, set a step's `account_id` to `{{ Inputs.event.cloud_account_id }}` so it acts on the account the event came from.
@@ -105,6 +105,10 @@ triggers:
       accounts: ["<cluster-a-account-id>", "<cluster-b-account-id>"]
 ```
 
+#### Delivery
+
+Events wait in a durable queue, so a RabbitMQ restart does not lose them. Each matched workflow starts at most once per published event: api-server stamps every publish with a `workflow_delivery_id`, and the run's Temporal workflow ID is derived from it, so a redelivered message is refused as a duplicate. A repeat occurrence of the same alert is a new publish and starts a new run. Event matching waits for the trigger rules to load after a restart. A start that fails transiently is retried for `runbook_server_event_trigger_retry_window_seconds` (default 60); after that, or on a failure that will not heal (paused or deleted workflow, no live version), it is logged and counted in `runbook_event_trigger_total`.
+
 ### 5. Optimization Trigger (`optimization`)
 
 Runs the workflow when a new open recommendation matches.
@@ -116,3 +120,5 @@ Runs the workflow when a new open recommendation matches.
 *   **`filter`** (string, optional): Extra Jinja expression, ANDed with the above.
 
 At least one parameter is required.
+
+Each (recommendation, workflow) pair starts at most once. After a restart the first poll looks back `runbook_server_optimization_startup_lookback_seconds` (default 1h). A start that fails transiently is retried on later polls while the recommendation is still `Open`.

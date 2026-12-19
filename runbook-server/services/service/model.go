@@ -66,6 +66,16 @@ type ScanImageServiceRequest struct {
 	SessionVariables SessionVariables `json:"session_variables"`
 }
 
+// VerticalRightsizingRequest asks api-server to queue a rightsizing scan. api-server
+// resolves the account's metrics provider and refuses an account it cannot scan.
+type VerticalRightsizingRequest struct {
+	AccountId             string   `json:"account_id"`
+	Namespace             string   `json:"namespace"`
+	ResourceNames         []string `json:"resource_names,omitempty"`
+	PersistRecommendation bool     `json:"persist_recommendation"`
+	BatchByNamespace      bool     `json:"batch_by_namespace"`
+}
+
 type ScanCisRequest struct {
 	AccountId string `json:"account_id" mapstructure:"account_id" validate:"required"`
 	JobName   string `json:"job_name" mapstructure:"job_name" validate:"required"`

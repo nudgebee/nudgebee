@@ -59,9 +59,9 @@ func ResolveManualKnowledge(ctx *security.RequestContext, accountID string, docs
 				continue
 			}
 			if row.Format == string(KBFormatPDF) {
-				// A PDF's data column is base64 of the document, not a body. Its
-				// hits are page and figure chunks, so each one is kept as the
-				// indexed document it is and read back through its exact handle.
+				// A PDF's data column is base64 of the document, not a body. Each
+				// hit is a chunk of its indexed text, so it is kept and read back
+				// through its exact handle, which opens the whole PDF.
 				// kb_id is deliberately not set: that would route the hit into
 				// the manual path, which serves the data column. The PDF marker
 				// carries the identity instead, so the note type still decides

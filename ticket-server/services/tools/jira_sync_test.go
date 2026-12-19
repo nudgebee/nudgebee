@@ -24,6 +24,7 @@ type fakeJiraSync struct {
 	retryAfter  string
 	failCall    int      // 1-indexed call number to permanently fail with 500 (non-retryable), 0 disables
 	calls       []string // jql seen by each request, in order
+	missing     map[string]bool
 }
 
 var jiraSyncKeyPattern = regexp.MustCompile(`[A-Z]+-\d+`)
@@ -32,6 +33,9 @@ func (f *fakeJiraSync) issuesForJQL(jql string) []byte {
 	keys := jiraSyncKeyPattern.FindAllString(jql, -1)
 	issues := make([]map[string]interface{}, 0, len(keys))
 	for _, k := range keys {
+		if f.missing[k] {
+			continue
+		}
 		issues = append(issues, map[string]interface{}{
 			"key": k,
 			"fields": map[string]interface{}{
@@ -86,6 +90,16 @@ func (f *fakeJiraSync) handler(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = w.Write([]byte(`{"errorMessages":["rate limited"]}`))
 		return
+	}
+
+	if !f.cloud && r.URL.Query().Get("validateQuery") != "false" {
+		for _, k := range jiraSyncKeyPattern.FindAllString(jql, -1) {
+			if f.missing[k] {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprintf(w, `{"errorMessages":["An issue with key '%s' does not exist for field 'key'."],"errors":{}}`, k)
+				return
+			}
+		}
 	}
 
 	_, _ = w.Write(f.issuesForJQL(jql))
@@ -204,6 +218,33 @@ func TestFetchIssuesByKeys_OneBadBatchDoesNotStopLaterBatches(t *testing.T) {
 	}
 	if len(f.calls) != 2 {
 		t.Fatalf("got %d requests, want 2 (both batches attempted)", len(f.calls))
+	}
+}
+
+// The fake answers as real Jira does: Server and Data Center fail the whole
+// search on one missing key unless validation is off; Cloud leaves the key out.
+func TestFetchIssuesByKeys_MissingKeyDoesNotFailItsBatch(t *testing.T) {
+	for name, cloud := range map[string]bool{"data center": false, "cloud": true} {
+		t.Run(name, func(t *testing.T) {
+			f, client := startFakeJiraSync(t, cloud)
+			f.missing = map[string]bool{"PROJ-7": true, "PROJ-42": true}
+
+			keys := make([]string, jiraSyncBatchSize)
+			for i := range keys {
+				keys[i] = fmt.Sprintf("PROJ-%d", i+1)
+			}
+
+			issues, err := FetchIssuesByKeys(context.Background(), client, keys)
+			if err != nil {
+				t.Fatalf("FetchIssuesByKeys: %v", err)
+			}
+			if len(issues) != jiraSyncBatchSize-2 {
+				t.Fatalf("got %d issues, want %d", len(issues), jiraSyncBatchSize-2)
+			}
+			if len(f.calls) != 1 {
+				t.Fatalf("got %d requests, want 1", len(f.calls))
+			}
+		})
 	}
 }
 

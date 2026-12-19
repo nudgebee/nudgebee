@@ -185,6 +185,20 @@ func (p *Pricer) CostUSD(tenantID, model string, input, output, cacheRead, cache
 	return c / 1_000_000
 }
 
+// Priced reports whether (tenant, model) has a catalog row, so a deliberate $0 price is
+// told apart from a missing one.
+func (p *Pricer) Priced(tenantID, model string) bool {
+	if p == nil {
+		return false
+	}
+	cat := p.cur.Load()
+	if cat == nil {
+		return false
+	}
+	_, ok := cat.lookup(tenantID, model)
+	return ok
+}
+
 // CacheSavingsUSD is what prompt caching saved on one request: cache reads at the gap to
 // the full input rate, minus the premium paid to write the cache (negative when a request
 // only wrote). Same tenant precedence as CostUSD; 0 for an unknown model.

@@ -14,7 +14,10 @@ jest.mock('@api1/notification/deliveries', () => ({
 }));
 jest.mock('@api1/user', () => ({ __esModule: true, default: { getUserPreferencesTablePageSize: () => 25 } }));
 jest.mock('@context/DataContext', () => ({ useData: () => ({ allCluster: [{ value: 'acct-1', label: 'prod-gke-eu' }] }) }));
-jest.mock('@hooks/useTenantBranding', () => ({ useBrandingConfig: () => ({ title: 'Acme Ops' }) }));
+jest.mock('@hooks/useTenantBranding', () => ({
+  useBrandingConfig: () => ({ title: 'Acme Ops', assistantName: 'mili' }),
+  toAssistantLabel: (name: string) => (name ? name.charAt(0).toUpperCase() + name.slice(1) : name),
+}));
 jest.mock('@ui/FilterDropdown', () => ({
   __esModule: true,
   default: (props: {

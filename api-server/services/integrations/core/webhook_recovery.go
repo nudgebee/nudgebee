@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"nudgebee/services/config"
+	eventtypes "nudgebee/services/event/types"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 )
@@ -27,12 +28,32 @@ const (
 	stuckWebhookProcessingAge = 30 * time.Minute
 	// Bounds one run. Recovery is per-row and re-runs on the next tick.
 	stuckWebhookBatchSize = 200
-	// Recorded on rows too old to re-drive, so the Activity Log says why.
-	stuckWebhookExpiredError = "not recovered: older than stuck_webhook_recovery_max_age_minutes"
+	// A delivery processed later than this is stored record-only: a backlog
+	// replayed days later (a broker that discarded deliveries for weeks) must
+	// not page anyone or run workflows for alerts long over.
+	stuckWebhookRecordOnlyAge = 24 * time.Hour
 )
 
-// stuckWebhookMaxAge is the oldest delivery recovery will re-drive. Below the
-// pending age (10m) nothing is re-driven; 0 turns re-driving off entirely.
+// LateAnalysisSkip is the eventtypes.AnalysisSkippedLabel value for work done
+// this long after it was due, or "" when it may be investigated. Used for a
+// delivery processed late after it was received, and by the event post-process
+// consumer for an event post-processed late after it was ready.
+func LateAnalysisSkip(late time.Duration) string {
+	maxAge := stuckWebhookMaxAge()
+	switch {
+	case maxAge <= 0 || late <= maxAge:
+		return ""
+	case late > stuckWebhookRecordOnlyAge:
+		return eventtypes.AnalysisSkippedTooOld
+	default:
+		return eventtypes.AnalysisSkippedTooLate
+	}
+}
+
+// stuckWebhookMaxAge is how long after receipt a delivery may still be
+// investigated. One processed later, by recovery or by a backed-up queue, is
+// stored as an event without an investigation (see LateAnalysisSkip). 0
+// investigates every delivery however late.
 func stuckWebhookMaxAge() time.Duration {
 	return time.Duration(config.Config.StuckWebhookRecoveryMaxAgeMinutes) * time.Minute
 }
@@ -64,20 +85,9 @@ func RecoverStuckWebhooks(sc *security.RequestContext) error {
 		sc.GetLogger().Warn("webhook recovery: reset webhooks stalled in processing", "count", reset)
 	}
 
-	// A stale alert replayed now is analysed against today's data, so it is
-	// skipped instead; that also lets the retention cleanup delete it.
-	res, err = dbms.Db.Exec(
-		`UPDATE event_incoming_webhooks SET processing_status = 'skipped', processing_error = $2
-		 WHERE processing_status = 'pending'
-		   AND event_created_at < (now() AT TIME ZONE 'utc') - make_interval(secs => $1)`,
-		stuckWebhookMaxAge().Seconds(), stuckWebhookExpiredError)
-	if err != nil {
-		return fmt.Errorf("integrations: failed to expire stale webhooks: %w", err)
-	}
-	if expired, rowsErr := res.RowsAffected(); rowsErr == nil && expired > 0 {
-		sc.GetLogger().Warn("webhook recovery: skipped webhooks too old to re-drive", "count", expired)
-	}
-
+	// Every pending row is re-driven, however old: an alert is never dropped.
+	// One too late to investigate against today's data is stored without an
+	// investigation, which ProcessStoredWebhook decides from the row's age.
 	var rowIDs []string
 	err = dbms.Db.Select(&rowIDs,
 		`SELECT id::text FROM event_incoming_webhooks

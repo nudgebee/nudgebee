@@ -14,41 +14,15 @@ import (
 // integration types: the sync it feeds replaces the agent's whole datasource list, so a
 // type this query does not know is removed from the agent on every reconnect.
 func (p *pgStore) QueryProxyDatasources(ctx context.Context, accountID string) ([]ProxyDatasource, error) {
-	rows, err := p.db.QueryxContext(ctx, `
-		SELECT i.id::text, i.type::text, i.name::text
-		FROM integrations i
-		JOIN integrations_cloud_accounts ica ON i.id = ica.integration_id
-		WHERE ica.cloud_account_id = $1
-		AND i.status = 'enabled'
-		AND (
-			i.type IN ('http_proxy', 'mcp_proxy', 'mongodb_proxy', 'kafka_proxy')
-			OR (
-				i.type IN ('postgresql', 'mysql', 'clickhouse', 'mssql', 'oracle', 'redis', 'ssh', 'mcp', 'rabbitmq', 'prometheus', 'loki', 'signoz')
-				AND EXISTS (
-					SELECT 1 FROM integration_config_values icv
-					WHERE icv.integration_id = i.id
-					AND icv.name = 'connection_mode' AND icv.value = 'vm_agent'
-				)
-			)
-		)
-		AND NOT EXISTS (
-			SELECT 1 FROM integration_config_values icv
-			WHERE icv.integration_id = i.id
-			AND icv.name = 'datasource_key'
-		)
-	`, accountID)
+	integrations, err := p.listProxyIntegrations(ctx, accountID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close() // nolint:errcheck
 
 	var datasources []ProxyDatasource
 
-	for rows.Next() {
-		var integrationID, integrationType, integrationName string
-		if err := rows.Scan(&integrationID, &integrationType, &integrationName); err != nil {
-			continue
-		}
+	for _, integration := range integrations {
+		integrationID, integrationType, integrationName := integration.id, integration.typ, integration.name
 
 		configMap := map[string]any{}
 		credentials := map[string]string{}
@@ -164,6 +138,58 @@ func (p *pgStore) QueryProxyDatasources(ctx context.Context, accountID string) (
 	}
 
 	return datasources, nil
+}
+
+type proxyIntegrationRow struct{ id, typ, name string }
+
+// listProxyIntegrations reads the account's proxy integrations and closes its
+// rows before returning, so QueryProxyDatasources never queries the pool while
+// rows still holds a connection. Doing that took two connections per call, and
+// simultaneous proxy reconnects after a relay restart could exhaust the capped
+// pool with every caller waiting on another. A failed read is an error, not a
+// shorter list: the list replaces the agent's whole datasource list, so a
+// partial one would drop the rest.
+func (p *pgStore) listProxyIntegrations(ctx context.Context, accountID string) ([]proxyIntegrationRow, error) {
+	rows, err := p.db.QueryxContext(ctx, `
+		SELECT i.id::text, i.type::text, i.name::text
+		FROM integrations i
+		JOIN integrations_cloud_accounts ica ON i.id = ica.integration_id
+		WHERE ica.cloud_account_id = $1
+		AND i.status = 'enabled'
+		AND (
+			i.type IN ('http_proxy', 'mcp_proxy', 'mongodb_proxy', 'kafka_proxy')
+			OR (
+				i.type IN ('postgresql', 'mysql', 'clickhouse', 'mssql', 'oracle', 'redis', 'ssh', 'mcp', 'rabbitmq', 'prometheus', 'loki', 'signoz')
+				AND EXISTS (
+					SELECT 1 FROM integration_config_values icv
+					WHERE icv.integration_id = i.id
+					AND icv.name = 'connection_mode' AND icv.value = 'vm_agent'
+				)
+			)
+		)
+		AND NOT EXISTS (
+			SELECT 1 FROM integration_config_values icv
+			WHERE icv.integration_id = i.id
+			AND icv.name = 'datasource_key'
+		)
+	`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() // nolint:errcheck
+
+	var integrations []proxyIntegrationRow
+	for rows.Next() {
+		var r proxyIntegrationRow
+		if err := rows.Scan(&r.id, &r.typ, &r.name); err != nil {
+			continue
+		}
+		integrations = append(integrations, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return integrations, nil
 }
 
 // coerceConfigValue converts known boolean and integer config fields from their

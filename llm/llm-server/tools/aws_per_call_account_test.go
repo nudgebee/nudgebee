@@ -249,6 +249,30 @@ func TestKubectlConfigDiscoveryRoutesThroughShim(t *testing.T) {
 	require.Equal(t, "kubectl config get-contexts", capture.command)
 }
 
+func TestRenderExecutionTargetsNamesTheSelection(t *testing.T) {
+	const account = "render-targets-selection"
+	awsFixture(t, account)
+	StubTenantAccounts(t, "tenant", map[string][]core.ToolConfig{
+		ToolExecuteKubectlCommand: {
+			{Name: "k8s-prod", Values: []core.ToolConfigValue{{Name: "id", Value: "prod-id"}}},
+			{Name: "k8s-dev", Values: []core.ToolConfigValue{{Name: "id", Value: "dev-id"}}},
+			{Name: "k8s-qa", Values: []core.ToolConfigValue{{Name: "id", Value: "qa-id"}}},
+			{Name: "k8s-secret", Values: []core.ToolConfigValue{{Name: "id", Value: "no-access-id"}}},
+		},
+	})
+	StubClusterConnections(t, map[string]ClusterConnection{})
+	sc := security.NewRequestContextForTenantAccountAdmin("tenant", "user", []string{account, "prod-id", "dev-id", "qa-id"})
+	saved := map[string]string{ToolExecuteKubectlCommand: "k8s-dev"}
+
+	block := RenderExecutionTargets(sc, account, saved, []string{ToolExecuteKubectlCommand}, account, "qa-id", "no-access-id")
+	require.Contains(t, block, "picked by the user or already used: k8s-qa. Work on them")
+	require.Contains(t, block, "others you can use: k8s-qa, k8s-prod.", "the selection leads, and the rest stay reachable")
+	require.NotContains(t, block, "k8s-secret", "a selection never shows an account the user cannot read")
+
+	require.NotContains(t, RenderExecutionTargets(sc, account, saved, []string{ToolExecuteKubectlCommand}), "picked by the user",
+		"no selection, no change")
+}
+
 func TestRenderExecutionTargetsMarksDisconnectedClusters(t *testing.T) {
 	const account = "render-targets-connection"
 	awsFixture(t, account)

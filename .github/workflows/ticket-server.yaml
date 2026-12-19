@@ -6,6 +6,8 @@ on:
     branches: ['main']
     paths:
       - ticket-server/**
+      # Shared with the other services' copies of the account-tenant floor: a rule change runs every copy.
+      - testdata/account_tenant_floor_vectors.json
       - .github/workflows/ticket-server.yaml
       - deploy/kubernetes/ticket-server/**
 

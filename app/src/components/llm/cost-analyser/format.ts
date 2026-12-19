@@ -34,6 +34,17 @@ export function costDigits(amount: number | null | undefined): number {
   return v >= 1 || v === 0 ? 2 : 4;
 }
 
+/**
+ * The page address for an analyser tab: the current path and query with the hash set to
+ * `#llm-analyser/{tab}`. Tab clicks get this from the tab strip's links; a tab switched in code
+ * (a Users row opening that user's conversations) has to write it itself or the address keeps
+ * naming the old tab.
+ */
+export function analyserTabUrl(asPath: string, tab: string): string {
+  const [pathAndQuery] = asPath.split('#');
+  return `${pathAndQuery}#llm-analyser/${tab}`;
+}
+
 /** Compact token count: 940 / 12.4K / 3.1M. */
 export function fmtTokens(n: number | null | undefined): string {
   if (n == null) return '—';
@@ -505,6 +516,20 @@ export function fmtLocalDateTime(iso: string | null | undefined): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+/**
+ * Ask-Nubi deep link for a conversation. `/ask-nudgebee` accepts `session_id` (the session) or
+ * `conversation_id` (the conversation id): use the session when there is one, else the conversation id. A conversation id is
+ * never put in `session_id`, and an empty session (`''`, which `??` would not catch) falls through.
+ */
+export function conversationChatUrl(accountId: string | undefined | null, sessionId?: string | null, conversationId?: string | null): string {
+  const key = sessionId
+    ? `session_id=${encodeURIComponent(sessionId)}`
+    : conversationId
+    ? `conversation_id=${encodeURIComponent(conversationId)}`
+    : '';
+  return `/ask-nudgebee?accountId=${accountId ?? ''}${key ? `&${key}` : ''}`;
+}
+
 export function runsToCsv(runs: Run[], accountNameById: Record<string, string> = {}): string {
   const head = [
     'run_id',
@@ -520,6 +545,7 @@ export function runsToCsv(runs: Run[], accountNameById: Record<string, string> =
     'output_tokens',
     'models',
     'status',
+    'conversation_id',
   ];
   const rows = runs.map((r) => {
     const trigger = r.source ?? triggerLabel[r.triggerType] ?? r.triggerType;
@@ -528,7 +554,8 @@ export function runsToCsv(runs: Run[], accountNameById: Record<string, string> =
       .map((m) => (m.calls > 0 || m.cost > 0 ? `${m.model} (${m.calls} calls, $${m.cost.toFixed(4)})` : m.model))
       .join(' | ');
     return [
-      r.runId,
+      // run_id keeps its old meaning (the session, else the id) so existing exports still parse.
+      r.sessionId || r.runId,
       r.title,
       trigger,
       account,
@@ -541,6 +568,7 @@ export function runsToCsv(runs: Run[], accountNameById: Record<string, string> =
       r.totalOutputTokens,
       models,
       r.status,
+      r.conversationId ?? '',
     ]
       .map((v) => `"${String(v).replace(/"/g, '""')}"`)
       .join(',');

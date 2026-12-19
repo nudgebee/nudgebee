@@ -45,18 +45,22 @@ func TestServiceScope_AllServices(t *testing.T) {
 	// This map explicitly defines the expected scope for each service.
 	// Services not in this map will be checked against the default (Regional).
 	expectedScopes := map[string]ServiceScope{
-		"microsoft.network/frontdoors":              ServiceScopeGlobal,
-		"microsoft.cdn/profiles":                    ServiceScopeGlobal,
-		"microsoft.network/dnszones":                ServiceScopeGlobal,
-		"microsoft.authorization/roleassignments":   ServiceScopeGlobal,
-		"microsoft.insights":                        ServiceScopeGlobal,
-		"microsoft.authorization/policyassignments": ServiceScopeGlobal,
-		"microsoft.securityinsights":                ServiceScopeGlobal,
-		"microsoft.devops/projects":                 ServiceScopeGlobal,
-		"microsoft.devops/pipelines":                ServiceScopeGlobal,
-		"microsoft.security/pricings":               ServiceScopeGlobal,
-		"microsoft.insights/activitylogalerts":      ServiceScopeGlobal,
-		"advisor":                                   ServiceScopeSubscription,
+		"microsoft.network/frontdoors":               ServiceScopeGlobal,
+		"microsoft.cdn/profiles":                     ServiceScopeGlobal,
+		"microsoft.network/dnszones":                 ServiceScopeGlobal,
+		"microsoft.authorization/roleassignments":    ServiceScopeGlobal,
+		"microsoft.insights":                         ServiceScopeGlobal,
+		"microsoft.network/networkwatchers/flowlogs": ServiceScopeGlobal,
+		"microsoft.insights/datacollectionrules":     ServiceScopeGlobal,
+		"microsoft.insights/components":              ServiceScopeGlobal,
+		"microsoft.monitor/accounts":                 ServiceScopeGlobal,
+		"microsoft.authorization/policyassignments":  ServiceScopeGlobal,
+		"microsoft.securityinsights":                 ServiceScopeGlobal,
+		"microsoft.devops/projects":                  ServiceScopeGlobal,
+		"microsoft.devops/pipelines":                 ServiceScopeGlobal,
+		"microsoft.security/pricings":                ServiceScopeGlobal,
+		"microsoft.insights/activitylogalerts":       ServiceScopeGlobal,
+		"advisor":                                    ServiceScopeSubscription,
 	}
 
 	if azureServiceMap == nil {

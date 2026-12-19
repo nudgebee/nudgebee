@@ -954,8 +954,16 @@ func (a *azureProvider) ListResources(ctx providers.CloudProviderContext, accoun
 				ctx.GetLogger().Info("azure:ListResources fetching global resources", "service", svc.Name())
 
 				resources, err := svc.GetResources(ctx, account, "")
+				if isAzureProviderNotRegistered(err) {
+					skipUnregisteredProvider(ctx, svc.Name(), "", err)
+					return
+				}
 				if err != nil {
-					ctx.GetLogger().Error("azure:ListResources failed to get global resources",
+					log := ctx.GetLogger().Error
+					if errors.Is(err, errors.ErrUnsupported) {
+						log = ctx.GetLogger().Debug
+					}
+					log("azure:ListResources failed to get global resources",
 						"error", err, "service", svc.Name())
 					errChan <- fmt.Errorf("failed to get %s resources: %w", svc.Name(), err)
 					return
@@ -987,6 +995,10 @@ func (a *azureProvider) ListResources(ctx providers.CloudProviderContext, accoun
 						"service", svc.Name(), "region", reg)
 
 					resources, err := svc.GetResources(ctx, account, reg)
+					if isAzureProviderNotRegistered(err) {
+						skipUnregisteredProvider(ctx, svc.Name(), reg, err)
+						return
+					}
 					if err != nil {
 						ctx.GetLogger().Error("azure:ListResources failed to get regional resources",
 							"error", err, "service", svc.Name(), "region", reg)
@@ -1044,6 +1056,18 @@ func (a *azureProvider) ListResources(ctx providers.CloudProviderContext, accoun
 	return providers.ListResourcesResponse{
 		Items: allResources,
 	}, allErrors
+}
+
+// skipUnregisteredProvider drops a service whose resource provider the
+// subscription has not registered: there is nothing to list, so it is not a sync
+// error (which would page "Feature Sync Errors"). The crawl is marked incomplete
+// so the service's existing rows are not archived on this result — on a
+// multi-subscription account one unregistered subscription ends the service's
+// listing before the others are read.
+func skipUnregisteredProvider(ctx providers.CloudProviderContext, service, region string, err error) {
+	ctx.GetLogger().Info("azure:ListResources skipping service, resource provider not registered for the subscription",
+		"service", service, "region", region, "error", err)
+	providers.MarkCrawlIncomplete(ctx.GetContext(), fmt.Sprintf("%s: resource provider not registered", service))
 }
 
 func (a *azureProvider) GetUsageReport(ctx providers.CloudProviderContext, account providers.Account, month time.Month, year int) (providers.GetUsageReportResponse, error) {
@@ -1332,6 +1356,21 @@ func azureCliCallDir(ctx providers.CloudProviderContext, session azureAuthSessio
 	return callDir, s, nil
 }
 
+// cliDefaultSubscription returns the subscription `az account set` makes the
+// CLI default: the first of the account's comma-separated subscriptions. az
+// rejects the whole list ("The subscription of 'a,b' doesn't exist"), which
+// failed every CLI command for accounts with more than one subscription;
+// commands reach the others with --subscription, and `az graph query` spans all
+// of them by default.
+func cliDefaultSubscription(subscriptionIDs string) string {
+	for _, sub := range strings.Split(subscriptionIDs, ",") {
+		if sub = strings.TrimSpace(sub); sub != "" {
+			return sub
+		}
+	}
+	return ""
+}
+
 // azureCliLogin runs `az login` / `az account set` in a temporary az config dir
 // and returns that dir's contents. The dir itself is removed before returning.
 func azureCliLogin(ctx providers.CloudProviderContext, session azureAuthSession) ([]azureCliFile, error) {
@@ -1363,8 +1402,8 @@ func azureCliLogin(ctx providers.CloudProviderContext, session azureAuthSession)
 	}
 
 	// Set subscription if provided
-	if session.SubscriptionID != "" {
-		setSubCmd := fmt.Sprintf("az account set --subscription %s", session.SubscriptionID)
+	if sub := cliDefaultSubscription(session.SubscriptionID); sub != "" {
+		setSubCmd := "az account set --subscription " + common.QuoteCommandArg(sub)
 		_, stderr, err := common.SecureExecute(ctx.GetContext(), common.SecureCommandOptions{
 			Command: setSubCmd,
 			Env:     cliEnv,
@@ -1547,6 +1586,9 @@ func validateAzureWorkspaceBoundary(args []string) error {
 	if contains("account", "get-access-token") || contains("acr", "login") || contains("aks", "get-credentials") {
 		return errors.New("azure CLI cannot export credentials or access tokens")
 	}
+	if azureCliInstallCommand(args) {
+		return errors.New("azure CLI extensions and the CLI itself cannot be installed or upgraded from a command")
+	}
 	for _, object := range []string{"blob", "file"} {
 		for _, operation := range []string{"download", "download-batch", "upload", "upload-batch", "sync"} {
 			if contains("storage", object, operation) {
@@ -1555,6 +1597,36 @@ func validateAzureWorkspaceBoundary(args []string) error {
 		}
 	}
 	return nil
+}
+
+// azureCliInstallCommand reports whether args install or upgrade the CLI or a
+// CLI extension: az upgrade, or az extension add/update. Global flags may sit
+// anywhere (az extension --debug add), and which flags take a value is not known
+// here, so a word right after a flag may be the flag's value or a command word;
+// both readings count. az vm extension ... is a VM resource, not a CLI extension.
+func azureCliInstallCommand(args []string) bool {
+	inExtension := false
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		if inExtension {
+			if arg == "add" || arg == "update" {
+				return true
+			}
+			continue
+		}
+		switch {
+		case arg == "upgrade":
+			return true
+		case arg == "extension":
+			inExtension = true
+		case !strings.HasPrefix(args[i-1], "-") || strings.Contains(args[i-1], "="):
+			return false // the command group is something else
+		}
+	}
+	return false
 }
 
 func prepareAzureCli(ctx providers.CloudProviderContext, account providers.Account) ([]string, func(), error) {
@@ -1582,8 +1654,8 @@ func prepareAzureCli(ctx providers.CloudProviderContext, account providers.Accou
 		cleanup()
 		return nil, func() {}, fmt.Errorf("az CLI login failed: %w, Stderr: %s", err, stderr)
 	}
-	if session.SubscriptionID != "" {
-		_, stderr, err = common.SecureExecute(ctx.GetContext(), common.SecureCommandOptions{Command: "az account set --subscription " + common.QuoteCommandArg(session.SubscriptionID), Env: env, Timeout: 30 * time.Second})
+	if sub := cliDefaultSubscription(session.SubscriptionID); sub != "" {
+		_, stderr, err = common.SecureExecute(ctx.GetContext(), common.SecureCommandOptions{Command: "az account set --subscription " + common.QuoteCommandArg(sub), Env: env, Timeout: 30 * time.Second})
 		if err != nil {
 			cleanup()
 			return nil, func() {}, fmt.Errorf("az account set failed: %w, Stderr: %s", err, stderr)
@@ -1625,6 +1697,9 @@ func (a *azureProvider) QueryServiceMap(ctx providers.CloudProviderContext, acco
 	for _, resource := range query.Resources {
 		if service, ok := a.servicesMap[strings.ToLower(resource.ServiceName)]; ok {
 			resources, err := service.GetResources(ctx, account, query.Region)
+			if errors.Is(err, errors.ErrUnsupported) {
+				continue // a gated-off service (e.g. monitoring inventory): no map, as for an unregistered one
+			}
 			if err != nil {
 				return providers.QueryServiceMapResponse{}, err
 			}
@@ -1920,6 +1995,10 @@ func init() {
 		&recoveryServicesVaultService{},
 		&appServicePlanService{},
 		&networkWatcherService{},
+		newFlowLogService(),
+		newDataCollectionRuleService(),
+		newAppInsightsService(),
+		newMonitorAccountService(),
 		&sshPublicKeyService{},
 		&userAssignedIdentityService{},
 		&advisorService{},

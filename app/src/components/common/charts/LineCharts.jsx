@@ -57,11 +57,15 @@ const escapeHtml = (str) => {
  * minHeight?: number, legendOptions?: object, interactionOptions?: object, scaleOptions?: object,
  * onDataPointClick?: (e: any) => void, onAskNubi?: (e: any) => void, useFixedHeight?: boolean,
  * fixedHeight?: number, dynamicHeight?: boolean, integerYlabel?: boolean, timeAxis?: boolean,
- * formatValue?: (value: number) => string }} props
+ * formatValue?: (value: number) => string, yAxisRange?: { min?: number, max?: number, suggestedMax?: number } }} props
  *
  * `formatValue` (opt-in) formats every number the chart prints — y-axis ticks,
  * tooltip values and Max/Min/P99/Avg — in place of the default `toFixed(2)`.
  * Give it when the caller knows the unit, so the unit appears with the number.
+ *
+ * `yAxisRange` (opt-in) pins the y-axis bounds, leaving the rest of the axis as it is.
+ * Give it when the scale is known (a percentage runs 0–100), so a flat 12% line is not
+ * stretched across the whole chart and charts side by side can be compared.
  */
 const Charts = ({
   data = [],
@@ -89,6 +93,7 @@ const Charts = ({
   fixedWidth = undefined,
   timeAxis = true,
   formatValue = undefined,
+  yAxisRange = undefined,
 }) => {
   const uniqueId = id || uuidv4();
   const legendContainerId = `legend-container-${uniqueId}`;
@@ -692,6 +697,10 @@ const Charts = ({
     };
   }
 
+  if (yAxisRange) {
+    localOptions.scales = { ...localOptions.scales, y: { ...(localOptions.scales?.y || {}), ...yAxisRange } };
+  }
+
   // Show all series values at the hovered x-position for multiple lines
   if (chartDatasets?.length > 1) {
     if (!localOptions.interaction) {
@@ -948,6 +957,7 @@ Charts.propTypes = {
   fixedWidth: PropTypes.number,
   timeAxis: PropTypes.bool,
   formatValue: PropTypes.func,
+  yAxisRange: PropTypes.shape({ min: PropTypes.number, max: PropTypes.number, suggestedMax: PropTypes.number }),
 };
 
 export default withErrorBoundary(Charts);

@@ -51,6 +51,9 @@ const (
 	// Kept in sync with llm-server's audit/model.go (separate Go module —
 	// cannot import this package); budget config writes happen in llm-server.
 	EventCategoryBudget EventCategory = "BUDGET"
+	// Support diagnostics bundle exports (Settings > Diagnostics). Mirrored in
+	// the Audits page's CategoryListing.
+	EventCategoryDiagnostics EventCategory = "DIAGNOSTICS"
 )
 
 type EventType string
@@ -257,15 +260,23 @@ const (
 	EventTypeIntegrationCreate EventType = "INTEGRATION_CREATE"
 	EventTypeIntegrationDelete EventType = "INTEGRATION_DELETE"
 	EventTypeIntegrationUpdate EventType = "INTEGRATION_UPDATE"
+	// INTEGRATION_DEFAULT_PROVIDER_UPDATE is written only by the Postgres
+	// triggers on integrations_cloud_accounts / integrations (one row per
+	// account default log/metrics/traces flag gained or lost), never from Go.
+	// Writers in a transaction label their rows with SetTxAuditContext, or
+	// suppress them with SkipTxAudit (tx_context.go).
+	EventTypeIntegrationDefaultProviderUpdate EventType = "INTEGRATION_DEFAULT_PROVIDER_UPDATE"
 
-	EventTypeTriageClassify     EventType = "TRIAGE_CLASSIFY"
-	EventTypeTriageRuleCreate   EventType = "TRIAGE_RULE_CREATE"
-	EventTypeTriageRuleUpdate   EventType = "TRIAGE_RULE_UPDATE"
-	EventTypeTriageRuleDelete   EventType = "TRIAGE_RULE_DELETE"
-	EventTypeTriageRuleEnable   EventType = "TRIAGE_RULE_ENABLE"
-	EventTypeTriageRuleDisable  EventType = "TRIAGE_RULE_DISABLE"
-	EventTypeTriageStatusUpdate EventType = "TRIAGE_STATUS_UPDATE"
-	EventTypeTriageBackfill     EventType = "TRIAGE_BACKFILL"
+	EventTypeTriageClassify   EventType = "TRIAGE_CLASSIFY"
+	EventTypeTriageRuleCreate EventType = "TRIAGE_RULE_CREATE"
+	EventTypeTriageRuleUpdate EventType = "TRIAGE_RULE_UPDATE"
+	EventTypeTriageRuleDelete EventType = "TRIAGE_RULE_DELETE"
+
+	EventTypeDiagnosticsBundleGenerate EventType = "DIAGNOSTICS_BUNDLE_GENERATE"
+	EventTypeTriageRuleEnable          EventType = "TRIAGE_RULE_ENABLE"
+	EventTypeTriageRuleDisable         EventType = "TRIAGE_RULE_DISABLE"
+	EventTypeTriageStatusUpdate        EventType = "TRIAGE_STATUS_UPDATE"
+	EventTypeTriageBackfill            EventType = "TRIAGE_BACKFILL"
 
 	EventTypeTenantOnboardingCreate EventType = "TENANT_ONBOARDING_CREATE"
 	EventTypeTenantOnboardingUpdate EventType = "TENANT_ONBOARDING_UPDATE"
@@ -300,7 +311,17 @@ const (
 	EventActorSlack               EventActor = "NOTIFICATIONS_SLACK"
 	EventActorMsTeams             EventActor = "NOTIFICATIONS_MS_TEAMS"
 	EventActotGoogleChat          EventActor = "NOTIFICATIONS_GOOGLE_CHAT"
+	EventActorSuperAdmin          EventActor = "SUPER_ADMIN"
+	EventActorRelayServer         EventActor = "RELAY_SERVER"
+	// EventActorUnknown marks a trigger-written row whose writer set no audit
+	// context and has no recognised application_name.
+	EventActorUnknown EventActor = "UNKNOWN"
 )
+
+// SystemUserId is the user id recorded for writes made by the platform itself
+// rather than a person. The Audit page renders it as SYSTEM and matches it with
+// its SYSTEM user filter.
+const SystemUserId = "00000000-0000-0000-0000-000000000000"
 
 type EventAction string
 

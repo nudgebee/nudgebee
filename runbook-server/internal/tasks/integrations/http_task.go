@@ -315,6 +315,8 @@ func (t *HttpTask) InputSchema() *types.Schema {
 				Required:    false,
 				Default:     "GET",
 				Options:     []string{"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"},
+				// Any HTTP method is sent as given.
+				OpenOptions: true,
 				Order:       2,
 			},
 			"headers": {

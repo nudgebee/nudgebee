@@ -77,10 +77,11 @@ Pass your findings (what you checked, what it showed, why the current plan does 
    "source": {"handle": "the Handle of the document, from load_skills", "step": "the document's line this step follows, copied exactly"},
    "required_change": {"where": "code" | "deployment_source" | "infrastructure" | "dependency" | "process", "target": "the file, values key or resource", "change": "the exact change", "repo": "the repository, when known", "reason": "why it fixes the cause"}}],
  "cause_key": {"what": "...", "how": "...", "against": "..."},
- "optional_hardening": [{"target": "...", "change": "...", "reason": "..."}]}
+ "optional_hardening": [{"target": "...", "change": "...", "reason": "..."}],
+ "no_mitigation": "why no command buys time now, only when the plan has none"}
 cause_key names the cause in a few words, without numbers: what failed (kind and name), how it failed (oom, crashloop, timeout), and against what (the limit, dependency or change it hit). Write it the same way for the same cause on every firing; leave a part empty when it is not established.
 Set source on a step taken from a runbook you loaded in this turn, and only then; a person sees it on the step.
-A change the incident needs that no command applies durably (in code, a deployment source such as chart values or a Deployment spec, infrastructure, a dependency or a process) is a step with an empty execute_command and a required_change; never put it in optional_hardening. While the alert fires, also offer a mitigation command that buys time when one exists, kind "mitigation", stating in trade_off what it does not fix.
+A change the incident needs that no command applies durably (in code, a deployment source such as chart values or a Deployment spec, infrastructure, a dependency or a process) is a step with an empty execute_command and a required_change; never put it in optional_hardening. A step with a command has no required_change. While the alert fires, also offer a mitigation command that buys time when one exists, kind "mitigation", stating in trade_off what it does not fix; when none exists, set no_mitigation to why.
 optional_hardening lists improvements the incident does not need to resolve (prevention), never a fix step; it may be empty.
 Each command is one invocation on this alert's own account (kubectl, helm or argocd on a cluster; aws, az or gcloud on a cloud account), with real values: no placeholders, no shell syntax, no flags that choose another cluster or identity. Each execute_command makes its change itself: it never fetches a file or manifest from a URL, and a patch to a value that holds a whole document (a ConfigMap key holding JSON or YAML) passes the whole document with only your change. The summary describes exactly these commands. NudgeBee validates the plan as it validates its own; a refusal says what to correct. A person must confirm each command before it runs. The event and account are this conversation's own.`
 }
@@ -729,6 +730,7 @@ func storeNewPlanWith(ctx *security.RequestContext, accountId, eventId string, w
 				return RemediationPlan{}, "", err
 			}
 		}
+		noteNoMitigation(&plan)
 	}
 	trace.Validation = append(trace.Validation, resolvePlanSources(ctx, accountId, opts.turn, &plan)...)
 	if loop {

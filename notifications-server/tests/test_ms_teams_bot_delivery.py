@@ -546,7 +546,6 @@ def test_nubi_identifies_the_sender_through_the_bot(svc):
         mock.patch.object(common_module, "eligible", return_value={"nb"}),
         mock.patch.object(common_module, "sender_email", mock.AsyncMock(return_value="dana@example.com")),
     ):
-        svc.session.query.return_value.filter.return_value.first.return_value = None
         email = asyncio.run(svc.get_teams_user_info("user-1", "tenant-a", _activity()))
     assert email == "dana@example.com"
 

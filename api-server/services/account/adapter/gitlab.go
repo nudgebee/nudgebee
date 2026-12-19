@@ -482,6 +482,11 @@ func extractGitLabProjectPath(repoURL string, configuredGitLabURL string) (strin
 }
 
 // ApplyRecommendation implements the AccountAdapter interface for GitLab
+// PrecheckApply reports a refusal the adapter can see before anything is recorded.
+func (g *gitlabAdapter) PrecheckApply(ctx AccountAdapterContext, request ApplyRecommendationRequest) error {
+	return precheckPullRequest(ctx, request)
+}
+
 func (g *gitlabAdapter) ApplyRecommendation(ctx AccountAdapterContext, request ApplyRecommendationRequest, existingRecommendations []models.RecommendationResolution, recommendResolutionId string) (ApplyRecommendationResponse, error) {
 	ctx.GetLogger().Info("DEBUG: GitLab adapter ApplyRecommendation called",
 		"category", request.Recommendation.Category,
@@ -493,6 +498,10 @@ func (g *gitlabAdapter) ApplyRecommendation(ctx AccountAdapterContext, request A
 	case request.Recommendation.RuleName == "pod_right_sizing":
 		if request.Resource.Id == "" {
 			return ApplyRecommendationResponse{}, fmt.Errorf("rule is not supported for empty resource id")
+		}
+		request, withheld, err := requestForPullRequest(ctx, request)
+		if err != nil {
+			return ApplyRecommendationResponse{}, err
 		}
 
 		// Get git details from the recommendation
@@ -512,12 +521,16 @@ func (g *gitlabAdapter) ApplyRecommendation(ctx AccountAdapterContext, request A
 			Status:                   RecommendationResolutionStatusInProgress,
 			ResolutionType:           RecommendationResolutionTypePullRequest,
 			ResolutionTypeRefrenceId: "",
-			StatusMessage:            string(models.RecommendationResolutionStatusInProgress),
+			StatusMessage:            withheldMessage(withheld, string(models.RecommendationResolutionStatusInProgress)),
+			Withheld:                 withheld,
 		}, nil
 
 	case request.Recommendation.Category == "RightSizing" && request.Recommendation.RuleName == "replica_right_sizing":
 		if request.Resource.Id == "" {
 			return ApplyRecommendationResponse{}, fmt.Errorf("rule is not supported for empty resource id")
+		}
+		if err := refusePullRequestReplicaWrite(ctx, request); err != nil {
+			return ApplyRecommendationResponse{}, err
 		}
 
 		// Get git details from the recommendation

@@ -55,6 +55,10 @@ def _float_env(name: str, default: float) -> float:
 class DBConfig:
     """Database configuration."""
 
+    # Names this service's Postgres connections in pg_stat_activity so connection
+    # use can be attributed per service; libpq reads PGAPPNAME. A value already set,
+    # or an application_name in the URL, wins.
+    os.environ.setdefault("PGAPPNAME", "rag-server")
     url = os.environ.get("APP_DATABASE_URL", "")
     if not url:
         raise ValueError("APP_DATABASE_URL environment variable not set")
@@ -210,10 +214,28 @@ class Config:
     # Clamped: a negative value makes threading.Semaphore raise at import and the
     # server never starts, and 0 blocks every rerank forever.
     reranker_max_concurrency = max(1, int(os.environ.get("RAG_RERANKER_MAX_CONCURRENCY", 1)))
+    # How long a rerank waits for an inference slot before giving up. Without a
+    # limit one stuck pass blocked every later request, and a caller that had
+    # already gone away kept its place in the queue.
+    reranker_slot_wait_seconds = max(1, int(os.environ.get("RAG_RERANKER_SLOT_WAIT_SECONDS", 60)))
+    # How long one module's document load may run in the daily all-modules
+    # refresh. The loaders have no deadline of their own, and the refresh holds
+    # the all-modules lock until they return, so a single hang left every later
+    # refresh reporting "already running".
+    load_module_timeout_seconds = max(60, int(os.environ.get("RAG_LOAD_MODULE_TIMEOUT_SECONDS", 1800)))
     # Pairs per forward pass. Caps peak activation memory independently of how
     # many documents retrieval hands over. Clamped for the same reason: 0 raises
     # inside the batching loop and a negative value scores nothing at all.
     reranker_batch_size = max(1, int(os.environ.get("RAG_RERANKER_BATCH_SIZE", 4)))
+    # A restart partway through the daily refresh used to leave the knowledge
+    # bases it had not reached stale until the next day: collections existed, so
+    # the startup load skipped. A pod now catches up when an integration-backed
+    # KB has missed a refresh cycle by this much.
+    kb_catchup_window_hours = max(1, int(os.environ.get("RAG_KB_CATCHUP_WINDOW_HOURS", 24)))
+    # Least time between catch-up attempts. The guard against a crash loop: a pod
+    # that dies mid-load records the attempt before starting, so the next one
+    # waits this long instead of reloading on every restart.
+    kb_catchup_backoff_minutes = max(1, int(os.environ.get("RAG_KB_CATCHUP_BACKOFF_MINUTES", 60)))
 
     # Nudgebee Docs
     nudgebee_docs_url = os.environ.get("NUDGEBEE_DOCS_URL", "https://docs.nudgebee.com")

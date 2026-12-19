@@ -107,8 +107,11 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 					}, nil
 				}
 
+				// A built-in account/namespace role reads its accounts PLUS the
+				// accounts the caller's grants for this table's module are bound to:
+				// account_admin on A and a grant bound to B reads both (#43860).
 				if slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_ACCOUNT_ADMIN_ROLE) || slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_ACCOUNT_READ_ADMIN_ROLE) {
-					accountIds := context.GetSecurityContext().ListAccountIds()
+					accountIds := context.GetSecurityContext().ListAccountIdsWithGrants(tableDef.PermissionModule)
 					if tableDef.AccountScope != nil {
 						accountScope = tableAccountScope(tableDef, accountIds)
 					} else {
@@ -116,7 +119,7 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 					}
 					accountScope = withExtraAccountScope(accountScope, tableDef, accountIds, context.GetSecurityContext().GetUserId())
 				} else if slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_K8S_NAMESPACE_ADMIN_ROLE) || slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_K8S_NAMESPACE_READ_ADMIN_ROLE) {
-					accountIds := context.GetSecurityContext().ListAccountIds()
+					accountIds := context.GetSecurityContext().ListAccountIdsWithGrants(tableDef.PermissionModule)
 					if tableDef.AccountScope != nil {
 						accountScope = tableAccountScope(tableDef, accountIds)
 					} else {
@@ -124,7 +127,10 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 					}
 					accountScope = withExtraAccountScope(accountScope, tableDef, accountIds, context.GetSecurityContext().GetUserId())
 
-					queryWithNamespace, queryResponse, err := updateQueryWithNamespace(context, tableDef, query, context, startTime, accountIdColumnName, accountIds)
+					// The namespace filter binds only the role's accounts: a grant
+					// bound to an account covers all of it.
+					boundAccountIds := context.GetSecurityContext().ScopedAccountIdsForModule(tableDef.PermissionModule)
+					queryWithNamespace, queryResponse, err := updateQueryWithNamespace(context, tableDef, query, context, startTime, accountIdColumnName, context.GetSecurityContext().ListAccountIds(), boundAccountIds)
 					if err != nil {
 						return queryResponse, err
 					}
@@ -185,7 +191,7 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 			queryArgs = append(queryArgs, tableDef.Source)
 
 			if slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_K8S_NAMESPACE_ADMIN_ROLE) || slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_K8S_NAMESPACE_READ_ADMIN_ROLE) {
-				queryWithNamespace, queryResponse, err := updateQueryWithNamespace(context, tableDef, query, context, startTime, accountIdColumnName, []string{accountIdStr})
+				queryWithNamespace, queryResponse, err := agentWarehouseNamespaceQuery(context, tableDef, query, startTime, accountIdStr)
 				if err != nil {
 					return queryResponse, err
 				}
@@ -280,6 +286,9 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 	hasMore := len(rowsMap) > effectiveLimit
 	if hasMore {
 		rowsMap = rowsMap[:effectiveLimit]
+	}
+	if tableDef.PostProcessRows != nil && len(rowsMap) > 0 {
+		tableDef.PostProcessRows(context, rowsMap)
 	}
 	if tableDef.TransformRows != nil {
 		rowsMap = tableDef.TransformRows(context, rowsMap)
@@ -500,10 +509,28 @@ func accountScopeClause(accountIdColumnName string, accountIds []string, tenantW
 	}
 }
 
-func updateQueryWithNamespace(ctx *security.RequestContext, tableDef TableDefinition, query QueryRequest, context *security.RequestContext, startTime time.Time, accountIdColumnName string, accountIds []string) (QueryRequest, QueryResponse, error) {
+// agentWarehouseNamespaceQuery is updateQueryWithNamespace for an
+// agent-warehouse read of accountId. ExecuteQuery has already taken the
+// account_id filter out of that query (the agent's source has no account
+// column), so the bound-grant exemption is decided here, from accountId, and
+// the filter is on namespaces alone: there is no account column to OR with.
+func agentWarehouseNamespaceQuery(ctx *security.RequestContext, tableDef TableDefinition, query QueryRequest, startTime time.Time, accountId string) (QueryRequest, QueryResponse, error) {
+	if slices.Contains(ctx.GetSecurityContext().ScopedAccountIdsForModule(tableDef.PermissionModule), accountId) {
+		return query, QueryResponse{}, nil
+	}
+	return updateQueryWithNamespace(ctx, tableDef, query, ctx, startTime, tableDef.AccountIdColumnName, []string{accountId}, nil)
+}
+
+// updateQueryWithNamespace restricts a namespace-role reader to the namespaces
+// they hold on accountIds. Rows of boundAccountIds — accounts a grant for the
+// table's module is bound to — are exempt: the grant covers the whole account.
+func updateQueryWithNamespace(ctx *security.RequestContext, tableDef TableDefinition, query QueryRequest, context *security.RequestContext, startTime time.Time, accountIdColumnName string, accountIds []string, boundAccountIds []string) (QueryRequest, QueryResponse, error) {
 	namespaceColumn := tableDef.NamespaceColumnName
 	if namespaceColumn != "" {
 		accountId := getAccountIdFromQuery(ctx, query, accountIdColumnName)
+		if accountId != "" && slices.Contains(boundAccountIds, accountId) {
+			return query, QueryResponse{}, nil
+		}
 		accountsToCheck := accountIds
 		if accountId != "" {
 			accountsToCheck = []string{accountId}
@@ -522,7 +549,11 @@ func updateQueryWithNamespace(ctx *security.RequestContext, tableDef TableDefini
 			namespacesToFilter = append(namespacesToFilter, namespaces...)
 		}
 
-		query.Where.And = append(query.Where.And, scopedInClause(namespaceColumn, namespacesToFilter))
+		namespaceClause := scopedInClause(namespaceColumn, namespacesToFilter)
+		if len(boundAccountIds) > 0 {
+			namespaceClause = QueryWhereClause{Or: []QueryWhereClause{namespaceClause, scopedInClause(accountIdColumnName, boundAccountIds)}}
+		}
+		query.Where.And = append(query.Where.And, namespaceClause)
 	}
 	return query, QueryResponse{}, nil
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"nudgebee/services/cloud"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/ownership"
 	"nudgebee/services/security"
@@ -153,7 +154,7 @@ func buildSpendContext(dbms *database.DatabaseManager, anomaly *Anomaly, account
 	linkedErr := dbms.Db.Select(&c.LinkedClusters, `
 		SELECT k.id::text AS id, COALESCE(NULLIF(k.account_name, ''), k.id::text) AS name
 		FROM cloud_accounts c
-		JOIN cloud_account_attrs a ON a.name = 'k8s_provider_account_number' AND a.value = c.account_number
+		JOIN cloud_account_attrs a ON a.name = 'k8s_provider_account_number' AND `+cloud.K8sProviderAccountMatchSQL("c", "a.value")+`
 		JOIN cloud_accounts k ON k.id = a.cloud_account_id AND k.tenant = c.tenant
 		WHERE c.id = $1 AND COALESCE(c.account_number, '') <> ''
 		ORDER BY 2

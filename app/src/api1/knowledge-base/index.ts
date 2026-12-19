@@ -1094,6 +1094,77 @@ const apiKnowledgeBase = {
   },
 
   /**
+   * Start reviewing one document as an SOP. The review is one model call that can
+   * take minutes, so it runs in the background: this returns its state at once
+   * ({ status: 'running' }), and getKBDocumentPlan returns the automation plan
+   * (the steps, the capability for each, who has to act, coverage) when it is done.
+   */
+  generateKBDocumentPlan: async (accountId: string, kbId: string, documentId: string) => {
+    const GENERATE_KB_DOCUMENT_PLAN = `
+      mutation GenerateKBDocumentPlan($request: GetKBDocumentRequest!) {
+        ai_generate_kb_document_plan(request: $request) {
+          data
+          errors {
+            message
+          }
+        }
+      }
+    `;
+    try {
+      if (accountId === 'demo') {
+        return { data: null, errors: [{ message: 'Demo account does not have access.' }] };
+      }
+      const response = await queryGraphQL(GENERATE_KB_DOCUMENT_PLAN, 'GenerateKBDocumentPlan', {
+        request: { account_id: accountId, kb_id: kbId, document_id: documentId },
+      });
+      const result = response?.data?.data?.ai_generate_kb_document_plan;
+      if (result?.errors?.length) {
+        return { data: null, errors: result.errors };
+      }
+      if (result?.data) {
+        return { data: result.data, errors: [] };
+      }
+      return { data: null, errors: [{ message: extractErrorMessage(response, 'Failed to review the document') }] };
+    } catch (error) {
+      console.error('Error reviewing KB document:', error);
+      return { data: null, errors: [{ message: 'An error occurred while reviewing the document' }] };
+    }
+  },
+
+  /**
+   * Read the state of a document's latest review, which runs in the background after
+   * generateKBDocumentPlan starts it: { status: 'running' | 'done' | 'failed' | 'none', plan?, error? }.
+   */
+  getKBDocumentPlan: async (accountId: string, kbId: string, documentId: string) => {
+    const GET_KB_DOCUMENT_PLAN = `
+      query GetKBDocumentPlan($request: GetKBDocumentRequest!) {
+        ai_get_kb_document_plan(request: $request) {
+          data
+          errors {
+            message
+          }
+        }
+      }
+    `;
+    try {
+      const response = await queryGraphQL(GET_KB_DOCUMENT_PLAN, 'GetKBDocumentPlan', {
+        request: { account_id: accountId, kb_id: kbId, document_id: documentId },
+      });
+      const result = response?.data?.data?.ai_get_kb_document_plan;
+      if (result?.errors?.length) {
+        return { data: null, errors: result.errors };
+      }
+      if (result?.data) {
+        return { data: result.data, errors: [] };
+      }
+      return { data: null, errors: [{ message: extractErrorMessage(response, 'Failed to check the review') }] };
+    } catch (error) {
+      console.error('Error checking KB document review:', error);
+      return { data: null, errors: [{ message: 'An error occurred while checking the review' }] };
+    }
+  },
+
+  /**
    * Run the real KB pre-step retrieval for a question without asking an agent
    * anything. Returns each retrieved document ranked, with whether it would
    * actually reach the prompt.

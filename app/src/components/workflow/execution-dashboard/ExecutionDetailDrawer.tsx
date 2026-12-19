@@ -65,7 +65,7 @@ const ExecutionDetailDrawer: React.FC<ExecutionDetailDrawerProps> = ({ execution
   // valid builder URL, and a dry-run/inline id has no builder page at all — so
   // offer the button only when it would actually land somewhere.
   const fullViewHref =
-    accountId && execution.workflow_id && !nonPersistedAutomationLabel(execution.workflow_id)
+    accountId && execution.workflow_id && execution.workflow_name && !nonPersistedAutomationLabel(execution.workflow_id)
       ? `/automation/${execution.workflow_id}?accountId=${accountId}&executionId=${execution.id}#executions`
       : '';
 

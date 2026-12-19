@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestResolveNotificationSessionId guards the fix for the empty-conversation_id
@@ -129,4 +130,33 @@ func TestWithRemediationApproval(t *testing.T) {
 	withRemediationApproval(ctx, NBAgentRequest{}, FollowupRequest{FollowupType: FollowupTypeToolConfirmation, ConfirmationKey: "run_step:pv:1:apply"}, data)
 	assert.Equal(t, map[string]any{"question": "q", "followupType": string(FollowupTypeToolConfirmation),
 		"confirmationKey": "run_step:pv:1:apply", "remediation": map[string]any{"recheck": true}}, data)
+}
+
+// AfterAnswerSaved runs once for a completed turn and for no other outcome, and a panicking hook never reaches the
+// turn.
+func TestRunAfterAnswerSaved(t *testing.T) {
+	original := AfterAnswerSaved
+	t.Cleanup(func() { AfterAnswerSaved = original })
+	ctx := security.NewRequestContextForSuperAdmin()
+	request := NBAgentRequest{MessageId: "message-1", ConversationId: "conversation-1"}
+
+	AfterAnswerSaved = nil
+	assert.NotPanics(t, func() { runAfterAnswerSaved(ctx, request, ConversationStatusCompleted) })
+
+	var announced []NBAgentRequest
+	AfterAnswerSaved = func(_ *security.RequestContext, r NBAgentRequest) { announced = append(announced, r) }
+	for _, status := range []ConversationStatus{
+		ConversationStatusFailed, ConversationStatusWaiting, ConversationStatusWaitingForClientTool,
+		ConversationStatusTerminated, ConversationStatusKilled, ConversationStatusInProgress,
+	} {
+		runAfterAnswerSaved(ctx, request, status)
+	}
+	assert.Empty(t, announced, "only a completed turn is announced")
+
+	runAfterAnswerSaved(ctx, request, ConversationStatusCompleted)
+	require.Len(t, announced, 1)
+	assert.Equal(t, request, announced[0])
+
+	AfterAnswerSaved = func(*security.RequestContext, NBAgentRequest) { panic("hook bug") }
+	assert.NotPanics(t, func() { runAfterAnswerSaved(ctx, request, ConversationStatusCompleted) })
 }

@@ -25,6 +25,14 @@ interface McpWriteToolsFieldProps {
   accountId?: string;
   /** Field label shown above the picker. */
   label?: React.ReactNode;
+  /** Receives the server's tools once listed, with whether it marks each read-only. */
+  onToolsLoaded?: (tools: McpDiscoveredTool[]) => void;
+}
+
+export interface McpDiscoveredTool {
+  name: string;
+  /** The server's annotations.readOnlyHint for the tool. */
+  readOnlyHint: boolean;
 }
 
 export const parseToolNames = (value: string): string[] =>
@@ -44,6 +52,7 @@ export default function McpWriteToolsField({
   integrationId,
   accountId,
   label = 'Tools that need approval',
+  onToolsLoaded,
 }: McpWriteToolsFieldProps) {
   const selected = React.useMemo(() => parseToolNames(value), [value]);
   const [discovered, setDiscovered] = React.useState<string[]>([]);
@@ -57,10 +66,11 @@ export default function McpWriteToolsField({
       .listTools({ accountId })
       .then((res: any) => {
         const tools: any[] = res?.data?.data?.ai_list_tools?.data ?? [];
-        const names = tools
-          .filter((tool) => tool?.config?.integration_id === integrationId && tool?.config?.mcp_tool_name)
-          .map((tool) => String(tool.config.mcp_tool_name));
-        if (!cancelled) setDiscovered(Array.from(new Set(names)).sort());
+        const own = tools.filter((tool) => tool?.config?.integration_id === integrationId && tool?.config?.mcp_tool_name);
+        const names = own.map((tool) => String(tool.config.mcp_tool_name));
+        if (cancelled) return;
+        setDiscovered(Array.from(new Set(names)).sort());
+        onToolsLoaded?.(own.map((tool) => ({ name: String(tool.config.mcp_tool_name), readOnlyHint: tool.config.read_only_hint === true })));
       })
       .catch(() => {
         if (!cancelled) setDiscovered([]);

@@ -39,12 +39,16 @@ import CustomTable from '@shared/tables/CustomTable';
 import { Button as DsButton } from '@ui/Button';
 import { DropdownMenu as DsDropdownMenu } from '@ui/DropdownMenu';
 import { ScanRefreshButton } from './ScanRefreshButton';
+import RightsizingScanStatus from './RightsizingScanStatus';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import FilterDropdown from '@ui/FilterDropdown';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
 import ConfirmationNumberOutlinedIcon from '@mui/icons-material/ConfirmationNumberOutlined';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import { FixInProgressChip } from '@components/optimise-new/FixInProgressMarker';
+import { loadFixesInProgress } from '@components/optimise-new/fixInProgress';
 
 // Leading provider icon for each cloud-provider group header in the Account filter.
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
@@ -159,7 +163,9 @@ const KubernetesPVCRightSizing = ({ enabledSummary = true, enabledFilters = true
   const { assistantName } = useTenantBranding();
   const kubernetesPvcRightSizingTable = 'kubernetesPvcRightSizingTable';
   const { selectedCluster, allCluster } = useData();
-  const [recommendationStatus, setRecommendationStatus] = useState('Open');
+  // In-progress rows stay listed (marked with the fix that is running), as on the Optimize page.
+  const [recommendationStatus, setRecommendationStatus] = useState(['Open', 'InProgress']);
+  const fixesRef = useRef(new Map());
   const [selectedNamespace, setSelectedNamespace] = useState(router?.query?.namespace || '');
   const [selectedAccountId, setSelectedAccountId] = useState(props?.kubernetes?.id);
   const { openWithContext: openNubiChat } = useNubiGlobalChat();
@@ -176,7 +182,7 @@ const KubernetesPVCRightSizing = ({ enabledSummary = true, enabledFilters = true
         category: 'RightSizing',
         ruleName: 'pv_rightsize',
         namespace: selectedNamespace || undefined,
-        status: recommendationStatus ? [recommendationStatus] : undefined,
+        status: recommendationStatus.length > 0 ? recommendationStatus : undefined,
         format: exportFormat,
       });
 
@@ -210,6 +216,7 @@ const KubernetesPVCRightSizing = ({ enabledSummary = true, enabledFilters = true
   const [kubernetesAbandonedWorkloads, setKubernetesAbandonedWorkloads] = useState([]);
   const [kubernetesAbandonedWorkloadsCount, setKubernetesAbandonedWorkloadsCount] = useState(0);
   const [lastRefreshed, setLastRefreshed] = useState(null);
+  const scanStatusRef = useRef(null);
   const [totalRecommendationsCount, setTotalRecommendationsCount] = useState(0);
   const [totalEstimatedSavings, setTotalEstimatedSavings] = useState(0);
   const [isTicketCreateFormOpen, setIsTicketCreateFormOpen] = useState(false);
@@ -318,7 +325,8 @@ const KubernetesPVCRightSizing = ({ enabledSummary = true, enabledFilters = true
           onClick={(e) => e.stopPropagation()}
           sx={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 'var(--ds-space-1)' }}
         >
-          {hasWriteAccess(item.account_id || selectedAccountId) && (
+          {fixesRef.current.has(item.id) && <FixInProgressChip fix={fixesRef.current.get(item.id)} id={`pvc-rs-fix-in-progress-${item.id}`} />}
+          {!fixesRef.current.has(item.id) && hasWriteAccess(item.account_id || selectedAccountId) && (
             <DsButton
               tone='secondary'
               size='xs'
@@ -413,14 +421,15 @@ const KubernetesPVCRightSizing = ({ enabledSummary = true, enabledFilters = true
         category: 'RightSizing',
         ruleName: 'pv_rightsize',
         resourceNamespace: selectedNamespace,
-        status: recommendationStatus ? [recommendationStatus] : [],
+        status: recommendationStatus,
         limit: rowsPerPage,
         offset: page * rowsPerPage,
         fetchTicket: true,
       })
-      .then((res) => {
-        setLoading(false);
+      .then(async (res) => {
         const rawItems = res?.data?.recommendation || [];
+        fixesRef.current = await loadFixesInProgress(rawItems);
+        setLoading(false);
         rawPVCRef.current = rawItems;
         setLastRefreshed(latestUpdatedAt(rawItems));
         setKubernetesAbandonedWorkloadsCount(res?.data?.recommendation_aggregate?.aggregate?.count || 0);
@@ -613,7 +622,23 @@ const KubernetesPVCRightSizing = ({ enabledSummary = true, enabledFilters = true
           actions={
             <>
               {!isOptimisePage && (
-                <ScanRefreshButton accountId={selectedAccountId} jobName='volume_analyzer' idPrefix='pvc' lastRefreshed={lastRefreshed} />
+                <ScanRefreshButton
+                  accountId={selectedAccountId}
+                  jobName='volume_analyzer'
+                  idPrefix='pvc'
+                  beforeQueue={() => scanStatusRef.current?.beforeQueue()}
+                  onQueued={() => scanStatusRef.current?.queued()}
+                />
+              )}
+              {!isOptimisePage && (
+                <RightsizingScanStatus
+                  ref={scanStatusRef}
+                  accountId={selectedAccountId}
+                  kind='volume'
+                  idPrefix='pvc'
+                  fallbackLastScan={lastRefreshed}
+                  onFinished={listPVCRightSizingRecommendations}
+                />
               )}
               <DsDropdownMenu
                 align='end'
@@ -633,6 +658,7 @@ const KubernetesPVCRightSizing = ({ enabledSummary = true, enabledFilters = true
                   />
                 }
               />
+              {!isOptimisePage && <RefreshButton id='pvc-refresh' onRefresh={listPVCRightSizingRecommendations} loading={loading} />}
             </>
           }
         >
@@ -660,14 +686,11 @@ const KubernetesPVCRightSizing = ({ enabledSummary = true, enabledFilters = true
               <FilterDropdown
                 id='pvc-filter-status'
                 label='Status'
+                multiple
                 options={RECOMMENDATION_STATUS.map((s) => ({ label: s === 'InProgress' ? 'In Progress' : s, value: s }))}
-                value={
-                  recommendationStatus
-                    ? { label: recommendationStatus === 'InProgress' ? 'In Progress' : recommendationStatus, value: recommendationStatus }
-                    : null
-                }
-                onSelect={(_e, item) => {
-                  setRecommendationStatus(item?.value || '');
+                value={recommendationStatus.map((s) => ({ label: s === 'InProgress' ? 'In Progress' : s, value: s }))}
+                onSelect={(_e, items) => {
+                  setRecommendationStatus((Array.isArray(items) ? items : []).map((it) => it.value));
                   setPage(0);
                 }}
               />

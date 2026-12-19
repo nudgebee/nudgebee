@@ -143,7 +143,7 @@ jest.mock('@components/tickets/TicketCreatePopupForm', () => ({
       <div data-testid='ticket-modal'>
         <div data-testid='ticket-subject'>{ticketData.subject}</div>
         <div data-testid='ticket-desc'>{ticketData.description}</div>
-        <button data-testid='ticket-success' onClick={onSuccess}>
+        <button data-testid='ticket-success' onClick={() => onSuccess({ ticketId: 'T-NEW', url: 'https://t/new' })}>
           Success
         </button>
         <button data-testid='ticket-failure' onClick={() => onFailure('Bad')}>
@@ -275,8 +275,9 @@ const sampleRecommendations = [
   },
 ];
 
+// Copied per call: the component writes new tickets into this array.
 const mockRecResponse = (items = sampleRecommendations) => ({
-  data: { recommendation: items, recommendation_aggregate: { aggregate: { count: items.length } } },
+  data: { recommendation: [...items], recommendation_aggregate: { aggregate: { count: items.length } } },
 });
 
 describe('KubernetesBestPractices (integration)', () => {
@@ -386,7 +387,7 @@ describe('KubernetesBestPractices (integration)', () => {
     expect(screen.getByTestId('ticket-desc').textContent).toMatch(/\*\*Severity\*\*: critical/);
   });
 
-  it('refetches list after ticket success', async () => {
+  it('shows the new ticket on its row after ticket success, without refetching', async () => {
     render(<KubernetesBestPractices kubernetes={{ id: 'acc-1' }} />);
     await waitFor(() => expect(screen.getByTestId('menu-Create ticket-r-1')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('menu-Create ticket-r-1'));
@@ -394,7 +395,9 @@ describe('KubernetesBestPractices (integration)', () => {
 
     fireEvent.click(screen.getByTestId('ticket-success'));
 
-    await waitFor(() => expect(recommendationApi.getK8sRecommendation).toHaveBeenCalled());
+    expect(await screen.findByText('T-NEW')).toBeInTheDocument();
+    expect(screen.getByTestId('menu-Ticket: T-NEW-r-1')).toBeDisabled();
+    expect(recommendationApi.getK8sRecommendation).not.toHaveBeenCalled();
   });
 
   it('shows snackbar error on ticket failure', async () => {

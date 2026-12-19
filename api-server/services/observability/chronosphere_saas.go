@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/url"
 	"nudgebee/services/common"
@@ -96,7 +95,7 @@ func (s *ChronosphereMetricSaasSource) FetchMetricsLabels(ctx *security.RequestC
 		ctx.GetLogger().Error("Failed to get chronosphere metrics list", "resp", resp)
 		return nil, fmt.Errorf("failed to get chronosphere metrics list, status code: %d", resp.StatusCode)
 	}
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readProviderBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
@@ -211,7 +210,7 @@ func (s *ChronosphereMetricSaasSource) FetchMetricLabelValues(ctx *security.Requ
 		ctx.GetLogger().Error("Failed to get chronosphere metrics list", "resp", resp)
 		return nil, fmt.Errorf("failed to get chronosphere metrics list, status code: %d", resp.StatusCode)
 	}
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readProviderBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
@@ -255,7 +254,7 @@ func (s *ChronosphereMetricSaasSource) FetchMetricList(ctx *security.RequestCont
 		ctx.GetLogger().Error("Failed to get chronosphere metrics list", "resp", resp)
 		return nil, fmt.Errorf("failed to get chronosphere metrics list, status code: %d", resp.StatusCode)
 	}
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readProviderBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
@@ -331,7 +330,7 @@ func (s *ChronosphereMetricSaasSource) FetchMetricsQuery(
 			return OutputMetricQuery{}, fmt.Errorf("failed to execute chronosphere query %q: %w", queryExpr, err)
 		}
 
-		bodyBytes, err := io.ReadAll(resp.Body)
+		bodyBytes, err := readProviderBody(resp.Body)
 		_ = resp.Body.Close()
 		if err != nil {
 			return OutputMetricQuery{}, fmt.Errorf("failed to read response body: %w", err)
@@ -1225,7 +1224,7 @@ func (c *ChronosphereTraceSaasSource) executeChronosphereChunk(sc *security.Requ
 		sc.GetLogger().Error("Failed to get chronosphere metrics list", "resp", resp)
 		return nil, fmt.Errorf("failed to get chronosphere metrics list, status code: %d", resp.StatusCode)
 	}
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readProviderBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}

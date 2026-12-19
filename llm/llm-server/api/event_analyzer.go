@@ -13,6 +13,7 @@ import (
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/events"
+	"nudgebee/llm/knowledge"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/prompts"
 	"nudgebee/llm/security"
@@ -25,6 +26,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -309,6 +311,17 @@ func handleAnalysisApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter) 
 	groupV2.POST("/event", func(c *gin.Context) {
 		common.MetricsApiRequestsTotal("event_analyzer")
 		processEventAnalysis(c, tracer, meter)
+	})
+
+	// Similar past incidents below a completed report (#42424): get reads the stored search, generate starts one.
+	groupV2.POST("/event/similar-incidents", func(c *gin.Context) {
+		common.MetricsApiRequestsTotal("similar_incidents_get")
+		serveSimilarIncidents(c, tracer, meter, HandleGetSimilarIncidentsApi)
+	})
+
+	groupV2.POST("/event/similar-incidents/generate", func(c *gin.Context) {
+		common.MetricsApiRequestsTotal("similar_incidents_generate")
+		serveSimilarIncidents(c, tracer, meter, HandleGenerateSimilarIncidentsApi)
 	})
 
 	groupV2.POST("/remediation/generate", func(c *gin.Context) {
@@ -733,6 +746,12 @@ func executeEventInvestigation(ctx *security.RequestContext, request EventAnalys
 	if eventInfo.Fingerprint == "" {
 		ctx.GetLogger().Warn("analyzer: event fingerprint is empty, using event_id as fingerprint", "event_id", request.EventId)
 		eventInfo.Fingerprint = request.EventId
+	}
+
+	if answerHiddenSessions(c, ctx.GetSecurityContext(), request.AccountId, []string{events.SessionIdPrefixEvent + eventInfo.Fingerprint}, func() {
+		c.JSON(404, BuildApiResponse(nil, []error{common.Error{Message: fmt.Errorf("%w - %s", events.ErrEventNotFound, request.EventId).Error()}}))
+	}) {
+		return
 	}
 
 	forcedFresh := !request.Regenerate && shouldForceFreshAnalysis(ctx, eventAnalysisRepo, request.EventId, request.AccountId)
@@ -1421,6 +1440,54 @@ func getAgentResponseFromConversation(ctx *security.RequestContext, sessionId st
 	return latestAgentGenerationResponse(messagesForEvent(messagesOfRun(messages, run), eventId), agentName)
 }
 
+// followedProceduresFromConversation names the procedures the stored investigation for this
+// event loaded, for a report built from a reused or recovered investigation that has no run
+// of its own to ask. It reads the same message getAgentResponseFromConversation returns.
+func followedProceduresFromConversation(ctx *security.RequestContext, sessionId, accountId, agentName, eventId string, run events.EventRun) []string {
+	dao := core.GetConversationDao()
+	if dao == nil {
+		return nil
+	}
+	conv, err := dao.GetConversationBySession(accountId, sessionId)
+	if err != nil || conv.ID == uuid.Nil {
+		return nil
+	}
+	messages, err := dao.ListConversationMessages("", "", conv.ID.String(), false)
+	if err != nil {
+		return nil
+	}
+	msg, ok := latestAgentGenerationMessage(messagesForEvent(messagesOfRun(messages, run), eventId), agentName)
+	if !ok {
+		return nil
+	}
+	titles, err := core.ListFollowedProcedures(accountId, conv.ID.String(), msg.ID.String())
+	if err != nil {
+		ctx.GetLogger().Warn("analyzer: unable to list followed procedures", "error", err, "session_id", sessionId)
+		return nil
+	}
+	return titles
+}
+
+// reusedInvestigationSource is the event, and its run, whose messages hold a reused investigation.
+// GetEventAnalysis falls back to the fingerprint's latest row, so the report can come from an earlier
+// firing; that firing's messages quote its own id and carry its own run, and looking them up by this
+// event's id and run finds nothing. runOf is called only with the remediation loop on (run set); when
+// it fails or finds no run (an empty run would read the whole conversation), ok is false and the
+// report gets no footer rather than one read from the wrong turn.
+func reusedInvestigationSource(eventId string, run events.EventRun, reportEventId string, runOf func(eventId string) (events.EventRun, error)) (string, events.EventRun, bool) {
+	if reportEventId == "" || reportEventId == eventId {
+		return eventId, run, true
+	}
+	if run.Id == "" {
+		return reportEventId, events.EventRun{}, true
+	}
+	reportRun, err := runOf(reportEventId)
+	if err != nil || reportRun.Id == "" {
+		return "", events.EventRun{}, false
+	}
+	return reportEventId, reportRun, true
+}
+
 // messagesForEvent drops the messages written before this event's run began.
 // The event-analysis conversation is shared by every firing of a fingerprint,
 // and each stage row is marked IN_PROGRESS before its agent runs, which makes
@@ -1454,6 +1521,12 @@ func messagesForEvent(messages []core.ConversationMessage, eventId string) []cor
 // first — that is how event a1ffed9c stored "yes" as its whole investigation and
 // synthesised a "root cause undetermined" report on top of a completed RCA.
 func latestAgentGenerationResponse(messages []core.ConversationMessage, agentName string) (string, bool) {
+	msg, ok := latestAgentGenerationMessage(messages, agentName)
+	return msg.Response, ok
+}
+
+// latestAgentGenerationMessage is latestAgentGenerationResponse returning the whole message.
+func latestAgentGenerationMessage(messages []core.ConversationMessage, agentName string) (core.ConversationMessage, bool) {
 	for i := len(messages) - 1; i >= 0; i-- {
 		msg := messages[i]
 		if msg.MessageType != string(core.MessageTypeGeneration) {
@@ -1463,11 +1536,11 @@ func latestAgentGenerationResponse(messages []core.ConversationMessage, agentNam
 			continue
 		}
 		if msg.Status != core.ConversationStatusCompleted || strings.TrimSpace(msg.Response) == "" {
-			return "", false
+			return core.ConversationMessage{}, false
 		}
-		return msg.Response, true
+		return msg, true
 	}
-	return "", false
+	return core.ConversationMessage{}, false
 }
 
 // shouldRecoverStageFromConversation limits conversation-history recovery to
@@ -1909,6 +1982,13 @@ func buildInvestigationEvidenceContext(ev events.InvestigateData) string {
 	if breakdown := renderLogPatternBreakdown(ev); breakdown != "" {
 		b.WriteString("### Error Patterns Against Normal\n")
 		b.WriteString(breakdown)
+		b.WriteString("\n")
+	}
+
+	// 1c. CPUThrottlingHigh / PodMemoryReachingLimit: the alert's daily trend.
+	if trend := renderAlertTrendCards(ev); trend != "" {
+		b.WriteString("### Alert Trend\n")
+		b.WriteString(trend)
 		b.WriteString("\n")
 	}
 
@@ -2584,7 +2664,7 @@ func generateEventAnalysisPrompt(ctx *security.RequestContext, event events.Even
 	// Arg order must match the %s placeholders in event_investigation.txt:
 	// id, definition, title, description, labels, time, window start, window
 	// end, source, summary.
-	eventAnalsysisPrompt := prompts.GetPrompt(ctx.GetContext(), prompts.PromptEventInvestigation, request.AccountId, request.EventId, eventDefinition, event.Title, event.Description, sanitizeEventLabelsForPrompt(ctx, event.Labels, request.EventId, pending), common.FormatPresentationTime(event.UpdatedAt), windowStart, windowEnd, event.Source, response.Summary)
+	eventAnalsysisPrompt := prompts.GetPromptWithRunbookSteps(ctx.GetContext(), prompts.PromptEventInvestigation, request.AccountId, knowledge.RunbookStepsEnabled(ctx.GetLogger(), ctx.GetSecurityContext().GetTenantId(), request.AccountId), request.EventId, eventDefinition, event.Title, event.Description, sanitizeEventLabelsForPrompt(ctx, event.Labels, request.EventId, pending), common.FormatPresentationTime(event.UpdatedAt), windowStart, windowEnd, event.Source, response.Summary)
 
 	// Add account context (cloud provider) to help the LLM tailor its output
 	if cloudProvider := agents.GetCloudProviderForAccount(request.AccountId); cloudProvider != "" {
@@ -2658,8 +2738,6 @@ func generateEventAnalysisPrompt(ctx *security.RequestContext, event events.Even
 	} else {
 		eventAnalsysisPrompt = eventAnalsysisPrompt + buildRelatedAlertsUnavailableBlock()
 	}
-
-	eventAnalsysisPrompt = eventAnalsysisPrompt + buildConfirmingCheckBlock(capNamespace, capWorkload)
 
 	accountPrompt, _, _ := core.AgentAdditionalInstructionsAndToolsAndConfigs(ctx, request.AccountId, "event_log_analysis")
 	debugAnalysisEnabled := true
@@ -2815,6 +2893,17 @@ func appendRunbookReference(detailed string, ref *tools.RunbookRef) string {
 	return strings.TrimRight(detailed, "\n") + "\n\n---\n\n**📖 Runbook reference" + src + ":** [" + label + "](" + ref.URL + ")\n"
 }
 
+// appendFollowedProcedures names the knowledge-base procedures (SOPs, runbooks)
+// the investigation loaded, from what the run recorded rather than from the
+// model's own prose, so the answer names them even when the model forgets.
+// No-op when none was loaded.
+func appendFollowedProcedures(detailed string, titles []string) string {
+	if len(titles) == 0 {
+		return detailed
+	}
+	return strings.TrimRight(detailed, "\n") + "\n\n**📖 Runbook followed:** " + strings.Join(titles, ", ") + "\n"
+}
+
 // buildEventSummaryQuery is the step-1 prompt of the automatic analysis pipeline.
 //
 // It is framed as an on-call brief on purpose. Step 1 is the only stage that runs
@@ -2845,13 +2934,18 @@ func investigationConversationTitle(eventId string) string {
 // conversation is the alert's one conversation (its plans, approvals and runs too), so it is never deleted: the
 // run's own messages are told apart by its run id (stage recovery), and the title names the event now investigated
 // so the Investigations tab lists it. Only a flag read as off deletes: when the flag cannot be read nothing is
-// changed, and false says the run must not start now (it is retried, as a stuck analysis is).
+// changed, and false says the run must not start now (it is retried, as a stuck analysis is). A conversation it
+// keeps that has grown past alertConversationRotateAfter is archived instead (rotateAlertConversation).
 func resetInvestigationConversation(ctx *security.RequestContext, request EventAnalysisRequest, session string, conv core.Conversation) bool {
 	deletes := request.Regenerate || conv.ID == uuid.Nil || conv.Status == core.ConversationStatusFailed
 	loopOn, err := events.RemediationLoopRead(request.AccountId)
 	if err != nil {
 		ctx.GetLogger().Warn("analyzer: remediation loop flag not read, the alert's conversation is left as it is", "error", err, "session_id", session)
 		return !deletes || conv.ID == uuid.Nil
+	}
+	if conv.ID != uuid.Nil && (loopOn || !deletes) && rotateAlertConversation(ctx, request.AccountId, request.EventId, session, conv, loopOn) {
+		// The stages create a fresh conversation in session, titled with this event.
+		return true
 	}
 	if loopOn {
 		title := investigationConversationTitle(request.EventId)
@@ -2867,6 +2961,72 @@ func resetInvestigationConversation(ctx *security.RequestContext, request EventA
 			ctx.GetLogger().Error("analyzer: unable to delete conversation", "error", err)
 		}
 	}
+	return true
+}
+
+// alertConversationRotateAfter is how many generation messages (one per stage turn) an alert's conversation
+// holds before the next investigation run archives it and starts a fresh one, so it stops growing with every firing
+// (#44529: 600 runs, and loading them took the app down). The app's first load shows the same window (#44530).
+const alertConversationRotateAfter = 50
+
+// rotateAlertConversation archives the alert's conversation conv (in session, event-<fingerprint>) when it holds
+// more than alertConversationRotateAfter generation messages, and reports whether it did. Archiving renames its
+// session_id to events.SessionIdPrefixEventArchived + <fingerprint> + "-" + <unix ms> in one UPDATE: nothing is
+// deleted or moved, every row stays with its conversation (its cost history too), and renaming it back undoes it.
+// Its stages ran without conversation history and found their messages by run id, so the next run needs nothing
+// from it. It is never archived while a turn runs or waits in it, and with the remediation loop on only when
+// nothing of the alert is open (investigationBlocked) and no plan was proposed in its chat within 24 hours, which
+// the proposal cap counts by session (chatProposalCount). A conversation that already has a turn for eventId is
+// kept: this is a retry of that event's run, whose stages recover what they wrote from it (messagesForEvent). Any
+// read that fails leaves it as it is.
+func rotateAlertConversation(ctx *security.RequestContext, accountId, eventId, session string, conv core.Conversation, loopOn bool) bool {
+	switch conv.Status {
+	case core.ConversationStatusInProgress, core.ConversationStatusWaiting, core.ConversationStatusWaitingForClientTool:
+		return false
+	}
+	fingerprint, ok := events.AlertFingerprintOfSession(session)
+	if !ok || eventId == "" {
+		return false
+	}
+	dbManager, err := common.GetDatabaseManager(common.Metastore)
+	if err != nil {
+		ctx.GetLogger().Warn("analyzer: alert conversation not checked for archiving", "error", err, "session_id", session)
+		return false
+	}
+	if loopOn {
+		reason, err := investigationBlocked(ctx.GetContext(), dbManager.Db, accountId, fingerprint)
+		if err != nil {
+			ctx.GetLogger().Warn("analyzer: alert conversation not archived, its open remediation not read", "error", err, "session_id", session)
+			return false
+		}
+		if reason != "" {
+			return false
+		}
+		proposed, err := chatProposalCount(ctx.GetContext(), dbManager.Db, session, accountId)
+		if err != nil {
+			ctx.GetLogger().Warn("analyzer: alert conversation not archived, its chat proposals not counted", "error", err, "session_id", session)
+			return false
+		}
+		if proposed > 0 {
+			return false
+		}
+	}
+	archived := events.SessionIdPrefixEventArchived + fingerprint + "-" + strconv.FormatInt(time.Now().UnixMilli(), 10)
+	// The status is checked again in the UPDATE: a person's turn may start in the conversation meanwhile.
+	result, err := dbManager.Db.ExecContext(ctx.GetContext(), `UPDATE llm_conversations SET session_id = $2
+		 WHERE id = $1::uuid AND session_id = $3 AND status NOT IN ('IN_PROGRESS', 'WAITING', 'WAITING_FOR_CLIENT_TOOL')
+		   AND EXISTS (SELECT 1 FROM llm_conversation_messages WHERE conversation_id = $1::uuid AND message_type = 'generation' OFFSET $4)
+		   AND NOT EXISTS (SELECT 1 FROM llm_conversation_messages WHERE conversation_id = $1::uuid AND message_type = 'generation' AND strpos(message, $5) > 0)`,
+		conv.ID.String(), archived, session, alertConversationRotateAfter, eventId)
+	if err != nil {
+		ctx.GetLogger().Warn("analyzer: alert conversation not archived", "error", err, "session_id", session)
+		return false
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return false
+	}
+	ctx.GetLogger().Info("analyzer: alert conversation archived, the run starts a fresh one", "session_id", session,
+		"archived_session_id", archived, "conversation_id", conv.ID.String())
 	return true
 }
 
@@ -3091,23 +3251,7 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 	eventFingerprint := eventData.Fingerprint
 	eventAggregationKey := eventData.AggregationKey
 
-	parsedLabels := make(map[string]any)
-	if labelsStr, ok := eventData.Labels.(string); ok {
-		parsedLabels = parseEventLabels(labelsStr)
-	}
-
-	if parsedLabels == nil {
-		parsedLabels = make(map[string]any)
-	}
-
-	if len(parsedLabels) == 0 {
-		parsedLabels["subject"] = eventData.SubjectName
-		parsedLabels["subject_namespace"] = eventData.SubjectNamespace
-		parsedLabels["subject_node"] = eventData.SubjectNode
-		parsedLabels["subject_type"] = eventData.SubjectType
-		parsedLabels["subject_owner"] = eventData.SubjectOwner
-		parsedLabels["aggregation_key"] = eventData.AggregationKey
-	}
+	parsedLabels := eventParsedLabels(eventData)
 
 	// One incident window drives the prompt, the stored-log note and the tools'
 	// default time range, so they cannot disagree about when the incident was.
@@ -3291,7 +3435,7 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 			if directBrief {
 				summaryQuery = buildDirectEventBriefQuery(ctx, request, eventData.Id, parsedLabels)
 			}
-			summaryResp, err := core.HandleConversationSessionRequest(ctx, eventSummaryAgent, request.UserId, request.AccountId, parentConversationId, summaryQuery, core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithTitle(investigationConversationTitle(request.EventId)), core.ConversationSessionRequestWithEnableCritique(false), core.ConversationSessionRequestWithConfig(request.stageConfig(toolcore.NBQueryConfig{Labels: parsedLabels})), core.ConversationSessionRequestWithoutConversationHistory())
+			summaryResp, err := core.HandleConversationSessionRequest(ctx, eventSummaryAgent, request.UserId, request.AccountId, parentConversationId, summaryQuery, core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithTitle(investigationConversationTitle(request.EventId)), core.ConversationSessionRequestWithEnableCritique(false), core.ConversationSessionRequestWithConfig(request.stageConfig(toolcore.NBQueryConfig{Labels: parsedLabels}, "Nubi wrote the alert's brief")), core.ConversationSessionRequestWithoutConversationHistory())
 			if err != nil {
 				if conversationHeld(err, loopOn || flagErr != nil) {
 					ctx.GetLogger().Info("analyzer: summary already in progress via conversation", "session_id", parentConversationId)
@@ -3376,6 +3520,9 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 	// an actionable code change (#37005); it is lifted out of the investigation
 	// text here and drives Step 3.
 	var investigationText string
+	// followedProcedures are the SOPs/runbooks the investigation loaded from the
+	// knowledge base; Step 4 names them in the report.
+	var followedProcedures []string
 	var changePlan *codeChangePlan
 	var criticalLine string
 	existingInvestigation, _ := eventAnalysisRepo.GetEventAnalysis(ctx, request.EventId, eventFingerprint, eventAggregationKey, request.AccountId, events.AnalysisTypeInvestigation)
@@ -3402,6 +3549,20 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 			response.RelatedEventId = existingInvestigation.RelatedEventId
 		}
 		ctx.GetLogger().Info("analyzer: using existing investigation", "event_id", request.EventId)
+		if agentName := agents.GetDebugAgentName(request.AccountId); agentName != "" {
+			if rootcauseAgent, ok := core.GetNBAgent(ctx, agentName, request.AccountId, core.AgentStatusEnabled); ok && rootcauseAgent != nil {
+				sourceEventId, sourceRun, ok := reusedInvestigationSource(request.EventId, request.run, existingInvestigation.RelatedEventId, func(eventId string) (events.EventRun, error) {
+					run, err := events.RunOfEvent(ctx.GetContext(), dbManager.Db, request.AccountId, eventId)
+					if err != nil {
+						ctx.GetLogger().Warn("analyzer: reused investigation's run not read; report has no runbook footer", "error", err, "event_id", request.EventId, "report_event_id", eventId)
+					}
+					return run, err
+				})
+				if ok {
+					followedProcedures = followedProceduresFromConversation(ctx, parentConversationId, request.AccountId, rootcauseAgent.GetName(), sourceEventId, sourceRun)
+				}
+			}
+		}
 	} else {
 		// This run's investigation gets its own row before anything is written
 		// about it, and its pause/failure writes below target that row only.
@@ -3423,6 +3584,10 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 		// recovered from conversation history.
 		var investigationMessageId string
 		var hasInvestigation bool
+		// playbook is the investigation's part in the alert-playbook trial (flagged):
+		// its arm and the playbook it was given. Set only where the agent runs below,
+		// so a recovered investigation neither reads the playbook nor adds to it.
+		var playbook *alertPlaybookRun
 
 		if shouldRecoverStageFromConversation(eventAnalysisRepo, existingInvestigation, request.Regenerate) {
 			investigationResponse, hasInvestigation = getAgentResponseFromConversation(ctx, parentConversationId, request.AccountId, rootcauseAgentName, request.EventId, request.run)
@@ -3430,6 +3595,7 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 
 		if hasInvestigation {
 			ctx.GetLogger().Info("analyzer: recovered investigation from conversation history", "session_id", parentConversationId)
+			followedProcedures = followedProceduresFromConversation(ctx, parentConversationId, request.AccountId, rootcauseAgentName, request.EventId, request.run)
 		} else {
 			// When the collected log evidence is too large to inline, persist
 			// it to the analysis conversation's workspace so the agent can
@@ -3452,6 +3618,13 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 				eventAnalsysisPrompt = eventAnalsysisPrompt + "\n\n" + note
 			}
 			criticalLine = critical
+			// What earlier investigations and chat follow-ups of this alert learned
+			// (inject arm only), as data and hypotheses to re-check. Appended after
+			// the prompt cap with its own byte bound.
+			playbook = resolveAlertPlaybook(ctx, dbManager, request.AccountId, request.EventId, eventAggregationKey, playbookWorkloadKey(eventData, workloadNamespace, workloadName))
+			if block := playbook.promptBlock(); block != "" {
+				eventAnalsysisPrompt = eventAnalsysisPrompt + "\n\n" + block
+			}
 			// Persist any oversized prompt inputs the guardrail condensed to a
 			// workspace-file pointer. Best-effort: on failure the pointer simply
 			// resolves to a missing file (an empty grep), never a hard error.
@@ -3469,8 +3642,9 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 				"has_deployment_values", codeCapabilities != nil && codeCapabilities.Deployment != nil,
 				"named_repo", namedRepo,
 				"prompt_offers_code_analyzer", strings.Contains(eventAnalsysisPrompt, "`code_analyzer` is available"),
+				"alert_playbook_arm", playbook.armName(),
 				"prompt_bytes", len(eventAnalsysisPrompt))
-			rootcauseAnalysis, err := core.HandleConversationSessionRequest(core.WithReadOnlyRun(ctx), rootcauseAgent, request.UserId, request.AccountId, parentConversationId, eventAnalsysisPrompt, core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithTitle(investigationConversationTitle(request.EventId)), core.ConversationSessionRequestWithConfig(request.stageConfig(toolcore.NBQueryConfig{Labels: parsedLabels, EventId: request.EventId, KnowledgeHints: eventKnowledgeHints(eventData), Namespace: workloadNamespace, Workload: workloadName, GitRepo: namedRepo})), core.ConversationSessionRequestWitAdditionalSystemPrompt(accountPrompt), core.ConversationSessionRequestWithEnableCritique(true), core.ConversationSessionRequestWithoutConversationHistory())
+			rootcauseAnalysis, err := core.HandleConversationSessionRequest(core.WithReadOnlyRun(ctx), rootcauseAgent, request.UserId, request.AccountId, parentConversationId, eventAnalsysisPrompt, core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithTitle(investigationConversationTitle(request.EventId)), core.ConversationSessionRequestWithConfig(request.stageConfig(toolcore.NBQueryConfig{Labels: parsedLabels, EventId: request.EventId, KnowledgeHints: eventKnowledgeHints(eventData), Namespace: workloadNamespace, Workload: workloadName, GitRepo: namedRepo}, "Nubi investigated the alert")), core.ConversationSessionRequestWitAdditionalSystemPrompt(accountPrompt), core.ConversationSessionRequestWithEnableCritique(true), core.ConversationSessionRequestWithoutConversationHistory())
 
 			if err != nil {
 				if conversationHeld(err, loopOn || flagErr != nil) {
@@ -3492,6 +3666,12 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 				// as a context reference (Additional Contexts panel), mirroring
 				// the prose footer appendRunbookReference adds to the text.
 				saveEventRunbookReference(ctx, request.AccountId, rootcauseAnalysis, runbookRef)
+				playbook.saveReference(ctx, request.AccountId, rootcauseAnalysis)
+				if titles, listErr := core.ListFollowedProcedures(request.AccountId, rootcauseAnalysis.ConversationId, rootcauseAnalysis.MessageId); listErr != nil {
+					ctx.GetLogger().Warn("analyzer: unable to list followed procedures", "error", listErr, "conversation_id", rootcauseAnalysis.ConversationId)
+				} else {
+					followedProcedures = titles
+				}
 				// #37005: record whether the debug agent reached code_analyzer to
 				// localise the change (the gate in Step 3 depends on it).
 				logInvestigationToolUsage(ctx, dbManager, rootcauseAnalysis.ConversationId, request.EventId)
@@ -3531,18 +3711,17 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 				ctx.GetLogger().Info("analyzer: no <change_plan> block in investigation",
 					"event_id", request.EventId, "investigation_bytes", len(investigationResponse))
 			}
-			// Phase 1 of the recurring-alert follow-up to #38489: record the check
-			// the investigation names as proof of its cause. Nothing reads it back
-			// yet; it is stored so its specificity and re-runnability can be
-			// measured on real investigations.
-			check := recordConfirmingCheck(ctx, dbManager, investigationResponse, investigationMessageId, request.EventId, request.AccountId, workloadNamespace, workloadName, eventData.Title)
-			cleaned := stripConfirmingCheckBlock(stripChangePlanBlock(investigationResponse))
-			cleaned = withOutlookLine(cleaned, joinOutlookLines(fallbackCriticalLine(cleaned, criticalLine), eventOutlookLine(ctx, eventAnalysisRepo, request.AccountId, eventData, time.Now())))
+			stripped := stripConfirmingCheckBlock(stripChangePlanBlock(investigationResponse))
+			cleaned := withOutlookLine(stripped, joinOutlookLines(fallbackCriticalLine(stripped, criticalLine), eventOutlookLine(ctx, eventAnalysisRepo, request.AccountId, eventData, time.Now())))
 			response.Summary = cleaned
 			investigationText = cleaned
-			err = eventAnalysisRepo.UpsertEventAnalysis(ctx, request.EventId, marshalInvestigationAnalysis(changePlan, check), cleaned, string(events.AnalysisStatusCompleted), eventData.Fingerprint, request.AccountId, eventData.AggregationKey, events.AnalysisTypeInvestigation)
+			err = eventAnalysisRepo.UpsertEventAnalysis(ctx, request.EventId, marshalInvestigationAnalysis(changePlan, playbook.record()), cleaned, string(events.AnalysisStatusCompleted), eventData.Fingerprint, request.AccountId, eventData.AggregationKey, events.AnalysisTypeInvestigation)
 			if err != nil {
 				ctx.GetLogger().Error("unable to update status after root-cause", "error", err, "eventId", request.EventId)
+			} else {
+				stripInvestigationMessage(ctx, investigationMessageId, investigationResponse, stripped)
+				// Both arms add what this run learned to the alert's playbook.
+				playbook.enqueueRunFold(ctx, dbManager, request.AccountId, request.EventId, investigationMessageId, parentConversationId)
 			}
 		}
 	}
@@ -3653,7 +3832,7 @@ func analyzeEventUsingAgentsAndUpdateDb(ctx *security.RequestContext, request Ev
 	// #38925: composed in Go from the investigation, the Step 3 code findings
 	// and the event's own columns — no second LLM pass. Cite the resolved
 	// runbook so its source stays visible in the UI.
-	detailedResponse := appendRunbookReference(composeDetailedResponse(investigationText, initialSummary, codeFixText, eventData), runbookRef)
+	detailedResponse := appendFollowedProcedures(appendRunbookReference(composeDetailedResponse(investigationText, initialSummary, codeFixText, eventData), runbookRef), followedProcedures)
 	if err := eventAnalysisRepo.UpsertEventAnalysis(ctx, response.EventId, "", detailedResponse, string(events.AnalysisStatusCompleted), eventFingerprint, request.AccountId, eventAggregationKey, events.AnalysisTypeDetailedResponse); err != nil {
 		return response, fmt.Errorf("%w: save report for event %s: %w", errEventReportPersistence, request.EventId, err)
 	}
@@ -3784,6 +3963,26 @@ var workloadOwnerKinds = map[string]bool{
 	"daemonset":   true,
 	"rollout":     true,
 	"job":         true,
+}
+
+// eventParsedLabels is the event's labels as the analysis reads them, or its subject fields when it has none.
+func eventParsedLabels(eventData events.Event) map[string]any {
+	parsedLabels := make(map[string]any)
+	if labelsStr, ok := eventData.Labels.(string); ok {
+		parsedLabels = parseEventLabels(labelsStr)
+	}
+	if parsedLabels == nil {
+		parsedLabels = make(map[string]any)
+	}
+	if len(parsedLabels) == 0 {
+		parsedLabels["subject"] = eventData.SubjectName
+		parsedLabels["subject_namespace"] = eventData.SubjectNamespace
+		parsedLabels["subject_node"] = eventData.SubjectNode
+		parsedLabels["subject_type"] = eventData.SubjectType
+		parsedLabels["subject_owner"] = eventData.SubjectOwner
+		parsedLabels["aggregation_key"] = eventData.AggregationKey
+	}
+	return parsedLabels
 }
 
 // resolveEventWorkload determines the namespace and owning workload for an event
@@ -3955,6 +4154,18 @@ func staleEvidenceReason(startsAt *time.Time, now time.Time, maxAge time.Duratio
 		return ""
 	}
 	return fmt.Sprintf("skipped - event fired %d days ago; its stored evidence is too old to base a code change on", int(now.Sub(*startsAt).Hours()/24))
+}
+
+// stripInvestigationMessage saves stripped over the investigation's chat message (#42891), which still holds the
+// blocks the analyzer parsed out of it. Called once the analysis row holds what they said: the recovery that re-reads
+// the message only runs while that row is unfinished. No-op when nothing was stripped or the message is unknown.
+func stripInvestigationMessage(ctx *security.RequestContext, messageId, response, stripped string) {
+	if messageId == "" || stripped == strings.TrimRight(response, " \t\r\n") {
+		return
+	}
+	if err := core.GetConversationDao().UpdateConversationMessage(messageId, stripped, core.ConversationStatusCompleted); err != nil {
+		ctx.GetLogger().Warn("analyzer: investigation message not stripped", "error", err, "message_id", messageId)
+	}
 }
 
 // stripChangePlanBlock removes the <change_plan> block (and trailing blank
@@ -4444,7 +4655,7 @@ func runCodeFixStage(ctx *security.RequestContext, request EventAnalysisRequest,
 			ctx, llm, request.UserId, request.AccountId, parentConversationId, string(llmParamsJSON),
 			core.ConversationSessionRequestWithSource(core.ConversationSourceInvestigation), core.ConversationSessionRequestWithCallerSource(core.ConversationSourceInvestigation),
 			core.ConversationSessionRequestWithTitle(investigationConversationTitle(request.EventId)),
-			core.ConversationSessionRequestWithConfig(request.stageConfig(eventConfig)),
+			core.ConversationSessionRequestWithConfig(request.stageConfig(eventConfig, "Nubi drafted the code fix")),
 			core.ConversationSessionRequestWithEnableCritique(true),
 			core.ConversationSessionRequestWithoutConversationHistory(),
 		)

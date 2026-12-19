@@ -13,6 +13,7 @@ import DSCard from '@ui/Card';
 import Currency from '@shared/format/Currency';
 import { useRouter } from 'next/router';
 import recommendationApi from '@api1/recommendation';
+import { optimizeSummaryTotals } from '@api1/recommendation/optimizeSummaryTotals';
 import DSLink from '@ui/Link';
 import { Skeleton } from '@ui/Skeleton';
 import { SeverityIcon } from '@ui/SeverityIcon';
@@ -413,21 +414,9 @@ const KubernetesClusterSummaryUtilization = ({ accountId }) => {
 
   const getOptimizeCardsData = () => {
     recommendationApi.optimizeSummaryInfographic(accountId).then((res) => {
-      const totalEstimatedSavings = Object.values(res?.data ?? {})
-        .filter((item) => item?.aggregate?.sum?.estimated_savings !== undefined)
-        .reduce(
-          (
-            acc,
-            {
-              aggregate: {
-                sum: { estimated_savings },
-              },
-            }
-          ) => acc + estimated_savings,
-          0
-        );
-      setYearlyOptimizedSavings(totalEstimatedSavings * 12);
-      setTotalOptimizeRecommendationsCount(res?.data?.count_optimize_recommendations);
+      const { monthlySavings, count } = optimizeSummaryTotals(res?.data);
+      setYearlyOptimizedSavings(monthlySavings * 12);
+      setTotalOptimizeRecommendationsCount(count);
       optimizeCardsData[0].estimatedSavings = res?.data?.workload_rightsize?.aggregate?.sum?.estimated_savings * 12 ?? 0;
       optimizeCardsData[0].optimizations = res?.data?.workload_rightsize?.aggregate?.count ?? 0;
       optimizeCardsData[1].estimatedSavings = res?.data?.unused_pvc?.aggregate?.sum?.estimated_savings * 12 ?? 0;

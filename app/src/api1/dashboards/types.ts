@@ -290,6 +290,12 @@ export interface Panel {
    */
   provider_index?: string;
   /**
+   * The AWS region a CloudWatch metrics panel reads, for resources outside the
+   * account's own region. Empty means each account's own region. Only meaningful
+   * on a metrics panel that queries CloudWatch.
+   */
+  region?: string;
+  /**
    * Which of the account's integrations a postgresql / redis / rabbitmq panel
    * runs against, when it has several. Only on a panel scoped to exactly one
    * account — the backend rejects it anywhere else. Empty means the account's

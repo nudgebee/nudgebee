@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,7 +40,7 @@ func TestZendutyEnrich_FetchAlerts_HappyPath(t *testing.T) {
 	zendutyAPIBaseURL = srv.URL
 	defer func() { zendutyAPIBaseURL = prev }()
 
-	got, err := fetchZendutyAlertsForIncident(incident, apiKey, time.Time{})
+	got, err := fetchZendutyAlertsForIncident(zendutyAPIBaseURL, incident, apiKey, time.Time{})
 	assert.NoError(t, err)
 	assert.Len(t, got, 1)
 	assert.Equal(t, "KubeDeploymentReplicasMismatch", got[0].EntityID)
@@ -57,7 +58,7 @@ func TestZendutyEnrich_FetchAlerts_EmptyResults(t *testing.T) {
 	zendutyAPIBaseURL = srv.URL
 	defer func() { zendutyAPIBaseURL = prev }()
 
-	got, err := fetchZendutyAlertsForIncident("ZDFAKEINC0002", "key", time.Time{})
+	got, err := fetchZendutyAlertsForIncident(zendutyAPIBaseURL, "ZDFAKEINC0002", "key", time.Time{})
 	assert.NoError(t, err, "empty results is not an error")
 	assert.Empty(t, got)
 }
@@ -73,7 +74,7 @@ func TestZendutyEnrich_FetchAlerts_APIError(t *testing.T) {
 	zendutyAPIBaseURL = srv.URL
 	defer func() { zendutyAPIBaseURL = prev }()
 
-	got, err := fetchZendutyAlertsForIncident("ZDFAKEINC0003", "key", time.Time{})
+	got, err := fetchZendutyAlertsForIncident(zendutyAPIBaseURL, "ZDFAKEINC0003", "key", time.Time{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "401")
 	assert.Empty(t, got, "no enrichment on API error")
@@ -286,6 +287,22 @@ func TestAlertmanagerPayloadToLabels_FallsBackToFirstAlertWhenNoCommon(t *testin
 	assert.Equal(t, "Collector High Latency", labels["description"])
 }
 
+func TestAlertmanagerPayloadToLabels_FingerprintIgnoresChannelPid(t *testing.T) {
+	payload := func(channel, fingerprint string) alertmanagerPayload {
+		var p alertmanagerPayload
+		assert.NoError(t, json.Unmarshal([]byte(`{"alerts": [{
+			"labels": {"alertname": "RabbitmqUnroutableMessages", "channel": "`+channel+`", "exchange": "relay", "namespace": "rabbit", "pod": "rabbitmq-0"},
+			"fingerprint": "`+fingerprint+`"
+		}]}`), &p))
+		return p
+	}
+
+	first := alertmanagerPayloadToLabels(payload("<0.2048.0>", "aaaa000000000001"))["nb_alert_fingerprint"]
+	second := alertmanagerPayloadToLabels(payload("<0.103304.0>", "aaaa000000000002"))["nb_alert_fingerprint"]
+	assert.Equal(t, first, second)
+	assert.True(t, strings.HasPrefix(first, "nbfp:"))
+}
+
 func TestAlertmanagerPayloadToLabels_EmptyPayload(t *testing.T) {
 	assert.Empty(t, alertmanagerPayloadToLabels(alertmanagerPayload{}))
 }
@@ -325,36 +342,36 @@ func TestZendutyAlertPayloadURL(t *testing.T) {
 	zendutyPayloadBaseURL = "https://zd.test/api/v2"
 	defer func() { zendutyPayloadBaseURL = prev }()
 
-	got, err := zendutyAlertPayloadURL(mkAlert("2026-07-29T05:24:24.678962Z"), "acct-1")
+	got, err := zendutyAlertPayloadURL(zendutyPayloadBaseURL, mkAlert("2026-07-29T05:24:24.678962Z"), "acct-1")
 	assert.NoError(t, err)
 	assert.Equal(t,
 		"https://zd.test/api/v2/incidents/get_alert_payload/alert_payload/acct-1/team-1/svc-1/intg-1/2026/7/29/NMuDzu85TaSuCJFPGNYaXw.json/",
 		got)
 
 	t.Run("single digit day and month are not padded", func(t *testing.T) {
-		got, err := zendutyAlertPayloadURL(mkAlert("2026-01-09T00:00:00Z"), "acct-1")
+		got, err := zendutyAlertPayloadURL(zendutyPayloadBaseURL, mkAlert("2026-01-09T00:00:00Z"), "acct-1")
 		assert.NoError(t, err)
 		assert.Contains(t, got, "/2026/1/9/", "month/day must not be zero-padded")
 	})
 
 	t.Run("date is normalized to UTC", func(t *testing.T) {
 		// 2026-07-30T02:00:00+05:30 is 2026-07-29 in UTC.
-		got, err := zendutyAlertPayloadURL(mkAlert("2026-07-30T02:00:00+05:30"), "acct-1")
+		got, err := zendutyAlertPayloadURL(zendutyPayloadBaseURL, mkAlert("2026-07-30T02:00:00+05:30"), "acct-1")
 		assert.NoError(t, err)
 		assert.Contains(t, got, "/2026/7/29/", "path uses the UTC date")
 	})
 
 	t.Run("errors on unparseable date", func(t *testing.T) {
-		_, err := zendutyAlertPayloadURL(mkAlert("not-a-date"), "acct-1")
+		_, err := zendutyAlertPayloadURL(zendutyPayloadBaseURL, mkAlert("not-a-date"), "acct-1")
 		assert.Error(t, err)
 	})
 
 	t.Run("errors on missing ids", func(t *testing.T) {
-		_, err := zendutyAlertPayloadURL(mkAlert("2026-07-29T05:24:24Z"), "")
+		_, err := zendutyAlertPayloadURL(zendutyPayloadBaseURL, mkAlert("2026-07-29T05:24:24Z"), "")
 		assert.Error(t, err, "no account id")
 
 		bare := zendutyAlert{UniqueID: "x", CreationDate: "2026-07-29T05:24:24Z"}
-		_, err = zendutyAlertPayloadURL(bare, "acct-1")
+		_, err = zendutyAlertPayloadURL(zendutyPayloadBaseURL, bare, "acct-1")
 		assert.Error(t, err, "no team/service/integration")
 	})
 }
@@ -378,7 +395,7 @@ func TestZendutyEnrich_FetchAlerts_RateLimited(t *testing.T) {
 	zendutyAPIBaseURL = srv.URL
 	defer func() { zendutyAPIBaseURL = prev }()
 
-	_, err := fetchZendutyAlertsForIncident("ZDFAKEINC0429", "key", time.Time{})
+	_, err := fetchZendutyAlertsForIncident(zendutyAPIBaseURL, "ZDFAKEINC0429", "key", time.Time{})
 	assert.Error(t, err)
 
 	httpErr, limited := isRateLimited(err)
@@ -468,7 +485,7 @@ func TestZendutyEnrich_Retries429ThenSucceeds(t *testing.T) {
 	withFastZendutyRetries(t)
 	_, calls := countingZendutyServer(t, http.StatusTooManyRequests)
 
-	alerts, err := fetchZendutyAlertsForIncident("ZDFAKEINC0RETRY", "key", time.Time{})
+	alerts, err := fetchZendutyAlertsForIncident(zendutyAPIBaseURL, "ZDFAKEINC0RETRY", "key", time.Time{})
 	assert.NoError(t, err, "a 429 that clears on the next attempt must not lose the labels")
 	assert.Len(t, alerts, 1)
 	assert.Equal(t, "KubeDeploymentRolloutStuck", alerts[0].EntityID)
@@ -479,7 +496,7 @@ func TestZendutyEnrich_Retries5xxThenSucceeds(t *testing.T) {
 	withFastZendutyRetries(t)
 	_, calls := countingZendutyServer(t, http.StatusBadGateway, http.StatusServiceUnavailable)
 
-	alerts, err := fetchZendutyAlertsForIncident("ZDFAKEINC05XX", "key", time.Time{})
+	alerts, err := fetchZendutyAlertsForIncident(zendutyAPIBaseURL, "ZDFAKEINC05XX", "key", time.Time{})
 	assert.NoError(t, err)
 	assert.Len(t, alerts, 1)
 	assert.Equal(t, 3, *calls)
@@ -493,7 +510,7 @@ func TestZendutyEnrich_DoesNotRetryClientErrors(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusNotFound, http.StatusBadRequest} {
 		_, calls := countingZendutyServer(t, status, status, status, status)
 
-		_, err := fetchZendutyAlertsForIncident("ZDFAKEINC0CLIENTERR", "key", time.Time{})
+		_, err := fetchZendutyAlertsForIncident(zendutyAPIBaseURL, "ZDFAKEINC0CLIENTERR", "key", time.Time{})
 		assert.Error(t, err)
 		assert.Equal(t, 1, *calls, "status %d must not be retried", status)
 	}
@@ -506,7 +523,7 @@ func TestZendutyEnrich_RetriesAreBoundedAndStillOpenTheBreaker(t *testing.T) {
 	_, calls := countingZendutyServer(t,
 		http.StatusTooManyRequests, http.StatusTooManyRequests, http.StatusTooManyRequests, http.StatusTooManyRequests)
 
-	_, err := fetchZendutyAlertsForIncident("ZDFAKEINC0EXHAUST", "key", time.Time{})
+	_, err := fetchZendutyAlertsForIncident(zendutyAPIBaseURL, "ZDFAKEINC0EXHAUST", "key", time.Time{})
 	assert.Error(t, err)
 	assert.Equal(t, zendutyRetryAttempts, *calls)
 
@@ -577,7 +594,7 @@ func TestZendutyEnrich_BudgetStopsFurtherRetries(t *testing.T) {
 
 	// A deadline already in the past: the first failure must not sleep.
 	start := time.Now()
-	_, err := fetchZendutyAlertsForIncident("ZDFAKEINC0BUDGET", "key", start.Add(-time.Second))
+	_, err := fetchZendutyAlertsForIncident(zendutyAPIBaseURL, "ZDFAKEINC0BUDGET", "key", start.Add(-time.Second))
 	assert.Error(t, err)
 	assert.Equal(t, 1, *calls, "an exhausted budget must not buy another attempt")
 	assert.Less(t, time.Since(start), zendutyRetryBaseDelay, "and must not have slept")
@@ -589,4 +606,20 @@ func TestZendutyEnrichBudgetExceedsOneRetryLadder(t *testing.T) {
 	ladder := time.Duration(zendutyRetryAttempts-1) * zendutyRetryMaxDelay
 	assert.Greater(t, zendutyEnrichBudget, ladder,
 		"the first hop must be able to use its full retry ladder within the budget")
+}
+
+// Enrichment calls go to the account's configured host, so EU-region
+// accounts are looked up on their own domain; a blank host keeps the default.
+func TestZendutyBaseURLs(t *testing.T) {
+	api, payload := zendutyBaseURLs("imr.eu.xurrent.com")
+	assert.Equal(t, "https://imr.eu.xurrent.com/api", api)
+	assert.Equal(t, "https://imr.eu.xurrent.com/api/v2", payload)
+
+	api, payload = zendutyBaseURLs("www.zenduty.com")
+	assert.Equal(t, "https://www.zenduty.com/api", api)
+	assert.Equal(t, "https://www.zenduty.com/api/v2", payload)
+
+	api, payload = zendutyBaseURLs("")
+	assert.Equal(t, zendutyAPIBaseURL, api)
+	assert.Equal(t, zendutyPayloadBaseURL, payload)
 }

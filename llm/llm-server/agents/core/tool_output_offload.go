@@ -163,7 +163,8 @@ func unwrapStdoutEnvelope(full string) string {
 	}
 	for key := range envelope {
 		switch key {
-		case "stdout", "stderr", "no_matches", "exit_code":
+		// failed_commands stays in the observation; the file keeps what was printed.
+		case "stdout", "stderr", "no_matches", "exit_code", "failed_commands":
 		default:
 			return full
 		}

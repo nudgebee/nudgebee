@@ -92,6 +92,44 @@ func TestUpsertAgentDatasources_ClaimsAndDeletesUnclaimedStale(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// A datasource the server pushed comes back in the agent's inventory under its
+// integration's id. It is not registered a second time, and the agent-owned
+// copy an earlier inventory created for it is removed as stale. A discovery
+// datasource's ssh access ("<id>:ssh") is the agent's own and still registers.
+func TestUpsertAgentDatasources_SkipsPushedDatasources(t *testing.T) {
+	store, mock := newMockStore(t)
+	const pushedID = "0134a4a8-1d95-422c-b067-13ab5fbc8299"
+
+	expectTenantByAgent(mock, "agent-a")
+	expectIntegrationUpsert(mock, "ssh", "scan-ssh", "int-1")
+	mock.ExpectQuery(q(`ON CONFLICT (integration_id, name) DO NOTHING`)).
+		WithArgs("int-1", "agent_owner:agent-a", "agent-a").
+		WillReturnRows(sqlmock.NewRows([]string{"others"}).AddRow(""))
+	expectDualModeConfig(mock, "int-1")
+
+	mock.ExpectQuery(q(`SELECT COALESCE(COUNT(*) = 1 AND BOOL_AND(id::text = $2), false)`)).
+		WithArgs("acct-1", "agent-a").
+		WillReturnRows(sqlmock.NewRows([]string{"sole"}).AddRow(true))
+	mock.ExpectQuery(q(`WHERE c.integration_id = i.id AND c.name = $3`)).
+		WithArgs("acct-1", "tenant-1", "agent_owner:agent-a", true).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "type"}).
+			AddRow("int-1", "scan-ssh", "ssh").
+			AddRow("int-dup", "orders-pg", "postgresql")) // copy of the pushed one
+	expectRelease(mock, "int-dup", "agent-a", 0, 0)
+	mock.ExpectExec(q(`DELETE FROM integration_config_values WHERE integration_id = $1`)).
+		WithArgs("int-dup").WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(q(`DELETE FROM integrations WHERE id = $1`)).
+		WithArgs("int-dup").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	err := store.UpsertAgentDatasources(context.Background(), "acct-1", "proxy", "agent-a", []AgentDatasource{
+		{ID: pushedID, Type: "postgresql", ProxyType: "db-proxy", Name: "orders-pg"},
+		{ID: "6f1c2b9e-1111-4c4c-8888-0a0b0c0d0e0f:ssh", Type: "ssh", ProxyType: "ssh-proxy", Name: "scan-ssh"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 // Review finding: A and B both report `pg` (one shared row). A drops it. Only
 // A's claim goes; B's claim, the row, and — since B is on the same account —
 // the account link all stay.

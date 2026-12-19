@@ -2,7 +2,7 @@ import dynamic from 'next/dynamic';
 import { useRouter } from 'next/router';
 import { useEffect, useState } from 'react';
 import { Box, CircularProgress, Typography } from '@mui/material';
-import { getUserSession, hasWriteAccess, hasPermission, missingPermissionMessage } from '@lib/auth';
+import { hasReadAccess, hasWriteAccess, hasPermission, missingPermissionMessage } from '@lib/auth';
 import AccountPickerModal from '@components/common/AccountPickerModal';
 import PermissionDeniedContent from '@components/common/navigation/PermissionDeniedContent';
 import { EmptyState } from '@ui/EmptyState';
@@ -45,11 +45,10 @@ const WorkflowPage = () => {
   const canEdit = hasWriteAccess(accountIdStr) || hasPermission('workflows', 'Write');
   // Matches /automation's own gate (canReadWorkflows, automation/index.jsx) -- without
   // this, a user the sidebar and the list page both hide Automations from could still
-  // open any existing workflow's full builder by its direct link.
-  const session = getUserSession();
-  const isAdmin = session?.roles?.includes('tenant_admin') || session?.roles?.includes('account_admin');
+  // open any existing workflow's full builder by its direct link. hasReadAccess covers
+  // every built-in role (including the readonly admins and namespace-scoped ones).
   const canReadWorkflows =
-    isAdmin || hasPermission('workflows', 'Read') || hasPermission('workflows', 'Execute') || hasPermission('workflows', 'Write');
+    hasReadAccess(accountIdStr) || hasPermission('workflows', 'Read') || hasPermission('workflows', 'Execute') || hasPermission('workflows', 'Write');
 
   // Read-only users cannot create new workflows — bounce them back to the list.
   useEffect(() => {

@@ -3,6 +3,7 @@ package security
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -52,6 +53,62 @@ func (sc *SecurityContext) CanReadTenantModule(module string) bool {
 		return false
 	}
 	return sc.HasTenantAccess(SecurityAccessTypeRead) || sc.HasTenantWideGrant(module, "Read", "Write")
+}
+
+// IsTenantWideReader reports whether the caller reads module's data across the
+// whole tenant: a built-in tenant reader or a tenant-wide Read or Write grant.
+// Mirrors api-server's helper of the same name.
+func (sc *SecurityContext) IsTenantWideReader(module string) bool {
+	return sc.CanReadTenantModule(module)
+}
+
+// ScopedAccountIdsForModule returns the accounts of the caller's account-scoped
+// Read or Write grants on module, sorted. Mirrors the api-server helper of the
+// same name.
+func (sc *SecurityContext) ScopedAccountIdsForModule(module string) []string {
+	if sc == nil {
+		return nil
+	}
+	out := []string{}
+	for accountId, perms := range sc.scopedCustomPermissions {
+		if perms[module+":Read"] || perms[module+":Write"] {
+			out = append(out, accountId)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// ReadableAccountIds returns the accounts a caller who is not a tenant-wide
+// reader may read module's data of: the accounts of their account or namespace
+// roles UNION the accounts their grants on module are bound to. A user with
+// account_admin on A and a grant bound to B reads both. Mirrors the api-server
+// helper of the same name, which the query engine's account filter also
+// follows, so a conversation listed there is not hidden here. GetAccountIds is
+// not this: it is every account of the tenant.
+func (sc *SecurityContext) ReadableAccountIds(module string) []string {
+	if sc == nil {
+		return nil
+	}
+	var ids []string
+	for _, role := range []string{
+		AUTH_ACCOUNT_ADMIN_ROLE,
+		AUTH_ACCOUNT_READ_ADMIN_ROLE,
+		AUTH_K8S_NAMESPACE_ADMIN_ROLE,
+		AUTH_K8S_NAMESPACE_READ_ADMIN_ROLE,
+	} {
+		if slices.Contains(sc.roles, role) {
+			// Cloned: appending to ListAccountIds' slice could write into the context's own.
+			ids = slices.Clone(sc.ListAccountIds())
+			break
+		}
+	}
+	for _, id := range sc.ScopedAccountIdsForModule(module) {
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // IntegrationModule is the custom-role module that governs integrations of

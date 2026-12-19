@@ -533,6 +533,7 @@ func handlePublicWebhooksApis(r *gin.Engine, tracer *trace.Tracer, meter *metric
 	webhookGroup.POST("/servicenow", genericWebhookHandler("servicenow-webhook", tracer, meter, logger))
 	webhookGroup.POST("/grafana", genericWebhookHandler("grafana", tracer, meter, logger))
 	webhookGroup.POST("/splunk", genericWebhookHandler("splunk_webhook", tracer, meter, logger))
+	webhookGroup.POST("/splunk-observability", genericWebhookHandler("splunk_observability_webhook", tracer, meter, logger))
 	webhookGroup.POST("/gcp-monitoring", genericWebhookHandler("gcp_monitoring_webhook", tracer, meter, logger))
 	webhookGroup.POST("/dynatrace", genericWebhookHandler("dynatrace_webhook", tracer, meter, logger))
 	webhookGroup.POST("/solarwinds", genericWebhookHandler("solarwinds_webhook", tracer, meter, logger))

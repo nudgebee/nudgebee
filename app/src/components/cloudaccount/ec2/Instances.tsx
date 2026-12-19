@@ -1,6 +1,7 @@
 import { Box, Typography } from '@mui/material';
 import Tooltip from '@ui/Tooltip';
 import React, { useEffect, useState, type JSX } from 'react';
+import { useRouter } from 'next/router';
 import type { ICustomTableRow } from './types';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
 import apiCloudAccount from '@api1/cloud-account';
@@ -18,8 +19,7 @@ import { useCurrencySymbol } from '@hooks/useCurrencySymbol';
 import { formatValueWithUnit, safeJSONParse } from 'src/utils/common';
 import TagsCell from '@components/cloudaccount/TagsCell';
 import { buildStateApiParams, getInstanceState, getStateColor, getStateDropdownOptions } from '@components/cloudaccount/stateFilter';
-import { hasWriteAccess } from '@lib/auth';
-import { getActionsForService, buildMenuItems } from '@components/cloudaccount/resourceActions';
+import { getActionsForService, buildMenuItems, hasCloudActionAccess } from '@components/cloudaccount/resourceActions';
 import { useCloudResourceAction } from '@hooks/useCloudResourceAction';
 import ConfirmActionDialog from '@components/cloudaccount/ConfirmActionDialog';
 import RunSsmCommandDialog from '@components/cloudaccount/RunSsmCommandDialog';
@@ -460,6 +460,34 @@ const InstancesView = (props: {
   const [availableRegions, setAvailableRegions] = useState<{ label: string; value: string }[]>([]);
   const stateOptions = getStateDropdownOptions(props?.serviceName);
 
+  const router = useRouter();
+
+  // Deep-link from the Summary donut/legend (ec2/Summary.tsx): a click on a state
+  // category navigates here with `?state=<native value>`. Consumed once on mount,
+  // then scrubbed from the URL so switching sub-tabs and back doesn't silently
+  // reapply a stale filter over a manual dropdown change.
+  useEffect(() => {
+    if (!router.isReady) {
+      return;
+    }
+    const stateParam = router.query?.state;
+    const stateValue = Array.isArray(stateParam) ? stateParam[0] : stateParam;
+    if (stateValue) {
+      setSelectedState(stateValue);
+      const { state: _state, ...remainingQuery } = router.query;
+      router.replace(
+        {
+          pathname: router.pathname,
+          query: remainingQuery,
+          hash: window.location.hash,
+        },
+        undefined,
+        { shallow: true }
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [router.isReady]);
+
   const currencySymbol = useCurrencySymbol(props?.accountId);
 
   const { page, rowsPerPage, changePage, setPage } = usePagination(10);
@@ -486,7 +514,7 @@ const InstancesView = (props: {
   };
 
   const ec2Actions = getActionsForService(props.serviceName);
-  const writeAccess = hasWriteAccess(props?.accountId);
+  const writeAccess = hasCloudActionAccess(props?.accountId);
 
   const actionHook = useCloudResourceAction({
     accountId: props.accountId ?? '',
@@ -648,6 +676,7 @@ const InstancesView = (props: {
                     id: `ec2-action-${item.resourse_id}-${m.id}`,
                     label: m.label,
                     disabled: m.disabled,
+                    disabledTooltip: m.disabledTooltip,
                     onSelect: () => onMenuClick({ id: m.id }, item),
                   }))}
                   trigger={

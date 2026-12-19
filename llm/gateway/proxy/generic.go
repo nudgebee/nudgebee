@@ -202,7 +202,7 @@ func (h *handler) unaryChat(c *gin.Context, bctx *schemas.BifrostContext, rc *Re
 	// re-mapped it, and the provider is derived from that name, not the request body.
 	breq.Provider = rc.Provider
 	breq.Model = rc.Model
-	h.unaryChatWith(c, bctx, rm, breq)
+	h.unaryChatWith(c, bctx, rm, breq, true)
 }
 
 // engineChatRequest converts a parsed OpenAI chat body for the engine. The converter carries
@@ -217,12 +217,16 @@ func engineChatRequest(bctx *schemas.BifrostContext, req *openai.OpenAIChatReque
 
 // unaryChatWith dispatches a prebuilt chat request through the unified engine and
 // returns the canonical OpenAI response. Shared by the generic endpoint and
-// OpenAI-client cross-provider substitution.
-func (h *handler) unaryChatWith(c *gin.Context, bctx *schemas.BifrostContext, rm *reqMeta, breq *schemas.BifrostChatRequest) {
+// OpenAI-client cross-provider substitution. failover runs the routing decision's
+// fallbacks when the primary fails transiently.
+func (h *handler) unaryChatWith(c *gin.Context, bctx *schemas.BifrostContext, rm *reqMeta, breq *schemas.BifrostChatRequest, failover bool) {
 	meterCtx := context.WithoutCancel(c.Request.Context())
 
 	resp, bErr := h.client.ChatCompletionRequest(bctx, breq)
 	if bErr != nil {
+		if failover && h.tryFailoverUnary(c, bctx, rm, schemas.OpenAI, statusOf(bErr)) {
+			return // the fallback wrote and metered the response
+		}
 		status := writeBifrostError(c, bErr)
 		h.meter(meterCtx, rm, status, nil, nil, nil)
 		return
@@ -356,26 +360,51 @@ func (h *handler) streamChat(c *gin.Context, bctx *schemas.BifrostContext, cance
 	breq := engineChatRequest(bctx, &oaiReq)
 	breq.Provider = rc.Provider
 	breq.Model = rc.Model
-	h.streamChatWith(c, bctx, cancel, rm, breq)
+	h.streamChatWith(c, bctx, cancel, rm, breq, true)
 }
 
 // streamChatWith streams a prebuilt chat request as OpenAI `chat.completion.chunk`
 // SSE, ending with `data: [DONE]`. Usage arrives on the final chunk and is metered
 // once on every exit path. Shared by the generic endpoint and OpenAI-client
-// substitution. Owns cancel.
-func (h *handler) streamChatWith(c *gin.Context, bctx *schemas.BifrostContext, cancel func(), rm *reqMeta, breq *schemas.BifrostChatRequest) {
+// substitution. Owns cancel. failover runs the routing decision's fallbacks when the
+// primary fails before the first chunk; a fallback's own stream passes false.
+func (h *handler) streamChatWith(c *gin.Context, bctx *schemas.BifrostContext, cancel func(), rm *reqMeta, breq *schemas.BifrostChatRequest, failover bool) {
 	defer cancel()
 
 	status := http.StatusBadGateway
 	var usageResp *schemas.BifrostChatResponse
 	captureBody := bodyCaptureAllowed(rm.identity.TenantID)
 	var respBuf []byte
+	handled := false // a fallback took over and metered itself
 	defer func() {
+		if handled {
+			return
+		}
 		h.meter(context.WithoutCancel(c.Request.Context()), rm, status, nil, chatUsage(usageResp), respBuf)
 	}()
 
 	stream, bErr := h.client.ChatCompletionStreamRequest(bctx, breq)
+	// Hold the 200 until the first chunk: an upstream that fails before any content gets a
+	// real error status (and a failover), not a 200 followed by an SSE error event.
+	var first *schemas.BifrostStreamChunk
+	if bErr == nil {
+		ok := true
+		for ok && first == nil {
+			first, ok = <-stream
+		}
+		switch {
+		case first == nil:
+			bErr = &schemas.BifrostError{StatusCode: schemas.Ptr(http.StatusBadGateway),
+				Error: &schemas.ErrorField{Message: "stream ended before the first chunk"}}
+		case first.BifrostError != nil:
+			bErr = first.BifrostError
+		}
+	}
 	if bErr != nil {
+		if failover && h.tryFailoverStream(c, bctx, cancel, rm, schemas.OpenAI, statusOf(bErr)) {
+			handled = true
+			return
+		}
 		status = writeBifrostError(c, bErr)
 		return
 	}
@@ -399,7 +428,7 @@ func (h *handler) streamChatWith(c *gin.Context, bctx *schemas.BifrostContext, c
 		return true
 	}
 
-	for chunk := range stream {
+	for chunk, open := first, true; open; chunk, open = <-stream {
 		if chunk == nil {
 			continue
 		}

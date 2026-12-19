@@ -219,6 +219,9 @@ type FlowSourceBuildRequest struct {
 	TimeRange       *TimeRange
 	Filters         map[string]string
 	ExistingNodes   []*DbNode
+	// Build is shared by every flow source of this build (see FlowBuildState).
+	// Nil when a source is invoked outside buildFlowRelationships.
+	Build *FlowBuildState
 }
 
 // FlowSourceCategory defines the category of flow source
@@ -347,8 +350,25 @@ func (s *Service) RegisterFlowSource(flowSource FlowSourceInterface) error {
 // flag in the tenant filter and wonder why their declared edges never
 // appeared. The flow source itself is a no-op when its backing table holds
 // zero rows for the tenant, so the overhead is one bounded SELECT per
-// tenant per build cycle. Keep this list alphabetically sorted.
-var alwaysOnFlowSources = []string{"manual"}
+// tenant per build cycle.
+//
+// The rest are switched on and off by server config, not by the tenant: they
+// have no Coverage checkbox, so a saved selection must not silently drop them
+// (#43285). Each is skipped at build time while its config leaves it disabled.
+// Every registered flow source is in exactly one of this list,
+// toggleableFlowSources (filter_repository.go) and switchableFlowSources (the
+// flow-log sources each tenant switches); a test in flow_sources holds that.
+// Keep this list alphabetically sorted.
+var alwaysOnFlowSources = []string{
+	"gcp-cloud-traces",
+	"manual",
+	VMServiceMapSourceName,
+}
+
+// AlwaysOnFlowSources returns a copy of the always-on flow source names.
+func AlwaysOnFlowSources() []string {
+	return append([]string(nil), alwaysOnFlowSources...)
+}
 
 // applyAlwaysOnFlowSources returns `requested` augmented with every entry in
 // `alwaysOnFlowSources` that wasn't already present. Order is preserved and
@@ -370,13 +390,91 @@ func applyAlwaysOnFlowSources(requested []string) []string {
 	return result
 }
 
+// switchableFlowSources are flow sources each tenant switches on or off (KG
+// settings → Coverage → "Network flow logs"), with the value a tenant gets until
+// it saves one. They query flow logs in the customer's own cloud account, which
+// the provider may bill. They are never part of the "all enabled sources"
+// default; the build request's SwitchedOnFlowSources names the ones that run.
+var switchableFlowSources = map[string]bool{
+	"aws-vpc-flow":    true,
+	"azure-vnet-flow": false,
+}
+
+// IsSwitchableFlowSource reports whether name is switched per tenant.
+func IsSwitchableFlowSource(name string) bool {
+	_, ok := switchableFlowSources[name]
+	return ok
+}
+
+// SwitchableFlowSourceDefault is the value a tenant has for name until it saves one.
+func SwitchableFlowSourceDefault(name string) bool {
+	return switchableFlowSources[name]
+}
+
+// SwitchableFlowSourceNames returns the switchable flow sources, sorted.
+func SwitchableFlowSourceNames() []string {
+	names := make([]string, 0, len(switchableFlowSources))
+	for name := range switchableFlowSources {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// applySwitchedFlowSources is the one place that decides switchable flow
+// sources: every one not switched on is dropped from requested, whatever put
+// it there (a default, a coverage list, a build claim), and when add is set the
+// switched-on ones are appended.
+func applySwitchedFlowSources(requested, switchedOn []string, add bool) []string {
+	result := make([]string, 0, len(requested)+len(switchedOn))
+	for _, name := range requested {
+		if !IsSwitchableFlowSource(name) || slices.Contains(switchedOn, name) {
+			result = append(result, name)
+		}
+	}
+	if add {
+		for _, name := range switchedOn {
+			if IsSwitchableFlowSource(name) && !slices.Contains(result, name) {
+				result = append(result, name)
+			}
+		}
+	}
+	return result
+}
+
+// selectFlowSources returns the flow sources a build runs. This is the canonical
+// injection point — every downstream check (the Phase 2.5 gate,
+// buildFlowRelationships, the "did flow sources successfully run?" tracking)
+// sees the final list.
+func (s *Service) selectFlowSources(req *BuildRequest) []string {
+	if !req.Partial {
+		flowSources := req.FlowSources
+		if len(flowSources) == 0 {
+			flowSources = s.defaultEnabledFlowSources()
+		}
+		// Always-on flow sources (e.g. `manual`) get appended regardless of what
+		// the tenant filter said; switchable ones only when switched on.
+		flowSources = applyAlwaysOnFlowSources(flowSources)
+		return applySwitchedFlowSources(flowSources, req.SwitchedOnFlowSources, true)
+	}
+	if len(req.FlowSources) > 0 {
+		// Partial build with flow sources explicitly requested: honour them, and
+		// still inject the always-on ones so the list means the same thing here as
+		// it does for a tenant-wide build. Switchable sources only when switched on.
+		flowSources := applyAlwaysOnFlowSources(req.FlowSources)
+		return applySwitchedFlowSources(flowSources, req.SwitchedOnFlowSources, false)
+	}
+	return req.FlowSources
+}
+
 // defaultEnabledFlowSources returns the names of all registered flow sources
 // that are currently enabled, sorted alphabetically for deterministic ordering.
 // Used as the default when a BuildRequest does not specify FlowSources.
+// Switchable sources are never part of it (see switchableFlowSources).
 func (s *Service) defaultEnabledFlowSources() []string {
 	names := make([]string, 0, len(s.flowSources))
 	for name, flowSource := range s.flowSources {
-		if flowSource.IsEnabled() {
+		if flowSource.IsEnabled() && !IsSwitchableFlowSource(name) {
 			names = append(names, name)
 		}
 	}
@@ -737,21 +835,7 @@ func (s *Service) BuildGraphs(ctx *security.RequestContext, req *BuildRequest) (
 	// costs a full tenant sweep for edges the hourly build refreshes anyway. Leaving
 	// the list empty also keeps successfulFlowSources empty, which makes the node
 	// sweep protect every flow-sourced row.
-	if !req.Partial {
-		if len(req.FlowSources) == 0 {
-			req.FlowSources = s.defaultEnabledFlowSources()
-		}
-		// Always-on flow sources (e.g. `manual`) get appended regardless of what
-		// the tenant filter said. This is the canonical injection point — every
-		// downstream check below (the Phase 2.5 gate, buildFlowRelationships, the
-		// "did flow sources successfully run?" tracking) sees the final list.
-		req.FlowSources = applyAlwaysOnFlowSources(req.FlowSources)
-	} else if len(req.FlowSources) > 0 {
-		// Partial build with flow sources explicitly requested: honour them, and
-		// still inject the always-on ones so the list means the same thing here as
-		// it does for a tenant-wide build.
-		req.FlowSources = applyAlwaysOnFlowSources(req.FlowSources)
-	}
+	req.FlowSources = s.selectFlowSources(req)
 
 	// Fetch all active accounts for tenant
 	s.logger.Info("building knowledge graphs for all active accounts",
@@ -1513,6 +1597,7 @@ func (s *Service) buildFlowRelationships(
 		requestedFlowSources = s.defaultEnabledFlowSources()
 	}
 	requestedFlowSources = applyAlwaysOnFlowSources(requestedFlowSources)
+	requestedFlowSources = applySwitchedFlowSources(requestedFlowSources, req.SwitchedOnFlowSources, false)
 
 	if len(requestedFlowSources) == 0 {
 		s.logger.Info("no flow sources to process")
@@ -1535,6 +1620,16 @@ func (s *Service) buildFlowRelationships(
 			"start_time", timeRange.StartTime,
 			"end_time", timeRange.EndTime)
 	}
+
+	// Which sources will run, decided with the loop's own predicate before it
+	// starts, so sources sharing a per-build budget can split it up front.
+	var participating []string
+	for _, name := range requestedFlowSources {
+		if fs, ok := s.flowSources[name]; ok && fs.IsEnabled() {
+			participating = append(participating, name)
+		}
+	}
+	buildState := NewFlowBuildState(participating)
 
 	// Process each requested flow source
 	for _, flowSourceName := range requestedFlowSources {
@@ -1564,6 +1659,7 @@ func (s *Service) buildFlowRelationships(
 			Filters:         req.Filters,
 			ExistingNodes:   existingNodes,
 			CloudAccountIDs: req.AccountIDs,
+			Build:           buildState,
 		}
 
 		// Build flow relationships
@@ -1924,6 +2020,10 @@ func (s *Service) SaveNodes(nodes []*DbNode, syncVersion int64) error {
 			node.CreatedAt = node.CreatedAt.UTC()
 		}
 		node.UpdatedAt = now
+
+		// NewNode already did this; flow sources build some nodes without it,
+		// and every node is saved here.
+		normalizeNodeAttributes(node)
 	}
 
 	// User-set node roles (kg_node_roles) are layered on here because this is
@@ -3098,7 +3198,7 @@ func (s *Service) matchesFilters(node *DbNode, filters *GraphFilters) bool {
 			// Try to convert to string if not already a string
 			actualValueStr = fmt.Sprintf("%v", actualValue)
 		}
-		if actualValueStr != expectedValue {
+		if !filterValueMatches(key, actualValueStr, expectedValue) {
 			return false
 		}
 	}
@@ -3121,7 +3221,7 @@ func (s *Service) matchesFilters(node *DbNode, filters *GraphFilters) bool {
 	}
 	for key, expectedValue := range filters.OntologyAttributes {
 		actualValue, exists := ontologyAttributes[key]
-		if !exists || fmt.Sprintf("%v", actualValue) != expectedValue {
+		if !exists || !filterValueMatches(key, fmt.Sprintf("%v", actualValue), expectedValue) {
 			return false
 		}
 	}
@@ -4614,13 +4714,13 @@ func buildNodeFilterSQL(filters *GraphFilters, nodeIDs []string, startArgCounter
 			argCounter++
 		}
 		for key, value := range filters.Attributes {
-			filterJSON, err := marshalSingleKeyValue(key, value)
+			part, partArgs, err := jsonbContainsVariants("query_attributes", key, value, argCounter)
 			if err != nil {
 				return "", nil, fmt.Errorf("failed to marshal attribute filter %q: %w", key, err)
 			}
-			sqlParts = append(sqlParts, fmt.Sprintf("query_attributes @> $%d::jsonb", argCounter))
-			args = append(args, filterJSON)
-			argCounter++
+			sqlParts = append(sqlParts, part)
+			args = append(args, partArgs...)
+			argCounter += len(partArgs)
 		}
 		for _, key := range filters.AttributeKeys {
 			sqlParts = append(sqlParts, fmt.Sprintf("jsonb_exists(query_attributes, $%d)", argCounter))
@@ -4628,13 +4728,13 @@ func buildNodeFilterSQL(filters *GraphFilters, nodeIDs []string, startArgCounter
 			argCounter++
 		}
 		for key, value := range filters.OntologyAttributes {
-			filterJSON, err := marshalSingleKeyValue(key, value)
+			part, partArgs, err := jsonbContainsVariants("ontology_attributes", key, value, argCounter)
 			if err != nil {
 				return "", nil, fmt.Errorf("failed to marshal ontology attribute filter %q: %w", key, err)
 			}
-			sqlParts = append(sqlParts, fmt.Sprintf("ontology_attributes @> $%d::jsonb", argCounter))
-			args = append(args, filterJSON)
-			argCounter++
+			sqlParts = append(sqlParts, part)
+			args = append(args, partArgs...)
+			argCounter += len(partArgs)
 		}
 		for _, key := range filters.OntologyAttributeKeys {
 			sqlParts = append(sqlParts, fmt.Sprintf("jsonb_exists(ontology_attributes, $%d)", argCounter))
@@ -5701,7 +5801,11 @@ func (s *Service) TraverseDirectional(tenantID string, params TraverseParams) (*
 	// can still reach targets through intermediate types.
 	// Walk from each seed's SAME_AS twins as well (see GetMultipleNodeNeighbors);
 	// the response still reports the seeds the caller asked for.
+	// TenantID scopes the seeds and every hop: caller-supplied node ids are not
+	// checked before this, and the edges below are fetched by the walk's ids, so
+	// an unscoped walk returned another tenant's edges (#44303).
 	discoveredIDs, traversedEdgeIDs, nodeMinDepth, err := s.discoverBFS(s.withSameAsTwins(tenantID, seedNodeIDs), traverseOptions{
+		TenantID:          tenantID,
 		Direction:         params.Direction,
 		Levels:            params.MaxDepth,
 		RelationshipTypes: params.RelationshipTypes,

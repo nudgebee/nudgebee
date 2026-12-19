@@ -95,7 +95,18 @@ type ColumnDefinition struct {
 	NumericCompareDef string
 }
 
+// SnapshotColumn marks a table whose rows are states as of a period (levels
+// such as open items or $/month), not things that happened in it. Its values
+// may never be added across periods, so a chart or stat on it must bucket
+// Column by exactly Unit.
+type SnapshotColumn struct {
+	Column string
+	Unit   string
+}
+
 type TableDefinition struct {
+	// Snapshot is set on a table of levels per period; see SnapshotColumn.
+	Snapshot            *SnapshotColumn
 	Columns             map[string]ColumnDefinition
 	Type                TableType
 	Source              database.DatabaseManagerType
@@ -141,6 +152,11 @@ type TableDefinition struct {
 	// builder as a separate argument and never through QueryRequest, which
 	// callers control.
 	AccountScope func(accountIds []string, quote func(any) string) string
+	// PostProcessRows, when set, rewrites the fetched rows in place before they
+	// are returned (admin_get_integrations_v2 turns its integration_health inputs
+	// into a verdict). It runs after the page is cut, so it sees at most one
+	// page of rows.
+	PostProcessRows func(ctx *security.RequestContext, rows []QueryRow)
 	// ExtraAccountScope, when set, is ANDed with the normal account restriction
 	// for account-scoped readers (it never replaces it, unlike AccountScope).
 	// Applied only while feature_conversation_target_visibility_enabled is on.
@@ -954,29 +970,11 @@ func locateBinaryFilter(where *QueryWhereClause, filterName string) (map[BinaryW
 // Or/Not are left in place (see locateBinaryFilter). The sqlColumn parameter is the actual
 // SQL column name to use in the generated fragment.
 func extractFilterSQL(request *QueryRequest, filterName string, sqlColumn string) string {
-	dialect := &postgresDialect{}
 	filter, holder := locateBinaryFilter(&request.Where, filterName)
 	if holder == nil {
 		return ""
 	}
-	var sql string
-	if eqVal, ok := filter[Eq]; ok {
-		sql = " AND " + sqlColumn + " = " + dialect.QuoteLiteral(eqVal)
-	} else if inVal, ok := filter[In]; ok {
-		// The security layer's account scope is a []string; a client's IN list
-		// decodes as []any.
-		vals, ok := inVal.([]any)
-		if ids, isStrings := inVal.([]string); isStrings {
-			vals, ok = lo.ToAnySlice(ids), true
-		}
-		if ok && len(vals) > 0 {
-			quoted := make([]string, len(vals))
-			for i, v := range vals {
-				quoted[i] = dialect.QuoteLiteral(v)
-			}
-			sql = " AND " + sqlColumn + " IN (" + strings.Join(quoted, ",") + ")"
-		}
-	}
+	sql := eqOrInFilterSQL(filter, sqlColumn)
 	// Only drop the filter when it came from the top-level Binary map. A filter found
 	// inside an _and clause is left in place so the outer WHERE keeps enforcing it, and
 	// the pushed-down copy acts purely as a planner hint.
@@ -999,6 +997,69 @@ func extractFilterSQL(request *QueryRequest, filterName string, sqlColumn string
 		delete(holder, filterName)
 	}
 	return sql
+}
+
+// eqOrInFilterValues returns the values of an equality or IN filter, or nil
+// when the filter has neither operator.
+func eqOrInFilterValues(filter map[BinaryWhereClauseType]any) []any {
+	if eqVal, ok := filter[Eq]; ok {
+		return []any{eqVal}
+	}
+	inVal, ok := filter[In]
+	if !ok {
+		return nil
+	}
+	// The security layer's account scope is a []string; a client's IN list
+	// decodes as []any.
+	if ids, isStrings := inVal.([]string); isStrings {
+		return lo.ToAnySlice(ids)
+	}
+	vals, _ := inVal.([]any)
+	return vals
+}
+
+// eqOrInFilterSQL renders an equality or IN filter on sqlColumn as
+// " AND col = 'v'" or " AND col IN ('a','b')", and "" for anything else.
+func eqOrInFilterSQL(filter map[BinaryWhereClauseType]any, sqlColumn string) string {
+	dialect := &postgresDialect{}
+	if eqVal, ok := filter[Eq]; ok {
+		return " AND " + sqlColumn + " = " + dialect.QuoteLiteral(eqVal)
+	}
+	vals := eqOrInFilterValues(filter)
+	if len(vals) == 0 {
+		return ""
+	}
+	quoted := make([]string, len(vals))
+	for i, v := range vals {
+		quoted[i] = dialect.QuoteLiteral(v)
+	}
+	return " AND " + sqlColumn + " IN (" + strings.Join(quoted, ",") + ")"
+}
+
+// PushdownFilterSQL renders the request's equality or IN filter on filterName
+// (top level or in its _and chain) as " AND sqlColumn = 'v'" or
+// " AND sqlColumn IN (...)", and leaves the filter in place for the outer
+// WHERE. It is for a DefGenerator outside this package whose subquery must
+// carry the tenant and account scope the security layer adds, such as one
+// that computes a window function before the outer filters apply. Only
+// canonical UUID values are pushed to a uuid column: comparing anything else
+// with it would fail the query. "" when there is nothing to push.
+func PushdownFilterSQL(request QueryRequest, filterName, sqlColumn string, uuidColumn bool) string {
+	filter, holder := locateBinaryFilter(&request.Where, filterName)
+	if holder == nil {
+		return ""
+	}
+	vals := eqOrInFilterValues(filter)
+	if len(vals) == 0 {
+		return ""
+	}
+	for _, v := range vals {
+		s, ok := v.(string)
+		if !ok || (uuidColumn && !isUUID(s)) {
+			return ""
+		}
+	}
+	return eqOrInFilterSQL(filter, sqlColumn)
 }
 
 // cleanEmptyAndClauses recursively prunes empty QueryWhereClause nodes from where.And.
@@ -1714,11 +1775,15 @@ var table_metadata = map[string]TableDefinition{
 			// reader could first see an explanation, which is what "time to
 			// understand" means. Waiting for all four would measure pipeline depth
 			// instead.
+			//
+			// Playbook updates and remediation planning requests are work-queue
+			// rows, always COMPLETED and written whenever the work runs: they are
+			// not an explanation of the event, so they never count as its analysis.
 			if requestReferencesColumns(request, analysisDependentColumns) {
 				from += ` LEFT JOIN (
 					SELECT event_id, cloud_account_id, min(recorded_at) AS first_analysed_at
 					FROM event_log_analysis
-					WHERE status = 'COMPLETED'
+					WHERE status = 'COMPLETED' AND analysis_type NOT IN ('playbook_fold', 'remediation_planning')
 					GROUP BY event_id, cloud_account_id
 				) ela ON ela.event_id = events.id AND ela.cloud_account_id = events.cloud_account_id`
 			}
@@ -2942,123 +3007,6 @@ var table_metadata = map[string]TableDefinition{
 			},
 		},
 	},
-	// The account / EC2 cost-summary cards need this-month, last-month and
-	// year-to-date spend, each split into net / gross / credits. The frontend
-	// used to ask for that as 8 near-identical spend_groupings_v2 calls per page
-	// (CloudAccountSummary, CloudAccEC2Summary and ~3 sibling blocks) -- 8 round
-	// trips, 8 connection holds and 8 scans of the same account's spend rows. On
-	// a busy page those queue behind each other and the whole summary stalls.
-	//
-	// This is one query: a short (this-month + last-month) scan CROSS JOINed to
-	// the year scan, each figure a sum(amount) FILTER (WHERE <kind>). Splitting
-	// recent from the year keeps the small windows on the (cloud_account, date,
-	// exclude_aggregate) index instead of dragging every figure through the
-	// full-year scan. Windows come from now() server-side: spend is
-	// daily-granularity and the callers already compute these boundaries in UTC,
-	// so month-to-now and month-to-month-end sum identically. net = not-excluded;
-	// gross = not-excluded and amount >= 0; credits = excluded and amount < 0 --
-	// the exact predicates the old *SpendsWhere variables carried. A 1-row
-	// anchor + LEFT JOINs keep exactly one row even when an account has spend in
-	// only one of the two ranges. resource_service_name (EC2 summary) optional.
-	"spend_summary_windows_v2": {
-		PermissionModule:    "spend",
-		Type:                Derived,
-		Source:              database.Metastore,
-		Name:                "spend_summary_windows_v2",
-		TenantIdColumnName:  "tenant_id",
-		AccountIdColumnName: "account_id",
-		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
-			// pushed into both inner scans and removed from request.Where so the
-			// outer query never re-applies them against columns that only exist
-			// on spends.
-			scope := extractFilterSQL(&request, "account_id", "cloud_account") +
-				extractFilterSQL(&request, "resource_service_name", "(tags -> 'nb_service_name' ->> 0)")
-
-			const (
-				net     = "exclude_aggregate = false"
-				gross   = "exclude_aggregate = false AND amount >= 0"
-				credits = "exclude_aggregate = true AND amount < 0"
-				cm      = "date >= date_trunc('month', now()) AND date < date_trunc('month', now()) + interval '1 month'"
-				lm      = "date >= date_trunc('month', now()) - interval '1 month' AND date < date_trunc('month', now())"
-			)
-			f := func(window, kind string) string {
-				if window == "" {
-					return fmt.Sprintf("COALESCE(sum(amount) FILTER (WHERE %s), 0)::float", kind)
-				}
-				return fmt.Sprintf("COALESCE(sum(amount) FILTER (WHERE %s AND %s), 0)::float", window, kind)
-			}
-
-			q := fmt.Sprintf(`(
-				SELECT
-					joined.tenant_id, joined.account_id, joined.currency_type,
-					COALESCE(joined.cm_net, 0)     AS cm_net,
-					COALESCE(joined.cm_gross, 0)   AS cm_gross,
-					COALESCE(joined.cm_credits, 0) AS cm_credits,
-					COALESCE(joined.lm_net, 0)     AS lm_net,
-					COALESCE(joined.lm_gross, 0)   AS lm_gross,
-					COALESCE(joined.lm_credits, 0) AS lm_credits,
-					COALESCE(joined.yr_net, 0)     AS yr_net,
-					COALESCE(joined.yr_gross, 0)   AS yr_gross,
-					COALESCE(joined.yr_credits, 0) AS yr_credits
-				FROM (SELECT 1) anchor
-				LEFT JOIN (
-					-- one row per currency (recent + year figures side by side),
-					-- then the dominant currency. The join is ON currency_type so
-					-- a multi-currency account can't get this-month figures in one
-					-- currency next to yearly figures in another.
-					SELECT
-						COALESCE(rec.tenant_id, yr.tenant_id)         AS tenant_id,
-						COALESCE(rec.account_id, yr.account_id)       AS account_id,
-						COALESCE(rec.currency_type, yr.currency_type) AS currency_type,
-						rec.cm_net, rec.cm_gross, rec.cm_credits,
-						rec.lm_net, rec.lm_gross, rec.lm_credits,
-						yr.yr_net, yr.yr_gross, yr.yr_credits
-					FROM (
-						SELECT cast(tenant as text) AS tenant_id, cast(cloud_account as text) AS account_id, unit AS currency_type,
-							%s AS cm_net, %s AS cm_gross, %s AS cm_credits,
-							%s AS lm_net, %s AS lm_gross, %s AS lm_credits
-						FROM spends
-						WHERE 1 = 1%s
-							AND date >= date_trunc('month', now()) - interval '1 month'
-							AND date < date_trunc('month', now()) + interval '1 month'
-						GROUP BY tenant, cloud_account, unit
-					) rec
-					FULL OUTER JOIN (
-						SELECT cast(tenant as text) AS tenant_id, cast(cloud_account as text) AS account_id, unit AS currency_type,
-							%s AS yr_net, %s AS yr_gross, %s AS yr_credits
-						FROM spends
-						WHERE 1 = 1%s
-							AND date >= date_trunc('year', now())
-							AND date < date_trunc('year', now()) + interval '1 year'
-						GROUP BY tenant, cloud_account, unit
-					) yr ON rec.tenant_id = yr.tenant_id AND rec.account_id = yr.account_id AND rec.currency_type = yr.currency_type
-					ORDER BY COALESCE(rec.cm_net, yr.yr_net) DESC NULLS LAST
-					LIMIT 1
-				) joined ON true
-			) AS spend_summary_windows_v2`,
-				f(cm, net), f(cm, gross), f(cm, credits),
-				f(lm, net), f(lm, gross), f(lm, credits), scope,
-				f("", net), f("", gross), f("", credits), scope)
-			return q, request, nil
-		},
-		Columns: map[string]ColumnDefinition{
-			"tenant_id":     {Type: ColumnDefinitionTypeString},
-			"account_id":    {Type: ColumnDefinitionTypeString},
-			"currency_type": {Type: ColumnDefinitionTypeString},
-			// accepted in the where clause only; the DefGenerator pushes it into
-			// the aggregate and strips it before the outer query runs.
-			"resource_service_name": {Type: ColumnDefinitionTypeString, Def: "tags -> 'nb_service_name' ->> 0"},
-			"cm_net":                {Type: ColumnDefinitionTypeFloat},
-			"cm_gross":              {Type: ColumnDefinitionTypeFloat},
-			"cm_credits":            {Type: ColumnDefinitionTypeFloat},
-			"lm_net":                {Type: ColumnDefinitionTypeFloat},
-			"lm_gross":              {Type: ColumnDefinitionTypeFloat},
-			"lm_credits":            {Type: ColumnDefinitionTypeFloat},
-			"yr_net":                {Type: ColumnDefinitionTypeFloat},
-			"yr_gross":              {Type: ColumnDefinitionTypeFloat},
-			"yr_credits":            {Type: ColumnDefinitionTypeFloat},
-		},
-	},
 	"spend_windows_v2": {
 		PermissionModule:    "spend",
 		Type:                Derived,
@@ -3900,6 +3848,22 @@ var table_metadata = map[string]TableDefinition{
 				pushdownFilters += " AND r.tenant_id = " + (&postgresDialect{}).QuoteLiteral(tenantId)
 			}
 
+			// The search filter (see recommendationSearchColumn) narrows the scan
+			// on the fast path. The windowed paths apply it after ranking, like
+			// status above, so it can't change which row is primary.
+			search, err := extractRecommendationSearch(&request, tenantId)
+			if err != nil {
+				return "", request, err
+			}
+			outerSearch := ""
+			if search != nil {
+				if isFastPath {
+					pushdownFilters += " AND " + search("r.id")
+				} else {
+					outerSearch = "\n\t\tWHERE " + search("a.id")
+				}
+			}
+
 			// The vulnerabilities join is its own opt-in, separate from needsJoin
 			// above: unlike cloud_resourses/cloud_accounts (needed by many common
 			// columns), it's only relevant to the 3 columns that actually read
@@ -3984,7 +3948,7 @@ var table_metadata = map[string]TableDefinition{
 				WHEN a.resource_rank = 1 THEN TRUE
 				ELSE FALSE
 			END AS is_primary_recommendation
-		FROM all_recommendations a
+		FROM all_recommendations a` + outerSearch + `
 	) as r1`
 				return def, request, nil
 			}
@@ -4064,7 +4028,7 @@ var table_metadata = map[string]TableDefinition{
 				WHEN a.resource_rank = 1 THEN TRUE
 				ELSE FALSE
 			END AS is_primary_recommendation
-		FROM all_recommendations a
+		FROM all_recommendations a` + outerSearch + `
 	) as r1`
 			return def, request, nil
 		},
@@ -5088,6 +5052,16 @@ var table_metadata = map[string]TableDefinition{
 				Type: ColumnDefinitionTypeString,
 				Def:  "concat(namespace, '/', name)",
 			},
+			"hpa": {
+				Type: ColumnDefinitionTypeJson,
+				Def:  "hpa",
+			},
+			// hpa alone cannot tell a workload with no HPA from one the sync has not
+			// seen, so read it with this: unknown, present or absent.
+			"hpa_status": {
+				Type: ColumnDefinitionTypeString,
+				Def:  "fn_k8s_workload_hpa_status(k8s_workloads.hpa, k8s_workloads.created_at, (SELECT a.connection_status FROM agent a WHERE a.cloud_account_id = k8s_workloads.cloud_account_id AND a.type = 'k8s' LIMIT 1))",
+			},
 		},
 	},
 	"k8s_pods_v2": {
@@ -5236,6 +5210,7 @@ var table_metadata = map[string]TableDefinition{
 		Type:                Normal,
 		Source:              database.Metastore,
 		Def:                 "k8s_namespaces",
+		DefGenerator:        k8sNamespacesDef,
 		Name:                "k8s_namespaces_v2",
 		AccountIdColumnName: "account_id",
 		TenantIdColumnName:  "tenant_id",
@@ -5286,13 +5261,16 @@ var table_metadata = map[string]TableDefinition{
 				Type: ColumnDefinitionTypeBoolean,
 				Def:  "is_active",
 			},
+			// Computed by k8sNamespacesDef. The k8s_namespaces table has columns
+			// of the same names, but the agent sends zeros for both
+			// (k8s-agent runner/pkg/discovery/converters.go convertNamespace).
 			"workload_count": {
 				Type: ColumnDefinitionTypeInt,
-				Def:  "(SELECT COUNT(*) FROM k8s_workloads WHERE k8s_workloads.cloud_account_id = k8s_namespaces.cloud_account_id::uuid AND k8s_workloads.tenant_id = k8s_namespaces.tenant_id::uuid AND k8s_workloads.namespace = k8s_namespaces.name AND k8s_workloads.is_active = true)",
+				Def:  "workload_count",
 			},
 			"pod_count": {
 				Type: ColumnDefinitionTypeInt,
-				Def:  "(SELECT COUNT(*) FROM k8s_pods WHERE k8s_pods.cloud_account_id = k8s_namespaces.cloud_account_id::uuid AND k8s_pods.tenant_id = k8s_namespaces.tenant_id::uuid AND k8s_pods.namespace = k8s_namespaces.name AND k8s_pods.is_active = true)",
+				Def:  "pod_count",
 			},
 			"creation_time": {
 				Type: ColumnDefinitionTypeDatetime,
@@ -6019,6 +5997,20 @@ var table_metadata = map[string]TableDefinition{
 			if tenantId != "" {
 				pushdownFilters += " AND r.tenant_id = " + (&postgresDialect{}).QuoteLiteral(tenantId)
 			}
+			// Search (see recommendationSearchColumn): narrows the scan on the
+			// lean path, applied after ranking on the windowed one.
+			search, err := extractRecommendationSearch(&request, tenantId)
+			if err != nil {
+				return "", request, err
+			}
+			outerSearch := ""
+			if search != nil {
+				if !needsWindow {
+					pushdownFilters += " AND " + search("r.id")
+				} else {
+					outerSearch = "\n\t\t\t\t\tWHERE " + search("a.id")
+				}
+			}
 			// Opt-in vulnerabilities join, gated the same way as the sibling
 			// recommendation_groupings_v2 generator above (see its comment): this
 			// table backs nearly every recommendation type in the product, so an
@@ -6119,7 +6111,7 @@ var table_metadata = map[string]TableDefinition{
 							WHEN a.resource_rank = 1 THEN TRUE
 							ELSE FALSE
 						END AS is_primary_recommendation
-					FROM all_recommendations a
+					FROM all_recommendations a` + outerSearch + `
 				) as r1`
 			return def, request, nil
 		},
@@ -6706,90 +6698,6 @@ var table_metadata = map[string]TableDefinition{
 				"resource_status", "resource_type", "resource_region", "resource_arn", "resource_service_name", "resource_tags",
 			}
 
-			// allColumnsMatch returns true if every Binary column in the clause tree
-			// belongs to matchColumns. Used to decide if _or/_not can be safely split.
-			var allColumnsMatch func(where QueryWhereClause, matchColumns []string) bool
-			allColumnsMatch = func(where QueryWhereClause, matchColumns []string) bool {
-				for col := range where.Binary {
-					if !lo.Contains(matchColumns, col) {
-						return false
-					}
-				}
-				for _, andClause := range where.And {
-					if !allColumnsMatch(andClause, matchColumns) {
-						return false
-					}
-				}
-				for _, orClause := range where.Or {
-					if !allColumnsMatch(orClause, matchColumns) {
-						return false
-					}
-				}
-				if where.Not != nil {
-					if !allColumnsMatch(*where.Not, matchColumns) {
-						return false
-					}
-				}
-				return true
-			}
-
-			// splitWhereClause recursively separates matched columns from the rest,
-			// handling nested _and/_or/_not clauses.
-			// For _and, each child is split independently (safe because AND distributes).
-			// For _or/_not, the whole subtree is kept intact unless ALL descendants
-			// belong to matchColumns, to avoid changing OR/NOT semantics.
-			var splitWhereClause func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause)
-			splitWhereClause = func(where QueryWhereClause, matchColumns []string) (QueryWhereClause, QueryWhereClause) {
-				matched := QueryWhereClause{Binary: make(BinaryWhereClause)}
-				remaining := QueryWhereClause{Binary: make(BinaryWhereClause)}
-
-				for col, clauses := range where.Binary {
-					if lo.Contains(matchColumns, col) {
-						matched.Binary[col] = clauses
-					} else {
-						remaining.Binary[col] = clauses
-					}
-				}
-
-				for _, andClause := range where.And {
-					matchChild, restChild := splitWhereClause(andClause, matchColumns)
-					if hasFilters(matchChild) {
-						matched.And = append(matched.And, matchChild)
-					}
-					if hasFilters(restChild) {
-						remaining.And = append(remaining.And, restChild)
-					}
-				}
-
-				// For OR: only split if ALL branches belong to the same family,
-				// otherwise keep the entire OR in remaining to preserve semantics
-				if len(where.Or) > 0 {
-					allMatch := true
-					for _, orClause := range where.Or {
-						if !allColumnsMatch(orClause, matchColumns) {
-							allMatch = false
-							break
-						}
-					}
-					if allMatch {
-						matched.Or = append(matched.Or, where.Or...)
-					} else {
-						remaining.Or = append(remaining.Or, where.Or...)
-					}
-				}
-
-				// For NOT: only split if all descendants belong to the same family
-				if where.Not != nil {
-					if allColumnsMatch(*where.Not, matchColumns) {
-						matched.Not = where.Not
-					} else {
-						remaining.Not = where.Not
-					}
-				}
-
-				return matched, remaining
-			}
-
 			// renameWhereColumns recursively renames column keys by stripping a prefix
 			var renameWhereColumns func(where QueryWhereClause, prefix string) QueryWhereClause
 			renameWhereColumns = func(where QueryWhereClause, prefix string) QueryWhereClause {
@@ -6853,13 +6761,13 @@ var table_metadata = map[string]TableDefinition{
 			}
 
 			// Split spend filters
-			spendWhereClause, afterSpend := splitWhereClause(request.Where, spendColumns)
+			spendWhereClause, afterSpend := splitWhereByColumns(request.Where, spendColumns)
 
 			// Split recommendation filters from the remaining
-			recommendationWhereClause, afterRec := splitWhereClause(afterSpend, recommendationColumns)
+			recommendationWhereClause, afterRec := splitWhereByColumns(afterSpend, recommendationColumns)
 
 			// Split resource filters from the remaining
-			resourcesWhereClause, remaining := splitWhereClause(afterRec, resourcesColumn)
+			resourcesWhereClause, remaining := splitWhereByColumns(afterRec, resourcesColumn)
 			// Strip "resource_" prefix from column names to match actual DB columns
 			resourcesWhereClause = renameWhereColumns(resourcesWhereClause, "resource_")
 
@@ -6870,7 +6778,7 @@ var table_metadata = map[string]TableDefinition{
 			// predicate out: the resource COUNT keeps the full (status) filter, while the
 			// spend rollup uses this status-agnostic clause. All other resource filters
 			// (service/region/tag) still apply to both.
-			_, resourcesWhereClauseNoStatus := splitWhereClause(resourcesWhereClause, []string{"status"})
+			_, resourcesWhereClauseNoStatus := splitWhereByColumns(resourcesWhereClause, []string{"status"})
 
 			// Reject if remaining contains mixed-family _or/_not filters that reference
 			// pushdown-only columns — these can't be evaluated on the outer query
@@ -7782,6 +7690,8 @@ var table_metadata = map[string]TableDefinition{
 		TenantIdColumnName: "tenant_id",
 		PermissionModule:   "integrations",
 		Name:               "admin_get_integrations_v2",
+		PostProcessRows:    enrichIntegrationHealth,
+		UpdateFilters:      rejectIntegrationHealthFilters,
 		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
 			// Extract optional config_value_name and config_value_value filters
 			// These allow filtering integrations by their config values at the DB level
@@ -7840,6 +7750,9 @@ var table_metadata = map[string]TableDefinition{
 				i.labels,
 				-- MCP verdicts written by llm-server (#40994); NULL = not checked yet.
 				i.health,
+				-- Inputs for the derived health of every integration (#42309);
+				-- PostProcessRows turns them into the verdict.
+				` + integrationHealthInputsSQL + ` AS integration_health,
 				i.created_at,
 				i.updated_at,
 				i.created_by::text as created_by,
@@ -7922,6 +7835,12 @@ var table_metadata = map[string]TableDefinition{
 			"health": {
 				Type: ColumnDefinitionTypeJson,
 				Def:  "health",
+			},
+			// Whether the integration last worked (#42309), from stored signals
+			// only; see integration_health.go. Distinct from status, the on/off state.
+			"integration_health": {
+				Type: ColumnDefinitionTypeJson,
+				Def:  "integration_health",
 			},
 			"created_at": {
 				Type: ColumnDefinitionTypeDatetime,
@@ -8877,6 +8796,7 @@ var table_metadata = map[string]TableDefinition{
 			ap.creation_date, ap.start_at, ap.end_at, ap.attributes,
 			ap.status::text as status,
 			ap.category::text as category,
+			(ap.status::text = 'Dryrun' OR (ap.status::text = 'Disabled' AND COALESCE(ap.attributes->>'dry_run', '') = 'true')) as dry_run,
 			u.username as username,
 			u.display_name as display_name,
 			u2.display_name as updated_by_display_name,
@@ -8915,6 +8835,7 @@ var table_metadata = map[string]TableDefinition{
 			"start_at":                    {Type: ColumnDefinitionTypeDatetime},
 			"end_at":                      {Type: ColumnDefinitionTypeDatetime},
 			"attributes":                  {Type: ColumnDefinitionTypeJson},
+			"dry_run":                     {Type: ColumnDefinitionTypeBoolean},
 			"username":                    {Type: ColumnDefinitionTypeString},
 			"display_name":                {Type: ColumnDefinitionTypeString},
 			"updated_by_display_name":     {Type: ColumnDefinitionTypeString},
@@ -8924,7 +8845,7 @@ var table_metadata = map[string]TableDefinition{
 	"auto_pilot_groupings_v2": {
 		Type:                Aggregate,
 		Source:              database.Metastore,
-		Def:                 "(SELECT id, tenant_id, account_id, status::text as status, category::text as category, name FROM auto_pilot) as auto_pilot_agg",
+		Def:                 "(SELECT id, tenant_id, account_id, status::text as status, category::text as category, name, (status::text = 'Dryrun' OR (status::text = 'Disabled' AND COALESCE(attributes->>'dry_run', '') = 'true')) as dry_run FROM auto_pilot) as auto_pilot_agg",
 		Name:                "auto_pilot_groupings_v2",
 		PermissionModule:    "autooptimize",
 		TenantIdColumnName:  "tenant_id",
@@ -8936,6 +8857,7 @@ var table_metadata = map[string]TableDefinition{
 			"status":     {Type: ColumnDefinitionTypeString},
 			"category":   {Type: ColumnDefinitionTypeString},
 			"name":       {Type: ColumnDefinitionTypeString},
+			"dry_run":    {Type: ColumnDefinitionTypeBoolean},
 			"count": {
 				Type:         ColumnDefinitionTypeInt,
 				Def:          "count(*)",
@@ -9208,64 +9130,18 @@ var table_metadata = map[string]TableDefinition{
 				) r ON r.resource_id = cr.id
 			) as resource_details_v2`
 
-			// spend_date is intercepted by splitWhereClause and pushed into __spends__where__
+			// spend_date is intercepted by splitWhereByColumns and pushed into __spends__where__
 			// inside the spend subquery, so a _gte/_lte filter on spend_date controls which
 			// rows are summed and never reaches the outer WHERE. The outer SELECT exposes a
 			// constant placeholder only to satisfy the Columns definition.
 			spendColumns := []string{"spend_date"}
 
-			// splitWhereClause recursively separates spend-related filters from the rest
-			var splitWhereClause func(where QueryWhereClause) (spendWhere QueryWhereClause, remaining QueryWhereClause)
-			splitWhereClause = func(where QueryWhereClause) (QueryWhereClause, QueryWhereClause) {
-				spend := QueryWhereClause{Binary: make(BinaryWhereClause)}
-				rest := QueryWhereClause{Binary: make(BinaryWhereClause)}
-
-				// Split top-level binary clauses
-				for col, clauses := range where.Binary {
-					if lo.Contains(spendColumns, col) {
-						spend.Binary[col] = clauses
-					} else {
-						rest.Binary[col] = clauses
-					}
-				}
-
-				// Recursively split _and clauses
-				for _, andClause := range where.And {
-					spendChild, restChild := splitWhereClause(andClause)
-					if hasFilters(spendChild) {
-						spend.And = append(spend.And, spendChild)
-					}
-					if hasFilters(restChild) {
-						rest.And = append(rest.And, restChild)
-					}
-				}
-
-				// Recursively split _or clauses
-				for _, orClause := range where.Or {
-					spendChild, restChild := splitWhereClause(orClause)
-					if hasFilters(spendChild) {
-						spend.Or = append(spend.Or, spendChild)
-					}
-					if hasFilters(restChild) {
-						rest.Or = append(rest.Or, restChild)
-					}
-				}
-
-				// Recursively split _not clause
-				if where.Not != nil {
-					spendChild, restChild := splitWhereClause(*where.Not)
-					if hasFilters(spendChild) {
-						spend.Not = &spendChild
-					}
-					if hasFilters(restChild) {
-						rest.Not = &restChild
-					}
-				}
-
-				return spend, rest
+			spendWhereClause, remainingWhere := splitWhereByColumns(request.Where, spendColumns)
+			// The outer spend_date is a constant, so a spend_date filter left there by a
+			// mixed _or/_not would match against 1970-01-01 instead of the spend rows.
+			if err := rejectUnsplitColumns("resource_details_v2", remainingWhere, spendColumns...); err != nil {
+				return "", request, err
 			}
-
-			spendWhereClause, remainingWhere := splitWhereClause(request.Where)
 			request.Where = remainingWhere
 
 			var spendsWhereStr string
@@ -9419,60 +9295,19 @@ var table_metadata = map[string]TableDefinition{
 
 			metricColumns := []string{"metric"}
 			// Columns that exist directly on cloud_resourses table and can be pushed down
-			crColumns := []string{"region", "resourse_id", "service_name", "status", "name", "id", "type", "account", "tenant", "created_at", "meta", "tags", "is_active"}
+			crColumns := []string{"region", "resourse_id", "service_name", "status", "name", "id", "type", "account", "tenant", "created_at", "meta", "tags", "is_active", "ip_address"}
 
-			// splitWhereClause recursively separates filters into matched and remaining
-			var splitWhereClause func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause)
-			splitWhereClause = func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause) {
-				matched = QueryWhereClause{Binary: make(BinaryWhereClause)}
-				remaining = QueryWhereClause{Binary: make(BinaryWhereClause)}
-
-				for col, clauses := range where.Binary {
-					if lo.Contains(matchColumns, col) {
-						matched.Binary[col] = clauses
-					} else {
-						remaining.Binary[col] = clauses
-					}
-				}
-
-				for _, andClause := range where.And {
-					matchChild, restChild := splitWhereClause(andClause, matchColumns)
-					if hasFilters(matchChild) {
-						matched.And = append(matched.And, matchChild)
-					}
-					if hasFilters(restChild) {
-						remaining.And = append(remaining.And, restChild)
-					}
-				}
-
-				for _, orClause := range where.Or {
-					matchChild, restChild := splitWhereClause(orClause, matchColumns)
-					if hasFilters(matchChild) {
-						matched.Or = append(matched.Or, matchChild)
-					}
-					if hasFilters(restChild) {
-						remaining.Or = append(remaining.Or, restChild)
-					}
-				}
-
-				if where.Not != nil {
-					matchChild, restChild := splitWhereClause(*where.Not, matchColumns)
-					if hasFilters(matchChild) {
-						matched.Not = &matchChild
-					}
-					if hasFilters(restChild) {
-						remaining.Not = &restChild
-					}
-				}
-
-				return matched, remaining
+			// Split metric filters first. metric picks which metric the LATERAL join
+			// returns; it isn't a column of the outer query, so it can't sit in an
+			// _or/_not with other columns (#43351).
+			metricWhereClause, afterMetric := splitWhereByColumns(request.Where, metricColumns)
+			if err := rejectUnsplitColumns("cloud_resources_list_v2", afterMetric, metricColumns...); err != nil {
+				return "", request, err
 			}
 
-			// Split metric filters first
-			metricWhereClause, afterMetric := splitWhereClause(request.Where, metricColumns)
-
-			// Split cloud_resourses filters from the remaining
-			crWhereClause, remaining := splitWhereClause(afterMetric, crColumns)
+			// Split cloud_resourses filters from the remaining. A mixed _or/_not stays
+			// in the outer WHERE, which exposes every one of crColumns unchanged.
+			crWhereClause, remaining := splitWhereByColumns(afterMetric, crColumns)
 			request.Where = remaining
 
 			// Generate metrics WHERE
@@ -9514,6 +9349,16 @@ var table_metadata = map[string]TableDefinition{
 						"meta":         {Type: ColumnDefinitionTypeJson},
 						"tags":         {Type: ColumnDefinitionTypeJson},
 						"is_active":    {Type: ColumnDefinitionTypeBoolean},
+						// Lets _ilike do a partial match on the IP meta carries under either
+						// naming generation (PrivateIpAddress/PublicIpAddress vs.
+						// private_ip/public_ip); meta's own _contains/@> only matches a
+						// complete value (#43830). concat_ws, not COALESCE, so a search term
+						// can match whichever of the (up to four) keys carries it, not just
+						// the first non-null one.
+						"ip_address": {
+							Type: ColumnDefinitionTypeString,
+							Def:  "concat_ws(' ', meta->>'PrivateIpAddress', meta->>'private_ip', meta->>'PublicIpAddress', meta->>'public_ip')",
+						},
 					},
 					Type:   Normal,
 					Def:    "cloud_resourses",
@@ -10389,86 +10234,42 @@ var table_metadata = map[string]TableDefinition{
 				userIdSQL = dialect.QuoteLiteral(userId) + "::uuid"
 			}
 
-			// splitWhereClause recursively separates filters into matched and remaining
-			var splitWhereClause func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause)
-			splitWhereClause = func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause) {
-				matched = QueryWhereClause{Binary: make(BinaryWhereClause)}
-				remaining = QueryWhereClause{Binary: make(BinaryWhereClause)}
-
-				for col, clauses := range where.Binary {
-					if lo.Contains(matchColumns, col) {
-						matched.Binary[col] = clauses
-					} else {
-						remaining.Binary[col] = clauses
-					}
-				}
-
-				for _, andClause := range where.And {
-					matchChild, restChild := splitWhereClause(andClause, matchColumns)
-					if hasFilters(matchChild) {
-						matched.And = append(matched.And, matchChild)
-					}
-					if hasFilters(restChild) {
-						remaining.And = append(remaining.And, restChild)
-					}
-				}
-
-				for _, orClause := range where.Or {
-					matchChild, restChild := splitWhereClause(orClause, matchColumns)
-					if hasFilters(matchChild) {
-						matched.Or = append(matched.Or, matchChild)
-					}
-					if hasFilters(restChild) {
-						remaining.Or = append(remaining.Or, restChild)
-					}
-				}
-
-				if where.Not != nil {
-					matchChild, restChild := splitWhereClause(*where.Not, matchColumns)
-					if hasFilters(matchChild) {
-						matched.Not = &matchChild
-					}
-					if hasFilters(restChild) {
-						remaining.Not = &restChild
-					}
-				}
-
-				return matched, remaining
-			}
-
-			// Extract message_search filters from WHERE and convert to EXISTS subquery
-			messageSearchColumns := []string{"message_search"}
-			messageSearchWhere, remaining := splitWhereClause(request.Where, messageSearchColumns)
-			request.Where = remaining
-
 			// Extract extract_event_ids_from_title flag from WHERE
 			extractEventIdsColumns := []string{"extract_event_ids_from_title"}
-			extractEventIdsWhere, remaining2 := splitWhereClause(remaining, extractEventIdsColumns)
+			extractEventIdsWhere, remaining2 := splitWhereByColumns(request.Where, extractEventIdsColumns)
 
 			// Extract event_status filter from WHERE (filters by event status of IDs in title)
 			eventStatusColumns := []string{"event_status"}
-			eventStatusWhere, remaining3 := splitWhereClause(remaining2, eventStatusColumns)
+			eventStatusWhere, remaining3 := splitWhereByColumns(remaining2, eventStatusColumns)
 			request.Where = remaining3
 
-			messageSearchSQL := ""
-			if hasFilters(messageSearchWhere) {
-				tempTableDef := TableDefinition{
-					Columns: map[string]ColumnDefinition{
-						"message_search": {
-							Type: ColumnDefinitionTypeString,
-							Def:  "ms.message",
-						},
-					},
-					Type:   Normal,
-					Def:    "llm_conversation_messages",
-					Name:   "llm_conversation_messages",
-					Source: database.Metastore,
-				}
-				searchWhereStr, err := generateWhereClause(messageSearchWhere, tempTableDef)
+			// Both flags are read only from the top-level Binary map below, and neither
+			// is a column of the outer query. Anywhere else they are rejected rather
+			// than dropped or turned into an AND (#43351).
+			if err := rejectUnsplitColumns("llm_conversation_list_v2", remaining3, "extract_event_ids_from_title", "event_status"); err != nil {
+				return "", request, err
+			}
+			if err := rejectNestedFlagColumns("llm_conversation_list_v2", extractEventIdsWhere, "extract_event_ids_from_title"); err != nil {
+				return "", request, err
+			}
+			if err := rejectNestedFlagColumns("llm_conversation_list_v2", eventStatusWhere, "event_status"); err != nil {
+				return "", request, err
+			}
+
+			// message_search is not a column of the row: it matches when any of the
+			// conversation's messages does. The search box sends it OR'd with title,
+			// so it cannot be split out of the tree into its own EXISTS — that turned
+			// the OR into an AND (#43351). Instead the whole filter tree is applied in
+			// a wrapper query, structure intact, with each message_search filter
+			// rewritten to an EXISTS over the conversation's messages.
+			wrapperWhereSQL := ""
+			if whereReferencesColumns(request.Where, map[string]bool{"message_search": true}) {
+				var err error
+				wrapperWhereSQL, err = conversationListMessageSearchWhere(request.Where)
 				if err != nil {
-					return "", request, fmt.Errorf("failed to generate message search where clause: %w", err)
+					return "", request, err
 				}
-				messageSearchSQL = fmt.Sprintf(" AND EXISTS (SELECT 1 FROM llm_conversation_messages ms WHERE ms.conversation_id = c.id AND (%s))", searchWhereStr)
+				request.Where = QueryWhereClause{Binary: make(BinaryWhereClause)}
 			}
 
 			extractEventIdSQL := ""
@@ -10497,7 +10298,7 @@ var table_metadata = map[string]TableDefinition{
 				}
 			}
 
-			def := fmt.Sprintf(`(
+			def := fmt.Sprintf(`
 				SELECT
 					c.id::text as id,
 					c.updated_at,
@@ -10526,74 +10327,14 @@ var table_metadata = map[string]TableDefinition{
 					WHERE m.conversation_id = c.id
 					AND m.message_type = 'generation'
 					AND m.role = 'human'
-				)%s%s%s
-			) as llm_list_conversations`, userIdSQL, messageSearchSQL, extractEventIdSQL, eventStatusSQL)
+				)%s%s`, userIdSQL, extractEventIdSQL, eventStatusSQL)
 
-			return def, request, nil
+			if wrapperWhereSQL != "" {
+				return "(SELECT * FROM (" + def + ") lc WHERE " + wrapperWhereSQL + ") as llm_list_conversations", request, nil
+			}
+			return "(" + def + ") as llm_list_conversations", request, nil
 		},
-		Columns: map[string]ColumnDefinition{
-			"id": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "id",
-			},
-			"updated_at": {
-				Type: ColumnDefinitionTypeDatetime,
-				Def:  "updated_at",
-			},
-			"status": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "status",
-			},
-			"user_id": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "user_id",
-			},
-			"session_id": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "session_id",
-			},
-			"created_at": {
-				Type: ColumnDefinitionTypeDatetime,
-				Def:  "created_at",
-			},
-			"source": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "source",
-			},
-			"title": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "title",
-			},
-			"account_id": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "account_id",
-			},
-			"tenant_id": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "tenant_id",
-			},
-			"user_display_name": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "user_display_name",
-			},
-			"user_username": {
-				Type: ColumnDefinitionTypeString,
-				Def:  "user_username",
-			},
-			"for_status": {
-				Type: ColumnDefinitionTypeJson,
-				Def:  "for_status",
-			},
-			"is_saved": {
-				Type: ColumnDefinitionTypeBoolean,
-				Def:  "is_saved",
-			},
-			"total_count": {
-				Type:         ColumnDefinitionTypeInt,
-				Def:          "COUNT(*) OVER()",
-				IsAggregated: true,
-			},
-		},
+		Columns: llmConversationListColumns,
 	},
 	"llm_conversation_detail_v2": {
 		Type:                Derived,
@@ -10893,66 +10634,33 @@ var table_metadata = map[string]TableDefinition{
 		Name:                "llm_conversation_groupings_v2",
 		ExtraAccountScope:   conversationTargetScope("llm_conversation_groupings_v2.id::uuid", conversationOwnerOf("llm_conversation_groupings_v2.id::uuid")),
 		DefGenerator: func(ctx *security.RequestContext, accountId string, request QueryRequest) (string, QueryRequest, error) {
-			// splitWhereClause recursively separates filters into matched and remaining
-			var splitWhereClause func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause)
-			splitWhereClause = func(where QueryWhereClause, matchColumns []string) (matched QueryWhereClause, remaining QueryWhereClause) {
-				matched = QueryWhereClause{Binary: make(BinaryWhereClause)}
-				remaining = QueryWhereClause{Binary: make(BinaryWhereClause)}
-
-				for col, clauses := range where.Binary {
-					if lo.Contains(matchColumns, col) {
-						matched.Binary[col] = clauses
-					} else {
-						remaining.Binary[col] = clauses
-					}
-				}
-
-				for _, andClause := range where.And {
-					matchChild, restChild := splitWhereClause(andClause, matchColumns)
-					if hasFilters(matchChild) {
-						matched.And = append(matched.And, matchChild)
-					}
-					if hasFilters(restChild) {
-						remaining.And = append(remaining.And, restChild)
-					}
-				}
-
-				for _, orClause := range where.Or {
-					matchChild, restChild := splitWhereClause(orClause, matchColumns)
-					if hasFilters(matchChild) {
-						matched.Or = append(matched.Or, matchChild)
-					}
-					if hasFilters(restChild) {
-						remaining.Or = append(remaining.Or, restChild)
-					}
-				}
-
-				if where.Not != nil {
-					matchChild, restChild := splitWhereClause(*where.Not, matchColumns)
-					if hasFilters(matchChild) {
-						matched.Not = &matchChild
-					}
-					if hasFilters(restChild) {
-						remaining.Not = &restChild
-					}
-				}
-
-				return matched, remaining
-			}
-
 			// Extract message_created_at filters from WHERE and convert to EXISTS subquery
 			messageCreatedAtColumns := []string{"message_created_at"}
-			messageCreatedAtWhere, remaining := splitWhereClause(request.Where, messageCreatedAtColumns)
+			messageCreatedAtWhere, remaining := splitWhereByColumns(request.Where, messageCreatedAtColumns)
 			request.Where = remaining
 
 			// Extract extract_event_ids_from_title flag from WHERE
 			extractEventIdsColumns := []string{"extract_event_ids_from_title"}
-			extractEventIdsWhere, remaining2 := splitWhereClause(remaining, extractEventIdsColumns)
+			extractEventIdsWhere, remaining2 := splitWhereByColumns(remaining, extractEventIdsColumns)
 
 			// Extract event_status filter from WHERE (filters by event status of IDs in title)
 			eventStatusColumns := []string{"event_status"}
-			eventStatusWhere, remaining3 := splitWhereClause(remaining2, eventStatusColumns)
+			eventStatusWhere, remaining3 := splitWhereByColumns(remaining2, eventStatusColumns)
 			request.Where = remaining3
+
+			// None of the three is a column of the outer query, and the two flags are
+			// read only from the top-level Binary map below. A filter on one of them
+			// inside a mixed _or/_not, or a flag anywhere but the top level, is rejected
+			// rather than dropped or turned into an AND (#43351).
+			if err := rejectUnsplitColumns("llm_conversation_groupings_v2", remaining3, "message_created_at", "extract_event_ids_from_title", "event_status"); err != nil {
+				return "", request, err
+			}
+			if err := rejectNestedFlagColumns("llm_conversation_groupings_v2", extractEventIdsWhere, "extract_event_ids_from_title"); err != nil {
+				return "", request, err
+			}
+			if err := rejectNestedFlagColumns("llm_conversation_groupings_v2", eventStatusWhere, "event_status"); err != nil {
+				return "", request, err
+			}
 
 			existsCondition := ""
 			if hasFilters(messageCreatedAtWhere) {
@@ -11522,6 +11230,14 @@ var tableAliases = map[string]string{
 	"cloud_list_account_integrations": "cloud_account_integrations_v2",
 }
 
+// RegisterTable adds a table defined outside this package to the registry
+// GetTableMetadata reads, so the engine, its RBAC and every check built on the
+// registry treat it like any other table. Call it from an init(): the registry
+// is read without a lock.
+func RegisterTable(name string, def TableDefinition) {
+	table_metadata[strings.ToLower(name)] = def
+}
+
 func GetTableMetadata(name string) (TableDefinition, bool) {
 	lower := strings.ToLower(name)
 	if canonical, ok := tableAliases[lower]; ok {
@@ -11718,4 +11434,167 @@ func podContainerStatusExpr(metaColumn string) string {
 	      ORDER BY c.grp, (c.value->'state'->'waiting'->>'reason') IS NULL, c.ord
 	      LIMIT 1
 	   ) cs)`
+}
+
+// llmConversationListColumns are llm_conversation_list_v2's columns. They live
+// outside table_metadata so the table's DefGenerator can build its message
+// search wrapper against them (a map entry cannot refer to its own map).
+var llmConversationListColumns = map[string]ColumnDefinition{
+	"id": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "id",
+	},
+	"updated_at": {
+		Type: ColumnDefinitionTypeDatetime,
+		Def:  "updated_at",
+	},
+	"status": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "status",
+	},
+	"user_id": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "user_id",
+	},
+	"session_id": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "session_id",
+	},
+	"created_at": {
+		Type: ColumnDefinitionTypeDatetime,
+		Def:  "created_at",
+	},
+	"source": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "source",
+	},
+	"title": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "title",
+	},
+	"account_id": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "account_id",
+	},
+	"tenant_id": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "tenant_id",
+	},
+	"user_display_name": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "user_display_name",
+	},
+	"user_username": {
+		Type: ColumnDefinitionTypeString,
+		Def:  "user_username",
+	},
+	"for_status": {
+		Type: ColumnDefinitionTypeJson,
+		Def:  "for_status",
+	},
+	"is_saved": {
+		Type: ColumnDefinitionTypeBoolean,
+		Def:  "is_saved",
+	},
+	"total_count": {
+		Type:         ColumnDefinitionTypeInt,
+		Def:          "COUNT(*) OVER()",
+		IsAggregated: true,
+	},
+}
+
+// messageSearchMatchPrefix names the wrapper columns that carry each rewritten
+// message_search filter.
+const messageSearchMatchPrefix = "message_search_match_"
+
+// conversationMessageSearchExpr is what message_search matches: the first 1000
+// characters of each message. It must stay byte-identical to the expression of
+// idx_llm_conv_messages_message_trgm (migration V1102), or the planner cannot
+// use that index and every search reads all message text again — 140s+ on dev,
+// where machine-written investigation prompts hold ~10 GB of it (#43351). What
+// people type averages ~600 characters, so the prefix covers it.
+const conversationMessageSearchExpr = "left(ms.message, 1000)"
+
+// conversationListMessageSearchWhere renders llm_conversation_list_v2's filter
+// tree for the wrapper query (alias lc) that sits over the conversation rows.
+// Each message_search filter becomes, in the same place in the tree, a test that
+// one of the conversation's messages matches, so `_or: [{message_search},
+// {title}]` keeps its OR and `_not: {message_search}` means no message matches.
+// The test is an uncorrelated IN rather than a per-row EXISTS: the subquery runs
+// once off the trigram index and the outer rows probe its hashed result.
+func conversationListMessageSearchWhere(where QueryWhereClause) (string, error) {
+	messageDef := TableDefinition{
+		Columns: map[string]ColumnDefinition{
+			"message_search": {Type: ColumnDefinitionTypeString, Def: conversationMessageSearchExpr},
+		},
+		Type:   Normal,
+		Name:   "llm_conversation_messages",
+		Source: database.Metastore,
+	}
+	wrapperDef := TableDefinition{
+		Columns: make(map[string]ColumnDefinition, len(llmConversationListColumns)),
+		Type:    Normal,
+		Name:    "llm_conversation_list_v2",
+		Source:  database.Metastore,
+	}
+	for name, col := range llmConversationListColumns {
+		wrapperDef.Columns[name] = col
+	}
+
+	var rewrite func(w QueryWhereClause) (QueryWhereClause, error)
+	rewrite = func(w QueryWhereClause) (QueryWhereClause, error) {
+		out := QueryWhereClause{Binary: make(BinaryWhereClause, len(w.Binary))}
+		for col, clauses := range w.Binary {
+			if strings.HasPrefix(col, messageSearchMatchPrefix) {
+				return out, fmt.Errorf("column %s defined in where clause not found in table llm_conversation_list_v2", col)
+			}
+			if col != "message_search" {
+				out.Binary[col] = clauses
+				continue
+			}
+			matchSQL, err := generateWhereClause(QueryWhereClause{Binary: BinaryWhereClause{col: clauses}}, messageDef)
+			if err != nil {
+				return out, fmt.Errorf("failed to generate message search where clause: %w", err)
+			}
+			// Numbered in tree order, so the SQL is the same on every call.
+			// Requests cannot name these (rejected above), so a request key can
+			// never stand in for, or collide with, a generated EXISTS.
+			name := fmt.Sprintf("%s%d", messageSearchMatchPrefix, len(wrapperDef.Columns)-len(llmConversationListColumns))
+			wrapperDef.Columns[name] = ColumnDefinition{
+				Type: ColumnDefinitionTypeBoolean,
+				// IS NOT NULL keeps a `_not` correct: one NULL in the list
+				// would make NOT IN unknown for every row.
+				Def: "lc.id::uuid IN (SELECT ms.conversation_id FROM llm_conversation_messages ms WHERE ms.conversation_id IS NOT NULL AND (" + matchSQL + "))",
+			}
+			out.Binary[name] = map[BinaryWhereClauseType]any{Eq: true}
+		}
+		for _, c := range w.And {
+			r, err := rewrite(c)
+			if err != nil {
+				return out, err
+			}
+			out.And = append(out.And, r)
+		}
+		for _, c := range w.Or {
+			r, err := rewrite(c)
+			if err != nil {
+				return out, err
+			}
+			out.Or = append(out.Or, r)
+		}
+		if w.Not != nil {
+			r, err := rewrite(*w.Not)
+			if err != nil {
+				return out, err
+			}
+			out.Not = &r
+		}
+		return out, nil
+	}
+
+	rewritten, err := rewrite(where)
+	if err != nil {
+		return "", err
+	}
+	return generateWhereClause(rewritten, wrapperDef)
 }

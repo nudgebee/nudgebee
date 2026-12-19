@@ -14,6 +14,8 @@ type Limiter struct {
 	leases LeaseStore // slots for the concurrent metric; nil leaves it unenforced
 	limits LimitSource
 	now    func() time.Time // injectable for tests
+	// costFailOpen lets requests through when a cost counter can't be read (old behaviour).
+	costFailOpen bool
 }
 
 // LimitSource returns the limits applicable to a scope (tenant + optional user, key, model).
@@ -29,6 +31,13 @@ func New(store CounterStore, limits LimitSource) *Limiter {
 // WithLeases sets the store that holds concurrent-request slots and returns l.
 func (l *Limiter) WithLeases(ls LeaseStore) *Limiter {
 	l.leases = ls
+	return l
+}
+
+// WithCostFailOpen sets whether a cost limit allows (true) or refuses (false, the default)
+// requests while its counter store is unreachable, and returns l.
+func (l *Limiter) WithCostFailOpen(open bool) *Limiter {
+	l.costFailOpen = open
 	return l
 }
 
@@ -190,6 +199,14 @@ func (l *Limiter) Reserve(ctx context.Context, s Scope, est func() Estimate) (*H
 			}
 			held, ok, err := l.store.Reserve(ctx, k, want, lim.intCap(), ttl(lim.Period))
 			if err != nil {
+				// A cost cap guards spend, so an unreadable one refuses (#43905); tokens stay open.
+				if lim.Metric == MetricCost && !l.costFailOpen {
+					slog.Error("ratelimit: cost counter unreachable — refusing", "error", err, "key", k)
+					h.Release()
+					ex := exceeded(lim)
+					ex.Unavailable = true
+					return nil, ex
+				}
 				slog.Error("ratelimit: counter reserve failed — allowing", "error", err, "key", k)
 				continue
 			}

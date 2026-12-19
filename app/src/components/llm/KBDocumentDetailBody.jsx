@@ -6,7 +6,8 @@ import Tabs from '@shared/navigation/Tabs';
 import CustomTable from '@shared/tables/CustomTable';
 import { ds } from '@utils/colors';
 import { formatShape, summariseClassifier } from '@components/llm/kbDocumentClassification';
-import { capabilityRows, countClassified, markVsClassifier } from '@components/llm/kbDocumentDetails';
+import { CATEGORY_OPTIONS, capabilityRows, countClassified, markVsClassifier } from '@components/llm/kbDocumentDetails';
+import KBDocumentPlan from '@components/llm/KBDocumentPlan';
 
 // One labelled value in the detail view. The label is a section-style caption (display font),
 // the value inherits the body font, per the typography convention.
@@ -33,7 +34,7 @@ const kindTone = (kind) => (kind === 'sop' ? 'success' : 'neutral');
 // What the classifier decided about one page, your mark, the knowledge base it lives in, and what the
 // capability catalog says about the capabilities the page references. Layout-agnostic: the caller decides
 // where it sits.
-const DocumentDetailBody = ({ doc, mark, tab, onTab, knowledgeBase, documents }) => {
+const DocumentDetailBody = ({ doc, mark, tab, onTab, knowledgeBase, documents, canEdit, plan, onGeneratePlan, onBuildAutomation }) => {
   const summary = summariseClassifier(doc);
   const rows = capabilityRows(doc.capabilities, knowledgeBase?.capability_details);
   const conflict = markVsClassifier(mark, doc.kind);
@@ -52,6 +53,7 @@ const DocumentDetailBody = ({ doc, mark, tab, onTab, knowledgeBase, documents })
             { value: 'page', text: 'This page' },
             { value: 'kb', text: 'Knowledge base' },
             { value: 'capabilities', text: 'Capabilities', count: rows.length },
+            ...(onGeneratePlan ? [{ value: 'plan', text: 'Automation plan' }] : []),
           ],
         }}
       />
@@ -71,7 +73,7 @@ const DocumentDetailBody = ({ doc, mark, tab, onTab, knowledgeBase, documents })
               {summary.classified && summary.shapeLabel ? summary.shapeLabel : '—'}
             </DetailRow>
             <DetailRow label='Your mark' testId='kb-detail-mark'>
-              {mark ? <Label tone='neutral'>{mark === 'sop' ? 'SOP' : 'Fact'}</Label> : 'None'}
+              {mark ? <Label tone='neutral'>{CATEGORY_OPTIONS.find((option) => option.value === mark)?.label || mark}</Label> : 'None'}
             </DetailRow>
           </Card>
           {!summary.classified && <Hint>No label is stored for this page yet.</Hint>}
@@ -119,12 +121,16 @@ const DocumentDetailBody = ({ doc, mark, tab, onTab, knowledgeBase, documents })
             totalRows={rows.length}
           />
         ))}
+      {tab === 'plan' && onGeneratePlan && (
+        <KBDocumentPlan state={plan} onGenerate={onGeneratePlan} onBuildAutomation={onBuildAutomation} canEdit={canEdit} />
+      )}
     </Box>
   );
 };
 
 DocumentDetailBody.propTypes = {
   doc: PropTypes.shape({
+    id: PropTypes.string,
     title: PropTypes.string,
     kind: PropTypes.string,
     shape: PropTypes.string,
@@ -140,6 +146,10 @@ DocumentDetailBody.propTypes = {
     capability_details: PropTypes.arrayOf(PropTypes.object),
   }),
   documents: PropTypes.arrayOf(PropTypes.object).isRequired,
+  canEdit: PropTypes.bool,
+  plan: PropTypes.object,
+  onGeneratePlan: PropTypes.func,
+  onBuildAutomation: PropTypes.func,
 };
 
 export default DocumentDetailBody;

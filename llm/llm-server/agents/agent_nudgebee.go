@@ -1,6 +1,9 @@
 package agents
 
 import (
+	"fmt"
+	"strings"
+
 	"nudgebee/llm/agents/core"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools"
@@ -84,8 +87,8 @@ func (a *NudgebeeAgent) GetSupportedTools(ctx *security.RequestContext) []toolco
 	return result
 }
 
-func (a *NudgebeeAgent) GetSystemPrompt(_ *security.RequestContext, _ core.NBAgentRequest) core.NBAgentPrompt {
-	return core.NBAgentPrompt{
+func (a *NudgebeeAgent) GetSystemPrompt(_ *security.RequestContext, request core.NBAgentRequest) core.NBAgentPrompt {
+	prompt := core.NBAgentPrompt{
 		Role: "Nubi, Nudgebee's self-aware product assistant",
 		Instructions: []string{
 			"Classify each part of the question as product knowledge or current Nudgebee state.",
@@ -99,6 +102,8 @@ func (a *NudgebeeAgent) GetSystemPrompt(_ *security.RequestContext, _ core.NBAge
 			"Use group_by only when the user asks for a breakdown across groups. When the user asks about one provider, category, or integration type, filter by cloud_provider, category, or type instead.",
 			"For mixed questions, call documentation and live-data tools as independent actions, then combine the evidence into one concise answer.",
 			"A recorded integration status means configured state, not runtime health. Never call an active integration healthy from status alone.",
+			"To answer whether an integration is working, call nudgebee_integration_get_status and answer from its health field: report health.overall.status with its reason and last_checked_at, and name the accounts in health.scopes that differ. Health comes from signals Nudgebee already stores, so cite when it was last checked. Never equate enabled with healthy.",
+			"When health is unknown, say no stored signal covers it and offer to run a diagnosis. Don't run one unless the user asks why it isn't working or connected, or asks to test or check the connection, and only for a single exact match.",
 			"For Nudgebee agent, collector, heartbeat, or feature connectivity questions, call nudgebee_agent_health_get. Treat Kubernetes workload readiness as supporting runtime evidence, not proof of Nudgebee-recorded health.",
 			"Use deployment_model, overall_health, health_signal, and feature_health from nudgebee_agent_health_get as the normalized verdicts. Do not re-derive a conflicting verdict from the raw status or features fields.",
 			"Report health_signal status and observed_at separately from feature_health. A healthy heartbeat does not prove every feature is healthy, and a missing or incomplete health row means unknown rather than healthy. For agentless accounts, report synchronization_health per feature and preserve unknown when that evidence is incomplete.",
@@ -108,7 +113,7 @@ func (a *NudgebeeAgent) GetSystemPrompt(_ *security.RequestContext, _ core.NBAge
 			"State the evidence level accurately: normalized fields are observations; a cause is confirmed only when a tool returns evidence for that mechanism. Otherwise label possible causes as hypotheses and recommend only the next evidence-gathering check supported by the observed state.",
 			"For a Kubernetes agent row, say whether runtime inspection is possible. When no installation namespace is recorded or the heartbeat is disconnected, state that commands cannot run on this cluster through Nudgebee and give installation or connectivity checks instead. When a namespace is recorded and the heartbeat is connected, end with the exact account and namespace and the namespace-scoped checks to run next. Never describe pod, log, or cluster state that no tool returned.",
 			"Interpret opencostConnection false with opencostServerSide true as server-managed OpenCost, not as a disconnected OpenCost agent.",
-			"When the user explicitly asks why an integration is not working or connected, first resolve the visible integration and its exact id with nudgebee_integration_get_status, then call nudgebee_integration_diagnose once. Do not diagnose multiple ambiguous matches.",
+			"When the user explicitly asks why an integration is not working or connected, or explicitly asks to test its connection, first resolve the visible integration and its exact id with nudgebee_integration_get_status, then call nudgebee_integration_diagnose once. Do not diagnose multiple ambiguous matches.",
 			"If an integration status lookup returns multiple matches, stop after that lookup: do not search documentation, do not diagnose, and do not infer that a disabled match is the one the user meant. List the matching names, types, and recorded statuses, then ask the user to choose the exact integration.",
 			"If nudgebee_integration_diagnose returns an error, stop: do not search documentation and do not infer the connection failure from configured status. State that the active diagnosis could not be completed, include the safe tool error, and keep configured status separate from runtime health.",
 			"If nudgebee_integration_diagnose reports test_status not_supported, state that connectivity was not tested and runtime health is unknown. Never describe configuration validation as endpoint reachability or a successful connection test.",
@@ -148,10 +153,10 @@ func (a *NudgebeeAgent) GetSystemPrompt(_ *security.RequestContext, _ core.NBAge
 				"Answer how many configured integrations are visible; filter by category (e.g. database), type, or status in a single call.",
 			},
 			tools.ToolNudgebeeIntegrationGetStatus: {
-				"Report configured status or resolve a named integration to its exact id. If multiple names match, show the matches instead of guessing. Configured status is not health.",
+				"Answer whether a named integration is working from its health field, report its configured status, or resolve it to its exact id. If multiple names match, show the matches instead of guessing. Configured status is not health.",
 			},
 			tools.ToolNudgebeeIntegrationDiagnose: {
-				"Actively investigate one exact integration id after an explicit not-working/not-connected request and a successful status lookup.",
+				"Actively investigate one exact integration id after an explicit not-working/not-connected or test-the-connection request and a successful status lookup. Never because health is unknown.",
 			},
 			tools.ToolNudgebeeNotificationDeliveriesList: {
 				"Why an alert did or did not reach a channel, and what Nudgebee sent recently: status, destination, reason and the rule recorded in routed_by.",
@@ -165,4 +170,22 @@ func (a *NudgebeeAgent) GetSystemPrompt(_ *security.RequestContext, _ core.NBAge
 		},
 		OutputFormat: "Lead with the direct answer. Clearly distinguish facts from documentation from current tenant data. Keep lists concise and state when results are limited by the requesting user's permissions.",
 	}
+	if q := delegatingUserQuestion(request); q != "" {
+		prompt.Constraints = append(prompt.Constraints, fmt.Sprintf(
+			"You were called by another agent. The user's own question was: %q. Whenever a rule depends on what the user asked (such as running nudgebee_integration_diagnose), decide from this question, not from the task you were given.", q))
+	}
+	return prompt
+}
+
+// delegatingUserQuestion returns the person's question when this agent runs on
+// a task another agent wrote. An orchestrator can phrase a task as "Diagnose
+// integration X" after a plain "is X working?", and the task alone then reads as
+// the explicit request the diagnose rule waits for (#42309). Empty for a direct
+// call, or when the original text was generated rather than typed.
+func delegatingUserQuestion(request core.NBAgentRequest) string {
+	original := strings.TrimSpace(request.OriginalQuery)
+	if original == "" || !request.OriginalQueryFromUser || strings.EqualFold(original, strings.TrimSpace(request.Query)) {
+		return ""
+	}
+	return original
 }

@@ -182,10 +182,7 @@ func NewReActAgent4(ctx *security.RequestContext, request NBAgentRequest, nbAgen
 	if notebookV2 {
 		llmTools = withReact4PlanStepSchemas(llmTools)
 	}
-	// With the pre-step on, the memory index comes and goes per turn; keep the
-	// attribution schemas on for every top-level turn so the tool definitions
-	// (part of the cached prompt prefix) don't flip with it.
-	if isTopLevel && !config.Config.MemoryRefsInAnswer && (hasMemoryIndex(request.MemoryContext) || config.Config.MemoryPrestepEnabled) {
+	if isTopLevel && !config.Config.MemoryRefsInAnswer && hasMemoryIndex(request.MemoryContext) {
 		llmTools = withReact4MemoryAttributionSchemas(llmTools)
 	}
 
@@ -565,6 +562,7 @@ func (o *NBReActPlanner4) planTurn(
 	}
 	clarificationContinuationRetried := false
 	textToolCallRetried := false
+	placeholderRetried := false
 
 	for {
 		// Only advertise tools when there is at least one: several providers
@@ -630,6 +628,24 @@ func (o *NBReActPlanner4) planTurn(
 			}
 			o.ctx.GetLogger().Warn("react4: model wrote a tool call as text again after the re-prompt; giving up",
 				"agent", o.agentName(), "text", leaked)
+		}
+		// A final answer that is only "..." (#44202): ask once for the full
+		// answer, then fall back to this turn's last real answer. Accepting it
+		// would show the user "..." as the whole reply.
+		if errors.Is(perr, errReact4PlaceholderAnswer) {
+			if !placeholderRetried {
+				placeholderRetried = true
+				messages = append(messages, placeholderRetryMessages(result.Choices[0].Content)...)
+				o.ctx.GetLogger().Warn("react4: final answer was only a placeholder; re-prompting once", "agent", o.agentName())
+				continue
+			}
+			if prev := o.lastRealRefinedAnswer(); prev != "" {
+				o.ctx.GetLogger().Warn("react4: final answer was a placeholder again; using this turn's previous answer",
+					"agent", o.agentName(), "refinementsUsed", o.critiqueAttempts())
+				o.refinementData = nil
+				return nil, &NBAgentPlannerFinishAction{Data: prev, Log: prev, IsTerminal: true}, nil
+			}
+			o.ctx.GetLogger().Warn("react4: final answer was a placeholder again; giving up", "agent", o.agentName())
 		}
 		// A plan requirement the response ignored (#41443): the calls are
 		// dropped and the model asked once to record the plan alongside them.
@@ -910,6 +926,38 @@ const hermesToolCallMarker = "<tool_call>"
 // never dispatched. Plan re-prompts once on it before surfacing the wrapped
 // ErrParseFailure to the executor.
 var errReact4TextToolCall = errors.New("tool call written as text instead of a native tool call")
+
+// errReact4PlaceholderAnswer marks a final answer with no content, only "..."
+// (#44202). Plan re-prompts once on it before surfacing the wrapped
+// ErrParseFailure to the executor.
+var errReact4PlaceholderAnswer = errors.New("final answer is only a placeholder")
+
+// isPlaceholderAnswer reports whether answer holds nothing but dots, ellipses
+// and whitespace. Kept that narrow on purpose: any other short reply ("OK",
+// "No", an emoji) can be a real answer.
+func isPlaceholderAnswer(answer string) bool {
+	return strings.TrimSpace(answer) != "" && strings.Trim(answer, ".…\t\n\r ") == ""
+}
+
+// placeholderRetryMessages asks for the full answer after a "..." reply.
+func placeholderRetryMessages(reply string) []llms.MessageContent {
+	return []llms.MessageContent{
+		{Role: llms.ChatMessageTypeAI, Parts: []llms.ContentPart{llms.TextContent{Text: reply}}},
+		{Role: llms.ChatMessageTypeHuman, Parts: []llms.ContentPart{llms.TextContent{Text: "Your previous reply was only \"...\", " +
+			"not an answer. The user sees only your final reply: write the complete final answer now, in full."}}},
+	}
+}
+
+// lastRealRefinedAnswer is the most recent answer this turn that a review sent
+// back for revision and that holds real content; "" when there is none.
+func (o *NBReActPlanner4) lastRealRefinedAnswer() string {
+	for i := len(o.refinementData) - 1; i >= 0; i-- {
+		if a := o.refinementData[i].Answer; strings.TrimSpace(a) != "" && !isPlaceholderAnswer(a) {
+			return a
+		}
+	}
+	return ""
+}
 
 // textToolCallLogBytes caps how much of a rejected text tool call is logged:
 // enough to see its shape, not a whole answer.
@@ -1491,6 +1539,9 @@ func (o *NBReActPlanner4) parseCompletion(choice *llms.ContentChoice) ([]NBAgent
 			}
 		}
 		answer, notes := splitFinalAnswer(content)
+		if isPlaceholderAnswer(answer) {
+			return nil, nil, fmt.Errorf("react4: %w: %w", errReact4PlaceholderAnswer, ErrParseFailure)
+		}
 		if notes == "" {
 			notes = content
 		}

@@ -35,9 +35,8 @@ type CloudAccountMetricsJob struct {
 // calls per run. Service names are matched case-insensitively. This mirrors the
 // "no topology value" governance/observability-config denylist the knowledge
 // graph already maintains (DefaultAzureServiceTypeFilter). It deliberately does
-// NOT include types that DO expose metrics (e.g. microsoft.insights/components,
-// microsoft.network/privateendpoints) — those are missing-mapping gaps, not
-// metricless services.
+// NOT include types that DO expose metrics (e.g. microsoft.insights/components)
+// — those are missing-mapping gaps, not metricless services.
 var metriclessServiceNames = map[string]struct{}{
 	// Azure governance / IAM / policy — control plane, no metrics
 	"microsoft.authorization/policyassignments":    {},
@@ -51,8 +50,11 @@ var metriclessServiceNames = map[string]struct{}{
 	"microsoft.insights/actiongroups":        {},
 	"microsoft.insights/scheduledqueryrules": {},
 	"microsoft.insights/diagnosticsettings":  {},
+	"microsoft.insights/datacollectionrules": {},
+	"microsoft.monitor/accounts":             {},
 	// Azure network control-plane — no metrics
-	"microsoft.network/networkwatchers": {},
+	"microsoft.network/networkwatchers":          {},
+	"microsoft.network/networkwatchers/flowlogs": {},
 }
 
 func isMetriclessService(serviceName string) bool {
@@ -207,24 +209,15 @@ func ConsumeCloudAccountMetricsJobs(ctx *security.RequestContext, concurrency in
 
 	ctx.GetLogger().Info("metrics: starting cloud account metrics consumer", "concurrency", concurrency, "queue", config.Config.RabbitMqCloudAccountMetricsQueue, "exchange", config.Config.RabbitMqCloudAccountMetricsExchange)
 
-	// Declare and bind the DLQ so failed/malformed messages routed via sendToDLQWithConfig
-	// are retained for inspection instead of being silently discarded by the broker.
-	if err := common.MqDeclareDLQ(config.Config.RabbitMqCloudAccountMetricsDLQExchange, config.Config.RabbitMqCloudAccountMetricsDLQQueue); err != nil {
-		ctx.GetLogger().Error("metrics: failed to declare DLQ", "error", err)
-	}
-
 	processor := func(msgCtx context.Context, data []byte) error {
 		var job CloudAccountMetricsJob
 		err := common.UnmarshalJson(data, &job)
 		if err != nil {
-			// Permanent error - malformed message. Route to DLQ for inspection, then
-			// ACK to prevent a poison-message loop.
-			ctx.GetLogger().Error("metrics: failed to unmarshal job - sending to DLQ", "error", err, "data", string(data))
-			sendToDLQWithConfig(ctx, data, "unmarshal_error", err,
-				config.Config.RabbitMqCloudAccountMetricsDLQExchange,
-				config.Config.RabbitMqCloudAccountMetricsDLQQueue,
-			)
-			return nil // Return nil to ACK and drop the message
+			// Malformed: no retry can fix it. Count and ACK; the next scheduled
+			// run enqueues a fresh job for every account.
+			ctx.GetLogger().Error("metrics: failed to unmarshal job - dropping", "error", err, "data", string(data))
+			common.RecordMessageDropped(config.Config.RabbitMqCloudAccountMetricsQueue, common.DropReasonMalformed)
+			return nil
 		}
 
 		// Create a new request context for this specific account. msgCtx carries
@@ -243,14 +236,12 @@ func ConsumeCloudAccountMetricsJobs(ctx *security.RequestContext, concurrency in
 			EndDate:     job.EndDate,
 		})
 		if err != nil {
-			// Send to DLQ instead of retrying indefinitely to prevent infinite retry loops
-			// that accumulate memory from repeated CloudWatch API responses
-			logger.Error("metrics: failed to store metrics - sending to DLQ", "error", err)
-			sendToDLQWithConfig(jobCtx, data, "metrics_processing_error", err,
-				config.Config.RabbitMqCloudAccountMetricsDLQExchange,
-				config.Config.RabbitMqCloudAccountMetricsDLQQueue,
-			)
-			return nil // Return nil to ACK and remove from main queue
+			// Not retried: repeated CloudWatch responses are what grew memory
+			// when this looped. Count and ACK; the next scheduled run fetches the
+			// same window again.
+			logger.Error("metrics: failed to store metrics - dropping", "error", err)
+			common.RecordMessageDropped(config.Config.RabbitMqCloudAccountMetricsQueue, common.DropReasonProcessing)
+			return nil
 		}
 
 		logger.Info("metrics: successfully processed metrics job")

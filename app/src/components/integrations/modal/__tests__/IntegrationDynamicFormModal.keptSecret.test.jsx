@@ -21,7 +21,11 @@ jest.mock('@api1/user', () => ({ __esModule: true, default: {} }));
 jest.mock('@api1/tickets', () => ({ __esModule: true, default: {} }));
 jest.mock('@api1/kubernetes', () => ({ __esModule: true, default: {} }));
 jest.mock('@api1/observability', () => ({ __esModule: true, default: {} }));
-jest.mock('@hooks/useTenantBranding', () => ({ getBrandTitle: () => 'Brand', useBrandingConfig: () => ({}) }));
+jest.mock('@hooks/useTenantBranding', () => ({
+  getBrandTitle: () => 'Brand',
+  getAssistantName: () => 'nubi',
+  useBrandingConfig: () => ({}),
+}));
 jest.mock('../VmAgentCredentialsDialog', () => () => null);
 jest.mock('@ui/Toast', () => ({ toast: { success: jest.fn(), error: jest.fn(), info: jest.fn(), warning: jest.fn() } }));
 

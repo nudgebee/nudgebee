@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"net/url"
@@ -161,42 +160,77 @@ func (a *prometheusAction) AutoExecute(ctx playbooks.PlaybookActionContext) (pla
 		return nil, err
 	}
 	expr := query.expr
-
-	params := map[string]any{
-		"promql_query": expr,
-		"instant":      false,
-		"duration": map[string]any{
-			"duration_minutes": 10,
-		},
+	run := func(promql string) (playbooks.PlaybookActionResponse, error) {
+		return a.execute(ctx, map[string]any{
+			"promql_query": promql,
+			"instant":      false,
+			"duration": map[string]any{
+				"duration_minutes": 10,
+			},
+		}, query.promCfg)
 	}
 
 	querySource := "event_rules"
 	if query.promCfg != nil {
 		querySource = "grafana_rule"
 	}
+	scoped, isScoped := scopeRuleExprToEvent(expr, ctx.GetEvent().Labels)
 	ctx.GetLogger().Info("prometheus auto action: executing the alert rule's query",
-		"alert", ctx.GetEvent().Name, "query", expr, "query_source", querySource)
+		"alert", ctx.GetEvent().Name, "query", scoped, "query_source", querySource, "scoped_to_event", isScoped)
 
-	resp, err := a.execute(ctx, params, query.promCfg)
+	resp, err := run(scoped)
+	// An event label can name its object differently from the series label of the
+	// same name, and then the scoped query matches nothing. The unscoped rule costs
+	// what it always did, so fall back to it rather than show an empty card.
+	if isScoped && err == nil && seriesCount(resp) == 0 {
+		ctx.GetLogger().Info("prometheus auto action: scoped query returned no series, running the rule unscoped",
+			"alert", ctx.GetEvent().Name, "scoped_query", scoped, "query", expr)
+		isScoped = false
+		resp, err = run(expr)
+	}
 	if err != nil {
 		return resp, err
 	}
 	if promResp, ok := resp.(playbooks.PrometheusActionResponse); ok {
 		if seriesList, ok := promResp.Data["series_list_result"].([]any); ok {
-			marked := markAlertingSeries(seriesList, common.SeriesMatchLabels(ctx.GetEvent().Labels))
-			promResp.Data["series_list_result"] = marked
-			// Readers show only the marked series when there is one; without a mark
-			// they show every object, so say when that happened.
-			if len(marked) > 1 {
-				first, _ := marked[0].(map[string]any)
-				if alerting, _ := first["alerting"].(bool); !alerting {
-					ctx.GetLogger().Info("prometheus auto action: could not tell the alert's series from the rule's other objects",
-						"alert", ctx.GetEvent().Name, "series", len(marked))
+			if isScoped {
+				// Every series of a scoped result is the event's object; readers order
+				// and budget cards by this mark.
+				for _, item := range seriesList {
+					if series, ok := item.(map[string]any); ok {
+						series["alerting"] = true
+					}
+				}
+			} else {
+				marked := markAlertingSeries(seriesList, common.SeriesMatchLabels(ctx.GetEvent().Labels))
+				promResp.Data["series_list_result"] = marked
+				// Readers show only the marked series when there is one; without a mark
+				// they show every object, so say when that happened.
+				if len(marked) > 1 {
+					first, _ := marked[0].(map[string]any)
+					if alerting, _ := first["alerting"].(bool); !alerting {
+						ctx.GetLogger().Info("prometheus auto action: could not tell the alert's series from the rule's other objects",
+							"alert", ctx.GetEvent().Name, "series", len(marked))
+					}
 				}
 			}
 		}
 	}
 	return resp, nil
+}
+
+// seriesCount is the number of series a range response carries, or -1 when the
+// response is not one this action produced.
+func seriesCount(resp playbooks.PlaybookActionResponse) int {
+	promResp, ok := resp.(playbooks.PrometheusActionResponse)
+	if !ok {
+		return -1
+	}
+	seriesList, ok := promResp.Data["series_list_result"].([]any)
+	if !ok {
+		return 0
+	}
+	return len(seriesList)
 }
 
 // getValidPrometheusExpressionFromEventRules retrieves and validates a Prometheus expression from event_rules table.
@@ -609,6 +643,11 @@ type observabilityMetricsActionParams struct {
 }
 
 func (a *observabilityMetricsAction) CanAutoExecute(ctx playbooks.PlaybookActionContext) bool {
+	// A VM account's card is its host's (eventrule_action_vm_metrics.go), never a
+	// workload's: decided before the query generators, which build pod queries.
+	if onVMAccount(ctx) {
+		return canAutoExecuteForVM(ctx)
+	}
 	requestCtx := security.NewRequestContextForTenantAdmin(ctx.GetTenantId(), ctx.GetLogger(), nil, nil)
 	source, err := getMetricsSourceForAccount(requestCtx, ctx.GetAccountId(), "", "")
 	if err != nil || source == nil {
@@ -629,6 +668,9 @@ func (a *observabilityMetricsAction) CanAutoExecute(ctx playbooks.PlaybookAction
 }
 
 func (a *observabilityMetricsAction) AutoExecute(ctx playbooks.PlaybookActionContext) (playbooks.PlaybookActionResponse, error) {
+	if onVMAccount(ctx) {
+		return a.autoExecuteByVM(ctx)
+	}
 	requestCtx := security.NewRequestContextForTenantAdmin(ctx.GetTenantId(), ctx.GetLogger(), nil, nil)
 	source, err := getMetricsSourceForAccount(requestCtx, ctx.GetAccountId(), "", "")
 	if err != nil || source == nil {
@@ -658,8 +700,9 @@ func (a *observabilityMetricsAction) AutoExecute(ctx playbooks.PlaybookActionCon
 }
 
 // autoExecuteByWorkload fetches workload CPU utilisation for the event's K8s
-// workload. It has no VM path, which is why vm_host_snapshot runs on every VM
-// alert; adding one means gating that action on it
+// workload. Events on a VM account never get here: autoExecuteByVM draws their
+// host's card. vm_host_snapshot still runs beside it on VMs with an inventory
+// row; making it step aside when this card covers the host is a separate change
 // (TestVMSnapshotRunsBecauseMetricsHasNoVMPath). It delegates to FetchMetricUtilisation, which builds the correct
 // query AND provider-specific options (label filters, groupBy, etc.) for every
 // supported metrics provider — prometheus, chronosphere, victoria_metrics,
@@ -1065,7 +1108,7 @@ func getDatadogMetricsForAction(sc *security.RequestContext, apiKey, appKey, sit
 		return nil, event.EventEvidence{}, fmt.Errorf("datadog metrics api returned error status: %d", body.StatusCode)
 	}
 
-	bodyBytes, err := io.ReadAll(body.Body)
+	bodyBytes, err := readProviderBody(body.Body)
 	if err != nil {
 		return nil, event.EventEvidence{}, fmt.Errorf("failed to read datadog metrics body: %w", err)
 	}

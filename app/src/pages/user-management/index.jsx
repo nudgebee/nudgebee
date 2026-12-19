@@ -12,6 +12,7 @@ import DeliveryHistory from '@components/notifications/delivery-history/Delivery
 import Integrations from '@components/accounts/integration';
 import OwnershipRules from '@components/user-management/OwnershipRules';
 import TenantSettings from '@shared/settings/TenantSettings';
+import Diagnostics from '@components/diagnostics/Diagnostics';
 import { AuditIcon, NotificationIcon1, User1, UserGroupIcon, IntegrationsIcon, SettingsIcon, AgentIcon, SummaryIconBlue } from '@assets';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/router';
@@ -22,6 +23,7 @@ import { ds } from '@utils/colors';
 import { useBrandingConfig } from '@hooks/useTenantBranding';
 import AssignmentIndOutlinedIcon from '@mui/icons-material/AssignmentIndOutlined';
 import HistoryIcon from '@mui/icons-material/History';
+import MedicalServicesOutlinedIcon from '@mui/icons-material/MedicalServicesOutlined';
 import { AI_TOOLS_SUB_TABS, subTabAccess } from '@components/llm/admin/aiToolsConfig';
 import { useBCortexEnabled, isOSSDeploymentMode } from '@hooks/useBCortexEnabled';
 import withBrandBlue from '@shared/icons/withBrandBlue';
@@ -31,6 +33,7 @@ import withBrandBlue from '@shared/icons/withBrandBlue';
 // Groups, Audit Log) in the same Access & Users dropdown.
 const OwnershipIcon = withBrandBlue(AssignmentIndOutlinedIcon);
 const DeliveryHistoryIcon = withBrandBlue(HistoryIcon);
+const DiagnosticsIcon = withBrandBlue(MedicalServicesOutlinedIcon);
 
 // Base filters that ship in OSS. Extensions register additional filters via
 // registerUserManagementFilter — those slot in at the end (e.g. billing on
@@ -193,6 +196,20 @@ const baseFilters = (baseTitle) => [
     module: 'tenants',
     description: 'Tenant identity, self-onboarding, label mapping for logs and webhook alerts, and feature flags for this tenant.',
   },
+  // Support bundle + agent versions for this install. No `module`: the actions
+  // are not grantable through custom roles, and the server further limits a
+  // tenant admin to single-tenant installs (super admins always pass). Shown
+  // only where DIAGNOSTICS_ENABLED is set (self-hosted installs).
+  {
+    name: 'Diagnostics',
+    fragment: 'diagnostics',
+    icon: DiagnosticsIcon,
+    iconSize: 16,
+    Body: Diagnostics,
+    adminOnly: true,
+    requiresUiFeature: 'diagnostics',
+    description: 'Collect this install’s state into one file for support, and see which agents need an upgrade.',
+  },
 ];
 
 export default function UserManagement() {
@@ -242,7 +259,9 @@ export default function UserManagement() {
       tabOptions.splice(groupsIdx + 1, 0, rolesOption);
       return { ...f, tabOptions };
     });
-    const all = [...filtersWithMergedGroups, ...otherRegisteredFilters].filter((f) => !f.adminOnly || isAdmin);
+    const all = [...filtersWithMergedGroups, ...otherRegisteredFilters].filter(
+      (f) => (!f.adminOnly || isAdmin) && (!f.requiresUiFeature || isUiFeatureEnabled(f.requiresUiFeature))
+    );
     return all.map((f, i) => {
       if (f.tabOptions) {
         // A merged tab (Groups + Ownership): each sub-tab is gated on its own
@@ -322,7 +341,7 @@ export default function UserManagement() {
     // isSelectedDisabled below) rather than silently swapping to another
     // sub-tab. Only a missing/unmatched fragment falls back to the first
     // enabled sub-tab.
-    const requested = subFragment ? tab.tabOptions.find((opt) => opt.fragment === subFragment) : null;
+    const requested = subFragment ? tab.tabOptions.find((opt) => opt.fragment === subFragment || opt.id === subFragment) : null;
     if (requested) return requested.value;
     const firstEnabledSub = tab.tabOptions.find((opt) => !opt.disabled);
     return firstEnabledSub ? firstEnabledSub.value : 0;
@@ -330,43 +349,51 @@ export default function UserManagement() {
 
   useEffect(() => {
     if (!filterOptions.length) return;
-    const hashFragment = router.asPath.split('#')[1];
-    // AnchorComponent's own 2-level hash shape is `parentFragment/childFragment`
-    // (see its getInitialState) — split the same way here so a deep link into a
-    // merged tab's sub-tab (e.g. `#groups/ownership`) still matches its parent
-    // by fragment, instead of failing to match `groups/ownership` against `groups`.
-    const [fragment, subFragment] = (hashFragment || '').split('/');
-    // A tab named directly in the hash wins even when disabled -- it still
-    // highlights and settles here, and its content area renders a
-    // permission-denied placeholder (isSelectedDisabled, see the render below)
-    // instead of this effect silently steering the user elsewhere. Only a
-    // hash that matches nothing at all falls through to the "steer to the
-    // first reachable tab" branch below.
-    const current = filterOptions.find((opt) => opt.fragment == fragment);
-    if (current) {
-      setSelectedFilter(current.value);
-      setSelectedSubFilter(resolveSubFilter(current, subFragment));
-      return;
-    }
-    // No hash, or a fragment that matches nothing: steer to the first section
-    // the user can actually open (e.g. an Audit-Read-only user lands on Audit
-    // Log, not a disabled default) and sync the hash, so AnchorComponent's
-    // highlight follows the body instead of sitting on the disabled default.
-    const firstEnabled = filterOptions.find((opt) => !opt.disabled);
-    if (!firstEnabled) {
-      setSelectedFilter(0);
-      setSelectedSubFilter(0);
-      return;
-    }
-    setSelectedFilter(firstEnabled.value);
-    setSelectedSubFilter(resolveSubFilter(firstEnabled, undefined));
-    if (firstEnabled.fragment && fragment !== firstEnabled.fragment) {
-      const [pathWithQuery] = router.asPath.split('#');
-      // Swallow the "Cancel rendering route" rejection Next.js emits when this
-      // hash-only replace is superseded (e.g. dev strict-mode double-invoke) —
-      // it's benign, the latest navigation still lands.
-      router.replace(`${pathWithQuery}#${firstEnabled.fragment}`, undefined, { shallow: true }).catch(() => {});
-    }
+    const syncFromHash = () => {
+      const hashRaw =
+        (typeof window !== 'undefined' && window.location.hash) || (router.asPath.includes('#') ? `#${router.asPath.split('#')[1]}` : '');
+      const hashFragment = hashRaw.replace(/^#/, '');
+      // AnchorComponent's own 2-level hash shape is `parentFragment/childFragment`
+      // (see its getInitialState) — split the same way here so a deep link into a
+      // merged tab's sub-tab (e.g. `#groups/ownership`) still matches its parent
+      // by fragment, instead of failing to match `groups/ownership` against `groups`.
+      const [fragment, subFragment] = (hashFragment || '').split('/');
+      // A tab named directly in the hash wins even when disabled -- it still
+      // highlights and settles here, and its content area renders a
+      // permission-denied placeholder (isSelectedDisabled, see the render below)
+      // instead of this effect silently steering the user elsewhere. Only a
+      // hash that matches nothing at all falls through to the "steer to the
+      // first reachable tab" branch below.
+      const current = filterOptions.find((opt) => opt.fragment === fragment);
+      if (current) {
+        setSelectedFilter(current.value);
+        setSelectedSubFilter(resolveSubFilter(current, subFragment));
+        return;
+      }
+      // No hash, or a fragment that matches nothing: steer to the first section
+      // the user can actually open (e.g. an Audit-Read-only user lands on Audit
+      // Log, not a disabled default) and sync the hash, so AnchorComponent's
+      // highlight follows the body instead of sitting on the disabled default.
+      const firstEnabled = filterOptions.find((opt) => !opt.disabled);
+      if (!firstEnabled) {
+        setSelectedFilter(0);
+        setSelectedSubFilter(0);
+        return;
+      }
+      setSelectedFilter(firstEnabled.value);
+      setSelectedSubFilter(resolveSubFilter(firstEnabled, undefined));
+      if (firstEnabled.fragment && fragment !== firstEnabled.fragment) {
+        const [pathWithQuery] = router.asPath.split('#');
+        // Swallow the "Cancel rendering route" rejection Next.js emits when this
+        // hash-only replace is superseded (e.g. dev strict-mode double-invoke) —
+        // it's benign, the latest navigation still lands.
+        router.replace(`${pathWithQuery}#${firstEnabled.fragment}`, undefined, { shallow: true }).catch(() => {});
+      }
+    };
+
+    syncFromHash();
+    window.addEventListener('hashchange', syncFromHash);
+    return () => window.removeEventListener('hashchange', syncFromHash);
   }, [filterOptions, router.asPath]);
 
   // Same gate the sidebar's own "Admin" nav item uses (layout/index.jsx) — a

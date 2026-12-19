@@ -1,5 +1,10 @@
 from notifications_server.message_templates.blocks import ContextBlock, GridTableBlock, LinksBlock
-from notifications_server.utils.markdown_table import render_table, split_table_segments
+from notifications_server.utils.markdown_table import (
+    render_ascii_table,
+    render_table,
+    split_table_segments,
+    strip_ascii_border_lines,
+)
 
 
 def _text_cell(text):
@@ -441,3 +446,158 @@ class TestRenderTable:
 
         note = next(b for b in blocks if isinstance(b, ContextBlock))
         assert "of 60 rows" in note.text
+
+
+ASCII_TABLE_TEXT = (
+    "+---+--------------+----------------+\n"
+    "| # | Resource     | Action         |\n"
+    "+---+--------------+----------------+\n"
+    "| 1 | ml-server    | Scale to 0     |\n"
+    "+---+--------------+----------------+\n"
+    "| 2 | llm-gateway  | Resize CPU     |\n"
+    "+---+--------------+----------------+\n"
+)
+
+
+class TestRenderAsciiTable:
+    def test_renders_grid_table_block_with_header_row_first(self):
+        blocks = render_ascii_table(ASCII_TABLE_TEXT)
+        assert len(blocks) == 1
+        assert isinstance(blocks[0], GridTableBlock)
+        assert blocks[0].rows[0] == [_text_cell(h) for h in ["#", "Resource", "Action"]]
+        assert blocks[0].rows[1] == [_text_cell(c) for c in ["1", "ml-server", "Scale to 0"]]
+        assert blocks[0].rows[2] == [_text_cell(c) for c in ["2", "llm-gateway", "Resize CPU"]]
+
+    def test_no_table_returns_empty_list(self):
+        assert render_ascii_table("just plain text") == []
+
+    def test_a_single_border_delimited_row_is_not_a_table(self):
+        # Needs a header block AND at least one data block (mirrors GFM's
+        # "header + separator with no rows isn't a table" rule) - a lone
+        # +---+ framed block alone is just a box, not tabular data.
+        text = "+---+\n| 1 |\n+---+\n"
+        assert render_ascii_table(text) == []
+
+    def test_mismatched_column_layout_ends_the_table(self):
+        # A second border with a different "+" layout isn't a continuation
+        # of the same table - decorative dividers of a different width must
+        # not get absorbed as more rows.
+        text = "+---+-----+\n| 1 | abc |\n+---+\n| not a row of this table |\n"
+        blocks = render_ascii_table(text)
+        assert len(blocks) == 0  # only 1 row-block (the header) - no data rows followed
+
+    def test_soft_wrapped_row_spanning_multiple_lines_is_merged(self):
+        # A box table commonly soft-wraps one logical row across several
+        # physical lines, with the wrapped column simply blank on the
+        # continuation line(s) - these must merge into one row, not become
+        # several ragged ones.
+        text = (
+            "+---+-------------+------------------------------+\n"
+            "| 1 | Short title | First line of a longer cell   |\n"
+            "|   |             | that wraps onto a second line |\n"
+            "+---+-------------+------------------------------+\n"
+            "| 2 | Other       | One line                      |\n"
+            "+---+-------------+------------------------------+\n"
+        )
+        blocks = render_ascii_table(text)
+        assert blocks[0].rows[0][2] == _text_cell("First line of a longer cell that wraps onto a second line")
+        assert blocks[0].rows[1] == [_text_cell(c) for c in ["2", "Other", "One line"]]
+
+    def test_several_rows_packed_with_no_border_between_them_stay_separate(self):
+        # Confirmed live: an LLM asked for an "ASCII box-drawing table" can
+        # put a border only after the header and none between data rows -
+        # each line there is a complete, independent row (every column
+        # filled in), NOT a soft-wrapped continuation of the row above it
+        # (which would leave its leading column blank - see
+        # test_soft_wrapped_row_spanning_multiple_lines_is_merged). Without
+        # distinguishing the two, all 5 rows below collapsed into one.
+        text = (
+            "+----+-----------+\n"
+            "| ID | Service   |\n"
+            "+----+-----------+\n"
+            "| 01 | frontend  |\n"
+            "| 02 | catalog   |\n"
+            "| 03 | checkout  |\n"
+            "+----+-----------+\n"
+        )
+        blocks = render_ascii_table(text)
+        assert blocks[0].rows == [
+            [_text_cell(c) for c in ["ID", "Service"]],
+            [_text_cell(c) for c in ["01", "frontend"]],
+            [_text_cell(c) for c in ["02", "catalog"]],
+            [_text_cell(c) for c in ["03", "checkout"]],
+        ]
+
+    def test_unicode_box_drawing_table_is_detected(self):
+        # Confirmed live: asked explicitly for an "ASCII box-drawing table",
+        # an LLM commonly uses real Unicode box-drawing glyphs
+        # (┌─┬─┐ / │ / ├─┼─┤) instead of the +/-/| characters
+        # above - a materially different incident from the +/-/| case.
+        text = (
+            "┌────┬───────────┐\n"
+            "│ ID │ Service   │\n"
+            "├────┼───────────┤\n"
+            "│ 01 │ frontend  │\n"
+            "│ 02 │ catalog   │\n"
+            "└────┴───────────┘\n"
+        )
+        blocks = render_ascii_table(text)
+        assert len(blocks) == 1
+        assert blocks[0].rows == [
+            [_text_cell(c) for c in ["ID", "Service"]],
+            [_text_cell(c) for c in ["01", "frontend"]],
+            [_text_cell(c) for c in ["02", "catalog"]],
+        ]
+
+    def test_heavy_and_double_line_box_drawing_tables_are_detected(self):
+        # An LLM's choice of box-drawing weight (light/heavy/double) is a
+        # style preference, not a structural signal - all three must detect
+        # identically.
+        heavy = "┏━━━━┳━━━━━━━━━━━┓\n┃ ID ┃ Service   ┃\n┣━━━━╋━━━━━━━━━━━┫\n┃ 01 ┃ frontend  ┃\n┗━━━━┻━━━━━━━━━━━┛\n"
+        double = "╔════╦═══════════╗\n║ ID ║ Service   ║\n╠════╬═══════════╣\n║ 01 ║ frontend  ║\n╚════╩═══════════╝\n"
+        for text in (heavy, double):
+            blocks = render_ascii_table(text)
+            assert len(blocks) == 1
+            assert blocks[0].rows == [
+                [_text_cell(c) for c in ["ID", "Service"]],
+                [_text_cell(c) for c in ["01", "frontend"]],
+            ]
+
+    def test_text_around_a_bare_ascii_table_is_split_out(self):
+        # split_table_segments (used by the main plain-text rendering path,
+        # not the fenced-code path) must recognize a bare ASCII table the
+        # same way it already recognizes a bare GFM one.
+        text = f"before\n\n{ASCII_TABLE_TEXT}\nafter"
+        segments = split_table_segments(text)
+        assert [s.is_table for s in segments] == [False, True, False]
+        assert "ml-server" in segments[1].text
+        assert segments[0].text == "before\n\n"
+        assert segments[2].text == "\nafter"
+
+    def test_render_table_also_detects_a_bare_ascii_table(self):
+        # render_table (the dialect-agnostic entry point used for already-
+        # isolated segments) must handle both syntaxes, not just GFM.
+        blocks = render_table(ASCII_TABLE_TEXT)
+        assert len(blocks) == 1
+        assert isinstance(blocks[0], GridTableBlock)
+
+
+class TestStripAsciiBorderLines:
+    def test_border_lines_are_removed(self):
+        text = "+---+\n| TOP 3 ACTION ITEMS |\n+---+"
+        assert strip_ascii_border_lines(text) == "TOP 3 ACTION ITEMS"
+
+    def test_a_real_box_drawing_character_in_caption_text_is_not_mutated(self):
+        # Detection must run on a translated COPY, never mutate the line
+        # that's actually kept - a caption could legitimately quote a
+        # box-drawing character (e.g. explaining ASCII art) without being
+        # part of the table's own framing.
+        text = "A caption mentioning a ─ dash-like glyph, not a border."
+        assert strip_ascii_border_lines(text) == text
+
+    def test_non_framed_lines_keep_their_original_whitespace(self):
+        # Only a recognized border line (dropped) or a pipe-framed line
+        # (outer "|" stripped) may have its whitespace touched - anything
+        # else passes through completely unchanged, indentation included.
+        text = "  indented caption line  "
+        assert strip_ascii_border_lines(text) == text

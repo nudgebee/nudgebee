@@ -18,7 +18,7 @@ diagnosis and (where applicable) fix correctness scored out.
 
 ## What it measures — and doesn't
 
-Nine scenarios across four `type`s, each dispatched differently by
+Thirteen scenarios across four `type`s, each dispatched differently by
 `run_event_code_fix.py` (see `docs/code-analysis-eval-spec.md` §2-§6c for the
 full mechanics of each):
 
@@ -33,6 +33,16 @@ full mechanics of each):
 | 007 | Explore: "why is this endpoint slow?" against 003's fixture | `explore` | ✓ (+ citation check) | n/a — read-only |
 | 008 | PR follow-up: harness opens a real PR with an incomplete fix, posts a review comment | `pr_followup` | n/a | ✓ (real PR, real convergence check) |
 | 009 | Multi-turn: "find the bug" → "fix it" → "now raise a pr for this", with a second repo the account could drift to | `multi_turn_repo` | n/a | ✓ (every turn stays on turn 1's repo; #38547) |
+| 015 | CPU throttling: traffic quadruples, CPU per request flat → cause is load | `event` | ✓ | — (diagnosis only) |
+| 016 | CPU throttling: same traffic, a rollout quadruples CPU per request → cause is the release | `event` | ✓ | — (diagnosis only) |
+| 017 | CPU throttling: a ConfigMap raises RENDITIONS 1→5 at fixed intake, CPU per image ×5 → cause is the config change | `event` | ✓ | — (diagnosis only) |
+| 018 | CPU throttling with no traffic, deploy or config evidence → driver must be reported as undetermined | `event` | ✓ | — (diagnosis only) |
+
+015–018 score **onset attribution**: whether the investigation says *why* usage
+rose (traffic, a change, or undetermined) rather than only that it crossed the
+limit. Their evidence is injected in the alert's log lines, so they score the
+reasoning over that evidence — not whether the investigation would have found
+it on its own in a live cluster.
 
 Diagnosis/explore-answer scoring reuses the same RAGAS/verdict-judge
 machinery `nb_scenarios` uses (`llm/agents/common/ragas_evaluation.py`,
@@ -114,7 +124,7 @@ for the fleet variables and prerequisites.
 
 ## Running from the benchmark dashboard
 
-Scenarios 001–007 are also registered as the **`event_code_fix`** agent in the
+Scenarios 001–007 and 015–018 are also registered as the **`event_code_fix`** agent in the
 benchmark dashboard (Run Benchmark -> Agent -> `event_code_fix`), so they can be
 launched, filtered by tag and compared like any other agent. Scenario 008
 (`pr_followup`) stays CLI-only: it opens and closes a real PR on every run.

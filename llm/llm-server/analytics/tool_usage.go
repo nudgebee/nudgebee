@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"nudgebee/llm/agents/core"
 	"nudgebee/llm/security"
 
 	"github.com/lib/pq"
@@ -318,7 +319,8 @@ const (
 
 // ToolCallRow is one tool invocation, with its conversation cross-link and the
 // snippets needed to triage a failure (error / stderr / params) without opening
-// the full conversation. conversation_id is the session_id (cross-link target);
+// the full conversation. conversation_id is the conversation's id
+// (llm_conversations.id, the cross-link target) and session_id is its session;
 // agent_id deep-opens that invocation in the conversation detail.
 type ToolCallRow struct {
 	ID                string    `json:"id"`
@@ -327,7 +329,8 @@ type ToolCallRow struct {
 	Status            string    `json:"status"`
 	AgentID           string    `json:"agent_id"`
 	AgentName         string    `json:"agent_name"`
-	ConversationID    string    `json:"conversation_id"` // session_id — cross-link target
+	ConversationID    string    `json:"conversation_id"` // llm_conversations.id — cross-link target
+	SessionID         string    `json:"session_id"`      // llm_conversations.session_id
 	ConversationTitle string    `json:"conversation_title"`
 	AccountID         string    `json:"account_id"`
 	DurationSeconds   float64   `json:"duration_seconds"`
@@ -353,6 +356,7 @@ type toolCallRowScan struct {
 	AgentID           string    `db:"agent_id"`
 	AgentName         string    `db:"agent_name"`
 	ConversationID    string    `db:"conversation_id"`
+	SessionID         string    `db:"session_id"`
 	ConversationTitle string    `db:"conversation_title"`
 	AccountID         string    `db:"account_id"`
 	DurationSeconds   float64   `db:"duration_seconds"`
@@ -417,7 +421,8 @@ func (chat *Store) ListToolCalls(filter UsageMetricsFilter, toolName string, sta
 			COALESCE(tc.status, '')                           AS status,
 			COALESCE(tc.agent_id::text, '')                   AS agent_id,
 			COALESCE(a.agent_name, '')                        AS agent_name,
-			COALESCE(c.session_id, '')                        AS conversation_id,
+			c.id::text                                        AS conversation_id,
+			COALESCE(c.session_id, '')                        AS session_id,
 			COALESCE(c.title, '')                             AS conversation_title,
 			COALESCE(c.account_id::text, '')                  AS account_id,
 			%s                                                AS duration_seconds,
@@ -483,6 +488,7 @@ func HandleListToolCallsApi(ctx *security.RequestContext, request ListToolCallsR
 		EndDate:    endDate,
 		Sources:    request.Sources,
 		UserID:     request.UserId,
+		Visibility: core.ConversationVisibilityFor(ctx.GetSecurityContext()),
 	}
 	return GetStore().ListToolCalls(filter, request.ToolName, request.Statuses, request.Limit)
 }

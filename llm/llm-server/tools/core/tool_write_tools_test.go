@@ -28,6 +28,42 @@ func TestMCPWriteToolsClassifyListedToolsAsWrites(t *testing.T) {
 	assert.Empty(t, requestType, "an unlisted tool stays unclassified and runs as before")
 }
 
+// With write_by_default on, every tool the server doesn't mark read-only asks
+// too, decided per call so tools a server adds later are covered (#43649).
+func TestMCPWriteByDefaultClassifiesUnhintedToolsAsWrites(t *testing.T) {
+	cases := []struct {
+		name      string
+		listed    bool
+		flag      bool
+		hint      bool
+		wantWrite bool
+	}{
+		{name: "listed in write_tools, flag off", listed: true, wantWrite: true},
+		{name: "listed in write_tools, server marks it read-only", listed: true, flag: true, hint: true, wantWrite: true},
+		{name: "flag on, no read-only hint", flag: true, wantWrite: true},
+		{name: "flag on, server marks it read-only", flag: true, hint: true},
+		{name: "flag off, no read-only hint (existing integrations)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := mcpIntegrationConfig{IntegrationID: "i", IntegrationName: "srv", WriteByDefault: tc.flag}
+			if tc.listed {
+				cfg.WriteTools = []string{"tool"}
+			}
+			tool := mcpIntegrationTool{config: cfg, toolName: "srv_tool", mcpToolName: "tool", readOnlyHint: tc.hint}
+			requestType, err := tool.InferToolRequestType(nil, tool.Name(), "{}")
+			require.NoError(t, err)
+			if tc.wantWrite {
+				assert.Equal(t, ToolRequestTypeUpdate, requestType)
+				assert.Equal(t, ToolApprovalAlways, ApprovalMode(tool))
+			} else {
+				assert.Empty(t, requestType)
+				assert.Equal(t, ToolApprovalNever, ApprovalMode(tool))
+			}
+		})
+	}
+}
+
 // A custom tool is a write only when its config says "read_only": false;
 // absent or true keeps today's behaviour.
 func TestCustomToolWritesOnlyWhenMarkedNotReadOnly(t *testing.T) {

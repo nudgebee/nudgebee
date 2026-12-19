@@ -3,12 +3,9 @@ import { BrowserContext, Page } from "@playwright/test";
 // The single localStorage entry the app keeps every user preference in (app/src/api1/user/index.js).
 const USER_PREFERENCES_KEY = "nudgebee.userPreferences";
 
-const SNOOZED_FOREVER = 4102444800000; // 2100-01-01 in epoch ms
-
 // Mirrors the PREFERENCE_*_TOUR_SEEN keys in app/src/api1/user/index.js — add a new section tour's key here.
 export const TOUR_SUPPRESSION_PREFERENCES: Record<string, unknown> = {
   app_tour_seen: true,
-  app_tour_snoozed_until: SNOOZED_FOREVER,
   troubleshoot_tour_seen: true,
   troubleshoot_investigations_tour_seen: true,
   troubleshoot_kg_tour_seen: true,

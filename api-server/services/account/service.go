@@ -394,6 +394,8 @@ var accountDataDeletePlan = []deleteGroup{
 		{name: "event_resolution", whereSubclause: "event_id in (select id from events where cloud_account_id = $1)"},
 		{name: "event_duplicates"}, {name: "event_rules", accountColumnName: "account_id"}, {name: "event_log_analysis"}, {name: "events"},
 		{name: "event_incoming_webhooks", accountColumnName: "account_id"},
+		// incident_members cascade from incidents
+		{name: "incidents"},
 	}},
 	// user_history and cloud resource attributes
 	{defaultAccountIdColumn: "account_id", tables: []tableDetails{
@@ -408,6 +410,13 @@ var accountDataDeletePlan = []deleteGroup{
 	}},
 	// insight tables
 	{defaultAccountIdColumn: "account_id", tables: []tableDetails{{name: "insight"}}},
+	// alert playbooks: per-alert state event analysis keeps in llm_knowledgebases.
+	// They have no search collection, so unlike the account's knowledge bases
+	// (accountDeleteBlockers) they are removed here, by a clean as well as by a
+	// delete.
+	{defaultAccountIdColumn: "account_id", tables: []tableDetails{
+		{name: "llm_knowledgebases", whereSubclause: "account_id = $1 AND kb_type = 'alert_playbook'"},
+	}},
 	// llm related tables
 	{defaultAccountIdColumn: "account_id", tables: []tableDetails{{name: "llm_retrieval_trace", accountColumnName: "cloud_account_id"}, {name: "llm_rags"}, {name: "llm_conversation_history"}, {name: "llm_conversation_saved", whereSubclause: "conversation_id in (select id from llm_conversations where account_id = $1)"}, {name: "llm_functions"}, {name: "llm_tools", whereSubclause: "visibility = 'account' AND id IN (select tool_id from llm_tools_installation where account_id = $1)"}, {name: "llm_agents", whereSubclause: "visibility = 'account' AND id::text IN (select agent_id from llm_agents_installation where account_id = $1)"}, {name: "llm_tools_installation"}, {name: "llm_agents_installation"}, {name: "llm_conversation_feedback", accountColumnName: "cloud_account_id"}, {name: "llm_conversation_tool_calls"}, {name: "llm_conversation_agent"}, {name: "llm_conversation_messages"}, {name: "llm_conversation_attachments"}, {name: "llm_conversation_references"}, {name: "llm_conversation_token_usage", whereSubclause: "conversation_id IN (SELECT id FROM llm_conversations WHERE account_id = $1)"}, {name: "llm_conversation_token_usage", whereSubclause: "conversation_id IS NULL AND tenant_id IS NOT NULL AND account_id = $1"}, {name: "llm_conversation_token_usage", whereSubclause: "conversation_id IS NULL AND tenant_id IS NOT NULL AND conversation_account_id = $1"}, {name: "llm_usage_daily"}, {name: "llm_conversations"}}},
 	// anomaly/slo related tables
@@ -482,6 +491,8 @@ type accountDeleteBlocker struct {
 	table             string
 	accountColumnName string
 	label             string
+	// where, when set, narrows the rows counted (ANDed to the account match).
+	where string
 }
 
 // accountDeleteBlockers are account-owned rows whose owning service tears down
@@ -489,9 +500,22 @@ type accountDeleteBlocker struct {
 // executions for an automation (runbook-server), the Qdrant collection for a
 // knowledge base (llm-server). Deleting the rows here would orphan that state
 // with nothing left that names it, so an account is not removed while any exist.
+// Alert playbooks are not knowledge bases a person can delete; the delete plan
+// removes them.
 var accountDeleteBlockers = []accountDeleteBlocker{
 	{table: "workflows", accountColumnName: "account_id", label: "automations"},
-	{table: "llm_knowledgebases", accountColumnName: "account_id", label: "knowledge bases"},
+	// An alert playbook is internal event-analysis state with no search collection: it is deleted with the account's
+	// data, so it never blocks the delete.
+	{table: "llm_knowledgebases", accountColumnName: "account_id", label: "knowledge bases", where: "kb_type <> 'alert_playbook'"},
+}
+
+// countQuery counts the rows of the account (bound to $1) that block its removal.
+func (b accountDeleteBlocker) countQuery() string {
+	query := fmt.Sprintf("SELECT count(*) FROM %s WHERE %s = $1", b.table, b.accountColumnName)
+	if b.where != "" {
+		query += " AND " + b.where
+	}
+	return query
 }
 
 // CheckAccountDeletable returns an error naming what has to be deleted first
@@ -504,7 +528,7 @@ func CheckAccountDeletable(accountId string) error {
 	var remaining []string
 	for _, blocker := range accountDeleteBlockers {
 		var count int
-		err = databaseManager.Db.Get(&count, fmt.Sprintf("SELECT count(*) FROM %s WHERE %s = $1", blocker.table, blocker.accountColumnName), accountId)
+		err = databaseManager.Db.Get(&count, blocker.countQuery(), accountId)
 		if err != nil {
 			return err
 		}
@@ -629,6 +653,20 @@ func DeleteAccount(context *security.RequestContext, query AccountDeleteRequest)
 	tx, err := databaseManager.Db.Begin()
 	if err != nil {
 		return AccountDeleteResponse{}, err
+	}
+	// Every early return must release the transaction, or its connection stays
+	// idle in transaction holding the DELETEs' row locks. A no-op after Commit
+	// or after a helper's own rollback.
+	defer func() { _ = tx.Rollback() }()
+	// A clean keeps the account, so its default-provider changes are recorded;
+	// a full delete's ACCOUNT_DELETE event already covers the links it removes.
+	if removeAccount {
+		err = audit.SkipTxAudit(tx)
+	} else {
+		err = audit.SetTxAuditContext(tx, context)
+	}
+	if err != nil {
+		return AccountDeleteResponse{}, fmt.Errorf("delete account: %w", err)
 	}
 	if err := repointNotificationRuleMirrors(context, tx, query.Id); err != nil {
 		return AccountDeleteResponse{}, err
@@ -1557,7 +1595,7 @@ func CloudUpdateCloudformationPermissions(context *security.RequestContext, req 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return CloudUpdateCloudformationPermissionsResponse{}, fmt.Errorf("failed to call cloud-collector: %w", err)
+		return CloudUpdateCloudformationPermissionsResponse{}, common.PeerTransportError(context.GetContext(), "cloud collector", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -1567,7 +1605,7 @@ func CloudUpdateCloudformationPermissions(context *security.RequestContext, req 
 	}
 
 	if resp.StatusCode != 200 {
-		return CloudUpdateCloudformationPermissionsResponse{}, fmt.Errorf("cloud-collector returned status %d: %s", resp.StatusCode, string(respBody))
+		return CloudUpdateCloudformationPermissionsResponse{}, common.PeerResponseError(context.GetContext(), "cloud collector", resp.StatusCode, respBody)
 	}
 
 	var stackInfo struct {
@@ -1607,6 +1645,10 @@ func CloudUpdateCloudformationPermissions(context *security.RequestContext, req 
 }
 
 func AzureEventGridOnboardUrl(context *security.RequestContext, req AzureEventGridOnboardRequest) (AzureEventGridOnboardResponse, error) {
+	if !context.GetSecurityContext().CanAccessAccount(req.AccountId, security.SecurityAccessTypeUpdate) {
+		return AzureEventGridOnboardResponse{}, common.ErrorUnauthorized("unauthorized")
+	}
+
 	err := common.ValidateStruct(req)
 	if err != nil {
 		return AzureEventGridOnboardResponse{}, err
@@ -1735,6 +1777,10 @@ func AzureEventGridOnboardUrl(context *security.RequestContext, req AzureEventGr
 }
 
 func AwsEventBridgeOnboardUrl(context *security.RequestContext, req AwsEventBridgeOnboardRequest) (AwsEventBridgeOnboardResponse, error) {
+	if !context.GetSecurityContext().CanAccessAccount(req.AccountId, security.SecurityAccessTypeUpdate) {
+		return AwsEventBridgeOnboardResponse{}, common.ErrorUnauthorized("unauthorized")
+	}
+
 	err := common.ValidateStruct(req)
 	if err != nil {
 		return AwsEventBridgeOnboardResponse{}, err
@@ -1883,7 +1929,7 @@ func SetupGCPMonitoringWebhook(ctx *security.RequestContext, req GcpMonitoringWe
 	client := &http.Client{Timeout: 120 * time.Second}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return GcpMonitoringWebhookSetupResponse{}, fmt.Errorf("failed to call collector-server: %w", err)
+		return GcpMonitoringWebhookSetupResponse{}, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -1893,7 +1939,7 @@ func SetupGCPMonitoringWebhook(ctx *security.RequestContext, req GcpMonitoringWe
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return GcpMonitoringWebhookSetupResponse{}, fmt.Errorf("collector-server returned %d: %s", resp.StatusCode, string(respBody))
+		return GcpMonitoringWebhookSetupResponse{}, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, respBody)
 	}
 
 	var apiResponse struct {
@@ -1918,8 +1964,20 @@ func SetupGCPMonitoringWebhook(ctx *security.RequestContext, req GcpMonitoringWe
 	}, nil
 }
 
+// canUseStoredCredentials reports whether the caller may have accountId's
+// stored credentials used for them: validated against the provider, or used to
+// probe a permission there. That is a built-in role that reads the account, or
+// a cloud Read or Write grant there (tenant-wide or bound to it). The actions
+// doing it are classified accounts:Read, but an accounts grant only enumerates
+// the accounts catalog and never unlocks per-account operational access
+// (docs/architecture-decisions.md, the 2026-07 accounts:Read entry), so the
+// action's own key is not what is checked here.
+func canUseStoredCredentials(ctx *security.RequestContext, accountId string) bool {
+	return ctx.GetSecurityContext().CanReadAccountData(accountId, "cloud")
+}
+
 func CheckGCPMonitoringPermission(ctx *security.RequestContext, req GcpCheckMonitoringPermissionRequest) (GcpCheckMonitoringPermissionResponse, error) {
-	if !ctx.GetSecurityContext().CanAccessAccount(req.AccountId, security.SecurityAccessTypeRead) {
+	if !canUseStoredCredentials(ctx, req.AccountId) {
 		return GcpCheckMonitoringPermissionResponse{}, common.ErrorUnauthorized("unauthorized")
 	}
 
@@ -1947,7 +2005,7 @@ func CheckGCPMonitoringPermission(ctx *security.RequestContext, req GcpCheckMoni
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return GcpCheckMonitoringPermissionResponse{}, fmt.Errorf("failed to call collector-server: %w", err)
+		return GcpCheckMonitoringPermissionResponse{}, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -1957,7 +2015,7 @@ func CheckGCPMonitoringPermission(ctx *security.RequestContext, req GcpCheckMoni
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return GcpCheckMonitoringPermissionResponse{}, fmt.Errorf("collector-server returned %d: %s", resp.StatusCode, string(respBody))
+		return GcpCheckMonitoringPermissionResponse{}, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, respBody)
 	}
 
 	var apiResponse struct {
@@ -2259,7 +2317,7 @@ func ValidateCloudCredentials(context *security.RequestContext, query ValidateCl
 		// has two credential shapes: assume_role is stored in plaintext, while
 		// access_secret is encrypted at rest.
 		if query.AccountID != "" {
-			if !context.GetSecurityContext().CanAccessAccount(query.AccountID, security.SecurityAccessTypeRead) {
+			if !canUseStoredCredentials(context, query.AccountID) {
 				return ValidateCloudCredentialsResponse{}, common.ErrorUnauthorized("unauthorized")
 			}
 			acct, err := GetAccount(context, query.AccountID)
@@ -2337,7 +2395,7 @@ func ValidateCloudCredentials(context *security.RequestContext, query ValidateCl
 		// The tenant/client ID and a representative subscription come from the row;
 		// only the secret is supplied fresh by the caller.
 		if query.AccountID != "" {
-			if !context.GetSecurityContext().HasAccountAccess(query.AccountID, security.SecurityAccessTypeRead) {
+			if !canUseStoredCredentials(context, query.AccountID) {
 				return ValidateCloudCredentialsResponse{}, common.ErrorUnauthorized("unauthorized")
 			}
 			acct, err := GetAccount(context, query.AccountID)
@@ -2386,7 +2444,7 @@ func ValidateCloudCredentials(context *security.RequestContext, query ValidateCl
 		// server-side, for callers (e.g. Edit Billing Config) that only have
 		// billing fields and no raw service account key.
 		if query.AccountID != "" {
-			if !context.GetSecurityContext().CanAccessAccount(query.AccountID, security.SecurityAccessTypeRead) {
+			if !canUseStoredCredentials(context, query.AccountID) {
 				return ValidateCloudCredentialsResponse{}, common.ErrorUnauthorized("unauthorized")
 			}
 			acct, err := GetAccount(context, query.AccountID)
@@ -2680,7 +2738,9 @@ func CleanUpAgentTask(ctx *security.RequestContext) error {
 		return err
 	}
 
-	_, err = databaseManager.Db.Exec(fmt.Sprintf("update agent_task set status = 'TIMEOUT' where status = 'PROCESSING' and created_at < (CURRENT_TIMESTAMP - INTERVAL '%d seconds')", taskCleanupDuration*2))
+	// A PROCESSING task was picked up, so the agent may have applied it and may still
+	// report back. The marker lets readers say so (adapter.agentTaskResolution).
+	_, err = databaseManager.Db.Exec(fmt.Sprintf(`update agent_task set status = 'TIMEOUT', response = COALESCE(response, '{}'::jsonb) || '{"timed_out_after_pickup": true}'::jsonb where status = 'PROCESSING' and created_at < (CURRENT_TIMESTAMP - INTERVAL '%d seconds')`, taskCleanupDuration*2))
 	if err != nil {
 		return err
 	}

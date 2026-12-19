@@ -8,6 +8,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -294,4 +295,51 @@ func TestBuildAlarmRawMap(t *testing.T) {
 			break
 		}
 	}
+}
+
+func TestEnrichCloudWatchAlarm_PerfInsightsExpression(t *testing.T) {
+	expr := "DB_PERF_INSIGHTS('RDS', 'db-ABCDEFG123', 'db.Locks.Number of Deadlocks (_Total).avg')"
+
+	id, ok := perfInsightsRdsResourceId([]string{"m1/2", expr})
+	assert.True(t, ok)
+	assert.Equal(t, "db-ABCDEFG123", id)
+	_, ok = perfInsightsRdsResourceId([]string{"SELECT AVG(CPUUtilization) FROM \"AWS/RDS\""})
+	assert.False(t, ok)
+
+	orig := rdsIdentifierByResourceId
+	defer func() { rdsIdentifierByResourceId = orig }()
+	rdsIdentifierByResourceId = func(_ context.Context, _ aws.Config, dbi string) (string, bool) {
+		if dbi == "db-ABCDEFG123" {
+			return "prod-sqlserver", true
+		}
+		return "", false
+	}
+
+	info := CloudWatchAlarmInfo{AlarmName: "deadlocks", MetricExpression: true, Region: "us-east-1", Expressions: []string{expr}}
+	got := EnrichCloudWatchAlarm(context.Background(), info, false, &aws.Config{}, nil)
+	assert.Equal(t, "prod-sqlserver", got.ResourceId)
+	assert.Equal(t, "db", got.ResourceType)
+	assert.Equal(t, ServiceNameRDS, got.ResourceServiceName)
+
+	// A second alarm on the same instance does not call AWS again.
+	calls := 0
+	rdsIdentifierByResourceId = func(_ context.Context, _ aws.Config, _ string) (string, bool) {
+		calls++
+		return "other", true
+	}
+	got = EnrichCloudWatchAlarm(context.Background(), info, false, &aws.Config{}, nil)
+	assert.Equal(t, "prod-sqlserver", got.ResourceId)
+	assert.Equal(t, 0, calls)
+
+	// Unknown instance: stays filed under the alarm name.
+	rdsIdentifierByResourceId = func(_ context.Context, _ aws.Config, _ string) (string, bool) { return "", false }
+	info.Expressions = []string{"DB_PERF_INSIGHTS('RDS', 'db-OTHER', 'x')"}
+	got = EnrichCloudWatchAlarm(context.Background(), info, false, &aws.Config{}, nil)
+	assert.Equal(t, "deadlocks", got.ResourceId)
+
+	// Push path carries the expression through.
+	detail := `{"alarmName":"deadlocks","configuration":{"metrics":[{"id":"q1","expression":"` + expr + `"}]}}`
+	pushed, ok := extractCloudWatchAlarmInfoFromEB(EventBridgeEvent{Detail: json.RawMessage(detail)})
+	assert.True(t, ok)
+	assert.Equal(t, []string{expr}, pushed.Expressions)
 }

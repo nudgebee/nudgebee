@@ -15,13 +15,17 @@ export const useTokenUsage = (accountId) => {
   }, []);
 
   const fetchTokenUsage = useCallback(
-    async (sessionId) => {
-      if (!accountId || !sessionId) {
+    // The chat tracks its live state by session, so a session id (+ account) wins; the conversation id
+    // alone is the fallback for a chat opened by `?conversation_id=` that has no session yet.
+    async (sessionId, conversationId) => {
+      if (!accountId || (!sessionId && !conversationId)) {
         return;
       }
 
       try {
-        const res = await apiAskNudgebee.getConversationUsageMetrics(accountId, sessionId);
+        const res = sessionId
+          ? await apiAskNudgebee.getConversationUsageMetrics(accountId, sessionId)
+          : await apiAskNudgebee.getConversationUsageMetrics(accountId, null, conversationId);
 
         // Handle nested conversation structure depending on API response format
         const conversationData = res?.conversation || res;

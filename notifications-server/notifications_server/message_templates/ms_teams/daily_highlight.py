@@ -51,7 +51,7 @@ def _format_highlights(current: Dict[str, int], previous: Dict[str, int]) -> Lis
         count = current.get(etype, 0)
         if count > 0:
             trend = calculate_trend(count, previous.get(etype, 0))
-            items.append({"type": "TextBlock", "text": f"{label}: {count} {trend}", "wrap": True})
+            items.append({"type": "TextBlock", "text": f"{label}: {count} {trend}".rstrip(), "wrap": True})
     return items
 
 
@@ -120,9 +120,9 @@ def get_teams_daily_highlight_template(params: DailyRecapParams) -> Dict[str, An
             "pod": current_pod_events.get(account_id, 0),
         }
         prev_events = {
-            "app": previous_app_events.get(account_id, 0),
-            "node": previous_node_events.get(account_id, 0),
-            "pod": previous_pod_events.get(account_id, 0),
+            "app": previous_app_events.get(account_id, 0 if previous_data else None),
+            "node": previous_node_events.get(account_id, 0 if previous_data else None),
+            "pod": previous_pod_events.get(account_id, 0 if previous_data else None),
         }
         body.extend(_format_highlights(current_events, prev_events))
         body.append({"type": "TextBlock", "text": "-----", "separator": True})

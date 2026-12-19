@@ -19,6 +19,11 @@ from numpy.typing import NDArray
 ArrayNx2 = Annotated[NDArray[np.float64], Literal["N", 2]]
 
 
+NO_DATA = "No data"
+NOT_ENOUGH_DATA = "Not enough data"
+# What the strategy puts in `info` when it has no number for a resource.
+NO_READING_INFO = frozenset({NO_DATA, NOT_ENOUGH_DATA})
+
 PodsTimeData = dict[str, ArrayNx2]  # Mapping: pod -> [(time, value)]
 MetricsPodData = dict[str, PodsTimeData]
 
@@ -111,6 +116,9 @@ class Result(pd.BaseModel):
     strategy: StrategyData
     errors: list[dict[str, Any]] = pd.Field(default_factory=list)
     config: Config
+    # namespace/kind/name of workloads the scan could not read. Absence from `scans`
+    # says nothing about them, so their stored recommendations stay as they are.
+    unread_object_ids: list[str] = pd.Field(default_factory=list)
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)

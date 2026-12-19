@@ -278,6 +278,30 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		c.JSON(200, resp)
 		return
 
+	case "accounts_check_tenant_access":
+		var request account.AccountTenantAccessRequest
+
+		accountRequest, err = extractNestedObject(accountRequest)
+		if err != nil {
+			RespondError(c, err)
+			return
+		}
+
+		err = common.UnmarshalMapToStruct(accountRequest, &request)
+		if err != nil {
+			RespondError(c, err)
+			return
+		}
+
+		resp, err := account.CheckAccountTenantAccess(ctx, request)
+		if err != nil {
+			RespondError(c, err)
+			return
+		}
+
+		c.JSON(200, resp)
+		return
+
 	case "azure_eventgrid_onboard", "azure_get_onboard_eventgrid_url":
 		var request account.AzureEventGridOnboardRequest
 

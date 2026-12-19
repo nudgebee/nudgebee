@@ -845,6 +845,16 @@ func publishMandatoryOnce(ctx context.Context, pub *rabbitmq.Publisher, routingK
 	return false, nil
 }
 
+// mqPublish is MqPublish. A variable so tests can read what is published without a broker.
+var mqPublish = MqPublish
+
+// MqPublishNotification sends a message to notifications-server. Its queue is
+// durable, so the message is published persistent to survive a broker restart.
+func MqPublishNotification(ctx context.Context, message any) error {
+	return mqPublish(config.Config.RabbitMqNotificationsExchange, config.Config.RabbitMqNotificationsQueue, message,
+		MqPublishWithContext(ctx), MqPublishWithPersistentDelivery())
+}
+
 func MqPublish(exchangeName string, routingKey string, message any, opts ...MqPublishOption) error {
 	options := mqPublishOptions{}
 	for _, opt := range opts {

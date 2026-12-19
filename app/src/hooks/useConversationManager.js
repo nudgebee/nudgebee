@@ -24,13 +24,16 @@ export const useConversationManager = () => {
   /**
    * Toggles the "Like" (Saved) status of a conversation.
    * Handles API calls, optimistic updates, and error handling.
-   * * @param {string} sessionId - The ID of the conversation to toggle
+   * * @param {string} conversationId - The conversation id (llm_conversations.id) to toggle; the save/delete actions take only a conversation id
    * @param {boolean} isStarred - Current status (true = already saved)
-   * @param {string} currentSelectedId - Fallback ID if sessionId is null (e.g. active chat)
+   * @param {string} currentSelectedConversationId - Fallback conversation id if conversationId is null (e.g. active chat). Never a session id.
    */
-  const handleLike = useCallback(async (sessionId, isStarred, currentSelectedId) => {
+  const handleLike = useCallback(async (conversationId, isStarred, currentSelectedConversationId) => {
     // Resolve targetId first — used consistently for all checks, state, and API calls
-    const targetId = sessionId || currentSelectedId;
+    const targetId = conversationId || currentSelectedConversationId;
+    if (!targetId) {
+      return;
+    }
 
     // Prevent double-clicks: synchronous Set check — not affected by render cycle
     if (inFlightRef.current.has(targetId)) {

@@ -26,7 +26,7 @@ export const SectionIcon = ({ icon: Icon }: { icon: ElementType }) => (
   </Box>
 );
 
-export const isK8s = (provider: string) => !['aws', 'amazon', 'azure', 'microsoft', 'gcp', 'google'].includes((provider || '').toLowerCase());
+export { isK8s } from './spendModel';
 
 export const Caption = ({ children, sx }: { children: ReactNode; sx?: object }) => (
   <Typography component='span' sx={{ fontSize: ds.text.caption, color: ds.gray[500], ...sx }}>

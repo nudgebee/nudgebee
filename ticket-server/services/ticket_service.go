@@ -474,9 +474,9 @@ func CreateIssue(ctx *gin.Context, ticket models.Ticket) (models.TicketInsertRes
 }
 
 // checkIfTicketExistsAndAddComment looks for tickets already created for the
-// same reference, scoped to the requesting tenant, integration and project so
-// a ticket from another integration/repo (or another tenant) can never satisfy
-// the dedup. The project filter is skipped when the request has no project_key
+// same reference, scoped to the requesting tenant, account, integration and
+// project so a ticket from another integration/repo (or another tenant or
+// account) can never satisfy the dedup. The project filter is skipped when the request has no project_key
 // (tools where it's optional).
 func checkIfTicketExistsAndAddComment(ctx *gin.Context, configuration models.TicketConfigurations, ticket models.Ticket) ([]models.Ticket, error) {
 	dbManager, err := database.GetDatabaseManager()
@@ -484,15 +484,7 @@ func checkIfTicketExistsAndAddComment(ctx *gin.Context, configuration models.Tic
 		return nil, fmt.Errorf("database unavailable: %v", err)
 	}
 
-	var tickets []models.Ticket
-	err = dbManager.Select(&tickets, `
-		SELECT id, platform, title, ticket_id, integration_id, reference_id,
-		       severity, status, url, description, project_key
-		FROM tickets
-		WHERE reference_id = $1 AND platform = $2 AND tenant = $3
-		  AND integration_id = $4
-		  AND ($5 = '' OR project_key = $5)`,
-		ticket.ReferenceID, configuration.Tool, ticket.Tenant, ticket.IntegrationID, ticket.ProjectKey)
+	tickets, err := ticketsForReference(dbManager, configuration, ticket)
 	if err != nil {
 		slog.Error("Error querying existing tickets", "error", err)
 		return nil, err
@@ -512,6 +504,69 @@ func checkIfTicketExistsAndAddComment(ctx *gin.Context, configuration models.Tic
 	}
 
 	return tickets, nil
+}
+
+// ticketsForReference is the dedup lookup of checkIfTicketExistsAndAddComment.
+// Without the account filter, naming another account's reference commented on
+// that account's ticket and returned it.
+func ticketsForReference(dbManager *database.DatabaseManager, configuration models.TicketConfigurations, ticket models.Ticket) ([]models.Ticket, error) {
+	var tickets []models.Ticket
+	err := dbManager.Select(&tickets, `
+		SELECT id, platform, title, ticket_id, integration_id, reference_id,
+		       severity, status, url, description, project_key
+		FROM tickets
+		WHERE reference_id = $1 AND platform = $2 AND tenant = $3
+		  AND integration_id = $4 AND account_id = $6
+		  AND ($5 = '' OR project_key = $5)`,
+		ticket.ReferenceID, configuration.Tool, ticket.Tenant, ticket.IntegrationID, ticket.ProjectKey, ticket.AccountID)
+	return tickets, err
+}
+
+// TicketRecord is the account, tool and repo a tickets row recorded an
+// external ticket under.
+type TicketRecord struct {
+	AccountID  string `db:"account_id"`
+	Platform   string `db:"platform"`
+	ProjectKey string `db:"project_key"`
+}
+
+// TicketRecords returns the rows Nudgebee recorded for an external ticket in
+// the tenant, newest first, through any of the tenant's integrations of the
+// tool the request reaches: the named integration's type, else the tool source
+// names (AddCommentToTicket then uses that tool's integration). Matching on the
+// tool, not the integration: two integrations can point at one tracker, and a
+// ticket recorded through one must not pass as unrecorded through the other.
+// The cost is that the same id on two different sites of one tool counts as one
+// ticket, which refuses rather than admits. A row with no account belongs to
+// none and is left out. Ids match ignoring case and surrounding space, as Jira
+// matches its keys.
+func TicketRecords(tenant, integrationID, source, ticketID string) ([]TicketRecord, error) {
+	dbManager, err := database.GetDatabaseManager()
+	if err != nil {
+		return nil, fmt.Errorf("database unavailable: %w", err)
+	}
+	return ticketRecords(dbManager, tenant, integrationID, source, ticketID)
+}
+
+// ticketRecords narrows tickets by integration_id first, so the lookup is an
+// idx_tickets_integration_id scan of the tenant's integrations of the tool
+// rather than a scan of every tenant's tickets.
+func ticketRecords(dbManager *database.DatabaseManager, tenant, integrationID, source, ticketID string) ([]TicketRecord, error) {
+	var records []TicketRecord
+	err := dbManager.Select(&records, `
+		SELECT t.account_id::text AS account_id, t.platform, COALESCE(t.project_key, '') AS project_key
+		FROM tickets t
+		WHERE t.integration_id IN (
+		        SELECT i.id FROM integrations i
+		        WHERE i.tenant_id = $1::uuid
+		          AND lower(i.type) = lower(CASE WHEN $3::text <> ''
+		              THEN (SELECT n.type FROM integrations n WHERE n.id::text = $3::text AND n.tenant_id = $1::uuid)
+		              ELSE $4::text END))
+		  AND t.tenant = $1::uuid AND t.account_id IS NOT NULL
+		  AND lower(btrim(t.ticket_id)) = lower(btrim($2::text))
+		ORDER BY t.created_at DESC`,
+		tenant, ticketID, integrationID, source)
+	return records, err
 }
 
 func FindTicketsByReferenceId(filter models.TicketFilter) (interface{}, error) {

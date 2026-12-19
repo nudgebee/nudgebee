@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
-from notifications_server import engine, sync_engine, slack_app, teams_app
+from notifications_server import engine, sync_engine, slack_app
 from notifications_server.configs import setup_logger, HealthCheckFilter, settings
 from notifications_server.configs.branding_overrides import build_refresher
 from notifications_server.processors.notification import NotificationProcessor
@@ -28,6 +28,24 @@ LOG = logging.getLogger(__name__)
 def _sweep_expired_channel_messages():
     with ChannelIngestService(engine=sync_engine) as ingest:
         return ingest.sweep_expired()
+
+
+def _reseed_watched_channels():
+    if not settings.notifications.channel_awareness_enabled:
+        return
+    with ChannelIngestService(engine=sync_engine) as ingest:
+        ingest.reseed_watched_channels()
+
+
+async def run_watched_channel_reseeder():
+    """Starts with a run, not a wait: messages in a channel missing from the mirror are not retained."""
+    interval = max(settings.notifications.watched_channel_reseed_seconds, 1)
+    while True:
+        try:
+            await run_in_threadpool(_reseed_watched_channels)
+        except Exception:
+            LOG.exception("Watched channel reseed failed; will retry next interval")
+        await asyncio.sleep(interval)
 
 
 async def run_retention_sweeper():
@@ -76,13 +94,15 @@ async def lifespan(_: FastAPI):
         settings.rabbitmq.username,
         settings.rabbitmq.password,
     )
-    processor = NotificationProcessor(consumer, engine, slack_app, teams_app)
+    processor = NotificationProcessor(consumer, engine, slack_app)
     consumer_task = asyncio.create_task(consumer.run(processor.process_task))
     LOG.info("RabbitMQ consumer started as asyncio task")
     sweeper_task = asyncio.create_task(run_retention_sweeper())
     LOG.info("Channel retention sweeper started as asyncio task")
     grouped_sweeper_task = asyncio.create_task(run_grouped_flush_sweeper(processor))
     LOG.info("Grouped flush sweeper started as asyncio task")
+    reseeder_task = asyncio.create_task(run_watched_channel_reseeder())
+    LOG.info("Watched channel reseeder started as asyncio task")
     # Not awaited: a slow or unreachable services-server must not delay startup.
     # Messages sent before the first refresh use the bundled branding.
     branding_task = asyncio.create_task(build_refresher().run())
@@ -93,6 +113,7 @@ async def lifespan(_: FastAPI):
         consumer_task.cancel()
         sweeper_task.cancel()
         grouped_sweeper_task.cancel()
+        reseeder_task.cancel()
         branding_task.cancel()
         with suppress(asyncio.CancelledError):
             await consumer_task
@@ -100,6 +121,8 @@ async def lifespan(_: FastAPI):
             await sweeper_task
         with suppress(asyncio.CancelledError):
             await grouped_sweeper_task
+        with suppress(asyncio.CancelledError):
+            await reseeder_task
         with suppress(asyncio.CancelledError):
             await branding_task
         LOG.info("RabbitMQ consumer and retention sweeper stopped")

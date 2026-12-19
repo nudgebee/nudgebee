@@ -24,6 +24,19 @@ import { accountRowState, type OnboardingAccount } from '@lib/onboardingReadines
  * tab, or the admin coming back three days later having connected one
  * account and nothing else — see #9.
  *
+ * **One exception: a tenant that was set up before and has since lost a
+ * connection is not locked (#44698).** If an account was added more than
+ * `AGENT_GRACE_MS` ago and is not connected now, and its own status does not
+ * say it is still connecting (its agent dropped, it was deactivated, it is
+ * failing), the tenant counts as past onboarding even without
+ * `setup_completed` — which a tenant can lack after finishing, e.g. one whose
+ * "Go to dashboard" save failed back when that still let the user in for that
+ * tab alone (it now waits for the save; see `SetupCenter`'s handler).
+ * Locking it would be a dead end: "Go to dashboard" needs a connected
+ * account, so the tenant could neither leave `/setup` nor use the product
+ * until the account was fixed. The setup-progress banner on Nubi and Home
+ * still flags the account to admins.
+ *
  * **Update — this used to unlock the moment any account stopped being
  * `partial` (actively connecting).** `hasConnectedAccount`/`blocksGate`
  * below still compute exactly that signal — `accountRowState`'s own
@@ -230,6 +243,15 @@ const blocksGate = (a: OnboardingAccount, agentConnected: Record<string, boolean
   return !demotedByAgentHealthAlone || !isEstablished(a);
 };
 
+/**
+ * An account that was set up and has since dropped, as opposed to one still
+ * being installed: older than `AGENT_GRACE_MS`, not connected now, and not
+ * still connecting by its own status. One of these keeps a tenant without
+ * `setup_completed` unlocked — see the file doc comment's exception (#44698).
+ */
+const droppedAfterSetup = (a: OnboardingAccount, agentConnected: Record<string, boolean> | undefined): boolean =>
+  isEstablished(a) && accountRowState(a, agentConnected) !== 'done' && !blocksGate(a, agentConnected);
+
 export const SetupGateProvider = ({ children }: { children: React.ReactNode }): React.ReactElement => {
   const router = useRouter();
   const { data: session, status: sessionStatus } = useSession();
@@ -241,6 +263,10 @@ export const SetupGateProvider = ({ children }: { children: React.ReactNode }): 
    * comment. Resolved in the same effect/request wave as the account lookup
    * below, under the same `accountsLoading` flag, rather than its own. */
   const [setupCompleted, setSetupCompleted] = React.useState<boolean | null>(null);
+  /** Some account was set up and has since dropped (`droppedAfterSetup`), so
+   * a missing `setup_completed` does not lock. False when unknown: a failed
+   * account lookup leaves the lock as `setup_completed` alone decides it. */
+  const [setUpBefore, setSetUpBefore] = React.useState(false);
   const [reloadToken, setReloadToken] = React.useState(0);
   /** The tenant "Go to dashboard" was pressed for in this session, so a
    * lookup already in flight when it was pressed can't read the old value
@@ -295,6 +321,7 @@ export const SetupGateProvider = ({ children }: { children: React.ReactNode }): 
       // alone would never fire. An unanswered query is unknown, not empty.
       if (raw instanceof Error || !raw?.data) {
         setHasConnectedAccount(null);
+        setSetUpBefore(false);
         setAccountsLoading(false);
         return;
       }
@@ -325,12 +352,14 @@ export const SetupGateProvider = ({ children }: { children: React.ReactNode }): 
       }
 
       setHasConnectedAccount(rows.some((a) => !blocksGate(a, k8sAgentConnected)));
+      setSetUpBefore(rows.some((a) => droppedAfterSetup(a, k8sAgentConnected)));
       setAccountsLoading(false);
     };
 
     evaluate().catch(() => {
       if (cancelled) return;
       setHasConnectedAccount(null);
+      setSetUpBefore(false);
       setSetupCompleted(null);
       setAccountsLoading(false);
     });
@@ -354,7 +383,8 @@ export const SetupGateProvider = ({ children }: { children: React.ReactNode }): 
   // `&& canManageSetup` here any more — a non-admin is locked too now, see
   // the file doc comment above for why that stopped being the trap it used
   // to be. `setupCenterEnabled` short-circuits everything else when the
-  // deployment flag is off.
+  // deployment flag is off. `setUpBefore` is the doc comment's one exception
+  // (#44698): a tenant with an account that dropped after setup is not locked.
   //
   // While the lookups run, every page assumes unlocked except /setup itself:
   // arriving there means the tenant almost certainly is locked, and assuming
@@ -362,7 +392,9 @@ export const SetupGateProvider = ({ children }: { children: React.ReactNode }): 
   // lookups take — on every refresh, and again on every `refresh()` after an
   // account connects. Nothing redirects on it: the effect below waits for
   // `loading` to clear, and never redirects away from /setup anyway.
-  const locked = loading ? pathname === SETUP_ROUTE && sessionStatus !== 'unauthenticated' : setupCenterEnabled && setupCompleted === false;
+  const locked = loading
+    ? pathname === SETUP_ROUTE && sessionStatus !== 'unauthenticated'
+    : setupCenterEnabled && setupCompleted === false && !setUpBefore;
 
   // Dimming the nav rail stops the rail and nothing else: a typed URL, a
   // bookmark or browser Back all reach the page regardless. This redirect is the

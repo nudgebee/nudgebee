@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import redis
 from sqlalchemy.exc import SQLAlchemyError
 
-from notifications_server.services import message as message_module
+from notifications_server.services import delivery_records, message as message_module
 from notifications_server.services.delivery_split import account_sections, has_recommendations, merged_parameters
 from notifications_server.utils.datetime_utils import utc_now
 from notifications_server.services.message import (
@@ -407,6 +407,7 @@ class _Redis:
         self.lists = {"grouped:%s:anomaly" % TENANT: [json.dumps(item) for item in items]}
         self.strings = {}
         self.deleted = []
+        self.ttls = {}
 
     def exists(self, key):
         return key in self.lists or key in self.strings
@@ -428,8 +429,13 @@ class _Redis:
     def llen(self, key):
         return len(self.lists.get(key, []))
 
-    def expire(self, _key, _seconds):
+    def expire(self, key, seconds):
+        self.ttls[key] = seconds
         return True
+
+    def incr(self, key):
+        self.strings[key] = int(self.strings.get(key, 0)) + 1
+        return self.strings[key]
 
     def set(self, key, value, nx=False, ex=None):
         if nx and key in self.strings:
@@ -511,7 +517,7 @@ def test_grouped_anomalies_are_matched_as_troubleshooting_findings_one_by_one(mo
     )
 
     assert result == {"status": "ok"}
-    assert redis_fake.deleted == [CLAIM_KEY, f"{CLAIM_KEY}:claimed_at", f"{ANOMALY_KEY}:due"]
+    assert redis_fake.deleted == [f"{ANOMALY_KEY}:refused", CLAIM_KEY, f"{CLAIM_KEY}:claimed_at", f"{ANOMALY_KEY}:due"]
     assert {entry[1] for entry in service.rule_matcher.seen} == {"troubleshoot"}
     assert [entry[0] for entry in service.rule_matcher.seen] == ["finding"] * 4
     sent = {json.dumps(channel): params for _type, channel, params in service.sent}
@@ -547,7 +553,7 @@ def test_grouped_alerts_all_stopped_clear_the_group(monkeypatch):
 
     assert result == {"status": "ok"}
     assert service.sent == []
-    assert redis_fake.deleted == [CLAIM_KEY, f"{CLAIM_KEY}:claimed_at", f"{ANOMALY_KEY}:due"]
+    assert redis_fake.deleted == [f"{ANOMALY_KEY}:refused", CLAIM_KEY, f"{CLAIM_KEY}:claimed_at", f"{ANOMALY_KEY}:due"]
 
 
 def test_grouped_alerts_during_a_timed_dont_send_are_dropped_not_held(monkeypatch):
@@ -559,7 +565,7 @@ def test_grouped_alerts_during_a_timed_dont_send_are_dropped_not_held(monkeypatc
 
     assert result == {"status": "ok"}
     assert service.sent == []
-    assert redis_fake.deleted == [CLAIM_KEY, f"{CLAIM_KEY}:claimed_at", f"{ANOMALY_KEY}:due"]
+    assert redis_fake.deleted == [f"{ANOMALY_KEY}:refused", CLAIM_KEY, f"{CLAIM_KEY}:claimed_at", f"{ANOMALY_KEY}:due"]
 
 
 # ----------------------------- grouped alerts: claim race, partial failure, sweep -----------------------------
@@ -678,6 +684,84 @@ def test_partial_failure_retries_only_the_platform_that_failed(monkeypatch):
     assert second == {"status": "ok"}
     assert attempted == ["ms_teams"]  # Slack, already delivered, is not resent to
     assert ANOMALY_KEY not in redis_fake.lists
+
+
+def _two_slack_channels(monkeypatch, failure):
+    """A digest routed to OPS and FINOPS on one Slack install; FINOPS fails with
+    `failure` until it is cleared. Returns (handler, redis fake, posts by channel)."""
+    service = _service({PROD: [_deliver(OPS), _deliver(FINOPS)]}, monkeypatch)
+    failing = {"C-FINOPS": failure}
+    posts = []
+
+    async def send(_session, _tenant, kwargs, notification_type, platforms):
+        channel_id = platforms[0].to_channel["id"]
+        if channel_id in failing:
+            return [{"status": "failed", "platform": "slack", **failing[channel_id]}]
+        posts.append(channel_id)
+        return [{"status": "success", "platform": "slack"}]
+
+    service.send_template_notification = send
+    service._group_tasks = {}
+    service._flush_locks = defaultdict(asyncio.Lock)
+    redis_fake = _Redis([_anomaly(PROD, "cpu")])
+    handler = GroupedMessageHandler(SimpleNamespace(redis_client=redis_fake), service)
+    return handler, redis_fake, posts, failing
+
+
+def test_a_digest_retry_resends_only_the_channel_that_failed(monkeypatch):
+    handler, redis_fake, posts, failing = _two_slack_channels(
+        monkeypatch, {"reason": "platform_unavailable", "retryable": True}
+    )
+
+    async def flush_twice():
+        # One event loop for both flushes: the handler's locks and its retry timer belong to it.
+        first = await handler._flush_group(ANOMALY_KEY)
+        assert first["status"] == "partial_failure"
+        assert posts == ["C-OPS"]
+        requeued = json.loads(redis_fake.lists[ANOMALY_KEY][0])
+        assert [d["channel_id"] for d in requeued["retry_destinations"]] == ["C-FINOPS"]
+
+        failing.clear()  # the channel recovers
+        handler._group_tasks.pop(ANOMALY_KEY)["task"].cancel()
+        second = await handler._flush_group(ANOMALY_KEY)
+        assert second == {"status": "ok"}
+
+    asyncio.run(flush_twice())
+
+    assert posts == ["C-OPS", "C-FINOPS"], "OPS already had the digest and is not sent it again"
+
+
+def test_a_digest_is_not_retried_for_a_channel_that_failed_for_good(monkeypatch):
+    handler, redis_fake, posts, _failing = _two_slack_channels(
+        monkeypatch, {"reason": "channel_not_found", "retryable": False}
+    )
+
+    result = asyncio.run(handler._flush_group(ANOMALY_KEY))
+
+    assert result == {"status": "ok"}
+    assert posts == ["C-OPS"]
+    assert ANOMALY_KEY not in redis_fake.lists
+
+
+def test_a_retry_queued_by_an_older_pod_still_goes_to_its_platform(monkeypatch):
+    service = _service({PROD: [_deliver(OPS)]}, monkeypatch)
+    service.installs = [
+        SimpleNamespace(id="slack-1", platform="slack", channels=DEFAULT, to_channel=None),
+        SimpleNamespace(id="teams-1", platform="ms_teams", channels=DEFAULT, to_channel=None),
+    ]
+    attempted = []
+
+    async def send(_session, _tenant, kwargs, notification_type, platforms):
+        attempted.append(platforms[0].platform)
+        return [{"status": "success", "platform": platforms[0].platform}]
+
+    service.send_template_notification = send
+    legacy = {"payload": _anomaly(PROD, "cpu"), "retry_platforms": ["ms_teams"], "attempts": 1}
+
+    result, _redis_fake = _flush(service, [legacy])
+
+    assert result == {"status": "ok"}
+    assert attempted == ["ms_teams"]
 
 
 def test_exhausted_retries_drop_the_item_instead_of_holding_it_forever(monkeypatch):
@@ -890,6 +974,109 @@ def test_losing_the_stale_claim_rename_race_does_not_delete_the_winners_lease(mo
 
     assert result is None
     assert f"{CLAIM_KEY}:claimed_at" in fake_redis.strings
+
+
+def test_a_new_claim_gets_a_full_ttl(monkeypatch):
+    """RENAME keeps the list's remaining TTL, as little as 300s at the hourly flush, and a stale claim is only
+    resumed after 600s, so a claim left on the old TTL expires before anything can resume it."""
+    service = _service({PROD: [_deliver(OPS)]}, monkeypatch)
+    service._group_tasks = {}
+    service._flush_locks = defaultdict(asyncio.Lock)
+    redis_fake = _Redis([_anomaly(PROD, "cpu")])
+    handler = GroupedMessageHandler(SimpleNamespace(redis_client=redis_fake), service)
+
+    asyncio.run(handler._claim_batch(ANOMALY_KEY, CLAIM_KEY))
+
+    settings = message_module.settings.notifications
+    assert redis_fake.ttls[CLAIM_KEY] == settings.grouped_redis_ttl_seconds
+    assert redis_fake.ttls[CLAIM_KEY] > settings.grouped_claim_stale_seconds
+
+
+def test_resuming_a_stale_claim_does_not_extend_its_ttl(monkeypatch):
+    """The TTL is what ends a batch that throws on every attempt; it never reaches the retry count."""
+    service = _service({PROD: [_deliver(OPS)]}, monkeypatch)
+    service._group_tasks = {}
+    service._flush_locks = defaultdict(asyncio.Lock)
+    redis_fake = _Redis([])
+    redis_fake.lists = {CLAIM_KEY: [json.dumps(_anomaly(PROD, "cpu"))]}
+    stale_after = message_module.settings.notifications.grouped_claim_stale_seconds
+    redis_fake.strings[f"{CLAIM_KEY}:claimed_at"] = str(int(time.time()) - stale_after - 5)
+    handler = GroupedMessageHandler(SimpleNamespace(redis_client=redis_fake), service)
+
+    result = asyncio.run(handler._claim_batch(ANOMALY_KEY, CLAIM_KEY))
+
+    assert result == [json.dumps(_anomaly(PROD, "cpu"))]
+    assert CLAIM_KEY not in redis_fake.ttls
+
+
+def _full_digest(monkeypatch, cap=2):
+    service = _service({PROD: [_deliver(OPS)]}, monkeypatch)
+    service._group_tasks = {}
+    service._flush_locks = defaultdict(asyncio.Lock)
+    monkeypatch.setattr(message_module.settings.notifications, "grouped_max_queued_items", cap)
+    redis_fake = _Redis([_anomaly(PROD, str(index)) for index in range(cap)])
+    return GroupedMessageHandler(SimpleNamespace(redis_client=redis_fake), service), redis_fake
+
+
+def test_a_full_digest_refuses_the_new_alert_and_keeps_what_is_queued(monkeypatch):
+    handler, redis_fake = _full_digest(monkeypatch)
+    queued = list(redis_fake.lists[ANOMALY_KEY])
+
+    result = asyncio.run(handler.enqueue(_anomaly(PROD, "storm")))
+
+    assert result == {"status": "ignored"}
+    assert redis_fake.lists[ANOMALY_KEY] == queued
+    assert redis_fake.strings[f"{ANOMALY_KEY}:refused"] == 1
+
+
+def test_a_refused_alert_is_recorded_as_undelivered():
+    dispatch = delivery_records.Dispatch(tenant_id=TENANT, kind="grouped_anomaly")
+
+    rows = delivery_records.rows_for(dispatch, {"status": "ignored"})
+
+    assert [row.status for row in rows] == [delivery_records.FAILED]
+
+
+def test_a_storm_logs_one_line_per_hundred_refusals(monkeypatch, caplog):
+    handler, _ = _full_digest(monkeypatch)
+
+    async def storm():
+        for _ in range(250):
+            await handler.enqueue(_anomaly(PROD, "storm"))
+
+    with caplog.at_level("WARNING"):
+        asyncio.run(storm())
+
+    assert len([r for r in caplog.records if "is full" in r.getMessage()]) == 3
+
+
+def test_the_next_storm_logs_from_its_first_refusal(monkeypatch, caplog):
+    handler, redis_fake = _full_digest(monkeypatch)
+
+    async def storm_flush_storm():
+        for _ in range(5):
+            await handler.enqueue(_anomaly(PROD, "storm"))
+        await handler._claim_batch(ANOMALY_KEY, CLAIM_KEY)
+        redis_fake.lists[ANOMALY_KEY] = [json.dumps(_anomaly(PROD, str(index))) for index in range(2)]
+        with caplog.at_level("WARNING"):
+            await handler.enqueue(_anomaly(PROD, "next storm"))
+
+    asyncio.run(storm_flush_storm())
+
+    assert "refused 1 alert(s)" in caplog.text
+    assert redis_fake.ttls[f"{ANOMALY_KEY}:refused"] > 0
+
+
+def test_retries_are_requeued_past_the_cap(monkeypatch):
+    """The cap is checked on new alerts only: a retry is an alert already owed to a platform."""
+    handler, redis_fake = _full_digest(monkeypatch)
+    retry = json.dumps({"payload": _anomaly(PROD, "owed"), "retry_platforms": ["slack"], "attempts": 1})
+
+    asyncio.run(handler._finalize_flush(ANOMALY_KEY, CLAIM_KEY, f"{ANOMALY_KEY}:due", [retry], []))
+
+    assert retry in redis_fake.lists[ANOMALY_KEY]
+    for entry in handler._group_tasks.values():
+        entry["task"].cancel()
 
 
 def test_grouped_slo_items_are_matched_as_queued():

@@ -4,8 +4,10 @@ import { queryGraphQL } from '@lib/HttpService';
 // pentest finding (session does not expire after logout): NextAuth uses a
 // stateless JWT strategy, so a captured token (cookie or Bearer) survived
 // logout until its natural expiry. These calls insert / look up revocation
-// rows in the `session_revocations` Postgres table so decodeSessionJWT can
-// refuse a revoked token before its `exp`.
+// rows in the `session_revocations` Postgres table (the only store since
+// #43454; it used to be the Redis cache, which forgot logouts when Redis was
+// down or wiped) so decodeSessionJWT can refuse a revoked token before its
+// `exp`.
 //
 // All three functions invoke server-only actions (auth_delete_session /
 // auth_check_session) registered without a `permissions:` block in
@@ -30,6 +32,13 @@ mutation AuthCheckSession($object: auth_check_session_input!) {
   }
 }`;
 
+// A failed revoke leaves the user's old tokens valid after a logout that
+// looked normal to them. One fixed-shape line per failure, like
+// session_check_skipped, so a log query can count them and alert (#43454).
+export function logRevokeFailed(reason: 'error' | 'no_answer' | 'threw'): void {
+  console.warn(`[sessionRevocation] session_revoke_failed reason=${reason}`);
+}
+
 /**
  * Revoke every JWT for `userId` whose `iat` is earlier than now. Used by the
  * NextAuth signOut event. `expiresAtSec` should be the maximum possible
@@ -47,6 +56,13 @@ export async function revokeAllUserSessions(userId: string, expiresAtSec: number
   });
   if (response?.data?.errors?.length) {
     console.error('[sessionRevocation] revokeAllUserSessions failed', JSON.stringify(response.data.errors));
+    logRevokeFailed('error');
+    return;
+  }
+  // queryGraphQL resolves to undefined when the gateway call itself fails.
+  if (response?.data?.data?.auth_delete_session?.revoked !== true) {
+    console.error('[sessionRevocation] revokeAllUserSessions got no answer');
+    logRevokeFailed('no_answer');
   }
 }
 

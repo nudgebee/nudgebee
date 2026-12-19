@@ -659,7 +659,7 @@ def test_an_answer_card_is_stored_on_the_llm_callback_path(monkeypatch):
     Base.metadata.create_all(engine, tables=[SentNotifications.__table__])
     monkeypatch.setattr(ca, "sync_engine", engine)
     # Built as routers/llm_callbacks.py builds it: no database session.
-    events = Events(mock.Mock(), None, None, None)
+    events = Events(mock.Mock(), None, None)
     entry = _entry(tenant_id=uuid.UUID(NB_TENANT), account_id=uuid.UUID(ACCOUNT))
     card, _ = Events._teams_answer_card(_entry(), "All good")
     card_row = ca.card_row

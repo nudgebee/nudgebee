@@ -2,6 +2,7 @@ package budget
 
 import (
 	"nudgebee/llm/events"
+	"strings"
 	"time"
 )
 
@@ -9,12 +10,26 @@ import (
 const (
 	ModuleInvestigation     = "investigation"
 	ModuleUserInvestigation = "user_investigation"
+	ModuleIncident          = "incident"
 )
 
 // validModules defines the allowed module names for budget checks
 var validModules = map[string]bool{
 	ModuleInvestigation:     true,
 	ModuleUserInvestigation: true,
+	ModuleIncident:          true,
+}
+
+// ModuleForSession is the module a conversation is budgeted under, decided by its
+// session id so that enforcement and reported usage agree.
+func ModuleForSession(sessionID string) string {
+	switch {
+	case strings.HasPrefix(sessionID, events.SessionIdPrefixIncident):
+		return ModuleIncident
+	case strings.HasPrefix(sessionID, events.SessionIdPrefixEvent):
+		return ModuleInvestigation
+	}
+	return ModuleUserInvestigation
 }
 
 // moduleQueryFilters maps module names to their SQL query filters
@@ -33,7 +48,10 @@ var moduleQueryFilters = map[string]string{
 	// session-less conversation in the chat budget instead of silently dropping
 	// it (NOT LIKE evaluates to NULL for a NULL session_id), matching
 	// enforcement's "otherwise -> user_investigation" branch.
-	ModuleUserInvestigation: " AND (c.session_id IS NULL OR c.session_id NOT LIKE '" + events.SessionIdPrefixEvent + "%')",
+	ModuleUserInvestigation: " AND (c.session_id IS NULL OR (c.session_id NOT LIKE '" + events.SessionIdPrefixEvent + "%' AND c.session_id NOT LIKE '" + events.SessionIdPrefixIncident + "%'))",
+	// Incident analysis runs in the background on its own limit, so it cannot use up
+	// what investigations need, and it does not count against chat.
+	ModuleIncident: " AND c.session_id LIKE '" + events.SessionIdPrefixIncident + "%'",
 }
 
 // Entity type constants

@@ -179,21 +179,63 @@ func wrapPromQLAggregator(expr string, op string) (string, error) {
 
 // promqlMatcherOp translates a wire-token operator (as advertised by
 // Prometheus/Chronosphere GetSupportedOperators) into the PromQL matcher
-// operator string. _in / _not_in are advertised but not yet supported here —
-// they require a list-value editor and an end-to-end value-shape contract.
+// operator string. _in / _not_in become a regex alternation of their values
+// (see promqlMatcherValue).
 func promqlMatcherOp(token string) (string, error) {
 	switch token {
 	case "_eq":
 		return "=", nil
 	case "_neq":
 		return "!=", nil
-	case "_regex":
+	case "_regex", "_in":
 		return "=~", nil
-	case "_in", "_not_in":
-		return "", fmt.Errorf("operator %q not yet supported in PromQL builder; use _regex with an alternation pattern instead", token)
+	case "_not_in":
+		return "!~", nil
 	default:
 		return "", fmt.Errorf("unsupported operator %q", token)
 	}
+}
+
+// isListOperator reports whether op carries its values in LabelMatcher.Values.
+func isListOperator(op string) bool {
+	return op == "_in" || op == "_not_in"
+}
+
+// matcherValues returns the values of an _in / _not_in matcher: Values, or the lone
+// Value of a matcher that names one. An empty result is an error for the caller: a
+// list operator over nothing has no meaning a query can express.
+func matcherValues(m LabelMatcher) ([]string, error) {
+	if len(m.Values) > 0 {
+		return m.Values, nil
+	}
+	if m.Value != "" {
+		return []string{m.Value}, nil
+	}
+	return nil, fmt.Errorf("operator %q on label %q needs at least one value", m.Operator, m.Label)
+}
+
+// matcherSortKey orders matchers deterministically, including list matchers, whose
+// Value is empty.
+func matcherSortKey(m LabelMatcher) string {
+	return m.Label + "\x00" + m.Operator + "\x00" + m.Value + "\x00" + strings.Join(m.Values, "\x00")
+}
+
+// promqlMatcherValue is the unescaped PromQL string a matcher compares against. A
+// list becomes an anchored alternation of its values, each quoted for RE2, so
+// `a.b` matches only itself; escapePromQLString then quotes it for the string.
+func promqlMatcherValue(m LabelMatcher) (string, error) {
+	if !isListOperator(m.Operator) {
+		return m.Value, nil
+	}
+	values, err := matcherValues(m)
+	if err != nil {
+		return "", err
+	}
+	quoted := make([]string, len(values))
+	for i, v := range values {
+		quoted[i] = regexp.QuoteMeta(v)
+	}
+	return strings.Join(quoted, "|"), nil
 }
 
 // clusterPlaceholder is the token the shared PromQL builders emit where a
@@ -245,15 +287,7 @@ func injectPromQLMatchersWith(expr string, matchers []LabelMatcher, legacyLabels
 
 	sorted := make([]LabelMatcher, len(matchers))
 	copy(sorted, matchers)
-	sort.Slice(sorted, func(i, j int) bool {
-		if sorted[i].Label != sorted[j].Label {
-			return sorted[i].Label < sorted[j].Label
-		}
-		if sorted[i].Operator != sorted[j].Operator {
-			return sorted[i].Operator < sorted[j].Operator
-		}
-		return sorted[i].Value < sorted[j].Value
-	})
+	sort.Slice(sorted, func(i, j int) bool { return matcherSortKey(sorted[i]) < matcherSortKey(sorted[j]) })
 
 	parts := make([]string, 0, len(sorted)+len(legacyLabels))
 	for _, m := range sorted {
@@ -265,7 +299,11 @@ func injectPromQLMatchersWith(expr string, matchers []LabelMatcher, legacyLabels
 		if err != nil {
 			return "", err
 		}
-		parts = append(parts, fmt.Sprintf(`%s%s"%s"`, name, op, escapePromQLString(m.Value)))
+		value, err := promqlMatcherValue(m)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, fmt.Sprintf(`%s%s"%s"`, name, op, escapePromQLString(value)))
 	}
 	for _, k := range sortedKeys(legacyLabels) {
 		name, err := labelName(k)
@@ -340,6 +378,9 @@ func getLogSource(provider, integrationSource string) (LogSource, error) {
 		return &CubeAPMLogSource{}, nil
 	case provider == "otel_clickhouse" && integrationSource == "agent":
 		return &OtelClickhouseLogSource{}, nil
+	// Self-hosted SolarWinds Platform (Orion): Log Analyzer lines over SWIS.
+	case provider == "orion" && integrationSource == "user":
+		return &OrionLogSource{}, nil
 		// hive:agent is intentionally NOT wired here yet — the relay-mode
 		// `HiveSource` is implemented but the matching `hive_query` /
 		// `hive_schema` actions don't exist in nudgebee-agent yet. Returning
@@ -1086,11 +1127,15 @@ type PartialLogSource interface {
 	QueryLogsPartial(ctx *security.RequestContext, req FetchLogRequest) ([]OutputLog, bool, error)
 }
 
-func FetchLogs(ctx *security.RequestContext, fetchLogRequest FetchLogRequest) (FetchLogsResult, error) {
+func FetchLogs(ctx *security.RequestContext, fetchLogRequest FetchLogRequest) (_ FetchLogsResult, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "logs", fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource, retErr)
+	}()
 	source, err := getLogSourceForAccount(ctx, fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource)
 	if err != nil {
 		return FetchLogsResult{}, err
 	}
+	defer func() { logResponseTooLarge(ctx, "logs", fetchLogRequest.AccountId, source, retErr) }()
 
 	// Count mode takes the request as the caller sent it: it must see, and refuse, a
 	// query field the SigNoz rewrite below would otherwise fold into the filter.
@@ -1199,6 +1244,7 @@ func prepareLogRequestWhere(ctx *security.RequestContext, source LogSource, req 
 	var expandedKeys map[string]bool
 	req.QueryRequest.Where, expandedKeys = expandCanonicalLabelKeys(req.QueryRequest.Where, source, filteringMap)
 	req.QueryRequest.Where = convertWhereClauseWithMApping(req.QueryRequest.Where, filteringMap)
+	req.QueryRequest.Where = expandListOperators(req.QueryRequest.Where, source)
 
 	// Let the integration strip keys it does not support from the where clause.
 	// If the integration does not implement QueryRequestKeyFilter, nothing is removed.
@@ -1765,14 +1811,34 @@ func unknownPatternValueError(noun, providerNoun, label, pattern, core string, c
 	if suggestions := closestValues(core, candidates); len(suggestions) > 0 {
 		return fmt.Errorf("no %s matched: pattern %q for label %q matched none of its known values; closest valid value(s): %v", noun, pattern, label, suggestions)
 	}
-	return fmt.Errorf("no %s matched: pattern %q for label %q matched no value this %s provider has emitted; widen or remove this filter", noun, pattern, label, providerNoun)
+	return fmt.Errorf("no %s matched: pattern %q for label %q matched no value this %s provider has emitted%s; widen or remove this filter", noun, pattern, label, providerNoun, knownValuesSample(candidates))
 }
 
 func unknownValueError(noun, providerNoun, label, value string, candidates []string) error {
 	if suggestions := closestValues(value, candidates); len(suggestions) > 0 {
 		return fmt.Errorf("no %s matched: value %q for label %q not found; closest valid value(s): %v", noun, value, label, suggestions)
 	}
-	return fmt.Errorf("no %s matched: value %q for label %q was not found for this %s provider; verify the value is correct or remove this filter", noun, value, label, providerNoun)
+	return fmt.Errorf("no %s matched: value %q for label %q was not found for this %s provider%s; verify the value is correct or remove this filter", noun, value, label, providerNoun, knownValuesSample(candidates))
+}
+
+// maxKnownValuesInError caps the values an unknown-value error lists when none is
+// close to what was asked for.
+const maxKnownValuesInError = 20
+
+// knownValuesSample names the values the label does take when nothing is close to
+// the one asked for. Without them the caller's only way to see what exists was to
+// query the backend's own API around the tool (kubectl exec … /loki/api/v1/series).
+// The values are already in hand, so this costs nothing.
+func knownValuesSample(candidates []string) string {
+	if len(candidates) == 0 {
+		return ""
+	}
+	sorted := append([]string(nil), candidates...)
+	sort.Strings(sorted)
+	if len(sorted) > maxKnownValuesInError {
+		return fmt.Sprintf(" (%d values found, e.g. %s)", len(sorted), strings.Join(sorted[:maxKnownValuesInError], ", "))
+	}
+	return fmt.Sprintf(" (values found: %s)", strings.Join(sorted, ", "))
 }
 
 // labelValueExists reports whether a single label filter matches anything at all over the
@@ -1891,6 +1957,7 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 	// indexed slot and always returns nil, so the sequential scan below still returns the
 	// same "first unmatched label in sorted order" result the original sequential loop
 	// did, deterministically, regardless of which probe happens to finish first.
+	_, scoped := source.(ScopedLogLabelValuesSource)
 	errs := make([]error, len(labels))
 	eg := new(errgroup.Group)
 	eg.SetLimit(labelValidationMaxConcurrency)
@@ -1898,7 +1965,7 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 		i := i
 		eg.Go(func() error {
 			label := labels[i]
-			labelValues, err := source.QueryLabelValues(ctx, FetchLogLabelValuesRequest{
+			valuesRequest := FetchLogLabelValuesRequest{
 				LabelName:         label,
 				AccountId:         fetchLogRequest.AccountId,
 				LogProvider:       fetchLogRequest.LogProvider,
@@ -1908,7 +1975,23 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 				// Same index the log query used. nil for every non-ES provider, which is
 				// what preserves their existing (window-driven) value discovery.
 				Request: labelDiscoveryRequest(fetchLogRequest.Request),
-			})
+			}
+			// Where the source can, list only the values that occur alongside the query's
+			// other exact filters: the pods of namespace demo, not every pod. If that comes
+			// back empty, another filter may be the wrong one, so look again unscoped
+			// rather than fail open on a label that may be wrong too.
+			var labelValues []OutputLogLabelValue
+			var err error
+			scopedValues := false
+			if scope := otherExactFilters(referencedValues, label, lineContent); len(scope) > 0 && scoped {
+				scopedRequest := valuesRequest
+				scopedRequest.CurrentFilters = scope
+				labelValues, err = source.QueryLabelValues(ctx, scopedRequest)
+				scopedValues = err == nil && len(labelValues) > 0
+			}
+			if !scopedValues {
+				labelValues, err = source.QueryLabelValues(ctx, valuesRequest)
+			}
 			// Unknown label or discovery failure → fail open; an empty listing usually means the
 			// lookup itself is broken, not that the label has no values.
 			if err != nil || len(labelValues) == 0 {
@@ -1919,6 +2002,9 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 			// value may be one of the ones we never saw, so it must not be offered as a suggestion.
 			suggestable := len(labelValues) < maxLabelValuesToScan
 			errs[i] = unmatchedValueError(ctx, source, fetchLogRequest, label, referencedValues[label], labelValues, suggestable, startTime, endTime)
+			if errs[i] != nil && scopedValues {
+				errs[i] = fmt.Errorf("%w (values listed are those found together with the query's other filters)", errs[i])
+			}
 			return nil
 		})
 	}
@@ -1930,6 +2016,22 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 		}
 	}
 	return nil
+}
+
+// otherExactFilters returns the labels other than label that the query pins to a
+// single exact value, as CurrentFilters for a scoped value lookup.
+func otherExactFilters(referencedValues map[string][]whereFieldValue, label string, lineContent map[string]struct{}) map[string]string {
+	scope := map[string]string{}
+	for other, wants := range referencedValues {
+		if other == label || len(wants) != 1 || len(wants[0].Segments) > 0 || wants[0].Fold {
+			continue
+		}
+		if _, ok := lineContent[other]; ok {
+			continue
+		}
+		scope[other] = wants[0].Raw
+	}
+	return scope
 }
 
 // unmatchedValueError checks one label's filters against the values the provider listed for it
@@ -2146,7 +2248,10 @@ func hasWhereData(where query.QueryWhereClause) bool {
 	return len(where.Binary) > 0 || len(where.And) > 0 || len(where.Or) > 0 || where.Not != nil
 }
 
-func FetchLogLabels(ctx *security.RequestContext, fetchLogRequest FetchLogLabelRequest) ([]OutputLogLabel, error) {
+func FetchLogLabels(ctx *security.RequestContext, fetchLogRequest FetchLogLabelRequest) (_ []OutputLogLabel, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "logs", fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource, retErr)
+	}()
 	source, err := getLogSourceForAccount(ctx, fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource)
 	if err != nil {
 		return nil, err
@@ -2190,10 +2295,34 @@ func fieldLabelsOnly(labels []OutputLogLabel) []OutputLogLabel {
 	return out
 }
 
-func FetchLogLabelValues(ctx *security.RequestContext, fetchLogRequest FetchLogLabelValuesRequest) ([]OutputLogLabelValue, error) {
+// ScopedMetricLabelValuesSource marks a MetricSource whose FetchMetricLabelValues
+// applies request.label_matchers, so it can answer "values of X where Y". Every
+// other source would ignore them and return the label's values everywhere, which
+// a caller would read as the scoped answer — so they are refused instead.
+type ScopedMetricLabelValuesSource interface {
+	MetricSource
+	// LabelValuesApplyLabelMatchers is a marker; it is never called for its value.
+	LabelValuesApplyLabelMatchers()
+}
+
+// ScopedLogLabelValuesSource is the logs counterpart: QueryLabelValues applies
+// CurrentFilters.
+type ScopedLogLabelValuesSource interface {
+	LogSource
+	// LabelValuesApplyCurrentFilters is a marker; it is never called for its value.
+	LabelValuesApplyCurrentFilters()
+}
+
+func FetchLogLabelValues(ctx *security.RequestContext, fetchLogRequest FetchLogLabelValuesRequest) (_ []OutputLogLabelValue, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "logs", fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource, retErr)
+	}()
 	source, err := getLogSourceForAccount(ctx, fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource)
 	if err != nil {
 		return nil, err
+	}
+	if _, scoped := source.(ScopedLogLabelValuesSource); !scoped && len(fetchLogRequest.CurrentFilters) > 0 {
+		return nil, errors.New("observability: current_filters are not supported by this account's log provider; list the label's values without them")
 	}
 	return source.QueryLabelValues(ctx, fetchLogRequest)
 }
@@ -2224,7 +2353,10 @@ func resolveLogFieldsIndex(requestIndex, defaultIndex string) string {
 // The flag used to mean the opposite, so the no-flag answer for ES was a list of
 // index NAMES where callers — LLM agents especially — expected field names, and
 // nothing errored to say so.
-func FetchLogLabelsOrIndexFields(ctx *security.RequestContext, fetchLogRequest FetchLogLabelRequest) ([]OutputLogLabel, error) {
+func FetchLogLabelsOrIndexFields(ctx *security.RequestContext, fetchLogRequest FetchLogLabelRequest) (_ []OutputLogLabel, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "logs", fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource, retErr)
+	}()
 	// LogProvider is forwarded so a pinned provider resolves against itself; the
 	// old path passed "" and answered from the account default. WithIntegration
 	// rather than GetDefaultProvider: it returns the integration the default
@@ -2310,7 +2442,10 @@ func labelsFromIndexNames(names []string) []OutputLogLabel {
 	return labels
 }
 
-func FetchLogGroup(ctx *security.RequestContext, fetchLogGroupRequest FetchLogGroupRequest) (LogGroupOutput, error) {
+func FetchLogGroup(ctx *security.RequestContext, fetchLogGroupRequest FetchLogGroupRequest) (_ LogGroupOutput, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "logs", fetchLogGroupRequest.AccountId, fetchLogGroupRequest.LogProvider, fetchLogGroupRequest.LogProviderSource, retErr)
+	}()
 	source, err := getLogGroupSourceForAccount(ctx, fetchLogGroupRequest.AccountId, fetchLogGroupRequest.LogProvider, fetchLogGroupRequest.LogProviderSource)
 	if err != nil {
 		return LogGroupOutput{}, err
@@ -2995,7 +3130,10 @@ func getTraceSourceForAccount(ctx *security.RequestContext, accountId string, tr
 	return source, err
 }
 
-func GetTracesLabelValues(context *security.RequestContext, labelValuesRequest TracesV3LabelValuesRequest) (common.OpenTelemetryTraceLabelValues, error) {
+func GetTracesLabelValues(context *security.RequestContext, labelValuesRequest TracesV3LabelValuesRequest) (_ common.OpenTelemetryTraceLabelValues, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", labelValuesRequest.AccountId, labelValuesRequest.ProviderType, labelValuesRequest.ProviderSource, retErr)
+	}()
 	if labelValuesRequest.AccountId == "" {
 		return common.OpenTelemetryTraceLabelValues{}, fmt.Errorf("account_id is required")
 	}
@@ -3092,7 +3230,10 @@ func providerDeclaresTraceFields(source TraceSource) bool {
 // when the source supports it (TraceLabelKeysSource, e.g. otel_clickhouse), the label
 // keys actually present in the backend for the time window. Deduped, canonical-first.
 // Live discovery failures degrade gracefully to the derived set.
-func FetchTraceLabels(context *security.RequestContext, request FetchTraceLabelRequest) (TraceLabelsResponse, error) {
+func FetchTraceLabels(context *security.RequestContext, request FetchTraceLabelRequest) (_ TraceLabelsResponse, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", request.AccountId, request.ProviderType, request.ProviderSource, retErr)
+	}()
 	if request.AccountId == "" {
 		return TraceLabelsResponse{}, fmt.Errorf("account_id is required")
 	}
@@ -3250,7 +3391,10 @@ func whereUsesOperator(where query.QueryWhereClause, operators ...query.BinaryWh
 	return where.Not != nil && whereUsesOperator(*where.Not, operators...)
 }
 
-func GetGroupedTraces(context *security.RequestContext, TraceQuery TracesV3Request) ([]TraceGroupingValues, error) {
+func GetGroupedTraces(context *security.RequestContext, TraceQuery TracesV3Request) (_ []TraceGroupingValues, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", TraceQuery.AccountId, TraceQuery.ProviderType, TraceQuery.ProviderSource, retErr)
+	}()
 	if TraceQuery.AccountId == "" {
 		return []TraceGroupingValues{}, fmt.Errorf("account_id is required")
 	}
@@ -3286,7 +3430,10 @@ func GetGroupedTraces(context *security.RequestContext, TraceQuery TracesV3Reque
 	return source.QueryGroupedTraces(context, TraceQuery)
 }
 
-func GetGroupedTracesCount(context *security.RequestContext, TraceQuery TracesV3Request) (common.OpenTelemetryTraceGroupCount, error) {
+func GetGroupedTracesCount(context *security.RequestContext, TraceQuery TracesV3Request) (_ common.OpenTelemetryTraceGroupCount, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", TraceQuery.AccountId, TraceQuery.ProviderType, TraceQuery.ProviderSource, retErr)
+	}()
 	if TraceQuery.AccountId == "" {
 		return common.OpenTelemetryTraceGroupCount{}, fmt.Errorf("account_id is required")
 	}
@@ -3322,7 +3469,10 @@ func GetGroupedTracesCount(context *security.RequestContext, TraceQuery TracesV3
 	return source.QueryGroupedTracesCount(context, TraceQuery)
 }
 
-func GetTraceHeatMap(context *security.RequestContext, TracesHeatMapRequest TracesHeatMapRequest) ([]common.OpenTelemetryTraceHeatMap, error) {
+func GetTraceHeatMap(context *security.RequestContext, TracesHeatMapRequest TracesHeatMapRequest) (_ []common.OpenTelemetryTraceHeatMap, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", TracesHeatMapRequest.AccountId, TracesHeatMapRequest.ProviderType, TracesHeatMapRequest.ProviderSource, retErr)
+	}()
 	if TracesHeatMapRequest.AccountId == "" {
 		return []common.OpenTelemetryTraceHeatMap{}, fmt.Errorf("account_id is required")
 	}
@@ -3343,7 +3493,10 @@ func GetTraceHeatMap(context *security.RequestContext, TracesHeatMapRequest Trac
 	return source.QueryTracesHeatmap(context, TracesHeatMapRequest)
 }
 
-func CountTraces(context *security.RequestContext, fetchTracesRequest TracesV3Request) (common.OpenTelemetryTraceCount, error) {
+func CountTraces(context *security.RequestContext, fetchTracesRequest TracesV3Request) (_ common.OpenTelemetryTraceCount, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", fetchTracesRequest.AccountId, fetchTracesRequest.ProviderType, fetchTracesRequest.ProviderSource, retErr)
+	}()
 	if fetchTracesRequest.AccountId == "" {
 		return common.OpenTelemetryTraceCount{}, fmt.Errorf("account_id is required")
 	}
@@ -3388,7 +3541,10 @@ func CountTraces(context *security.RequestContext, fetchTracesRequest TracesV3Re
 
 var ErrTraceProviderNotConfigured = errors.New("GetTraces trace provider (trace_provider) is required")
 
-func GetTraces(context *security.RequestContext, fetchTracesRequest TracesV3Request) (TracesResult, error) {
+func GetTraces(context *security.RequestContext, fetchTracesRequest TracesV3Request) (_ TracesResult, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", fetchTracesRequest.AccountId, fetchTracesRequest.ProviderType, fetchTracesRequest.ProviderSource, retErr)
+	}()
 	if fetchTracesRequest.AccountId == "" {
 		return TracesResult{}, fmt.Errorf("account_id is required")
 	}
@@ -3552,7 +3708,10 @@ func resolveExecutedTraceQuery(ctx *security.RequestContext, source TraceSource,
 // GetRootSpansByTrace resolves the trace source and returns one root span per trace for the
 // "By Traces" listing view. It mirrors GetTraces (provider resolution + label mapping) but
 // dispatches to QueryRootSpansByTrace.
-func GetRootSpansByTrace(context *security.RequestContext, fetchTracesRequest TracesV3Request) ([]common.OpenTelemetryTrace, error) {
+func GetRootSpansByTrace(context *security.RequestContext, fetchTracesRequest TracesV3Request) (_ []common.OpenTelemetryTrace, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", fetchTracesRequest.AccountId, fetchTracesRequest.ProviderType, fetchTracesRequest.ProviderSource, retErr)
+	}()
 	if fetchTracesRequest.AccountId == "" {
 		return nil, fmt.Errorf("account_id is required")
 	}
@@ -3598,7 +3757,10 @@ func GetRootSpansByTrace(context *security.RequestContext, fetchTracesRequest Tr
 
 // CountTracesByTrace resolves the trace source and returns the distinct-trace count for the
 // "By Traces" listing view. It mirrors CountTraces but dispatches to CountTracesByTrace.
-func CountTracesByTrace(context *security.RequestContext, fetchTracesRequest TracesV3Request) (common.OpenTelemetryTraceCount, error) {
+func CountTracesByTrace(context *security.RequestContext, fetchTracesRequest TracesV3Request) (_ common.OpenTelemetryTraceCount, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", fetchTracesRequest.AccountId, fetchTracesRequest.ProviderType, fetchTracesRequest.ProviderSource, retErr)
+	}()
 	if fetchTracesRequest.AccountId == "" {
 		return common.OpenTelemetryTraceCount{}, fmt.Errorf("account_id is required")
 	}
@@ -3647,7 +3809,10 @@ func CountTracesByTrace(context *security.RequestContext, fetchTracesRequest Tra
 // queries return their real values rather than being zeroed by MapRowToOpenTelemetryTrace's
 // fixed-schema coercion. A nil Result tells the caller to fall back to the typed GetTraces array
 // (e.g. for a non-clickhouse provider). The underlying query executes exactly once.
-func GetTracesWithRawResult(context *security.RequestContext, fetchTracesRequest TracesV3Request) (TracesQueryResult, error) {
+func GetTracesWithRawResult(context *security.RequestContext, fetchTracesRequest TracesV3Request) (_ TracesQueryResult, retErr error) {
+	defer func() {
+		retErr = providerCallError(context, "traces", fetchTracesRequest.AccountId, fetchTracesRequest.ProviderType, fetchTracesRequest.ProviderSource, retErr)
+	}()
 	if fetchTracesRequest.AccountId == "" {
 		return TracesQueryResult{}, fmt.Errorf("account_id is required")
 	}
@@ -3776,6 +3941,7 @@ func GetLogsQuery(ctx *security.RequestContext, fetchLogRequest FetchLogRequest)
 	fetchLogRequest.SortFields = convertOrderByWithMapping(fetchLogRequest.SortFields, filteringMap)
 	fetchLogRequest.QueryRequest.Where, _ = expandCanonicalLabelKeys(fetchLogRequest.QueryRequest.Where, source, filteringMap)
 	fetchLogRequest.QueryRequest.Where = convertWhereClauseWithMApping(fetchLogRequest.QueryRequest.Where, filteringMap)
+	fetchLogRequest.QueryRequest.Where = expandListOperators(fetchLogRequest.QueryRequest.Where, source)
 	// Mirror FetchLogs' data-type reconciliation: this endpoint is the preview that
 	// seeds the builder's raw-query editor, so it must both fail on the same input and
 	// emit the same literals, rather than handing back SQL that dies when submitted.
@@ -3806,13 +3972,21 @@ var metricsSourceForAccount = getMetricsSourceForAccount
 // choose the provider without the integration tables behind it.
 var utilisationProviderForAccount = GetLogsMetricsTracesProvider
 
-func FetchMetricsQuery(ctx *security.RequestContext, fetchMetricsRequest FetchMetricsRequest) (OutputMetricQuery, error) {
+func FetchMetricsQuery(ctx *security.RequestContext, fetchMetricsRequest FetchMetricsRequest) (_ OutputMetricQuery, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "metrics", fetchMetricsRequest.AccountId, fetchMetricsRequest.MetricProvider, fetchMetricsRequest.MetricProviderSource, retErr)
+	}()
 	ctx = scopeToAccountTenant(ctx, fetchMetricsRequest.AccountId)
 	source, err := metricsSourceForAccount(ctx, fetchMetricsRequest.AccountId, fetchMetricsRequest.MetricProvider, fetchMetricsRequest.MetricProviderSource)
 	if err != nil {
 		return OutputMetricQuery{}, err
 	}
 	out, err := source.FetchMetricsQuery(ctx, fetchMetricsRequest)
+	resultErrs := make([]*string, 0, len(out.Results))
+	for _, r := range out.Results {
+		resultErrs = append(resultErrs, r.Error)
+	}
+	logResponseTooLarge(ctx, "metrics", fetchMetricsRequest.AccountId, source, err, resultErrs...)
 	noteFailedKeys(&out)
 	return out, err
 }
@@ -3881,7 +4055,10 @@ func wrapAggregator(source MetricSource, expr string, aggregateOperator string) 
 	return wrapPromQLAggregator(expr, aggregateOperator)
 }
 
-func FetchMetricsList(ctx *security.RequestContext, fetchMetricsListRequest FetchMetricsListRequest) ([]OutputMetrics, error) {
+func FetchMetricsList(ctx *security.RequestContext, fetchMetricsListRequest FetchMetricsListRequest) (_ []OutputMetrics, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "metrics", fetchMetricsListRequest.AccountId, fetchMetricsListRequest.MetricProvider, fetchMetricsListRequest.MetricProviderSource, retErr)
+	}()
 	source, err := getMetricsSourceForAccount(ctx, fetchMetricsListRequest.AccountId, fetchMetricsListRequest.MetricProvider, fetchMetricsListRequest.MetricProviderSource)
 	if err != nil {
 		return []OutputMetrics{}, err
@@ -3911,7 +4088,10 @@ func FetchMetricsList(ctx *security.RequestContext, fetchMetricsListRequest Fetc
 // on the account's metrics provider. It requires the provider to implement the optional
 // MetricSeriesSource capability; providers without a series-match equivalent return a
 // clear "not supported" error rather than a silent empty result.
-func FetchMetricSeries(ctx *security.RequestContext, fetchMetricSeriesRequest FetchMetricSeriesRequest) (MetricSeriesResult, error) {
+func FetchMetricSeries(ctx *security.RequestContext, fetchMetricSeriesRequest FetchMetricSeriesRequest) (_ MetricSeriesResult, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "metrics", fetchMetricSeriesRequest.AccountId, fetchMetricSeriesRequest.MetricProvider, fetchMetricSeriesRequest.MetricProviderSource, retErr)
+	}()
 	if fetchMetricSeriesRequest.AccountId == "" {
 		return MetricSeriesResult{}, fmt.Errorf("observability: account_id is required for series-match")
 	}
@@ -3929,10 +4109,16 @@ func FetchMetricSeries(ctx *security.RequestContext, fetchMetricSeriesRequest Fe
 	return seriesSource.FetchMetricSeries(ctx, fetchMetricSeriesRequest)
 }
 
-func FetchMetricLabelValues(ctx *security.RequestContext, fetchMetricsLabelValueRequest FetchMetricsLabelValueRequest) ([]OutputMetricsLabelValues, error) {
+func FetchMetricLabelValues(ctx *security.RequestContext, fetchMetricsLabelValueRequest FetchMetricsLabelValueRequest) (_ []OutputMetricsLabelValues, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "metrics", fetchMetricsLabelValueRequest.AccountId, fetchMetricsLabelValueRequest.MetricProvider, fetchMetricsLabelValueRequest.MetricProviderSource, retErr)
+	}()
 	source, err := metricsSourceForAccount(ctx, fetchMetricsLabelValueRequest.AccountId, fetchMetricsLabelValueRequest.MetricProvider, fetchMetricsLabelValueRequest.MetricProviderSource)
 	if err != nil {
 		return []OutputMetricsLabelValues{}, err
+	}
+	if _, scoped := source.(ScopedMetricLabelValuesSource); !scoped && len(requestedLabelMatchers(fetchMetricsLabelValueRequest)) > 0 {
+		return []OutputMetricsLabelValues{}, errors.New("observability: label_matchers are not supported by this account's metrics provider; list the label's values without them")
 	}
 	output, err1 := source.FetchMetricLabelValues(ctx, fetchMetricsLabelValueRequest)
 	if err1 != nil {
@@ -3949,7 +4135,10 @@ func FetchMetricLabelValues(ctx *security.RequestContext, fetchMetricsLabelValue
 	return output, nil
 }
 
-func FetchMetricLabelsList(ctx *security.RequestContext, fetchMetricLabelListRequest FetchMetricLabelsRequest) ([]OutputMetricLabels, error) {
+func FetchMetricLabelsList(ctx *security.RequestContext, fetchMetricLabelListRequest FetchMetricLabelsRequest) (_ []OutputMetricLabels, retErr error) {
+	defer func() {
+		retErr = providerCallError(ctx, "metrics", fetchMetricLabelListRequest.AccountId, fetchMetricLabelListRequest.MetricProvider, fetchMetricLabelListRequest.MetricProviderSource, retErr)
+	}()
 	source, err := getMetricsSourceForAccount(ctx, fetchMetricLabelListRequest.AccountId, fetchMetricLabelListRequest.MetricProvider, fetchMetricLabelListRequest.MetricProviderSource)
 	if err != nil {
 		return []OutputMetricLabels{}, err

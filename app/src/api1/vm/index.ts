@@ -685,16 +685,12 @@ const apiVm = {
       // Match the typed text literally — escape %, _ and \ so a search like "%" does
       // not become the ILIKE wildcard that matches every VM (#41436).
       const pattern = `%${escapeLikePattern(search)}%`;
+      // Only add the ip_address clause (a concat_ws over 4 JSON keys) when the search
+      // could plausibly be an IP fragment — skips that work for a plain name search.
+      const looksLikeIp = /^[0-9a-fA-F.:%_-]+$/.test(search);
       where._and = [
         {
-          _or: [
-            { name: { _ilike: pattern } },
-            { resourse_id: { _ilike: pattern } },
-            { meta: { _contains: JSON.stringify({ PrivateIpAddress: search }) } },
-            { meta: { _contains: JSON.stringify({ private_ip: search }) } },
-            { meta: { _contains: JSON.stringify({ PublicIpAddress: search }) } },
-            { meta: { _contains: JSON.stringify({ public_ip: search }) } },
-          ],
+          _or: [{ name: { _ilike: pattern } }, { resourse_id: { _ilike: pattern } }, ...(looksLikeIp ? [{ ip_address: { _ilike: pattern } }] : [])],
         },
       ];
     }

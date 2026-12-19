@@ -1,0 +1,39 @@
+name: Prometheus Rules Test
+
+on:
+  pull_request:
+    paths:
+      - 'deploy/kubernetes/relay-server/**'
+      - 'deploy/kubernetes/k8s-collector/**'
+      - 'deploy/kubernetes/test-prometheus-rules.sh'
+      - '.github/workflows/prometheus-rules-test.yaml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  promtool:
+    name: Render chart alert rules and run promtool tests
+    runs-on: ubuntu-latest
+    env:
+      PROMETHEUS_VERSION: 3.11.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.15.2
+
+      - name: Install promtool
+        run: |
+          set -e
+          dir="prometheus-${PROMETHEUS_VERSION}.linux-amd64"
+          curl -sSfL "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${dir}.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$dir" >> "$GITHUB_PATH"
+
+      - name: Test rules
+        run: deploy/kubernetes/test-prometheus-rules.sh relay-server k8s-collector

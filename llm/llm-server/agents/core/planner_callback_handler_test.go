@@ -2,9 +2,11 @@ package core
 
 import (
 	"encoding/json"
+	"github.com/stretchr/testify/require"
 	"nudgebee/llm/security"
 	"strings"
 	"testing"
+	"time"
 
 	"nudgebee/llm/knowledge"
 	toolcore "nudgebee/llm/tools/core"
@@ -465,4 +467,100 @@ func TestMergeToolResponseMetadata_KeepsMetricsProvider(t *testing.T) {
 	out, err := mergeToolResponseMetadata(nil, map[string]any{"metrics_provider": "sciencelogic"})
 	assert.NoError(t, err)
 	assert.JSONEq(t, `{"metrics_provider":"sciencelogic"}`, string(out))
+}
+
+// A loaded procedure is recorded as one, so a later reader can tell the SOP an
+// answer followed from reference material.
+func TestSkillReferenceMetadata_StampsPurpose(t *testing.T) {
+	got := skillReferenceMetadata(AgentReferenceKindSkill, "load_skills",
+		toolcore.NBToolResponseReference{Text: "Disk full runbook", Url: "kb-1", Purpose: "procedure"})
+	assert.Equal(t, "procedure", got["purpose"])
+
+	got = skillReferenceMetadata(AgentReferenceKindSkill, "load_skills",
+		toolcore.NBToolResponseReference{Text: "x", Url: "kb-2"})
+	_, ok := got["purpose"]
+	assert.False(t, ok, "no purpose declared, none recorded")
+}
+
+// A retrieved document's identity (owning knowledge base, document id, purpose) has to survive
+// into the saved reference, because the handle that loads it expires long before follow-up
+// suggestions are generated.
+
+func identityTestKBs() []knowledge.Knowledgebase {
+	return []knowledge.Knowledgebase{
+		{Id: "kb-conf", Name: "dev-confluence", Status: "active", Enabled: true, KBType: knowledge.KBTypeIntegration, KBSource: strPtr("confluence")},
+	}
+}
+
+func TestAttributeKBReferences_RecordsTheDocumentIdAndPurpose(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+	docs := knowledge.RAGSearchResults{
+		{
+			Document:        "Step 1 — confirm.",
+			Metadata:        map[string]any{"source": "confluence", "url": "https://example.atlassian.net/wiki/pages/1", "title": "SOP-02", "retrieval_id": "doc-1", "kind": "sop"},
+			SimilarityScore: 0.9,
+		},
+		{
+			Document:        "Background reading.",
+			Metadata:        map[string]any{"source": "confluence", "url": "https://example.atlassian.net/wiki/pages/2", "title": "Overview", "kind": "knowledge"},
+			SimilarityScore: 0.8,
+		},
+	}
+
+	refs, _, _ := attributeKBReferences(ctx, "acct", docs, identityTestKBs())
+
+	require.Len(t, refs, 2)
+	assert.Equal(t, "kb-conf", refs[0].Metadata["kb_id"])
+	assert.Equal(t, "doc-1", refs[0].Metadata["document_id"])
+	assert.Equal(t, string(knowledge.KnowledgePurposeProcedure), refs[0].Metadata["purpose"])
+	assert.NotContains(t, refs[1].Metadata, "document_id", "a document with no retrieval id records none")
+	assert.Equal(t, string(knowledge.KnowledgePurposeReference), refs[1].Metadata["purpose"])
+}
+
+func TestBuildKnowledgeCandidateMenu_CandidateRemembersTheOwningKnowledgeBase(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+	docs := knowledge.RAGSearchResults{{
+		Document:        "Step 1 — confirm.",
+		Metadata:        map[string]any{"source": "confluence", "url": "https://example.atlassian.net/wiki/pages/1", "title": "SOP-02", "retrieval_id": "doc-1", "kind": "sop"},
+		SimilarityScore: 0.9,
+	}}
+	refs, attributed, _ := attributeKBReferences(ctx, "acct", docs, identityTestKBs())
+	require.Len(t, refs, 1)
+
+	var candidates []knowledge.KnowledgeCandidate
+	menu := buildKnowledgeCandidateMenuCollect(ctx, NBAgentRequest{AccountId: "acct", ConversationId: "conv", MessageId: "msg"}, attributed, refs, &candidates)
+
+	require.NotEmpty(t, menu)
+	require.Len(t, candidates, 1)
+	assert.Equal(t, "kb-conf", candidates[0].SourceKBID)
+	assert.Equal(t, "doc-1", candidates[0].DocumentID)
+	assert.Equal(t, knowledge.KnowledgePurposeProcedure, candidates[0].Purpose)
+	assert.Empty(t, candidates[0].KBID, "KBID still means a manual knowledge base only")
+}
+
+func TestSkillKBReferences_StampsALoadOrderOnLoadedDocumentsOnly(t *testing.T) {
+	now := time.UnixMicro(1_790_000_000_000_000)
+	refs := []toolcore.NBToolResponseReference{
+		{Type: "knowledge_base", Text: "A", Url: "kb-a"},
+		{Type: "metric", Text: "not a knowledge reference", Url: "x"},
+		{Type: "skill", Text: "no id", Url: ""},
+		{Type: "skill", Text: "B", Url: "kb-b"},
+	}
+
+	loaded := skillKBReferences("load_skills", refs, now)
+
+	require.Len(t, loaded, 2)
+	assert.Equal(t, AgentReferenceKindKBDocument, loaded[0].Metadata["kind"])
+	assert.Equal(t, AgentReferenceKindSkill, loaded[1].Metadata["kind"])
+	// One call's documents keep their order, and a later call sorts after them.
+	assert.Equal(t, now.UnixMicro(), loaded[0].Metadata["load_order"])
+	assert.Equal(t, now.UnixMicro()+1, loaded[1].Metadata["load_order"])
+	later := skillKBReferences("load_skills", refs[:1], now.Add(time.Millisecond))
+	assert.Greater(t, later[0].Metadata["load_order"], loaded[1].Metadata["load_order"])
+
+	for _, ref := range skillKBReferences("search_skills", refs, now) {
+		assert.NotContains(t, ref.Metadata, "load_order", "a search hit is offered, not loaded")
+	}
+	// The key must survive a JSON round trip exactly: a float64 holds 2^53.
+	assert.Less(t, now.UnixMicro(), int64(1)<<53)
 }

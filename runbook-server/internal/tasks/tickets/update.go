@@ -211,6 +211,8 @@ func (t *TicketsUpdateTask) InputSchema() *types.Schema {
 				Required:    false,
 				Order:       7,
 				Options:     []string{"High", "Medium", "Low"},
+				// ServiceNow also takes its level codes 1, 2 and 3.
+				OpenOptions: true,
 				DependsOn:   []string{"integration_id", "ticket_tool"},
 				VisibleWhen: &types.VisibleWhen{
 					Field: "ticket_tool",
@@ -223,6 +225,8 @@ func (t *TicketsUpdateTask) InputSchema() *types.Schema {
 				Required:    false,
 				Order:       7,
 				Options:     []string{"High", "Medium", "Low"},
+				// ServiceNow also takes its level codes 1, 2 and 3.
+				OpenOptions: true,
 				DependsOn:   []string{"integration_id", "ticket_tool"},
 				VisibleWhen: &types.VisibleWhen{
 					Field: "ticket_tool",

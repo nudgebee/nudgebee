@@ -636,6 +636,12 @@ func parseMetricSeriesFile(raw []byte, statistic string) ([]msSeries, []string, 
 	w := &msWalker{statistic: statistic}
 	w.walk(decoded, "", 0)
 	if len(w.series) == 0 {
+		// Only a file with no series of its own is read for series held as JSON
+		// strings, so a file that also carries a string copy is not counted twice.
+		w = &msWalker{statistic: statistic, decodeStrings: true}
+		w.walk(decoded, "", 0)
+	}
+	if len(w.series) == 0 {
 		msg := "no time series found. Supported shapes: " + metricSeriesSupportedShapes
 		if len(w.notes) > 0 {
 			msg += ". " + strings.Join(w.notes, "; ")
@@ -649,6 +655,8 @@ type msWalker struct {
 	statistic string
 	series    []msSeries
 	notes     []string
+	// decodeStrings walks string values that hold JSON.
+	decodeStrings bool
 }
 
 // msContainerKeys say nothing about the series under them, so the key above
@@ -691,6 +699,21 @@ func (w *msWalker) walk(node any, parentKey string, depth int) {
 	case []any:
 		for _, item := range v {
 			w.walk(item, parentKey, depth+1)
+		}
+	case string:
+		// A tool result saved as it was returned holds each query's series as a JSON
+		// string ({"<query>": "[{\"metric\":…,\"timestamps\":…}]"}), as in the
+		// metrics tool's metrics_raw_<n>.json files (#43628).
+		if !w.decodeStrings {
+			return
+		}
+		s := strings.TrimSpace(v)
+		if s == "" || (s[0] != '[' && s[0] != '{') {
+			return
+		}
+		var inner any
+		if json.Unmarshal([]byte(s), &inner) == nil {
+			w.walk(inner, parentKey, depth+1)
 		}
 	}
 }

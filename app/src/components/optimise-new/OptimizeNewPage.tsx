@@ -28,6 +28,8 @@ import TicketLink from '@shared/links/TicketLink';
 import { formatMemory } from '@lib/formatter';
 import ResolveModal from './ResolveModal';
 import K8sActionModal from './K8sActionModal';
+import SpotActionModal from './SpotActionModal';
+import { isSpotRecommendation } from './spotActions';
 import CloudActionModal from './CloudActionModal';
 import { cloudActionFor } from './cloudActions';
 import { k8sActionFor } from './k8sActions';
@@ -45,6 +47,7 @@ import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import RecommendationDetailPanel from './RecommendationDetailPanel';
 import ConfigRuleRollup from './ConfigRuleRollup';
 import RowActions from './RowActions';
+import { useFixesInProgress } from './fixInProgress';
 import { type SeverityLevel } from './SeverityBadge';
 import { splitSavings } from './rightSizingData';
 import {
@@ -1020,6 +1023,8 @@ const OptimizeNewPage = ({ lockedCategory }: OptimizeNewPageProps = {}) => {
     [filters]
   );
 
+  const fixesInProgress = useFixesInProgress(enrichedRecommendations);
+
   // ─── Computed: Table rows for DS Table ───
 
   const tableRows = useMemo(
@@ -1344,6 +1349,14 @@ const OptimizeNewPage = ({ lockedCategory }: OptimizeNewPageProps = {}) => {
 
   const { assistantName } = useTenantBranding();
 
+  // A submitted fix changes the row's status (in progress, or closed when it
+  // applied at once): reload the list, and the expanded check findings with it.
+  const [fixRefreshTick, setFixRefreshTick] = useState(0);
+  const refreshAfterFix = useCallback(() => {
+    fetchTableData();
+    setFixRefreshTick((t) => t + 1);
+  }, [fetchTableData]);
+
   // Reused by both the row action menu and the detail panel.
   // Dismiss/snooze opens the modal; a Dismissed rec reactivates directly.
   // Memoised because ConfigRuleFindings lists it in the dependency array of the
@@ -1359,8 +1372,9 @@ const OptimizeNewPage = ({ lockedCategory }: OptimizeNewPageProps = {}) => {
       onCreateTicket: setTicketModalRec,
       onCopyCli: setCliModalRec,
       onDismiss: handleDismissAction,
+      refreshKey: fixRefreshTick,
     }),
-    [assistantName, askNubiAboutRec, handleDismissAction]
+    [assistantName, askNubiAboutRec, handleDismissAction, fixRefreshTick]
   );
 
   // CustomTable row data. Each row is an array of `{ component }` cell objects,
@@ -1532,6 +1546,7 @@ const OptimizeNewPage = ({ lockedCategory }: OptimizeNewPageProps = {}) => {
               <RowActions
                 rowId={row.id}
                 rec={row.rec}
+                fix={fixesInProgress.get(row.id)}
                 ticketId={row.ticketId}
                 assistantName={assistantName}
                 onAskNubi={askNubiAboutRec}
@@ -1544,7 +1559,7 @@ const OptimizeNewPage = ({ lockedCategory }: OptimizeNewPageProps = {}) => {
           },
         ];
       }),
-    [tableRows, assistantName, askNubiAboutRec, setResolveModalRec, setTicketModalRec, setCliModalRec, handleDismissAction]
+    [tableRows, fixesInProgress, assistantName, askNubiAboutRec, setResolveModalRec, setTicketModalRec, setCliModalRec, handleDismissAction]
   );
 
   return (
@@ -1998,9 +2013,14 @@ const OptimizeNewPage = ({ lockedCategory }: OptimizeNewPageProps = {}) => {
             // claimed and the Resolutions tab shows the delegation. Best-effort:
             // the ticket exists either way.
             if (recId && recAccountId && ticketId) {
-              recommendationApi.createTicketResolution(recAccountId, recId, String(ticketId)).catch((e: unknown) => {
-                console.error('failed to record ticket resolution', e);
-              });
+              recommendationApi
+                .createTicketResolution(recAccountId, recId, String(ticketId))
+                .then((res) => {
+                  if (!res?.errors?.length) refreshAfterFix();
+                })
+                .catch((e: unknown) => {
+                  console.error('failed to record ticket resolution', e);
+                });
             }
           }}
           onFailure={(error: string) => {
@@ -2029,13 +2049,16 @@ const OptimizeNewPage = ({ lockedCategory }: OptimizeNewPageProps = {}) => {
           onClose={() => setResolveModalRec(null)}
           recommendation={resolveModalRec}
           agentConnected={accounts[resolveModalRec.account_id]?.agentConnected}
-          onSuccess={fetchTableData}
+          onSuccess={refreshAfterFix}
         />
       )}
       {resolveModalRec && cloudActionFor(resolveModalRec) && (
-        <CloudActionModal open onClose={() => setResolveModalRec(null)} recommendation={resolveModalRec} onSuccess={fetchTableData} />
+        <CloudActionModal open onClose={() => setResolveModalRec(null)} recommendation={resolveModalRec} onSuccess={refreshAfterFix} />
       )}
-      {resolveModalRec && !k8sActionFor(resolveModalRec) && !cloudActionFor(resolveModalRec) && (
+      {resolveModalRec && isSpotRecommendation(resolveModalRec) && (
+        <SpotActionModal open onClose={() => setResolveModalRec(null)} recommendation={resolveModalRec} onCreateTicket={setTicketModalRec} />
+      )}
+      {resolveModalRec && !k8sActionFor(resolveModalRec) && !cloudActionFor(resolveModalRec) && !isSpotRecommendation(resolveModalRec) && (
         <ResolveModal
           open={!!resolveModalRec}
           onClose={() => setResolveModalRec(null)}
@@ -2044,7 +2067,7 @@ const OptimizeNewPage = ({ lockedCategory }: OptimizeNewPageProps = {}) => {
           // ResolveModal fires its own action-specific toast (deploy fix / auto-optimize rule); close and refresh the list to reflect the new status.
           onSuccess={() => {
             setResolveModalRec(null);
-            fetchTableData();
+            refreshAfterFix();
           }}
         />
       )}

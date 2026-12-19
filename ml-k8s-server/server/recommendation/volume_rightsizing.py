@@ -17,14 +17,21 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Dict, List, Optional, Any
 
+from server.exception import MetricsReadError, describe_read_failure
 from server.utils.utils import DatabaseEngine, get_trace
 from server.utils.utils import MetricsServerConfigs
 from server.metrics.api_server_metrics import query_utilisation_via_api_server
+from server.recommendation.scan_progress import REASON_LIMIT, ScanProgress
 from server.recommendation.storage_pricing import FALLBACK_STORAGE_RATE_PER_GB_MONTH, resolve_storage_pricing
 from sqlalchemy import text
 
 logger = logging.getLogger(__name__)
 tracer = get_trace(__name__)
+
+# The three claim readings a volume scan makes, named as they appear in its errors.
+CAPACITY = "capacity"
+CURRENT_USAGE = "current usage"
+PEAK_7_DAYS = "7-day peak"
 
 # Elastic Agent `volume` metricset. Only PVC-backed volumes carry the claim name, so
 # ES_PVC_FIELD doubles as the selector that excludes configMap/projected/emptyDir
@@ -40,6 +47,9 @@ ES_PEAK_WINDOW_MINUTES = 7 * 24 * 60
 
 ES_MAX_NAMESPACES = 1000
 ES_MAX_PVCS = 1000
+
+# One relay call; also sent as timeout_seconds so the agent stops when we do.
+RELAY_REQUEST_TIMEOUT_SECONDS = 60
 
 
 @dataclass
@@ -142,9 +152,12 @@ class VolumeRightsizingService:
         account_id: str,
         tenant_id: str,
         metrics_provider: Optional[str] = None,
+        progress: Optional[ScanProgress] = None,
     ):
         self.account_id = account_id
         self.tenant_id = tenant_id
+        self._progress = progress or ScanProgress()
+        self._pvc_listing_error: Optional[str] = None
         self.engine = DatabaseEngine.get_engine()
         self.prometheus_url = MetricsServerConfigs.url
         # Accepted and no longer read: the claim keys are answered by the account's
@@ -238,12 +251,46 @@ class VolumeRightsizingService:
                 # Current and capacity are the last reading over ten minutes; the peak
                 # is the max over seven days. Same key, different window and collapse,
                 # which is why there are two keys rather than four.
+                failures: Dict[str, str] = {}
+                self._progress.beat(force=True)
                 current_usage_map, capacity_map, usage_7_days_map = await asyncio.gather(
-                    self._query_claim_metric("pvc_used_by_claim", timedelta(minutes=10), namespace_filter),
-                    self._query_claim_metric("pvc_capacity_by_claim", timedelta(minutes=10), namespace_filter),
-                    self._query_claim_metric("pvc_used_by_claim", timedelta(days=7), namespace_filter, aggregate="max"),
+                    self._query_claim_metric(
+                        "pvc_used_by_claim",
+                        timedelta(minutes=10),
+                        namespace_filter,
+                        label=CURRENT_USAGE,
+                        failures=failures,
+                    ),
+                    self._query_claim_metric(
+                        "pvc_capacity_by_claim",
+                        timedelta(minutes=10),
+                        namespace_filter,
+                        label=CAPACITY,
+                        failures=failures,
+                    ),
+                    self._query_claim_metric(
+                        "pvc_used_by_claim",
+                        timedelta(days=7),
+                        namespace_filter,
+                        aggregate="max",
+                        label=PEAK_7_DAYS,
+                        failures=failures,
+                    ),
                 )
+                # Without capacity every claim is dropped, and without current usage every
+                # claim looks empty: either way the result would be wrong, not just smaller.
+                # The seven-day peak can be missing: shrinking is then skipped, growing is not.
+                for reading in (CAPACITY, CURRENT_USAGE):
+                    if reading in failures:
+                        raise MetricsReadError(
+                            f"the metrics source did not answer the PVC {reading} query " f"({failures[reading]})"
+                        )
+                if PEAK_7_DAYS in failures:
+                    ctx_logger.warning(
+                        f"No {PEAK_7_DAYS} for claims, so none will be shrunk this run: " f"{failures[PEAK_7_DAYS]}"
+                    )
 
+                self._progress.beat(force=True)
                 pvc_metadata = await self._get_pvc_metadata(namespace_filter)
 
                 volume_data = []
@@ -280,6 +327,7 @@ class VolumeRightsizingService:
                         continue
 
                 span.set_attribute("pvc.volume_data_count", len(volume_data))
+                self._report_counts(len(pvc_metadata), len(volume_data), failures.get(PEAK_7_DAYS))
                 ctx_logger.info(f"Retrieved usage data for {len(volume_data)} volumes")
                 return volume_data
 
@@ -294,13 +342,22 @@ class VolumeRightsizingService:
         duration: timedelta,
         namespace_filter: Optional[str] = None,
         aggregate: str = "",
+        label: str = "",
+        failures: Optional[Dict[str, str]] = None,
     ) -> Dict[str, float]:
         """One claim metric, keyed `{pvc}_{namespace}` as the caller below expects.
 
-        Returns {} rather than raising: a scan covering every claim in a cluster must
-        not end because one window could not be fetched, and an empty map reads as
-        "no data for these claims", which is what a failed query has always meant here.
+        Returns {} rather than raising, and records a failed read in `failures` under `label` so the
+        caller can decide whether the scan can go on without it. Recorded per reading, not
+        per key: current usage and the seven-day peak are the same key, and only one of
+        them can be done without.
         """
+        label = label or key
+
+        def record(error: str) -> None:
+            if failures is not None:
+                failures.setdefault(label, error)
+
         # No `kind`: a claim belongs to a namespace, not to a workload, and the claim
         # keys ignore it — verified live, the same 25 claims come back for deployment,
         # statefulset or nothing at all. Sending one would imply a scope that is not there.
@@ -319,10 +376,14 @@ class VolumeRightsizingService:
                     start_time=end - duration,
                     end_time=end,
                     aggregate=aggregate,
+                    # A key the provider rejected is a failed read too; one it has no such
+                    # metric for comes back as a note and is not.
+                    on_key_error=lambda _key, error: record(describe_read_failure(Exception(error))),
                 ),
             )
         except Exception as e:
             logger.error(f"volume metrics query failed for {key}: {e}")
+            record(describe_read_failure(e))
             return {}
 
         usage_map: Dict[str, float] = {}
@@ -380,6 +441,8 @@ class VolumeRightsizingService:
             payload = json.dumps(
                 {
                     "no_sinks": True,
+                    # Lets the relay, and through it the agent, stop when we do.
+                    "timeout_seconds": RELAY_REQUEST_TIMEOUT_SECONDS,
                     "body": {
                         "account_id": str(self.account_id),
                         "action_name": "get_resource",
@@ -390,7 +453,11 @@ class VolumeRightsizingService:
             )
 
             response = get_http_session_with_retry().request(
-                "POST", self.prometheus_url, headers=headers_with_context, data=payload, timeout=60
+                "POST",
+                self.prometheus_url,
+                headers=headers_with_context,
+                data=payload,
+                timeout=RELAY_REQUEST_TIMEOUT_SECONDS,
             )
 
             if response.status_code != 200:
@@ -472,8 +539,22 @@ class VolumeRightsizingService:
             return pvc_metadata
 
         except Exception as e:
-            logger.error(f"Failed to get PVC metadata from relay server: {e}")
-            return {}
+            return self._pvc_listing_failed(e)
+
+    def _pvc_listing_failed(self, error: Exception) -> Dict[str, Dict[str, Any]]:
+        """No claims, as before; but the scan's status says the listing failed, not that there were none."""
+        logger.error(f"Failed to get PVC metadata from relay server: {error}")
+        self._pvc_listing_error = describe_read_failure(error, REASON_LIMIT)
+        return {}
+
+    def _report_counts(self, listed: int, with_usage: int, peak_failure: Optional[str]) -> None:
+        if self._pvc_listing_error is not None:
+            self._progress.note("source", f"could not list the PVCs: {self._pvc_listing_error}")
+            return
+        self._progress.counts.workloads_total = listed
+        self._progress.counts.workloads_read = with_usage
+        if peak_failure is not None:
+            self._progress.note("source", f"no {PEAK_7_DAYS} reading, so no claim was shrunk: {peak_failure}")
 
     async def _generate_volume_recommendations(self, volume_data: List[VolumeUsageData]) -> List[VolumeRecommendation]:
         """Generate volume recommendations."""
@@ -532,6 +613,8 @@ class VolumeRightsizingService:
             payload = json.dumps(
                 {
                     "no_sinks": True,
+                    # Lets the relay, and through it the agent, stop when we do.
+                    "timeout_seconds": RELAY_REQUEST_TIMEOUT_SECONDS,
                     "body": {
                         "account_id": str(self.account_id),
                         "action_name": "get_resource",
@@ -546,7 +629,7 @@ class VolumeRightsizingService:
                 }
             )
             response = get_http_session_with_retry().request(
-                "POST", self.prometheus_url, headers=headers, data=payload, timeout=60
+                "POST", self.prometheus_url, headers=headers, data=payload, timeout=RELAY_REQUEST_TIMEOUT_SECONDS
             )
             if response.status_code != 200:
                 logger.warning(f"storageclasses fetch failed: {response.status_code}: {response.text[:200]}")
@@ -707,7 +790,10 @@ class VolumeRightsizingService:
         namespace_filter/max_recommendations describe what the scan actually covered; the archive
         step needs them to know whether a PVC's absence from the results means it was deleted.
         """
-        if not persist_recommendation or not result.recommendations:
+        if not persist_recommendation:
+            return False
+        if not result.recommendations:
+            self._progress.counts.recommendations_saved = 0
             return False
 
         ctx_logger = self._get_contextual_logger()
@@ -776,6 +862,7 @@ class VolumeRightsizingService:
 
                 if recommendation_records:
                     await self._insert_recommendations(recommendation_records)
+                    self._progress.counts.recommendations_saved = len(recommendation_records)
                     await self._store_score(result.score)
                     span.set_attributes(
                         {"pvc.recommendations_stored": len(recommendation_records), "pvc.score_stored": result.score}
@@ -911,21 +998,29 @@ async def generate_volume_rightsizing_recommendations(
     persist_recommendation: bool = True,
     max_recommendations: Optional[int] = None,
     metrics_provider: Optional[str] = None,
+    progress: Optional[ScanProgress] = None,
 ) -> VolumeRightsizingResult:
     """Main entry point for generating volume rightsizing recommendations."""
+    progress = progress or ScanProgress()
     service = VolumeRightsizingService(
         account_id,
         tenant_id,
         metrics_provider=metrics_provider,
+        progress=progress,
     )
     try:
         result = await service.generate_recommendations(
             namespace_filter=namespace, max_recommendations=max_recommendations
         )
         if persist_recommendation:
-            await service.store_recommendations_to_db(
-                result, namespace_filter=namespace, max_recommendations=max_recommendations
-            )
+            progress.beat(force=True)
+            try:
+                await service.store_recommendations_to_db(
+                    result, namespace_filter=namespace, max_recommendations=max_recommendations
+                )
+            except Exception as e:
+                progress.storage_failed(e)
+                raise
             result.database_stored = True
         return result
     finally:

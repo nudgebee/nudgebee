@@ -37,7 +37,13 @@ COLLECTION = "kb_11111111-1111-1111-1111-111111111111"
 # The labels plus the few metadata fields that identify a page: never the chunk text.
 LABEL_SELECTOR = list(
     dict.fromkeys(
-        ["metadata.kind", "metadata.shape", "metadata.capabilities", "metadata.capabilities_extracted"]
+        [
+            "metadata.kind",
+            "metadata.shape",
+            "metadata.capabilities",
+            "metadata.capabilities_extracted",
+            "metadata.capabilities_extractor",
+        ]
         + kb_document_seed.PAYLOAD_FIELDS
     )
 )

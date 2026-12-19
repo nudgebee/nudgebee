@@ -249,8 +249,12 @@ type mcpIntegrationConfig struct {
 	AuthType        string
 	LLMInstructions string
 	// WriteTools are the server's own tool names whose calls change something,
-	// so they ask for approval. Every other tool runs as before.
+	// so they ask for approval.
 	WriteTools []string
+	// WriteByDefault makes every tool the server does not mark read-only
+	// (annotations.readOnlyHint) ask too, including tools it adds later. New
+	// integrations have it on; an integration without the setting has it off.
+	WriteByDefault bool
 	// Auth credentials (decrypted)
 	BearerToken       string
 	Username          string
@@ -276,6 +280,11 @@ type mcpIntegrationTool struct {
 	// true only when the server says the tool does not change anything.
 	readOnlyHint bool
 }
+
+// MCPWriteByDefaultField is the MCP integration setting that makes every tool
+// the server does not mark read-only ask for approval ("true"; anything else,
+// or no value, is off).
+const MCPWriteByDefaultField = "write_by_default"
 
 // MCPReadOnlyHinter is an MCP tool that reports whether its server marks it
 // read-only (annotations.readOnlyHint). It is a hint from the server, not a
@@ -314,18 +323,25 @@ func (m mcpIntegrationTool) Name() string {
 	return m.toolName
 }
 
-// InferToolRequestType reports a write for the tools the integration lists
-// in write_tools, so they ask for approval; others stay unclassified, as before.
+// asksApproval reports whether the tool's calls are writes: the integration
+// lists it in write_tools, or asks for every tool the server does not mark
+// read-only.
+func (m mcpIntegrationTool) asksApproval() bool {
+	return slices.Contains(m.config.WriteTools, m.mcpToolName) || (m.config.WriteByDefault && !m.readOnlyHint)
+}
+
+// InferToolRequestType reports a write for the tools that ask for approval;
+// others stay unclassified, as before.
 func (m mcpIntegrationTool) InferToolRequestType(_ *security.RequestContext, _, _ string) (ToolRequestType, error) {
-	if slices.Contains(m.config.WriteTools, m.mcpToolName) {
+	if m.asksApproval() {
 		return ToolRequestTypeUpdate, nil
 	}
 	return "", nil
 }
 
-// approvalMark: an MCP tool asks only when its integration lists it.
+// approvalMark: an MCP tool asks only when its integration says so.
 func (m mcpIntegrationTool) approvalMark() ToolApproval {
-	if slices.Contains(m.config.WriteTools, m.mcpToolName) {
+	if m.asksApproval() {
 		return ToolApprovalAlways
 	}
 	return ToolApprovalNever
@@ -641,7 +657,19 @@ func executeMCPViaRelay(ctx context.Context, accountID string, cfg mcpIntegratio
 		return "", fmt.Errorf("relay MCP request failed: %w", err)
 	}
 
-	return parseMCPRelayResponse(response)
+	data, err := parseMCPRelayResponse(response)
+	if err != nil {
+		return "", err
+	}
+	// The relay limits the escaped wire reply to four times the output cap; a tool call's reply itself gets the
+	// output cap CLI tools have (#43421). Discovery keeps only the wire limit, so a large tools/list page does not mark
+	// the integration unhealthy. Wrapping ErrResponseTooLarge keeps the oversized reply out of the integration's
+	// health, as an oversized wire reply already is.
+	if limit := config.Config.LlmServerRelayMaxOutputBytes; method == "tools/call" && limit > 0 && int64(len(data)) > limit {
+		return "", fmt.Errorf("%w: the MCP reply is %.1f MB, over the %.1f MB limit, so it was discarded; ask for less data (a narrower query, a filter or a limit)",
+			relay.ErrResponseTooLarge, float64(len(data))/(1<<20), float64(limit)/(1<<20))
+	}
+	return data, nil
 }
 
 // parseMCPRelayResponse extracts the MCP response data from the relay response.
@@ -727,7 +755,7 @@ func ListMCPIntegrationToolDtos(accountId string) []ToolDto {
 			ExecutorType: ToolExecutorTypeMCP,
 			NBToolType:   NBToolTypeTool,
 			InputSchema:  mcpTool.toolSchema,
-			Config:       map[string]any{"integration_id": mcpTool.config.IntegrationID, "mcp_tool_name": mcpTool.mcpToolName},
+			Config:       map[string]any{"integration_id": mcpTool.config.IntegrationID, "mcp_tool_name": mcpTool.mcpToolName, "read_only_hint": mcpTool.readOnlyHint},
 			Approval:     ApprovalMode(mcpTool),
 			IsConfigured: true,
 		})
@@ -906,6 +934,8 @@ func scanMCPIntegrationConfigs(rows *sqlx.Rows) ([]mcpIntegrationConfig, error) 
 			cfg.LLMInstructions = val
 		case "write_tools":
 			cfg.WriteTools = ParseToolNameList(val)
+		case MCPWriteByDefaultField:
+			cfg.WriteByDefault = strings.EqualFold(strings.TrimSpace(val), "true")
 		case "oauth_token_url":
 			cfg.OAuthTokenURL = val
 		case "oauth_client_id":
@@ -984,6 +1014,23 @@ func (t mcpUnavailableTool) Call(_ NbToolContext, _ NBToolCallRequest) (NBToolRe
 	return NBToolResponse{Status: NBToolResponseStatusError, Data: string(j), Type: NBToolResponseTypeText}, nil
 }
 
+// maxMCPToolListPages bounds how many tools/list pages discovery reads from one server.
+const maxMCPToolListPages = 50
+
+// mcpListedTool is one entry of an MCP tools/list reply.
+type mcpListedTool struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	InputSchema struct {
+		Type       string                            `json:"type"`
+		Properties map[string]map[string]interface{} `json:"properties"`
+		Required   []string                          `json:"required"`
+	} `json:"inputSchema"`
+	// Raw, and read by mcpReadOnlyHint: a server that sends it in
+	// another shape must not fail the whole tool list.
+	Annotations json.RawMessage `json:"annotations"`
+}
+
 // discoverMCPTools calls tools/list on an MCP server via relay and returns NBTools.
 func discoverMCPTools(accountId string, cfg mcpIntegrationConfig) []NBTool {
 	tools, _ := runMCPDiscovery(accountId, cfg, false)
@@ -999,70 +1046,90 @@ func runMCPDiscovery(accountId string, cfg mcpIntegrationConfig, authoritative b
 		common.MetricsToolDiscoveryLatency(mcpImplType, accountId, cfg.IntegrationID, time.Since(start).Seconds())
 	}()
 
-	response, err := executeMCPViaRelay(context.Background(), accountId, cfg, "tools/list", nil, "", time.Duration(config.Config.LlmServerMCPDiscoveryTimeoutSeconds)*time.Second)
-	if err != nil {
-		toolCircuitBreakerInstance.RecordFailure(mcpDiscoveryImplType, CircuitBreakerKey{AccountId: accountId, InstanceId: cfg.IntegrationID})
-		common.MetricsToolDiscovery(mcpImplType, accountId, cfg.IntegrationID, "failure")
-		// Debug, as are the two failures below: the integration's health logs
-		// once when it changes (#40994), not on every retry.
-		log.Debug("mcp-integration: failed to discover tools", "error", err)
-		o := classifyMCPOutcome(err, true)
-		health, known := recordMCPHealth(accountId, cfg, o, authoritative)
-		// Keep the integration visible (and consistently reported) instead of
-		// silently vanishing, which makes the agent improvise. See A2 fix.
-		return []NBTool{unavailableAfterFailure(cfg, classifyMCPError(err), health, known)}, o
+	// tools/list is paginated: a server may return part of its tools with a nextCursor for the rest. Read every page
+	// so tools past the first one exist. Reading stops, keeping the tools read so far, at maxMCPToolListPages, on a
+	// cursor the server already sent (it would repeat the same tools), or once the pages together have used up one
+	// discovery timeout, so a slow server can't hold a tool refresh for many timeouts.
+	discoveryTimeout := time.Duration(config.Config.LlmServerMCPDiscoveryTimeoutSeconds) * time.Second
+	var listed []mcpListedTool
+	var params map[string]any
+	seenCursors := map[string]bool{}
+	seenTools := map[string]bool{}
+	for page := 1; ; page++ {
+		response, err := executeMCPViaRelay(context.Background(), accountId, cfg, "tools/list", params, "", time.Duration(config.Config.LlmServerMCPDiscoveryTimeoutSeconds)*time.Second)
+		if err != nil {
+			toolCircuitBreakerInstance.RecordFailure(mcpDiscoveryImplType, CircuitBreakerKey{AccountId: accountId, InstanceId: cfg.IntegrationID})
+			common.MetricsToolDiscovery(mcpImplType, accountId, cfg.IntegrationID, "failure")
+			// Debug, as are the two failures below: the integration's health logs
+			// once when it changes (#40994), not on every retry.
+			log.Debug("mcp-integration: failed to discover tools", "error", err, "page", page)
+			o := classifyMCPOutcome(err, true)
+			health, known := recordMCPHealth(accountId, cfg, o, authoritative)
+			// Keep the integration visible (and consistently reported) instead of
+			// silently vanishing, which makes the agent improvise. See A2 fix.
+			return []NBTool{unavailableAfterFailure(cfg, classifyMCPError(err), health, known)}, o
+		}
+
+		// Parse JSON-RPC response
+		var rpcResp struct {
+			Result struct {
+				Tools      []mcpListedTool `json:"tools"`
+				NextCursor string          `json:"nextCursor"`
+			} `json:"result"`
+			Error *struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+
+		// Some MCP servers (notably GitHub's remote MCP) reply over Server-Sent
+		// Events transport: the JSON-RPC payload is wrapped in "event:" / "data:"
+		// lines instead of being the bare body. Unwrap before parsing so those
+		// integrations work without relay-side changes.
+		response = unwrapSSEIfPresent(response)
+
+		if err := json.Unmarshal([]byte(response), &rpcResp); err != nil {
+			toolCircuitBreakerInstance.RecordFailure(mcpDiscoveryImplType, CircuitBreakerKey{AccountId: accountId, InstanceId: cfg.IntegrationID})
+			common.MetricsToolDiscovery(mcpImplType, accountId, cfg.IntegrationID, "parse_error")
+			log.Debug("mcp-integration: failed to parse tools/list response", "error", err, "response", truncate(response, 500))
+			// The server answered, but with nothing usable: an error, not an outage.
+			o := mcpFailure(mcpHealthError, "invalid tools/list response", true)
+			health, known := recordMCPHealth(accountId, cfg, o, authoritative)
+			return []NBTool{unavailableAfterFailure(cfg, "invalid_response", health, known)}, o
+		}
+
+		if rpcResp.Error != nil {
+			toolCircuitBreakerInstance.RecordFailure(mcpDiscoveryImplType, CircuitBreakerKey{AccountId: accountId, InstanceId: cfg.IntegrationID})
+			common.MetricsToolDiscovery(mcpImplType, accountId, cfg.IntegrationID, "json_rpc_error")
+			log.Debug("mcp-integration: tools/list returned error", "code", rpcResp.Error.Code, "message", rpcResp.Error.Message)
+			o := mcpFailure(mcpHealthError, fmt.Sprintf("tools/list returned error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message), true)
+			health, known := recordMCPHealth(accountId, cfg, o, authoritative)
+			return []NBTool{unavailableAfterFailure(cfg, "discovery_error", health, known)}, o
+		}
+
+		// A server that ignores the cursor sends the same tools again; keep each name once.
+		for _, tool := range rpcResp.Result.Tools {
+			if !seenTools[tool.Name] {
+				seenTools[tool.Name] = true
+				listed = append(listed, tool)
+			}
+		}
+		if rpcResp.Result.NextCursor == "" {
+			break
+		}
+		next := rpcResp.Result.NextCursor
+		if page == maxMCPToolListPages || seenCursors[next] || time.Since(start) >= discoveryTimeout {
+			log.Warn("mcp-integration: stopped reading tools/list pages, keeping the tools read so far",
+				"pages", page, "count", len(listed), "repeated_cursor", seenCursors[next], "elapsed", time.Since(start))
+			break
+		}
+		seenCursors[next] = true
+		params = map[string]any{"cursor": next}
 	}
 
-	// Parse JSON-RPC response
-	var rpcResp struct {
-		Result struct {
-			Tools []struct {
-				Name        string `json:"name"`
-				Description string `json:"description"`
-				InputSchema struct {
-					Type       string                            `json:"type"`
-					Properties map[string]map[string]interface{} `json:"properties"`
-					Required   []string                          `json:"required"`
-				} `json:"inputSchema"`
-				// Raw, and read by mcpReadOnlyHint: a server that sends it in
-				// another shape must not fail the whole tool list.
-				Annotations json.RawMessage `json:"annotations"`
-			} `json:"tools"`
-		} `json:"result"`
-		Error *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
+	tools := make([]NBTool, 0, len(listed))
 
-	// Some MCP servers (notably GitHub's remote MCP) reply over Server-Sent
-	// Events transport: the JSON-RPC payload is wrapped in "event:" / "data:"
-	// lines instead of being the bare body. Unwrap before parsing so those
-	// integrations work without relay-side changes.
-	response = unwrapSSEIfPresent(response)
-
-	if err := json.Unmarshal([]byte(response), &rpcResp); err != nil {
-		toolCircuitBreakerInstance.RecordFailure(mcpDiscoveryImplType, CircuitBreakerKey{AccountId: accountId, InstanceId: cfg.IntegrationID})
-		common.MetricsToolDiscovery(mcpImplType, accountId, cfg.IntegrationID, "parse_error")
-		log.Debug("mcp-integration: failed to parse tools/list response", "error", err, "response", truncate(response, 500))
-		// The server answered, but with nothing usable: an error, not an outage.
-		o := mcpFailure(mcpHealthError, "invalid tools/list response", true)
-		health, known := recordMCPHealth(accountId, cfg, o, authoritative)
-		return []NBTool{unavailableAfterFailure(cfg, "invalid_response", health, known)}, o
-	}
-
-	if rpcResp.Error != nil {
-		toolCircuitBreakerInstance.RecordFailure(mcpDiscoveryImplType, CircuitBreakerKey{AccountId: accountId, InstanceId: cfg.IntegrationID})
-		common.MetricsToolDiscovery(mcpImplType, accountId, cfg.IntegrationID, "json_rpc_error")
-		log.Debug("mcp-integration: tools/list returned error", "code", rpcResp.Error.Code, "message", rpcResp.Error.Message)
-		o := mcpFailure(mcpHealthError, fmt.Sprintf("tools/list returned error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message), true)
-		health, known := recordMCPHealth(accountId, cfg, o, authoritative)
-		return []NBTool{unavailableAfterFailure(cfg, "discovery_error", health, known)}, o
-	}
-
-	tools := make([]NBTool, 0, len(rpcResp.Result.Tools))
-
-	for _, t := range rpcResp.Result.Tools {
+	for _, t := range listed {
 		if t.Name == "" {
 			continue
 		}
@@ -1113,8 +1180,8 @@ func runMCPDiscovery(accountId string, cfg mcpIntegrationConfig, authoritative b
 		})
 	}
 
-	discovered := make([]string, 0, len(rpcResp.Result.Tools))
-	for _, t := range rpcResp.Result.Tools {
+	discovered := make([]string, 0, len(listed))
+	for _, t := range listed {
 		discovered = append(discovered, t.Name)
 	}
 	warnMissingWriteTools(log, cfg.WriteTools, discovered)

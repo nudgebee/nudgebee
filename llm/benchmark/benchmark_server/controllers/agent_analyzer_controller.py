@@ -3,12 +3,29 @@
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
 
+from benchmark_server.middleware.auth import get_authz
 from benchmark_server.utils.db_utils import get_db
 
-router = APIRouter(prefix="/agent-analyzer", tags=["agent-analyzer"])
+
+def _require_super_admin(authz=Depends(get_authz)) -> None:
+    """Raise 403 unless the caller is super_admin.
+
+    These routes read conversation, agent and tool-call rows across every
+    tenant with no tenant or account filter, so only system-wide staff may
+    use them. tenant_admin is not enough: it is scoped to one tenant.
+    """
+    if not authz.is_super_admin:
+        raise HTTPException(status_code=403, detail="Super admin role required.")
+
+
+router = APIRouter(
+    prefix="/agent-analyzer",
+    tags=["agent-analyzer"],
+    dependencies=[Depends(_require_super_admin)],
+)
 logger = logging.getLogger(__name__)
 
 NULL_PARENT = "00000000-0000-0000-0000-000000000000"

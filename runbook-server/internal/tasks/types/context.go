@@ -25,6 +25,9 @@ type TaskContext interface {
 	GetUserID() string
 	GetWorkflowName() string
 	GetUserDisplayName() string
+	// GetSourceWorkflowID returns the saved automation a dry run was started
+	// from, or "" (a real run, or a dry run of an unsaved automation).
+	GetSourceWorkflowID() string
 	GetDataConverter() converter.DataConverter
 	GetTemporalClient() client.Client
 	GetStore() model.WorkflowStore

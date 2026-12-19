@@ -19,7 +19,6 @@ This is a source inventory, not a runtime pass. Deployment and DB-configured age
 | LogGithubAgent | Direct custom prompt path, no knowledge mode opt-in | Confirm registration/use; add knowledge only at relevant investigation stages |
 | VisualizationAgent | Specialized rendering path, no knowledge mode opt-in | Verify input propagation; no assumption that rendering should independently retrieve KBs |
 | AgentCostOptimizer | Conversation optimization helper, no knowledge mode opt-in | Explicit applicability decision; do not inject unrelated operational knowledge |
-| AgentEventRCAReport | Specialized report/evidence flow, no knowledge mode opt-in | Verify report inputs and live-evidence distinction before adding retrieval |
 | RouterAgent | Routing custom planner, no knowledge mode opt-in | Preserve task scope into selected agent; avoid duplicate router retrieval |
 | HelpAgent | Direct help prompt, no knowledge mode opt-in | Explicit applicability decision |
 | LLMAgent | Generic custom LLM helper, no knowledge mode opt-in | Caller/input propagation audit before implicit retrieval |

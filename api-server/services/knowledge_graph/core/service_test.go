@@ -1097,11 +1097,11 @@ func TestService_buildFlowRelationships_WithTimeRange(t *testing.T) {
 		t.Error("buildFlowRelationships() nodes should not be nil")
 	}
 
-	// Only the always-on "manual" source (not registered in this test's
-	// registry) contributes a not-found error; the registered test-flow
-	// emits the mocked edge cleanly.
-	if len(errors) != 1 {
-		t.Errorf("buildFlowRelationships() errors count = %v, want 1 (always-on manual)", len(errors))
+	// Only the always-on sources (not registered in this test's registry)
+	// contribute not-found errors; the registered test-flow emits the mocked
+	// edge cleanly.
+	if want := len(alwaysOnFlowSources); len(errors) != want {
+		t.Errorf("buildFlowRelationships() errors count = %v, want %d (one per unregistered always-on source)", len(errors), want)
 	}
 	if _, exists := errors["manual"]; !exists {
 		t.Error("buildFlowRelationships() should have error for always-on 'manual' source")
@@ -1173,11 +1173,11 @@ func TestService_buildFlowRelationships_WithoutTimeRange_UsesDefault24Hours(t *t
 		t.Error("buildFlowRelationships() nodes should not be nil")
 	}
 
-	// Only the always-on "manual" source (not registered in this test's
-	// registry) contributes a not-found error; the registered test-flow
-	// emits the mocked edge cleanly.
-	if len(errors) != 1 {
-		t.Errorf("buildFlowRelationships() errors count = %v, want 1 (always-on manual)", len(errors))
+	// Only the always-on sources (not registered in this test's registry)
+	// contribute not-found errors; the registered test-flow emits the mocked
+	// edge cleanly.
+	if want := len(alwaysOnFlowSources); len(errors) != want {
+		t.Errorf("buildFlowRelationships() errors count = %v, want %d (one per unregistered always-on source)", len(errors), want)
 	}
 	if _, exists := errors["manual"]; !exists {
 		t.Error("buildFlowRelationships() should have error for always-on 'manual' source")
@@ -1238,10 +1238,10 @@ func TestService_buildFlowRelationships_NoFlowSources(t *testing.T) {
 		t.Errorf("buildFlowRelationships() nodes count = %v, want 0", len(nodes))
 	}
 
-	// Even with FlowSources=[] the always-on "manual" source is injected and,
-	// being unregistered in this test, contributes a not-found error.
-	if len(errors) != 1 {
-		t.Errorf("buildFlowRelationships() errors count = %v, want 1 (always-on manual)", len(errors))
+	// Even with FlowSources=[] the always-on sources are injected and, being
+	// unregistered in this test, each contributes a not-found error.
+	if want := len(alwaysOnFlowSources); len(errors) != want {
+		t.Errorf("buildFlowRelationships() errors count = %v, want %d (one per unregistered always-on source)", len(errors), want)
 	}
 	if _, exists := errors["manual"]; !exists {
 		t.Error("buildFlowRelationships() should have error for always-on 'manual' source")
@@ -1282,8 +1282,8 @@ func TestService_buildFlowRelationships_DisabledFlowSource(t *testing.T) {
 	// The disabled mock contributes no error; the always-on "manual" source
 	// is injected unconditionally and not registered in this test's
 	// registry, so it contributes a single not-found error.
-	if len(errors) != 1 {
-		t.Errorf("buildFlowRelationships() errors count = %v, want 1 (always-on manual)", len(errors))
+	if want := len(alwaysOnFlowSources); len(errors) != want {
+		t.Errorf("buildFlowRelationships() errors count = %v, want %d (one per unregistered always-on source)", len(errors), want)
 	}
 	if _, exists := errors["manual"]; !exists {
 		t.Error("buildFlowRelationships() should have error for always-on 'manual' source")
@@ -1320,8 +1320,8 @@ func TestService_buildFlowRelationships_NonExistentFlowSource(t *testing.T) {
 	// Should have an error for the non-existent flow source. The always-on
 	// "manual" source is also injected unconditionally and not registered in
 	// this test's registry, so it contributes a second not-found error.
-	if len(errors) != 2 {
-		t.Errorf("buildFlowRelationships() errors count = %v, want 2 (requested + always-on manual)", len(errors))
+	if len(errors) != len(alwaysOnFlowSources)+1 {
+		t.Errorf("buildFlowRelationships() errors count = %v, want %d (requested + one per unregistered always-on source)", len(errors), len(alwaysOnFlowSources)+1)
 	}
 
 	if _, exists := errors["non-existent-flow"]; !exists {
@@ -1367,8 +1367,8 @@ func TestService_buildFlowRelationships_FlowSourceError(t *testing.T) {
 	// Should have an error for the failed flow source. The always-on
 	// "manual" source is also injected unconditionally and not registered in
 	// this test's registry, so it contributes a second not-found error.
-	if len(errors) != 2 {
-		t.Errorf("buildFlowRelationships() errors count = %v, want 2 (errored + always-on manual)", len(errors))
+	if len(errors) != len(alwaysOnFlowSources)+1 {
+		t.Errorf("buildFlowRelationships() errors count = %v, want %d (errored + one per unregistered always-on source)", len(errors), len(alwaysOnFlowSources)+1)
 	}
 
 	if err, exists := errors["error-flow"]; !exists {
@@ -1681,8 +1681,12 @@ func TestApplyAlwaysOnFlowSources(t *testing.T) {
 		if count != 1 {
 			t.Errorf("expected exactly one 'manual' entry; got %d in %v", count, got)
 		}
-		if len(got) != len(input) {
-			t.Errorf("expected no new entries; len=%d input=%d", len(got), len(input))
+		// Only always-on names are added, each once.
+		if want := len(input) + len(alwaysOnFlowSources) - 1; len(got) != want {
+			t.Errorf("len = %d, want %d: %v", len(got), want, got)
+		}
+		if again := applyAlwaysOnFlowSources(got); len(again) != len(got) {
+			t.Errorf("second application added entries: %v", again)
 		}
 	})
 

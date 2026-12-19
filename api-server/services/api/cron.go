@@ -11,15 +11,14 @@ import (
 	"nudgebee/services/crawl"
 	"nudgebee/services/event"
 	"nudgebee/services/eventrule"
+	"nudgebee/services/hpa"
 	"nudgebee/services/insight"
-	"nudgebee/services/integrations"
 	integrationscore "nudgebee/services/integrations/core"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/knowledge_graph/changedetect"
 	"nudgebee/services/knowledge_graph/core"
 	kgmodels "nudgebee/services/knowledge_graph/models"
 	kgqueue "nudgebee/services/knowledge_graph/queue"
-	"nudgebee/services/ml"
 	"nudgebee/services/nb"
 	"nudgebee/services/observability"
 	"nudgebee/services/pr_raise"
@@ -34,11 +33,11 @@ import (
 	"nudgebee/services/user"
 	"nudgebee/services/vmpackage"
 	vmqueue "nudgebee/services/vmpackage/queue"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/lib/pq"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -51,7 +50,9 @@ type CronRequest struct {
 	ScheduledTime string         `json:"scheduled_time"`
 }
 
-func buildContextFromCronPayload(c *gin.Context, h *CronRequest, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) *security.RequestContext {
+// buildContextFromCronPayload also returns the counter of Error-level records the
+// context's logger sees, which runCronJob uses to judge the run's outcome.
+func buildContextFromCronPayload(c *gin.Context, h *CronRequest, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) (*security.RequestContext, *atomic.Int64) {
 	var ctx context.Context
 	if c != nil && c.Request != nil && c.Request.Context() != nil {
 		// Detach from HTTP request lifecycle — all cron handlers run in background
@@ -61,8 +62,9 @@ func buildContextFromCronPayload(c *gin.Context, h *CronRequest, tracer *trace.T
 		ctx = context.Background()
 	}
 	// trace_id/span_id are stamped by NewRequestContext from ctx.
-	childLogger := logger.With("cron_job", h.Name, "cron_id", h.Id)
-	return security.NewRequestContext(ctx, security.NewSecurityContextForSuperAdmin(), childLogger, tracer, meter)
+	errorsLogged := &atomic.Int64{}
+	childLogger := slog.New(errorCountingHandler{Handler: logger.Handler(), errors: errorsLogged}).With("cron_job", h.Name, "cron_id", h.Id)
+	return security.NewRequestContext(ctx, security.NewSecurityContextForSuperAdmin(), childLogger, tracer, meter), errorsLogged
 }
 
 func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) {
@@ -75,11 +77,11 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 			RespondError(c, err)
 			return
 		}
-		ctx := buildContextFromCronPayload(c, &actionPayload, tracer, meter, logger)
+		ctx, errorsLogged := buildContextFromCronPayload(c, &actionPayload, tracer, meter, logger)
 		//TODO as this takes time, we should consider moving this to a go routine
 		switch actionPayload.Name {
 		case "finops-score-recompute":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				t0 := time.Now()
 				ctx.GetLogger().Info("cron: recomputing finops scores")
 				err := recommendation.RecomputeAllFinOpsScores(ctx)
@@ -87,10 +89,10 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 					ctx.GetLogger().Error("cron: error recomputing finops scores", "error", err)
 				}
 				ctx.GetLogger().Info("cron: finops score recompute done", "duration", time.Since(t0))
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "finops-score-recompute-recent":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				t0 := time.Now()
 				ctx.GetLogger().Info("cron: recomputing finops scores for recent recommendations")
 				err := recommendation.RecomputeRecentFinOpsScores(ctx)
@@ -98,10 +100,10 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 					ctx.GetLogger().Error("cron: error recomputing recent finops scores", "error", err)
 				}
 				ctx.GetLogger().Info("cron: recent finops score recompute done", "duration", time.Since(t0))
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "recommendation-nudge-digest":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				t0 := time.Now()
 				ctx.GetLogger().Info("cron: sending recommendation nudge digest")
 				err := reports.SendRecommendationNudgeDigest(ctx)
@@ -109,10 +111,10 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 					ctx.GetLogger().Error("cron: error sending recommendation nudge digest", "error", err)
 				}
 				ctx.GetLogger().Info("cron: recommendation nudge digest done", "duration", time.Since(t0))
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "security-posture-alert":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				t0 := time.Now()
 				ctx.GetLogger().Info("cron: sending security posture alert")
 				err := reports.SendSecurityPostureAlert(ctx)
@@ -120,10 +122,10 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 					ctx.GetLogger().Error("cron: error sending security posture alert", "error", err)
 				}
 				ctx.GetLogger().Info("cron: security posture alert done", "duration", time.Since(t0))
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "recommendation-proactive-nudge":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				t0 := time.Now()
 				ctx.GetLogger().Info("cron: processing proactive nudges")
 				err := recommendation.ProcessProactiveNudges(ctx)
@@ -131,39 +133,24 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 					ctx.GetLogger().Error("cron: error processing proactive nudges", "error", err)
 				}
 				ctx.GetLogger().Info("cron: proactive nudges done", "duration", time.Since(t0))
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
-		case "daily-highlight-report":
-			reportRequest := reports.TenantReportRequest{}
-			err := common.UnmarshalMapToStruct(actionPayload.Payload, &reportRequest)
-			if err != nil {
-				common.MetricsApiRequestsFailedTotal(c.Request.Context(), "rpc_cron", "unmarshal_payload_failed")
-				RespondError(c, err)
-				return
-			}
-
-			go func() {
+		// daily-highlight-report is the old once-a-day trigger: a runbook-server
+		// rolled back to it still sends, and the send record keeps it to once.
+		case "daily-email-dispatch", "daily-highlight-report":
+			// The hour is taken once, here, so a slow run cannot cross into the
+			// next hour's tenants.
+			now := time.Now()
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				t0 := time.Now()
-				err = reports.SendDailyHighlightEmailReport(ctx, reportRequest)
-				if err != nil {
-					ctx.GetLogger().Info("cron: Daily highlight report failed", "error", err)
+				if err := reports.RunDailyEmailDispatch(ctx, now); err != nil {
+					ctx.GetLogger().Error("cron: daily email dispatch failed", "error", err)
 				}
-				ctx.GetLogger().Info("cron: Daily highlight report sent", "duration", time.Since(t0))
-				err = reports.SendDailyAgentStatusEmail(ctx, reportRequest)
-				if err != nil {
-					logger.Info("Daily agent status report failed", "error", err)
-				}
-				ctx.GetLogger().Info("cron: Daily agent status report sent", "duration", time.Since(t0))
-				err = reports.SendDailyEventsSummaryReport(ctx, reportRequest)
-				if err != nil {
-					logger.Info("Daily event summary report failed", "error", err)
-				}
-				ctx.GetLogger().Info("cron: Daily event summary report sent", "duration", time.Since(t0))
-			}()
-
+				ctx.GetLogger().Info("cron: daily email dispatch done", "duration", time.Since(t0))
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Insight refresh":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				// log the start time
 				startTime := time.Now()
 				ctx.GetLogger().Info("cron: Generating insight As async")
@@ -174,13 +161,13 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				// log the end time
 				endTime := time.Now()
 				ctx.GetLogger().Info("cron: Insight analysis completed in", "duration", endTime.Sub(startTime))
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Identity Sync":
 			// Optional payload {"tenant_id": "..."} restricts the sync to one tenant
 			// (handy for testing / targeted re-syncs); empty syncs all tenants.
 			tenantFilter, _ := actionPayload.Payload["tenant_id"].(string)
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				t0 := time.Now()
 				ctx.GetLogger().Info("cron: syncing integration user identities", "tenant_filter", tenantFilter)
 				_, err := user.RunIdentitySync(ctx, tenantFilter)
@@ -188,10 +175,10 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 					ctx.GetLogger().Error("cron: error syncing integration user identities", "error", err)
 				}
 				ctx.GetLogger().Info("cron: identity sync done", "duration", time.Since(t0))
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Resource Meta refresh":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				err = crawl.AWsResourceMeta(ctx)
 				if err != nil {
 					ctx.GetLogger().Error("cron: unable to crawl aws resource meta", "error", err)
@@ -211,15 +198,15 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				if err != nil {
 					ctx.GetLogger().Error("cron: unable to crawl gcp resource meta", "error", err)
 				}
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Agent Status Check":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				err = account.AgentCheckAndUpdateStatus(ctx)
 				if err != nil {
 					ctx.GetLogger().Error("cron: error checking agent status", "error", err)
 				}
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "K8s Recommendation refresh":
 			accountId := []string{}
@@ -240,7 +227,7 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 			}
 
 			// run as async, eventually move to rabbitmq
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				ctx.GetLogger().Info("cron: generating recommendations As async")
 				_, err := recommendation.GenerateRecommendation(ctx, recommendation.GenerateRecommendationRequest{
 					AccountId: accountId,
@@ -248,13 +235,13 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				if err != nil {
 					ctx.GetLogger().Error("cron: error generating recommendations", "error", err)
 				}
-			}()
+			})
 
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Security recommendation refresh":
 			var accountId []string
 			// run as async, eventually move to rabbitmq
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				ctx.GetLogger().Info("cron: generating recommendations As async")
 				_, err := recommendation.GenerateSecurityRecommendation(ctx, recommendation.GenerateRecommendationRequest{
 					AccountId: accountId,
@@ -262,11 +249,11 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				if err != nil {
 					ctx.GetLogger().Error("cron: error generating recommendations", "error", err)
 				}
-			}()
+			})
 
 			c.JSON(200, gin.H{"status": "ok"})
 		case "RPC Event Data Cleanup", "NB Data Cleanup":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				defer func() {
 					if r := recover(); r != nil {
 						ctx.GetLogger().Error("cron: panic in event-data cleanup goroutine", "recovered", r)
@@ -295,10 +282,10 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 					}
 				}
 				nb.CleanupData(ctx)
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Inactive Resource Event Sweep":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				defer func() {
 					if r := recover(); r != nil {
 						ctx.GetLogger().Error("cron: panic in inactive-resource event sweep", "recovered", r)
@@ -319,10 +306,10 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				}
 				ctx.GetLogger().Info("cron: inactive-resource event sweep done",
 					"closed", closed, "duration", time.Since(t0))
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "LLM Token Usage Short Cleanup":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				defer func() {
 					if r := recover(); r != nil {
 						ctx.GetLogger().Error("cron: panic in llm token usage short cleanup goroutine", "recovered", r)
@@ -339,10 +326,10 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 					ctx.GetLogger().Error("cron: error cleaning up llm token usage (short term)", "error", err)
 				}
 				ctx.GetLogger().Info("cron: llm token usage short cleanup done", "duration", time.Since(t0))
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "LLM Token Usage Daily Cleanup":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				defer func() {
 					if r := recover(); r != nil {
 						ctx.GetLogger().Error("cron: panic in llm token usage daily cleanup goroutine", "recovered", r)
@@ -359,61 +346,61 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 					ctx.GetLogger().Error("cron: error cleaning up llm token usage (catch-all)", "error", err)
 				}
 				ctx.GetLogger().Info("cron: llm token usage daily cleanup done", "duration", time.Since(t0))
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Recommendation Resolution Update":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				err = recommendation.UpdateResolutionStatus(ctx)
 				if err != nil {
 					ctx.GetLogger().Error("cron: error updating resolution status", "error", err)
 				}
 				err = event.UpdateResolutionStatus(ctx)
 				err = pr_raise.UpdateResolutionStatus(ctx)
-			}()
+			})
 
 			c.JSON(200, gin.H{"status": "ok"})
 		case "SLO Execute":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				ctx.GetLogger().Info("cron: calculating slo As async")
 				err := slo.Execute()
 				if err != nil {
 					ctx.GetLogger().Error("cron: error calculating slo", "error", err)
 				}
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Agent Task Cleanup":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				ctx.GetLogger().Info("cron: cleaning up agent tasks As async")
 				err := account.CleanUpAgentTask(ctx)
 				if err != nil {
 					ctx.GetLogger().Error("cron: error cleaning up agent tasks", "error", err)
 				}
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Bill Tenants":
 			ctx.GetLogger().Info("cron: billing calculations are disabled")
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Anomaly Execute":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				ctx.GetLogger().Info("cron: processing anomaly")
 				err = anomoly.Execute(ctx)
 				if err != nil {
 					ctx.GetLogger().Error("cron: failed to process anomaly", "error", err)
 				}
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Spend Anomaly Execute":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				ctx.GetLogger().Info("cron: processing spend anomaly detection")
 				err = anomoly.ExecuteSpendAnomaly(ctx)
 				if err != nil {
 					ctx.GetLogger().Error("cron: failed to process spend anomaly", "error", err)
 				}
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "OpenCost Spend Sync":
 			accountId := parseAccountIdPayload(actionPayload.Payload)
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				ctx.GetLogger().Info("cron: syncing opencost spends from central opencost")
 				// Detached cron context never cancels on its own; bound the run so a
 				// hung relay/opencost call can't leak this goroutine indefinitely.
@@ -424,11 +411,23 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				if err != nil {
 					ctx.GetLogger().Error("cron: error syncing opencost spends", "error", err)
 				}
-			}()
+			})
+			c.JSON(200, gin.H{"status": "ok"})
+		case "HPA Sync":
+			accountId := parseAccountIdPayload(actionPayload.Payload)
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
+				ctx.GetLogger().Info("cron: syncing workload HPAs")
+				tctx, cancel := context.WithTimeout(ctx.GetContext(), hpa.SyncDeadline)
+				defer cancel()
+				runCtx := security.NewRequestContext(tctx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
+				if err := hpa.Sync(runCtx, accountId); err != nil {
+					ctx.GetLogger().Error("cron: error syncing workload HPAs", "error", err)
+				}
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Provider Status Check":
 			accountId := parseAccountIdPayload(actionPayload.Payload)
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				// Unlike the neighbouring cases this one runs external HTTP probes against
 				// customer-controlled endpoints, so a panic here is a plausible way to take
 				// the process down; contain it the way the post-save path does.
@@ -447,34 +446,48 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				if err != nil {
 					ctx.GetLogger().Error("cron: error checking observability provider status", "error", err)
 				}
-			}()
+			})
+			c.JSON(200, gin.H{"status": "ok"})
+		case "Provider Alert Rule Sync":
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
+				t0 := time.Now()
+				// Bounded: the cron context never cancels, and a provider that hangs
+				// must not hold this goroutine past the next tick.
+				tctx, cancel := context.WithTimeout(ctx.GetContext(), 25*time.Minute)
+				defer cancel()
+				runCtx := security.NewRequestContext(tctx, ctx.GetSecurityContext(), ctx.GetLogger(), ctx.GetTracer(), ctx.GetMeter())
+				if err := eventrule.SyncAutoSyncedProviderRules(runCtx); err != nil {
+					ctx.GetLogger().Error("cron: provider alert rule sync failed", "error", err)
+				}
+				ctx.GetLogger().Info("cron: provider alert rule sync done", "duration", time.Since(t0))
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Load Agent Playbook":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				ctx.GetLogger().Info("cron: Loading Agent Playbook")
 				err = eventrule.LoadEventActions(ctx)
 				if err != nil {
 					ctx.GetLogger().Error("cron: failed to Load Agent Playbook", "error", err)
 				}
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Application Discovery Refresh":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				ctx.GetLogger().Info("cron: loading Discovery")
 				application.Discover(ctx)
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Batched Notifications":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				ctx.GetLogger().Info("cron: processing hourly non-prod events batch")
 				err := reports.ProcessHourlyEventsBatchNotification(ctx)
 				if err != nil {
 					ctx.GetLogger().Error("cron: error processing hourly non-prod events batch", "error", err)
 				}
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Knowledge Graph Refresh":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				ctx.GetLogger().Info("cron: refreshing knowledge graph")
 
 				// Create knowledge graph service
@@ -508,7 +521,7 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				if err != nil {
 					ctx.GetLogger().Error("cron: error refreshing knowledge graph", "error", err)
 				}
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "kg_detect_inventory_changes":
 			if !config.Config.KGInventoryChangeDetectionEnabled {
@@ -663,17 +676,17 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				}
 			}
 
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				ctx.GetLogger().Info("cron: triggering vertical rightsizing")
 				err := triggerVerticalRightsizing(ctx, accountIds, namespace, persistRecommendation, batchByNamespace, maxRecommendations)
 				if err != nil {
 					ctx.GetLogger().Error("cron: error triggering vertical rightsizing", "error", err)
 				}
-			}()
+			})
 
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Threshold Suggestion Refresh":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				defer func() {
 					if r := recover(); r != nil {
 						ctx.GetLogger().Error("cron: panic in threshold suggestion analysis", "panic", r)
@@ -683,10 +696,10 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				if err := triage.AnalyzeNoisyAlerts(ctx, promQLRangeSeries); err != nil {
 					ctx.GetLogger().Error("cron: failed to analyze noisy alerts", "error", err)
 				}
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Snooze Expiry Check":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				defer func() {
 					if r := recover(); r != nil {
 						ctx.GetLogger().Error("cron: panic in snooze expiry check", "panic", r)
@@ -696,10 +709,44 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				if err := triage.ProcessExpiredSnoozes(ctx); err != nil {
 					ctx.GetLogger().Error("cron: failed to process expired snoozes", "error", err)
 				}
-			}()
+			})
+			c.JSON(200, gin.H{"status": "ok"})
+		case "Incident Lifecycle Sweep":
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
+				defer func() {
+					if r := recover(); r != nil {
+						ctx.GetLogger().Error("cron: panic in incident lifecycle sweep", "panic", r)
+					}
+				}()
+				dbms, err := database.GetDatabaseManager(database.Metastore)
+				if err != nil {
+					ctx.GetLogger().Error("cron: failed to get database manager", "error", err)
+					return
+				}
+				if err := triage.SweepIncidents(ctx.GetContext(), dbms.Db); err != nil {
+					ctx.GetLogger().Error("cron: failed to sweep incidents", "error", err)
+				}
+			})
+			c.JSON(200, gin.H{"status": "ok"})
+		case "Incident Analysis Pickup":
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
+				defer func() {
+					if r := recover(); r != nil {
+						ctx.GetLogger().Error("cron: panic in incident analysis pickup", "panic", r)
+					}
+				}()
+				dbms, err := database.GetDatabaseManager(database.Metastore)
+				if err != nil {
+					ctx.GetLogger().Error("cron: failed to get database manager", "error", err)
+					return
+				}
+				if err := triage.PickupIncidentAnalyses(ctx.GetContext(), dbms.Db); err != nil {
+					ctx.GetLogger().Error("cron: failed to pick up incident analyses", "error", err)
+				}
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Stuck Webhook Recovery":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				defer func() {
 					if r := recover(); r != nil {
 						ctx.GetLogger().Error("cron: panic in stuck webhook recovery", "panic", r)
@@ -708,17 +755,29 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				if err := integrationscore.RecoverStuckWebhooks(ctx); err != nil {
 					ctx.GetLogger().Error("cron: failed to recover stuck webhooks", "error", err)
 				}
-			}()
+			})
+			c.JSON(200, gin.H{"status": "ok"})
+		case "Event Post-Process Recovery":
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
+				defer func() {
+					if r := recover(); r != nil {
+						ctx.GetLogger().Error("cron: panic in event post-process recovery", "panic", r)
+					}
+				}()
+				if err := event.RecoverPostProcess(ctx); err != nil {
+					ctx.GetLogger().Error("cron: failed to recover event post-processing", "error", err)
+				}
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "pr-lifecycle-check":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				if err := account.CheckAndFollowupOpenPRs(ctx); err != nil {
 					ctx.GetLogger().Error("cron: failed to check PR lifecycle", "error", err)
 				}
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "Workload Criticality Discovery":
-			go func() {
+			go runCronJob(ctx, actionPayload.Name, errorsLogged, func() {
 				defer func() {
 					if r := recover(); r != nil {
 						ctx.GetLogger().Error("cron: panic in workload criticality discovery", "panic", r)
@@ -728,7 +787,7 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				if err := triage.DiscoverWorkloadCriticalityAllAccounts(ctx); err != nil {
 					ctx.GetLogger().Error("cron: failed to discover workload criticality", "error", err)
 				}
-			}()
+			})
 			c.JSON(200, gin.H{"status": "ok"})
 		case "VM Vulnerability Scan":
 			// Job management is RabbitMQ-based: this handler only lists
@@ -773,6 +832,17 @@ func handleCrons(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logge
 				return
 			}
 			c.JSON(200, gin.H{"status": "ok"})
+		case "Rightsizing Scan Attempts Sweep":
+			// Its own 15-minute job: a scan whose pod died must read as lost within
+			// minutes, not at the next daily run.
+			lost, deleted, err := recommendation.SweepRightsizingScanAttempts()
+			if err != nil {
+				ctx.GetLogger().Error("cron: failed to sweep rightsizing scan attempts", "error", err)
+				c.JSON(500, gin.H{"status": "error", "message": "Failed to sweep rightsizing scan attempts"})
+				return
+			}
+			ctx.GetLogger().Info("cron: swept rightsizing scan attempts", "lost", lost, "deleted", deleted)
+			c.JSON(200, gin.H{"status": "ok", "lost": lost, "deleted": deleted})
 		default:
 			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "rpc_cron", "invalid_cron_job")
 			c.JSON(400, common.ErrorActionBadRequest("Invalid cron job"))
@@ -806,6 +876,9 @@ func parseAccountIdPayload(payload map[string]any) []string {
 	}
 }
 
+// queueVerticalRightsizing is indirected so a test can see what each trigger asks for.
+var queueVerticalRightsizing = recommendation.QueueVerticalRightsizing
+
 // triggerVerticalRightsizing iterates over eligible K8s accounts and triggers vertical rightsizing
 func triggerVerticalRightsizing(ctx *security.RequestContext, accountIds []string, namespace string, persistRecommendation bool, batchByNamespace bool, maxRecommendations *int) error {
 	t0 := time.Now()
@@ -813,114 +886,29 @@ func triggerVerticalRightsizing(ctx *security.RequestContext, accountIds []strin
 		ctx.GetLogger().Info("triggerVerticalRightsizing completed", "duration", time.Since(t0))
 	}()
 
-	dbms, err := database.GetDatabaseManager(database.Metastore)
+	accounts, err := recommendation.EligibleVerticalRightsizingAccounts(accountIds)
 	if err != nil {
+		ctx.GetLogger().Error("vertical rightsizing: error fetching accounts", "error", err)
 		return err
-	}
-
-	// Get list of accounts to process
-	var accounts []struct {
-		AccountId string `db:"cloud_account_id"`
-		TenantId  string `db:"tenant"`
-	}
-
-	if len(accountIds) == 0 {
-		// Get all K8s accounts with active agents
-		query := `
-			SELECT ca.id::varchar as cloud_account_id, ca.tenant::varchar as tenant
-			FROM cloud_accounts ca
-			INNER JOIN agent a ON ca.id = a.cloud_account_id
-			WHERE ca.cloud_provider = 'K8s'
-			AND ca.status = 'active'
-			AND a.status = 'CONNECTED'
-			AND a.last_connected_at > now() - interval '1 DAY'
-			GROUP BY ca.id, ca.tenant
-		`
-		err = dbms.Db.Select(&accounts, query)
-		if err != nil {
-			ctx.GetLogger().Error("vertical rightsizing: error fetching accounts", "error", err)
-			return err
-		}
-	} else {
-		// Filter by provided account IDs
-		query := `
-    SELECT ca.id::varchar as cloud_account_id, ca.tenant::varchar as tenant
-    FROM cloud_accounts ca
-    INNER JOIN agent a ON ca.id = a.cloud_account_id
-    WHERE ca.id = ANY($1::uuid[]) -- Cast the input array, not the column
-    AND ca.cloud_provider = 'K8s'
-    AND ca.status = 'active'
-    AND a.status = 'CONNECTED'
-    AND a.last_connected_at > now() - interval '1 DAY'
-    GROUP BY ca.id, ca.tenant
-`
-		// Use pq.Array or similar driver helper if your DB driver requires it
-		err = dbms.Db.Select(&accounts, query, pq.Array(accountIds))
-		if err != nil {
-			ctx.GetLogger().Error("vertical rightsizing: error fetching filtered accounts", "error", err)
-			return err
-		}
 	}
 
 	ctx.GetLogger().Info("vertical rightsizing: processing accounts", "count", len(accounts))
 
-	// Process each account
 	for _, acc := range accounts {
-		// Create a tenant-scoped context for each account so that downstream
-		// queries (e.g. GetIntegrationByConfigNameValues) have a valid tenant ID.
-		tenantCtx := security.NewRequestContext(
-			ctx.GetContext(),
-			security.NewSecurityContextForTenantAdmin(acc.TenantId),
-			ctx.GetLogger(),
-			ctx.GetTracer(),
-			ctx.GetMeter(),
-		)
-
-		tenantCtx.GetLogger().Info("vertical rightsizing: triggering for account",
+		ctx.GetLogger().Info("vertical rightsizing: triggering for account",
 			"account_id", acc.AccountId,
 			"tenant_id", acc.TenantId,
 			"namespace", namespace)
 
-		// Determine metrics provider for this account
-		metricsProvider, _, _ := observability.GetLogsMetricsTracesProvider(tenantCtx, acc.AccountId, "", "metrics", "")
-
-		request := ml.VerticalRightsizingRequest{
+		err := queueVerticalRightsizing(ctx, recommendation.VerticalRightsizingScan{
 			AccountId:             acc.AccountId,
-			TenantId:              acc.TenantId,
 			Namespace:             namespace,
 			PersistRecommendation: persistRecommendation,
 			BatchByNamespace:      batchByNamespace,
 			MaxRecommendations:    maxRecommendations,
-			MetricsProvider:       metricsProvider,
-		}
-
-		if metricsProvider == "datadog" {
-			if _, _, _, err := integrations.GetDatadogConfigs(tenantCtx, acc.AccountId); err != nil {
-				tenantCtx.GetLogger().Error("vertical rightsizing: error getting datadog configs",
-					"account_id", acc.AccountId,
-					"tenant_id", acc.TenantId,
-					"error", err)
-				continue
-			}
-		}
-
-		if metricsProvider == "ES" {
-			if esErr := observability.CheckElasticsearchRightsizing(tenantCtx, acc.AccountId); esErr != nil {
-				tenantCtx.GetLogger().Error("vertical rightsizing: error getting elasticsearch config",
-					"account_id", acc.AccountId, "tenant_id", acc.TenantId, "error", esErr)
-				continue
-			}
-		}
-
-		if refuseErr := observability.RightsizingUnsupported(metricsProvider); refuseErr != nil {
-			tenantCtx.GetLogger().Info("vertical rightsizing skipped",
-				"account_id", acc.AccountId, "tenant_id", acc.TenantId, "reason", refuseErr.Error())
-			continue
-		}
-
-		_, err := ml.TriggerVerticalRightsizing(tenantCtx, request)
+		}, recommendation.ScanOnLookupFailure)
 		if err != nil {
-			tenantCtx.GetLogger().Error("vertical rightsizing: error triggering for account",
+			ctx.GetLogger().Error("vertical rightsizing: account not queued",
 				"account_id", acc.AccountId,
 				"tenant_id", acc.TenantId,
 				"error", err)

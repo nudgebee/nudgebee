@@ -61,7 +61,8 @@ func TestPrometheusAutoAction_GrafanaAlertChartsItsRuleOnItsDatasource(t *testin
 	resp, err := action.AutoExecute(ctx)
 	require.NoError(t, err)
 
-	assert.Equal(t, `avg by (pod) (cpu_usage) > 0.8`, gotQuery)
+	// The rule aggregates by pod and the event names one, so it runs scoped to it.
+	assert.Equal(t, `avg by (pod) (cpu_usage{pod="api-1"}) > 0.8`, gotQuery)
 	assert.Equal(t, "Bearer tok", gotAuth)
 	assert.Equal(t, int32(1), reads.Load(), "CanAutoExecute and AutoExecute share one Grafana read")
 
@@ -89,4 +90,47 @@ func TestPrometheusAutoAction_NonGrafanaAlertSkipsGrafana(t *testing.T) {
 		Labels: map[string]string{"generatorURL": "http://prometheus:9090/graph?g0.expr=up"},
 	})
 	_, _ = (&prometheusAction{}).resolveAlertQuery(ctx)
+}
+
+// When the scoped query matches nothing (an event label naming its object
+// differently from the series), the rule runs unscoped rather than the card
+// coming back empty.
+func TestPrometheusAutoAction_EmptyScopedQueryFallsBackToTheRule(t *testing.T) {
+	mockMetastore(t)
+	var queries []string
+	grafana := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		queries = append(queries, q)
+		if q != `avg by (pod) (cpu_usage) > 0.8` {
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[]}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[
+			{"metric":{"pod":"api-1-7d9f"},"values":[[1761550000,"0.9"],[1761550060,"0.95"]]}]}}`))
+	}))
+	defer grafana.Close()
+
+	orig := getGrafanaRuleQuery
+	getGrafanaRuleQuery = func(_ *security.RequestContext, _, ruleUID string) (*alertrule.GrafanaRuleQuery, error) {
+		return &alertrule.GrafanaRuleQuery{
+			RuleUID: ruleUID, Expr: `avg by (pod) (cpu_usage) > 0.8`, DatasourceUID: "ds1",
+			ProxyURL: grafana.URL, Token: "tok",
+		}, nil
+	}
+	t.Cleanup(func() { getGrafanaRuleQuery = orig })
+
+	firedAt := time.Now().Add(-5 * time.Minute)
+	ctx := playbooks.NewPlaybookActionContext("tenant-grafana-test", "acct-grafana-test", slog.Default(), playbooks.PlaybookEvent{
+		Name:       "HighCPU",
+		Source:     "grafana_webhook",
+		Labels:     map[string]string{"alertname": "HighCPU", "pod": "api-1", "generatorURL": "https://grafana.example.com/alerting/grafana/rule-2/view?orgId=1"},
+		DetectedAt: &firedAt,
+	})
+
+	resp, err := (&prometheusAction{}).AutoExecute(ctx)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{`avg by (pod) (cpu_usage{pod="api-1"}) > 0.8`, `avg by (pod) (cpu_usage) > 0.8`}, queries)
+	series, _ := resp.(playbooks.PrometheusActionResponse).Data["series_list_result"].([]any)
+	assert.Len(t, series, 1, "the card shows the unscoped rule's result")
 }

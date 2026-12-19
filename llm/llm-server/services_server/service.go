@@ -338,7 +338,9 @@ func QueryLogs(ctx security.RequestContext, request LogQueryRequest) (core.Obser
 	if err := checkObservabilityUse(ctx, request.AccountId, "logs", request.LogProvider, request.LogProviderSource); err != nil {
 		return core.ObservabilityLogResponse{}, err
 	}
-	if request.Limit == 0 {
+	// Count mode refuses a line limit; its own group limit is in QueryRequest.Count.
+	counting := request.QueryRequest != nil && request.QueryRequest.Count != nil
+	if request.Limit == 0 && !counting {
 		request.Limit = 1000
 	}
 
@@ -432,6 +434,13 @@ func QueryLogs(ctx security.RequestContext, request LogQueryRequest) (core.Obser
 		// with the result (Elasticsearch); absent otherwise.
 		Total         *int64 `json:"total"`
 		TotalRelation string `json:"total_relation"`
+		// Mode is "count" for a count-mode answer, which carries the fields below
+		// instead of lines.
+		Mode       string                                 `json:"mode"`
+		Series     []core.ObservabilityMetricsQuerySeries `json:"series"`
+		SeriesNote string                                 `json:"series_note"`
+		Truncated  bool                                   `json:"truncated"`
+		Count      *core.ObservabilityLogCountDetails     `json:"count"`
 	}
 	if err = common.UnmarshalJson(jsonBody, &body); err != nil {
 		return observabilityResp, err
@@ -439,17 +448,34 @@ func QueryLogs(ctx security.RequestContext, request LogQueryRequest) (core.Obser
 
 	observabilityResp.Logs = body.Logs
 	observabilityResp.Suggestion = body.Suggestion
-	observabilityResp.Coverage = core.NewObservabilityLogCoverage(body.Logs, request.Limit, request.StartTime, request.EndTime)
-	if body.Partial {
-		observabilityResp.Coverage = core.NewPartialObservabilityLogCoverage(body.Logs, request.Limit, request.StartTime, request.EndTime)
-	}
-	observabilityResp.Coverage = core.WithBackendLogTotal(observabilityResp.Coverage, body.Logs, request.Limit, request.StartTime, request.EndTime, body.Total, body.TotalRelation)
 	if body.Query != "" {
 		observabilityResp.Metadata.Query = body.Query
 	}
 	if body.Provider != "" {
 		observabilityResp.Metadata.Provider = body.Provider
 	}
+	if body.Mode == core.LogResultModeCount {
+		// The backend's exact count of every matching line, not a read that can stop
+		// at a limit: no coverage. Its window is the one counted, which an interval
+		// widens to whole buckets.
+		observabilityResp.Mode = body.Mode
+		observabilityResp.Total = body.Total
+		observabilityResp.TotalRelation = body.TotalRelation
+		observabilityResp.Series = body.Series
+		observabilityResp.SeriesNote = body.SeriesNote
+		observabilityResp.Truncated = body.Truncated
+		observabilityResp.Count = body.Count
+		if body.Count != nil {
+			observabilityResp.Metadata.StartTime = body.Count.StartTime
+			observabilityResp.Metadata.EndTime = body.Count.EndTime
+		}
+		return observabilityResp, nil
+	}
+	observabilityResp.Coverage = core.NewObservabilityLogCoverage(body.Logs, request.Limit, request.StartTime, request.EndTime)
+	if body.Partial {
+		observabilityResp.Coverage = core.NewPartialObservabilityLogCoverage(body.Logs, request.Limit, request.StartTime, request.EndTime)
+	}
+	observabilityResp.Coverage = core.WithBackendLogTotal(observabilityResp.Coverage, body.Logs, request.Limit, request.StartTime, request.EndTime, body.Total, body.TotalRelation)
 
 	return observabilityResp, nil
 }
@@ -881,6 +907,10 @@ type ProviderCapabilities struct {
 	// onto every provider. Empty when the backend predates that — callers fall back
 	// to the old behaviour. Logs only; traces and metrics leave it unset.
 	CanonicalFields []string `json:"canonical_fields"`
+	// SupportsLogCount says the backend can count matching log lines itself
+	// (logs_query count mode, LogsQueryBuilderRequest.Count). False when the backend
+	// omits it, which keeps the line read.
+	SupportsLogCount bool `json:"supports_log_count"`
 }
 
 type ObservabilityProvider struct {

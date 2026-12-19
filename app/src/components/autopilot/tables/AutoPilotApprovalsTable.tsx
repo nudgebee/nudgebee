@@ -9,6 +9,13 @@ import { Button as DsButton } from '@ui/Button';
 import Datetime from '@shared/format/Datetime';
 import { hasWriteAccess } from '@lib/auth';
 import AutoOptimizeRunReviewModal, { type RunApproval } from '@components/autopilot/AutoOptimizeRunReviewModal';
+import {
+  approvalTaskIds,
+  approvedChangesText,
+  cancelledByText,
+  cancelReasonText,
+  type ApprovalOutcomeTask,
+} from '@components/autopilot/approvalLabels';
 
 interface AutoPilotApprovalsListingProps {
   accountId: string;
@@ -38,9 +45,6 @@ const effectiveStatus = (item: any) => {
   }
   return item?.status;
 };
-
-// Cancels recorded before the reason was stored have no comment.
-const LEGACY_CANCEL_REASON = 'The automation was changed or disabled';
 
 const AutoPilotApprovalsListing: React.FC<AutoPilotApprovalsListingProps> = ({
   accountId,
@@ -76,26 +80,31 @@ const AutoPilotApprovalsListing: React.FC<AutoPilotApprovalsListingProps> = ({
 
   const getApprovalsListing = () => {
     setLoading(true);
-    apiAutoPilot.getAutoPilotApprovals(accountId, type, '').then((res: any) => {
+    apiAutoPilot.getAutoPilotApprovals(accountId, type, '').then(async (res: any) => {
       if (res.errors) {
         setLoading(false);
         return;
       }
-      const tableData = (res?.data?.auto_pilot_approvals ?? []).map((item: any) => {
+      const approvals = res?.data?.auto_pilot_approvals ?? [];
+      const approvedTaskIds = approvals.filter((item: any) => item?.status === 'APPROVED').flatMap((item: any) => approvalTaskIds(item?.attributes));
+      const outcomes: ApprovalOutcomeTask[] = await apiAutoPilot.getApprovalTaskOutcomes(approvedTaskIds).catch(() => []);
+      const tasksById = new Map(outcomes.map((task) => [task.id, task]));
+      const tableData = approvals.map((item: any) => {
         const status = effectiveStatus(item);
         const display = STATUS_DISPLAY[status] ?? { text: status, tone: 'neutral' as LabelTone };
         const decided = ['APPROVED', 'REJECTED', 'CANCELLED'].includes(status);
-        const comment = item?.reviewer_comments ?? (status === 'CANCELLED' ? LEGACY_CANCEL_REASON : '-');
+        const cancelled = status === 'CANCELLED';
+        const comment = cancelled ? cancelReasonText(item?.reviewer_comments) : item?.reviewer_comments ?? '-';
         return [
           { text: getAutoPilotNameById(item?.autopilot_id) },
-          { text: item?.attributes?.task_ids?.length ?? '-' },
+          { text: status === 'APPROVED' ? approvedChangesText(item?.attributes, tasksById) : item?.attributes?.task_ids?.length ?? '-' },
           { component: <Label tone={display.tone} text={display.text} /> },
           {
             component:
               status === 'PENDING' && item?.attributes?.expires_at ? (
                 <Datetime value={item.attributes.expires_at} />
               ) : decided && item?.reviewer_display_name ? (
-                <>{item.reviewer_display_name}</>
+                <>{cancelled ? cancelledByText(item.reviewer_display_name) : item.reviewer_display_name}</>
               ) : (
                 <>-</>
               ),
@@ -152,11 +161,11 @@ const AutoPilotApprovalsListing: React.FC<AutoPilotApprovalsListingProps> = ({
           <CustomTable
             id={tableId}
             headers={[
-              { name: 'Automation', width: '24%' },
-              { name: 'Changes', width: '8%' },
+              { name: 'Automation', width: '22%' },
+              { name: 'Changes', width: '14%' },
               { name: 'Status', width: '10%' },
               { name: 'Expires / Decided by', width: '14%' },
-              { name: 'Comment', width: '22%' },
+              { name: 'Comment', width: '18%' },
               { name: 'Planned at', width: '12%' },
               { name: '', width: '10%' },
             ]}

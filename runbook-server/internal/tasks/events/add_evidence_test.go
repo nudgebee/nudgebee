@@ -1,6 +1,7 @@
 package events
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -43,26 +44,30 @@ func TestInputSchemaOffersOnlyDisplayableTypes(t *testing.T) {
 	schema := (&EventsAddEvidenceTask{}).InputSchema()
 
 	typeProp := schema.Properties["type"]
-	assert.Equal(t, []string{"markdown", "json", "table"}, typeProp.Options)
+	assert.Equal(t, []string{"markdown", "json", "table", "html"}, typeProp.Options)
 	// Neither required nor defaulted: the builder stamps defaults onto a step as
 	// soon as it is opened, so either would make an automation written before
 	// this form existed unsavable the moment someone looks at it.
 	assert.False(t, typeProp.Required)
 	assert.Nil(t, typeProp.Default)
 
-	for field, expectedType := range map[string]string{
-		"content":   "markdown",
-		"json_data": "json",
-		"headers":   "table",
-		"rows":      "table",
+	for field, expectedTypes := range map[string][]string{
+		"content":   {"markdown", "html"},
+		"json_data": {"json"},
+		"headers":   {"table"},
+		"rows":      {"table"},
 	} {
 		prop := schema.Properties[field]
 		require.NotNilf(t, prop.VisibleWhen, "%s should only show for its own type", field)
 		assert.Equal(t, "type", prop.VisibleWhen.Field)
-		assert.Equal(t, []string{expectedType}, prop.VisibleWhen.Value)
+		assert.Equal(t, expectedTypes, prop.VisibleWhen.Value)
 		require.NotNilf(t, prop.RequiredWhen, "%s should be required for its own type", field)
-		assert.Equal(t, []string{expectedType}, prop.RequiredWhen.Value)
+		assert.Equal(t, expectedTypes, prop.RequiredWhen.Value)
 	}
+
+	// html is skipped by the RCA prompt and by notifications, so the form has
+	// to tell an author before they put a finding in one.
+	assert.Contains(t, schema.Properties["content"].Description, "not read by AI analysis or notifications")
 
 	// Picking a type has to clear a legacy step's array, or it would keep
 	// winning over every field the author just filled in.
@@ -110,7 +115,10 @@ func TestValidateAddEvidence(t *testing.T) {
 		{"table without rows", map[string]any{"type": "table", "headers": []any{"Pod"}}, "rows must be a JSON array of arrays"},
 		{"markdown without content", map[string]any{"type": "markdown"}, "content is required for markdown evidence"},
 		{"invalid json", map[string]any{"type": "json", "json_data": "{not json"}, "json_data is not valid JSON"},
-		{"unknown type", map[string]any{"type": "html"}, "type must be one of"},
+		{"unknown type", map[string]any{"type": "chart"}, "type must be one of"},
+		{"html without content", map[string]any{"type": "html"}, "content is required for html evidence"},
+		{"html over the limit", map[string]any{"type": "html", "content": "<p>" + strings.Repeat("a", maxHtmlEvidenceBytes) + "</p>"}, "over the 1048576 byte limit"},
+		{"valid html", map[string]any{"type": "html", "content": "<html><body><p>Host down</p></body></html>"}, ""},
 		{"unknown severity", map[string]any{"type": "markdown", "content": "c", "severity": "Low"}, "severity must be one of"},
 		{"valid table", map[string]any{"event_id": "e1", "type": "table", "headers": []any{"Pod"}, "rows": `[["api-7f9"]]`}, ""},
 		{"valid json", map[string]any{"type": "json", "json_data": `{"replicas": 3}`}, ""},

@@ -338,7 +338,7 @@ func TestRetrieveRelevantKB_DelegatedAgentReservesMappedCandidate(t *testing.T) 
 	require.Contains(t, result.menu, "es_metrics_discovery")
 	require.Contains(t, result.menu, "knowledge:")
 	start := strings.Index(result.menu, "knowledge:")
-	candidate, ok := knowledge.LoadKnowledgeCandidate(request.AccountId, request.ConversationId, request.MessageId, result.menu[start:start+len("knowledge:")+16])
+	candidate, ok := knowledge.LoadKnowledgeCandidate(context.Background(), request.AccountId, request.ConversationId, request.MessageId, result.menu[start:start+len("knowledge:")+16])
 	require.True(t, ok)
 	assert.Equal(t, "mapped-runbook", candidate.KBID)
 	assert.Empty(t, candidate.Content, "manual bodies load by canonical ID")
@@ -374,10 +374,43 @@ func TestBuildKnowledgeCandidateMenuIsCompactAndLoadable(t *testing.T) {
 	idStart := strings.Index(menu, "knowledge:")
 	require.NotEqual(t, -1, idStart)
 	id := menu[idStart : idStart+len("knowledge:")+16]
-	candidate, ok := knowledge.LoadKnowledgeCandidate(request.AccountId, request.ConversationId, request.MessageId, id)
+	candidate, ok := knowledge.LoadKnowledgeCandidate(context.Background(), request.AccountId, request.ConversationId, request.MessageId, id)
 	require.True(t, ok)
 	assert.Equal(t, TruncateHead(strings.TrimSpace(fullBody), knowledge.KnowledgeExcerptBytes), candidate.Content)
 	assert.True(t, candidate.ExcerptOnly)
+}
+
+func TestKnowledgeConflictGuidanceOnlyWithSeveralDocuments(t *testing.T) {
+	// Two runbooks for one alert can disagree (#42824): the agent is told how to
+	// choose and to name both. One document has nothing to disagree with, so it
+	// renders as before, and a date shows only where the source recorded one.
+	ctx := security.NewRequestContextForSuperAdmin()
+	request := NBAgentRequest{AccountId: "account-conflict-test", ConversationId: "conversation-conflict-test", MessageId: "message-conflict-test"}
+	runbook := knowledge.RAGSearchResult{Document: "Disk full runbook: delete old logs.", Metadata: map[string]any{"title": "Disk full runbook", "url": "https://wiki/runbook"}}
+	sop := knowledge.RAGSearchResult{Document: "Disk full SOP: expand the volume.", Metadata: map[string]any{"title": "Disk full SOP", "url": "https://snow/KB2", "last_updated": "2026-10-01 09:00:00"}}
+
+	both := knowledge.RAGSearchResults{runbook, sop}
+	for name, got := range map[string]string{
+		"block": formatRetrievedKBBlock(both),
+		"menu":  buildKnowledgeCandidateMenuCollect(ctx, request, both, nil, nil),
+	} {
+		assert.Contains(t, got, kbConflictGuidance, name)
+		assert.Contains(t, got, "2026-10-01 09:00:00", name)
+		assert.Equal(t, 1, strings.Count(got, "2026-10-01"), "%s: only the document with a date shows one", name)
+	}
+
+	// The block must name each document so the agent can say which it followed;
+	// a manual knowledge base has neither url nor title metadata, so its first
+	// line names it.
+	manual := knowledge.RAGSearchResult{Document: "Disk full checklist\nCheck inode usage first."}
+	block := formatRetrievedKBBlock(knowledge.RAGSearchResults{sop, manual})
+	assert.Contains(t, block, "Title: Disk full SOP")
+	assert.Contains(t, block, "Title: Disk full checklist")
+
+	one := knowledge.RAGSearchResults{runbook}
+	assert.NotContains(t, formatRetrievedKBBlock(one), kbConflictGuidance)
+	assert.NotContains(t, formatRetrievedKBBlock(one), "Title:", "a single document renders as before")
+	assert.NotContains(t, buildKnowledgeCandidateMenuCollect(ctx, request, one, nil, nil), kbConflictGuidance)
 }
 
 func TestFormatRetrievedKBBlock(t *testing.T) {
@@ -589,6 +622,29 @@ func TestDedupRAGDocs(t *testing.T) {
 	assert.Equal(t, "runbook A", out[0].Document)
 	assert.Equal(t, "sop B", out[1].Document)
 	assert.Equal(t, "no-url doc", out[2].Document)
+}
+
+func TestDedupRAGDocsCollapsesOnePageSyncedTwice(t *testing.T) {
+	// Two Confluence connections covering one space index the same page into
+	// two collections. It must take one slot, not push out a second runbook
+	// (#42824). Point ids come from the indexed text, so they match across
+	// collections; two chunks of one page keep their own ids.
+	hit := func(collection, point, text string) knowledge.RAGSearchResult {
+		return knowledge.RAGSearchResult{Document: text, Metadata: map[string]any{
+			"collection": collection, "retrieval_id": point, "parent_id": "page-a", "url": "https://wiki/disk-full",
+		}}
+	}
+	docs := knowledge.RAGSearchResults{
+		hit("int1_knowledge_base", "c1", "runbook steps"),
+		hit("int2_knowledge_base", "c1", "runbook steps"),
+		hit("int1_knowledge_base", "c2", "runbook appendix"),
+		hit("int2_knowledge_base", "sop", "short sop"),
+	}
+	out := dedupRAGDocs(docs)
+	assert.Len(t, out, 3)
+	assert.Equal(t, "int1_knowledge_base", out[0].Metadata["collection"], "best-ranked copy wins")
+	assert.Equal(t, "runbook appendix", out[1].Document, "another chunk of the same page is not a duplicate")
+	assert.Equal(t, "short sop", out[2].Document)
 }
 
 // TestDedupRAGDocsLeavesNoDuplicateKeys pins the coupling that makes the dup

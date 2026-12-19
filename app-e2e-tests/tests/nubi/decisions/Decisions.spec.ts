@@ -1,6 +1,7 @@
 // Not for OSS
 import { test, expect } from "@playwright/test";
 import {
+  cleanupSeededDecision,
   HISTORY_OFF_LABEL,
   HISTORY_ON_LABEL,
   openDecisionsTab,
@@ -28,9 +29,13 @@ import { CASE_TIMEOUT, CONTROL_TIMEOUT, LOAD_TIMEOUT, MOUNT_TIMEOUT } from "./de
 // Every case below therefore holds whether the list is empty or populated, which is
 // what the second case pins down explicitly.
 test.describe("Nubi Decisions Tab", () => {
+  test.afterEach(async ({ page }) => {
+    await cleanupSeededDecision(page);
+  });
+
   test(
     "Nubi Decisions sanity - open b-Cortex, select Memory > Decisions, verify the personal decision-history header, the immutability description and the Personal memory scope render",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openDecisionsTab(page);
@@ -52,7 +57,7 @@ test.describe("Nubi Decisions Tab", () => {
 
   test(
     "Nubi Decisions sanity - open the Decisions tab, verify the list settles into either decision rows or the No decisions yet empty state and never both",
-    { tag: ["@dev", "@sanity", "@functional"] },
+    { tag: ["@dev", "@test", "@sanity", "@functional"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openDecisionsTab(page);
@@ -77,7 +82,7 @@ test.describe("Nubi Decisions Tab", () => {
 
   test(
     "Nubi Decisions - open the Decisions tab, switch the memory scope to Global, verify the header retitles to tenant decisions and the history toggle is withdrawn",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openDecisionsTab(page);
@@ -96,7 +101,7 @@ test.describe("Nubi Decisions Tab", () => {
 
   test(
     "Nubi Decisions - switch the memory scope to Global and back to Personal, verify the personal header and the history toggle return",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openDecisionsTab(page);
@@ -115,7 +120,7 @@ test.describe("Nubi Decisions Tab", () => {
 
   test(
     "Nubi Decisions - switch the memory scope to Global, verify the scope banner reports either tenant-admin edit rights or the read-only tenant-managed lock and that no row offers promotion",
-    { tag: ["@dev", "@regression", "@rbac"] },
+    { tag: ["@dev", "@test", "@regression", "@rbac"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openDecisionsTab(page);
@@ -144,7 +149,7 @@ test.describe("Nubi Decisions Tab", () => {
 
   test(
     "Nubi Decisions - click Show all history, click Show current only, verify the toggle relabels each way and the list returns to the row count it started with",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openDecisionsTab(page);
@@ -164,7 +169,7 @@ test.describe("Nubi Decisions Tab", () => {
 
   test(
     "Nubi Decisions - turn on Show all history, switch the scope to Global and back to Personal, verify the history toggle resets to Show all history",
-    { tag: ["@dev", "@regression", "@functional"] },
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openDecisionsTab(page);
@@ -186,8 +191,8 @@ test.describe("Nubi Decisions Tab", () => {
   );
 
   test(
-    "Nubi Decisions - turn on Show all history, switch to Global, leave for Patterns and return, verify the tab remounts on Personal scope with the history toggle reset",
-    { tag: ["@dev", "@regression", "@functional"] },
+    "Nubi Decisions - turn on Show all history, switch to Global, leave the Decisions view and return, verify the tab remounts on Personal scope with the history toggle reset",
+    { tag: ["@dev", "@test", "@regression", "@functional"] },
     async ({ page }) => {
       test.setTimeout(CASE_TIMEOUT);
       const locators = await openDecisionsTab(page);
@@ -196,9 +201,9 @@ test.describe("Nubi Decisions Tab", () => {
       await selectScope(locators, "Global");
       await expect(locators.tenantHeader).toBeVisible({ timeout: MOUNT_TIMEOUT });
 
-      await remountDecisionsTab(locators);
+      await remountDecisionsTab(page, locators);
 
-      // BCortexModal unmounts the tab body on a sub-tab switch, so coming back
+      // Leaving unmounts the tab body (sub-tab switch in v1, modal close in v2), so coming back
       // re-mounts DecisionsTab with its scope='mine' prop and a fresh fetch — none of
       // the scope or history state the case left behind may survive it.
       await expect(locators.personalHeader).toBeVisible({ timeout: MOUNT_TIMEOUT });

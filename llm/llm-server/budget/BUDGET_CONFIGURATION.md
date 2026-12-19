@@ -32,6 +32,7 @@ The budget system provides **two types of monthly limits** that automatically re
 
 - `investigation` - For event analysis, RCA, and timeline endpoints
 - `user_investigation` - For general chat completion endpoints
+- `incident` - For background incident analysis. It has no configured default, so it uses the unknown-module fallback limits below, and the consumption screen does not show it yet
 
 ## Budget Hierarchy
 

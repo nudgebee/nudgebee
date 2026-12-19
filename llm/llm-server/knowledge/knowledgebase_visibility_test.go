@@ -67,17 +67,20 @@ func TestVisibleKBCollectionsMatchesSharedCases(t *testing.T) {
 	}
 }
 
-func TestKBAccountScopeIsUnchangedWithoutOrganisationKBs(t *testing.T) {
+func TestKBAccountScopeAddsNoArgumentWithoutOrganisationKBs(t *testing.T) {
 	clause, args := KBAccountScope("kb", 1, 3, nil)
-	assert.Equal(t, "kb.account_id = $1", clause)
+	assert.Equal(t, "(kb.account_id = $1 AND kb.kb_type <> 'alert_playbook')", clause)
 	assert.Empty(t, args)
 
 	clause, args = KBAccountScope("kb", 2, 4, []string{"o1"})
-	assert.Equal(t, "(kb.account_id = $2 OR kb.id = ANY($4::uuid[]))", clause)
+	assert.Equal(t, "((kb.account_id = $2 OR kb.id = ANY($4::uuid[])) AND kb.kb_type <> 'alert_playbook')", clause)
 	assert.Len(t, args, 1)
 
 	clause, _ = KBAccountScope("", 1, 2, []string{"o1"})
-	assert.Equal(t, "(account_id = $1 OR id = ANY($2::uuid[]))", clause)
+	assert.Equal(t, "((account_id = $1 OR id = ANY($2::uuid[])) AND kb_type <> 'alert_playbook')", clause)
+
+	clause, _ = KBAccountScope("", 1, 2, nil)
+	assert.Equal(t, "(account_id = $1 AND kb_type <> 'alert_playbook')", clause)
 }
 
 func mockVisibilityDatabase(t *testing.T) sqlmock.Sqlmock {
@@ -95,7 +98,8 @@ func mockVisibilityDatabase(t *testing.T) sqlmock.Sqlmock {
 func TestLoadVisibleOrgKnowledgebaseIDs(t *testing.T) {
 	mock := mockVisibilityDatabase(t)
 	columns := []string{"id", "account_id", "integration_id", "enabled", "name", "visibility", "override_enabled"}
-	mock.ExpectQuery(`FROM llm_knowledgebases kb\s+JOIN cloud_accounts ca ON ca.id = \$1 AND ca.tenant = kb.tenant_id`).
+	// Alert playbook rows never reach the rule: they neither show nor shadow.
+	mock.ExpectQuery(`FROM llm_knowledgebases kb\s+JOIN cloud_accounts ca ON ca.id = \$1 AND ca.tenant = kb.tenant_id.*\s+WHERE kb.status != 'archived'\s+AND kb.kb_type <> 'alert_playbook'`).
 		WithArgs("account-a").
 		WillReturnRows(sqlmock.NewRows(columns).
 			AddRow("own", "account-a", nil, true, "DB failover", "account", nil).
@@ -129,7 +133,7 @@ func TestResolveKnowledgeSelectionReadsAVisibleOrganisationKB(t *testing.T) {
 	VisibleOrgKnowledgebaseIDs = func(context.Context, string) []string { return []string{"org-kb"} }
 	t.Cleanup(func() { knowledgeDatabase, VisibleOrgKnowledgebaseIDs = oldDatabase, oldVisible })
 
-	mock.ExpectQuery(`FROM llm_knowledgebases WHERE \(account_id = \$1 OR id = ANY\(\$4::uuid\[\]\)\) AND status='active'`).
+	mock.ExpectQuery(`FROM llm_knowledgebases WHERE \(\(account_id = \$1 OR id = ANY\(\$4::uuid\[\]\)\) AND kb_type <> 'alert_playbook'\) AND status='active'`).
 		WithArgs("account-a", "", "DB failover", sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "kb_type", "integration_id", "md5", "octet_length", "note_category", "data_format"}).
 			AddRow("org-kb", "DB failover", "manual", nil, "v1", 10, "sop", "text"))
@@ -165,7 +169,7 @@ func TestReadersQueryVisibleOrganisationKBs(t *testing.T) {
 	sc := security.NewRequestContextForSuperAdmin()
 
 	t.Run("GetKnowledgebase", func(t *testing.T) {
-		mock.ExpectQuery(`WHERE kb.id = \$1 AND \(kb.account_id = \$2 OR kb.id = ANY\(\$3::uuid\[\]\)\)`).
+		mock.ExpectQuery(`WHERE kb.id = \$1 AND \(\(kb.account_id = \$2 OR kb.id = ANY\(\$3::uuid\[\]\)\) AND kb.kb_type <> 'alert_playbook'\)`).
 			WithArgs("org-kb", "account-a", sqlmock.AnyArg()).
 			WillReturnError(errors.New("stop"))
 		_, err := GetKnowledgebase(sc, "account-a", "org-kb")
@@ -173,7 +177,7 @@ func TestReadersQueryVisibleOrganisationKBs(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 	t.Run("ListKnowledgebases", func(t *testing.T) {
-		mock.ExpectQuery(`WHERE \(kb.account_id = \$1 OR kb.id = ANY\(\$2::uuid\[\]\)\) AND NOT \(kb.kb_type = 'integration' AND kb.account_id IS NOT NULL\)\s+ORDER BY kb.created_at DESC`).
+		mock.ExpectQuery(`WHERE \(\(kb.account_id = \$1 OR kb.id = ANY\(\$2::uuid\[\]\)\) AND kb.kb_type <> 'alert_playbook'\) AND NOT \(kb.kb_type = 'integration' AND kb.account_id IS NOT NULL\)\s+ORDER BY kb.created_at DESC`).
 			WithArgs("account-a", sqlmock.AnyArg()).
 			WillReturnError(errors.New("stop"))
 		_, err := ListKnowledgebases(sc, "account-a")
@@ -181,7 +185,7 @@ func TestReadersQueryVisibleOrganisationKBs(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 	t.Run("LoadAgentSkillContentsByIDs", func(t *testing.T) {
-		mock.ExpectQuery(`WHERE \(kb.account_id = \$1 OR kb.id = ANY\(\$3::uuid\[\]\)\)\s+AND kb.id = ANY\(\$2::uuid\[\]\)`).
+		mock.ExpectQuery(`WHERE \(\(kb.account_id = \$1 OR kb.id = ANY\(\$3::uuid\[\]\)\) AND kb.kb_type <> 'alert_playbook'\)\s+AND kb.id = ANY\(\$2::uuid\[\]\)`).
 			WithArgs("account-a", sqlmock.AnyArg(), sqlmock.AnyArg()).
 			WillReturnError(errors.New("stop"))
 		_, _, err := LoadAgentSkillContentsByIDs(sc, "account-a", []string{"org-kb"})
@@ -189,7 +193,7 @@ func TestReadersQueryVisibleOrganisationKBs(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 	t.Run("ListKBAgents", func(t *testing.T) {
-		mock.ExpectQuery(`WHERE id = \$1 AND \(account_id = \$2 OR id = ANY\(\$3::uuid\[\]\)\)`).
+		mock.ExpectQuery(`WHERE id = \$1 AND \(\(account_id = \$2 OR id = ANY\(\$3::uuid\[\]\)\) AND kb_type <> 'alert_playbook'\)`).
 			WithArgs("org-kb", "account-a", sqlmock.AnyArg()).
 			WillReturnError(errors.New("stop"))
 		_, err := ListKBAgents(sc, "account-a", "org-kb")
@@ -197,7 +201,7 @@ func TestReadersQueryVisibleOrganisationKBs(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 	t.Run("GetKBLoadHistory", func(t *testing.T) {
-		mock.ExpectQuery(`FROM llm_knowledgebases WHERE id = \$1 AND \(account_id = \$2 OR id = ANY\(\$3::uuid\[\]\)\)`).
+		mock.ExpectQuery(`FROM llm_knowledgebases WHERE id = \$1 AND \(\(account_id = \$2 OR id = ANY\(\$3::uuid\[\]\)\) AND kb_type <> 'alert_playbook'\)`).
 			WithArgs("org-kb", "account-a", sqlmock.AnyArg()).
 			WillReturnError(errors.New("stop"))
 		_, err := GetKBLoadHistory(sc, "account-a", "org-kb")
@@ -205,7 +209,7 @@ func TestReadersQueryVisibleOrganisationKBs(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 	t.Run("ResolveManualKnowledge", func(t *testing.T) {
-		mock.ExpectQuery(`WHERE \(account_id = \$1 OR id = ANY\(\$3::uuid\[\]\)\) AND id::text = ANY\(\$2::text\[\]\)`).
+		mock.ExpectQuery(`WHERE \(\(account_id = \$1 OR id = ANY\(\$3::uuid\[\]\)\) AND kb_type <> 'alert_playbook'\) AND id::text = ANY\(\$2::text\[\]\)`).
 			WithArgs("account-a", sqlmock.AnyArg(), sqlmock.AnyArg()).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "data_format", "note_category"}))
 		ResolveManualKnowledge(sc, "account-a", RAGSearchResults{{Document: "x", Metadata: map[string]any{"collection": "kb_org-kb"}}})

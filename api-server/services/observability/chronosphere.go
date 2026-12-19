@@ -204,7 +204,7 @@ func (s *ChronosphereMetricSource) FetchMetricsQuery(
 	ctx *security.RequestContext,
 	req FetchMetricsRequest,
 ) (OutputMetricQuery, error) {
-	instant := false
+	instant := req.Instant
 	if v, ok := req.Request["instant"].(bool); ok {
 		instant = v
 	}
@@ -250,8 +250,25 @@ func (s *ChronosphereMetricSource) FetchMetricsQuery(
 	output.Results = append(output.Results, buildFailures...)
 	for queryKey, query := range externalAppMap {
 		switch q := query.(type) {
-		case map[string]any: // Range query
-			if seriesListResult, ok := q["series_list_result"].([]any); ok {
+		case map[string]any: // Range query, or the agent reporting that this key failed
+			if resultType, _ := q["result_type"].(string); resultType == "error" {
+				errorMsg, _ := q["string_result"].(string)
+				// Callers test for a non-empty Error, so a failure with no message
+				// would read as a key with no series.
+				if errorMsg == "" {
+					errorMsg = "Chronosphere query failed with no error message"
+				}
+				ctx.GetLogger().Error("Chronosphere query error",
+					"query_key", queryKey,
+					"error", errorMsg,
+					"account_id", req.AccountId)
+				output.Results = append(output.Results, QueryResult{
+					QueryKey: queryKey,
+					Payload:  []Result{},
+					Error:    &errorMsg,
+					Query:    req.Queries[queryKey],
+				})
+			} else if seriesListResult, ok := q["series_list_result"].([]any); ok {
 				results := make([]Result, 0, len(seriesListResult))
 				for _, seriesAny := range seriesListResult {
 					seriesMap, ok := seriesAny.(map[string]any)
@@ -278,34 +295,18 @@ func (s *ChronosphereMetricSource) FetchMetricsQuery(
 					QueryKey: queryKey,
 					Payload:  results,
 				})
-			}
-		case []any: // Instant query
-			results := make([]Result, 0, len(q))
-			for _, vecAny := range q {
-				vecMap := vecAny.(map[string]any)
-				metric := toStringMap(vecMap["metric"].(map[string]any))
-
-				var ts []int64
-				var vals []float64
-				if val, ok := vecMap["value"].([]any); ok && len(val) == 2 {
-					t, tOK := val[0].(float64)
-					s, sOK := val[1].(string)
-					if tOK && sOK {
-						if f, err := strconv.ParseFloat(s, 64); err == nil {
-							ts = []int64{int64(t)}
-							vals = []float64{f}
-						}
-					}
-				}
-				results = append(results, Result{
-					Metric:     metric,
-					Timestamps: ts,
-					Values:     vals,
+			} else if vectorResult, ok := q["vector_result"].([]any); ok { // Instant query, wrapped by earlier agents
+				output.Results = append(output.Results, QueryResult{
+					QueryKey: queryKey,
+					Payload:  parseInstantVectorEntries(vectorResult),
+					Query:    req.Queries[queryKey],
 				})
 			}
+		case []any: // Instant query
 			output.Results = append(output.Results, QueryResult{
 				QueryKey: queryKey,
-				Payload:  results,
+				Payload:  parseInstantVectorEntries(q),
+				Query:    req.Queries[queryKey],
 			})
 		}
 	}

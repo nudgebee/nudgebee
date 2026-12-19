@@ -184,8 +184,10 @@ export interface Run {
   // The conversation-list endpoint is row-level: it carries no per-step tree, so
   // the selectors prefer these counts when present and fall back to `steps` for
   // mock runs. `sessionId`/`accountId` feed the detail (tree) fetch.
-  /** session_id of the conversation — the id the detail actions expect. */
+  /** session_id of the conversation (not unique across users/accounts; may be empty). Never holds a conversation id. */
   sessionId?: string;
+  /** The conversation's own id (llm_conversations.id): the unambiguous key for the detail calls. */
+  conversationId?: string;
   /** account_id — needed to fetch the detail tree. */
   accountId?: string;
   /** Raw backend `source` (the trigger-type proxy); shown in place of `triggerType`. */

@@ -6,6 +6,8 @@ on:
     branches: ["main"]
     paths:
       - runbook-server/**
+      # Shared with the other services' copies of the account-tenant floor: a rule change runs every copy.
+      - testdata/account_tenant_floor_vectors.json
       - .github/workflows/workflow-server.yaml
       - deploy/kubernetes/workflow-server/**
 
@@ -26,6 +28,20 @@ jobs:
     strategy:
       matrix:
         go-version: ["1.27.3"]
+
+    # Real broker for the RabbitMQ tests in common/ (consumer lifecycle and the
+    # event-queue cutover, mq_queue_cutover_test.go). Same RabbitMQ version as
+    # the chart; llm-server's CI runs the same way.
+    services:
+      rabbitmq:
+        image: public.ecr.aws/docker/library/rabbitmq:3.13.7
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 20
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -53,14 +69,17 @@ jobs:
       # Unit suite. Integration tests that need a live backend (LLM / cloud
       # server / cluster credentials / Postgres / Temporal) live in
       # *_e2e_test.go files behind `//go:build e2e`, so they are excluded from
-      # this default run -- it executes only hermetic unit tests on a bare
-      # runner. The Postgres+Temporal integration tier (docker-compose.test.yml,
+      # this default run -- it executes unit tests plus the RabbitMQ tests
+      # against the service container above. The Postgres+Temporal integration tier (docker-compose.test.yml,
       # `make integration-test`) and the e2e suite stay separate, opt-in concerns.
       - name: Run unit tests
         working-directory: ./runbook-server
         # setup-go leaves CGO_ENABLED unset; -race requires cgo, so enable it.
+        # NB_REQUIRE_RABBITMQ turns a missing broker into a failure here, so the
+        # broker tests can't quietly skip.
         env:
           CGO_ENABLED: "1"
+          NB_REQUIRE_RABBITMQ: "1"
         run: go test -race ./...
 
       # Compile-only gate for the e2e-tagged tests (//go:build e2e). They need

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -68,6 +69,7 @@ func ValidateAndGetMetadataWithContext(ctx context.Context, configuration models
 // flows rehydrate when the request omits them. Found reports whether the
 // integration was located at all (independent of whether a secret is stored).
 type ExistingConfig struct {
+	URL        string
 	Password   string
 	AuthType   string
 	AppID      string
@@ -124,7 +126,7 @@ func LoadExistingConfig(id, tenant, name, tool string) (ExistingConfig, error) {
 	}
 	if err := dbManager.Select(&rows, `
 		SELECT name, value FROM integration_config_values
-		WHERE integration_id = $1 AND name IN ('password', 'auth_type', 'app_id', 'private_key')
+		WHERE integration_id = $1 AND name IN ('url', 'password', 'auth_type', 'app_id', 'private_key')
 	`, ids[0]); err != nil {
 		return result, fmt.Errorf("lookup stored integration config: %w", err)
 	}
@@ -143,6 +145,8 @@ func LoadExistingConfig(id, tenant, name, tool string) (ExistingConfig, error) {
 			} else {
 				result.PrivateKey = plaintext
 			}
+		case "url":
+			result.URL = row.Value
 		case "auth_type":
 			result.AuthType = row.Value
 		case "app_id":
@@ -168,6 +172,79 @@ func ResolveGithubAppInstallation(ctx context.Context, configuration *models.Tic
 	return nil
 }
 
+// ErrGithubInstallationNotAccessible refuses linking an installation of
+// Nudgebee's GitHub App that the authorizing GitHub user cannot access.
+var ErrGithubInstallationNotAccessible = errors.New("the GitHub user who authorized this connection has no access to that GitHub App installation")
+
+// signsWithNudgebeeGithubApp reports whether tokens for this GitHub config are
+// minted with Nudgebee's App key: the same rule clients.githubAppJWT applies.
+func signsWithNudgebeeGithubApp(tool, authType, appID, privateKey string) bool {
+	return tool == "github" && authType == "application" && !(clients.GithubApp{ID: appID, PrivateKeyPEM: privateKey}).Own()
+}
+
+// githubLinkNeedsProof reports whether saving configuration would point
+// Nudgebee's App at an installation this integration was not already using
+// with Nudgebee's App. It compares the row as it will be saved, so changing
+// auth_type, app_id or private_key around an unchanged id needs proof too.
+func githubLinkNeedsProof(configuration models.TicketConfigurations, existing ExistingConfig) bool {
+	if !signsWithNudgebeeGithubApp(configuration.Tool, configuration.AuthType, configuration.AppID, configuration.PrivateKey) {
+		return false
+	}
+	alreadyLinked := existing.Found &&
+		signsWithNudgebeeGithubApp(configuration.Tool, existing.AuthType, existing.AppID, existing.PrivateKey) &&
+		existing.Password == configuration.Password
+	return !alreadyLinked
+}
+
+// asSaved is the GitHub auth SaveTicketConfiguration will store: it keeps the
+// stored auth_type, app_id and private_key when the request leaves them empty.
+func asSaved(configuration models.TicketConfigurations, existing ExistingConfig) models.TicketConfigurations {
+	if !existing.Found {
+		return configuration
+	}
+	if configuration.AuthType == "" {
+		configuration.AuthType = existing.AuthType
+	}
+	if configuration.AppID == "" {
+		configuration.AppID = existing.AppID
+	}
+	if configuration.PrivateKey == "" {
+		configuration.PrivateKey = existing.PrivateKey
+	}
+	return configuration
+}
+
+// VerifyNudgebeeGithubAppLink lets an installation of Nudgebee's GitHub App be
+// linked only when the GitHub user behind userToken has access to it. Call it
+// after rehydration, on the configuration as it will be saved.
+func VerifyNudgebeeGithubAppLink(ctx context.Context, configuration models.TicketConfigurations, userToken string) error {
+	if configuration.Tool != "github" {
+		return nil
+	}
+	existing, err := LoadExistingConfig(configuration.ID, configuration.Tenant, configuration.Name, configuration.Tool)
+	if err != nil {
+		return fmt.Errorf("load existing integration: %w", err)
+	}
+	configuration = asSaved(configuration, existing)
+	if !githubLinkNeedsProof(configuration, existing) {
+		return nil
+	}
+	installationID, err := strconv.ParseInt(configuration.Password, 10, 64)
+	if err != nil || installationID <= 0 {
+		return fmt.Errorf("invalid github app installation ID")
+	}
+	ok, err := clients.GithubUserCanAccessInstallation(ctx, userToken, installationID)
+	if err != nil {
+		slog.Warn("GitHub installation access check failed", "tenant", configuration.Tenant, "installation_id", installationID, "error", err)
+		return ErrGithubInstallationNotAccessible
+	}
+	if !ok {
+		slog.Warn("GitHub installation not accessible to the authorizing user", "tenant", configuration.Tenant, "installation_id", installationID)
+		return ErrGithubInstallationNotAccessible
+	}
+	return nil
+}
+
 // ShouldRehydrateCredentials reports whether an edit should reload the password/
 // auth_type the frontend left blank. Gated on an id: a create is validated as
 // submitted, so a user-token GitHub config can't inherit a same-named App
@@ -175,6 +252,77 @@ func ResolveGithubAppInstallation(ctx context.Context, configuration *models.Tic
 // A GitHub App edit without a private key also reloads, to keep the stored key.
 func ShouldRehydrateCredentials(id, password, authType, privateKey string) bool {
 	return id != "" && (password == "" || authType == "" || (authType == "application" && privateKey == ""))
+}
+
+// ErrKeptSecretNewEndpoint refuses reusing a saved credential against a URL
+// other than the saved one: the caller would otherwise choose where the
+// tenant's stored token is sent.
+var ErrKeptSecretNewEndpoint = errors.New("the saved credential can only be used with the saved URL; re-enter the credential to test or save a different URL")
+
+// CheckKeptSecretEndpoint returns ErrKeptSecretNewEndpoint when configuration
+// leaves a stored secret blank (password, or a GitHub App private key) - so the
+// stored one would be used - while pointing at a different endpoint than the
+// stored integration. A blank URL keeps the stored one on save and selects the
+// provider's own default endpoint on test, so it is not a change.
+func CheckKeptSecretEndpoint(configuration models.TicketConfigurations, existing ExistingConfig) error {
+	if !existing.Found || strings.TrimSpace(configuration.URL) == "" {
+		return nil
+	}
+	keepsSecret := (configuration.Password == "" && existing.Password != "") ||
+		(configuration.PrivateKey == "" && existing.PrivateKey != "")
+	if !keepsSecret {
+		return nil
+	}
+	storedURL := existing.URL
+	if configuration.Tool == "github" && storedURL == "" {
+		storedURL = "https://api.github.com"
+	}
+	if endpointOf(configuration.URL) != endpointOf(storedURL) {
+		return ErrKeptSecretNewEndpoint
+	}
+	return nil
+}
+
+// endpointOf reduces a URL to the scheme and host (with port) credentials are
+// sent to, lowercased, with the scheme's default port dropped. A URL without a
+// scheme is read as https, the way the tool clients read it.
+func endpointOf(raw string) string {
+	raw = strings.TrimSpace(raw)
+	lower := strings.ToLower(raw)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return strings.ToLower(strings.TrimRight(raw, "/"))
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	defaultPort := map[string]string{"https": "443", "http": "80"}[scheme]
+	if port := u.Port(); port != "" && port != defaultPort {
+		host += ":" + port
+	}
+	return scheme + "://" + host
+}
+
+// configValue is one integration_config_values row written by SaveTicketConfiguration.
+type configValue struct {
+	value       string
+	isEncrypted bool
+}
+
+// valuesToUpdate drops blank values from an edit, so a field the request left
+// blank keeps its stored value. A blank password or private key therefore keeps
+// the saved secret, even when the edit matched the integration by name and the
+// stored secret was never rehydrated into the request.
+func valuesToUpdate(values map[string]configValue) map[string]configValue {
+	kept := make(map[string]configValue, len(values))
+	for name, cv := range values {
+		if cv.value != "" {
+			kept[name] = cv
+		}
+	}
+	return kept
 }
 
 // duplicateNameError maps a Postgres unique-violation on the integration name to a
@@ -447,6 +595,9 @@ func PopulateMetadataAsync(integrationID string, configuration models.TicketConf
 
 		_ = upsertConfigValue(integrationID, "metadata_sync_status", "synced", false, configuration.CreatedBy)
 		slog.Info("Background metadata sync completed", "integration_id", integrationID, "tool", configuration.Tool)
+		// The save already broadcast with empty projects; a cache filled in
+		// between would keep them until expiry.
+		NotifyIntegrationChanged(ctx, configuration.Tenant)
 	}()
 }
 
@@ -580,6 +731,26 @@ func validateJiraConfigurationAndReturnMetadata(_ context.Context, configuration
 		return nil, err
 	}
 
+	// Data Center serves an unknown PAT as an anonymous user instead of refusing it,
+	// so the reads below would succeed and store only what anonymous users can see.
+	// myself is the call that needs an identity. Basic credentials are refused by
+	// the reads themselves.
+	if clients.IsJiraDataCenterPAT(configuration.AuthType) {
+		req, err := client.NewRequest("GET", "rest/api/2/myself", nil)
+		if err != nil {
+			return nil, err
+		}
+		var me struct{}
+		resp, err := client.Do(req, &me)
+		if err != nil {
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			slog.Warn("Jira identity check failed", "error", err)
+			return nil, fmt.Errorf("jira auth failed: %w", err)
+		}
+	}
+
 	projects, err := listJiraProjects(client)
 	if err != nil {
 		slog.Warn("Failed to fetch Jira projects", "error", err)
@@ -672,8 +843,14 @@ func validateGithubConfigurationAndReturnMetadata(ctx context.Context, configura
 	for _, repo := range repositories {
 		if repo.HasProjects != nil && *repo.HasProjects {
 			var repoUsers []string
+			usersUnreadable := false
 
-			// Try to fetch collaborators, but don't fail if permissions are insufficient
+			// A token that can't read a repository's collaborators is refused on the
+			// first page, and that repository is stored with no users, marked
+			// users_unreadable so api-server's identity sync doesn't read the empty
+			// list as everyone having left it. Any other failure is returned: the
+			// caller saves what this function returns, so a partial list would
+			// replace the stored users.
 			collabOpts := &github.ListCollaboratorsOptions{
 				ListOptions: github.ListOptions{PerPage: 100},
 			}
@@ -683,12 +860,13 @@ func validateGithubConfigurationAndReturnMetadata(ctx context.Context, configura
 					if ctx.Err() != nil {
 						return nil, ctx.Err()
 					}
-					if isGithubForbidden(err) {
+					if collabOpts.Page <= 1 && isGithubNoAccess(err) {
 						slog.Debug("Skipping GitHub collaborators, token lacks permission", "repo", *repo.Name, "error", err)
-					} else {
-						slog.Warn("Failed to fetch GitHub collaborators", "repo", *repo.Name, "error", err)
+						usersUnreadable = true
+						break
 					}
-					break
+					slog.Warn("Failed to fetch GitHub collaborators", "repo", *repo.Name, "error", err)
+					return nil, fmt.Errorf("%w for %s: %w", errGithubCollaborators, *repo.FullName, err)
 				}
 				for _, u := range collabs {
 					if u.Login != nil {
@@ -702,10 +880,14 @@ func validateGithubConfigurationAndReturnMetadata(ctx context.Context, configura
 				collabOpts.Page = resp.NextPage
 			}
 
-			users = append(users, map[string]interface{}{
+			entry := map[string]interface{}{
 				"repository": *repo.FullName,
 				"users":      repoUsers,
-			})
+			}
+			if usersUnreadable {
+				entry["users_unreadable"] = true
+			}
+			users = append(users, entry)
 			projects = append(projects, models.Project{Name: *repo.Name, Key: *repo.FullName})
 		}
 	}
@@ -716,11 +898,20 @@ func validateGithubConfigurationAndReturnMetadata(ctx context.Context, configura
 	}, nil
 }
 
-// isGithubForbidden reports a plain 403 from the GitHub API. Rate-limit 403s are
-// returned as their own error types by go-github and are not matched.
-func isGithubForbidden(err error) bool {
+// errGithubCollaborators marks a failed collaborator read. The repository list
+// has just accepted the credentials, so isAuthFailure never counts it.
+var errGithubCollaborators = errors.New("github collaborator fetch failed")
+
+// isGithubNoAccess reports a plain 403 or 404 from the GitHub API. A token without
+// push access gets 403 from github.com, though the docs for listing collaborators
+// list only 404. Rate-limit 403s are returned as their own error types by go-github
+// and are not matched.
+func isGithubNoAccess(err error) bool {
 	var errResp *github.ErrorResponse
-	return errors.As(err, &errResp) && errResp.Response != nil && errResp.Response.StatusCode == http.StatusForbidden
+	if !errors.As(err, &errResp) || errResp.Response == nil {
+		return false
+	}
+	return errResp.Response.StatusCode == http.StatusForbidden || errResp.Response.StatusCode == http.StatusNotFound
 }
 
 func validateServiceNowConfigurationAndReturnMetadata(ctx context.Context, configuration models.TicketConfigurations) ([]map[string]interface{}, error) {
@@ -758,14 +949,14 @@ func validateServiceNowConfigurationAndReturnMetadata(ctx context.Context, confi
 func validatePagerDutyConfigurationAndReturnMetadata(ctx context.Context, configuration models.TicketConfigurations) ([]map[string]interface{}, error) {
 	client := clients.CreatePagerdutyClientWithURL(configuration.Password, configuration.URL)
 
-	services, err := client.ListServicesWithContext(ctx, pagerduty.ListServiceOptions{})
+	services, err := tools.ListPagerDutyServices(ctx, client)
 	if err != nil {
 		slog.Error("Failed to fetch PagerDuty services", "error", err)
 		return nil, err
 	}
 
 	var projects []models.Project
-	for _, s := range services.Services {
+	for _, s := range services {
 		projects = append(projects, models.Project{Name: s.Name, Key: s.ID})
 	}
 
@@ -823,18 +1014,21 @@ func validateZenDutyConfigurationAndReturnMetadata(ctx context.Context, configur
 // so this is the authoritative validity gate — an invalid URL/key fails here and
 // the caller (SyncConfigurations) correctly disables the integration. Listing
 // groups is create-ticket metadata only and requires an admin-scoped key (a
-// ticket-read-only key gets 403), so a group-list failure is treated as
-// non-fatal: the integration stays enabled for read/RCA use with empty projects,
-// instead of being disabled for lacking group permission.
+// ticket-read-only key gets 403), so that 403 is treated as non-fatal: the
+// integration stays enabled for read/RCA use with empty projects, instead of
+// being disabled for lacking group permission. Any other group-list failure is
+// returned, because storing empty projects would wipe a good list.
 func validateFreshdeskConfigurationAndReturnMetadata(ctx context.Context, configuration models.TicketConfigurations) ([]map[string]interface{}, error) {
 	if err := tools.QuickValidateFreshdesk(ctx, configuration); err != nil {
 		return nil, err
 	}
 
 	projects, err := tools.FetchFreshdeskGroups(ctx, configuration)
-	if err != nil {
+	if errors.Is(err, tools.ErrFreshdeskForbidden) {
 		slog.Warn("Freshdesk: could not list groups; create-ticket metadata unavailable, continuing with read-only capability", "error", err)
 		projects = []models.Project{}
+	} else if err != nil {
+		return nil, err
 	}
 
 	priorities := []models.Priority{
@@ -850,7 +1044,7 @@ func validateFreshdeskConfigurationAndReturnMetadata(ctx context.Context, config
 	}, nil
 }
 
-func validateGitLabConfigurationAndReturnMetadata(_ context.Context, configuration models.TicketConfigurations) ([]map[string]interface{}, error) {
+func validateGitLabConfigurationAndReturnMetadata(ctx context.Context, configuration models.TicketConfigurations) ([]map[string]interface{}, error) {
 	gitlabClient, err := clients.CreateGitLabClient(configuration.Password, configuration.URL)
 	if err != nil {
 		slog.Error("GitLab client creation failed", "error", err)
@@ -865,7 +1059,7 @@ func validateGitLabConfigurationAndReturnMetadata(_ context.Context, configurati
 	}
 
 	for {
-		projectPage, resp, err := gitlabClient.Projects.ListProjects(opts)
+		projectPage, resp, err := gitlabClient.Projects.ListProjects(opts, gitlab.WithContext(ctx))
 		if err != nil {
 			slog.Error("Failed to fetch GitLab projects", "error", err)
 			return nil, fmt.Errorf("GitLab failed to list projects (URL: %s): %w", configuration.URL, err)
@@ -905,6 +1099,7 @@ func SaveTicketConfiguration(config models.TicketConfigurations, metadata []map[
 		"users":                true,
 		"last_connected":       true,
 		"metadata_sync_status": true,
+		authFailedAtKey:        true,
 		"app_id":               true,
 		"private_key":          true,
 	}
@@ -1022,10 +1217,7 @@ func SaveTicketConfiguration(config models.TicketConfigurations, metadata []map[
 		}
 
 		// Upsert config values
-		configValues := map[string]struct {
-			value       string
-			isEncrypted bool
-		}{
+		configValues := map[string]configValue{
 			"url":            {config.URL, false},
 			"username":       {config.Username, false},
 			"password":       {encryptedPassword, true},
@@ -1038,10 +1230,7 @@ func SaveTicketConfiguration(config models.TicketConfigurations, metadata []map[
 			"private_key":    {encryptedAppKey, true},
 		}
 
-		for name, cv := range configValues {
-			if cv.value == "" && name != "password" {
-				continue
-			}
+		for name, cv := range valuesToUpdate(configValues) {
 			_, err := dbManager.Exec(`
 				INSERT INTO integration_config_values (
 					id, integration_id, name, value, is_encrypted,

@@ -85,8 +85,14 @@ func (a *WorkflowActivities) FetchWorkflowStateActivity(ctx context.Context, wor
 	if err != nil {
 		return nil, err
 	}
+	// An expired entry stays in the table until the cleanup job deletes it. Skip it
+	// here, or a value set with a ttl lives on past it for as long as cleanup lags.
+	now := time.Now()
 	state := make(map[string]any)
 	for _, item := range items {
+		if item.ExpiresAt != nil && !item.ExpiresAt.After(now) {
+			continue
+		}
 		state[item.Key] = item.Value
 	}
 	return state, nil

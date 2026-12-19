@@ -17,11 +17,11 @@ import { Modal } from '@ui/Modal';
 import { canManage, isCustomRolesEnabled, isTenantAdmin } from '@lib/auth';
 import { textValidation } from '@lib/validation';
 import { ds } from 'src/utils/colors';
-import { DeleteIconRed as DeleteIcon, modalerror, AWSIcon, AzureIcon, GCPIcon, ouK8s as KubernetesIcon } from '@assets';
+import { DeleteIconRed as DeleteIcon, modalerror } from '@assets';
 import { Label } from '@ui/Label';
 import { Card } from '@ui/Card';
 import { sameIdSet } from '@utils/common';
-import CloudProviderIcon from '@shared/icons/CloudIcon';
+import CloudProviderIcon, { getCloudProviderIcon } from '@shared/icons/CloudIcon';
 
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
 
@@ -54,13 +54,6 @@ const MEMBER_FILTER_TABS = [
   { value: 'inactive', label: 'Inactive' },
   { value: 'suspended', label: 'Suspended' },
 ];
-
-const PROVIDER_ICON_MAP = {
-  AWS: AWSIcon,
-  Azure: AzureIcon,
-  GCP: GCPIcon,
-  K8s: KubernetesIcon,
-};
 
 // Forces tables inside RBAC/members surfaces to respect modal width.
 // Without this, long emails / role names (`some.user@example.com`,
@@ -196,7 +189,8 @@ SectionSave.propTypes = {
 };
 
 function ProviderTag({ provider }) {
-  const icon = PROVIDER_ICON_MAP[provider];
+  // getCloudProviderIcon maps a missing provider to the AWS logo, so guard it here.
+  const icon = provider ? getCloudProviderIcon(provider) : null;
   if (!icon) return null;
   return <SafeIcon src={icon} alt={provider} width={20} height={20} />;
 }
@@ -403,6 +397,14 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
   // the data is in.
   const knownAccountIds = useMemo(() => new Set((accounts ?? []).map((a) => a.id)), [accounts]);
   const accountIdOfKey = (key) => key.slice(0, key.lastIndexOf('|'));
+
+  // A role already picked tenant-wide on the Tenant tab already covers every
+  // account, so offering it again here would just create a redundant binding
+  // the backend immediately clears on save (see updateAssignments).
+  const accountScopableRoles = useMemo(
+    () => customRolesList.filter((r) => !selectedCustomRoles.includes(r.id)),
+    [customRolesList, selectedCustomRoles]
+  );
   const unresolvedAccountKeys = baseline.accountKeys.filter((k) => !knownAccountIds.has(accountIdOfKey(k)));
 
   const infoDirty = (groupNameValue ?? '') !== baseline.name || (groupDescValue ?? '') !== baseline.description;
@@ -751,16 +753,22 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
         .then((roles) => {
           const list = roles ?? [];
           setCustomRolesList(list);
-          setSelectedCustomRoles(list.filter((r) => (r.group_ids ?? []).includes(groupData.id)).map((r) => r.id));
+          const tenantWideRoleIds = new Set(list.filter((r) => (r.group_ids ?? []).includes(groupData.id)).map((r) => r.id));
+          setSelectedCustomRoles([...tenantWideRoleIds]);
           // Account-scoped bindings for this group live in custom_role_assignments,
           // not group_roles, so they hydrate here rather than in the group_roles
           // effect above. Deferred a tick so `accounts` is populated —
           // handleAccountSelection drops ids it can't resolve to an account.
-          const scoped = list.flatMap((r) =>
-            (r.group_account_assignments ?? [])
-              .filter((ga) => ga.principal_id === groupData.id)
-              .map((ga) => ({ roleId: r.id, accountId: ga.entity_id }))
-          );
+          // Roles already tenant-wide (above) are skipped — the backend clears
+          // their account-scoped rows as redundant (see updateAssignments), so
+          // showing one here would be a stale, about-to-vanish row.
+          const scoped = list
+            .filter((r) => !tenantWideRoleIds.has(r.id))
+            .flatMap((r) =>
+              (r.group_account_assignments ?? [])
+                .filter((ga) => ga.principal_id === groupData.id)
+                .map((ga) => ({ roleId: r.id, accountId: ga.entity_id }))
+            );
           if (scoped.length) setPendingScopedRoleRows(scoped);
         })
         .catch(() => setCustomRolesList([]))
@@ -775,6 +783,15 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
     pendingScopedRoleRows.forEach(({ accountId, roleId }) => handleAccountSelection(accountId, roleId));
     setPendingScopedRoleRows([]);
   }, [pendingScopedRoleRows, accounts, customRolesList]);
+
+  // If a custom role becomes tenant-wide (picked on the Tenant tab) while the
+  // Account tab already has a pending scoped row for it — whether from
+  // hydration above or an edit made earlier in this session — drop that row
+  // rather than let it sit there and get silently dropped (or, worse, resaved
+  // over the backend's own cleanup) with no visible explanation.
+  useEffect(() => {
+    setShowSelectedAccounts((prev) => prev.filter((row) => !selectedCustomRoles.includes(row[1].roleValue)));
+  }, [selectedCustomRoles]);
 
   function buildMemberRow(user) {
     return [
@@ -1165,7 +1182,7 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
                         <Select
                           id='group-account-role'
                           value={selectedAccountRole || ''}
-                          options={[...ACCOUNT_ROLE_OPTIONS, ...customRolesList.map((r) => ({ value: r.id, label: r.name }))]}
+                          options={[...ACCOUNT_ROLE_OPTIONS, ...accountScopableRoles.map((r) => ({ value: r.id, label: r.name }))]}
                           onChange={(next) => setSelectedAccountRole(next)}
                           placeholder='Select role'
                           // Same rule as the tenant tab: binding a role to a group is

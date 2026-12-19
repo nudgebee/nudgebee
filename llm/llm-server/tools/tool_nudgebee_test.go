@@ -381,15 +381,57 @@ func TestNudgebeeIntegrationGetStatusTool(t *testing.T) {
 			map[string]any{"name": map[string]any{"_ilike": "%Datadog%"}},
 			map[string]any{"type": map[string]any{"_ilike": "%Datadog%"}},
 		}, where["_or"])
-		assert.Equal(t, []any{"id", "name", "type", "status", "updated_at"}, input["columns"])
-		return http.StatusOK, `{"rows":[{"name":"Datadog","status":"active"}]}`
+		assert.Equal(t, []any{"id", "name", "type", "status", "updated_at", "integration_health"}, input["columns"])
+		return http.StatusOK, `{"rows":[{"name":"Datadog","status":"active","integration_health":{"overall":{"status":"unhealthy","reason":"The last automatic connection check failed."},"scopes":{"acc-1":{"status":"unhealthy","last_checked_at":"2026-10-30T09:00:00Z"}}}}]}`
 	})
 	defer cleanup()
 
 	resp, err := NudgebeeIntegrationGetStatusTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Arguments: map[string]any{"name": "Datadog"}})
 	require.NoError(t, err)
 	assert.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
-	assert.Contains(t, resp.Data, `"status":"active"`)
+	var out struct {
+		Rows []map[string]any `json:"rows"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+	require.Len(t, out.Rows, 1)
+	assert.Equal(t, "active", out.Rows[0]["status"], "configured status is passed through unchanged")
+	assert.NotContains(t, out.Rows[0], "integration_health")
+	health := out.Rows[0]["health"].(map[string]any)
+	assert.Equal(t, "unhealthy", health["overall"].(map[string]any)["status"])
+	assert.Equal(t, "2026-10-30T09:00:00Z", health["scopes"].(map[string]any)["acc-1"].(map[string]any)["last_checked_at"])
+}
+
+func TestNudgebeeIntegrationsListReturnsHealth(t *testing.T) {
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		assert.Contains(t, input["columns"], "integration_health")
+		// The query engine serializes JSON columns as text; the tool returns an object.
+		return http.StatusOK, `{"rows":[{"name":"Loki","status":"enabled","integration_health":"{\"overall\":{\"status\":\"unknown\",\"reason\":\"1 of 3 accounts: The agent is not connected.\"},\"scopes\":{\"a1\":{\"status\":\"unknown\"},\"a2\":{\"status\":\"healthy\"},\"a3\":{\"status\":\"healthy\"}}}"}]}`
+	})
+	defer cleanup()
+
+	resp, err := NudgebeeIntegrationsListTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Arguments: map[string]any{}})
+	require.NoError(t, err)
+	assert.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
+	var out struct {
+		Rows      []map[string]any `json:"rows"`
+		Truncated bool             `json:"truncated"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+	require.Len(t, out.Rows, 1)
+	health := out.Rows[0]["health"].(map[string]any)
+	assert.Equal(t, "unknown", health["overall"].(map[string]any)["status"])
+	assert.EqualValues(t, 2, health["differing_scopes"], "the list returns how many accounts differ, not every scope")
+	assert.NotContains(t, health, "scopes")
+	assert.NotContains(t, out.Rows[0], "integration_health")
+}
+
+func TestNudgebeeIntegrationToolsDescribeStatusVersusHealth(t *testing.T) {
+	for _, tool := range []core.NBTool{NudgebeeIntegrationsListTool{}, NudgebeeIntegrationGetStatusTool{}} {
+		desc := tool.Description()
+		assert.Contains(t, desc, "'status', the configured on/off state", tool.Name())
+		assert.Contains(t, desc, "'health', the last known working state from signals Nudgebee already stores", tool.Name())
+		assert.Contains(t, desc, "unknown", tool.Name())
+	}
 }
 
 // A Slack app is named after its workspace id, so a type word must find it by type.
@@ -484,6 +526,85 @@ func TestNudgebeeNotificationDeliveriesListWithoutAnAlertReadsATimeWindow(t *tes
 	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
 	assert.Equal(t, "channel_not_found", out["summary"].([]any)[0].(map[string]any)["last_reason"])
 	assert.NotContains(t, out, "note")
+}
+
+func TestNudgebeeNotificationDeliveriesListMatchesAnAlertName(t *testing.T) {
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		where, _ := input["where"].(map[string]any)
+		switch {
+		case action == "notifications_list_deliveries":
+			assert.Equal(t, []any{
+				map[string]any{"title": map[string]any{"_ilike": "%QA44040LinkDown%"}},
+				map[string]any{"fingerprint": map[string]any{"_ilike": "%QA44040LinkDown%"}},
+			}, where["_or"])
+			assert.Equal(t, map[string]any{"_eq": "slack"}, where["platform"])
+			assert.Equal(t, map[string]any{"_eq": true}, where["is_final"])
+			since, err := time.Parse(time.RFC3339, where["created_at"].(map[string]any)["_gte"].(string))
+			require.NoError(t, err)
+			assert.WithinDuration(t, time.Now().Add(-48*time.Hour), since, time.Minute)
+			return http.StatusOK, `{"rows":[]}`
+		case input["group_by"] != nil:
+			t.Fatalf("an alert-name lookup reads no summary: the grouped table has no title")
+		}
+		return http.StatusOK, `{"rows":[]}`
+	})
+	defer cleanup()
+
+	resp, err := NudgebeeNotificationDeliveriesListTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Arguments: map[string]any{
+		"alert": "QA44040LinkDown", "platform": "slack", "hours": float64(48),
+	}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+	assert.Contains(t, out["note"], "No delivery in this window has a title or fingerprint containing this alert name")
+	assert.NotContains(t, out["note"], "only HIGH-priority alerts", "a name miss is not an event with no notification")
+}
+
+func TestNudgebeeNotificationDeliveriesListFlagsATruncatedWindow(t *testing.T) {
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		if action == "notifications_list_deliveries" {
+			assert.Equal(t, float64(3), input["limit"])
+			return http.StatusOK, `{"rows":[{"status":"sent"},{"status":"sent"},{"status":"sent"}]}`
+		}
+		return http.StatusOK, `{"rows":[]}`
+	})
+	defer cleanup()
+
+	resp, err := NudgebeeNotificationDeliveriesListTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Arguments: map[string]any{
+		"platform": "slack", "limit": float64(2),
+	}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+	assert.Equal(t, true, out["truncated"])
+	assert.Len(t, out["deliveries"], 2)
+	assert.Contains(t, out["note"], "only the newest 2 deliveries in the window")
+	assert.Contains(t, out["note"], "NOT shown to be unsent")
+}
+
+// A name match can also be cut off at the limit; the missing firing must not
+// read as unsent then either.
+func TestNudgebeeNotificationDeliveriesListFlagsATruncatedAlertNameRead(t *testing.T) {
+	cleanup := startNudgebeeQueryStub(t, func(action string, input map[string]any) (int, string) {
+		if action == "notifications_list_deliveries" {
+			return http.StatusOK, `{"rows":[{"status":"sent"},{"status":"sent"},{"status":"sent"}]}`
+		}
+		return http.StatusOK, `{"rows":[]}`
+	})
+	defer cleanup()
+
+	resp, err := NudgebeeNotificationDeliveriesListTool{}.Call(newTriageToolContext("acc-1"), core.NBToolCallRequest{Arguments: map[string]any{
+		"alert": "QA44040LinkDown", "limit": float64(2),
+	}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resp.Data), &out))
+	assert.Equal(t, true, out["truncated"])
+	assert.Contains(t, out["note"], "newest 2 deliveries matching that alert name")
+	assert.Contains(t, out["note"], "NOT shown to be unsent")
 }
 
 func TestNudgebeeNotificationDeliveriesListReportsAFailedRead(t *testing.T) {
@@ -1142,6 +1263,12 @@ func TestFormatNudgebeeDocsResultsNotesCutOffs(t *testing.T) {
 		assert.False(t, truncated)
 		assert.NotContains(t, data, "Note:")
 	})
+}
+
+func TestNudgebeeIntegrationDiagnoseIsNotForUnknownHealth(t *testing.T) {
+	desc := NudgebeeIntegrationDiagnoseTool{}.Description()
+	assert.Contains(t, desc, "Use only when the user explicitly asks why an integration is not working or connected")
+	assert.Contains(t, desc, "Unknown stored health is not a reason to run it")
 }
 
 func TestNudgebeeToolsStayOnOwnAccountWhenCrossAccountIsOff(t *testing.T) {

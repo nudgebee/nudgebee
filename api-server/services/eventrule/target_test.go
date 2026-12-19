@@ -360,6 +360,9 @@ func TestMuteEventSources(t *testing.T) {
 	assert.Equal(t, promSources, MuteEventSources("prometheus_alertmanager_webhook"))
 	assert.Nil(t, MuteEventSources("datadog_webhook"))
 	assert.Nil(t, MuteEventSources("zenduty_webhook"))
+	// Detector events carry the detector name as aggregation_key, as its rule does.
+	assert.Equal(t, []string{"splunk_observability_webhook"}, MuteEventSources("splunk_observability_webhook"))
+	assert.Nil(t, MuteEventSources("splunk_webhook"))
 
 	// Callers get their own slice.
 	got := MuteEventSources("prometheus")

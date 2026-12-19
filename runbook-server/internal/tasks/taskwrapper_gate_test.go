@@ -78,3 +78,32 @@ func TestTaskWrapperExemptsOnlyTheRunsApprovalGate(t *testing.T) {
 		})
 	}
 }
+
+// Tests here run without a database: read the tenant flag as off unless a test
+// sets it.
+func init() {
+	tenantReadOnlyLookup = func(string) (bool, error) { return false, nil }
+}
+
+// A read-only tenant's automation refuses any step that changes something
+// (an MCP call, kubectl, a script); reads, messages, AI steps and child
+// automations still run, and other tenants are unchanged.
+func TestReadOnlyTenantRefusal(t *testing.T) {
+	orig := tenantReadOnlyLookup
+	t.Cleanup(func() { tenantReadOnlyLookup = orig })
+	tenantReadOnlyLookup = func(tenantID string) (bool, error) { return tenantID == "t-read-only", nil }
+
+	for _, step := range []string{"llm.mcp_call", "llm.a2a_call"} {
+		err := readOnlyTenantRefusal(step, "t-read-only")
+		require.Error(t, err, step)
+		assert.Contains(t, err.Error(), "read-only", step)
+		assert.NoError(t, readOnlyTenantRefusal(step, "t-normal"), step)
+	}
+	for _, step := range []string{"core.print", "llm.summary", "notifications.dm", "llm.nubi", "llm.investigate", "core.call-workflow"} {
+		assert.NoError(t, readOnlyTenantRefusal(step, "t-read-only"), step)
+	}
+
+	tenantReadOnlyLookup = func(string) (bool, error) { return false, assert.AnError }
+	assert.Error(t, readOnlyTenantRefusal("llm.mcp_call", "t-any"), "an unreadable flag refuses the change")
+	assert.NoError(t, readOnlyTenantRefusal("core.print", "t-any"), "reads never look the flag up")
+}

@@ -221,7 +221,6 @@ def handle_view_submission(service, data, background_tasks=None) -> Optional[Dic
             _mark_expected_background,
             service.engine,
             service.slack_app,
-            service.teams_app,
             private,
             slack_user,
             tenant_id,
@@ -233,12 +232,12 @@ def handle_view_submission(service, data, background_tasks=None) -> Optional[Dic
     return None
 
 
-def _mark_expected_background(engine, slack_app, teams_app, private, slack_user, tenant_id, user_id, reason):
+def _mark_expected_background(engine, slack_app, private, slack_user, tenant_id, user_id, reason):
     """Runs after Slack has the response, when the request's services are
     already closed: builds its own, on the app that rendered the digest."""
     from notifications_server.services.actions_common import SlackActionsBaseService
 
-    service = SlackActionsBaseService(engine, slack_app, teams_app)
+    service = SlackActionsBaseService(engine, slack_app)
     try:
         service.common_service.app_id = private.get("app")
         mark_expected(service, private, slack_user, tenant_id, user_id, reason)

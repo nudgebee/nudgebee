@@ -406,6 +406,11 @@ func performLoadBalancerHealthCheck(ctx *security.RequestContext, request Health
 			finalServices = enhancedServices
 		}
 	} else {
+		if attributes[cloudAccountWithheldAttr] != "" {
+			for _, service := range services {
+				service["check_error"] = "Target group health not checked: " + linkedCloudAccountNotReadable
+			}
+		}
 		finalServices = services
 	}
 
@@ -832,6 +837,10 @@ func performNodeGroupConfigurationCheck(ctx *security.RequestContext, request He
 		ctx.GetLogger().Error("Failed to get cloud account attributes", "error", err)
 		return nil, fmt.Errorf("cluster provider details are not available")
 	}
+	if attributes[cloudAccountWithheldAttr] != "" {
+		return nil, fmt.Errorf("node groups not checked: %s", linkedCloudAccountNotReadable)
+	}
+	resolveAKSClusterIdentity(ctx, attributes)
 
 	cloudAccountID, okI := attributes["cloud_account_id"]
 	clusterName, okN := attributes["k8s_provider_cluster_name"]
@@ -1046,7 +1055,10 @@ func getAzureNodePoolDetails(ctx *security.RequestContext, accountID, cloudAccou
 	}
 
 	// List node pools
-	listCmd := fmt.Sprintf("az aks nodepool list --resource-group %s --cluster-name %s --output json", resourceGroup, clusterName)
+	listCmd, err := aksNodePoolListCommand(aksSubscription(attributes), resourceGroup, clusterName)
+	if err != nil {
+		return nil, err
+	}
 	result, err := executeAWSCommand(ctx, cloudAccountID, listCmd)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list AKS node pools: %w", err)

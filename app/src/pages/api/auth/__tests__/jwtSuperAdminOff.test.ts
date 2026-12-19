@@ -10,7 +10,6 @@ jest.mock('@lib/UserService', () => ({
   getUserSuperAdminRole: jest.fn(),
   getTenantIdByName: jest.fn(),
   listUserTenantRoles: jest.fn(),
-  resolveUserCustomPermissions: jest.fn(async () => ({ permissions: [], enabled: false })),
 }));
 jest.mock('@lib/authHooks', () => ({
   enrichAuthToken: jest.fn(),
@@ -72,7 +71,9 @@ describe('NextAuth jwt: super admin switched off', () => {
   it('drops a super_admin role string and keeps the session', async () => {
     const token = await jwt({ token: { id: 'u1', email: 'a@example.com', tenant: { id: 't1' }, roles: ['tenant_admin', 'super_admin'] } });
     expect(token.id).toBe('u1');
-    expect(token.roles).toEqual(['tenant_admin']);
+    // An old cookie's roles are dropped altogether: the grant set is loaded per
+    // read from the api-server, which ignores tenant-scoped super-admin rows.
+    expect(token).not.toHaveProperty('roles');
   });
 
   it('keeps the session while super admin is on', async () => {

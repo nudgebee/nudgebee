@@ -9,8 +9,10 @@ import (
 	"nudgebee/runbook/internal/tasks/scripting"
 	"nudgebee/runbook/services/security"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
@@ -36,6 +38,7 @@ func TestExecuteWorkflowNoLiveVersion(t *testing.T) {
 	_, err := service.ExecuteWorkflow(sc, "test-account", "wf-no-live", model.WorkflowTriggerManual, nil)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "has no live version")
+	assert.ErrorIs(t, err, model.ErrNoLiveVersion)
 }
 
 // TestExecuteWorkflowStampsLiveVersionMemo verifies the happy path through
@@ -442,3 +445,65 @@ func TestSetLiveWorkflowVersionResyncsSchedule(t *testing.T) {
 }
 
 func strPtrLocal(s string) *string { return &s }
+
+// TestStartTriggeredWorkflowRefusesDuplicates: a trigger start uses the given
+// ID as the Temporal workflow ID and asks Temporal to refuse — and report — a
+// second start under it. Without WorkflowExecutionErrorWhenAlreadyStarted the
+// SDK hides the duplicate and returns the earlier run as if it were new.
+func TestStartTriggeredWorkflowRefusesDuplicates(t *testing.T) {
+	service, mockTemporal, mockStore, sc := newExecuteTestService()
+
+	wf := &model.Workflow{
+		ID:            "wf-evt",
+		Name:          "wf-evt",
+		Status:        model.WorkflowStatusActive,
+		Definition:    model.WorkflowDefinition{Tasks: []model.Task{{ID: "t1", Type: "scripting.run_script"}}},
+		LiveVersionID: strPtrLocal("v1"),
+	}
+	live := &model.WorkflowVersion{ID: "v1", WorkflowID: "wf-evt", VersionNumber: 1, Definition: wf.Definition}
+	mockStore.On("Find", mock.Anything, "test-tenant", "test-account", "wf-evt").Return(wf, nil)
+	mockStore.On("GetLiveWorkflowVersion", mock.Anything, "wf-evt").Return(live, nil)
+
+	mockTemporal.On("ExecuteWorkflow", mock.Anything, mock.MatchedBy(func(opts client.StartWorkflowOptions) bool {
+		return opts.ID == "evt-abc" &&
+			opts.WorkflowIDReusePolicy == enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE &&
+			opts.WorkflowIDConflictPolicy == enums.WORKFLOW_ID_CONFLICT_POLICY_FAIL &&
+			opts.WorkflowExecutionErrorWhenAlreadyStarted
+	}), mock.Anything, mock.Anything, mock.Anything).Return(&MockWorkflowRun{}, nil).Once()
+
+	runID, err := service.StartTriggeredWorkflow(sc, "test-account", "wf-evt", model.WorkflowTriggerEvent, nil, "evt-abc")
+	assert.NoError(t, err)
+	assert.Equal(t, "test-run-id", runID)
+	mockTemporal.AssertExpectations(t)
+
+	_, err = service.StartTriggeredWorkflow(sc, "test-account", "wf-evt", model.WorkflowTriggerEvent, nil, "")
+	assert.Error(t, err, "an empty start id must not silently fall back to a random one")
+}
+
+// TestExecuteWorkflowKeepsFreshIDs: every other path keeps a fresh ID per run
+// and the default Temporal policies.
+func TestExecuteWorkflowKeepsFreshIDs(t *testing.T) {
+	service, mockTemporal, mockStore, sc := newExecuteTestService()
+
+	wf := &model.Workflow{
+		ID:            "wf-man",
+		Name:          "wf-man",
+		Status:        model.WorkflowStatusActive,
+		Definition:    model.WorkflowDefinition{Tasks: []model.Task{{ID: "t1", Type: "scripting.run_script"}}},
+		LiveVersionID: strPtrLocal("v1"),
+	}
+	live := &model.WorkflowVersion{ID: "v1", WorkflowID: "wf-man", VersionNumber: 1, Definition: wf.Definition}
+	mockStore.On("Find", mock.Anything, "test-tenant", "test-account", "wf-man").Return(wf, nil)
+	mockStore.On("GetLiveWorkflowVersion", mock.Anything, "wf-man").Return(live, nil)
+
+	mockTemporal.On("ExecuteWorkflow", mock.Anything, mock.MatchedBy(func(opts client.StartWorkflowOptions) bool {
+		_, uuidErr := uuid.Parse(opts.ID)
+		return uuidErr == nil &&
+			opts.WorkflowIDReusePolicy == enums.WORKFLOW_ID_REUSE_POLICY_UNSPECIFIED &&
+			!opts.WorkflowExecutionErrorWhenAlreadyStarted
+	}), mock.Anything, mock.Anything, mock.Anything).Return(&MockWorkflowRun{}, nil).Once()
+
+	_, err := service.ExecuteWorkflow(sc, "test-account", "wf-man", model.WorkflowTriggerManual, nil)
+	assert.NoError(t, err)
+	mockTemporal.AssertExpectations(t)
+}

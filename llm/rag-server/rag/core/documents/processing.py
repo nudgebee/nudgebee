@@ -39,6 +39,88 @@ _kb_engine = None
 _EXISTENCE_PROBE_CHUNK = 256
 
 
+# _NO_DOCUMENTS_WARNING marks a load that succeeded and found nothing, so the
+# UI shows why a knowledge base is empty instead of a reassuring timestamp.
+_NO_DOCUMENTS_WARNING = "Loaded successfully but found no documents — check the source and its credentials"
+
+
+def kb_catchup_due(rows, window_hours: int, backoff_minutes: int) -> bool:
+    """Whether a restarting pod should refresh integration knowledge bases.
+
+    Pure so it can be tested without a database. Each row is
+    (hours_since_load, minutes_since_attempt). Either may be None — no
+    successful load yet, and no attempt recorded — and neither holds off a
+    catch-up.
+
+    Due when one has missed a refresh cycle AND nothing has attempted it
+    recently. The second half is the loop guard: a pod that dies mid-load
+    records the attempt first, so the next one waits rather than reloading on
+    every restart.
+    """
+    for hours_since_load, minutes_since_attempt in rows:
+        missed = hours_since_load is None or hours_since_load >= window_hours
+        # Both come from SQL, so both can be absent: no successful load yet, and
+        # no attempt recorded. Neither is a reason to hold off.
+        may_attempt = minutes_since_attempt is None or minutes_since_attempt >= backoff_minutes
+        if missed and may_attempt:
+            return True
+    return False
+
+
+def integration_kbs_due_for_catchup(window_hours: int, backoff_minutes: int) -> List[str]:
+    """Ids of integration knowledge bases that missed a refresh cycle.
+
+    Only kb_type='integration' rows are candidates: those are the ones the
+    loaders re-fetch. Manual knowledge bases are loaded once when created and
+    have nothing to re-read, so including them would make a catch-up due on
+    every restart. Rows already in 'error' are left alone — a permanently
+    broken source would otherwise be retried after every restart; they need
+    their own handling.
+    """
+    try:
+        engine = _get_kb_engine()
+        with engine.connect() as connection:
+            result = connection.execute(
+                sql_text(
+                    "SELECT id::text, "
+                    "extract(epoch FROM now() - last_loaded_at)/3600 AS hrs_since_load, "
+                    "extract(epoch FROM now() - updated_at)/60 AS mins_since_attempt "
+                    "FROM llm_knowledgebases "
+                    "WHERE kb_type = 'integration' AND enabled AND status = 'active'"
+                )
+            )
+            rows = [(r[0], r[1], r[2]) for r in result]
+        # Inside the same guard as the query on purpose: this function promises
+        # not to raise, and deciding is as able to fail as fetching.
+        return [kb_id for kb_id, hrs, mins in rows if kb_catchup_due([(hrs, mins)], window_hours, backoff_minutes)]
+    except Exception as exc:
+        # Never block startup on this: without the catch-up the pod behaves as
+        # it did before, which is the old behaviour rather than a new failure.
+        logger.warning(f"[KB] catch-up check failed, skipping: {exc}")
+        return []
+
+
+def mark_kb_catchup_attempt(kb_ids: List[str]) -> None:
+    """Record that a catch-up is starting, before any loading happens.
+
+    Written first on purpose: a pod that dies in its first second still leaves
+    an attempt behind, so the next one waits out the backoff instead of
+    reloading on every restart. updated_at is what the backoff reads.
+    """
+    if not kb_ids:
+        return
+    try:
+        engine = _get_kb_engine()
+        with engine.connect() as connection:
+            with connection.begin():
+                connection.execute(
+                    sql_text("UPDATE llm_knowledgebases SET updated_at = NOW() WHERE id = ANY(:ids)"),
+                    {"ids": [uuid.UUID(k) for k in kb_ids]},
+                )
+    except Exception as exc:
+        logger.warning(f"[KB] could not record catch-up attempt: {exc}")
+
+
 def _get_kb_engine():
     global _kb_engine
     if _kb_engine is None:
@@ -67,6 +149,11 @@ def update_kb_load_result(
         with engine.connect() as connection:
             with connection.begin():
                 if document_count is not None:
+                    # A load that indexed nothing is almost always a broken
+                    # source — revoked credentials, a deleted space, a filter
+                    # matching nothing — but it takes this success path and
+                    # would otherwise look like a healthy refresh. Say so.
+                    warning = warning or (_NO_DOCUMENTS_WARNING if document_count == 0 else None)
                     # The warning rides in the same statement as the status flip.
                     # Written separately afterwards it would be erased by this
                     # very UPDATE, and a gap nobody is shown is a silently
@@ -925,6 +1012,7 @@ def _classify_document_group(group, llm, capability_section, valid_capabilities)
         # model. A response without a capabilities list is not "the model found none".
         if valid_capabilities and isinstance(capabilities, list):
             labels["capabilities_extracted"] = True
+            labels["capabilities_extractor"] = CAPABILITY_EXTRACTOR_VERSION
         for doc in group:
             if doc.metadata is None:
                 doc.metadata = {}
@@ -945,7 +1033,12 @@ def _classify_document_group(group, llm, capability_section, valid_capabilities)
 # non-empty catalog. Without it, empty `capabilities` could mean "the model found
 # none" or "the catalog was empty/unreachable", and the backfill could not tell them
 # apart (the labels written before the catalog existed stay empty forever).
-KB_LABEL_KEYS = ("kind", "shape", "capabilities", "capabilities_extracted")
+# capabilities_extractor records which extraction produced them. Bump the version when
+# the extraction changes (prompt, catalog listing) and the backfill extracts every
+# classified document once more. 1 was the bare boolean stamp; 2 is the first bump: no
+# labelled document was extracted again after #41808 changed the prompt (#40555).
+CAPABILITY_EXTRACTOR_VERSION = 2
+KB_LABEL_KEYS = ("kind", "shape", "capabilities", "capabilities_extracted", "capabilities_extractor")
 _KB_KINDS = ("sop", "knowledge")
 _LABEL_PAYLOAD_KEYS = [f"metadata.{key}" for key in KB_LABEL_KEYS]
 _LABEL_WRITE_BATCH = 500

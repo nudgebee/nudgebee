@@ -12,6 +12,7 @@ import { Card } from '@ui/Card';
 import Tooltip from '@ui/Tooltip';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import { Form } from '@shared/forms/Form';
+import { hasFeatureAccessCached } from '@lib/auth';
 import { ds } from '@utils/colors';
 import {
   isCommandDatasource,
@@ -37,7 +38,16 @@ import { grantTooltip, missingDatasourceGrant, queryableTables } from './panelAc
 import { isCompleteColumn, isSafeLinkUrl, panelColumnsOf, referencedColumns, setHiddenColumns } from './panelColumns';
 import { filterColumnsOf, savedFilterColumns } from './panelViewerFilters';
 import { accountPickerOptions, accountsOfTypes, deriveAccountTypes, panelScopeFromTypes, resolvePanelAccounts } from './panelAccounts';
-import { ES_PROVIDER, providerChoices, providerLabel, providerTypeOf, useEsIndexes, usePanelProviders } from './panelProviders';
+import {
+  AWS_METRICS_PROVIDER,
+  ES_PROVIDER,
+  isAwsRegion,
+  providerChoices,
+  providerLabel,
+  providerTypeOf,
+  useEsIndexes,
+  usePanelProviders,
+} from './panelProviders';
 import { automaticLabel, integrationLabel, pinnableAccount, usePanelIntegrations } from './panelIntegrations';
 import FilterDropdown from '@ui/FilterDropdown';
 import CloudProviderIcon from '@shared/icons/CloudIcon';
@@ -502,6 +512,11 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
   // whose accounts hold different index sets can still type the pattern they want
   // — which is also the answer for a wildcard spanning several.
   const { loading: indexesLoading, indexes } = useEsIndexes(providerAccounts[0]?.value || '', needsIndex);
+  // CloudWatch is the only provider that reads a region: named, or as the default of an AWS account.
+  const queriesCloudWatch =
+    providerType === 'metrics' &&
+    (draft?.provider === AWS_METRICS_PROVIDER || (!draft?.provider && providerEntries.some((e) => e.provider === AWS_METRICS_PROVIDER)));
+  const regionInvalid = Boolean(draft?.region) && !isAwsRegion(draft?.region || '');
 
   const providerOptions = useMemo(
     () => providerChoices(providerEntries, draft?.provider || '').map((p) => ({ label: providerLabel(p), value: p })),
@@ -616,10 +631,13 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
       const keepCombine = showsOneNumber(next);
       // Drill-down links are a timeseries-only facet; any other type strands them.
       const keepDataLinks = next === 'timeseries';
+      // Link and hidden columns describe a table's columns; save refuses them on anything else.
+      const keepColumns = next === 'table';
       if (
         (keepThresholds || !prev.options?.thresholds) &&
         (keepCombine || prev.options?.combine === undefined) &&
-        (keepDataLinks || prev.options?.data_links === undefined)
+        (keepDataLinks || prev.options?.data_links === undefined) &&
+        (keepColumns || prev.options?.columns === undefined)
       ) {
         return { ...prev, type: next };
       }
@@ -627,6 +645,7 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
       if (!keepThresholds) delete options.thresholds;
       if (!keepCombine) delete options.combine;
       if (!keepDataLinks) delete options.data_links;
+      if (!keepColumns) delete options.columns;
       return { ...prev, type: next, options };
     });
 
@@ -641,7 +660,7 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
     // holding a Kubernetes cluster's `prometheus` would name a provider none of
     // its accounts can serve. Back to the account default, which is always valid.
     // The integration likewise belonged to the old account.
-    patch({ provider: undefined, provider_index: undefined, integration_id: undefined });
+    patch({ provider: undefined, provider_index: undefined, region: undefined, integration_id: undefined });
   };
 
   /** A pinned integration is linked to the account it was chosen for, so another account starts from automatic. */
@@ -661,7 +680,12 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
     // one would pin a Prometheus panel to an Elasticsearch index, which the
     // backend has nowhere to put — and ValidateDefinition rejects an index with
     // no provider at all.
-    patch({ provider: next || undefined, provider_index: next === ES_PROVIDER ? draft?.provider_index : undefined });
+    patch({
+      provider: next || undefined,
+      provider_index: next === ES_PROVIDER ? draft?.provider_index : undefined,
+      // Only CloudWatch reads a region; ValidateDefinition rejects one beside any other provider.
+      region: !next || next === AWS_METRICS_PROVIDER ? draft?.region : undefined,
+    });
 
   /** Changing the data source clears the query — all of them, back to a single empty one. */
   const changeDatasource = (next: string) => {
@@ -687,7 +711,7 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
       setAccountTypes((kept.length > 0 ? kept : providers).slice(0, 1));
       const keptIds = new Set(clusters.map((o) => o.value));
       setAccountIds((prev) => prev.filter((id) => keptIds.has(id)));
-      patch({ provider: undefined, provider_index: undefined });
+      patch({ provider: undefined, provider_index: undefined, region: undefined });
     } else if (datasource !== 'nudgebee') {
       // Only `nudgebee` reads across providers, so leaving a second one selected
       // on the way out would save a scope the single control cannot show — the
@@ -710,6 +734,7 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
             // the entity and command datasources.
             provider: undefined,
             provider_index: undefined,
+            region: undefined,
             // An integration of the old datasource's type cannot serve the new one.
             integration_id: undefined,
             // A nudgebee panel is authored as a structured query, so it starts
@@ -727,7 +752,8 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
   const commandHelp = COMMAND_HELP[draft.datasource];
   // Traces read the same query engine as events, just a different pair of
   // tables — one builder, two vocabularies.
-  const entityTables = tablesFor(draft.datasource);
+  // A table that needs a tenant feature is offered only with it.
+  const entityTables = tablesFor(draft.datasource).filter((t) => !t.feature || hasFeatureAccessCached(t.feature));
   const isEntity = entityTables.length > 0;
   const isLogs = draft.datasource === 'logs';
   const isText = draft.type === 'text';
@@ -870,7 +896,8 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
     // The server refuses these too; catching them here saves a round trip that
     // comes back as a message about a panel the author can no longer see.
     columns.every(isCompleteColumn) &&
-    dataLinks.every(isCompleteDataLink);
+    dataLinks.every(isCompleteDataLink) &&
+    !regionInvalid;
   // Not a server rule — `options` is opaque to it — but a step with no number is a
   // row the author is still filling in, and it would save as inert config. Checked on
   // Save rather than greying the button, so the field says what is missing.
@@ -1094,6 +1121,20 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
                         />
                       </Form.Field>
                     )}
+                    {queriesCloudWatch && (
+                      <Form.Field
+                        label='Region'
+                        helperText='Leave empty to use each account’s own region. Set it for resources in another region, e.g. eu-west-1.'
+                        error={regionInvalid ? 'Not an AWS region code — for example us-east-1.' : undefined}
+                      >
+                        <Input
+                          value={draft.region || ''}
+                          onChange={(v) => patch({ region: v.trim() || undefined })}
+                          placeholder='Account region'
+                          id='panel-region-input'
+                        />
+                      </Form.Field>
+                    )}
                   </Form.Section>
                 </Card>
               )}
@@ -1265,7 +1306,14 @@ const PanelEditorModal: React.FC<Props> = ({ open, panel, isEdit, accountOptions
                   >
                     <Select
                       value={draft.type}
-                      options={commandHelp || isEntity || isLogs ? PANEL_TYPES.filter((t) => t.value === 'table') : PANEL_TYPES}
+                      options={
+                        // The platform's own tables can be a number or a chart too; pie and histogram have nothing to draw from their rows.
+                        draft.datasource === 'nudgebee'
+                          ? PANEL_TYPES.filter((t) => !['pie', 'histogram'].includes(t.value))
+                          : commandHelp || isEntity || isLogs
+                          ? PANEL_TYPES.filter((t) => t.value === 'table')
+                          : PANEL_TYPES
+                      }
                       onChange={(v: string) => changeType(v as PanelType)}
                     />
                   </Form.Field>

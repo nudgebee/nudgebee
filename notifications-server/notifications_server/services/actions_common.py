@@ -115,15 +115,14 @@ def create_suppress_rule(tenant_id, user_id, rule_input):
 
 
 class SlackActionsBaseService:
-    def __init__(self, engine, slack_app, teams_app):
+    def __init__(self, engine, slack_app):
         self.slack_app = slack_app
-        self.teams_app = teams_app
         self.engine = engine
         self._scoped_session = BaseDB.session(self.engine)
         self.session = self._scoped_session()
-        self.common_service = CommonService(engine, slack_app, teams_app)
-        self.action_service = Actions(self.common_service, slack_app, teams_app, self.session)
-        self.event_service = Events(self.common_service, slack_app, teams_app, self.session)
+        self.common_service = CommonService(engine, slack_app)
+        self.action_service = Actions(self.common_service, slack_app, self.session)
+        self.event_service = Events(self.common_service, slack_app, self.session)
 
     def close(self):
         """Close and remove sessions, returning connections to the pool."""
@@ -343,7 +342,7 @@ class SlackInteractiveActionsService(SlackActionsBaseService):
                 base_attachments=base_attachments,
                 app_id=self.common_service.app_id,
             )
-            run_analysis = partial(_run_event_analysis_background, self.engine, self.slack_app, self.teams_app, context)
+            run_analysis = partial(_run_event_analysis_background, self.engine, self.slack_app, context)
             if reserved:
                 _start_event_analysis(run_analysis)
                 reserved = False  # the analysis thread releases it
@@ -538,7 +537,7 @@ class SlackInteractiveActionsService(SlackActionsBaseService):
         def settle():
             # After the response to Slack, so on its own session and services (the request's are closed).
             # app_id: only the app that posted the step may edit it.
-            service = SlackActionsBaseService(self.engine, self.slack_app, self.teams_app)
+            service = SlackActionsBaseService(self.engine, self.slack_app)
             service.common_service.app_id = app_id
             try:
                 outcome = remediation_thread.decide(token, status, slack_user_id)
@@ -1208,7 +1207,7 @@ def _post_investigation_content(service, context, content, preamble, mention=Fal
     return True
 
 
-def _start_event_analysis_poller(engine, slack_app, teams_app, context, user_id, cache, service, token, stream_ts):
+def _start_event_analysis_poller(engine, slack_app, context, user_id, cache, service, token, stream_ts):
     """Two overlapping clicks on different occurrence cards of the same
     recurring finding must not both post summary/investigation/
     detailed_response, hence the claim check. Returns True iff a poller was
@@ -1236,7 +1235,7 @@ def _start_event_analysis_poller(engine, slack_app, teams_app, context, user_id,
             _reveal_event_analysis_tasks(service, token, context, stream_ts)
             threading.Thread(
                 target=_run_event_analysis_poller,
-                args=(engine, slack_app, teams_app, context, user_id, token, stream_ts),
+                args=(engine, slack_app, context, user_id, token, stream_ts),
                 daemon=True,
                 name=f"event-analysis-poll-{context.event_id}",
             ).start()
@@ -1253,10 +1252,10 @@ def _start_event_analysis_poller(engine, slack_app, teams_app, context, user_id,
         return False
 
 
-def _run_event_analysis_poller(engine, slack_app, teams_app, context, user_id, token, stream_ts):
+def _run_event_analysis_poller(engine, slack_app, context, user_id, token, stream_ts):
     global _active_event_analysis_pollers
     try:
-        _poll_event_analysis(engine, slack_app, teams_app, context, user_id, token, stream_ts)
+        _poll_event_analysis(engine, slack_app, context, user_id, token, stream_ts)
     except Exception as e:
         LOG.warning("event analysis poller: died for event %s: %s", context.event_id, e)
     finally:
@@ -1323,7 +1322,7 @@ def _end_db_transactions(service):
     service.common_service.session.close()
 
 
-def _poll_event_analysis(engine, slack_app, teams_app, context, user_id, token, stream_ts):
+def _poll_event_analysis(engine, slack_app, context, user_id, token, stream_ts):
     """regenerate is always False here, so /v1/analyze/event is idempotent --
     this only ever reports current DB state, never dispatches new work.
     `token`/`stream_ts` come from the panel the click handler already opened
@@ -1333,7 +1332,7 @@ def _poll_event_analysis(engine, slack_app, teams_app, context, user_id, token, 
     fetch failures -- those are limits of how long *we* watched, not a
     reported failure from llm-server."""
     try:
-        service = SlackActionsBaseService(engine, slack_app, teams_app)
+        service = SlackActionsBaseService(engine, slack_app)
         service.common_service.app_id = context.app_id
         sent = set()
         failures = 0
@@ -1442,7 +1441,7 @@ def _poll_event_analysis(engine, slack_app, teams_app, context, user_id, token, 
         event_cache.release_event_analysis_poller(context.event_id)
 
 
-def _run_event_analysis_background(engine, slack_app, teams_app, context: EventAnalysisContext):
+def _run_event_analysis_background(engine, slack_app, context: EventAnalysisContext):
     """Runs after the interactive-action response has already been sent to
     Slack, so it builds its own DB session/services rather than reusing the
     request-scoped ones (already closed by then). Also does the user_id
@@ -1454,7 +1453,7 @@ def _run_event_analysis_background(engine, slack_app, teams_app, context: EventA
     Must carry `app_id` forward: when more than one Slack app is installed to
     the same team_id, install resolution is ambiguous without it, and Slack
     rejects a chat.update from any app but the one that posted the message."""
-    service = SlackActionsBaseService(engine, slack_app, teams_app)
+    service = SlackActionsBaseService(engine, slack_app)
     service.common_service.app_id = context.app_id
     bot = service.common_service.get_slack_installation(context.team_id)
     token = bot.token if bot else None
@@ -1499,6 +1498,9 @@ def _run_event_analysis_background(engine, slack_app, teams_app, context: EventA
             except Exception as e:
                 LOG.debug("Failed to add magnifying glass reaction: %s", e)
 
+            # The installation read above left a transaction open; the kickoff
+            # (and a rerun below) can each take up to the 90s timeout.
+            _end_db_transactions(service)
             try:
                 result = Events.call_event_analysis_api(
                     event_id=context.event_id,
@@ -1525,6 +1527,7 @@ def _run_event_analysis_background(engine, slack_app, teams_app, context: EventA
             reason = None
             if status == "FAILED":
                 # It failed before this ask: run it again rather than report that failure.
+                _end_db_transactions(service)
                 reason = rerun_failed_event_analysis(
                     context.event_id,
                     context.account_id,
@@ -1560,7 +1563,6 @@ def _run_event_analysis_background(engine, slack_app, teams_app, context: EventA
                 poller_started = _start_event_analysis_poller(
                     engine,
                     slack_app,
-                    teams_app,
                     context,
                     user_id,
                     service.event_service.cache,

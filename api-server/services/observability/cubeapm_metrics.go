@@ -384,9 +384,17 @@ func cubeAPMGet(cfg integrations.CubeAPMConfig, endpoint string, timeout time.Du
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := readProviderBody(resp.Body)
 	if resp.StatusCode != http.StatusOK {
+		// The status error carries the useful advice (401/403); keep the read
+		// error too when the body could not be read.
+		if err != nil {
+			return nil, fmt.Errorf("%w; reading the response body failed: %w", cubeAPMStatusError(endpoint, resp.StatusCode, nil), err)
+		}
 		return nil, cubeAPMStatusError(endpoint, resp.StatusCode, body)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cubeapm: failed to read response body: %w", err)
 	}
 	return body, nil
 }
@@ -403,9 +411,17 @@ func cubeAPMPostForm(cfg integrations.CubeAPMConfig, endpoint string, form netur
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := readProviderBody(resp.Body)
 	if resp.StatusCode != http.StatusOK {
+		// The status error carries the useful advice (401/403); keep the read
+		// error too when the body could not be read.
+		if err != nil {
+			return nil, fmt.Errorf("%w; reading the response body failed: %w", cubeAPMStatusError(endpoint, resp.StatusCode, nil), err)
+		}
 		return nil, cubeAPMStatusError(endpoint, resp.StatusCode, body)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cubeapm: failed to read response body: %w", err)
 	}
 	return body, nil
 }

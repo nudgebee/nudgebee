@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"nudgebee/llm/common"
-	toolcore "nudgebee/llm/tools/core"
 
 	"github.com/samber/lo"
 )
@@ -128,15 +127,16 @@ func parsePromptObject(text string) (map[string]json.RawMessage, bool, error) {
 
 // agentToolNames lists the names an agent's tools may be written under in
 // tool_usage: each name as stored, plus the registered name it resolves to,
-// which is what the runtime keys tool_usage by. nil stays nil.
-func agentToolNames(accountId string, tools []string) []string {
+// which is what the runtime keys tool_usage by. nil stays nil. Inside a
+// transaction, pass a lookup from prefetchAccountTools.
+func agentToolNames(lookupTool toolLookup, tools []string) []string {
 	if tools == nil {
 		return nil
 	}
 	names := make([]string, 0, len(tools))
 	for _, tool := range tools {
 		names = append(names, tool)
-		if nbTool, ok := toolcore.GetNBTool(accountId, tool); ok {
+		if nbTool, ok := lookupTool(tool); ok {
 			names = append(names, nbTool.Name())
 		}
 	}

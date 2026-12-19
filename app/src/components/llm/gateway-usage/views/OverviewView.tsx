@@ -88,6 +88,17 @@ function overallToSeries(
   const fmt = granularity === 'hour' ? 'DD MMM HH:00' : 'DD MMM';
   const labels = sorted.map((r) => dayjs(r.bucket).format(fmt));
   const buckets = sorted.map((r) => r.bucket);
+  // Tokens stack input under output; the tooltip adds their Total row (#40390).
+  if (metric === 'tokens' && sorted.some((r) => r.input_tokens !== undefined)) {
+    return {
+      labels,
+      buckets,
+      series: [
+        { key: 'Input tokens', data: sorted.map((r) => r.input_tokens ?? 0) },
+        { key: 'Output tokens', data: sorted.map((r) => r.output_tokens ?? 0) },
+      ],
+    };
+  }
   const pick =
     metric === 'cost'
       ? (r: GatewayTimeSeriesRow) => r.cost_usd

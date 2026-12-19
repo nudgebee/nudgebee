@@ -9,6 +9,7 @@ import (
 	"nudgebee/services/common"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -54,9 +55,18 @@ func closeUnreportedInsightsQuery(table string) string {
 func tryProcessRule(ctx *security.RequestContext, rule InsightRule, accountIdAndTenantIds map[string]tenantAndProvider) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("Failed to process rule", "rule", rule.UniqueID, "recover", r)
+			// Logged through ctx (not the global logger) and returned as an error, so
+			// the run counts as failed: the cron outcome reads ctx's Error records.
+			ctx.GetLogger().Error("Failed to process rule", "rule", rule.UniqueID, "recover", r, "stack", string(debug.Stack()))
+			err = fmt.Errorf("insight rule %s panicked: %v", rule.UniqueID, r)
 		}
 	}()
+	return processRuleInto(ctx, rule, accountIdAndTenantIds, insightTable)
+}
+
+// processRuleInto runs one rule and writes its insights to table (insightTable in
+// production; tests pass a throwaway table).
+func processRuleInto(ctx *security.RequestContext, rule InsightRule, accountIdAndTenantIds map[string]tenantAndProvider, table string) error {
 
 	if len(rule.CloudProviders) > 0 {
 		//execute only applicable rules
@@ -81,16 +91,7 @@ func tryProcessRule(ctx *security.RequestContext, rule InsightRule, accountIdAnd
 		return err
 	}
 
-	// Runs last, on every exit including a failed or panicking run: whatever the
-	// rule did not report this time is closed. A rule that fails reports nothing,
-	// so its insights close, as they did when every run began by closing them all.
 	reportedAccounts := make([]string, 0, len(accountIdAndTenantIds))
-	defer func() {
-		ctx.GetLogger().Info(fmt.Sprintf("Closing insights no longer reported for %s", rule.UniqueID))
-		if _, closeErr := dbms.Db.Exec(closeUnreportedInsightsQuery(insightTable), rule.UniqueID, pq.Array(reportedAccounts)); closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
-	}()
 
 	executor, err := newRuleExecutor(ctx, rule)
 	if err != nil {
@@ -121,13 +122,20 @@ func tryProcessRule(ctx *security.RequestContext, rule InsightRule, accountIdAnd
 		if err != nil {
 			return fmt.Errorf("failed to serialize applications: %w", err)
 		}
-		_, err = dbms.Db.Exec(upsertInsightQuery(insightTable), accountIdAndTenantIds[insight.AccountID].tenant, insight.AccountID, sql.NullString{String: insight.ResourceID, Valid: (insight.ResourceID != "")}, insight.UniqueID, insight.Title, insight.Status, string(jsonRule), insight.Type, insight.Source, applicationsJSON, insight.Severity)
+		_, err = dbms.Db.Exec(upsertInsightQuery(table), accountIdAndTenantIds[insight.AccountID].tenant, insight.AccountID, sql.NullString{String: insight.ResourceID, Valid: (insight.ResourceID != "")}, insight.UniqueID, insight.Title, insight.Status, string(jsonRule), insight.Type, insight.Source, applicationsJSON, insight.Severity)
 		if err != nil {
 			return err
 		}
 		reportedAccounts = append(reportedAccounts, insight.AccountID)
 	}
 
+	// Only a run that completed closes what it did not report. A failed or
+	// panicking run reports nothing, and closing on it made every insight of the
+	// rule close and then reopen on the next good run.
+	ctx.GetLogger().Info(fmt.Sprintf("Closing insights no longer reported for %s", rule.UniqueID))
+	if _, err := dbms.Db.Exec(closeUnreportedInsightsQuery(table), rule.UniqueID, pq.Array(reportedAccounts)); err != nil {
+		return err
+	}
 	return nil
 }
 

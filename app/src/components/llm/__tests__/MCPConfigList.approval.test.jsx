@@ -5,7 +5,7 @@ import { isTenantAdmin } from '@lib/auth';
 
 jest.mock('@api1/integrations', () => ({
   __esModule: true,
-  default: { listIntegrations: jest.fn(), updateMcpWriteTools: jest.fn() },
+  default: { listIntegrations: jest.fn(), updateMcpApproval: jest.fn() },
 }));
 jest.mock('@api1/integrations/helpers', () => ({ parseIntegrationItem: (item) => item }));
 jest.mock('@lib/auth', () => ({ isTenantAdmin: jest.fn(), canManage: jest.fn(() => false) }));
@@ -14,7 +14,13 @@ jest.mock('@components/common/forms/McpWriteToolsField', () => {
   return {
     __esModule: true,
     parseToolNames: actual.parseToolNames,
-    default: ({ value, onChange }) => <input data-testid='write-tools-input' value={value} onChange={(e) => onChange(e.target.value)} />,
+    default: ({ value, onChange, onToolsLoaded }) => {
+      const React = jest.requireActual('react');
+      React.useEffect(() => {
+        onToolsLoaded?.(mockDiscoveredTools);
+      }, []);
+      return <input data-testid='write-tools-input' value={value} onChange={(e) => onChange(e.target.value)} />;
+    },
   };
 });
 jest.mock('@shared/tables/CustomTable', () => ({
@@ -37,6 +43,10 @@ jest.mock('@shared/tables/CustomTable', () => ({
   ),
 }));
 
+// The server's tools as the dialog lists them: create_issue is listed in
+// write_tools, search_issues is marked read-only, the other two are not.
+let mockDiscoveredTools = [];
+
 const server = {
   id: 'integration-1',
   name: 'jira',
@@ -47,10 +57,16 @@ const server = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockDiscoveredTools = [
+    { name: 'create_issue', readOnlyHint: false },
+    { name: 'search_issues', readOnlyHint: true },
+    { name: 'add_comment', readOnlyHint: false },
+    { name: 'transition_issue', readOnlyHint: false },
+  ];
   apiIntegrations.listIntegrations.mockResolvedValue({
     data: { data: { integrations_list: { rows: [server] }, integrations_aggregate: { rows: [{ count: 1 }] } } },
   });
-  apiIntegrations.updateMcpWriteTools.mockResolvedValue({ data: { data: { integrations_update_mcp_write_tools: { status: 'success' } } } });
+  apiIntegrations.updateMcpApproval.mockResolvedValue({ data: { data: { integrations_update_mcp_approval: { status: 'success' } } } });
 });
 
 // The MCP Servers view shows and sets which tools need approval (#40399).
@@ -80,6 +96,43 @@ describe('MCPConfigList tools that need approval', () => {
     fireEvent.change(screen.getByTestId('write-tools-input'), { target: { value: 'create_issue' } });
     fireEvent.click(screen.getByText('Save'));
 
-    await waitFor(() => expect(apiIntegrations.updateMcpWriteTools).toHaveBeenCalledWith('integration-1', 'create_issue'));
+    await waitFor(() => expect(apiIntegrations.updateMcpApproval).toHaveBeenCalledWith('integration-1', { writeTools: 'create_issue' }));
+  });
+});
+
+// Tools the server doesn't mark read-only ask on new servers; servers added
+// before that run them without asking until an admin turns it on (#43649).
+describe('MCPConfigList tools not marked read-only', () => {
+  it('tells an admin how many tools run without asking and turns asking on in one click', async () => {
+    isTenantAdmin.mockReturnValue(true);
+    render(<MCPConfigList />);
+
+    fireEvent.click(await screen.findByText('Manage'));
+
+    const note = await screen.findByTestId('mcp-approval-unmarked-note');
+    expect(note).toHaveTextContent("2 tools on this server aren't marked read-only by the server and run without asking.");
+    fireEvent.click(screen.getByText('Ask for them'));
+
+    await waitFor(() => expect(apiIntegrations.updateMcpApproval).toHaveBeenCalledWith('integration-1', { writeByDefault: true }));
+  });
+
+  it('shows no note once a server asks for them', async () => {
+    isTenantAdmin.mockReturnValue(true);
+    apiIntegrations.listIntegrations.mockResolvedValue({
+      data: {
+        data: {
+          integrations_list: {
+            rows: [{ ...server, integration_config_values: [...server.integration_config_values, { name: 'write_by_default', value: 'true' }] }],
+          },
+          integrations_aggregate: { rows: [{ count: 1 }] },
+        },
+      },
+    });
+    render(<MCPConfigList />);
+
+    expect(await screen.findByText('All but read-only + 2')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Manage'));
+    await screen.findByTestId('write-tools-input');
+    expect(screen.queryByTestId('mcp-approval-unmarked-note')).not.toBeInTheDocument();
   });
 });

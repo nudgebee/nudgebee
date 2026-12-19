@@ -148,7 +148,8 @@ func TestResumedFollowupTurnDispatchesQueuedMessage(t *testing.T) {
 	convID := uuid.New()
 	queued := &ConversationMessage{ID: uuid.New(), ConversationID: convID}
 	fake := &queueDrainFakeDao{
-		agent:        ConversationAgent{ID: uuid.New(), AccountID: accountID, MessageID: uuid.New(), AgentName: agentName, Status: AgentExecutionStatusWaiting},
+		agent: ConversationAgent{ID: uuid.New(), AccountID: accountID, ConversationID: convID, MessageID: uuid.New(), AgentName: agentName,
+			Status: AgentExecutionStatusWaiting},
 		conversation: Conversation{ID: convID},
 		queued:       queued,
 		status:       ConversationStatusWaiting,

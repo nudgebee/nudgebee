@@ -261,11 +261,10 @@ const apiIntegrations = {
       query['cloud_account_id'] = { _eq: data.cloudAccountId };
     }
     try {
-      // health (MCP verdicts, #40994) only for the callers that show it.
-      const listQuery = LIST_INTEGRATION.replaceAll('__WHERE__', gqlStringify(query)).replace(
-        '__HEALTH__',
-        data.withHealth ? '\n          health' : ''
-      );
+      // health (MCP verdicts, #40994) and integration_health (whether any
+      // integration last worked, #42309) only for the callers that show them.
+      const healthFields = (data.withHealth ? '\n          health' : '') + (data.withIntegrationHealth ? '\n          integration_health' : '');
+      const listQuery = LIST_INTEGRATION.replaceAll('__WHERE__', gqlStringify(query)).replace('__HEALTH__', healthFields);
       let response = await queryGraphQL(listQuery, 'ListIntegrations', {
         limit: data.limit || 10,
         offset: data.offset || 0,
@@ -632,19 +631,22 @@ const apiIntegrations = {
     }
   },
 
-  // Which of an MCP integration's tools ask for approval (#40399): the
-  // server's tool names, comma separated. Saves only this setting.
-  updateMcpWriteTools: async function (integrationId, writeTools) {
-    const UPDATE_MCP_WRITE_TOOLS = `
-    mutation UpdateMcpWriteTools($data: UpdateMCPWriteToolsRequest!) {
-      integrations_update_mcp_write_tools(request: $data) {
+  // An MCP integration's approval settings (#40399, #43649), saved without
+  // re-testing it: writeTools is the server's tool names that ask, comma
+  // separated; writeByDefault makes every tool it doesn't mark read-only ask
+  // too. A setting left undefined is not changed.
+  updateMcpApproval: async function (integrationId, { writeTools, writeByDefault }) {
+    const UPDATE_MCP_APPROVAL = `
+    mutation UpdateMcpApproval($data: UpdateMCPApprovalRequest!) {
+      integrations_update_mcp_approval(request: $data) {
         status
       }
     }
     `;
-    return queryGraphQL(UPDATE_MCP_WRITE_TOOLS, 'UpdateMcpWriteTools', {
-      data: { integration_id: integrationId, write_tools: writeTools },
-    });
+    const data = { integration_id: integrationId };
+    if (writeTools !== undefined) data.write_tools = writeTools;
+    if (writeByDefault !== undefined) data.write_by_default = writeByDefault;
+    return queryGraphQL(UPDATE_MCP_APPROVAL, 'UpdateMcpApproval', { data });
   },
 
   getWebhookIntegrationByWorkflowId: async function (workflowId) {

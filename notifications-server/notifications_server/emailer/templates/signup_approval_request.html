@@ -1,0 +1,80 @@
+{% extends "_base.html" %}
+
+{% block title %}Sign-up waiting for approval - {{ _brand_name }}{% endblock %}
+
+{% block content %}
+  {%- set _user_name    = user_name    | default("", true) -%}
+  {%- set _org_name     = org_name     | default("", true) -%}
+  {%- set _org_created  = org_name_to_create | default(_org_name, true) -%}
+  {%- set _email        = email        | default("", true) -%}
+  {%- set _requested_at = requested_at | default("", true) -%}
+
+  <!-- SUBJECT -->
+  <h1 class="subject-h" style="font-family:'DM Serif Display',Georgia,serif; font-size:26px; color:#0D1B2A; line-height:1.25; margin:0 0 28px; letter-spacing:-0.3px; font-weight:400;">
+  A new sign-up is waiting for approval
+  </h1>
+
+  <!-- BODY COPY -->
+  <p style="font-family:'DM Sans',Arial,sans-serif; font-size:15.5px; color:#3D3D3D; line-height:1.85; font-weight:300; margin:0 0 18px;">
+    Someone confirmed their email and wants to set up an organisation on {{ _brand_name }}. Nothing is created until you approve it.
+  </p>
+
+  <!-- DETAILS -->
+  <table style="border-collapse:collapse; border-spacing:0; border:0; width:100%; margin:0 0 28px; font-family:'DM Sans',Arial,sans-serif; font-size:14px; color:#3D3D3D;">
+    <tr style="height:0; font-size:0; line-height:0;">
+      <th style="padding:0; height:0; font-size:0; line-height:0; overflow:hidden;" scope="col">&nbsp;</th>
+      <th style="padding:0; height:0; font-size:0; line-height:0; overflow:hidden;" scope="col">&nbsp;</th>
+    </tr>
+    <tr>
+      <td style="padding:6px 12px 6px 0; color:#777777; width:130px; vertical-align:top;">Organisation</td>
+      <td style="padding:6px 0; color:#0D1B2A; font-weight:600;">{{ _org_created }}</td>
+    </tr>
+    {% if _org_name and _org_name != _org_created %}
+    <tr>
+      <td style="padding:6px 12px 6px 0; color:#777777; vertical-align:top;">Name they typed</td>
+      <td style="padding:6px 0; color:#0D1B2A;">{{ _org_name }}</td>
+    </tr>
+    {% endif %}
+    <tr>
+      <td style="padding:6px 12px 6px 0; color:#777777; vertical-align:top;">Name</td>
+      <td style="padding:6px 0; color:#0D1B2A;">{{ _user_name }}</td>
+    </tr>
+    <tr>
+      <td style="padding:6px 12px 6px 0; color:#777777; vertical-align:top;">Email</td>
+      <td style="padding:6px 0; color:#0D1B2A; word-break:break-all;">{{ _email }}</td>
+    </tr>
+    {% if _requested_at %}
+    <tr>
+      <td style="padding:6px 12px 6px 0; color:#777777; vertical-align:top;">Requested</td>
+      <td style="padding:6px 0; color:#0D1B2A;">{{ _requested_at }}</td>
+    </tr>
+    {% endif %}
+  </table>
+
+  <!-- CTA BUTTONS -->
+  <table style="border-collapse:collapse; border-spacing:0; border:0; margin:0 0 28px;">
+    <tr style="height:0; font-size:0; line-height:0;">
+      <th style="padding:0; height:0; font-size:0; line-height:0; overflow:hidden;" scope="col">&nbsp;</th>
+      <th style="padding:0; height:0; font-size:0; line-height:0; overflow:hidden;" scope="col">&nbsp;</th>
+    </tr>
+    <tr>
+      <td style="border-radius:6px; background-color:#2A3D5A;">
+        <a href="{{ approve_url }}" target="_blank" rel="noopener noreferrer"
+          style="font-family:'DM Sans',Arial,sans-serif; font-size:16px; font-weight:600; color:#FFFFFF; text-decoration:none; padding:12px 32px; display:inline-block; border-radius:6px;">
+          Approve
+        </a>
+      </td>
+      <td style="padding-left:12px;">
+        <a href="{{ reject_url }}" target="_blank" rel="noopener noreferrer"
+          style="font-family:'DM Sans',Arial,sans-serif; font-size:16px; font-weight:600; color:#B42318; text-decoration:none; padding:11px 31px; display:inline-block; border-radius:6px; border:1px solid #B42318;">
+          Reject
+        </a>
+      </td>
+    </tr>
+  </table>
+
+  <!-- FOOTNOTE -->
+  <p style="font-family:'DM Sans',Arial,sans-serif; font-size:13px; color:#999999; font-weight:300; margin:0 0 22px; line-height:1.65;">
+    Each button opens a page where you confirm the decision. Approving creates the organisation and emails the user that they can sign in; rejecting tells them it wasn't approved. The links work for 7 days; after that the user has to sign up again. Anyone holding this email can decide, so don't forward it.
+  </p>
+{% endblock %}

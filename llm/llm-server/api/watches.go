@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"nudgebee/llm/agents/core"
 	"nudgebee/llm/common"
 	"nudgebee/llm/security"
 	"nudgebee/llm/watch"
@@ -101,11 +102,21 @@ func handleWatchesApi(r *gin.Engine, tracer trace.Tracer, meter metric.Meter) {
 			return
 		}
 
-		watches, err := watchManagerFactory().ListByConversation(c.Request.Context(), tenantUUID, conversationUUID)
+		visible, err := core.ConversationVisibleTo(agentContext.GetSecurityContext(), request.ConversationID)
 		if err != nil {
 			logger.Error("api: list watches failed", "error", err)
 			actionError(c, 500, "api: failed to list watches")
 			return
+		}
+		// A hidden conversation lists as one with no watches.
+		var watches []watch.Watch
+		if visible {
+			watches, err = watchManagerFactory().ListByConversation(c.Request.Context(), tenantUUID, conversationUUID)
+			if err != nil {
+				logger.Error("api: list watches failed", "error", err)
+				actionError(c, 500, "api: failed to list watches")
+				return
+			}
 		}
 
 		// Per-account authorization. The action is granted to account_admin /

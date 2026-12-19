@@ -12,7 +12,7 @@ import toolcore "nudgebee/llm/tools/core"
 // conversation's account and is refused for a call about another account.
 func init() {
 	toolcore.DeclareAccountScope(toolcore.AccountScopeFollowsTarget,
-		"prometheus", "promql_query", "elastic_search_metrics", "splunk_enterprise_metrics", "sciencelogic_metrics",
+		"prometheus", "promql_query", "elastic_search_metrics", "splunk_enterprise_metrics", "sciencelogic_metrics", "solarwinds_metrics",
 		"aws_observability", "delegate_agent", "event_summary", "events", "fetch_logs_direct", "finops",
 		"clickhouse", "logs", "metrics", "mssql", "mysql", "nudgebee", "oracle", "postgres", "security",
 		"service_dependency_graph", "traces",
@@ -22,9 +22,8 @@ func init() {
 		"ask_clarification", "github", "gitlab", "prompt_refinement", "search_tools",
 		"tickets_v2", "visualizer", "websearch",
 	)
-	toolcore.DeclareOriginBound(toolcore.OriginBoundWrite,
-		"automation", "automation_builder", "remediation",
-	)
+	toolcore.DeclareOriginBound(toolcore.OriginBoundWrite, "remediation")
+	toolcore.DeclareOriginBound(toolcore.OriginBoundBuildsForTarget, "automation", "automation_builder")
 	// The Datadog agents' execute tools pick the target account's own Datadog
 	// integration (tools/tool_account_scopes.go).
 	toolcore.DeclareAccountScope(toolcore.AccountScopeFollowsTarget,
@@ -34,5 +33,5 @@ func init() {
 		"datadog_traces",
 	)
 	toolcore.DeclareOriginBound(toolcore.OriginBoundNotYetSupported,
-		"code_analyzer", "evidenceinsightstool", "server")
+		"code_analyzer", "server")
 }

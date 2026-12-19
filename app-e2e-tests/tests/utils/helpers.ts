@@ -43,22 +43,23 @@ export async function registerTourOverlayGuard(page: Page): Promise<void> {
 /**
  * Register a page-wide auto-dismiss for the "Welcome to <brand>" first-login
  * tour dialog (TourWelcomeDialog). Hooks Playwright's page.addLocatorHandler so
- * the tour is snoozed automatically WHENEVER it pops up — the tour re-appears on
- * route changes even after being snoozed, and its modal overlay intercepts
- * pointer events on whatever is behind it (e.g. the automation listing's row
- * menus). Register once per page, before login; it stays active for the page's
- * lifetime and is safe when the tour never shows. Idempotent per page, so
- * repeated calls (retries, multiple logins) never stack duplicate handlers.
+ * the tour is declined automatically WHENEVER it pops up — each section offers
+ * its own card on first visit, so a fresh one still appears on route changes,
+ * and its modal overlay intercepts pointer events on whatever is behind it (e.g.
+ * the automation listing's row menus). Register once per page, before login; it
+ * stays active for the page's lifetime and is safe when the tour never shows.
+ * Idempotent per page, so repeated calls (retries, multiple logins) never stack
+ * duplicate handlers.
  */
 export async function registerWelcomeTourAutoDismiss(page: Page): Promise<void> {
   if (pagesWithTourHandler.has(page)) return;
   pagesWithTourHandler.add(page);
 
-  const snoozeBtn = page.locator("#tour-welcome-snooze");
+  const skipBtn = page.locator("#tour-welcome-skip");
 
-  // Returns true once the tour dialog is gone (Snooze button detached/hidden).
+  // Returns true once the tour dialog is gone ("Skip" button detached/hidden).
   const dialogDismissed = () =>
-    snoozeBtn
+    skipBtn
       .waitFor({ state: "hidden", timeout: 2500 })
       .then(() => true)
       .catch(() => false);
@@ -70,10 +71,10 @@ export async function registerWelcomeTourAutoDismiss(page: Page): Promise<void> 
   const domClick = () =>
     page
       .evaluate(() => {
-        const snooze = document.querySelector<HTMLElement>("#tour-welcome-snooze");
-        if (snooze) {
-          snooze.click();
-          return "Snooze";
+        const skip = document.querySelector<HTMLElement>("#tour-welcome-skip");
+        if (skip) {
+          skip.click();
+          return "Skip";
         }
         const close = document.querySelector<HTMLElement>("#close-modal-btn");
         if (close) {
@@ -84,14 +85,14 @@ export async function registerWelcomeTourAutoDismiss(page: Page): Promise<void> 
       })
       .catch(() => null);
 
-  await page.addLocatorHandler(snoozeBtn, async () => {
+  await page.addLocatorHandler(skipBtn, async () => {
     // The dialog (DS Modal) runs a ~480ms pop-up keyframe plus a height transition
-    // that re-fires when tenant branding resolves async, so the Snooze button keeps
-    // repositioning and Playwright clicks time out fighting the animation. The tour
-    // can also re-mount on route changes. Strategy per attempt, most-reliable-first:
+    // that re-fires when tenant branding resolves async, so the "Skip" button
+    // keeps repositioning and Playwright clicks time out fighting the animation. The
+    // tour can also re-mount on route changes. Strategy per attempt, most-reliable-first:
     //   1. DOM-level click (domClick) — immune to animation/overlay/hit-testing.
-    //   2. dispatchEvent on Snooze — synthetic React onClick, no stability wait.
-    //   3. force click on Snooze — bypasses actionability if the event didn't land.
+    //   2. dispatchEvent on "Skip" — synthetic React onClick, no stability wait.
+    //   3. force click on "Skip" — bypasses actionability if the event didn't land.
     //   4. Escape key — closes the DS Modal via its own keydown handler.
     for (let attempt = 1; attempt <= 6; attempt++) {
       const domTarget = await domClick();
@@ -101,9 +102,9 @@ export async function registerWelcomeTourAutoDismiss(page: Page): Promise<void> 
       }
 
       try {
-        await snoozeBtn.dispatchEvent("click", {}, { timeout: 3000 });
+        await skipBtn.dispatchEvent("click", {}, { timeout: 3000 });
         if (await dialogDismissed()) {
-          console.log("Auto-dismissed Welcome tour popup via Snooze");
+          console.log("Auto-dismissed Welcome tour popup via Skip");
           return;
         }
       } catch {
@@ -111,9 +112,9 @@ export async function registerWelcomeTourAutoDismiss(page: Page): Promise<void> 
       }
 
       try {
-        await snoozeBtn.click({ timeout: 3000, force: true });
+        await skipBtn.click({ timeout: 3000, force: true });
         if (await dialogDismissed()) {
-          console.log("Auto-dismissed Welcome tour popup via Snooze (force click)");
+          console.log("Auto-dismissed Welcome tour popup via Skip (force click)");
           return;
         }
       } catch {
@@ -137,8 +138,8 @@ export async function registerWelcomeTourAutoDismiss(page: Page): Promise<void> 
     // and re-hides the fresh overlay as needed.
     const neutralized = await page
       .evaluate(() => {
-        const snooze = document.querySelector("#tour-welcome-snooze");
-        const root = snooze?.closest<HTMLElement>(".MuiModal-root, .MuiDialog-root, [role='presentation']");
+        const skip = document.querySelector("#tour-welcome-skip");
+        const root = skip?.closest<HTMLElement>(".MuiModal-root, .MuiDialog-root, [role='presentation']");
         if (root) {
           root.style.display = "none";
           return true;

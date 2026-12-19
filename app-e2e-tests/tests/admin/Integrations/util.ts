@@ -11,16 +11,20 @@ export function getGcpServiceAccountKey(): string {
     throw new Error("GCP_SERVICE_ACCOUNT_KEY is not set — add it to the E2E_DEV_ENV/E2E_TEST_ENV secret");
   }
 
-  const decoded = Buffer.from(raw, "base64").toString("utf8");
+  // A key joined onto one line as plain JSON (local .env) is as good as base64 (CI secret): parse it as is first, then fall back to base64.
   let parsed: Record<string, unknown>;
   try {
-    parsed = JSON.parse(decoded);
+    parsed = JSON.parse(raw);
   } catch {
-    throw new Error(
-      "GCP_SERVICE_ACCOUNT_KEY is not valid base64-encoded JSON. Store the service-account key JSON " +
-        "as base64 (e.g. `base64 -w 0 key.json`) in the E2E_DEV_ENV/E2E_TEST_ENV secret — a raw multi-line " +
-        "value gets truncated when the workflow exports .env.dev into $GITHUB_ENV line by line.",
-    );
+    try {
+      parsed = JSON.parse(Buffer.from(raw, "base64").toString("utf8"));
+    } catch {
+      throw new Error(
+        "GCP_SERVICE_ACCOUNT_KEY is neither one-line JSON nor base64-encoded JSON. Store the service-account key JSON " +
+          "on one line, or as base64 (e.g. `base64 -w 0 key.json`), in the E2E_DEV_ENV/E2E_TEST_ENV secret — a raw multi-line " +
+          "value gets truncated when the workflow exports .env.dev into $GITHUB_ENV line by line.",
+      );
+    }
   }
 
   if (parsed.type !== "service_account" || !parsed.project_id || !parsed.private_key || !parsed.client_email) {
@@ -139,6 +143,11 @@ export async function selectAccountFromDropdown(
   dropdown: Locator,
   accountName: string,
 ): Promise<void> {
+  // The account field sits low in the form, so on the 720px test window the panel
+  // opens at the bottom edge and a group opened inside it grows downward, out of
+  // view, inside a panel that clips its overflow — Playwright then cannot scroll the
+  // option into reach. Lift the trigger to the top of the form before opening.
+  await dropdown.evaluate((el) => el.scrollIntoView({ block: "start" }));
   await dropdown.click();
   const panel = page.locator(".MuiPopover-paper").last();
   await expect(panel).toBeVisible({ timeout: 10000 });
@@ -178,7 +187,9 @@ export async function selectAccountFromDropdown(
   }
 
   await expect(option).toBeVisible({ timeout: 10000 });
-  await option.click();
+  // On some runner screens the expanded list reaches past the window, where Playwright refuses the click ("outside of the viewport"); the option also takes a plain click event, which picks the same account.
+  await option.click({ timeout: 2000 }).catch(() => option.dispatchEvent("click"));
+  await expect(option).toHaveAttribute("aria-selected", "true");
   await dropdown.press("Escape");
 }
 
@@ -378,6 +389,45 @@ export async function isIntegrationPresent(
   const hit = await isRowVisible(page, configName);
   console.log(`${serviceName} integration "${configName}" present: ${hit}`);
   return hit;
+}
+
+// For an integration an account can hold only one of (Confluence): the config already on `accountName`, whatever it is called. Call it on the list isIntegrationPresent just filtered; the caller adopts the returned name so delete, add, edit and disable act on the real row instead of tripping over a name the account never had.
+export async function findConfigNameOnAccount(
+  page: Page,
+  { serviceName, accountName }: { serviceName: string; accountName: string },
+): Promise<string | null> {
+  await filterListByName(page, "");
+  // configRow matches any cell holding exactly the text, so the Account column finds the row as well as the Name column does.
+  const row = configRow(page, accountName);
+  // An account with no integration yet is the normal case, so a missing row must come back as null, not throw.
+  const found = await row
+    .waitFor({ state: "visible", timeout: 8000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!found) {
+    console.log(`${serviceName}: the account has no integration yet`);
+    return null;
+  }
+  const name = (await row.locator("td").first().innerText({ timeout: 5000 })).trim();
+  console.log(`${serviceName}: the account already has an integration, adopting its name`);
+  return name;
+}
+
+// A tolerated "already exists" can turn a save into a silent no-op, so after an Add the integration must be on the list: under its own name, or as the one this account is allowed to hold.
+export async function expectIntegrationStored(
+  page: Page,
+  {
+    openList,
+    configName,
+    serviceName,
+    statusFilterId,
+    accountName,
+  }: { openList: () => Promise<void>; configName: string; serviceName: string; statusFilterId: string; accountName: string },
+): Promise<void> {
+  const present = await isIntegrationPresent(page, { openList, configName, serviceName, statusFilterId });
+  if (present) return;
+  const onAccount = await findConfigNameOnAccount(page, { serviceName, accountName });
+  expect(onAccount, `${serviceName}: the Add finished but the integration is not on the list, so nothing was stored`).not.toBeNull();
 }
 
 /**
@@ -736,184 +786,5 @@ export async function saveAndHandleAlreadyExists(
     },
     { testName, operationNames: inlineError ? [] : operationNames, ignoreErrorMessages },
   );
-}
-
-/**
- * Ensures `accountName` has Loki set as its default log provider, turning it on
- * if needed. Loki's Observability card opens a dedicated page
- * (/accounts/account-form?cloudProvider=loki — AccountCard.handleClick in
- * integration.jsx) listing every linked account with a per-account Logs/Traces/
- * Metrics Switch (IntegrationDynamicFormModal's agentAccountProviders block,
- * handleAgentProviderToggle) — there is no separate Save; each toggle saves itself.
- *
- * Returns a `restore()` that puts the switch back to what it was before this
- * call, so a test that turns Loki on for itself doesn't leave that change behind
- * for every other account/test that reads "the default log provider" afterward.
- * Callers should invoke `restore()` in a `finally`/`test.afterAll` so it still
- * runs when the rest of the test fails partway through.
- */
-interface LokiLogsSwitch {
-  // The native <input type="checkbox"> — for reading .isChecked() only. MUI's
-  // Switch renders this visually hidden (opacity 0) under a styled track, which
-  // a live run proved directly: the accessibility snapshot at the moment of
-  // timeout showed checkbox "Enabled" [checked] sitting right there, but
-  // waitFor({state:"visible"}) on it never resolved — the note in a11y trees
-  // is unaffected by CSS opacity, Playwright's actionability check is not.
-  checkbox: Locator;
-  // The FormControlLabel wrapper around the switch AND its Enabled/Disabled
-  // text (rendered with cursor:pointer) — this is what's actually visible and
-  // clickable, and clicking anywhere in it toggles the switch it wraps.
-  clickTarget: Locator;
-}
-
-// Navigates fresh from wherever `page` currently is to accountName's "Default
-// Log Provider" checkbox inside the "Edit Loki Account" dialog, leaving the
-// dialog OPEN — callers read/toggle the checkbox, then close it themselves.
-// Split out so restore() can call this again on its own: the dialog is closed
-// after the initial check (see below), so its checkbox locator goes stale the
-// moment that happens, and by the time restore() runs the page may be
-// anywhere else in the test — it cannot assume the dialog is still open, or
-// even that it's still on this page at all.
-async function openLokiAccountLogsSwitch(page: Page, accountName: string): Promise<LokiLogsSwitch> {
-  const locators = await loginAndGoToIntegrations(page);
-  await locators.observabilityTab.waitFor({ state: "visible", timeout: 15000 });
-  await locators.observabilityTab.click();
-
-  await locators.lokiSectionCard.waitFor({ state: "visible", timeout: 15000 });
-  await locators.lokiSectionCard.click();
-  await page.waitForURL(/cloudProvider=loki/i, { timeout: 20000 });
-  // The URL commits before the account-form page's own data has loaded — a
-  // live run timed out here once with the page still showing this loader and
-  // no table at all yet. Same alt-text loader LoginPage.waitForLoaderToDisappear
-  // waits on; a generous timeout since this list has its own fetch to finish.
-  await page.getByAltText("Loading...").waitFor({ state: "hidden", timeout: 60000 }).catch(() => {});
-
-  // Confirmed against a live run: this lands on a TABLE of Loki config entries,
-  // not directly on a per-account toggle form. Loki can have more than one entry
-  // here — e.g. a direct "loki saas" connection alongside the K8s-collector-
-  // managed "loki" agent one, each its own row with its own Account column. K8s
-  // cluster logs come from the agent entry: exact Name "loki" (not "loki saas"),
-  // Account column listing accountName among a comma-separated list of clusters.
-  const row = page
-    .locator("tbody tr")
-    .filter({ has: page.getByRole("cell", { name: "loki", exact: true }) })
-    .filter({ hasText: accountName })
-    .first();
-  await row.waitFor({ state: "visible", timeout: 20000 });
-
-  // Edit opens "Edit Loki Account" (IntegrationDynamicFormModal's agent-account
-  // view) — one block per linked account, each showing the account name then a
-  // "Default Log Provider" field (confirmed against a live run — NOT the
-  // generic "Logs" label the source's providerKeyLabels map suggested) next to
-  // its Enabled/Disabled checkbox. clickRowMenuItem is the already-proven
-  // row-menu helper every other integration flow in this file uses.
-  const dialog = page.getByRole("dialog", { name: "Edit Loki Account" });
-  await clickRowMenuItem(page, row, "Edit");
-  await dialog.waitFor({ state: "visible", timeout: 15000 });
-
-  // The account name renders inside a Typography (a <p>, not a <div>) that is
-  // the FIRST child of its per-account <Box> — and that Box also holds the
-  // Default Log Provider row, so the Box's own full text is the name plus that
-  // row's label and Enabled/Disabled state concatenated together, not the name
-  // alone. Matching a <div> whose ENTIRE text is exactly the account name would
-  // therefore never hit — go to the exact-text leaf itself, then its direct
-  // parent (the Box), which is the same "leaf text -> immediate container"
-  // approach KnowledgeBaseLocators.getKBCardByName already relies on elsewhere
-  // in this suite, just via a direct parent instead of an ancestor filter.
-  //
-  // Scoped to `dialog`, NOT page-wide: the background list table (still in the
-  // DOM under the modal overlay) can carry its own exact-text "k8s-dev" cell —
-  // e.g. a "loki saas" row for the same account — and a MUI Dialog portals to
-  // the end of <body>, so an unscoped page-wide search can resolve .first() to
-  // that background cell instead of the dialog's own row. A live run hit
-  // exactly this: the checkbox lookup timed out because accountRow had silently
-  // resolved to the table cell's ancestor, which holds no "Default Log
-  // Provider" block at all.
-  const accountNameEl = dialog.getByText(accountName, { exact: true }).first();
-  await accountNameEl.waitFor({ state: "visible", timeout: 20000 });
-  const accountRow = accountNameEl.locator("xpath=..");
-
-  // accountRow (accountName's direct parent) holds exactly one "Default Log
-  // Provider" field for this integration type, so there is no need to first
-  // isolate that field's own wrapper the way earlier attempts did via
-  // `.locator("div").filter(...)` — repeated live-run failures traced back to
-  // that div-tag assumption: the accessibility snapshot used to confirm this
-  // structure reports every non-semantic wrapper as "generic" regardless of
-  // its real HTML tag, so a bare `.locator("div")` CSS-tag selector had no
-  // guarantee of ever matching it. Querying accountRow directly by role/text
-  // sidesteps the tag guess entirely and is scoped tightly enough on its own
-  // (one account's block only, confirmed by the accountNameEl parent above).
-  const stateLabel = accountRow.getByText(/^(Enabled|Disabled)$/, { exact: true }).first();
-  const clickTarget = stateLabel.locator("xpath=..");
-  // Role-based, not a raw input[type=checkbox] CSS guess: a live run's
-  // accessibility snapshot confirmed role=checkbox directly (`checkbox
-  // "Enabled" [checked]`), and getByRole matches on that semantic regardless
-  // of whether the underlying markup is a native <input> or an ARIA-only
-  // custom element — an attribute selector would only match the former.
-  const checkbox = accountRow.getByRole("checkbox").first();
-  await checkbox.waitFor({ state: "attached", timeout: 15000 });
-  await clickTarget.waitFor({ state: "visible", timeout: 15000 });
-
-  return { checkbox, clickTarget };
-}
-
-async function closeEditLokiAccountDialog(page: Page): Promise<void> {
-  const dialog = page.getByRole("dialog", { name: "Edit Loki Account" });
-  // Done only closes the dialog — handleAgentProviderToggle already saved
-  // each toggle itself — but left open it would sit over the page and
-  // intercept every click the caller makes right after this returns.
-  await dialog.getByRole("button", { name: "Done" }).click();
-  await dialog.waitFor({ state: "hidden", timeout: 10000 });
-}
-
-export async function ensureLokiDefaultLogProvider(
-  page: Page,
-  { accountName }: { accountName: string },
-): Promise<{ wasAlreadyDefault: boolean; restore: () => Promise<void> }> {
-  const logsSwitch = await openLokiAccountLogsSwitch(page, accountName);
-  let wasAlreadyDefault = false;
-  try {
-    wasAlreadyDefault = await logsSwitch.checkbox.isChecked();
-
-    if (!wasAlreadyDefault) {
-      await logsSwitch.clickTarget.click();
-      await expect(logsSwitch.checkbox).toBeChecked({ timeout: 15000 });
-      console.log(`Turned Loki ON as the default log provider for "${accountName}"`);
-    } else {
-      console.log(`Loki was already the default log provider for "${accountName}"`);
-    }
-  } finally {
-    // Runs even if the checkbox read or the click above threw, so a failed
-    // setup never leaves this dialog open over whatever the test does next.
-    await closeEditLokiAccountDialog(page);
-  }
-
-  const restore = async (): Promise<void> => {
-    if (wasAlreadyDefault) return; // nothing to undo — it was already on before us
-    try {
-      // The dialog closed above, so its checkbox locator is stale — this must
-      // navigate to it again from whatever page the test finished on, not reuse it.
-      const freshSwitch = await openLokiAccountLogsSwitch(page, accountName);
-      const stillChecked = await freshSwitch.checkbox.isChecked().catch(() => null);
-      if (stillChecked === false) {
-        console.log(`Loki default-log-provider switch for "${accountName}" was already back off`);
-      } else {
-        // Log what actually happened, not what was attempted, then let the
-        // failure propagate — a swallowed error here just relocates the
-        // exact "nobody notices" bug this restore exists to prevent.
-        await freshSwitch.clickTarget.click().then(
-          () => console.log(`Restored Loki default-log-provider switch to OFF for "${accountName}"`),
-          (err) => {
-            console.log(`Failed to restore Loki default-log-provider switch to OFF for "${accountName}": ${err}`);
-            throw err;
-          }
-        );
-      }
-    } finally {
-      await closeEditLokiAccountDialog(page).catch(() => {});
-    }
-  };
-
-  return { wasAlreadyDefault, restore };
 }
 

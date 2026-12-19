@@ -7,12 +7,14 @@ response; these tests pin that the normalised response still arrives downstream 
 shape and with the failure behaviour those consumers were written against.
 """
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from server.metrics.api_server_metrics import AgentNotConnectedError, ApiServerMetricsError
 from server.metrics.prometheus_metrics import fetch_metrics
 
 QUERY = "kube_replicaset_status_replicas{ __CLUSTER__ }"
@@ -110,9 +112,25 @@ class TestFailureBehaviourUnchanged:
             _fetch(_response(error="bad query"))
 
     def test_query_error_is_swallowed_when_raw(self):
-        # raw callers have always taken [] over an exception; the rightsizing loaders
-        # rely on it.
+        # raw callers have always taken [] over an exception.
         assert _fetch(_response(error="bad query"), raw=True) == []
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            _response(error="bad query"),
+            _response(status=500, text=json.dumps({"message": "boom"})),
+            _response(status=503, text=json.dumps({"message": "agent not connected"})),
+        ],
+        ids=["query error", "transport failure", "no agent"],
+    )
+    def test_a_strict_caller_sees_a_failed_read(self, response):
+        with pytest.raises(ValueError, match="Fetch metrics failed"):
+            _fetch(response, raw=True, strict=True)
+
+    @pytest.mark.parametrize("instant", [False, True], ids=["range", "instant"])
+    def test_a_strict_caller_still_gets_the_series_when_the_read_works(self, instant):
+        assert _fetch(_response(_series_payload()), raw=True, strict=True, instant=instant) != []
 
     def test_transport_failure_raises_when_not_raw(self):
         response = _response(status=500, text=json.dumps({"message": "boom"}))
@@ -163,18 +181,27 @@ class TestHPAFailsLoudly:
                 hpa.fetch_metrics(["up"])
 
 
+def _in_loop(fn):
+    """Run fn inside an event loop: the semaphores are per loop, as each scan runs in its own."""
+
+    async def run():
+        return fn()
+
+    return asyncio.run(run())
+
+
 class TestConcurrencySemaphore:
     def test_distinct_limits_get_distinct_semaphores(self):
         import server.recommendation.vertical_rightsizing.services.metrics_prometheus_service as svc
 
         svc._metrics_semaphores.clear()
-        assert svc._get_relay_semaphore(10) is not svc._get_relay_semaphore(3)
+        assert _in_loop(lambda: svc._get_relay_semaphore(10) is not svc._get_relay_semaphore(3))
 
     def test_same_limit_is_reused(self):
         import server.recommendation.vertical_rightsizing.services.metrics_prometheus_service as svc
 
         svc._metrics_semaphores.clear()
-        assert svc._get_relay_semaphore(7) is svc._get_relay_semaphore(7)
+        assert _in_loop(lambda: svc._get_relay_semaphore(7) is svc._get_relay_semaphore(7))
 
 
 class TestTenantResolution:
@@ -209,8 +236,8 @@ class TestConcurrencyClamp:
         import server.recommendation.vertical_rightsizing.services.metrics_prometheus_service as svc
 
         svc._metrics_semaphores.clear()
-        assert svc._get_relay_semaphore(0)._value == 1
-        assert svc._get_relay_semaphore(-5)._value == 1
+        assert _in_loop(lambda: svc._get_relay_semaphore(0)._value) == 1
+        assert _in_loop(lambda: svc._get_relay_semaphore(-5)._value) == 1
 
 
 class TestConnectRetryPolicy:
@@ -291,3 +318,40 @@ class TestOutageStaysLoud:
                     account_id="acct-1",
                     tenant_id="tenant-1",
                 )
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            ApiServerMetricsError("api-server said 500", 500),
+            AgentNotConnectedError("agent not connected", 503),
+        ],
+        ids=["read failed", "no agent"],
+    )
+    def test_cluster_rightsizing_sizes_from_current_allocation_when_the_read_fails(self, failure):
+        # Left empty, this query comes back as an hourly grid of zeros and the cluster is
+        # sized for pods that request nothing.
+        from server.recommendation.cluster_rightsizing_recommendation import ClusterRightSizingRecommendation
+
+        recommendation = ClusterRightSizingRecommendation.__new__(ClusterRightSizingRecommendation)
+        recommendation.account_id = "acct-1"
+        recommendation.tenant_id = "tenant-1"
+        calculate = MagicMock(return_value=[])
+        with patch("server.metrics.prometheus_metrics.get_prediction_duration", return_value=1), patch(
+            "server.metrics.prometheus_metrics.get_prediction_time_range", return_value="1h"
+        ), patch(
+            "server.metrics.prometheus_metrics._entries_for",
+            side_effect=failure,
+        ), patch.multiple(
+            ClusterRightSizingRecommendation,
+            get_cloud_provider=MagicMock(return_value="aws"),
+            get_cloud_region=MagicMock(return_value="us-east-1"),
+            load_pricing_data=MagicMock(return_value=[]),
+            get_current_pod_allocation=MagicMock(return_value=(4, 8)),
+            get_demonset_allocations=MagicMock(return_value=(0, 0)),
+            get_current_node_allocation=MagicMock(return_value=[]),
+            _calculate_recommendations=calculate,
+        ):
+            recommendation.generate_recommendation(MagicMock(graviton=False))
+
+        _instances, memory, cpu = calculate.call_args.args[:3]
+        assert (cpu, memory) == (4, 8)

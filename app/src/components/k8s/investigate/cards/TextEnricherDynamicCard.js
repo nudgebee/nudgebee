@@ -2,6 +2,7 @@
 import CubeIcon from '@assets/kubernetes/cube-icon.svg';
 import MarkDowns from '@shared/viewers/MarkDowns';
 import { Box } from '@mui/material';
+import { isAuthoredEvidence } from './authoredEvidence';
 
 class TextEnricherDynamicCard {
   constructor(data, index) {
@@ -17,7 +18,7 @@ class TextEnricherDynamicCard {
     this.sourceWorkflow = data?.additional_info?.source_workflow;
     // Running one step on its own leaves no run to link to, so the header falls
     // back to saying an automation wrote this.
-    this.authoredByAutomation = data?.additional_info?.actual_action_name === 'workflow_evidence';
+    this.authoredByAutomation = isAuthoredEvidence(data);
   }
 
   async canRenderContent() {

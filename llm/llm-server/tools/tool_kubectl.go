@@ -176,7 +176,7 @@ func (m KubectlExecuteTool) ToolPrompt() []string {
 		"**RBAC safety:** If a command returns Forbidden / 403, report the missing permission as a finding. NEVER modify RBAC or ServiceAccount bindings to grant yourself access.",
 		"**Output-scale gotchas:** AVOID `-o json` / `-o yaml` on `-A` / `--all-namespaces` without filters — output can saturate context and time out. Prefer default output, `-o wide`, or `-o custom-columns=...` for broad checks. For counting, use `--no-headers` (with `| wc -l`) so the header row isn't counted.",
 		"**Field selectors > client-side filtering:** `--field-selector=status.phase=Running`, `--selector=app=xxx` at the API is faster than piping to grep.",
-		"**Log discipline:** For `kubectl logs`, pipe through `grep`, `tail`, or `head` when volume is large and you already know what you're looking for. For a specific, already-identified resource's first read — especially one that looks healthy at the Kubernetes level — read it unfiltered (`--all-containers=true --prefix=true` plus `--tail`/`--since`); a keyword filter can only surface what you already expect, and a quietly-failing component often logs its real cause at a severity the filter excludes. If a container's logs appear empty, consider `--previous` (last crash) or `-c <container>` for multi-container pods. If `kubectl get pods` shows more than one pod for the same workload (a rollout in progress — one `Terminating`, one freshly `Running`), a near-empty log from the new pod does not mean 'no errors' — check the older/terminating pod's logs too, since it may hold the actual incident history that hasn't had time to reproduce yet on the replacement.",
+		"**Log discipline:** Bound a `kubectl logs` read by time (`--since`) and summarize that whole window (`grep … | wc -l`, `sort | uniq -c`, or a search for the failure); a keyword search finds only what you expect, so when the cause is unknown read the window's lines too, since a quietly failing component often logs its cause without an error-shaped word. `--tail N` alone shows only the newest N lines, so it is a live look, not a check of a window. If a container's logs appear empty, consider `--previous` (last crash) or `-c <container>` for multi-container pods. If `kubectl get pods` shows more than one pod for the same workload (a rollout in progress — one `Terminating`, one freshly `Running`), a near-empty log from the new pod does not mean 'no errors' — check the older/terminating pod's logs too, since it may hold the actual incident history that hasn't had time to reproduce yet on the replacement.",
 		"**Quoting:** Always quote complex arguments with special characters — `-o custom-columns=...`, `-o jsonpath=...`, `-l`, `--field-selector`, patterns with `[`, `(`, `?`, `@`, `*`. Example: `kubectl get pods -A -o 'custom-columns=NAME:.metadata.name,NAMESPACE:.metadata.namespace'`.",
 	}
 }
@@ -919,23 +919,15 @@ func (m KubectlExecuteTool) Description() string {
 
 		**Log Commands — IMPORTANT:**
 
-		When fetching logs, ALWAYS use --tail or --since to limit output. Unfiltered logs can return hundreds of thousands of lines and overwhelm the response.
-		Combine --tail with grep/head/tail pipes ONLY when you already know what you're looking for (a known error string, a specific request id) or the volume genuinely needs it. When checking a specific, already-identified resource's logs for the first time — especially one that shows no restarts, no warning events, or otherwise looks healthy — read it unfiltered first: a keyword filter can only show you what you already expect, and a component that is failing quietly often logs the actual cause at INFO or without any error-shaped word at all. --tail/--since already bounds the volume; a filter on top of that is an extra, optional narrowing, not a required one.
+		Bound a log read by time with --since=<duration> (default --since=24h for an investigation with no time cue) and summarize that whole window: count, group, or search it. --tail=N returns only the newest N lines wherever they land in time, so use it only for a live look at what a pod is emitting now, never to judge whether a window was healthy.
 
-		**Flag choice — --tail vs --since:** for a live snapshot of what a pod is emitting *right now*, use --tail. For any investigation over a *time window* (including "were there issues", "is X healthy", "what happened", "diagnose" — any historical question, even without an explicit clock time), use --since=<duration> — --tail=N returns only the last N lines wherever they land in time, so a bounded past incident that stopped logging becomes invisible under --tail. Default --since=24h for investigation queries with no time cue.
+		**Timestamps:** modern apps emit structured logs (JSON/klog/logfmt) with their own timestamp field — extract the incident window from those, not from a --timestamps prefix. Only add --timestamps as a fallback when the app's output is unstructured and carries no embedded time of its own.
 
-		**Timestamps:** modern apps emit structured logs (JSON/klog/logfmt) with their own timestamp field — extract the incident window from those, not from a --timestamps prefix. Only add --timestamps as a fallback when the app's output is unstructured and carries no embedded time of its own; mixing kubectl's ingestion prefix with an app-emitted timestamp on the same line is a common source of wrong-time answers.
-
-		* 'kubectl logs <pod> -n <namespace> --since=24h | grep -i -E "(error|refused|timeout|reset|panic|OOM)"' — investigation over a bounded historical window (extract incident time from the app's own embedded timestamps in the matches)
-		* 'kubectl logs <pod> -n <namespace> --since=1h | grep -i error' — recent logs with error filter
-		* 'kubectl logs <pod> -n <namespace> --since=6h | grep -i -E "(connection|timeout|retry)" | head -50' — indirect failure signals over a widened window
-		* 'kubectl logs <pod> -n <namespace> --since=24h --timestamps | grep -i failure' — FALLBACK: use --timestamps only when the app's own logs carry no embedded time
-		* 'kubectl logs <pod> -n <namespace> --tail 200' — live snapshot only, NOT for historical investigation
-		* 'kubectl logs <pod> -n <namespace> --all-containers=true --prefix=true --tail 200' — read a specific, already-identified pod in full, no keyword filter: use this when you don't yet know what the evidence will look like, e.g. checking a suspected dependency that shows no restarts/warnings at the Kubernetes level. --all-containers=true covers every container in one call instead of guessing which one matters, and --prefix=true labels each line with its source container so multi-container output isn't ambiguous.
-		* 'kubectl logs <pod> -n <namespace> --tail 500 | grep -i -E "(error|exception|fatal|panic|fail|warn)"' — filter recent output once you know the failure is error-shaped
-		* 'kubectl logs <pod> -n <namespace> --tail 500 | grep -i -B2 -A2 error' — errors with surrounding context
-		* 'kubectl logs <pod> -n <namespace> --tail 500 | awk "/error|exception/,/^$/"' — extract error blocks
-		* 'kubectl logs <pod> -n <namespace> -p --tail 200' — previous container logs (crash loops)
+		* 'kubectl logs <pod> -n <namespace> --since=1h | grep -i error | wc -l' — how many error lines the last hour holds
+		* 'kubectl logs <pod> -n <namespace> --since=24h | grep -i -E "(error|refused|timeout|reset|panic|OOM)"' — failure lines over a historical window
+		* 'kubectl logs <pod> -n <namespace> --all-containers=true --prefix=true --since=30m' — every container of a pod over the window, each line labeled with its container
+		* 'kubectl logs <pod> -n <namespace> -p --tail 200' — previous container's last lines (crash loops)
+		* 'kubectl logs <pod> -n <namespace> --tail 50' — live look at the newest lines only
 
 		**Important Notes:**
 
@@ -1741,14 +1733,14 @@ func ValidateKubectlReadOnly(command string) error {
 	if !ok || len(words) < 2 {
 		return errors.New("kubectl: not a single kubectl command")
 	}
-	verb := words[1]
+	verb, rest, ok := kubectlVerbAndArgs(words[1:])
 	switch {
-	case strings.HasPrefix(verb, "-"):
-		return errors.New("kubectl: put the verb first (kubectl get ..., not kubectl -n x get ...)")
+	case !ok:
+		return errors.New("kubectl: put a valid verb first (e.g., kubectl get ...)")
 	case strictKubectlReadVerbs[verb]:
 	case kubectlReadSubcommands[verb] != nil:
-		if len(words) < 3 || !kubectlReadSubcommands[verb][words[2]] {
-			return fmt.Errorf("kubectl: %q is not a read", strings.Join(words[1:min(3, len(words))], " "))
+		if len(rest) < 2 || !kubectlReadSubcommands[verb][rest[1]] {
+			return fmt.Errorf("kubectl: %q is not a read", strings.Join(rest[:min(2, len(rest))], " "))
 		}
 	default:
 		return fmt.Errorf("kubectl: %q is not a read", verb)
@@ -1756,10 +1748,10 @@ func ValidateKubectlReadOnly(command string) error {
 	if flag := KubectlTargetOverride(command); flag != "" {
 		return fmt.Errorf("kubectl: %s points the command away from the account's own cluster", flag)
 	}
-	if flag := kubectlFlagHit(words[2:], strictKubectlUnboundedFlags, strictKubectlUnboundedShorthands); flag != "" {
+	if flag := kubectlFlagHit(words[1:], strictKubectlUnboundedFlags, strictKubectlUnboundedShorthands); flag != "" {
 		return fmt.Errorf("kubectl: %s is not allowed in a check NudgeBee runs without a confirmation", flag)
 	}
-	for _, w := range words[2:] {
+	for _, w := range words[1:] {
 		for _, format := range strictKubectlFileOutputs {
 			if strings.Contains(w, format) {
 				return fmt.Errorf("kubectl: output %q reads a file and is not allowed in a check NudgeBee runs without a confirmation", format)

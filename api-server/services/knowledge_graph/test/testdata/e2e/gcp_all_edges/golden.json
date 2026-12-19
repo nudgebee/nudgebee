@@ -20,7 +20,7 @@
         "name": "my-bucket",
         "nb_account_id": "proj-1",
         "nb_resource_id": "storage-1",
-        "region": "US",
+        "region": "us",
         "resource_id": "my-bucket",
         "service_name": "Cloud Storage",
         "source": "gcp",
@@ -31,12 +31,12 @@
       "labels": {},
       "query_attributes": {
         "name": "my-bucket",
-        "region": "US",
+        "region": "us",
         "subtype": "CloudStorage"
       },
       "ontology_attributes": {
         "encrypted": true,
-        "location": "US",
+        "location": "us",
         "name": "my-bucket",
         "type": "CloudStorage"
       }

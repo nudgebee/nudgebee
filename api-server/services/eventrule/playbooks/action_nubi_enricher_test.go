@@ -141,8 +141,8 @@ func TestNubiEnricher_SurfacesHTTPError(t *testing.T) {
 	a := &nubiEnricherAction{}
 	_, err := a.Execute(newNubiTestCtx("evt-3"), map[string]any{"prompt": "x"})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "HTTP 500")
-	assert.Contains(t, err.Error(), "upstream broken")
+	// A short plain-text answer is the message.
+	assert.Equal(t, "upstream broken", err.Error())
 }
 
 func TestNubiEnricher_SyncWhenAsyncFalse(t *testing.T) {

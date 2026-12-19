@@ -28,6 +28,8 @@ func TestValidateKubectlReadOnly(t *testing.T) {
 		"kubectl events -n shop",
 	}
 	for _, c := range append(reads,
+		"kubectl -n shop get pods",              // leading -n <ns> before verb
+		"kubectl --namespace=shop get pods",     // leading --namespace=<ns> before verb
 		"kubectl get pods -nshop",               // -n's value is "shop": its s is not -s
 		"kubectl get pods -A -lapp=web",         // -l's value, not flags
 		"kubectl logs api-1 -c sidecar -n shop", // -c's value
@@ -40,7 +42,7 @@ func TestValidateKubectlReadOnly(t *testing.T) {
 		"kubectl scale deployment api --replicas=2 -n shop",
 		"kubectl delete pod api-1 -n shop",
 		"kubectl exec api-1 -n shop -- cat /etc/hosts",
-		"kubectl -n shop get pods",                                // verb not first
+		"kubectl --unknown get pods",                              // unknown flag before verb
 		"kubectl get pods -n shop -w",                             // never ends
 		"kubectl logs deploy/api -n shop -f",                      // never ends
 		"kubectl get --raw /api/v1/namespaces/shop/secrets",       // any API path

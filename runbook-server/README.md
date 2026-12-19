@@ -58,7 +58,7 @@ Want more? Jump to [Core concepts](#core-concepts), the [HTTP API](#http-api) re
 | **Trigger** | What causes a workflow to run: `manual`, `schedule` (cron), `webhook`, or `event` (RabbitMQ). |
 | **Execution** | One run of a workflow. Has its own ID, status, inputs, outputs, and history. |
 | **Live version** | The version of a workflow that is actually executed when triggered. Old versions stay around for history and rollback. |
-| **Dry-run** | Runs the workflow on Temporal with a `_dry_run=true` flag passed to every task. The workflow really executes — each task's `Execute()` is invoked — but persistence is skipped (no execution row written, no `workflow_last_execution_time` update) and *dry-run-aware* tasks (a handful of K8s right-sizing tasks plus `core.call_workflow`) short-circuit their side effects. Tasks that don't honor the flag (most of them — HTTP calls, scripts, ticket creates, notifications, DB queries, cloud SDK calls) will still hit external systems. Treat it as "trace what the workflow would do," not "safe sandbox." See `internal/workflow/executor.go:1609`. |
+| **Dry-run** | Runs the workflow on Temporal with a `_dry_run=true` flag passed to every task. The workflow really executes — each task's `Execute()` is invoked — but persistence is skipped (no execution row written, no `workflow_last_execution_time` update) and *dry-run-aware* tasks (a handful of K8s right-sizing tasks plus `core.call_workflow`) short-circuit their side effects. Tasks that don't honor the flag (most of them — HTTP calls, scripts, ticket creates, notifications, DB queries, cloud SDK calls) will still hit external systems. Treat it as "trace what the workflow would do," not "safe sandbox." See `internal/workflow/executor.go:1609`. Its Slack/Teams/DM footers name who started it and link the saved automation the request's `workflow_id` names (checked to exist in the account), or say it came from an unsaved automation. |
 | **Temporal** | The workflow engine underneath. It guarantees that tasks finish even across process restarts. |
 | **Integration** | A named external system (a Slack channel, a Jira instance, a webhook source). Workflows subscribe to integrations through their triggers. |
 
@@ -177,6 +177,8 @@ Full details: [`docs/TRIGGERS.md`](docs/TRIGGERS.md).
 | `PAUSED` | A scheduled workflow is paused (no new runs start). |
 
 You can **dry-run** a definition (see the [Glossary](#glossary) — it really executes on Temporal, only the persistence and a handful of dry-run-aware tasks short-circuit), **retrigger** an old execution with new inputs, **cancel** a running one, and **pause / resume** scheduled workflows.
+
+Saving, validating or dry-running a definition checks each step's params against its task's input schema (`Schema.Validate`), including hooks and nested steps. A param whose schema declares fixed `options` must hold one of them (case and surrounding space ignored), whether the definition came from the builder, the JSON editor, an import or an AI author; a template (`{{ … }}`) is left to run time. A workflow saved before this check keeps running: the step logs a warning naming the offending params, and the next save refuses it until they are fixed.
 
 ### Multi-tenancy
 
@@ -313,6 +315,8 @@ All config is read by Viper from environment variables (and an optional `.env` f
 |---|---|---|
 | `TEMPORAL_GRPC_ENDPOINT` | `localhost:7233` | Temporal frontend gRPC. |
 | `runbook_server_temporal_queue` | `runbook-tasks` | Task queue for the main executor worker. |
+| `runbook_server_temporal_sticky_cache_size` | `0` (SDK default, 10,000) | How many workflow runs the process keeps cached in memory between workflow tasks, across all workers. Lower it if memory stays high after a burst of runs that stay open. Set it in Helm via `env.RUNBOOK_SERVER_TEMPORAL_STICKY_CACHE_SIZE`. |
+| `runbook_server_pprof_address` | `127.0.0.1:6060` | Where the process serves `net/http/pprof`, for memory and CPU profiles (the `k8s.profile` task). Loopback by default, so only something inside the pod (the application profiler) can read it; the API port cannot serve it because every route there takes the service token. `off` disables it (an empty value falls back to the default). Set it in Helm via `env.RUNBOOK_SERVER_PPROF_ADDRESS`. |
 
 ### RabbitMQ
 
@@ -323,7 +327,7 @@ All config is read by Viper from environment variables (and an optional `.env` f
 | `rabbit_mq_username` | `user` | |
 | `rabbit_mq_password` | `password` | |
 | `rabbit_mq_runbook_event_exchange` | `runbook_event_process` | Inbound exchange for event triggers. |
-| `rabbit_mq_runbook_event_queue` | `runbook_event_process` | |
+| `rabbit_mq_runbook_event_queue` | `runbook_event_process_durable` | Durable, so queued events survive a RabbitMQ restart. On startup the server moves the exchange binding off the old non-durable `runbook_event_process`, processes what is left in it, and deletes it once no old pod is reading it. **After rolling workflow-server back** to a release without this, delete `runbook_event_process_durable`: old releases don't read it, and it would hold up to 2h of events that the next upgrade would run a second time. |
 | `rabbit_mq_runbook_event_routing_key` | `troubleshooting` | |
 | `rabbit_mq_troubleshoot_exchange` | `llm_server_event_investigate` | Outbound: `llm.event_investigate` task publishes here. |
 | `rabbit_mq_troubleshoot_routing_key` | `llm_server_event_investigate` | |
@@ -341,7 +345,6 @@ All config is read by Viper from environment variables (and an optional `.env` f
 | `relay_server_secret_key` | `default` | |
 | `ticket_service_url` | `http://localhost:9097` | |
 | `llm_server_url` | `http://localhost:8000` | |
-| `ml_server_url` | `http://ml-k8s-server:8000` | |
 | `notification_service_url` | `http://notifications:8080` | |
 | `cloud_collector_server_url` | `http://localhost:8000` | |
 | `cloud_collector_server_token` | — | |
@@ -365,6 +368,7 @@ All config is read by Viper from environment variables (and an optional `.env` f
 |---|---|---|
 | `runbook_server_optimization_enabled` | `true` | Toggles the optimizer worker and poller. |
 | `runbook_server_optimization_poll_interval_seconds` | `180` | How often to look for new optimization recommendations. |
+| `runbook_server_optimization_startup_lookback_seconds` | `3600` | How far back the first poll after startup looks, so recommendations created while the server was down still fire. Also how long a start that failed transiently is retried before it is dropped. |
 
 ### Cache
 
@@ -398,6 +402,7 @@ All config is read by Viper from environment variables (and an optional `.env` f
 |---|---|---|
 | `nudgebee_namespace` | `nudgebee` | K8s namespace. Auto-detected from `/var/run/secrets/kubernetes.io/serviceaccount/namespace` when running inside a pod. |
 | `runbook_server_event_sync_interval_seconds` | `30` | Event registry refresh interval. |
+| `runbook_server_event_trigger_retry_window_seconds` | `60` | How long an event-triggered start that failed transiently (database, network, Temporal unavailable) is retried before it is dropped and counted. |
 | `runbook_server_task_scripting_mode` | `agent` | How scripting tasks are dispatched when the step's account doesn't decide it: `agent` or `kubernetes`. Scripts never run inside runbook-server itself. |
 | `runbook_server_relay_command_execution_timeout_seconds` | `120` | |
 | `runbook_server_relay_pod_execution_timeout_seconds` | `120` | |
@@ -650,6 +655,7 @@ Output lands in `docs/swagger/`. At runtime, browse it at <http://localhost:8000
 | Can't reach the API on `:8080` | Wrong port — that's the Temporal UI. | Use `:8000` (or whatever `API_PORT` is set to). |
 | RabbitMQ consumer never receives anything | Wrong exchange / queue / routing key, or the producer service hasn't started. | The defaults are in [`config/config.go`](config/config.go); both ends must match. |
 | `make swag` fails | `swag` CLI not installed. | `go install github.com/swaggo/swag/cmd/swag@latest`. |
+| An event or recommendation matched but its automation never ran | The start failed. Transient failures are retried (`runbook_server_event_trigger_retry_window_seconds`, `runbook_server_optimization_startup_lookback_seconds`); anything else fails once. | Logs for `failed to execute matched workflow`, `dropped event trigger after retries`, `dropped optimization trigger after retries`; metrics `runbook_event_trigger_total` / `runbook_optimization_trigger_total` by `result`. |
 
 ---
 

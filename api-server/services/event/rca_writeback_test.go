@@ -2,8 +2,11 @@ package event
 
 import (
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -193,4 +196,48 @@ func TestPostIncidentCommentCarriesTenantSessionVariable(t *testing.T) {
 	assert.Equal(t, "zenduty", obj["source"])
 	assert.Equal(t, "incident-1", obj["ticket_id"])
 	assert.Equal(t, "note body", obj["comment"])
+}
+
+// ticket-server is moving to reject callers without the service token.
+func TestPostIncidentCommentSendsTheServiceToken(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("X-ACTION-TOKEN")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	origURL, origToken := config.Config.TicketServiceUrl, config.Config.ServiceApiServerToken
+	config.Config.TicketServiceUrl, config.Config.ServiceApiServerToken = srv.URL, "test-token"
+	t.Cleanup(func() { config.Config.TicketServiceUrl, config.Config.ServiceApiServerToken = origURL, origToken })
+
+	assert.NoError(t, postIncidentComment("tenant-1", "acct-1", "zenduty", "incident-1", "note body"))
+	assert.Equal(t, "test-token", got)
+}
+
+// postIncidentComment is api-server's only ticket-server call and the one that
+// sends the service token; a call built elsewhere would go out without it.
+func TestTicketServerIsCalledOnlyFromPostIncidentComment(t *testing.T) {
+	var uses []string
+	err := filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && path != ".." && (d.Name() == "vendor" || d.Name() == "node_modules" || strings.HasPrefix(d.Name(), ".")) {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || strings.HasPrefix(filepath.ToSlash(path), "../config/") {
+			return nil
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for range strings.Count(string(src), "Config.TicketServiceUrl") {
+			uses = append(uses, filepath.ToSlash(path))
+		}
+		return nil
+	})
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"../event/rca_writeback.go"}, uses, "send the service token on every ticket-server call")
 }

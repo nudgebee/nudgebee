@@ -8,13 +8,14 @@ import logging  # noqa: E402
 import re  # noqa: E402
 import signal  # noqa: E402
 import sys  # noqa: E402
+import threading  # noqa: E402
 import time  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 from pathlib import Path  # noqa: E402
 from typing import Dict, List, Literal, Optional, Union  # noqa: E402
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException  # noqa: E402
-from pydantic import BaseModel  # noqa: E402
+from pydantic import BaseModel, Field  # noqa: E402
 
 from benchmark_server.middleware.auth import (  # noqa: E402
     AuthUser,
@@ -305,6 +306,8 @@ class AgentBenchmarkRequest(BaseModel):
     llm_provider: Optional[str] = None
     llm_model_name: Optional[str] = None
     llm_tier_models: Optional[Dict[str, Dict[str, str]]] = None
+    # A retried request with the same key returns the run it already created.
+    idempotency_key: Optional[str] = Field(default=None, max_length=128)
 
 
 class GatherBenchmarkRequest(BaseModel):
@@ -355,6 +358,7 @@ async def run_agent_benchmark_and_notify(  # noqa: C901
     llm_provider: Optional[str] = None,
     llm_model_name: Optional[str] = None,
     llm_tier_models: Optional[Dict[str, Dict[str, str]]] = None,
+    progress_base: int = 0,
 ):
     """
     Runs the pytest benchmark for a specific agent and sends the report via email.
@@ -412,6 +416,9 @@ async def run_agent_benchmark_and_notify(  # noqa: C901
 
     # --- Orchestrator path (no pytest) ---
     if USE_ORCHESTRATOR:
+        # Heartbeat the run while this process executes it, so a restart
+        # mid-run is detected and another worker resumes it.
+        run_manager.take_ownership(run_id)
         try:
             from benchmark_server.orchestrator import TestOrchestrator
 
@@ -441,7 +448,14 @@ async def run_agent_benchmark_and_notify(  # noqa: C901
                 llm_provider=llm_provider,
                 llm_model_name=llm_model_name,
                 llm_tier_models=llm_tier_models,
+                progress_base=progress_base,
             )
+            if run_manager.lost_ownership(run_id):
+                logger.warning(
+                    "Run %s was taken over by another worker; not finishing it here",
+                    run_id,
+                )
+                return
 
             # Verdicts run in the background; give them a bounded
             # window so the run isn't marked complete with verdicts missing.
@@ -515,6 +529,8 @@ async def run_agent_benchmark_and_notify(  # noqa: C901
                 cc_emails=cc_emails,
             )
             return
+        finally:
+            run_manager.release_ownership(run_id)
 
     # --- Pytest path (legacy) ---
     # Construct pytest command — unified benchmark file for all agents
@@ -769,6 +785,76 @@ async def run_agent_benchmark_and_notify(  # noqa: C901
         )
 
 
+def _moved_fixtures(agent_dir: Path, test_ids_by_index: dict) -> List[str]:
+    """Test ids whose fixture position changed since the run stored its rows.
+
+    Rows are keyed by fixture position, so resuming after fixtures were added
+    or removed would skip or overwrite the wrong tests.
+    """
+    from llm.agents.common.fixtures import find_test_cases
+
+    current = {(tid, gi) for _, tid, gi in find_test_cases(agent_dir / "fixtures")}
+    return sorted(
+        tid
+        for idx, tid in test_ids_by_index.items()
+        if tid and (tid, int(idx)) not in current
+    )
+
+
+def _launch_resumed_run(plan: dict) -> None:
+    """Restart an orphaned run in this process from run_manager's resume plan."""
+    agent_dir = _resolve_agent_dir(plan["agent"])
+    if agent_dir is None:
+        raise ValueError(f"agent not found: {plan['agent']}")
+    moved = _moved_fixtures(agent_dir, plan["test_ids_by_index"])
+    if moved:
+        raise ValueError(
+            "test fixtures changed since the run started: " + ", ".join(moved[:5])
+        )
+
+    def run_resumed():
+        # An exception escaping here would leave the run RUNNING and still
+        # heartbeated by this process, so nothing would ever pick it up again.
+        try:
+            asyncio.run(
+                run_agent_benchmark_and_notify(
+                    plan["user_id"],
+                    plan["account_id"],
+                    plan["tenant_id"],
+                    plan["agent"],
+                    plan["run_id"],
+                    plan.get("tool_config"),
+                    plan.get("max_tests"),
+                    plan.get("test_indices"),
+                    plan.get("test_filter"),
+                    plan.get("tag_filter"),
+                    plan.get("cc_emails"),
+                    parallel_workers=plan.get("parallel_workers"),
+                    skip_indices=plan["skip_indices"],
+                    k8s_orchestrator_mode=plan.get("k8s_orchestrator_mode"),
+                    llm_config_source=plan.get("llm_config_source"),
+                    llm_provider=plan.get("llm_provider"),
+                    llm_model_name=plan.get("llm_model_name"),
+                    llm_tier_models=plan.get("llm_tier_models"),
+                    progress_base=plan["progress_base"],
+                )
+            )
+        except BaseException as e:  # incl. CancelledError; daemon thread, no re-raise
+            logger.exception("Resumed run %s crashed", plan["run_id"])
+            run_manager.fail_orphaned_run(
+                plan["run_id"], f"Server restarted — resumed run crashed: {e}"
+            )
+
+    threading.Thread(
+        target=run_resumed,
+        name=f"benchmark-resume-{plan['run_id']}",
+        daemon=True,
+    ).start()
+
+
+run_manager.set_resume_launcher(_launch_resumed_run)
+
+
 @router.post("/run", status_code=202)
 async def trigger_agent_benchmark(
     request: AgentBenchmarkRequest,
@@ -798,6 +884,15 @@ async def trigger_agent_benchmark(
         agent_name = request.agent.name
         tool_config = request.agent.tool_config
 
+    existing_run_id = run_manager.find_run_by_idempotency_key(
+        request.idempotency_key, tenant_id
+    )
+    if existing_run_id:
+        return {
+            "run_id": existing_run_id,
+            "message": f"{agent_name.upper()} agent benchmark already started.",
+        }
+
     # Create a run with lifecycle tracking
     run_id = run_manager.create_run(
         agent_name,
@@ -817,7 +912,18 @@ async def trigger_agent_benchmark(
         llm_provider=request.llm_provider,
         llm_model_name=request.llm_model_name,
         llm_tier_models=request.llm_tier_models,
+        idempotency_key=request.idempotency_key,
     )
+    if request.idempotency_key:
+        # A concurrent request with the same key may have won the insert.
+        winner = run_manager.find_run_by_idempotency_key(
+            request.idempotency_key, tenant_id
+        )
+        if winner and winner != run_id:
+            return {
+                "run_id": winner,
+                "message": f"{agent_name.upper()} agent benchmark already started.",
+            }
 
     background_tasks.add_task(
         run_agent_benchmark_and_notify,

@@ -45,7 +45,7 @@ interface AgentsViewProps {
   /** Agent names available for the include/exclude dropdowns. */
   agentOptions?: string[];
   /** Cross-link: open a conversation's detail, focused on a specific agent. */
-  onSelectRun: (sessionId: string, accountId?: string, agentId?: string) => void;
+  onSelectRun: (sessionId: string, accountId?: string, agentId?: string, conversationId?: string) => void;
 }
 
 const SORT_OPTIONS: { value: AgentSortBy; label: string; icon: React.ReactNode }[] = [
@@ -127,7 +127,7 @@ const HEADERS = [
 // what's shown. The max column sorts by the slowest call (its headline number).
 const SORT_VALUE: Record<string, (r: AgentCallRow) => number | string> = {
   Agent: (r) => r.agent_name || '',
-  Conversation: (r) => r.conversation_title || r.conversation_id || '',
+  Conversation: (r) => r.conversation_title || r.session_id || r.conversation_id || '',
   Tokens: (r) => r.input_tokens,
   Cost: (r) => r.cost_usd,
   'Latency total': (r) => r.latency_sum_seconds,
@@ -138,7 +138,7 @@ const SORT_VALUE: Record<string, (r: AgentCallRow) => number | string> = {
 };
 
 function toRow(r: AgentCallRow, onSelectRun: AgentsViewProps['onSelectRun'], costSev: (v: number) => Severity, latSev: (v: number) => Severity) {
-  const title = r.conversation_title || r.conversation_id;
+  const title = r.conversation_title || r.session_id || r.conversation_id;
   return [
     // Agent — plain text (no chip); name can wrap.
     {
@@ -165,7 +165,7 @@ function toRow(r: AgentCallRow, onSelectRun: AgentsViewProps['onSelectRun'], cos
           component='button'
           type='button'
           title={title}
-          onClick={() => onSelectRun(r.conversation_id, r.account_id, r.agent_id)}
+          onClick={() => onSelectRun(r.session_id, r.account_id, r.agent_id, r.conversation_id)}
           id={`agent-link-${r.agent_id}`}
           sx={{
             all: 'unset',

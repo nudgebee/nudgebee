@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"nudgebee/services/cloud"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 	"strings"
@@ -209,17 +210,17 @@ func GetCloudAccountAttributes(ctx *security.RequestContext, accountID string) (
 	if accountNumber, exists := attributes["k8s_provider_account_number"]; exists && accountNumber != "" {
 		// account_number is not unique across tenants; pin the lookup to the
 		// tenant that owns the k8s account being enriched.
-		cloudAccountQuery := `select id from cloud_accounts where account_number = $1
-			and status = 'active'
-			and tenant = (select tenant from cloud_accounts where id = $2::uuid)
-			order by created_at
+		cloudAccountQuery := `select ca.id from cloud_accounts ca where ` + cloud.K8sProviderAccountMatchSQL("ca", "$1") + `
+			and ca.status = 'active'
+			and ca.tenant = (select tenant from cloud_accounts where id = $2::uuid)
+			order by ca.created_at
 			limit 1`
 
 		var cloudAccountID string
 		err := databaseManager.Db.QueryRowx(cloudAccountQuery, accountNumber, accountID).Scan(&cloudAccountID)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			// The AWS account isn't connected for this tenant: keep the other
+			// The cloud account isn't connected for this tenant: keep the other
 			// attributes and just omit cloud_account_id.
 			return attributes, nil
 		case err != nil:

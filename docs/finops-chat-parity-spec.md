@@ -134,6 +134,15 @@ same caveats the tab shows:
 - one row per billing currency, never summed across currencies;
 - clouds left out, and spend that can't be tagged.
 
+*(r2, found while building PR 2)* `all_accounts` means the user's **active** accounts, read from
+`accounts_list` as the tab reads them, and passed to the spend tables explicitly. The spend
+tables don't filter by account status, so a disabled account's old billing rows would otherwise
+count (on dev in October: 6 AWS accounts instead of the tab's 4). This also changes
+`spend_forecast`'s `all_accounts`, which used to send no account filter. Savings and results
+still send no filter, exactly as the tab does, so they match it: savings already cover active
+accounts only, and results cover every account the user can read, on both sides. Reading the
+list needs the Accounts permission, as the tab does.
+
 ### D4. The agent's prompt
 
 The FinOps agent's tool-selection lines name the new tools and when to use them: a past month,

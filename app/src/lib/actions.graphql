@@ -554,6 +554,18 @@ type Mutation {
 }
 
 type Mutation {
+  ai_generate_kb_document_plan(
+    request: GetKBDocumentRequest!
+  ): GenerateKBDocumentPlanResponse
+}
+
+type Query {
+  ai_get_kb_document_plan(
+    request: GetKBDocumentRequest!
+  ): GetKBDocumentPlanResponse
+}
+
+type Mutation {
   ai_sync_kb(
     request: RetriggerKBRequest!
   ): RetriggerKBResponse
@@ -924,6 +936,12 @@ type Mutation {
 }
 
 type Mutation {
+  userroles_upsert_account_user(
+    role: auth_account_user_roles_upsert_one_input!
+  ): auth_account_user_roles_upsert_one_output
+}
+
+type Mutation {
   userroles_upsert_k8s_namespace_group(
     role: auth_k8saccount_namespace_group_roles_upsert_one_input!
   ): auth_k8saccount_namespace_group_roles_upsert_one_output
@@ -1001,6 +1019,12 @@ type Mutation {
   accounts_check_aws_onboarding(
     object: AwsOnboardStatusInput!
   ): AwsOnboardStatusOutput
+}
+
+type Mutation {
+  accounts_check_tenant_access(
+    object: AccountTenantAccessInput!
+  ): AccountTenantAccessOutput
 }
 
 type Mutation {
@@ -1455,6 +1479,20 @@ type Mutation {
 }
 
 type Mutation {
+  incidents_list(
+    cloud_account_ids: [String]
+    start_time: Float
+    end_time: Float
+    status: String
+    priorities: [String]
+    search: String
+    sort: String
+    limit: Int
+    offset: Int
+  ): IncidentsListOutput
+}
+
+type Mutation {
   event_get_triage_rules(
     cloud_account_id: String
     rule_type: String
@@ -1757,8 +1795,8 @@ type Mutation {
 }
 
 type Mutation {
-  integrations_update_mcp_write_tools(
-    request: UpdateMCPWriteToolsRequest!
+  integrations_update_mcp_approval(
+    request: UpdateMCPApprovalRequest!
   ): DeleteIntegrationConfigResponse
 }
 
@@ -2264,6 +2302,14 @@ type Mutation {
   security_scan_image(
     object: security_scan_image_input!
   ): security_scan_image_output
+
+  security_execute_image_candidate_scan(
+    object: security_execute_image_candidate_scan_input!
+  ): security_execute_image_candidate_scan_output
+
+  security_get_image_candidate_scan(
+    object: security_get_image_candidate_scan_input!
+  ): security_get_image_candidate_scan_output
 }
 
 type Mutation {
@@ -2282,6 +2328,12 @@ type Query {
   security_list_vm_scan_statuses(
     object: security_list_vm_scan_statuses_input!
   ): security_list_vm_scan_statuses_output
+}
+
+type Query {
+  recommendations_list_rightsizing_scans(
+    object: recommendations_list_rightsizing_scans_input!
+  ): recommendations_list_rightsizing_scans_output
 }
 
 type Query {
@@ -2357,13 +2409,6 @@ type Query {
     where: SpendCurrencyWhereRequest
     limit: Int
   ): SpendCurrencyResponse
-}
-
-type Query {
-  spend_summary_windows_v2(
-    where: SpendGroupingsWhereRequest
-    columns: [String]
-  ): SpendSummaryWindowsResponse
 }
 
 type Query {
@@ -2444,6 +2489,13 @@ type Query {
   ): [tenant_onboarding_record!]!
 }
 
+type Query {
+  signup_get(
+    username: String
+    approval_token: String
+  ): [tenant_onboarding_record!]!
+}
+
 type Mutation {
   signup_create(
     username: String!
@@ -2459,6 +2511,8 @@ type Mutation {
     id: String!
     status: String!
     updated_at: String!
+    expected_status: String
+    approval_token: String
   ): tenant_onboarding_update_status_output
 }
 
@@ -2495,6 +2549,7 @@ type Query {
 type Mutation {
   ticket_integration_create_config(
     object: ticket_integration_create_config_input!
+    github_user_token: String
   ): ticket_integration_create_config_output!
 }
 
@@ -3964,6 +4019,18 @@ input security_scan_image_input {
   namespace: String!
 }
 
+input security_execute_image_candidate_scan_input {
+  account_id: String!
+  namespace: String!
+  workload: String!
+  image: String!
+  baseline_image: String
+}
+
+input security_get_image_candidate_scan_input {
+  scan_id: String!
+}
+
 input security_scan_vm_input {
   account_id: String!
   datasource_id: String!
@@ -3975,6 +4042,10 @@ input security_scan_vm_account_input {
 }
 
 input security_list_vm_scan_statuses_input {
+  account_id: String!
+}
+
+input recommendations_list_rightsizing_scans_input {
   account_id: String!
 }
 
@@ -4709,6 +4780,7 @@ input auto_optimize_update_status_request {
   id: uuid!
   status: String!
   account_id: uuid!
+  go_live: Boolean
 }
 
 input auto_optimize_update_approval_request {
@@ -4873,6 +4945,8 @@ input ListAgentRequest {
   account_id: String!
   "Also return organisation agents this account switched off."
   include_switched_off: Boolean
+  "Also return agents only the platform runs (event_triage), for the per-agent model setting."
+  include_internal: Boolean
 }
 
 input ListToolRequest {
@@ -5324,6 +5398,7 @@ input FetchLogLabelValuesRequest {
   request: jsonb
   start_time: Float
   end_time: Float
+  current_filters: jsonb
 }
 
 input UserTokenCreateRequest {
@@ -5416,8 +5491,9 @@ input UserHistoryInput {
 }
 
 input AIGetConversationUsageMetricsRequest {
-  account_id: String!
-  conversation_id: String!
+  conversation_id: String
+  session_id: String
+  account_id: String
   user_id: String
 }
 
@@ -5742,6 +5818,7 @@ input WorkflowDryrunRequest {
   definition: WorkflowDefinitionRequest!
   inputs: jsonb
   name: String
+  workflow_id: String
 }
 
 input WorkflowCheckTriggerMatchRequest {
@@ -5914,6 +5991,7 @@ input kg_traverse_input {
 input kg_upsert_tenant_filter_input {
   account_ids: [String!]!
   flow_sources: [String!]!
+  switched_on_flow_sources: [String!]
 }
 
 input kg_get_filter_values_input {
@@ -6430,6 +6508,10 @@ input MetricsQueryUtilisationRequest {
 
 input AwsOnboardStatusInput {
   external_id: String!
+}
+
+input AccountTenantAccessInput {
+  account_id: String!
 }
 
 input AwsEventBridgeOnboardInput {
@@ -7121,6 +7203,12 @@ type AwsOnboardStatusOutput {
   is_reconnected: Boolean
 }
 
+type AccountTenantAccessOutput {
+  has_access: Boolean!
+  tenant_id: String
+  tenant_name: String
+}
+
 type AwsEventBridgeOnboardOutput {
   url: String!
   external_id: String!
@@ -7505,6 +7593,8 @@ type EventFilterResult {
   filter_type: String!
   values: [EventFilterValueItem!]!
   total: Int!
+  has_more: Boolean
+  error: String
 }
 
 type EventFilterValueItem {
@@ -7692,25 +7782,6 @@ type SpendTagResourcesRowResponse {
   mtd_spend: Float
 }
 
-type SpendSummaryWindowsResponse {
-  rows: [SpendSummaryWindowsRowResponse]
-}
-
-type SpendSummaryWindowsRowResponse {
-  tenant_id: String
-  account_id: String
-  currency_type: String
-  cm_net: Float
-  cm_gross: Float
-  cm_credits: Float
-  lm_net: Float
-  lm_gross: Float
-  lm_credits: Float
-  yr_net: Float
-  yr_gross: Float
-  yr_credits: Float
-}
-
 type SpendGroupingsRowResponse {
   tenant_id: String
   account_id: String
@@ -7853,6 +7924,17 @@ type security_scan_image_output {
   data: [jsonb]!
 }
 
+type security_execute_image_candidate_scan_output {
+  scan_id: String!
+  status: String!
+}
+
+type security_get_image_candidate_scan_output {
+  scan_id: String!
+  status: String!
+  result: jsonb
+}
+
 type security_scan_vm_output {
   data: [jsonb]!
 }
@@ -7862,6 +7944,10 @@ type security_scan_vm_account_output {
 }
 
 type security_list_vm_scan_statuses_output {
+  data: [jsonb]!
+}
+
+type recommendations_list_rightsizing_scans_output {
   data: [jsonb]!
 }
 
@@ -8323,6 +8409,8 @@ type K8sWorkloadRowResponse {
   meta: Json
   updated_at: Datetime
   workload_fqdn: String
+  hpa: Json
+  hpa_status: String
 }
 
 type K8sWorkloadGroupingsResponse {
@@ -8868,10 +8956,12 @@ type CreateIntegrationConfigResponse {
   schema: jsonb
 }
 
-input UpdateMCPWriteToolsRequest {
+input UpdateMCPApprovalRequest {
   integration_id: String!
-  "The MCP server's tool names that ask for approval, comma separated; empty for none."
-  write_tools: String!
+  "The MCP server's tool names that ask for approval, comma separated; empty for none. Omit to leave unchanged."
+  write_tools: String
+  "Whether the server's tools it does not mark read-only ask for approval too. Omit to leave unchanged."
+  write_by_default: Boolean
 }
 
 type DeleteIntegrationConfigResponse {
@@ -10548,6 +10638,7 @@ type kg_get_tenant_filter_output {
   id: String
   account_ids: [String!]!
   flow_sources: [String!]!
+  switched_on_flow_sources: [String!]!
   enabled: Boolean!
 }
 
@@ -10810,6 +10901,16 @@ type ListKBDocumentsResponse {
 
 type GetKBDocumentResponse {
   data: KBDocument
+  errors: [Error]
+}
+
+type GenerateKBDocumentPlanResponse {
+  data: jsonb
+  errors: [Error]
+}
+
+type GetKBDocumentPlanResponse {
+  data: jsonb
   errors: [Error]
 }
 
@@ -11792,6 +11893,7 @@ type tenant_onboarding_insert_output {
 
 type tenant_onboarding_update_status_output {
   id: String!
+  affected_rows: Int
 }
 
 type tenant_onboarding_record {
@@ -11801,6 +11903,9 @@ type tenant_onboarding_record {
   username: String
   tenant_name: String
   user_displayname: String
+  created_at: String
+  updated_at: String
+  org_name_to_create: String
 }
 
 type AIGetRcaFormatResponse {
@@ -13840,3 +13945,55 @@ type DashboardDeleteResponse {
 scalar Datetime
 
 scalar Json
+
+type IncidentMember {
+  incident_id: String!
+  member_key: String!
+  alert_name: String!
+  title: String!
+  subject: String!
+  is_chronic: Boolean!
+  firing_count: Int!
+  first_seen_at: String!
+  last_seen_at: String!
+  merged_from_incident_id: String!
+  event_id: String!
+  score: Int
+  priority: String!
+  workload: String!
+  namespace: String!
+  investigated: Boolean!
+}
+
+type IncidentSummary {
+  id: String!
+  cloud_account_id: String!
+  status: String!
+  title: String!
+  started_at: String!
+  closed_at: String
+  analysis: jsonb
+  score: Int
+  priority: String!
+  priority_member_key: String!
+  priority_basis: String!
+  workload: String!
+  namespace: String!
+  last_seen_at: String
+  members: [IncidentMember!]!
+  merged_from: [IncidentMergedFrom!]!
+}
+
+type IncidentMergedFrom {
+  id: String!
+  title: String!
+  reason: String!
+  merged_at: String!
+}
+
+type IncidentsListOutput {
+  incidents: [IncidentSummary!]!
+  total: Int!
+  open_count: Int!
+  closed_count: Int!
+}

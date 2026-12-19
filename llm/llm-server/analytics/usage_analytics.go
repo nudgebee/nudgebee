@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"nudgebee/llm/agents/core"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
 
@@ -102,6 +103,9 @@ type UsageMetricsFilter struct {
 	AgentsExcl []string // exclude: drop these agent names (e.g. infra-debug agents)
 	Statuses   []string
 	UserID     string
+	// Visibility leaves out conversations the reader may not see. Set by the
+	// lists whose rows name a conversation; nil hides nothing.
+	Visibility *core.ConversationVisibility
 }
 
 // usageScopeWhere is the account + window scope every analyser screen and the
@@ -149,6 +153,12 @@ func (f UsageMetricsFilter) buildWhere() (string, []any) {
 	if f.UserID != "" {
 		clauses = append(clauses, fmt.Sprintf("t.user_id = $%d", n))
 		args = append(args, f.UserID)
+		n++
+	}
+	if f.Visibility != nil {
+		clause, visArgs := f.Visibility.Clause("c.id", "c.user_id", n)
+		clauses = append(clauses, clause)
+		args = append(args, visArgs...)
 	}
 	return strings.Join(clauses, " AND "), args
 }
@@ -190,6 +200,12 @@ func (f UsageMetricsFilter) buildToolWhere() (string, []any) {
 	if f.UserID != "" {
 		clauses = append(clauses, fmt.Sprintf("c.user_id = $%d", n))
 		args = append(args, f.UserID)
+		n++
+	}
+	if f.Visibility != nil {
+		clause, visArgs := f.Visibility.Clause("c.id", "c.user_id", n)
+		clauses = append(clauses, clause)
+		args = append(args, visArgs...)
 	}
 	return strings.Join(clauses, " AND "), args
 }
@@ -1495,6 +1511,7 @@ func HandleListConversationCostsApi(ctx *security.RequestContext, request ListCo
 		Agents:     request.Agents,
 		Statuses:   request.Statuses,
 		UserID:     request.UserId,
+		Visibility: core.ConversationVisibilityFor(ctx.GetSecurityContext()),
 	}
 
 	return GetStore().ListConversationCosts(filter, request.SortBy, request.SortDir, request.Limit, request.Offset)

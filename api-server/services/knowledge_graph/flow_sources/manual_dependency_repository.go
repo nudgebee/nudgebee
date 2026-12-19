@@ -88,6 +88,12 @@ type ManualDependency struct {
 	IsActive              bool                   `json:"is_active"`
 	CreatedAt             time.Time              `json:"created_at"`
 	UpdatedAt             time.Time              `json:"updated_at"`
+
+	// The cloud_account_id of the node each side resolved to — read-only, for
+	// the UI's account filter. Empty while that side is unresolved; the tenant
+	// id for a node outside any connected account.
+	ResolvedSourceAccountID string `json:"resolved_source_account_id,omitempty"`
+	ResolvedDestAccountID   string `json:"resolved_dest_account_id,omitempty"`
 }
 
 func (d *ManualDependency) sourceEndpoint() ManualEndpoint {
@@ -1067,7 +1073,9 @@ const manualDependencyColumns = `id, tenant_id::text,
 	COALESCE(source_match_count, 0), COALESCE(dest_match_count, 0),
 	source_match_candidates, dest_match_candidates,
 	last_resolved_at,
-	is_active, created_at, updated_at`
+	is_active, created_at, updated_at,
+	COALESCE((SELECT n.cloud_account_id::text FROM knowledge_graph_node n WHERE n.id = resolved_source_node_id), ''),
+	COALESCE((SELECT n.cloud_account_id::text FROM knowledge_graph_node n WHERE n.id = resolved_dest_node_id), '')`
 
 // scanManualDependencyRows turns a sqlx.Rows over manualDependencyColumns
 // into a slice of ManualDependency.
@@ -1097,6 +1105,7 @@ func scanManualDependencyRows(rows interface {
 			&srcCandRaw, &dstCandRaw,
 			&lastResolvedAt,
 			&d.IsActive, &d.CreatedAt, &d.UpdatedAt,
+			&d.ResolvedSourceAccountID, &d.ResolvedDestAccountID,
 		); err != nil {
 			return nil, fmt.Errorf("scan manual dependency: %w", err)
 		}

@@ -47,6 +47,9 @@ type alertMember struct {
 	// Resource is what the tag relations read off the resource a cloud alarm is
 	// about (incident_group_app.go); empty for everything else.
 	Resource resourceTags
+	// IsChange: the row is a configuration change. Across subjects it is related
+	// only along a dependency or from a direct caller (relateMembers).
+	IsChange bool
 }
 
 // relation is the evidence that puts a member in the seed's incident, strongest
@@ -57,6 +60,9 @@ const (
 	relSameSubject relation = iota + 1
 	relConnected
 	relDependency
+	// relChange: a configuration change on another subject, related along a
+	// dependency or from a direct caller (relateMembers).
+	relChange
 	relNode
 	relSameApp
 	relPatchWave
@@ -66,8 +72,12 @@ const (
 type relatedMember struct {
 	alertMember
 	Relation relation
-	// Hops is the service-map distance for relConnected and relDependency.
+	// Hops is the service-map distance for relConnected, relDependency and
+	// relChange.
 	Hops int
+	// FromCaller, for relChange: the changed service directly calls the alert's
+	// service, rather than the alert's service depending on it.
+	FromCaller bool
 	// GroupHead is the head row of the group this alert is already in — its own
 	// leading row when it heads one, its leader's row when it is filed under one —
 	// and "" when it is in none.
@@ -395,6 +405,16 @@ func (in decideInput) linkReason(via relatedMember) (string, int) {
 		return fmt.Sprintf("%s is %d hop(s) away, both firing within the incident attach window", in.SeedKey, via.Hops), via.Hops
 	case relDependency:
 		return fmt.Sprintf("%s depends on %s, which was still firing when this alert started", in.SeedKey, via.SubjectKey), via.Hops
+	case relChange:
+		// One side is the change and the other the alert; name which changed.
+		alert, changed := in.SeedKey, via.SubjectKey
+		if !via.IsChange {
+			alert, changed = via.SubjectKey, in.SeedKey
+		}
+		if via.FromCaller {
+			return fmt.Sprintf("%s calls %s (%d hop(s)) and changed within the incident attach window", changed, alert, via.Hops), via.Hops
+		}
+		return fmt.Sprintf("%s depends on %s (%d hop(s)), which changed within the incident attach window", alert, changed, via.Hops), via.Hops
 	case relNode:
 		return fmt.Sprintf("%s node %s ran out of memory; %s failed on it within the incident attach window", nodeMemoryReasonPrefix, in.Node, in.SeedKey), 0
 	case relSameApp, relPatchWave:

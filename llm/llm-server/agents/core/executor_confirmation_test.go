@@ -334,3 +334,57 @@ func TestApprovedByPerson(t *testing.T) {
 	assert.False(t, approvedByPerson(security.NewRequestContextForSuperAdmin()))
 	assert.False(t, approvedByPerson(nil))
 }
+
+// commandTool is a classified tool whose schema requires a command, like kubectl_execute.
+type commandTool struct{ MockClassifiedTool }
+
+func (c *commandTool) InputSchema() toolcore.ToolSchema {
+	return toolcore.ToolSchema{Required: []string{"command"}}
+}
+
+// listAllTool is a read-only tool that declares command required but reads an
+// empty one as "list everything", like datadog_services_execute.
+type listAllTool struct{ MockContextCapturingTool }
+
+func (l *listAllTool) InputSchema() toolcore.ToolSchema {
+	return toolcore.ToolSchema{Required: []string{"command"}}
+}
+
+func (l *listAllTool) ReadOnly() bool { return true }
+
+// #37692: a call with no command was classified as an update and raised an
+// approval card reading "Command -" with nothing to approve. It must go back to
+// the model as a failed step instead, and never reach the tool or a card.
+func TestEmptyToolInputIsSentBackNotApproved(t *testing.T) {
+	for name, input := range map[string]string{"blank": "", "spaces": "  ", "empty object": "{}", "empty command": `{"command":""}`, "null command": `{"command":null}`} {
+		t.Run(name, func(t *testing.T) {
+			tool := &commandTool{MockClassifiedTool{MockContextCapturingTool: MockContextCapturingTool{NameVal: "kubectl_execute"}, RequestType: toolcore.ToolRequestTypeUpdate}}
+			executor := newPlannerExecutor(security.NewRequestContextForSuperAdmin(), &mockNBAgentPlanner{}, &MockAgent{SupportedTools: []toolcore.NBTool{tool}}, NBAgentRequest{AccountId: approvalTestAccount}, 3)
+			executor.toolCallbackHandler = nil
+			step, finish, err := executor.doAction(getNameToTool([]toolcore.NBTool{tool}), NBAgentPlannerToolAction{ToolID: "empty", Tool: "kubectl_execute", ToolInput: input}, "ran")
+			require.NoError(t, err)
+			assert.Nil(t, finish, "no approval card")
+			assert.Equal(t, ToolStatusFailure, step.Status)
+			assert.Contains(t, step.Observation, "empty input")
+			assert.Contains(t, step.Observation, "command")
+			assert.Empty(t, tool.CapturedCtx, "the tool did not run")
+		})
+	}
+
+	// A call with a command still reaches the tool.
+	tool := &commandTool{MockClassifiedTool{MockContextCapturingTool: MockContextCapturingTool{NameVal: "kubectl_execute", ReturnStatus: toolcore.NBToolResponseStatusSuccess}, RequestType: toolcore.ToolRequestTypeRead}}
+	request := NBAgentRequest{AccountId: approvalTestAccount, ConversationId: "conversation", MessageId: "message"}
+	executor := newPlannerExecutor(security.NewRequestContextForSuperAdmin(), &mockNBAgentPlanner{}, &MockAgent{SupportedTools: []toolcore.NBTool{tool}}, request, 3)
+	executor.toolCallbackHandler = nil
+	_, _, err := executor.doAction(getNameToTool([]toolcore.NBTool{tool}), NBAgentPlannerToolAction{ToolID: "real", Tool: "kubectl_execute", ToolInput: `{"command":"kubectl get pods"}`}, "ran")
+	require.NoError(t, err)
+	assert.Equal(t, "ran", tool.CapturedCtx)
+
+	// A tool that never asks for approval still runs on empty input.
+	listAll := &listAllTool{MockContextCapturingTool{NameVal: "datadog_services_execute", ReturnStatus: toolcore.NBToolResponseStatusSuccess}}
+	executor = newPlannerExecutor(security.NewRequestContextForSuperAdmin(), &mockNBAgentPlanner{}, &MockAgent{SupportedTools: []toolcore.NBTool{listAll}}, request, 3)
+	executor.toolCallbackHandler = nil
+	_, _, err = executor.doAction(getNameToTool([]toolcore.NBTool{listAll}), NBAgentPlannerToolAction{ToolID: "all", Tool: "datadog_services_execute", ToolInput: "{}"}, "ran")
+	require.NoError(t, err)
+	assert.Equal(t, "ran", listAll.CapturedCtx)
+}

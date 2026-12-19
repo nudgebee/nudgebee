@@ -47,6 +47,11 @@ func SetCustomToolVisibility(context *security.RequestContext, toolId, visibilit
 				if err := CheckOrgToolSecrets(cfg); err != nil {
 					return nil, err
 				}
+				// Shared, the tool mounts its secret in every account's cluster.
+				sc := context.GetSecurityContext()
+				if _, secret := containerToolSecret(cfg); secret != "" && !sc.IsTenantAdmin() && !sc.IsSuperAdmin() {
+					return nil, errors.New(errSecretNeedsTenantAdmin)
+				}
 			}
 		}
 		return nil, SetOrgItemVisibility(tx, OrgToolKind, owner, visibility, accountIds, targetAccountId, context.GetSecurityContext().GetUserId())
@@ -89,14 +94,16 @@ func SetCustomToolAccountSwitch(context *security.RequestContext, toolId, accoun
 
 // CanSwitchOrgItem reports whether the caller may change accountId's switch
 // for an organisation item of kind k: whoever may share it (CanShareOrgItem),
-// or an admin of accountId for an organisation-wide item.
+// or, for an organisation-wide item, an admin of accountId or a holder of the
+// kind's Write grant there.
 func CanSwitchOrgItem(context *security.RequestContext, k OrgItemKind, owner OrgItemOwner, accountId string) bool {
 	if CanShareOrgItem(context, k, owner.TenantId) {
 		return true
 	}
 	sc := context.GetSecurityContext()
 	return owner.Visibility == VisibilityOrganisation && sc.GetTenantId() == owner.TenantId &&
-		sc.HasAccountAccess(accountId, security.SecurityAccessTypeUpdate)
+		(sc.HasAccountAccess(accountId, security.SecurityAccessTypeUpdate) ||
+			(k.Module != "" && sc.HasScopedPermission(accountId, k.Module, "Write")))
 }
 
 // ListCustomToolAccountSwitches lists the per-account switches of one

@@ -52,9 +52,9 @@ func (s *PagerDutySource) newUserNode(user gopagerduty.User, req *core.SourceBui
 }
 
 // fetchUsers lists every user visible to the integration's API token and returns
-// UserAccount nodes keyed by the PagerDuty user ID, mirroring the pagination loop
-// already used by integrations/pagerduty.go::ListUsers (Limit 100, safety-capped
-// offset).
+// UserAccount nodes keyed by the PagerDuty user ID. Pages of 100, stopping at
+// PagerDuty's 10,000-record pagination limit as integrations/pagerduty.go's
+// listPagerDutyUsers does.
 func (s *PagerDutySource) fetchUsers(ctx context.Context, client *gopagerduty.Client, req *core.SourceBuildRequest) (map[string]*core.DbNode, error) {
 	nodesByID := make(map[string]*core.DbNode)
 	var offset uint
@@ -75,7 +75,9 @@ func (s *PagerDutySource) fetchUsers(ctx context.Context, client *gopagerduty.Cl
 			break
 		}
 		offset += 100
-		if offset > 10000 { // safety cap, matches integrations/pagerduty.go::ListUsers
+		// PagerDuty answers 400 once offset+limit passes 10,000, which would fail the
+		// whole build, so stop before that request and keep the users read so far.
+		if offset+100 > 10000 {
 			break
 		}
 	}

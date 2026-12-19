@@ -25,12 +25,10 @@ const RECENT_PAGE_SEARCHES_LIMIT = 3;
 // Replaces the old per-cluster `latest-<clusterValue>-K8sAgentSnackbar` keys so
 // we keep a single consolidated entry under `nudgebee.userPreferences`.
 export const PREFERENCE_K8S_AGENT_SNACKBAR = 'k8s_agent_snackbar';
-// Set once the first-login app-overview tour has been shown (per browser).
+// Set once the first-login app-overview welcome card has been answered, either
+// way (per browser): "Let's go" starts the tour, "Skip" declines it, and
+// both mean the card has had its one chance and shouldn't auto-open again.
 export const PREFERENCE_APP_TOUR_SEEN = 'app_tour_seen';
-// Epoch-ms until which the app-overview welcome card stays snoozed (24h per
-// Snooze click). Stale values are harmless — past timestamps just fail the
-// `Date.now() < value` check.
-export const PREFERENCE_APP_TOUR_SNOOZED_UNTIL = 'app_tour_snoozed_until';
 // Set once the corresponding first-visit Troubleshoot tour has been shown, one
 // flag per top-level view (All Events overview / Investigations / Knowledge
 // Graph). Per browser, like the app-overview flag above.
@@ -64,7 +62,6 @@ const availablePreferences = [
   PREFERENCE_TABLE_PAGE_SIZE,
   PREFERENCE_K8S_AGENT_SNACKBAR,
   PREFERENCE_APP_TOUR_SEEN,
-  PREFERENCE_APP_TOUR_SNOOZED_UNTIL,
   PREFERENCE_TROUBLESHOOT_TOUR_SEEN,
   PREFERENCE_TROUBLESHOOT_INVESTIGATIONS_TOUR_SEEN,
   PREFERENCE_TROUBLESHOOT_KG_TOUR_SEEN,
@@ -167,6 +164,14 @@ mutation UpdateUserGroup($id: String!, $name: String, $description: String, $rol
 export const UPSERT_USER_GROUP_ACCOUNT_ROLES = `
 mutation UpsertUserGroupAccountRoles($data:auth_account_group_roles_upsert_one_input!) {
   userroles_upsert_account_group(role:$data) {
+    status
+  }
+}
+`;
+
+export const UPSERT_USER_ACCOUNT_ROLES = `
+mutation UpsertUserAccountRoles($data:auth_account_user_roles_upsert_one_input!) {
+  userroles_upsert_account_user(role:$data) {
     status
   }
 }
@@ -480,6 +485,13 @@ const apiUser = {
     unwrapGraphQL(response, 'Failed to update account roles');
     return { data: response.data };
   },
+  // data: { user_id, account_roles: [{ account_id, role }] } — replace-all, same
+  // shape as upsertGroupAccountRoles but for an individual user.
+  upsertUserAccountRoles: async function (data) {
+    const response = await queryGraphQL(UPSERT_USER_ACCOUNT_ROLES, 'UpsertUserAccountRoles', { data: data });
+    unwrapGraphQL(response, 'Failed to update account roles');
+    return { data: response.data };
+  },
   upsertGroupAccountNamespaceRoles: async function (data) {
     const response = await queryGraphQL(UPSERT_USER_GROUP_ACCOUNT_NAMESPACE_ROLES, 'UpsertUserGroupAccountNamespaceRoles', { data: data });
     unwrapGraphQL(response, 'Failed to update namespace roles');
@@ -494,19 +506,19 @@ const apiUser = {
     unwrapGraphQL(response, 'Failed to update group members');
     return { data: response };
   },
+  // Throws on a GraphQL error so the caller's catch can toast the backend's own
+  // message (e.g. "belongs to another organisation"); returning it instead read as
+  // a non-success response and surfaced only a generic "Failed to edit user".
   updateUser: async function (data) {
-    try {
-      let response = await queryGraphQL(UPDATE_USER, 'UpdateUser', {
-        username: data.username,
-        display_name: data.display_name,
-        status: data.status,
-        role: data.role,
-      });
-      cache.delWithSuffix('user.listUsers');
-      return response.data;
-    } catch (err) {
-      return err;
-    }
+    const response = await queryGraphQL(UPDATE_USER, 'UpdateUser', {
+      username: data.username,
+      display_name: data.display_name,
+      status: data.status,
+      role: data.role,
+    });
+    unwrapGraphQL(response, 'Failed to edit user');
+    cache.delWithSuffix('user.listUsers');
+    return response.data;
   },
   // Pass createUserGroup's `{ data: <created group> }` straight through. It used
   // to be re-wrapped as `{ data: { data: ... } }`, which forced the single caller

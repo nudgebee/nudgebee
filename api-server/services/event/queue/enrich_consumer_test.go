@@ -250,3 +250,25 @@ func TestProcessEventEnrichment_ZeroBudgetMeansUnbounded(t *testing.T) {
 		assert.Equal(t, 1, spy.enrichCalls)
 	}
 }
+
+func TestEnrichQueueWaitSeconds(t *testing.T) {
+	now := time.UnixMilli(1_700_000_010_000)
+	cases := []struct {
+		name     string
+		stamp    int64
+		wantWait float64
+		wantOK   bool
+	}{
+		{"unstamped message from an older publisher", 0, 0, false},
+		{"waited ten seconds", 1_700_000_000_000, 10, true},
+		{"stamp ahead of the consumer's clock counts as no wait", 1_700_000_012_000, 0, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			wait, ok := enrichQueueWaitSeconds(c.stamp, now)
+			if ok != c.wantOK || wait != c.wantWait {
+				t.Fatalf("got (%v, %v), want (%v, %v)", wait, ok, c.wantWait, c.wantOK)
+			}
+		})
+	}
+}

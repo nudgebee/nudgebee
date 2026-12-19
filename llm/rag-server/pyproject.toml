@@ -21,7 +21,9 @@ dependencies = [
 
     # --- Observability ---
     "opentelemetry-distro==0.66b1",
+    "opentelemetry-exporter-http-transport==0.66b1",
     "opentelemetry-exporter-otlp==1.45.1",
+    "opentelemetry-exporter-otlp-common==0.66b1",
     "opentelemetry-instrumentation-fastapi==0.66b1",
     "opentelemetry-instrumentation-requests==0.66b1",
     "opentelemetry-instrumentation-httpx==0.66b1",
@@ -62,7 +64,7 @@ dependencies = [
     "beautifulsoup4==4.15.0",
     "lxml==6.1.1",
     "markdownify==1.2.3",
-    "pymupdf==1.28.2",
+    "pymupdf==2.0",
     "jq==1.12.0",
 
     # --- Security-forced transitive bumps (CVE fixes; none imported directly) ---
@@ -91,12 +93,12 @@ dependencies = [
 
     # --- Type stubs ---
     "types-aiofiles==25.1.0.20260518",
-    "types-requests==2.33.0.20260712",
+    "types-requests==2.33.0.20261030",
     "types-botocore==1.0.2",
     "types-beautifulsoup4==4.12.0.20250516",
-    "types-psutil==7.2.2.20260130",
+    "types-psutil==7.2.2.20260906",
     "types-awscrt==0.37.0",
-    "types-html5lib==1.1.11.20260402",
+    "types-html5lib==1.1.11.20260518",
 ]
 
 [project.optional-dependencies]
@@ -201,7 +203,9 @@ constraint-dependencies = [
     "onnxruntime==1.23.2",
     "opentelemetry-api==1.45.1",
     "opentelemetry-distro==0.66b1",
+    "opentelemetry-exporter-http-transport==0.66b1",
     "opentelemetry-exporter-otlp==1.45.1",
+    "opentelemetry-exporter-otlp-common==0.66b1",
     "opentelemetry-exporter-otlp-proto-common==1.45.1",
     "opentelemetry-exporter-otlp-proto-grpc==1.45.1",
     "opentelemetry-exporter-otlp-proto-http==1.45.1",
@@ -222,7 +226,7 @@ constraint-dependencies = [
     "protobuf==6.33.6",
     "psutil==7.2.2",
     "psycopg2-binary==2.9.13",
-    "py-cpuinfo==9.0.0",
+    "py-cpuinfo2==10.1.1",
     "pyasn1==0.6.5",
     "pyasn1-modules==0.4.2",
     "pycodestyle==2.11.1",
@@ -276,9 +280,9 @@ constraint-dependencies = [
     "types-aiofiles==25.1.0.20260518",
     "types-beautifulsoup4==4.12.0.20250516",
     "types-botocore==1.0.2",
-    "types-html5lib==1.1.11.20260402",
-    "types-psutil==7.2.2.20260130",
-    "types-requests==2.33.0.20260712",
+    "types-html5lib==1.1.11.20260518",
+    "types-psutil==7.2.2.20260906",
+    "types-requests==2.33.0.20261030",
     "types-webencodings==0.5.0.20260408",
     "typing-extensions==4.16.0",
     "typing-inspect==0.9.0",

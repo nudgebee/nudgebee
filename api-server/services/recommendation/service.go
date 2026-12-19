@@ -176,6 +176,12 @@ func ApplyRecommendation(ctx *security.RequestContext, query RecommendationApply
 	if r.Id == "" {
 		return RecommendationApplyResponse{}, fmt.Errorf("recommendation: recommendation not found - %s", query.RecommendationId)
 	}
+	// The recommendation is looked up by id alone; refuse one that is not on the
+	// account (and tenant) the caller was authorized for, before anything is
+	// written for it.
+	if r.CloudAccountId != query.AccountId || r.TenantId != ctx.GetSecurityContext().GetTenantId() {
+		return RecommendationApplyResponse{}, fmt.Errorf("recommendation: recommendation not found - %s", query.RecommendationId)
+	}
 
 	a, err := account.GetAccount(ctx, query.AccountId)
 	if err != nil {
@@ -472,6 +478,7 @@ func ApplyRecommendation(ctx *security.RequestContext, query RecommendationApply
 		}
 		return RecommendationApplyResponse{}, err
 	}
+	adapter.RecordWithheld(ctx, adapter.RecommendationResolutionTable, resolution.Id, resp)
 
 	_, err1 := dbms.Db.Exec(`UPDATE recommendation_resolution SET type_reference_id = $1, updated_at = $2 WHERE id = $3`,
 		resp.ResolutionTypeRefrenceId, time.Now().UTC(), resolution.Id)
@@ -711,6 +718,7 @@ func RetryRecommendationResolution(ctx *security.RequestContext, query RetryReco
 			Message:    fmt.Sprintf("Retry failed: %s", err.Error()),
 		}, nil
 	}
+	adapter.RecordWithheld(ctx, adapter.RecommendationResolutionTable, resolution.Id, resp)
 
 	// Update resolution with new reference ID
 	_, err1 := dbms.Db.Exec(`UPDATE recommendation_resolution SET type_reference_id = $1, updated_at = $2 WHERE id = $3`,
@@ -734,42 +742,52 @@ func RetryRecommendationResolution(ctx *security.RequestContext, query RetryReco
 	}, nil
 }
 
-func ScanImage(ctx *security.RequestContext, query RecommendationScanImageRequest) (RecommendationApplyResponse, error) {
-
+// checkImageScanAccess refuses an image scan the caller may not run, on an account
+// that is not theirs, or that the account's settings switch off.
+func checkImageScanAccess(ctx *security.RequestContext, accountId, namespace string) (models.Account, *database.DatabaseManager, error) {
 	// Grant-aware: a custom role holding the action's grant on this account
 	// (automation accounts hold one) may scan, not only the built-in roles.
-	if !ctx.GetSecurityContext().CanAccessAccount(query.AccountId, security.SecurityAccessTypeCreate) {
-		return RecommendationApplyResponse{}, common.ErrorUnauthorized("unauthorized")
+	if !ctx.GetSecurityContext().CanAccessAccount(accountId, security.SecurityAccessTypeCreate) {
+		return models.Account{}, nil, common.ErrorUnauthorized("unauthorized")
 	}
 
-	a, err := account.GetAccount(ctx, query.AccountId)
+	a, err := account.GetAccount(ctx, accountId)
 	if err != nil {
 		ctx.GetLogger().Error("error getting account", "error", err)
-		return RecommendationApplyResponse{}, err
+		return models.Account{}, nil, err
 	}
 	if a.Id == "" {
-		return RecommendationApplyResponse{}, fmt.Errorf("recommendation: account not found - %s", query.AccountId)
+		return models.Account{}, nil, fmt.Errorf("recommendation: account not found - %s", accountId)
 	}
 
 	if a.Tenant != ctx.GetSecurityContext().GetTenantId() {
-		return RecommendationApplyResponse{}, fmt.Errorf("recommendation: account not found in tenant - %s", query.AccountId)
+		return models.Account{}, nil, fmt.Errorf("recommendation: account not found in tenant - %s", accountId)
 	}
 
 	dbms, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
-		return RecommendationApplyResponse{}, err
+		return models.Account{}, nil, err
 	}
 
 	// Same per-account configuration the scheduled scan honours (Kubernetes
 	// account → Settings). A manual scan is still a scan: if the account or this
 	// namespace is excluded, say so rather than scheduling a Job the operator
 	// asked the product not to run.
-	settings := getImageScanSettings(ctx, dbms, query.AccountId)
+	settings := getImageScanSettings(ctx, dbms, accountId)
 	if !settings.IsEnabled() {
-		return RecommendationApplyResponse{}, common.ErrorBadRequest("image scanning is disabled for this account")
+		return models.Account{}, nil, common.ErrorBadRequest("image scanning is disabled for this account")
 	}
-	if settings.isNamespaceExcluded(query.Namespace) {
-		return RecommendationApplyResponse{}, common.ErrorBadRequest("image scanning is disabled for namespace " + query.Namespace)
+	if settings.isNamespaceExcluded(namespace) {
+		return models.Account{}, nil, common.ErrorBadRequest("image scanning is disabled for namespace " + namespace)
+	}
+	return a, dbms, nil
+}
+
+func ScanImage(ctx *security.RequestContext, query RecommendationScanImageRequest) (RecommendationApplyResponse, error) {
+
+	a, dbms, err := checkImageScanAccess(ctx, query.AccountId, query.Namespace)
+	if err != nil {
+		return RecommendationApplyResponse{}, err
 	}
 
 	// Distinct running images of the workload, plus the node each runs on and a
@@ -885,6 +903,10 @@ var recommendationJobProviderMap = map[string]string{
 var runDirectAPIScan = scan_orchestrator.RunOne
 
 func CreateRecommendationJob(ctx *security.RequestContext, query RecommendationJobCreateRequest) (RecommendationJobCreateResponse, error) {
+	return createRecommendationJob(ctx, query, RefuseOnLookupFailure)
+}
+
+func createRecommendationJob(ctx *security.RequestContext, query RecommendationJobCreateRequest, onLookupFailure LookupFailurePolicy) (RecommendationJobCreateResponse, error) {
 	ctx.GetLogger().Info("Creating recommendation job", "query", slog.AnyValue(query))
 
 	if !ctx.GetSecurityContext().CanAccessAccount(query.AccountId, security.SecurityAccessTypeCreate) {
@@ -976,31 +998,13 @@ func CreateRecommendationJob(ctx *security.RequestContext, query RecommendationJ
 			// as the daily "Vertical Rightsizing Refresh" cron). Synchronous:
 			// ml-k8s-server is async itself (returns 202 and queues the work) so
 			// this returns quickly without blocking the UI.
-			mp, _, _ := observability.GetLogsMetricsTracesProvider(ctx, query.AccountId, "", "metrics", "")
-			req := ml.VerticalRightsizingRequest{
+			err := QueueVerticalRightsizing(ctx, VerticalRightsizingScan{
 				AccountId:             query.AccountId,
-				TenantId:              a.Tenant,
 				PersistRecommendation: true,
 				BatchByNamespace:      true,
-				MetricsProvider:       mp,
-			}
-			if mp == "datadog" {
-				if _, _, _, ddErr := integrations.GetDatadogConfigs(ctx, query.AccountId); ddErr != nil {
-					ctx.GetLogger().Error("krr_scan: error getting datadog configs", "error", ddErr, "account_id", query.AccountId)
-					return RecommendationJobCreateResponse{}, ddErr
-				}
-			}
-			if mp == "ES" {
-				if esErr := observability.CheckElasticsearchRightsizing(ctx, query.AccountId); esErr != nil {
-					ctx.GetLogger().Error("krr_scan: error getting elasticsearch config", "error", esErr, "account_id", query.AccountId)
-					return RecommendationJobCreateResponse{}, esErr
-				}
-			}
-			if refuseErr := observability.RightsizingUnsupported(mp); refuseErr != nil {
-				return RecommendationJobCreateResponse{}, refuseErr
-			}
-			if _, err := ml.TriggerVerticalRightsizing(ctx, req); err != nil {
-				ctx.GetLogger().Error("krr_scan: error triggering ml-k8s-server", "error", err, "account_id", query.AccountId, "metrics_provider", mp)
+			}, onLookupFailure)
+			if err != nil {
+				ctx.GetLogger().Error("krr_scan: rightsizing not queued", "error", err, "account_id", query.AccountId)
 				return RecommendationJobCreateResponse{}, err
 			}
 		case "popeye_scan", "trivy_cis_scan", "kube_bench_scan", "helm_chart_upgrade":
@@ -1124,6 +1128,12 @@ func UpdateResolutionStatus(ctx *security.RequestContext) error {
 	// their recommendations lives with the coordinator.
 	if err := coordinator.ReconcileSettledRecommendations(ctx); err != nil {
 		ctx.GetLogger().Error("error reconciling settled recommendations", "error", err)
+	}
+
+	// A timed-out agent task can still report success after its resolution was
+	// settled Failed; the loop below reads only InProgress rows and never sees it.
+	if err := settleLateAgentReports(ctx, dbms); err != nil {
+		ctx.GetLogger().Error("error settling late agent reports", "error", err)
 	}
 
 	// Ticket delegations settle from the local tickets table — the poll below

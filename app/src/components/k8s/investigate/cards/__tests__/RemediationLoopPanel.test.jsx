@@ -854,6 +854,13 @@ describe('Round 11: the alert came back after a fix', () => {
     expect(screen.getAllByTestId('remediation-loop-alert-fired').map((n) => n.textContent)).toEqual([`${clockOnly(T('12:20'))}Alert fired`]);
   });
 
+  it('a step of a chain that came back is named by its step, as on its timeline row', () => {
+    const chained = { ...story, actions: [story.actions[0], { ...story.actions[1], after: story.actions[0].action }] };
+    render(<RemediationLoopPanel {...baseProps()} remediation={chained} resolutions={[attempt1]} />);
+    expect(headline()).toHaveTextContent('The alert came back after step 2 of 2');
+    expect(screen.getByTestId('remediation-loop-attempt-title')).toHaveTextContent(/^Step 2 of 2 · /);
+  });
+
   it('the top card says the alert came back and offers Re-investigate, then Re-check plan; the plan is marked as older', async () => {
     apiKubernetes.askRemediationPlan.mockResolvedValue({});
     const props = baseProps();
@@ -1706,7 +1713,7 @@ describe('Round 17: code fixes, PRs and changes a person makes', () => {
     expect(row).toHaveTextContent('Code fix');
     const change = screen.getByTestId('remediation-loop-option-change-1');
     expect(change).toHaveTextContent('worker/fetch.go');
-    expect(change).toHaveTextContent('repo example-org/worker');
+    expect(change).toHaveTextContent('repo https://github.com/example-org/worker');
     expect(change).toHaveTextContent('Set a bounded MaxOutputSize on FetchOptions');
     expect(change).toHaveTextContent('Why: Unbounded output buffering exhausts the container memory');
     expect(screen.queryByTestId('remediation-loop-ask-option-1')).toBeNull();
@@ -1728,7 +1735,7 @@ describe('Round 17: code fixes, PRs and changes a person makes', () => {
     expect(apiAskNudgebee.aiGenerateInvestigate).toHaveBeenCalledWith(
       expect.objectContaining({
         session_id: 'event-fp1',
-        query: `Raise a PR for option 1 of plan v3: Set a bounded MaxOutputSize on FetchOptions in worker/fetch.go (repo example-org/worker). Root cause: The fetch worker buffers command output without a limit. ${PR_REPLY_ASK}`,
+        query: `Raise a PR for option 1 of plan v3: Set a bounded MaxOutputSize on FetchOptions in worker/fetch.go (repo https://github.com/example-org/worker). Root cause: The fetch worker buffers command output without a limit. ${PR_REPLY_ASK}`,
       })
     );
     await act(async () => resolveSend(sentOk));
@@ -1802,14 +1809,14 @@ describe('Round 17: code fixes, PRs and changes a person makes', () => {
   it('a code fix whose repository the workload is not known to come from: Raise a PR…, not one click', () => {
     renderPanel({
       ...codePlan,
-      loop: { ...codePlan.loop, option_repos: [{ option: 1, repo: 'https://github.com/example-org/worker', known: 'integration' }] },
+      loop: { ...codePlan.loop, option_repos: [{ option: 1 }] },
     });
     expect(screen.queryByTestId('remediation-loop-raise-pr-1')).toBeNull();
     expect(screen.getByTestId('remediation-loop-pick-repo-1')).toHaveTextContent('Raise a PR…');
     expect(headline()).toHaveTextContent('Cause is in code — fix needs a change');
   });
 
-  it('picking a repository: the connected guess is selected, a code repository is saved on the workload, and the pick names it', async () => {
+  it('picking a repository: none is selected until the person picks one (#42887), a code repository is saved on the workload, and the pick names it', async () => {
     apiAskNudgebee.aiGenerateInvestigate.mockResolvedValue(sentOk);
     apiKubernetes.upsertResourceAttributes.mockResolvedValue({});
     apiTickets.listGitIntegrations.mockResolvedValue([
@@ -1827,13 +1834,17 @@ describe('Round 17: code fixes, PRs and changes a person makes', () => {
     ]);
     const unknown = {
       ...codePlan,
-      loop: { ...codePlan.loop, option_repos: [{ option: 1, repo: 'https://github.com/example-org/worker', known: 'integration' }] },
+      loop: { ...codePlan.loop, option_repos: [{ option: 1 }] },
     };
     renderPanel(unknown);
     fireEvent.click(screen.getByTestId('remediation-loop-pick-repo-1'));
-    await screen.findByTestId('remediation-loop-repo-picker');
-    await waitFor(() => expect(screen.getByTestId('remediation-loop-repo-raise')).not.toBeDisabled());
-    expect(screen.getByTestId('remediation-loop-repo-picker')).toHaveTextContent('saved as this workload’s code repository');
+    const picker = await screen.findByTestId('remediation-loop-repo-picker');
+    const trigger = await within(picker).findByLabelText('Connected repositories', { selector: 'button' });
+    expect(screen.getByTestId('remediation-loop-repo-raise')).toBeDisabled();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByText('GitHub: org / worker'));
+    expect(screen.getByTestId('remediation-loop-repo-raise')).not.toBeDisabled();
+    expect(picker).toHaveTextContent('saved as this workload’s code repository');
     fireEvent.click(screen.getByTestId('remediation-loop-repo-raise'));
     await waitFor(() =>
       expect(apiKubernetes.upsertResourceAttributes).toHaveBeenCalledWith('res-worker', 'acc-1', [
@@ -1867,11 +1878,13 @@ describe('Round 17: code fixes, PRs and changes a person makes', () => {
     ]);
     renderPanel({
       ...codePlan,
-      loop: { ...codePlan.loop, option_repos: [{ option: 1, repo: 'https://github.com/example-org/worker', known: 'integration' }] },
+      loop: { ...codePlan.loop, option_repos: [{ option: 1 }] },
     });
     fireEvent.click(screen.getByTestId('remediation-loop-pick-repo-1'));
-    await screen.findByTestId('remediation-loop-repo-picker');
-    await waitFor(() => expect(screen.getByTestId('remediation-loop-repo-raise')).not.toBeDisabled());
+    const picker = await screen.findByTestId('remediation-loop-repo-picker');
+    const trigger = await within(picker).findByLabelText('Connected repositories', { selector: 'button' });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByText('GitHub: org / worker'));
     fireEvent.click(screen.getByTestId('remediation-loop-repo-raise'));
     await waitFor(() => expect(apiAskNudgebee.aiGenerateInvestigate).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByTestId('remediation-loop-repo-picker')).toBeNull());
@@ -2240,12 +2253,10 @@ describe('Round 18: the tab is the investigation’s next steps, made runnable',
     expect(screen.queryByText(/No plan yet/)).toBeNull();
   });
 
-  it('names the options by where they came from; the version is in Details; other fixes, not a replan', () => {
+  it('names the options by where they came from, never by version or hash; other fixes, not a replan', () => {
     renderPanel({ ...v6, version: 3, plan_version: 'abcdef0123456789', generated_at: Z('16:40'), revision: { kind: 'recheck' }, loop: ready });
     expect(headline()).toHaveTextContent(`Fix options · re-check at ${clockOnly(Z('16:40'))}`);
-    expect(screen.queryByText(/Plan v3/)).toBeNull();
-    fireEvent.click(screen.getByTestId('remediation-loop-plan-details-toggle'));
-    expect(screen.getByTestId('remediation-loop-plan-details')).toHaveTextContent('plan version 3, hash abcdef012345');
+    expect(screen.queryByText(/Plan v3|plan version|abcdef/)).toBeNull();
     expect(screen.getByTestId('remediation-loop-replan-open')).toHaveTextContent('None of these · ask Nubi for other fixes');
     expect(screen.getByTestId('remediation-loop-ask-option-1')).toHaveTextContent('Use this fix');
   });
@@ -2455,6 +2466,24 @@ describe('steps in order (after)', () => {
     fireEvent.click(within(next).getByTestId('remediation-loop-ask-option-2'));
     await waitFor(() => expect(apiAskNudgebee.aiGenerateInvestigate).toHaveBeenCalled());
     expect(apiAskNudgebee.aiGenerateInvestigate.mock.calls[0][0].remediation_pick).toMatchObject({ option: 2, plan_version: 'pv-aws', kind: 'run' });
+  });
+
+  it('a next step that needs a repository: Raise a PR… opens the picker on the collapsed card', async () => {
+    apiTickets.listGitIntegrations.mockResolvedValue([]);
+    const actions = [
+      awsPlan.actions[0],
+      {
+        action: 'Bound the cache in the app',
+        kind: 'fix',
+        delivery: 'source',
+        execute_command: '',
+        required_change: { where: 'deployment_source', target: 'deployment/leaky-app', change: 'Add an LRU bound to the cache' },
+        after: awsPlan.actions[0].action,
+      },
+    ];
+    renderPanel({ ...awsPlan, actions, loop: ready }, { resolutions: [step1Failed] });
+    fireEvent.click(within(screen.getByTestId('remediation-loop-next-step')).getByTestId('remediation-loop-pick-repo-2'));
+    expect(await screen.findByTestId('remediation-loop-repo-picker')).toBeInTheDocument();
   });
 
   it('once the next step is picked the card says it is being fixed, and the step cannot be sent twice', async () => {

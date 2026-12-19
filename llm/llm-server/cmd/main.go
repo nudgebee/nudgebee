@@ -26,6 +26,7 @@ import (
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/historyscrub"
+	"nudgebee/llm/identity"
 	"nudgebee/llm/memory"
 	"nudgebee/llm/prompts"
 	"nudgebee/llm/security"
@@ -156,6 +157,8 @@ func newRouter() *gin.Engine {
 	r.Use(sloggin.NewWithConfig(logger, slogginConfig))
 	r.Use(traceResponseHeaderMiddleware())
 	r.Use(authHandlerMiddleware())
+	// After auth, which marks the public routes the floor skips.
+	r.Use(api.AccountTenantFloor())
 	pprof.Register(r)
 	return r
 }
@@ -292,6 +295,8 @@ func main() {
 	// and never shrinks. The cleanup walks the map once a minute and
 	// drops expired entries.
 	egressfilter.StartTenantConfigCacheCleanup(syncCtx)
+	// EE: name the assistant after this deployment's branding row. No-op on OSS.
+	identity.StartBrandingRefreshFn(syncCtx)
 	go knowledge.StartIntegrationKBSync(syncCtx)
 	slog.Info("main: started integration KB sync background thread")
 
@@ -366,6 +371,11 @@ func main() {
 	// Starts the background planning turns that write each alert's plan, for the same tenants (#40734).
 	if err := api.RegisterRemediationPlanning(); err != nil {
 		slog.Warn("main: failed to register remediation planning", "error", err)
+	}
+	// Merges finished investigations and people's follow-ups into each alert's playbook, for accounts with
+	// alert playbooks on.
+	if err := api.RegisterAlertPlaybookFolds(); err != nil {
+		slog.Warn("main: failed to register alert playbook folds", "error", err)
 	}
 
 	// Daily LLM usage rollup that budget checks read (#40241). Convergent +

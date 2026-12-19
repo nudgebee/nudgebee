@@ -127,11 +127,18 @@ func (p PagerDuty) ListUsers(ctx context.Context, values []core.IntegrationConfi
 		return nil, fmt.Errorf("pagerduty: missing api key")
 	}
 	client := pagerduty.NewClient(apiKey)
+	return listPagerDutyUsers(func(offset uint) (*pagerduty.ListUsersResponse, error) {
+		return client.ListUsersWithContext(ctx, pagerduty.ListUsersOptions{Limit: pagerDutyUserPageSize, Offset: offset})
+	})
+}
 
+// listPagerDutyUsers walks PagerDuty's offset pagination through fetchPage. It is
+// split from ListUsers so the paging limits can be tested without the API.
+func listPagerDutyUsers(fetchPage func(offset uint) (*pagerduty.ListUsersResponse, error)) ([]core.ExternalUser, error) {
 	var out []core.ExternalUser
 	var offset uint
 	for {
-		resp, err := client.ListUsersWithContext(ctx, pagerduty.ListUsersOptions{Limit: 100, Offset: offset})
+		resp, err := fetchPage(offset)
 		if err != nil {
 			return out, fmt.Errorf("pagerduty: list users: %w", err)
 		}
@@ -141,10 +148,18 @@ func (p PagerDuty) ListUsers(ctx context.Context, values []core.IntegrationConfi
 		if !resp.More {
 			break
 		}
-		offset += 100
-		if offset > 10000 { // safety cap
-			break
+		offset += pagerDutyUserPageSize
+		// PagerDuty answers 400 once offset+limit passes 10,000, which would fail the
+		// whole sync, so stop before that request and keep what was read.
+		if offset+pagerDutyUserPageSize > pagerDutyMaxRecords {
+			return out, fmt.Errorf("pagerduty: stopped at the %d-record pagination limit: %w", pagerDutyMaxRecords, core.ErrIncompleteUserList)
 		}
 	}
 	return out, nil
 }
+
+const (
+	pagerDutyUserPageSize = 100
+	// pagerDutyMaxRecords is the most records PagerDuty's offset pagination serves.
+	pagerDutyMaxRecords = 10000
+)

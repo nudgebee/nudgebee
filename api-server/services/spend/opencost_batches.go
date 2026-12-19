@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"nudgebee/services/common"
 
 	"nudgebee/services/config"
 	"nudgebee/services/security"
@@ -41,12 +42,12 @@ func streamAllocation(ctx *security.RequestContext, client *http.Client, account
 	req.Header.Set("X-Scope-OrgID", accountId)
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return 0, fmt.Errorf("opencost %s returned %d: %s", aggregate, resp.StatusCode, truncate(body, 512))
+		return 0, common.PeerResponseError(ctx.GetContext(), "cloud collector", resp.StatusCode, body)
 	}
 	n, err := decodeAllocationResponse(json.NewDecoder(resp.Body), visit)
 	if err != nil {

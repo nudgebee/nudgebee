@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"nudgebee/services/config"
+	eventtypes "nudgebee/services/event/types"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 
@@ -51,9 +52,6 @@ func TestRecoverStuckWebhooksResetsStalledRowsBeforeClaiming(t *testing.T) {
 	mock.ExpectExec("UPDATE event_incoming_webhooks SET processing_status = 'pending'").
 		WithArgs(stuckWebhookProcessingAge.Seconds()).
 		WillReturnResult(sqlmock.NewResult(0, 2))
-	mock.ExpectExec("UPDATE event_incoming_webhooks SET processing_status = 'skipped'").
-		WithArgs(stuckWebhookMaxAge().Seconds(), stuckWebhookExpiredError).
-		WillReturnResult(sqlmock.NewResult(0, 3))
 	mock.ExpectQuery("SELECT id::text FROM event_incoming_webhooks").
 		WithArgs(stuckWebhookPendingAge.Seconds(), stuckWebhookBatchSize).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
@@ -61,13 +59,12 @@ func TestRecoverStuckWebhooksResetsStalledRowsBeforeClaiming(t *testing.T) {
 	err := RecoverStuckWebhooks(security.NewRequestContextForSuperAdmin(nil, nil, nil))
 
 	assert.NoError(t, err)
-	assert.NoError(t, mock.ExpectationsWereMet(), "reset and expiry must run before the pending scan")
+	assert.NoError(t, mock.ExpectationsWereMet(), "the reset must run before the pending scan, and nothing is expired")
 }
 
 func TestRecoverStuckWebhooksStopsWhenNothingIsStuck(t *testing.T) {
 	mock := mockMetastoreForRecovery(t)
 
-	mock.ExpectExec("UPDATE event_incoming_webhooks").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("UPDATE event_incoming_webhooks").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("SELECT id::text FROM event_incoming_webhooks").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
@@ -82,7 +79,6 @@ func TestRecoverStuckWebhooksStopsWhenNothingIsStuck(t *testing.T) {
 func TestRecoverStuckWebhooksClaimsEachStuckRow(t *testing.T) {
 	mock := mockMetastoreForRecovery(t)
 
-	mock.ExpectExec("UPDATE event_incoming_webhooks").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("UPDATE event_incoming_webhooks").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("SELECT id::text FROM event_incoming_webhooks").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("row-1").AddRow("row-2"))
@@ -103,10 +99,40 @@ func TestStuckWebhookMaxAgeDefaultsToOneHour(t *testing.T) {
 	assert.Equal(t, time.Hour, stuckWebhookMaxAge())
 }
 
-func TestStuckWebhookMaxAgeZeroSkipsEveryPendingRow(t *testing.T) {
+func TestLateAnalysisSkip(t *testing.T) {
+	cases := map[time.Duration]string{
+		0:                   "",
+		59 * time.Minute:    "",
+		time.Hour:           "",
+		61 * time.Minute:    eventtypes.AnalysisSkippedTooLate,
+		23 * time.Hour:      eventtypes.AnalysisSkippedTooLate,
+		24 * time.Hour:      eventtypes.AnalysisSkippedTooLate,
+		25 * time.Hour:      eventtypes.AnalysisSkippedTooOld,
+		60 * 24 * time.Hour: eventtypes.AnalysisSkippedTooOld,
+	}
+	for late, want := range cases {
+		assert.Equal(t, want, LateAnalysisSkip(late), "late %s", late)
+	}
+}
+
+func TestLateAnalysisSkipZeroMaxAgeInvestigatesEverything(t *testing.T) {
 	previous := config.Config.StuckWebhookRecoveryMaxAgeMinutes
 	t.Cleanup(func() { config.Config.StuckWebhookRecoveryMaxAgeMinutes = previous })
 
 	config.Config.StuckWebhookRecoveryMaxAgeMinutes = 0
-	assert.Equal(t, time.Duration(0), stuckWebhookMaxAge())
+	assert.Equal(t, "", LateAnalysisSkip(30*24*time.Hour))
+}
+
+func TestConvertWebhookEventToEventAnalysisSkippedLabel(t *testing.T) {
+	forged := EventIncomingWebhook{Investigation: EventIncomingWebhookInvestigation{
+		Labels: map[string]string{eventtypes.AnalysisSkippedLabel: eventtypes.AnalysisSkippedTooOld, "team": "a"},
+	}}
+	got := convertWebhookEventToEvent(forged, "t", "a", "datadog_webhook")
+	_, present := got.Labels[eventtypes.AnalysisSkippedLabel]
+	assert.False(t, present, "a payload must not be able to skip its own investigation or notification")
+	assert.Equal(t, "a", got.Labels["team"])
+
+	forged.AnalysisSkipped = eventtypes.AnalysisSkippedTooLate
+	got = convertWebhookEventToEvent(forged, "t", "a", "datadog_webhook")
+	assert.Equal(t, eventtypes.AnalysisSkippedTooLate, got.Labels[eventtypes.AnalysisSkippedLabel])
 }

@@ -67,6 +67,7 @@ func NewServer(workflowService workflow.WorkflowService, configService configSvc
 	router.Use(sloggin.NewWithFilters(logger, sloggin.IgnorePath("/health")))
 	router.Use(otelgin.Middleware(config.SERVICE_NAME))
 	router.Use(serviceTokenMiddleware())
+	router.Use(AccountTenantFloor())
 	s := &Server{
 		router:          router,
 		workflowService: workflowService,
@@ -94,6 +95,7 @@ func NewServerWithObservability(workflowService workflow.WorkflowService, config
 	router.Use(sloggin.NewWithFilters(logger, sloggin.IgnorePath("/health")))
 	router.Use(otelgin.Middleware(config.SERVICE_NAME))
 	router.Use(serviceTokenMiddleware())
+	router.Use(AccountTenantFloor())
 	s := &Server{
 		router:          router,
 		workflowService: workflowService,

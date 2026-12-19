@@ -14,6 +14,8 @@ import (
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
+	"reflect"
+	"sort"
 	"strings"
 	"time"
 
@@ -640,31 +642,33 @@ func compactWorkflowResponse(resp []byte, link string) string {
 // --- Workflow Trigger Tool ---
 
 type WorkflowTriggerTool struct {
-	// accountId is only for naming the automation on the approval card; Call
-	// runs against the account in its context.
+	// accountId is only for telling another account apart (RequestedAccountID);
+	// Call runs against the account in its context.
 	accountId string
 }
 
 func (t WorkflowTriggerTool) Name() string { return ToolWorkflowTrigger }
 
-// ConfirmationQuestion names the automation behind the id on the approval
-// card. An id that is not among the account's AI-invocable automations (or
-// whose list could not be loaded) is shown as the id, in the same plain words.
-func (t WorkflowTriggerTool) ConfirmationQuestion(toolInput string) string {
+// ConfirmationQuestionFor names the automation behind the id on the approval
+// card. The cached AI-invocable list misses exactly the automations the
+// assistant reaches through workflow_trigger rather than their own tool (one
+// just made or enabled, #39838), so a miss reads the automation as the asking
+// user; only when that fails too is the id shown, in the same plain words.
+func (t WorkflowTriggerTool) ConfirmationQuestionFor(accountId, userId, toolInput string) string {
 	args := confirmationArgs(toolInput)
 	id, _ := args["id"].(string)
 	if id = strings.TrimSpace(id); id == "" {
 		return ""
 	}
 	inputs, _ := args["inputs"].(map[string]any)
-	accountId := t.accountId
-	if other := requestedWorkflowAccount(args, t.accountId); other != "" {
+	if other := requestedWorkflowAccount(args, accountId); other != "" {
 		accountId = other
 	}
 	if automation, ok := automationForConfirmation(accountId, id); ok {
 		return automationRunQuestion(automation.name, id, automation.description, inputs, "")
 	}
-	return automationRunQuestion("", id, "", inputs, "")
+	name, description := automationDetails(accountId, userId, id)
+	return automationRunQuestion(name, id, description, inputs, "")
 }
 
 // InferToolRequestType classifies triggering a live run as create so the executor
@@ -1386,7 +1390,101 @@ func (t WorkflowUpdateTool) InferToolRequestType(_ *security.RequestContext, _, 
 
 func (t WorkflowUpdateTool) GetType() core.NBToolType { return core.NBToolTypeTool }
 func (t WorkflowUpdateTool) Description() string {
-	return "Updates an existing automation. Pass the inner definition (with tasks, triggers, version) under 'definition'; the tool wraps it into the {name, definition} shape the server expects. Pass 'name' if you want to rename — otherwise the existing name is reused."
+	return "Updates an existing automation. Pass the inner definition (with tasks, triggers, version) under 'definition'; the tool wraps it into the {name, definition} shape the server expects. Pass 'name' if you want to rename — otherwise the existing name is reused. " +
+		"It cannot switch on ai_invocable or ai_auto_approve: those are the automation owner's settings, and the server never turns them on for an update you make. " +
+		"Never use it to make an automation runnable by you; tell the user to turn on \"Allow the AI assistant to run this automation\" in the automation's settings instead."
+}
+
+// ConfirmationQuestionFor names the automation and the parts the update changes (#42401: the generic card read
+// "update resources on cluster X" with the whole definition as the command, and hid an ai_invocable switch).
+func (t WorkflowUpdateTool) ConfirmationQuestionFor(accountId, userId, toolInput string) string {
+	args := confirmationArgs(toolInput)
+	id, _ := args["id"].(string)
+	if id = strings.TrimSpace(id); id == "" {
+		return ""
+	}
+	saved := readAutomation(accountId, userId, id)
+	automation := "with ID " + id
+	if saved.Name != "" {
+		automation = fmt.Sprintf("%q (ID %s)", saved.Name, id)
+	}
+	proposed, _ := args["definition"].(map[string]any)
+	if s, ok := args["definition"].(string); ok {
+		_ = json.Unmarshal([]byte(s), &proposed)
+	}
+	outer := proposed
+	if nested, ok := proposed["definition"].(map[string]any); ok {
+		proposed = nested
+	}
+
+	var changes []string
+	// The name inside the definition wins, as in NormaliseWorkflowUpdatePayload.
+	name, _ := outer["name"].(string)
+	if name == "" {
+		name, _ = args["name"].(string)
+	}
+	if name = strings.TrimSpace(name); name != "" && name != saved.Name {
+		changes = append(changes, fmt.Sprintf("renames it to %q", name))
+	}
+	if saved.Definition == nil {
+		changes = append(changes, "saves a new definition for it (steps, triggers and inputs); the current one could not be read to list what differs")
+	} else if parts := changedDefinitionParts(saved.Definition, proposed); len(parts) > 0 {
+		changes = append(changes, "changes its "+strings.Join(parts, ", "))
+	}
+
+	question := fmt.Sprintf("Change the automation %s?", automation)
+	if len(changes) == 0 {
+		question += " Its steps, triggers and inputs stay the same."
+	} else {
+		question += " This " + strings.Join(changes, " and ") + "."
+	}
+	// Unread, the saved settings are unknown, so a requested change cannot be told from a no-op.
+	if saved.Definition != nil && asksToChangeAISettings(saved, args, outer, proposed) {
+		question += " It also asks to change whether the AI assistant may run this automation, which the assistant cannot do: " +
+			"that part is not applied. Only a person can change it, with \"Allow the AI assistant to run this automation\" in the automation's settings."
+	}
+	return question
+}
+
+// changedDefinitionParts names, sorted, the top-level parts of the definition that differ.
+func changedDefinitionParts(saved, proposed map[string]any) []string {
+	keys := map[string]bool{}
+	for k := range saved {
+		keys[k] = true
+	}
+	for k := range proposed {
+		keys[k] = true
+	}
+	var parts []string
+	for k := range keys {
+		if k == "name" || k == "ai_invocable" || k == "ai_auto_approve" || reflect.DeepEqual(saved[k], proposed[k]) {
+			continue
+		}
+		label := strings.ReplaceAll(k, "_", " ")
+		if l, ok := updatePartNames[k]; ok {
+			label = l
+		}
+		parts = append(parts, label)
+	}
+	sort.Strings(parts)
+	return parts
+}
+
+// updatePartNames words a definition's top-level keys for the update card.
+var updatePartNames = map[string]string{"tasks": "steps", "llm_description": "description for the AI assistant"}
+
+// asksToChangeAISettings reports whether the call sets ai_invocable or ai_auto_approve to something other than the
+// saved value. runbook-server ignores both on an AI-originated update, so the card says that part won't apply.
+func asksToChangeAISettings(saved savedAutomation, objects ...map[string]any) bool {
+	current := map[string]bool{"ai_invocable": saved.AIInvocable, "ai_auto_approve": saved.AIAutoApprove}
+	for _, o := range objects {
+		for key, was := range current {
+			if v, ok := o[key]; ok && v != was {
+				return true
+			}
+		}
+	}
+	return false
 }
 func (t WorkflowUpdateTool) InputSchema() core.ToolSchema {
 	return core.ToolSchema{
@@ -1842,6 +1940,25 @@ type WorkflowDryRunTool struct {
 // write-access check and card are that account's.
 func (t WorkflowDryRunTool) RequestedAccountID(toolInput string) string {
 	return requestedWorkflowAccount(confirmationArgs(toolInput), t.accountId)
+}
+
+// ConfirmationQuestionFor names the automation and says its steps run for real
+// (#42751: the generic card showed only an id, and the "dry run" scaled down a namespace).
+// A dry run of a raw definition keeps the generic card, which shows that definition.
+func (t WorkflowDryRunTool) ConfirmationQuestionFor(accountId, userId, toolInput string) string {
+	args := confirmationArgs(toolInput)
+	id, _ := args["id"].(string)
+	if id = strings.TrimSpace(id); id == "" {
+		return ""
+	}
+	if other := requestedWorkflowAccount(args, accountId); other != "" {
+		accountId = other
+	}
+	automation := "with ID " + id
+	if name := automationName(accountId, userId, id); name != "" {
+		automation = fmt.Sprintf("%q (ID %s)", name, id)
+	}
+	return fmt.Sprintf("Dry-run the automation %s? A dry run is not a simulation: most of its steps run for real, as in a real run (Kubernetes and cloud commands apply, messages send, scripts and HTTP calls run).", automation)
 }
 
 func (t WorkflowDryRunTool) Name() string             { return ToolWorkflowDryRun }
@@ -2336,28 +2453,84 @@ func (t WorkflowResumeTool) ConfirmationQuestionFor(accountId, userId, toolInput
 	return fmt.Sprintf("Turn the paused automation %s back on? Its schedule and event triggers will start running it again. This does not run it now.", automation)
 }
 
+// automationNameTimeout bounds the name read for an approval card; past it the card shows the id.
+var automationNameTimeout = 5 * time.Second
+
 // automationName reads the automation's name as userId, or "" when unreadable.
 // The AI-invocable list (automationForConfirmation) omits paused automations.
 func automationName(accountId, userId, id string) string {
-	if accountId == "" || userId == "" {
-		return ""
+	return readAutomation(accountId, userId, id).Name
+}
+
+// automationDetails reads the automation's name and the AI-assistant
+// description of its LIVE version as userId. The live version is what a run
+// executes and what the AI-invocable list shows; workflows/{id} returns the
+// draft, which can say something the run will not do. No live version (or an
+// unreadable one): no description.
+func automationDetails(accountId, userId, id string) (name, description string) {
+	saved := readAutomation(accountId, userId, id)
+	if saved.LiveVersionNumber == nil {
+		return saved.Name, ""
 	}
+	log := slog.With("account_id", accountId, "workflow_id", id)
 	tenantId, err := resolveTenantForAccount(accountId)
 	if err != nil || tenantId == "" {
-		return ""
+		return saved.Name, ""
 	}
-	raw, err := DoRunbookRequest("GET", "workflows/"+url.PathEscape(id), nil, accountId, tenantId, userId)
+	reqCtx, cancel := context.WithTimeout(context.Background(), automationNameTimeout)
+	defer cancel()
+	raw, err := DoRunbookRequestWithContext(reqCtx, "GET", fmt.Sprintf("workflows/%s/versions/%d", url.PathEscape(id), *saved.LiveVersionNumber), nil, accountId, tenantId, userId)
 	if err != nil {
-		slog.Warn("workflow: automation name for the approval card not read, showing its id", "account_id", accountId, "workflow_id", id, "error", err)
-		return ""
+		log.Warn("workflow: live version for the approval card not read, showing the name only", "error", err)
+		return saved.Name, ""
 	}
-	var workflow struct {
-		Name string `json:"name"`
+	var version struct {
+		Definition struct {
+			LLMDescription string `json:"llm_description"`
+		} `json:"definition"`
 	}
-	if json.Unmarshal(raw, &workflow) != nil {
-		return ""
+	if err := json.Unmarshal(raw, &version); err != nil {
+		log.Warn("workflow: live version for the approval card not decoded, showing the name only", "error", err)
+		return saved.Name, ""
 	}
-	return strings.TrimSpace(workflow.Name)
+	return saved.Name, strings.TrimSpace(version.Definition.LLMDescription)
+}
+
+// savedAutomation is what an approval card reads of a saved automation.
+type savedAutomation struct {
+	Name              string         `json:"name"`
+	Definition        map[string]any `json:"definition"`
+	AIInvocable       bool           `json:"ai_invocable"`
+	AIAutoApprove     bool           `json:"ai_auto_approve"`
+	LiveVersionNumber *int           `json:"live_version_number"`
+}
+
+// readAutomation reads the automation as userId; the zero value when unreadable.
+func readAutomation(accountId, userId, id string) savedAutomation {
+	if accountId == "" || userId == "" {
+		return savedAutomation{}
+	}
+	log := slog.With("account_id", accountId, "workflow_id", id)
+	tenantId, err := resolveTenantForAccount(accountId)
+	if err != nil || tenantId == "" {
+		log.Warn("workflow: tenant for the approval card not resolved, showing the automation's id", "error", err)
+		return savedAutomation{}
+	}
+	// Bounded: the shared client has no timeout, and the card waits on this read.
+	reqCtx, cancel := context.WithTimeout(context.Background(), automationNameTimeout)
+	defer cancel()
+	raw, err := DoRunbookRequestWithContext(reqCtx, "GET", "workflows/"+url.PathEscape(id), nil, accountId, tenantId, userId)
+	if err != nil {
+		log.Warn("workflow: automation name for the approval card not read, showing its id", "error", err)
+		return savedAutomation{}
+	}
+	var workflow savedAutomation
+	if err := json.Unmarshal(raw, &workflow); err != nil {
+		log.Warn("workflow: automation for the approval card not decoded, showing its id", "error", err)
+		return savedAutomation{}
+	}
+	workflow.Name = strings.TrimSpace(workflow.Name)
+	return workflow
 }
 func (t WorkflowResumeTool) InputSchema() core.ToolSchema {
 	return core.ToolSchema{

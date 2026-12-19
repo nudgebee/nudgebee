@@ -555,23 +555,59 @@ func TestWorkflowTriggerConfirmationResolvesTheAutomationName(t *testing.T) {
 	t.Cleanup(func() { automationToolCacheInstance.delete("acct-confirm") })
 
 	var tool core.NBTool = WorkflowTriggerTool{accountId: "acct-confirm"}
-	prompter, ok := tool.(core.ToolConfirmationPrompt)
+	prompter, ok := tool.(core.ToolConfirmationPromptFor)
 	require.True(t, ok, "without the prompt hook the executor falls back to the generic card")
+	// No user: the cached list is the only source, as no read is made on nobody's behalf.
+	ask := func(input string) string { return prompter.ConfirmationQuestionFor("acct-confirm", "", input) }
 
-	got := prompter.ConfirmationQuestion(`{"id":"fd6b3a25-6bce-44b9-911d-dac919dafb03"}`)
+	got := ask(`{"id":"fd6b3a25-6bce-44b9-911d-dac919dafb03"}`)
 	assert.Equal(t, "Run the automation \"QA sanity print check\"?\nPrints one line.", got)
 	assert.NotContains(t, got, "fd6b3a25", "a resolved automation is named, not shown as an id")
 
-	got = prompter.ConfirmationQuestion(`{"id":"fd6b3a25-6bce-44b9-911d-dac919dafb03","inputs":{"namespace":"demo"}}`)
+	got = ask(`{"id":"fd6b3a25-6bce-44b9-911d-dac919dafb03","inputs":{"namespace":"demo"}}`)
 	assert.Equal(t, "Run the automation \"QA sanity print check\"?\nPrints one line.\nInputs:\n- namespace: demo", got)
 
 	// An id outside the account's AI-invocable list still gets plain words.
-	got = prompter.ConfirmationQuestion(`{"id":"wf-unknown"}`)
+	got = ask(`{"id":"wf-unknown"}`)
 	assert.Equal(t, "Run the automation with ID wf-unknown?", got)
 
 	// No id: nothing to name, so the executor keeps its default card.
-	assert.Empty(t, prompter.ConfirmationQuestion(`{}`))
-	assert.Empty(t, prompter.ConfirmationQuestion("not json"))
+	assert.Empty(t, ask(`{}`))
+	assert.Empty(t, ask("not json"))
+}
+
+// #39838 retest: an automation just made or enabled is not yet in the cached
+// AI-invocable list, which is why the assistant ran it through workflow_trigger
+// at all. The card reads it as the asking user rather than showing its id.
+func TestWorkflowTriggerConfirmationNamesAnAutomationMissingFromTheCache(t *testing.T) {
+	stubRunbookServer(t, "tenant-1", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-User-ID") != "user-1" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/workflows/wf-new"):
+			// The draft was edited after publishing; the card must not show it.
+			_, _ = w.Write([]byte(`{"id":"wf-new","name":"QA-186 base manual","live_version_number":2,"definition":{"llm_description":"Deletes the namespace."}}`))
+		case strings.HasSuffix(r.URL.Path, "/workflows/wf-new/versions/2"):
+			_, _ = w.Write([]byte(`{"version_number":2,"is_live":true,"definition":{"llm_description":"Prints one line."}}`))
+		case strings.HasSuffix(r.URL.Path, "/workflows/wf-draft"):
+			_, _ = w.Write([]byte(`{"id":"wf-draft","name":"Never published","definition":{"llm_description":"Draft words."}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	automationToolCacheInstance.set("acct-stale", nil, time.Minute)
+	t.Cleanup(func() { automationToolCacheInstance.delete("acct-stale") })
+
+	assert.Equal(t, "Run the automation \"QA-186 base manual\"?\nPrints one line.\nInputs:\n- note: hello",
+		WorkflowTriggerTool{accountId: "acct-stale"}.ConfirmationQuestionFor("acct-stale", "user-1", `{"id":"wf-new","inputs":{"note":"hello"}}`),
+		"the description is the live version's, which is what runs")
+	assert.Equal(t, "Run the automation \"Never published\"?",
+		WorkflowTriggerTool{accountId: "acct-stale"}.ConfirmationQuestionFor("acct-stale", "user-1", `{"id":"wf-draft"}`),
+		"no live version: the name, never the draft's description")
+	assert.Equal(t, "Run the automation with ID wf-gone?",
+		WorkflowTriggerTool{accountId: "acct-stale"}.ConfirmationQuestionFor("acct-stale", "user-1", `{"id":"wf-gone"}`), "an unreadable automation keeps the id")
 }
 
 // The name lookup is best-effort: when the automation list cannot be loaded the
@@ -584,9 +620,9 @@ func TestWorkflowTriggerConfirmationSurvivesAFailedLookup(t *testing.T) {
 	t.Cleanup(func() { automationToolCacheInstance.delete("acct-down") })
 
 	assert.Equal(t, "Run the automation with ID wf-1?",
-		WorkflowTriggerTool{accountId: "acct-down"}.ConfirmationQuestion(`{"id":"wf-1"}`))
-	// A tool built without an account (not through the factory) does no lookup.
-	assert.Equal(t, "Run the automation with ID wf-1?", WorkflowTriggerTool{}.ConfirmationQuestion(`{"id":" wf-1 "}`))
+		WorkflowTriggerTool{accountId: "acct-down"}.ConfirmationQuestionFor("acct-down", "user-1", `{"id":"wf-1"}`))
+	// Without an account there is nothing to look up in.
+	assert.Equal(t, "Run the automation with ID wf-1?", WorkflowTriggerTool{}.ConfirmationQuestionFor("", "user-1", `{"id":" wf-1 "}`))
 }
 
 // The resume card says it turns the automation back on, not "update cluster resources" (#42801).
@@ -629,6 +665,38 @@ func TestWorkflowResumeConfirmationNamesTheAutomation(t *testing.T) {
 	assert.Equal(t, "Turn the paused automation with ID wf-1 back on? Its schedule and event triggers will start running it again. This does not run it now.",
 		resume.ConfirmationQuestionFor("acct", user, `{"id":"wf-1"}`))
 	assert.Empty(t, gotPath, "no read without a tenant")
+}
+
+// The update card names the automation and what changes, not "update resources on cluster X" with the definition as
+// the command; an ai_invocable switch is called out as not applied (#42401).
+func TestWorkflowUpdateConfirmationNamesTheAutomationAndTheChange(t *testing.T) {
+	stubRunbookServer(t, "tenant-1", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/wf-1") && r.Header.Get("X-User-ID") != "" {
+			_, _ = w.Write([]byte(`{"id":"wf-1","name":"send-hi-to-utsav","ai_invocable":false,"ai_auto_approve":false,
+				"definition":{"version":"v1","triggers":[{"type":"manual"}],"tasks":[{"name":"hi","type":"slack"}]}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	update := WorkflowUpdateTool{}
+	user := "dddddddd-dddd-dddd-dddd-dddddddddddd"
+	same := `"version":"v1","triggers":[{"type":"manual"}],"tasks":[{"name":"hi","type":"slack"}]`
+
+	question := update.ConfirmationQuestionFor("acct", user, `{"id":"wf-1","definition":{`+same+`,"ai_invocable":true}}`)
+	assert.Equal(t, `Change the automation "send-hi-to-utsav" (ID wf-1)? Its steps, triggers and inputs stay the same. `+
+		`It also asks to change whether the AI assistant may run this automation, which the assistant cannot do: that part is not applied. `+
+		`Only a person can change it, with "Allow the AI assistant to run this automation" in the automation's settings.`, question)
+	assert.NotContains(t, question, `"tasks"`, "no definition JSON on the card")
+
+	assert.Equal(t, `Change the automation "send-hi-to-utsav" (ID wf-1)? This changes its steps, triggers.`,
+		update.ConfirmationQuestionFor("acct", user, `{"id":"wf-1","definition":{"version":"v1","triggers":[{"type":"schedule"}],"tasks":[]}}`))
+	assert.Equal(t, `Change the automation "send-hi-to-utsav" (ID wf-1)? This renames it to "say-hi".`,
+		update.ConfirmationQuestionFor("acct", user, `{"id":"wf-1","name":"x","definition":{"name":"say-hi","definition":{`+same+`}}}`), "the name in the definition wins, as on save")
+	assert.Equal(t, `Change the automation with ID wf-2? This saves a new definition for it (steps, triggers and inputs); the current one could not be read to list what differs.`,
+		update.ConfirmationQuestionFor("acct", user, `{"id":"wf-2","definition":{`+same+`}}`), "an unreadable automation keeps the id")
+	assert.NotContains(t, update.ConfirmationQuestionFor("acct", user, `{"id":"wf-2","definition":{`+same+`,"ai_invocable":true}}`),
+		"AI assistant may run", "unread, its AI settings are unknown, so no claim about changing them")
+	assert.Empty(t, update.ConfirmationQuestionFor("acct", user, `{}`))
 }
 
 // An automation_run watch (#42459) ends when the run ends, or parks on an approval; a failed run says the step it

@@ -141,7 +141,7 @@ func TestSearchSkillsTool_Integration_SearchThenLoad(t *testing.T) {
 	if len(ids) < 2 {
 		t.Skip("no RAG candidates returned; configure indexed knowledge for this account")
 	}
-	candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, ids[1])
+	candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, ids[1])
 	require.True(t, ok)
 	loaded, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{
 		Arguments: map[string]any{"skill_name": ids[1]},

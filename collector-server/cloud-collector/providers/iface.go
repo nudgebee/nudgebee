@@ -511,6 +511,11 @@ type ListResourcesResponse struct {
 	// archive resources missing from the result MUST exclude these regions
 	// from the archival scope.
 	SkippedRegions []string `json:"skipped_regions,omitempty"`
+	// Incomplete is set when a list call failed partway and the provider returned
+	// what it had anyway (see CrawlTracker). Items are still valid to upsert, but
+	// their absence says nothing, so callers MUST NOT archive on this result.
+	Incomplete        bool     `json:"incomplete,omitempty"`
+	IncompleteReasons []string `json:"incomplete_reasons,omitempty"`
 }
 
 type ListRecommendationsResponse struct {

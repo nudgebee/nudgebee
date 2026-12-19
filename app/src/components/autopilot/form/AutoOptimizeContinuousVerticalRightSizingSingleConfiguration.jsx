@@ -11,6 +11,7 @@ import RunbookTargetResource from '@components/runbooks/RunbookTargetResource';
 import { snackbar } from '@shared/snackbarService';
 import { autoOptimizeNotice } from '@components/optimise-new/applyReadiness';
 import { Banner } from '@ui/Banner';
+import { isDryRun } from '@components/autopilot/dryRunStatus';
 
 const VerticalAutoOptimizeSingleConfiguration = ({
   autoOptimizeData,
@@ -200,7 +201,7 @@ const VerticalAutoOptimizeSingleConfiguration = ({
       end_date: autoOptimizeData?.end_at || null,
     },
     notification: buildNotificationData(),
-    dryrun: false,
+    dryrun: isDryRun(autoOptimizeData),
     gitops: autoOptimizeData?.attributes?.git_ops_config || {},
     ticket_config: autoOptimizeData?.attributes?.ticket_config || {},
     ...(!Object.keys(autoOptimizeData).length ? {} : { id: autoOptimizeData?.id }),

@@ -1,4 +1,6 @@
 import { gqlStringify, queryGraphQL } from '@lib/HttpService';
+import { isAccessDenied } from '@lib/accessDenied';
+import { snackbar } from '@shared/snackbarService';
 import apiIntegrations from '@api1/integrations';
 
 interface CreateAccount {
@@ -185,6 +187,16 @@ mutation AwsOnboardStatus($object: AwsOnboardStatusInput!) {
 }
 `;
 
+export const ACCOUNT_TENANT_ACCESS = `
+mutation AccountTenantAccess($object: AccountTenantAccessInput!) {
+  accounts_check_tenant_access(object: $object) {
+    has_access
+    tenant_id
+    tenant_name
+  }
+}
+`;
+
 export const ADD_TICKET_CONFIGURATION_ACCOUNT = `
 mutation AddJiraAccount($bodyData: ticket_integration_create_config_input!) {
   ticket_integration_create_config(object: $bodyData) {
@@ -308,17 +320,42 @@ mutation AzureBulkOnboard($object: AzureBulkOnboardInput!) {
 }
 `;
 
+const CHANNEL_LIST_FAILED = 'Unable to list channels. Try again in a minute.';
+const CHANNEL_LIST_PARTIAL = 'Slack is limiting requests, so some channels may be missing. Try again in a minute.';
+const CHANNEL_LIST_TOAST_SUPPRESS_MS = 8000;
+const channelListToastAt = new Map<string, number>();
+
+// One page can list several platforms at once, so the same message is shown once.
+function toastChannelList(severity: 'error' | 'warning', message: string) {
+  const last = channelListToastAt.get(message);
+  if (last !== undefined && Date.now() - last < CHANNEL_LIST_TOAST_SUPPRESS_MS) return;
+  channelListToastAt.set(message, Date.now());
+  snackbar[severity](message);
+}
+
 const apiAccount = {
   getNotificationChannelList: async function (platform: string) {
     try {
       const response = await queryGraphQL(GET_NOTIFICATION_CHANNEL_LIST, 'GetChannelList', {
         platform: platform,
       });
+      const result = response?.data?.data?.notifications_list_channels;
+      // Every picker reads a failed list as an empty one, so the failure is reported here.
+      if (result?.error) {
+        toastChannelList('error', result.error.message || CHANNEL_LIST_FAILED);
+      } else if (response?.data?.errors?.length && !isAccessDenied(response)) {
+        toastChannelList('error', CHANNEL_LIST_FAILED);
+      } else if (result?.hint === 'partial') {
+        toastChannelList('warning', CHANNEL_LIST_PARTIAL);
+      }
       return {
-        data: response?.data?.data?.notifications_list_channels || [],
+        data: result || [],
       };
     } catch (err) {
       console.log('Your Error is', err);
+      if (!isAccessDenied(err)) {
+        toastChannelList('error', CHANNEL_LIST_FAILED);
+      }
       return err;
     }
   },
@@ -549,6 +586,7 @@ const apiAccount = {
         'splunk_enterprise',
         'grafana_tempo',
         'splunk_webhook',
+        'splunk_observability_webhook',
         'cubeapm',
         'cubeapm_webhook',
         'signoz_webhook',
@@ -895,6 +933,14 @@ const apiAccount = {
       console.log('awsOnboardStatus error:', err);
       throw err;
     }
+  },
+  // Resolves which tenant owns accountId and whether the calling user is a
+  // member of it. Backs the "this account belongs to tenant X" switch prompt.
+  checkAccountTenantAccess: async function (accountId: string) {
+    const response = await queryGraphQL(ACCOUNT_TENANT_ACCESS, 'AccountTenantAccess', {
+      object: { account_id: accountId },
+    });
+    return response?.data?.data?.accounts_check_tenant_access;
   },
   listAzureSubscriptions: async function (tenantId: string, clientId: string, clientSecret: string) {
     try {

@@ -311,11 +311,43 @@ func waitBounded(ctx context.Context, step string, f func()) {
 	}
 }
 
+// MqConsumeOption adjusts how MqConsume declares its queue.
+type MqConsumeOption func(*mqConsumeOptions)
+
+type mqConsumeOptions struct {
+	durable bool
+}
+
+// MqConsumeWithDurableQueue declares the queue durable, so it and its persistent
+// messages survive a broker restart. RabbitMQ refuses to change an existing
+// queue's durability (PRECONDITION_FAILED), so only a queue name that has never
+// been declared non-durable can take this; MqRetireQueue moves an existing
+// queue's traffic onto such a name.
+func MqConsumeWithDurableQueue() MqConsumeOption {
+	return func(o *mqConsumeOptions) { o.durable = true }
+}
+
 // MqConsume registers a supervised consumer for queue and returns at once; connecting, and
 // rebuilding after any broker restart, happens in the background until MqClose. A broker that
 // is down at boot is therefore picked up once it answers. Errors only if queue already has a
 // consumer.
-func MqConsume(exchangeName string, routingKey string, queue string, processor func(ctx context.Context, data []byte) error) error {
+func MqConsume(exchangeName string, routingKey string, queue string, processor func(ctx context.Context, data []byte) error, opts ...MqConsumeOption) error {
+	var consumeOpts mqConsumeOptions
+	for _, opt := range opts {
+		opt(&consumeOpts)
+	}
+	consumerOptions := []func(*rabbitmq.ConsumerOptions){
+		rabbitmq.WithConsumerOptionsRoutingKey(routingKey),
+		rabbitmq.WithConsumerOptionsExchangeName(exchangeName),
+		rabbitmq.WithConsumerOptionsQOSPrefetch(1),
+		rabbitmq.WithConsumerOptionsExchangeDeclare,
+		rabbitmq.WithConsumerOptionsExchangeDurable,
+		rabbitmq.WithConsumerOptionsConsumerName(config.Config.OtelServiceName + "/" + routingKey + "/" + config.Config.ServerName),
+	}
+	if consumeOpts.durable {
+		consumerOptions = append(consumerOptions, rabbitmq.WithConsumerOptionsQueueDurable)
+	}
+
 	rbmqMux.Lock()
 	defer rbmqMux.Unlock()
 	if _, exists := rbmqSupervisors[queue]; exists {
@@ -328,16 +360,7 @@ func MqConsume(exchangeName string, routingKey string, queue string, processor f
 		// Every build declares the exchange, queue and binding before consuming, so a
 		// rebuilt consumer never assumes topology survived a broker restart.
 		build: func(conn *rabbitmq.Conn) (mqConsumer, error) {
-			return mqNewConsumer(
-				conn,
-				queue,
-				rabbitmq.WithConsumerOptionsRoutingKey(routingKey),
-				rabbitmq.WithConsumerOptionsExchangeName(exchangeName),
-				rabbitmq.WithConsumerOptionsQOSPrefetch(1),
-				rabbitmq.WithConsumerOptionsExchangeDeclare,
-				rabbitmq.WithConsumerOptionsExchangeDurable,
-				rabbitmq.WithConsumerOptionsConsumerName(config.Config.OtelServiceName+"/"+routingKey+"/"+config.Config.ServerName),
-			)
+			return mqNewConsumer(conn, queue, consumerOptions...)
 		},
 		ctx:    ctx,
 		cancel: cancel,

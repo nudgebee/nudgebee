@@ -12,12 +12,14 @@ import (
 // nbctl passes the query it is given to the account's provider as written, so
 // Nubi writes the provider's own query language. NbctlAccountProviders looks
 // the providers up once per account, and the orchestrator prompt names them
-// (NbctlProviderSummary).
+// (NbctlProviders.Summary).
 
 // NbctlProviders names an account's logs and metrics providers (lower-cased)
-// and their default index, where the provider has one.
+// and their default index, where the provider has one. LogsCanCount is the logs
+// provider's supports_log_count.
 type NbctlProviders struct {
 	Logs, LogsIndex, Metrics, MetricsIndex string
+	LogsCanCount                           bool
 }
 
 const nbctlProvidersTTL = 5 * time.Minute
@@ -63,7 +65,7 @@ func NbctlAccountProviders(accountId string) NbctlProviders {
 		slog.Warn("nbctl: unable to resolve log provider", "account_id", accountId, "error", err)
 		failed = true
 	} else {
-		out.Logs, out.LogsIndex = strings.ToLower(p.Provider), p.DefaultIndex
+		out.Logs, out.LogsIndex, out.LogsCanCount = strings.ToLower(p.Provider), p.DefaultIndex, p.Capabilities.SupportsLogCount
 	}
 	if p, err := getProvider(accountId, "metrics", ""); err != nil {
 		slog.Warn("nbctl: unable to resolve metrics provider", "account_id", accountId, "error", err)
@@ -98,11 +100,10 @@ var nbctlQueryLanguages = map[string]string{
 	"metrics:sciencelogic":   "ScienceLogic SL1 selectors, `sl1{device=\"<exact device name>\", app=\"<Dynamic Application>\", presentation=\"<presentation>\"}` (exact matches only, no functions; SL1 keeps about the last 24 h of samples); `nbctl metrics list-label-values --label device` lists the devices",
 }
 
-// NbctlProviderSummary returns one line naming the account's logs and metrics
-// providers, their default index and the query language nbctl must be given,
-// for the orchestrator's system prompt.
-func NbctlProviderSummary(accountId string) string {
-	p := NbctlAccountProviders(accountId)
+// Summary returns one line naming the account's logs and metrics providers,
+// their default index and the query language nbctl must be given, for the
+// orchestrator's system prompt.
+func (p NbctlProviders) Summary() string {
 	var parts []string
 	if part := nbctlProviderPart("logs", p.Logs, p.LogsIndex); part != "" {
 		parts = append(parts, part)

@@ -118,3 +118,39 @@ func TestPrometheusPlannerViewSeparatesQueries(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(got, "only-a"), got)
 	assert.Equal(t, 1, strings.Count(got, "only-b"), got)
 }
+
+// Without node-agent the container_http_* templates return nothing (or 0 with
+// `or vector(0)`), so they are left out when the agent reports it off; unknown
+// keeps them.
+func TestPrometheusPromptGatesEBPFOnNodeAgent(t *testing.T) {
+	orig := nodeAgentConnected
+	t.Cleanup(func() { nodeAgentConnected = orig })
+	agent := PrometheusAgent{accountId: "test"}
+	render := func(state *bool) (string, core.NBAgentPrompt) {
+		nodeAgentConnected = func(string) *bool { return state }
+		p := agent.GetSystemPrompt(nil, core.NBAgentRequest{})
+		return strings.Join(p.Instructions, "\n"), p
+	}
+	hasEBPFExample := func(p core.NBAgentPrompt) bool {
+		for _, e := range p.Examples {
+			if strings.Contains(e.AnswerSteps[0].Input, "container_http_requests_total") {
+				return true
+			}
+		}
+		return false
+	}
+	on, off := true, false
+
+	for name, state := range map[string]*bool{"connected": &on, "unknown": nil} {
+		got, p := render(state)
+		assert.Contains(t, got, "Workload RPS: `sum(rate(container_http_requests_total", name)
+		assert.NotContains(t, got, "No eBPF metrics here", name)
+		assert.True(t, hasEBPFExample(p), name)
+	}
+
+	got, p := render(&off)
+	assert.NotContains(t, got, "Workload RPS")
+	assert.NotContains(t, got, "`container_http_*` → use")
+	assert.Contains(t, got, "No eBPF metrics here")
+	assert.False(t, hasEBPFExample(p))
+}

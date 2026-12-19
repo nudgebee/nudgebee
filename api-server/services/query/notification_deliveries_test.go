@@ -168,7 +168,7 @@ func TestNotificationDeliveries_DB(t *testing.T) {
 	mustExec(`INSERT INTO integrations VALUES ('00000000-0000-0000-0000-0000000000e1', $1, 'slack', 'T1')`, tenant)
 	mustExec(`INSERT INTO integration_config_values VALUES ('00000000-0000-0000-0000-0000000000f1',
 		'00000000-0000-0000-0000-0000000000e1', 'team_url', 'https://acme.slack.com/')`)
-	database.RegisterDatabaseManagerHook(database.Metastore, func() (*database.DatabaseManager, error) {
+	useMetastoreHook(t, func() (*database.DatabaseManager, error) {
 		return &database.DatabaseManager{Db: db}, nil
 	})
 	list := func(ctx *security.RequestContext) (ids []string, teamURLs map[string]any) {

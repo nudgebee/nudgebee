@@ -16,16 +16,31 @@ interface ScanRefreshButtonProps {
   /** Used for the button's `id`, `data-testid`, and the keyframe animation name. */
   idPrefix: string;
   /**
-   * The real "last refreshed" time — the most recent `updated_at` across the
+   * When the scanner last produced this data — the most recent `updated_at` across the
    * loaded recommendations. Sourced from the recommendation data itself (see
    * latestUpdatedAt) so it stays accurate for every scanner, including the
    * ml-k8s-server / recommendation-service ones that never wrote the legacy
    * schedule_jobs.last_exec_time_sec field this button used to read.
    */
   lastRefreshed?: string | number | Date | null;
+  /** Awaited before the scan is queued, so a status line can note the scan it replaces. */
+  beforeQueue?: () => Promise<unknown>;
+  /** Called once the scan was queued, for a status line that watches it start. */
+  onQueued?: () => void;
 }
 
-export function ScanRefreshButton({ accountId, jobName, idPrefix, lastRefreshed }: ScanRefreshButtonProps) {
+/**
+ * ScanRefreshButton — queues a fresh scanner run for a recommendation screen.
+ *
+ * Despite the name this is NOT a refresh: it fires `recommendation_job_create`
+ * and returns immediately, while the scan itself takes minutes. Nothing on the
+ * screen changes when it completes. Pair it with `@shared/buttons/RefreshButton`
+ * so the user has a way to pick the results up — shipping this button alone
+ * leaves them with no route to the new data but a page reload.
+ *
+ * Admin-gated, because each click costs a real scan.
+ */
+export function ScanRefreshButton({ accountId, jobName, idPrefix, lastRefreshed, beforeQueue, onQueued }: ScanRefreshButtonProps) {
   const [isRefreshLoading, setIsRefreshLoading] = useState(false);
 
   if (!hasWriteAccess(accountId ?? '')) return null;
@@ -33,13 +48,16 @@ export function ScanRefreshButton({ accountId, jobName, idPrefix, lastRefreshed 
   const triggerRecommendationJob = () => {
     if (!accountId) return;
     setIsRefreshLoading(true);
-    recommendationApi
-      .createRecommendationJob(accountId, jobName)
+    Promise.resolve()
+      .then(() => beforeQueue?.())
+      .catch(() => undefined)
+      .then(() => recommendationApi.createRecommendationJob(accountId, jobName))
       .then(() => {
         snackbar.success('Scan triggered. New data will appear shortly.');
+        onQueued?.();
       })
-      .catch(() => {
-        snackbar.error('Failed to trigger scan. Please try again.');
+      .catch((error) => {
+        snackbar.error('Scan not started', { description: error.message });
       })
       .finally(() => {
         setIsRefreshLoading(false);
@@ -66,17 +84,18 @@ export function ScanRefreshButton({ accountId, jobName, idPrefix, lastRefreshed 
           />
         }
         iconPlacement='start'
+        tooltip='Queue a new scan. Results appear in a few minutes — use Refresh to pick them up.'
         onClick={triggerRecommendationJob}
         disabled={isRefreshLoading}
         id={buttonId}
         data-testid={buttonId}
       >
-        Refresh
+        Re-scan
       </DsButton>
       {lastRefreshed != null && lastRefreshed !== '' && (
         <Datetime
           value={lastRefreshed}
-          prefix='Refreshed '
+          prefix='Last scan '
           sx={{ fontSize: ds.text.caption, color: ds.gray[500] }}
           sxPrefix={{ fontSize: ds.text.caption, color: ds.gray[500] }}
           sxSuffix={{ fontSize: ds.text.caption, color: ds.gray[500] }}

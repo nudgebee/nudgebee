@@ -269,13 +269,34 @@ const RCAReportToolbar = ({ report, formatSource, generatedAt, onRegenerate, eve
     }
   };
 
+  const downloadFileName = `postmortem-${eventId || 'event'}.md`;
+
   const handleDownload = () => ({
     data: report,
-    fileName: `postmortem-${eventId || 'event'}.md`,
+    fileName: downloadFileName,
     fileType: 'text/markdown',
   });
 
-  const handlePdf = () => printPostmortem(report, postmortemFileName(report, generatedAt));
+  const handleDownloadDone = (error) => {
+    if (error) {
+      console.error('Failed to download postmortem:', error);
+      snackbar.error('Failed to download the report');
+      return;
+    }
+    snackbar.success('Postmortem downloaded', { description: downloadFileName });
+  };
+
+  // The print dialog never reports whether the user saved or cancelled, so this confirms the dialog
+  // was opened — calling the PDF saved would be a guess.
+  const handlePdf = () => {
+    try {
+      printPostmortem(report, postmortemFileName(report, generatedAt));
+      snackbar.info('Opening the print dialog — choose "Save as PDF" to finish');
+    } catch (error) {
+      console.error('Failed to open the print dialog:', error);
+      snackbar.error('Could not open the print dialog');
+    }
+  };
 
   return (
     <Box sx={{ display: 'flex', flex: '1 1 auto', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--ds-space-3)', minWidth: 0 }}>
@@ -292,7 +313,7 @@ const RCAReportToolbar = ({ report, formatSource, generatedAt, onRegenerate, eve
         <Button tone='secondary' size='xs' onClick={handleCopy} data-testid='rca-copy-btn'>
           Copy
         </Button>
-        <DownloadButton id='rca-download-btn' size='xs' onClick={handleDownload} />
+        <DownloadButton id='rca-download-btn' size='xs' onClick={handleDownload} onDone={handleDownloadDone} />
         <Button tone='secondary' size='xs' onClick={handlePdf} data-testid='rca-pdf-btn'>
           Save as PDF
         </Button>

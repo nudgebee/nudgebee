@@ -173,6 +173,64 @@ func TestTargetBlindToolsRefusedUnlessNeutral(t *testing.T) {
 	require.NoError(t, err, "client tools run on the user's side")
 }
 
+// An automation is saved on the conversation's account whatever it acts on, so
+// a target goes in the brief instead of refusing the build.
+func TestAutomationBuildersRunUnderATargetWithItInTheBrief(t *testing.T) {
+	bound := &toolcore.ExecutionTarget{Provider: "kubernetes", Name: "k8s-prod", AccountID: "k8s-id"}
+	const builder = "builds_for_target_test_tool"
+	toolcore.DeclareOriginBound(toolcore.OriginBoundBuildsForTarget, builder)
+
+	prepared, err := prepareDelegatedActionInput(namedTestTool{builder}, bound, "origin-id", NBAgentPlannerToolAction{ToolInput: `{"command":"watch every deploy"}`})
+	require.NoError(t, err)
+	require.Contains(t, prepared.ToolInput, `Target: the Kubernetes cluster \"k8s-prod\".`)
+	require.Contains(t, prepared.ToolInput, "watch every deploy")
+
+	again, err := prepareDelegatedActionInput(namedTestTool{builder}, bound, "origin-id", prepared)
+	require.NoError(t, err)
+	require.Equal(t, prepared.ToolInput, again.ToolInput, "every approval site prepares the input, so it must not grow")
+
+	plain, err := prepareDelegatedActionInput(namedTestTool{builder}, bound, "origin-id", NBAgentPlannerToolAction{ToolInput: "watch every deploy"})
+	require.NoError(t, err)
+	require.Contains(t, plain.ToolInput, `Target: the Kubernetes cluster "k8s-prod".`)
+
+	fix := `{"command":"{\"mode\":\"fix\",\"workflow_id\":\"w1\",\"query\":\"retry\"}"}`
+	prepared, err = prepareDelegatedActionInput(namedTestTool{builder}, bound, "origin-id", NBAgentPlannerToolAction{ToolInput: fix})
+	require.NoError(t, err)
+	require.JSONEq(t, fix, prepared.ToolInput, "the builder reads a fix command as JSON")
+
+	for _, create := range []string{
+		`{"command":"{\"mode\":\"create\",\"query\":\"watch every deploy\"}"}`,
+		`{"mode":"create","query":"watch every deploy"}`,
+	} {
+		prepared, err = prepareDelegatedActionInput(namedTestTool{builder}, bound, "origin-id", NBAgentPlannerToolAction{ToolInput: create})
+		require.NoError(t, err, create)
+		require.Contains(t, prepared.ToolInput, "k8s-prod", "a JSON create must keep its target: %s", create)
+		again, err = prepareDelegatedActionInput(namedTestTool{builder}, bound, "origin-id", prepared)
+		require.NoError(t, err, create)
+		require.Equal(t, prepared.ToolInput, again.ToolInput, create)
+	}
+
+	for _, noBrief := range []string{``, `{}`, `{"command":123}`, `{"command":{"query":"x"}}`, `{"command":""}`, `{"command":null}`} {
+		_, err = prepareDelegatedActionInput(namedTestTool{builder}, bound, "origin-id", NBAgentPlannerToolAction{ToolInput: noBrief})
+		require.Error(t, err, "input with no brief must not run without its target: %s", noBrief)
+	}
+
+	prepared, err = prepareDelegatedActionInput(namedTestTool{builder}, bound, "origin-id", NBAgentPlannerToolAction{ToolInput: `{"command":"","query":"watch every deploy"}`})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"command":"","query":"watch every deploy\n\nTarget: the Kubernetes cluster \"k8s-prod\". Save on this account; the steps act on that target."}`, prepared.ToolInput, "the note goes with the request, not in an empty field")
+
+	prepared, err = prepareDelegatedActionInput(namedTestTool{builder}, bound, "origin-id", NBAgentPlannerToolAction{ToolInput: `{{ cluster }} restart check`})
+	require.NoError(t, err)
+	require.Contains(t, prepared.ToolInput, "k8s-prod", "text that starts with a brace is still a brief")
+
+	own, err := prepareDelegatedActionInput(namedTestTool{builder}, bound, "k8s-id", NBAgentPlannerToolAction{ToolInput: `{"command":"list"}`})
+	require.NoError(t, err)
+	require.Equal(t, `{"command":"list"}`, own.ToolInput, "the conversation's own account is no target")
+
+	_, err = prepareDelegatedActionInput(namedTestTool{"workflow_create"}, bound, "origin-id", NBAgentPlannerToolAction{ToolInput: "{}"})
+	require.Error(t, err, "the workflow tools stay on the conversation's account")
+}
+
 type namedTestTool struct{ name string }
 
 func (n namedTestTool) Name() string                   { return n.name }

@@ -274,11 +274,11 @@ func ListIntegrationsByType(ctx *security.RequestContext, accountId, integration
 	}
 
 	if resp.StatusCode == 401 {
-		return []IntegrationConfig{}, fmt.Errorf("unauthorized: %v", string(jsonBody))
+		return []IntegrationConfig{}, common.PeerResponseError(ctx.GetContext(), "Nudgebee API", resp.StatusCode, jsonBody)
 	}
 
 	if resp.StatusCode == 500 {
-		return []IntegrationConfig{}, fmt.Errorf("internal Server Error from Services Server, %v", string(jsonBody))
+		return []IntegrationConfig{}, common.PeerResponseError(ctx.GetContext(), "Nudgebee API", resp.StatusCode, jsonBody)
 	}
 
 	integrationResponse := struct {
@@ -373,7 +373,7 @@ func CreateWorkflowWebhookTrigger(ctx *security.RequestContext, accountId, workf
 	}
 
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {
-		return CreateWorkflowWebhookTriggerResponse{}, fmt.Errorf("failed to create webhook: %s", string(jsonBody))
+		return CreateWorkflowWebhookTriggerResponse{}, common.PeerResponseError(ctx.GetContext(), "Nudgebee API", resp.StatusCode, jsonBody)
 	}
 
 	triggerResponse := CreateWorkflowWebhookTriggerResponse{}
@@ -439,7 +439,7 @@ func DeleteWorkflowWebhookTrigger(ctx *security.RequestContext, accountId, integ
 	}
 
 	if resp.StatusCode != 200 && resp.StatusCode != 204 {
-		return fmt.Errorf("failed to delete webhook: %s", string(jsonBody))
+		return common.PeerResponseError(ctx.GetContext(), "Nudgebee API", resp.StatusCode, jsonBody)
 	}
 
 	return nil

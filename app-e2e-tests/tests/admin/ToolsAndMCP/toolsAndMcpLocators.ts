@@ -5,14 +5,7 @@ import { registerWelcomeTourAutoDismiss } from "../../utils/helpers";
 import {
   ACCOUNT_SELECT_ID,
   AI_TOOLS_TAB_ID,
-  BUTTON_CANCEL,
-  BUTTON_SUBMIT,
   CREATED_BY_FILTER_ID,
-  CREATE_DIALOG_TITLE,
-  CREATE_TOOL_BTN_ID,
-  CREATE_TOOL_BTN_NAME,
-  DELETE_DIALOG_TITLE_STEM,
-  FIELD_NAME,
   MCP_BANNER_TEXT,
   MCP_EMPTY_ID,
   MCP_LISTING_ID,
@@ -73,7 +66,6 @@ export class ToolsAndMcpLocators extends CommonLocators {
   readonly toolSearch: Locator;
   readonly createdByFilter: Locator;
   readonly statusFilter: Locator;
-  readonly createToolBtn: Locator;
 
   // MCP Servers sub-view.
   readonly mcpListing: Locator;
@@ -83,16 +75,8 @@ export class ToolsAndMcpLocators extends CommonLocators {
   readonly mcpBanner: Locator;
   readonly mcpStatusFilter: Locator;
 
-  // Create/Edit tool dialog. Named apart from CommonLocators' own submitBtn and
-  // cancelBtn, which point at a different page's #submit and an unscoped Cancel.
-  readonly createDialog: Locator;
-  readonly dialogSubmitBtn: Locator;
-  readonly dialogCancelBtn: Locator;
-
   // Whichever FilterDropdown popover or ds/Select listbox is currently open.
   readonly openOptionList: Locator;
-
-  readonly notificationsRegion: Locator;
 
   constructor(page: Page) {
     super(page);
@@ -173,15 +157,6 @@ export class ToolsAndMcpLocators extends CommonLocators {
     this.statusFilter = this.toolsListing.locator(`#${STATUS_FILTER_ID}`).first();
     this.mcpStatusFilter = this.mcpListing.locator(`#${MCP_STATUS_FILTER_ID}`).first();
 
-    // ds/Button forwards `id` onto its ButtonBase. The role+name fallback is
-    // scoped to the listing's own toolbar; "Create Tool" also appears as the
-    // dialog's heading copy on other Nubi surfaces, so an unscoped text match
-    // would resolve in document order to the wrong element.
-    this.createToolBtn = this.toolsListing
-      .locator(`#${CREATE_TOOL_BTN_ID}`)
-      .or(this.toolsListing.getByRole("button", { name: CREATE_TOOL_BTN_NAME }))
-      .first();
-
     // ds/Banner with tone='info' renders role="status" (feedbackRole in
     // ds/internal/feedbackTones picks 'alert' only for critical/warning). Filtered on its own copy so the toast region,
     // which carries the same role, cannot satisfy it.
@@ -191,30 +166,11 @@ export class ToolsAndMcpLocators extends CommonLocators {
       .or(page.getByText(MCP_BANNER_TEXT, { exact: false }))
       .first();
 
-    // ds/Modal portals to the body, so the dialog is a DOM sibling of the page
-    // rather than a descendant. Filtering role="dialog" on the title copy is what
-    // separates the create dialog from the delete confirmation, which the same
-    // component mounts alongside it.
-    this.createDialog = page.getByRole("dialog").filter({ hasText: CREATE_DIALOG_TITLE }).first();
-
-    // Every control in the dialog is a ds/Input or ds/Button that CreateTool
-    // passes no id and no testid, and ds/Input derives its DOM id from
-    // React.useId() — regenerated per render and unselectable. So role+name is
-    // both the highest and the only rung, and each one is scoped to the dialog,
-    // which is what keeps the page's own buttons out of the match.
-    this.dialogSubmitBtn = this.createDialog.getByRole("button", { name: BUTTON_SUBMIT, exact: true });
-    this.dialogCancelBtn = this.createDialog.getByRole("button", { name: BUTTON_CANCEL, exact: true });
-
     // ds/FilterDropdown's panel is a MUI Popover and ds/Select's is a MUI Menu;
     // both render their rows as [role="option"], and only one can be open at a
     // time. :visible is what keeps a closed, still-mounted popover from matching.
     this.openOptionList = page.locator('[role="option"]:visible');
 
-    // SnackbarComponent mounts at the app root. While a ds/Modal is open MUI marks
-    // the rest of the app aria-hidden, which removes the toast from the
-    // accessibility tree — so it is matched by attribute, which is DOM-based,
-    // exactly as tests/admin/UsageLimits and tests/nubi/model-pricing do.
-    this.notificationsRegion = page.locator('[aria-label="Notifications"]');
   }
 
   // Opens Admin -> AI & Tools with the Tools & MCP sub-tab selected, via the hash
@@ -355,43 +311,5 @@ export class ToolsAndMcpLocators extends CommonLocators {
     await this.revealAccountOptions();
     await this.option(label).click();
     await expect(this.accountFilter).toContainText(label, { timeout: 20000 });
-  }
-
-  // A ds/Input inside the create dialog. ds/Input associates its <label> through
-  // htmlFor, and the required marker is an aria-hidden span, so the accessible
-  // name stays the bare label.
-  dialogField(label: string): Locator {
-    return this.createDialog.getByRole("textbox", { name: label, exact: true });
-  }
-
-  // ds/Input renders its error message as <span role="alert">, scoped to the
-  // dialog so the app's toast region cannot satisfy it.
-  dialogError(text: string): Locator {
-    return this.createDialog.getByRole("alert").filter({ hasText: text }).first();
-  }
-
-  // Toast text, kept inside the notifications region so the same words rendered in
-  // the page body cannot pass for a toast. The fallback matches the toast's own
-  // roles by attribute, for the aria-hidden reason noted on the region.
-  toastWithText(text: string | RegExp): Locator {
-    return this.notificationsRegion
-      .getByText(text)
-      .or(this.page.locator('[role="status"], [role="alert"]').filter({ hasText: text }))
-      .first();
-  }
-
-  // The delete confirmation dialog. Matched on the title stem only — the name it
-  // interpolates goes through snakeToTitleCase, which uppercases parts listed in
-  // UPPERCASE_ACRONYMS ("mcp" among them), so reproducing the rendered label here
-  // would be a second implementation of app code for this suite to keep in sync.
-  // Only one delete dialog can be open at a time, so the stem is unambiguous.
-  deleteDialog(): Locator {
-    return this.page.getByRole("dialog").filter({ hasText: DELETE_DIALOG_TITLE_STEM }).first();
-  }
-
-  async openCreateDialog(): Promise<void> {
-    await this.createToolBtn.click();
-    await this.createDialog.waitFor({ state: "visible", timeout: 30000 });
-    await expect(this.dialogField(FIELD_NAME)).toBeVisible({ timeout: 30000 });
   }
 }

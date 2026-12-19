@@ -1,6 +1,7 @@
 // Not for OSS
 import { Page, Locator } from "@playwright/test";
 import { CommonLocators } from "../../GlobalLocators";
+import { MemoryUi } from "../memoryUi";
 
 // Nubi > b-Cortex > Memory > Sessions (app/src/ee/components/memory2/SessionsTab.jsx).
 // `grep -c data-testid` returns 0 for that file, for shared.jsx (TabHeader) and for
@@ -12,6 +13,7 @@ import { CommonLocators } from "../../GlobalLocators";
 // and the expanded panel have no role at all and are matched by their own text,
 // scoped to the b-Cortex dialog.
 export class SessionsLocators extends CommonLocators {
+  readonly ui: MemoryUi;
   readonly sessionsTab: Locator;
   readonly patternsTab: Locator;
   readonly bCortexDialog: Locator;
@@ -29,8 +31,10 @@ export class SessionsLocators extends CommonLocators {
   readonly emptyState: Locator;
   readonly bCortexDisabledPanel: Locator;
 
-  constructor(page: Page) {
+  // v2 passes the "See all past chats" modal as root; v1 roots on the b-Cortex dialog.
+  constructor(page: Page, ui: MemoryUi = "v1", root?: Locator) {
     super(page);
+    this.ui = ui;
 
     // Sessions is a Memory sub-tab and Memory is b-Cortex's default landing group
     // (BCortexModal.jsx DEFAULT_TAB_STATE), so the tab is clickable as soon as the
@@ -45,7 +49,7 @@ export class SessionsLocators extends CommonLocators {
     // in the Memory tab strip whichever sub-tab is showing, which keeps the anchor
     // stable while tab content is being swapped. Deliberately single-rung: this is
     // what every locator below scopes to, so a fallback here would widen all of them.
-    this.bCortexDialog = page.getByRole("dialog").filter({ hasText: "Sessions" }).first();
+    this.bCortexDialog = root ?? page.getByRole("dialog").filter({ hasText: "Sessions" }).first();
 
     // TabHeader's title. Matched exactly and without a fallback — a substring match
     // would also hit the "Sessions" tab label, and this string is what the tests use

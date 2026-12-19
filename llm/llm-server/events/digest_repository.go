@@ -54,6 +54,13 @@ const syntheticKeyPattern = `(test|dummy|ignore|synthetic|placeholder|sanity[ _-
 // reports ~4x the event volume, since every event yields one row per stage.
 const analysisStages = `('summary','investigation','log_analysis','detailed_response')`
 
+// notBookkeepingAnalysis leaves out the event_log_analysis rows that are work
+// queues rather than analyses (a playbook update, a remediation planning
+// request). They are always COMPLETED and are written for events long after the
+// event itself, so counting them would report events analysed in a week that
+// only had bookkeeping written in it.
+const notBookkeepingAnalysis = `ela.analysis_type NOT IN ('playbook_fold', 'remediation_planning')`
+
 // DigestMetrics is the headline counter set rendered as chips in the UI.
 type DigestMetrics struct {
 	// Pipeline health: did the analysis actually run, and finish?
@@ -197,6 +204,7 @@ func FindPendingDigestPeriods(ctx *security.RequestContext) ([]DigestPeriod, err
 			JOIN event_log_analysis ela
 			  ON ela.recorded_at >= w.period_start
 			 AND ela.recorded_at <  w.period_start + 7
+			 AND ` + notBookkeepingAnalysis + `
 			JOIN cloud_accounts ca ON ca.id = ela.cloud_account_id
 		)
 		SELECT a.tenant::text      AS tenant_id,
@@ -256,6 +264,7 @@ const digestEventCTE = `
 		JOIN cloud_accounts ca ON ca.id = ela.cloud_account_id
 		WHERE ca.tenant = $1::uuid
 		  AND ela.recorded_at >= $2 AND ela.recorded_at < $3
+		  AND ` + notBookkeepingAnalysis + `
 	),
 	ev AS (
 		SELECT DISTINCT ON (

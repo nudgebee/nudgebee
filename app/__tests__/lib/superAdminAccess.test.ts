@@ -7,6 +7,11 @@ import type { NextApiRequest } from 'next';
 jest.mock('next-auth/jwt', () => ({ getToken: jest.fn() }));
 jest.mock('@lib/apiToken', () => ({ isApiToken: jest.fn(), authenticateApiToken: jest.fn() }));
 jest.mock('@lib/sessionRevocation', () => ({ isSessionRevoked: jest.fn(async () => false) }));
+// The cookie flow loads its grant set from the api-server (#34723); serve the
+// member's roles from here so these tests stay about the super-admin switch.
+jest.mock('@lib/sessionContext', () => ({
+  resolveSessionContext: jest.fn(async () => ({ roles: ['tenant_admin'], permissions: [] })),
+}));
 
 import { getToken, type JWT } from 'next-auth/jwt';
 import { authenticateApiToken, isApiToken } from '@lib/apiToken';
@@ -113,8 +118,8 @@ describe('authenticateRequest while off', () => {
   });
 
   it('still admits an ordinary cookie session', async () => {
-    mockGetToken.mockResolvedValue(MEMBER);
-    await expect(authenticateRequest(req)).resolves.toEqual({ token: '', jwt: MEMBER });
+    mockGetToken.mockResolvedValue({ ...MEMBER });
+    await expect(authenticateRequest(req)).resolves.toEqual({ token: '', jwt: { ...MEMBER, permissions: [] } });
   });
 });
 

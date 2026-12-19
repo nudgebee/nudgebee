@@ -207,6 +207,17 @@ class TestRenderNbChart:
         assert "20 of 25 data points" in note.text
         assert not any(isinstance(b, LinksBlock) for b in blocks)
 
+    def test_caps_series_name_to_slack_limit(self):
+        # Real metric names routinely exceed Slack's 20-char series-name cap
+        # (e.g. "kubernetes.pod.cpu.usage.nanocores") - unlike labels, this was
+        # never truncated, so Slack rejected the whole chart with invalid_blocks.
+        code = (
+            '{"type":"line","title":"T","labels":["05:45","05:46"],'
+            '"series":[{"key":"kubernetes.pod.cpu.usage.nanocores","data":[1,2]}]}'
+        )
+        blocks = render_nb_chart(code)
+        assert len(blocks[0].chart["series"][0]["name"]) <= 20
+
     def test_line_chart_keeps_whole_time_range(self):
         # #40909: a 120-point trend spreads Slack's 20 points over the whole range
         # instead of keeping only its earliest 20.

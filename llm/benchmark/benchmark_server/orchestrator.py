@@ -1021,6 +1021,7 @@ class TestOrchestrator:
         self.parallel_workers = parallel_workers or int(
             os.getenv("BENCHMARK_PARALLEL_WORKERS", "1")
         )
+        self._progress_base = 0
 
     def run(
         self,
@@ -1039,11 +1040,16 @@ class TestOrchestrator:
         llm_provider: Optional[str] = None,
         llm_model_name: Optional[str] = None,
         llm_tier_models: Optional[dict] = None,
+        progress_base: int = 0,
     ) -> bool:
         """Run a complete benchmark session.
 
+        ``progress_base`` is how many of the run's tests a previous attempt
+        already accounted for, so a resumed run's progress continues from there.
+
         Returns True if all tests passed, False otherwise.
         """
+        self._progress_base = progress_base
         agent_path = Path(agent_dir)
         fixtures_dir = agent_path / "fixtures"
 
@@ -1090,6 +1096,9 @@ class TestOrchestrator:
             tag_filter=tag_filter,
         )
         if not test_cases_raw:
+            if skip_indices:
+                logger.info("Run %s: every test already ran, nothing left", run_id)
+                return True
             logger.warning("No test cases found in %s", fixtures_dir)
             add_error(run_id, "No test cases found")
             return False
@@ -1131,7 +1140,7 @@ class TestOrchestrator:
                 add_error(run_id, str(e))
                 return False
 
-        total = len(test_cases)
+        total = len(test_cases) + progress_base
         logger.info(
             "Orchestrator: discovered %d tests (from %d total fixtures)",
             total,
@@ -1146,7 +1155,7 @@ class TestOrchestrator:
         # and shows e.g. "0/2" with parallel_workers=2 even when the actual
         # planned total is 6.
         if run_id:
-            update_progress(run_id, 0, total, "")
+            update_progress(run_id, progress_base, total, "")
             # Reserve a ``pending`` row for every planned test BEFORE
             # _execute_parallel submits them to the ThreadPoolExecutor. With
             # N workers and >N tests, the overflow sits in the executor queue
@@ -1366,7 +1375,7 @@ class TestOrchestrator:
         never ran.
         """
         results: List[TestResult] = []
-        progress = {"done": 0}
+        progress = {"done": self._progress_base}
         busy_since: Dict[str, float] = {}
         pending = list(test_cases)
         while pending:

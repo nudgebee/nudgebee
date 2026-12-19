@@ -5,7 +5,7 @@ import SearchInput from '@ui/SearchInput';
 import CustomDateTimeRangePicker from '@shared/widgets/CustomDateTimeRangePicker';
 import { Label } from '@ui/Label';
 import { Button as DsButton } from '@ui/Button';
-import RefreshIcon from '@mui/icons-material/Refresh';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import dynamic from 'next/dynamic';
 const KubernetesUtilizationCharts = dynamic(() => import('@components/k8s/common/KubernetesTable').then((m) => m.KubernetesUtilizationCharts));
 import { useRouter } from 'next/router';
@@ -1324,18 +1324,7 @@ const KubernetesTracesListing: React.FC<KubernetesTracesListingProps> = ({
                   ]}
                 />
               )}
-              {traceData.length === 0 && (
-                <DsButton
-                  tone='secondary'
-                  size='sm'
-                  composition='icon-only'
-                  icon={<RefreshIcon />}
-                  aria-label='Refresh'
-                  tooltip='Refresh'
-                  onClick={listTraces}
-                  loading={loading}
-                />
-              )}
+              {traceData.length === 0 && <RefreshButton id='traces-refresh' onRefresh={listTraces} loading={loading} />}
             </Box>
           </Box>
           <Box sx={{ flexBasis: '100%', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--ds-space-2)' }}>

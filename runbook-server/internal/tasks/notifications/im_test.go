@@ -103,3 +103,28 @@ func TestImSendTask_AWebhookCantReplyInAThread(t *testing.T) {
 
 	assert.EqualError(t, err, "a Slack webhook can't reply in a thread; leave the message thread ID empty")
 }
+
+func TestImSendTask_ADryRunFooterNamesWhoStartedIt(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		sourceID string
+		want     map[string]any
+	}{
+		{"saved automation", "wf-1", map[string]any{
+			"workflow_name": "cleanup (dry run)", "workflow_id": "wf-1", "account_id": "acct-1", "triggered_by": "Asha"}},
+		{"unsaved automation", "", map[string]any{
+			"workflow_name": "cleanup (dry run of an unsaved automation)", "account_id": "acct-1", "triggered_by": "Asha"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := serveSendResult(t, map[string]any{"platform": "slack", "status": "sent"})
+			taskCtx := &testutils.MockTaskContext{Logger: slog.Default(), Tenant: "t-1", Account: "acct-1", WfID: "dry-run-123", WfName: "cleanup",
+				DisplayName: "Asha", SourceWfID: tc.sourceID, DryRun: true}
+
+			_, err := (&ImSendTask{}).Execute(taskCtx, imParams())
+
+			require.NoError(t, err)
+			params := (*sent)["parameters"].(map[string]any)
+			assert.Equal(t, tc.want, params["workflow_metadata"])
+		})
+	}
+}

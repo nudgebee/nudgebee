@@ -14,6 +14,7 @@ import apiIntegrations from '@api1/integrations';
 import { canManage } from '@lib/auth';
 import { action } from 'src/utils/actionStyles';
 import { ds } from 'src/utils/colors';
+import RefreshButton from '@shared/buttons/RefreshButton';
 
 const WEBHOOK_TYPE = 'ms_teams_webhook';
 
@@ -273,11 +274,14 @@ export default function MsTeamsWebhookTargets() {
       <ListingLayout id='ms-teams-webhook-targets'>
         <ListingLayout.Toolbar
           actions={
-            userCanManage ? (
-              <DsButton id='create-ms-teams-webhook-btn' tone='primary' size='md' onClick={openCreate}>
-                Create webhook
-              </DsButton>
-            ) : undefined
+            <>
+              <RefreshButton id='ms-teams-webhook-refresh' onRefresh={loadTargets} loading={loading} />
+              {userCanManage ? (
+                <DsButton id='create-ms-teams-webhook-btn' tone='primary' size='md' onClick={openCreate}>
+                  Create webhook
+                </DsButton>
+              ) : undefined}
+            </>
           }
         >
           <Box display='flex' flexDirection='column'>

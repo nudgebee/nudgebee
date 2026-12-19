@@ -1919,6 +1919,11 @@ func (a *observabilityLogAction) CanAutoExecute(ctx playbooks.PlaybookActionCont
 	if playbooks.IsNeverStartedContainerAggKey(ctx.GetEvent().AggregationKey) {
 		return false
 	}
+	// A server on a VM account has no workload or namespace: its card is the host's
+	// lines (eventrule_action_vm_logs.go). Other events on the account keep the paths below.
+	if isVMHostEvent(ctx.GetEvent()) && onVMAccount(ctx) {
+		return canAutoExecuteLogsForVM(ctx)
+	}
 	requestCtx := security.NewRequestContextForTenantAdmin(ctx.GetTenantId(), ctx.GetLogger(), nil, nil)
 	source, err := getLogSourceForAccount(requestCtx, ctx.GetAccountId(), "", "")
 	namespace := getEventNamespace(ctx.GetEvent())
@@ -1951,6 +1956,9 @@ func (a *observabilityLogAction) CanAutoExecute(ctx playbooks.PlaybookActionCont
 }
 
 func (a *observabilityLogAction) AutoExecute(ctx playbooks.PlaybookActionContext) (playbooks.PlaybookActionResponse, error) {
+	if isVMHostEvent(ctx.GetEvent()) && onVMAccount(ctx) {
+		return a.autoExecuteLogsByHost(ctx)
+	}
 	requestCtx := security.NewRequestContextForTenantAdmin(ctx.GetTenantId(), ctx.GetLogger(), nil, nil)
 	source, err := getLogSourceForAccount(requestCtx, ctx.GetAccountId(), "", "")
 
@@ -2071,16 +2079,7 @@ func logSourceSupportsTraceIDFilter(ctx *security.RequestContext, accountId stri
 // post-mapping name: a tenant-level mapping of trace_id to a filterable provider
 // field means the mapped condition survives, overriding the source's default ignore.
 func traceIDFilterSurvivesStrip(mapping map[string]string, filter QueryRequestKeyFilter) bool {
-	mappedKey := "trace_id"
-	if mapping["trace_id"] != "" {
-		mappedKey = mapping["trace_id"]
-	}
-	for _, key := range filter.GetIgnoredQueryRequestKeys() {
-		if key == mappedKey {
-			return false
-		}
-	}
-	return true
+	return logFilterKeySurvivesStrip(mapping, filter, "trace_id")
 }
 
 // autoExecuteByWorkload queries logs using the event's workload name and

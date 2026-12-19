@@ -270,6 +270,13 @@ before_test (shell)     →  before_query (Python)  →  LLM call  →  after_qu
 
 Phases within RUNNING: `INITIALIZING → RUNNING_TESTS → EVALUATING → GENERATING_REPORT → SENDING_REPORT`
 
+If the server restarts mid-run, the run stays RUNNING. The process running it
+heartbeats every 30s; once the heartbeat is 3 minutes old another worker takes
+the run over and re-runs only the tests that never reached the agent. After 10
+restarts in one run it gives up and marks the run FAILED. Tunable with
+`BENCHMARK_HEARTBEAT_SEC`, `BENCHMARK_ORPHAN_STALE_SEC` and
+`BENCHMARK_MAX_AUTO_RESUMES`.
+
 ## API Endpoints
 
 ### Benchmark Execution
@@ -309,11 +316,15 @@ Phases within RUNNING: `INITIALIZING → RUNNING_TESTS → EVALUATING → GENERA
     "test_indices": "0,2,5-7",
     "tag_filter": "easy,rca",
     "test_filter": "cluster",
-    "cc_emails": ["user@example.com"]
+    "cc_emails": ["user@example.com"],
+    "idempotency_key": "workflow-execution-id"
 }
 ```
 
 Agent can also be an object for tool config: `{"name": "aws", "tool_config": "dev-new"}`
+
+`idempotency_key` is optional: a retried request with the same key returns the
+run it already created instead of starting another.
 
 ## Scoring Metrics
 

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import recommendationApi from '@api1/recommendation';
 import apiHome from '@api1/home';
 import apiSpendWindows, { currencySymbolFor, primarySpendWindow, spendWindowsByAccount, summarizeSpendByCurrency } from '@api1/spend-windows';
@@ -28,6 +28,10 @@ const getCurrencySymbol = (currency: string): string => currencySymbolFor(curren
 // resolves to the set of account ids in that environment and scopes the same
 // aggregates via `_in`.
 export function useSummaryData(accountId?: string | null, envFilter?: string | null) {
+  // Bumped after a fix is submitted from this page, so the list shows the row's
+  // new state (marked in progress, or gone once the fix closed it).
+  const [reloadTick, setReloadTick] = useState(0);
+  const reload = useCallback(() => setReloadTick((t) => t + 1), []);
   const [accounts, setAccounts] = useState<
     Record<string, { account_name: string; cloud_provider: string; account_env?: string; agent_connected?: boolean }>
   >({});
@@ -142,7 +146,8 @@ export function useSummaryData(accountId?: string | null, envFilter?: string | n
   // second visits are instant.
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    // A reload after a fix keeps the page on screen instead of the skeleton.
+    if (reloadTick === 0) setLoading(true);
 
     (async () => {
       try {
@@ -152,6 +157,7 @@ export function useSummaryData(accountId?: string | null, envFilter?: string | n
           status: DEFAULT_STATUS,
           orderAsc: false,
           limit: 100,
+          refresh: reloadTick > 0,
         };
         const [urgentResp, impactResp]: [any, any] = await Promise.all([
           recommendationApi.getOptimisationSummaryRecommendations({ ...listArgs, orderBy: 'finops_score' }),
@@ -183,7 +189,7 @@ export function useSummaryData(accountId?: string | null, envFilter?: string | n
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadTick]);
 
   // Total potential savings across the FULL in-scope set (same aggregate the
   // Recommendations tab uses), so the two tabs always agree. Fetched separately
@@ -464,6 +470,7 @@ export function useSummaryData(accountId?: string | null, envFilter?: string | n
   return {
     accounts,
     insights,
+    reload,
     totalFindingsCount,
     loading,
     lastUpdated,

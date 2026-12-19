@@ -13,6 +13,7 @@ import (
 	"nudgebee/services/common"
 	"nudgebee/services/config"
 	"nudgebee/services/event"
+	integrationcore "nudgebee/services/integrations/core"
 	"nudgebee/services/notification"
 	"nudgebee/services/security"
 )
@@ -20,10 +21,14 @@ import (
 // Indirection seams so processEventPostProcessMessage is unit-testable without
 // a live DB / MQ. Overridden in tests.
 var (
-	postProcessEventFn     = event.PostProcessEvent
-	reEmitForWorkflowsFn   = event.ReEmitForWorkflows
-	processEventResolvedFn = notification.ProcessEventResolved
-	processEventReturnedFn = notification.ProcessEventReturned
+	postProcessEventFn             = event.PostProcessEvent
+	claimPostProcessFn             = event.ClaimPostProcess
+	releasePostProcessFn           = event.ReleasePostProcess
+	markPostProcessDoneFn          = event.MarkPostProcessDone
+	recordPostProcessLoadFailureFn = event.RecordPostProcessLoadFailure
+	reEmitForWorkflowsFn           = event.ReEmitForWorkflows
+	processEventResolvedFn         = notification.ProcessEventResolved
+	processEventReturnedFn         = notification.ProcessEventReturned
 )
 
 func init() {
@@ -54,10 +59,21 @@ func processEventPostProcessMessage(msgCtx context.Context, data []byte) error {
 
 	logger := slog.Default().With("event_id", message.EventID)
 
+	// A missing or unconvertible event is permanent: ack it, and count the
+	// failure so the recovery sweep gives the event up instead of re-driving it
+	// forever. A transient failure is requeued after a short back-off; if the
+	// message is lost anyway, the state row stays pending for the sweep.
 	ctx, eventMap, err := loadEventMapFn(msgCtx, message.EventID, logger)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errEventNotConvertible) {
-			return nil // Missing or unconvertible event is permanent; nothing to retry
+			gaveUp, recErr := recordPostProcessLoadFailureFn(msgCtx, message.EventID)
+			if recErr != nil {
+				logger.Error("event_queue: failed to record post-process load failure", "error", recErr)
+			} else if gaveUp {
+				logger.Error("event_queue: event could not be loaded too many times, giving up")
+				common.MetricsEventPostProcessState(msgCtx, "gave_up", 1)
+			}
+			return nil // Load error already logged; nothing to retry
 		}
 		// Slow RabbitMQ redelivery during transient outages, without
 		// holding up shutdown.
@@ -96,10 +112,56 @@ func processEventPostProcessMessage(msgCtx context.Context, data []byte) error {
 		return nil
 	}
 
-	// Run all event processors
-	postProcessEventFn(ctx, eventMap)
-
+	runPostProcess(ctx, message.EventID, eventMap, logger)
 	return nil
+}
+
+// runPostProcess runs the full pipeline for a new event at most once (#43441):
+// it claims the event's state row first, so a duplicate message — the recovery
+// sweep's copy racing a late original — is skipped, and marks it done after.
+func runPostProcess(ctx *security.RequestContext, eventID string, eventMap map[string]any, logger *slog.Logger) {
+	claim, err := claimPostProcessFn(ctx.GetContext(), eventID)
+	if err != nil {
+		// The state table is unreachable, which means the database is: leave the
+		// row pending for the sweep rather than run unguarded.
+		logger.Error("event_queue: failed to claim post-processing, leaving it to the recovery sweep", "error", err)
+		return
+	}
+	switch {
+	case !claim.Tracked:
+		// Stored before the state table existed: run as before.
+		logger.Warn("event_queue: event has no post-process state, running unguarded")
+		common.MetricsEventPostProcessState(ctx.GetContext(), "untracked", 1)
+	case claim.GaveUp:
+		logger.Error("event_queue: post-processing failed too many times, giving up")
+		common.MetricsEventPostProcessState(ctx.GetContext(), "gave_up", 1)
+		return
+	case !claim.Claimed:
+		logger.Info("event_queue: post-processing already done or in progress, skipping duplicate")
+		return
+	}
+
+	if skipped := integrationcore.LateAnalysisSkip(claim.Late); skipped != "" {
+		eventMap[event.PostProcessLateKey] = skipped
+		logger.Warn("event_queue: post-processing late, not investigating",
+			"late_s", int(claim.Late.Seconds()), "analysis_skipped", skipped)
+		common.MetricsEventPostProcessState(ctx.GetContext(), "late", 1)
+	}
+
+	if err := postProcessEventFn(ctx, eventMap); err != nil {
+		logger.Error("event_queue: post-processing could not read the event, leaving it to the recovery sweep", "error", err)
+		if claim.Tracked {
+			if err := releasePostProcessFn(ctx.GetContext(), eventID); err != nil {
+				logger.Error("event_queue: failed to release post-process claim", "error", err)
+			}
+		}
+		return
+	}
+	if claim.Tracked {
+		if err := markPostProcessDoneFn(ctx.GetContext(), eventID); err != nil {
+			logger.Error("event_queue: failed to mark post-processing done", "error", err)
+		}
+	}
 }
 
 // errEventNotConvertible marks a loadEventMap failure that happened after the

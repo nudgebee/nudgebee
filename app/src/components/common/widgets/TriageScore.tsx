@@ -91,6 +91,29 @@ const envLabel = (env: unknown): string => {
   return 'Default';
 };
 
+// Why the policy gave no decision, for the reasons a customer can act on or wait out.
+const POLICY_NOT_CHECKED: Record<string, string> = {
+  budget_exceeded: 'Your triage policy was not checked: the AI budget is used up',
+  timeout: 'Your triage policy was not checked: the check took too long',
+  paused_after_timeout: 'Your triage policy was not checked: checks pause for a minute after one takes too long',
+};
+
+// policyNoteFor says what the customer's KB triage policy did for this alert (#44040), or
+// returns null when the account has no policy.
+export function policyNoteFor(factors: Record<string, any>): string | null {
+  const status = factors.policy_status;
+  if (!status) return null;
+  if (factors.policy_applies === true) {
+    const level = factors.policy_level ? `${factors.policy_level} ${PRIORITY_LABELS[factors.policy_level as Priority] ?? ''}`.trim() : '';
+    if (typeof factors.authority === 'string' && factors.authority === 'human:event') {
+      return `Your triage policy says ${level}, but a person set this alert's priority`;
+    }
+    return `Set by your triage policy${level ? ` · ${level}` : ''}`;
+  }
+  if (status === 'ok') return 'No line in your triage policy applies to this alert';
+  return POLICY_NOT_CHECKED[factors.policy_reason] ?? 'Your triage policy could not be checked for this alert';
+}
+
 // Shared styles for the breakdown label/value rows.
 const rowSx = { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } as const;
 const labelSx = { fontSize: ds.text.small, color: ds.gray[600] } as const;
@@ -167,6 +190,9 @@ const TriageScore: React.FC<TriageScoreProps> = ({
   const isHuman = factors.scoring_path === 'human_override' || (typeof factors.authority === 'string' && factors.authority.startsWith('human:'));
   const isLLM = !isHuman && factors.scoring_path === 'llm_verdict';
   const correctionScope = factors.authority === 'human:class' ? 'this alert class' : 'this alert';
+  // The customer's KB triage policy (#44040): the line that set the level, or why none did.
+  const policyApplied = factors.policy_applies === true;
+  const policyNote = policyNoteFor(factors);
   const actualConfidence =
     factors.verdict_confidence !== undefined ? factors.verdict_confidence : factors.confidence !== undefined ? factors.confidence : confidence;
 
@@ -268,6 +294,19 @@ const TriageScore: React.FC<TriageScoreProps> = ({
           active: p === priority,
           onSelect: () => pin(p),
         })),
+        // Precedence: a correction on this one alert > the customer's triage policy > a
+        // class pin. Say so where the pin is set, or a pin that "does nothing" looks broken.
+        ...(policyApplied && scope === 'this_fingerprint'
+          ? [
+              { type: 'separator' as const },
+              {
+                id: 'policy-overrides-pin',
+                label: 'Set by your triage policy',
+                description: 'A pin for this alert class does not change alerts your triage policy covers.',
+                disabled: true,
+              },
+            ]
+          : []),
       ]}
     />
   ) : (
@@ -371,6 +410,30 @@ const TriageScore: React.FC<TriageScoreProps> = ({
               <Typography sx={{ fontSize: ds.text.small, fontWeight: ds.weight.medium, color: ds.blue?.[600] || ds.gray[700] }}>
                 Corrected by a human — overrides the model for {correctionScope}
               </Typography>
+            </Box>
+          ) : null}
+
+          {policyNote ? (
+            <Box
+              data-testid='triage-policy-note'
+              sx={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: ds.space[1],
+                mb: ds.space[2],
+                px: ds.space[2],
+                py: ds.space[1],
+                borderRadius: ds.radius.sm,
+                backgroundColor: policyApplied ? ds.blue?.[100] || ds.gray[100] : ds.gray[100],
+              }}
+            >
+              <Typography sx={{ fontSize: ds.text.small, fontWeight: ds.weight.medium, color: ds.gray[700] }}>{policyNote}</Typography>
+              {policyApplied && factors.policy_line ? (
+                <Typography sx={{ fontSize: ds.text.small, color: ds.gray[700], lineHeight: 1.4 }}>“{factors.policy_line}”</Typography>
+              ) : null}
+              {policyApplied && factors.policy_kb ? (
+                <Typography sx={{ fontSize: ds.text.small, color: ds.gray[500] }}>From {factors.policy_kb}</Typography>
+              ) : null}
             </Box>
           ) : null}
 

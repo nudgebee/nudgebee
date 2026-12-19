@@ -69,7 +69,7 @@ describe('CloudProviderIcon', () => {
     expect(icon).toHaveAttribute('src', 'k8s');
   });
 
-  it('renders for null cloud_provider (fallback to ouAws)', () => {
+  it('renders for null cloud_provider (fallback to the neutral cloud icon)', () => {
     // cloud_provider is marked isRequired, but null is a valid runtime edge-case
     // the component handles. Suppress the PropTypes warning for this test only.
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -77,16 +77,16 @@ describe('CloudProviderIcon', () => {
     errorSpy.mockRestore();
     const icon = screen.getByRole('img');
     expect(icon).toBeInTheDocument();
-    expect(icon).toHaveAttribute('src', 'aws');
+    expect(icon).toHaveAttribute('src', 'cloudBlack');
   });
 
-  it('renders for unknown provider (fallback to ouAws)', () => {
-    // Component fallback: resolveIcon(ouAws) || resolveIcon(cloudBlackIcon)
-    // ouAws always resolves, so unknown providers receive the AWS icon.
+  it('renders for unknown provider (fallback to the neutral cloud icon)', () => {
+    // Component fallback: resolveIcon(cloudBlackIcon). An unknown provider no
+    // longer receives the AWS logo (nb-44025).
     render(<CloudProviderIcon cloud_provider='UNKNOWN_PROVIDER_XYZ' />);
     const icon = screen.getByRole('img');
     expect(icon).toBeInTheDocument();
-    expect(icon).toHaveAttribute('src', 'aws');
+    expect(icon).toHaveAttribute('src', 'cloudBlack');
   });
 
   it('renders for AZURE provider', () => {

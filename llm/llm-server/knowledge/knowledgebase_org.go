@@ -94,7 +94,8 @@ func canShareOrgKBs(sc *security.RequestContext, tenantId string) bool {
 // an account KB needs `access` on that account, or the ai_kbs `grantClass`
 // grant there (Write to change, Execute to sync), and must be requested under
 // it; an organisation KB needs a tenant admin of its tenant, and accountId may
-// be empty.
+// be empty. An alert playbook row is not found here, so no knowledge base API
+// that goes through this check can change or delete one.
 func resolveKBForWrite(sc *security.RequestContext, dbms *common.DatabaseManager, accountId, kbId string, access security.SecurityAccessType, grantClass string) (kbOwner, error) {
 	if kbId == "" {
 		return kbOwner{}, errors.New(errKBIDRequired)
@@ -104,7 +105,7 @@ func resolveKBForWrite(sc *security.RequestContext, dbms *common.DatabaseManager
 		TenantId  string `db:"tenant_id"`
 	}
 	err := dbms.Db.GetContext(sc.GetContext(), &row,
-		`SELECT COALESCE(account_id::text, '') AS account_id, tenant_id::text AS tenant_id FROM llm_knowledgebases WHERE id = $1`, kbId)
+		`SELECT COALESCE(account_id::text, '') AS account_id, tenant_id::text AS tenant_id FROM llm_knowledgebases WHERE id = $1 AND kb_type <> 'alert_playbook'`, kbId)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return kbOwner{}, errors.New(errKBNotFound)
@@ -215,6 +216,8 @@ func compactIDs(ids []string) []string {
 //   - visibility "organisation" / "selected_accounts": the KB becomes (or stays)
 //     an organisation KB; accountIds lists the accounts for selected_accounts.
 //   - visibility "account": the KB becomes an account KB of targetAccountId.
+//
+// An alert playbook row is not found: it never changes scope.
 func SetKnowledgebaseVisibility(sc *security.RequestContext, kbId, visibility string, accountIds []string, targetAccountId string) (Knowledgebase, error) {
 	if !ValidKBVisibility(visibility) {
 		return Knowledgebase{}, fmt.Errorf("invalid visibility %q", visibility)
@@ -233,7 +236,8 @@ func SetKnowledgebaseVisibility(sc *security.RequestContext, kbId, visibility st
 		Synced     bool   `db:"synced"`
 	}
 	err = dbms.Db.Get(&kb, `SELECT name, COALESCE(account_id::text, '') AS account_id, tenant_id::text AS tenant_id,
-		visibility, COALESCE(kb_type, 'manual') AS kb_type, status, source_id IS NOT NULL AS synced FROM llm_knowledgebases WHERE id = $1`, kbId)
+		visibility, COALESCE(kb_type, 'manual') AS kb_type, status, source_id IS NOT NULL AS synced FROM llm_knowledgebases
+		WHERE id = $1 AND kb_type <> 'alert_playbook'`, kbId)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Knowledgebase{}, errors.New(errKBNotFound)
@@ -293,7 +297,7 @@ func SetKnowledgebaseVisibility(sc *security.RequestContext, kbId, visibility st
 	_, err = dbms.DoInTransaction(func(tx *sqlx.Tx) (any, error) {
 		if _, err := tx.Exec(`UPDATE llm_knowledgebases
 			SET account_id = NULLIF($1, '')::uuid, visibility = $2, updated_by = NULLIF($3, '')::uuid, updated_at = NOW()
-			WHERE id = $4`, target.AccountId, visibility, userId, kbId); err != nil {
+			WHERE id = $4 AND kb_type <> 'alert_playbook'`, target.AccountId, visibility, userId, kbId); err != nil {
 			return nil, fmt.Errorf("kb: failed to change visibility: %w", err)
 		}
 		if visibility == KBVisibilityAccount {
@@ -469,7 +473,8 @@ func ListKBAccountOverrides(sc *security.RequestContext, kbId string) ([]KBAccou
 	return out, nil
 }
 
-// getKBForOwner returns the KB row without its data, for API responses.
+// getKBForOwner returns the KB row without its data, for API responses. An
+// alert playbook row is reported as not found.
 func getKBForOwner(dbms *common.DatabaseManager, kbId string) (Knowledgebase, error) {
 	var kb Knowledgebase
 	err := dbms.Db.Get(&kb, `
@@ -478,8 +483,11 @@ func getKBForOwner(dbms *common.DatabaseManager, kbId string) (Knowledgebase, er
 		       COALESCE(kb.data_size_bytes, 0) as data_size_bytes, kb.status, kb.enabled, kb.kb_type, kb.kb_source,
 		       kb.integration_id, COALESCE(kb.note_category, '') as note_category, kb.context_tags,
 		       kb.created_at, kb.updated_at, kb.document_count, kb.last_loaded_at, kb.error_message, kb.source_id, kb.skill_meta
-		FROM llm_knowledgebases kb WHERE kb.id = $1`, kbId)
+		FROM llm_knowledgebases kb WHERE kb.id = $1 AND kb.kb_type <> 'alert_playbook'`, kbId)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Knowledgebase{}, errors.New(errKBNotFound)
+		}
 		return Knowledgebase{}, fmt.Errorf("kb: failed to read knowledgebase: %w", err)
 	}
 	return kb, nil

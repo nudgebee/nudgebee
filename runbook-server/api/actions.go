@@ -13,6 +13,7 @@ import (
 	"nudgebee/runbook/common"
 	"nudgebee/runbook/internal/model"
 	"nudgebee/runbook/internal/workflow"
+	configSvc "nudgebee/runbook/services/config"
 	"nudgebee/runbook/services/security"
 
 	"github.com/gin-gonic/gin"
@@ -529,6 +530,23 @@ func (s *Server) handleTriggerWorkflow(c *gin.Context, sc *security.RequestConte
 	// the tag is in place before the workflow's first search-attribute pass
 	// runs (see mergeEventIntoInputs).
 	eventID, hasEventID := args["event_id"].(string)
+	// The event_id tags the run (it then shows in that event's automation
+	// history), reaches the steps, and is written to event_resolution, which has
+	// no tenant column: refuse, before anything runs, an event outside the
+	// caller's tenant or in another account than the one the run is authorized
+	// on.
+	if hasEventID && eventID != "" {
+		found, err := eventInRunAccount(sc.GetSecurityContext().GetTenantId(), accountID, eventID)
+		if err != nil {
+			s.logger.Error("failed to verify event for workflow trigger", "eventID", eventID, "workflowID", workflowID, "error", err)
+			c.JSON(http.StatusBadRequest, common.ErrorActionInternal("failed to verify event"))
+			return
+		}
+		if !found {
+			c.JSON(http.StatusNotFound, buildApiResponse(nil, []error{errors.New("event not found")}))
+			return
+		}
+	}
 	inputs = mergeEventIntoInputs(inputs, eventID)
 
 	// use_draft_definition routes the trigger to the draft-snapshot path
@@ -555,7 +573,7 @@ func (s *Server) handleTriggerWorkflow(c *gin.Context, sc *security.RequestConte
 
 	// If triggered from an event context, create an event_resolution record to track this execution
 	if hasEventID && eventID != "" {
-		s.createWorkflowEventResolution(sc, eventID, workflowID, we)
+		s.createWorkflowEventResolution(sc, accountID, eventID, workflowID, we)
 	}
 
 	c.JSON(http.StatusOK, gin.H{"id": workflowID, "execution_id": we})
@@ -771,7 +789,7 @@ func (s *Server) respondToApproval(c *gin.Context, err error, internalStatus int
 		var commonErr common.Error
 		if errors.As(err, &commonErr) {
 			s.logger.Warn("failed to complete approval via RPC", append(logArgs, "error", err)...)
-			c.JSON(commonErr.Code, buildApiResponse(nil, []error{errors.New(commonErr.Message)}))
+			c.JSON(commonErr.Code, ApiResponse{Errors: []ApiResponseError{{Message: commonErr.Message, Code: commonErr.Reason}}})
 			return
 		}
 		s.logger.Error("failed to complete approval via RPC", append(logArgs, "error", err)...)
@@ -1058,6 +1076,29 @@ func canReadTenantConfigs(sc *security.RequestContext) bool {
 		sc.GetSecurityContext().HasPermission(configPermissionModule, "Write")
 }
 
+// canWriteTenantConfigs reports whether the caller may edit tenant-scoped config
+// rows: the built-in tenant update role or a tenant-global `config:Write` grant.
+func canWriteTenantConfigs(sc *security.RequestContext) bool {
+	return sc.GetSecurityContext().HasTenantAccess(security.SecurityAccessTypeUpdate) ||
+		sc.GetSecurityContext().HasPermission(configPermissionModule, "Write")
+}
+
+// requestedDecrypt reads the optional decrypt arg (default false: masked).
+func requestedDecrypt(args map[string]any) bool {
+	d, _ := args["decrypt"].(bool)
+	return d
+}
+
+// maskTenantSecretUnlessWriter re-masks a decrypted tenant-scoped secret for a
+// caller who may write configs on the account but not on the tenant: the
+// service merges tenant rows into account-scoped lookups, and only a tenant
+// config writer may read tenant secrets in plaintext.
+func maskTenantSecretUnlessWriter(sc *security.RequestContext, cfg *model.Config) {
+	if cfg.IsTenantScoped() && cfg.Type == model.ConfigTypeSecret && !canWriteTenantConfigs(sc) {
+		cfg.Value = configSvc.SecretMask
+	}
+}
+
 // configAccountScope reads the optional account_id arg and returns:
 //   - the *string to pass to ConfigService (nil when tenant-scoped)
 //   - whether the caller is authorized to read at that scope
@@ -1069,10 +1110,7 @@ func canReadTenantConfigs(sc *security.RequestContext) bool {
 func configAccountScope(sc *security.RequestContext, args map[string]any) (*string, bool, bool) {
 	accountID, _ := args["account_id"].(string)
 	if accountID == "" {
-		hasRead := canReadTenantConfigs(sc)
-		hasWrite := sc.GetSecurityContext().HasTenantAccess(security.SecurityAccessTypeUpdate) ||
-			sc.GetSecurityContext().HasPermission(configPermissionModule, "Write")
-		return nil, hasRead, hasWrite
+		return nil, canReadTenantConfigs(sc), canWriteTenantConfigs(sc)
 	}
 	hasRead := sc.GetSecurityContext().CanReadAccountData(accountID, configPermissionModule)
 	hasWrite := sc.GetSecurityContext().HasAccountAccess(accountID, security.SecurityAccessTypeUpdate) ||
@@ -1082,7 +1120,7 @@ func configAccountScope(sc *security.RequestContext, args map[string]any) (*stri
 }
 
 func (s *Server) handleGetConfig(c *gin.Context, sc *security.RequestContext, args map[string]any) {
-	accountID, hasRead, _ := configAccountScope(sc, args)
+	accountID, hasRead, hasWrite := configAccountScope(sc, args)
 	if !hasRead {
 		c.JSON(http.StatusUnauthorized, buildApiResponse(nil, []error{errors.New("unauthorized to get config")}))
 		return
@@ -1093,10 +1131,12 @@ func (s *Server) handleGetConfig(c *gin.Context, sc *security.RequestContext, ar
 		return
 	}
 
-	// Check if decryption is requested, default to false (masked)
-	decrypt := false
-	if d, ok := args["decrypt"].(bool); ok {
-		decrypt = d
+	// Secrets come back in plaintext only to callers who may edit configs at
+	// this scope; read-only callers asking for decrypt are refused.
+	decrypt := requestedDecrypt(args)
+	if decrypt && !hasWrite {
+		c.JSON(http.StatusUnauthorized, buildApiResponse(nil, []error{errors.New("unauthorized to decrypt config")}))
+		return
 	}
 
 	config, err := s.configService.GetConfig(c.Request.Context(), sc.GetSecurityContext().GetTenantId(), accountID, key, decrypt)
@@ -1119,14 +1159,24 @@ func (s *Server) handleGetConfig(c *gin.Context, sc *security.RequestContext, ar
 		c.JSON(http.StatusNotFound, buildApiResponse(nil, []error{fmt.Errorf("config not found")}))
 		return
 	}
+	if decrypt {
+		maskTenantSecretUnlessWriter(sc, config)
+	}
 
 	c.JSON(http.StatusOK, config)
 }
 
 func (s *Server) handleListConfigs(c *gin.Context, sc *security.RequestContext, args map[string]any) {
-	accountID, hasRead, _ := configAccountScope(sc, args)
+	accountID, hasRead, hasWrite := configAccountScope(sc, args)
 	if !hasRead {
 		c.JSON(http.StatusUnauthorized, buildApiResponse(nil, []error{errors.New("unauthorized to list configs")}))
+		return
+	}
+	// Secrets come back in plaintext only to callers who may edit configs at
+	// this scope; read-only callers asking for decrypt are refused.
+	decrypt := requestedDecrypt(args)
+	if decrypt && !hasWrite {
+		c.JSON(http.StatusUnauthorized, buildApiResponse(nil, []error{errors.New("unauthorized to decrypt configs")}))
 		return
 	}
 
@@ -1138,12 +1188,6 @@ func (s *Server) handleListConfigs(c *gin.Context, sc *security.RequestContext, 
 				labels[k] = strVal
 			}
 		}
-	}
-
-	// Check if decryption is requested, default to false (masked)
-	decrypt := false
-	if d, ok := args["decrypt"].(bool); ok {
-		decrypt = d
 	}
 
 	var configs []model.Config
@@ -1173,6 +1217,11 @@ func (s *Server) handleListConfigs(c *gin.Context, sc *security.RequestContext, 
 			filtered = append(filtered, cfg)
 		}
 		configs = filtered
+	}
+	if decrypt {
+		for i := range configs {
+			maskTenantSecretUnlessWriter(sc, &configs[i])
+		}
 	}
 
 	c.JSON(http.StatusOK, configs)
@@ -1314,9 +1363,35 @@ func parseTimestamp(s string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("unable to parse timestamp: %s", s)
 }
 
+// eventInRunAccount reports whether a run on accountID may carry the event. A
+// variable so tests can stub the metastore lookup.
+var eventInRunAccount = func(tenantID, accountID, eventID string) (bool, error) {
+	db, err := common.GetDatabaseManager(common.Metastore)
+	if err != nil {
+		return false, err
+	}
+	return eventExistsInAccount(db.Db.DB, tenantID, accountID, eventID)
+}
+
+// eventExistsInAccount looks the event up by id within the tenant, in accountID
+// or in no account (a tenant-level event belongs to none, and stays linkable as
+// before). A malformed id is "not found", not a query error.
+func eventExistsInAccount(db *sql.DB, tenantID, accountID, eventID string) (bool, error) {
+	if _, err := uuid.Parse(eventID); err != nil {
+		return false, nil
+	}
+	if _, err := uuid.Parse(accountID); err != nil {
+		return false, nil
+	}
+	var exists bool
+	err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM events WHERE id = $1::uuid AND tenant = $2::uuid
+		AND (cloud_account_id = $3::uuid OR cloud_account_id IS NULL))`, eventID, tenantID, accountID).Scan(&exists)
+	return exists, err
+}
+
 // createWorkflowEventResolution creates an event_resolution record linking a workflow execution to an event.
 // This is a best-effort operation — failures are logged but don't block the trigger response.
-func (s *Server) createWorkflowEventResolution(sc *security.RequestContext, eventID, workflowID, runID string) {
+func (s *Server) createWorkflowEventResolution(sc *security.RequestContext, accountID, eventID, workflowID, runID string) {
 	db, err := common.GetDatabaseManager(common.Metastore)
 	if err != nil {
 		s.logger.Error("failed to get DB for event resolution", "error", err)
@@ -1326,11 +1401,32 @@ func (s *Server) createWorkflowEventResolution(sc *security.RequestContext, even
 	typeRefID := workflowID + ":" + runID
 	resolverID := sc.GetSecurityContext().GetUserId()
 
-	_, err = db.Db.Exec(`
-		INSERT INTO event_resolution (id, event_id, type, status, type_reference_id, resolver_type, resolver_id, created_at, updated_at)
-		VALUES (gen_random_uuid(), $1, 'WorkflowExecution', 'InProgress', $2, 'User', $3, now(), now())`,
-		eventID, typeRefID, resolverID)
+	linked, err := insertWorkflowEventResolution(db.Db, sc.GetSecurityContext().GetTenantId(), accountID, eventID, typeRefID, resolverID)
 	if err != nil {
 		s.logger.Error("failed to create workflow event resolution", "eventID", eventID, "workflowID", workflowID, "error", err)
+		return
 	}
+	if !linked {
+		s.logger.Warn("event is not in the run's account; no event resolution recorded", "eventID", eventID, "accountID", accountID, "workflowID", workflowID)
+	}
+}
+
+// insertWorkflowEventResolution writes the row only for an event of tenantID in
+// accountID, the account the run was authorized on, or in no account, as
+// eventExistsInAccount checked before the run: the event id comes from the
+// request. Reports whether a row was written.
+func insertWorkflowEventResolution(db interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, tenantID, accountID, eventID, typeRefID, resolverID string) (bool, error) {
+	res, err := db.Exec(`
+		INSERT INTO event_resolution (id, event_id, type, status, type_reference_id, resolver_type, resolver_id, created_at, updated_at)
+		SELECT gen_random_uuid(), e.id, 'WorkflowExecution', 'InProgress', $2, 'User', $3, now(), now()
+		FROM events e
+		WHERE e.id = $1 AND e.tenant = $4 AND (e.cloud_account_id = $5 OR e.cloud_account_id IS NULL)`,
+		eventID, typeRefID, resolverID, tenantID, accountID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }

@@ -228,6 +228,43 @@ describe('GenerateDashboardModal', () => {
     expect(panel.targets.map((t: any) => t.ref_id)).toEqual(['A']);
   });
 
+  // A generated dropdown reaches the editor with its panels, and a panel filtered
+  // by one is checked with it as All rather than with `$namespace` as a regex.
+  it('checks a filtered panel with its variable as All and hands the variables and options over', async () => {
+    const variables = [{ name: 'namespace', type: 'query', query: 'kube_pod_status_phase{__CLUSTER__}', label_key: 'namespace', multi: true }];
+    const thresholds = [{ value: 90, color: 'red', for: 300 }];
+    finishedConversation = completed(
+      JSON.stringify({
+        title: 'Workloads',
+        definition: {
+          variables,
+          panels: [
+            {
+              ...DRAFT.definition.panels[1],
+              title: 'Memory',
+              targets: [{ ref_id: 'A', expr: 'sum(mem{namespace=~"$namespace"})' }],
+              options: { thresholds },
+            },
+          ],
+        },
+      })
+    );
+    const onDraft = renderModal();
+    describeDashboard('workloads by namespace');
+    fireEvent.click(screen.getByTestId('generate-dashboard-submit-btn'));
+
+    await waitFor(() => expect(screen.getByTestId('generate-dashboard-open-btn')).toBeEnabled());
+    expect(metricsQuery).toHaveBeenCalledTimes(1);
+    expect(metricsQuery.mock.calls[0][0].queries).toEqual({ A: 'sum(mem{namespace=~".*"})' });
+
+    fireEvent.click(screen.getByTestId('generate-dashboard-open-btn'));
+
+    const draft = onDraft.mock.calls[0][0];
+    expect(draft.definition.variables).toEqual(variables);
+    expect(draft.definition.panels[0].targets[0].expr).toBe('sum(mem{namespace=~"$namespace"})');
+    expect(draft.definition.panels[0].options).toEqual({ thresholds });
+  });
+
   it('sends the preview back to Generate when the account changes', async () => {
     const onDraft = renderModal();
     describeDashboard('cluster health');

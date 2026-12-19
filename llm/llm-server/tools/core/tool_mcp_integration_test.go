@@ -1,11 +1,14 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -455,4 +458,99 @@ func TestDiscoverMCPTools_KeepsReadOnlyHint(t *testing.T) {
 	// Off-spec shapes count as not read-only and keep the rest of the list.
 	assert.Equal(t, map[string]bool{"browser_get_page": true, "browser_click": false, "browser_no_annotations": false,
 		"browser_hint_as_string": false, "browser_annotations_as_string": false}, hints)
+}
+
+// A server that paginates tools/list has every page read, so tools past the
+// first page exist (#43424).
+func TestDiscoverMCPTools_ReadsEveryPage(t *testing.T) {
+	var cursors []any
+	relayStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Body struct {
+				ActionParams map[string]any `json:"action_params"`
+			} `json:"body"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("relay stub: decode request: %v", err)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var cursor any
+		if params, ok := req.Body.ActionParams["params"].(map[string]any); ok {
+			cursor = params["cursor"]
+		}
+		cursors = append(cursors, cursor)
+		page := `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"first","inputSchema":{"type":"object"}}],"nextCursor":"page-2"}}`
+		if cursor == "page-2" {
+			page = `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"second","inputSchema":{"type":"object"}}]}}`
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status_code": 200, "data": page})
+	}))
+	defer relayStub.Close()
+	orig := config.Config.RelayServerEndpoint
+	config.Config.RelayServerEndpoint = relayStub.URL
+	defer func() { config.Config.RelayServerEndpoint = orig }()
+
+	tools := discoverMCPTools("acct-mcp-pages", mcpIntegrationConfig{IntegrationID: "int-pages", IntegrationName: "big"})
+
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		names = append(names, tool.Name())
+	}
+	assert.Equal(t, []string{"big_first", "big_second"}, names)
+	assert.Equal(t, []any{nil, "page-2"}, cursors, "the first call sends no cursor, the second sends the server's")
+}
+
+// A server that ignores the cursor and sends the same page and cursor forever is read twice, not 50 times, and its
+// tools are kept once.
+func TestDiscoverMCPTools_StopsOnRepeatedCursor(t *testing.T) {
+	var calls atomic.Int32
+	relayStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		page := `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"only","inputSchema":{"type":"object"}}],"nextCursor":"stuck"}}`
+		_ = json.NewEncoder(w).Encode(map[string]any{"status_code": 200, "data": page})
+	}))
+	defer relayStub.Close()
+	orig := config.Config.RelayServerEndpoint
+	config.Config.RelayServerEndpoint = relayStub.URL
+	defer func() { config.Config.RelayServerEndpoint = orig }()
+
+	tools := discoverMCPTools("acct-mcp-stuck", mcpIntegrationConfig{IntegrationID: "int-stuck", IntegrationName: "stuck"})
+
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		names = append(names, tool.Name())
+	}
+	assert.Equal(t, []string{"stuck_only"}, names)
+	assert.Equal(t, int32(2), calls.Load())
+}
+
+// An MCP reply over the output cap is refused like an oversized CLI reply, instead of reaching the model (#43421).
+func TestExecuteMCPViaRelay_RefusesReplyOverOutputCap(t *testing.T) {
+	relayStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"status_code": 200, "data": strings.Repeat("y", 300)})
+	}))
+	defer relayStub.Close()
+	origEndpoint, origLimit := config.Config.RelayServerEndpoint, config.Config.LlmServerRelayMaxOutputBytes
+	config.Config.RelayServerEndpoint = relayStub.URL
+	config.Config.LlmServerRelayMaxOutputBytes = 200 // wire limit 800 bytes lets the reply through; the 300-byte data is over 200
+	defer func() {
+		config.Config.RelayServerEndpoint = origEndpoint
+		config.Config.LlmServerRelayMaxOutputBytes = origLimit
+	}()
+	cfg := mcpIntegrationConfig{IntegrationID: "int-big", IntegrationName: "big"}
+
+	_, err := executeMCPViaRelay(context.Background(), "acct-mcp-cap", cfg, "tools/call", nil, "", 5*time.Second)
+	require.ErrorIs(t, err, relay.ErrResponseTooLarge)
+	assert.Contains(t, err.Error(), "ask for less data")
+	assert.Equal(t, mcpOutcomeIgnore, classifyMCPOutcome(err, false).kind, "an oversized reply says nothing about the server's health")
+
+	data, err := executeMCPViaRelay(context.Background(), "acct-mcp-cap", cfg, "tools/list", nil, "", 5*time.Second)
+	require.NoError(t, err, "discovery keeps only the wire limit")
+	assert.Len(t, data, 300)
+
+	config.Config.LlmServerRelayMaxOutputBytes = 300
+	data, err = executeMCPViaRelay(context.Background(), "acct-mcp-cap", cfg, "tools/call", nil, "", 5*time.Second)
+	require.NoError(t, err)
+	assert.Len(t, data, 300)
 }

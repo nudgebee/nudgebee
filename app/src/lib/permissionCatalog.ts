@@ -133,8 +133,14 @@ const ACTION_OVERRIDES: Record<string, PermissionClass> = {
   // Approving lets the autopilot apply its planned changes: a run, granted
   // apart from configuring the autopilot (autooptimize:Write).
   autooptimize_update_approval: 'Execute',
+  // Answering a Worker Bee's asked changes lets them run: workflows:Execute,
+  // as answering any automation's approval (workflow_complete_approval).
+  bees_update_approvals: 'Execute',
   // Asks for the same access as the rollback it previews (ApplyEventResolution).
   events_check_rollback: 'Write',
+  // Starting a similar-incidents search is granted like reading the report it sits
+  // under (ai_get_recommendation, which also starts an investigation): see MODULE_OVERRIDES.
+  events_generate_similar_incidents: 'Read',
   // A batch read of resource owners; `resolve` is not an operation here.
   ownership_resolve: 'Read',
   // The flight checks run kubectl/AWS describe through the relay and store the
@@ -142,6 +148,13 @@ const ACTION_OVERRIDES: Record<string, PermissionClass> = {
   upgrade_pre_flight_check: 'Execute',
   upgrade_post_flight_check: 'Execute',
   aws_cloud_formation: 'Read', // returns a CloudFormation onboarding URL
+  // Each creates the account's event-ingest token when it has none, so a grant
+  // to fetch the URL is a grant to mint the token.
+  aws_get_onboard_eventbridge_url: 'Write',
+  // Answering the agent's question resumes the run, which can approve its
+  // writes: a run, like ai_execute_investigation.
+  ai_get_followup_response: 'Execute',
+  azure_get_onboard_eventgrid_url: 'Write',
   aws_org_status: 'Read',
   critiques_trend_all: 'Read', // `trend` is not a taxonomy verb; reads a critique time series like critiques_aggregate_all
   database_performance_insights: 'Read',
@@ -174,6 +187,11 @@ const MODULE_OVERRIDES: Record<string, string> = {
   // A forecast of a metric: the handler reads it with the metrics grant, as the
   // AI's metric_forecast tool does.
   forecast_generate: 'metrics',
+  // The similar-incidents block lives under the event's root-cause report, so a
+  // custom role that can read the report (ai_get_recommendation, ai_generation:Read)
+  // reaches it too; llm-server then applies the report's own account check (#42424).
+  events_get_similar_incidents: 'ai_generation',
+  events_generate_similar_incidents: 'ai_generation',
   // Channel↔account mapping is Slack/Teams/etc. platform config, so it's
   // governed by the "Message Platform" (messagingplatforms) permission, not
   // notifications. Read (`_v2`) + the three write mutations move together.
@@ -206,6 +224,7 @@ const MODULE_OVERRIDES: Record<string, string> = {
   // running any automation there: workflows:Execute, as the handler checks it
   // (runbook-server ExecuteWorkflow), not a separate bees grant.
   bees_execute_run: 'workflows',
+  bees_update_approvals: 'workflows',
   // How Nudgebee connects to a cloud account is account management, not work on
   // its resources: the account's connection data (endpoints, project, cost-report
   // bucket), the IAM permissions Nudgebee holds in it, the monitoring webhook it
@@ -266,7 +285,7 @@ const MODULE_OVERRIDES: Record<string, string> = {
 //               tenant-wide or custom role, which is how they would otherwise mint
 //               themselves an admin. Assigning a role TO a group stays here in the
 //               non-grantable `userroles` module. `customroles` stays grantable at READ only;
-//               its write actions are excluded by name (NON_GRANTABLE_ACTIONS).
+//               every other class of it is refused by READ_ONLY_GRANTABLE_MODULES.
 //   roles      — the read-only built-in role catalog shares the privilege-admin
 //               surface; nothing here is meant to be delegated.
 //   relay      — the default (fail-closed) module for any future `relay_*` action.
@@ -365,6 +384,10 @@ const NON_GRANTABLE_ACTIONS = new Set<string>([
   // Creating or deleting a bee's principal, or the user behind it, is the same.
   'bees_install',
   'bees_uninstall',
+  // the diagnostics bundle exports install-wide server logs; the handler
+  // allows only a super admin, or a tenant admin on a single-tenant install.
+  'diagnostics_generate_bundle',
+  'diagnostics_list_agents',
   // sign-in internals, called only by the app server (NextAuth, SAML) as super
   // admin. Their tables have no tenant column, so a grant would read any
   // tenant's users: credential and token hashes (auth_by_username), roles and
@@ -377,11 +400,17 @@ const NON_GRANTABLE_ACTIONS = new Set<string>([
   // sign-in path; the app reads resolver names from the resolution rows instead
   'users_get_details',
   'bees_create_principal',
+  'bees_update_principal',
   'bees_delete_principal',
   'users_create_bee',
-  // Changing how far an installed bee goes, and previewing an install, are
-  // tenant-admin only in runbook-server (bee/modes.go, install.go checkInstaller).
+  // A bee's packaged dashboards: created and removed by the install, read-only otherwise.
+  'bees_create_dashboard',
+  'bees_delete_dashboards',
+  // Changing how far an installed bee goes, or its accounts, and previewing an
+  // install, are tenant-admin only in runbook-server (bee/modes.go, install.go
+  // checkInstaller).
   'bees_update_modes',
+  'bees_update_install',
   'bees_check_install',
   // Connecting the tenant's own bee repository decides which bees its admins
   // can install: tenant-admin only in runbook-server (bee/sources.go).
@@ -543,7 +572,20 @@ export function isTokenScopeBlockedAction(name: string): boolean {
 
 // Classify an action name into a (module, class) permission. Returns null when
 // the action cannot be confidently classified (gate fails closed).
+// Modules whose writes are privilege administration, so only their reads are
+// grantable. `customroles`: authoring a role or assigning one is how a holder
+// would grant themselves every module (see NON_GRANTABLE_ACTIONS), and listing
+// each write by name let customroles_update_user_account_assignments ship as a
+// grantable customroles:Write. Refusing by class keeps the next new write closed.
+const READ_ONLY_GRANTABLE_MODULES = new Set<string>(['customroles']);
+
 export function classifyAction(name: string): Classification | null {
+  const c = classifyActionByName(name);
+  if (c && c.class !== 'Read' && READ_ONLY_GRANTABLE_MODULES.has(c.module)) return null;
+  return c;
+}
+
+function classifyActionByName(name: string): Classification | null {
   if (!name) return null;
   // Never grantable by name, whatever its module would classify to.
   if (NON_GRANTABLE_ACTIONS.has(name)) return null;

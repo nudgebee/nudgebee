@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -61,9 +62,53 @@ func inferSQLRequestType(input string) core.ToolRequestType {
 	return result
 }
 
+// sqlCLIFlags are, per database CLI, the flags that carry the SQL to run and
+// the flags that read SQL from a file. The same letter differs between CLIs
+// (-q is a query for ClickHouse, quiet for psql), so they are kept per CLI.
+var sqlCLIFlags = map[string]struct{ query, file []string }{
+	"mysql":             {query: []string{"-e", "--execute"}},
+	"mariadb":           {query: []string{"-e", "--execute"}},
+	"psql":              {query: []string{"-c", "--command"}, file: []string{"-f", "--file"}},
+	"sqlcmd":            {query: []string{"-Q", "-q"}, file: []string{"-i"}},
+	"clickhouse-client": {query: []string{"-q", "--query"}, file: []string{"--queries-file"}},
+	"clickhouse":        {query: []string{"-q", "--query"}, file: []string{"--queries-file"}},
+}
+
+// sqlCLIName is the CLI a command word names, so /usr/bin/psql is psql.
+func sqlCLIName(word string) string { return strings.ToLower(filepath.Base(word)) }
+
+// sqlFromCLI returns the SQL a full database CLI command runs: every value of
+// its query flags, joined. It returns "" (unclear) when the SQL comes from a
+// file or stdin, which cannot be read here.
+func sqlFromCLI(words []string) string {
+	flags := sqlCLIFlags[sqlCLIName(words[0])]
+	var queries []string
+	for i := 0; i < len(words); i++ {
+		word := words[i]
+		for _, flag := range flags.file {
+			if word == flag || strings.HasPrefix(word, flag+"=") {
+				return ""
+			}
+		}
+		for _, flag := range flags.query {
+			if word == flag && i+1 < len(words) {
+				// Any next word is the SQL, even one with "=" or a leading "-".
+				queries = append(queries, words[i+1])
+				i++
+				break
+			}
+			if value, ok := strings.CutPrefix(word, flag+"="); ok && strings.HasPrefix(flag, "--") {
+				queries = append(queries, value)
+				break
+			}
+		}
+	}
+	return strings.Join(queries, ";\n")
+}
+
 // sqlQueryFromToolInput returns the SQL the tool will run: the "command" or
-// "query" field of a JSON input (in the order the tools read them), the -e
-// value of a full mysql command, or the input itself.
+// "query" field of a JSON input (in the order the tools read them), the query
+// flags of a full database CLI command, or the input itself.
 func sqlQueryFromToolInput(input string) string {
 	trimmed := strings.TrimSpace(input)
 	if strings.HasPrefix(trimmed, "{") {
@@ -77,20 +122,10 @@ func sqlQueryFromToolInput(input string) string {
 			return ""
 		}
 	}
-	if first := strings.Fields(trimmed); len(first) > 0 && (first[0] == "mysql" || first[0] == "mariadb") {
-		words, err := shlex.Split(trimmed)
-		if err != nil {
-			return ""
+	if words, err := shlex.Split(trimmed); err == nil && len(words) > 0 {
+		if _, ok := sqlCLIFlags[sqlCLIName(words[0])]; ok {
+			return sqlFromCLI(words)
 		}
-		for i, word := range words {
-			if (word == "-e" || word == "--execute") && i+1 < len(words) {
-				return words[i+1]
-			}
-			if value, ok := strings.CutPrefix(word, "--execute="); ok {
-				return value
-			}
-		}
-		return ""
 	}
 	return trimmed
 }
@@ -183,7 +218,70 @@ func splitSQLStatements(query string) []string {
 //   - read: it starts with a query keyword (or WITH, or EXPLAIN without
 //     ANALYZE, which does not run the statement) and has no write word;
 //   - "": anything else, left to the LLM prompt.
+//
+// classifySQLCopy reads COPY ... TO STDOUT, which only returns rows to the
+// client: a table, or a parenthesised query that is itself a read. Any other
+// COPY (FROM, a server file, PROGRAM) writes.
+// statement comes from stripSQLLiterals, so quotes and comments are already
+// blanked and every parenthesis counted here is real SQL.
+func classifySQLCopy(statement string) core.ToolRequestType {
+	var top, inner strings.Builder
+	depth, group := 0, 0
+	for _, r := range statement {
+		switch r {
+		case '(':
+			depth++
+			if depth == 1 {
+				group++
+				top.WriteString(" group ")
+				continue
+			}
+		case ')':
+			depth--
+			if depth < 0 {
+				return core.ToolRequestTypeUpdate
+			}
+			if depth == 0 {
+				continue
+			}
+		}
+		if depth == 0 {
+			top.WriteRune(r)
+		} else if group == 1 {
+			inner.WriteRune(r)
+		}
+	}
+	words := sqlWordPattern.FindAllString(strings.ToLower(top.String()), -1)
+	toStdout := false
+	for i, word := range words {
+		if word == "from" || word == "program" {
+			return core.ToolRequestTypeUpdate
+		}
+		if word == "to" && i+1 < len(words) && words[i+1] == "stdout" {
+			toStdout = true
+		}
+	}
+	if !toStdout || depth != 0 {
+		return core.ToolRequestTypeUpdate
+	}
+	// COPY (query) TO STDOUT: the query itself must be a read.
+	if len(words) > 1 && words[1] == "group" && classifySQLStatement(inner.String()) != core.ToolRequestTypeRead {
+		return core.ToolRequestTypeUpdate
+	}
+	return core.ToolRequestTypeRead
+}
+
+// psqlDescribeCommands are psql meta-commands that only describe objects.
+// Other meta-commands fall through to the rules below: \copy is read like
+// COPY, and \! or \i are unclear because their first word is no SQL keyword.
+var psqlDescribeCommands = wordSet(`\d`, `\d+`, `\dt`, `\dt+`, `\di`, `\dn`, `\dv`, `\df`, `\du`, `\dx`, `\l`, `\l+`, `\conninfo`)
+
 func classifySQLStatement(statement string) core.ToolRequestType {
+	if fields := strings.Fields(statement); len(fields) > 0 {
+		if _, ok := psqlDescribeCommands[fields[0]]; ok {
+			return core.ToolRequestTypeRead
+		}
+	}
 	if sqlWriteFunctions.MatchString(statement) {
 		return core.ToolRequestTypeUpdate
 	}
@@ -214,6 +312,9 @@ func classifySQLStatement(statement string) core.ToolRequestType {
 			return core.ToolRequestTypeRead
 		}
 		words = rest
+	}
+	if words[0] == "copy" {
+		return classifySQLCopy(statement)
 	}
 	if _, write := sqlWriteWords[words[0]]; write {
 		return core.ToolRequestTypeUpdate

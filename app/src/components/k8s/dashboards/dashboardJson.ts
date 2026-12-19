@@ -53,6 +53,7 @@ const PANEL_FIELDS: [string, boolean][] = [
   ['grid_pos', false],
   ['provider', true],
   ['provider_index', true],
+  ['region', true],
   ['targets', true],
   ['unit', true],
   ['content', true],

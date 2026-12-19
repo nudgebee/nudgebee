@@ -182,8 +182,8 @@ func (l ClarificationAgent) GetPlannerType() AgentPlannerType {
 }
 
 func (l ClarificationAgent) Execute(ctx *security.RequestContext, request NBAgentRequest) (NBAgentResponse, error) {
-	if IsReadOnlyRun(ctx) {
-		return NBAgentResponse{Response: []string{ReadOnlyQuestionRefusal}, Status: ConversationStatusFailed}, nil
+	if IsUnattendedRun(ctx) {
+		return NBAgentResponse{Response: []string{QuestionNotAsked(ctx)}, Status: ConversationStatusFailed}, nil
 	}
 
 	queryContext := request.QueryContext

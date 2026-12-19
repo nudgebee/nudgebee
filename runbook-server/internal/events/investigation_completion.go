@@ -5,12 +5,21 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"time"
 
 	"nudgebee/runbook/common"
 	"nudgebee/runbook/config"
 
+	"go.opentelemetry.io/otel"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
+)
+
+// Outcomes of resuming an activity, besides the shared started / dropped /
+// permanent_failure / retried.
+const (
+	outcomeCompleted         = "completed"
+	outcomeAlreadyTerminated = "already_terminated"
 )
 
 // investigationCompletedEnvelope mirrors the shape llm-server's
@@ -41,14 +50,33 @@ const investigationStatusFailed = "FAILED"
 type InvestigationCompletionConsumer struct {
 	temporalClient client.Client
 	logger         *slog.Logger
+	retryWindow    time.Duration
+	outcomes       *triggerCounter
+
+	// Replaceable in tests.
+	now   func() time.Time
+	sleep func(time.Duration)
 }
 
 // NewInvestigationCompletionConsumer wires the consumer with the running
 // Temporal client. The client is shared with the workflow service so
 // CompleteActivity targets the same Temporal namespace as the activities
 // being resumed.
-func NewInvestigationCompletionConsumer(tc client.Client, logger *slog.Logger) *InvestigationCompletionConsumer {
-	return &InvestigationCompletionConsumer{temporalClient: tc, logger: logger}
+//
+// retryWindow is how long a CompleteActivity that failed transiently
+// (Temporal unavailable, timeout) is retried before the completion is dropped
+// and counted. Retrying is safe: completing an activity that already finished
+// returns NotFound, which is treated as done.
+func NewInvestigationCompletionConsumer(tc client.Client, logger *slog.Logger, retryWindow time.Duration) *InvestigationCompletionConsumer {
+	return &InvestigationCompletionConsumer{
+		temporalClient: tc,
+		logger:         logger,
+		retryWindow:    retryWindow,
+		outcomes: newTriggerCounter(otel.Meter(meterName), "runbook_investigation_completion_total",
+			"Investigation completions delivered to waiting workflows, by result"),
+		now:   time.Now,
+		sleep: time.Sleep,
+	}
 }
 
 // Start subscribes to the configured completion exchange. Returns nil
@@ -70,7 +98,8 @@ func (c *InvestigationCompletionConsumer) Start() error {
 // processMessage decodes the envelope and resumes (or fails) the
 // suspended activity. Returns nil on every code path so messages are
 // always ack'd — a hung activity is preferable to an MQ redelivery
-// storm. Failures are logged and surface in metrics / dashboards.
+// storm. A transient CompleteActivity failure is retried in the handler for
+// retryWindow; every outcome is logged and counted.
 func (c *InvestigationCompletionConsumer) processMessage(msgCtx context.Context, data []byte) error {
 	// msgCtx carries the trace context llm-server injected when publishing the
 	// completion envelope, so these logs correlate with the investigation.
@@ -103,9 +132,9 @@ func (c *InvestigationCompletionConsumer) processMessage(msgCtx context.Context,
 			errMsg = "investigation failed without specific error"
 		}
 		logger.Info("investigation completion: failing activity", "event_id", env.EventID, "error", errMsg)
-		if err := c.temporalClient.CompleteActivity(ctx, tokenBytes, nil, errors.New(errMsg)); err != nil {
-			c.logActivityError(logger, "CompleteActivity (failure)", err, env.EventID)
-		}
+		c.complete(ctx, logger, "CompleteActivity (failure)", env.EventID, func(attemptCtx context.Context) error {
+			return c.temporalClient.CompleteActivity(attemptCtx, tokenBytes, nil, errors.New(errMsg))
+		})
 		return nil
 	}
 
@@ -119,21 +148,48 @@ func (c *InvestigationCompletionConsumer) processMessage(msgCtx context.Context,
 		"status_reason": env.StatusReason,
 	}
 	logger.Info("investigation completion: resuming activity", "event_id", env.EventID, "status", env.Status)
-	if err := c.temporalClient.CompleteActivity(ctx, tokenBytes, output, nil); err != nil {
-		c.logActivityError(logger, "CompleteActivity", err, env.EventID)
-	}
+	c.complete(ctx, logger, "CompleteActivity", env.EventID, func(attemptCtx context.Context) error {
+		return c.temporalClient.CompleteActivity(attemptCtx, tokenBytes, output, nil)
+	})
 	return nil
 }
 
-// logActivityError downgrades NotFound to info — that just means the
-// activity already terminated (most often via StartToCloseTimeout while
-// the analysis was running longer than the workflow allowed). Anything
-// else stays at warn so it shows up in dashboards.
-func (c *InvestigationCompletionConsumer) logActivityError(logger *slog.Logger, op string, err error, eventID string) {
-	var notFound *serviceerror.NotFound
-	if errors.As(err, &notFound) {
-		logger.Info("investigation completion: activity already terminated, ignoring", "op", op, "event_id", eventID)
-		return
+// complete runs one CompleteActivity call, retrying transient failures until
+// retryWindow is spent.
+//
+// NotFound means the activity already terminated (most often via
+// StartToCloseTimeout while the analysis ran longer than the workflow
+// allowed), so it is done, not failed.
+func (c *InvestigationCompletionConsumer) complete(msgCtx context.Context, logger *slog.Logger, op, eventID string, call func(context.Context) error) {
+	deadline := c.now().Add(c.retryWindow)
+	delay := firstRetryDelay
+	for {
+		attemptCtx, cancel := context.WithTimeout(msgCtx, startAttemptTimeout)
+		err := call(attemptCtx)
+		cancel()
+
+		var notFound *serviceerror.NotFound
+		switch {
+		case err == nil:
+			c.outcomes.add(msgCtx, outcomeCompleted)
+			return
+		case errors.As(err, &notFound):
+			c.outcomes.add(msgCtx, outcomeAlreadyTerminated)
+			logger.Info("investigation completion: activity already terminated, ignoring", "op", op, "event_id", eventID)
+			return
+		case !isTransient(err):
+			c.outcomes.add(msgCtx, outcomePermanentFailure)
+			logger.Error("investigation completion: temporal returned error", "op", op, "error", err, "event_id", eventID)
+			return
+		case c.now().Add(delay).After(deadline):
+			c.outcomes.add(msgCtx, outcomeDropped)
+			logger.Error("investigation completion: dropped after retries; the workflow waits until its activity times out",
+				"op", op, "error", err, "event_id", eventID, "retry_window", c.retryWindow)
+			return
+		}
+		c.outcomes.add(msgCtx, outcomeRetried)
+		logger.Warn("investigation completion: temporal returned error; will retry", "op", op, "error", err, "event_id", eventID, "retry_in", delay)
+		c.sleep(delay)
+		delay = min(delay*2, maxRetryDelay)
 	}
-	logger.Warn("investigation completion: temporal returned error", "op", op, "error", err, "event_id", eventID)
 }

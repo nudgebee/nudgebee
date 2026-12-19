@@ -1,6 +1,9 @@
 package core
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 // TestNBQueryConfig_CurrentClusterHelpers guards that the current-cluster context fields (#30162)
 // participate in IsEmpty and MergeFrom — otherwise the context is silently lost when configs are
@@ -236,6 +239,79 @@ func TestMergeFrom_RemediationPlanTurnInheritsWithinTurn(t *testing.T) {
 	}
 	if (NBQueryConfig{RemediationPlanTurn: "replan"}).IsEmpty() {
 		t.Fatal("a planning-turn config must not read as empty")
+	}
+}
+
+// A restarted turn keeps its investigation run; a new turn drops it in core.inheritableMessageConfig.
+func TestMergeFrom_InvestigationRunIdInheritsWithinTurn(t *testing.T) {
+	q := NBQueryConfig{ReadOnlyRun: true}
+	q.MergeFrom(NBQueryConfig{InvestigationRunId: "run-1"})
+	if q.InvestigationRunId != "run-1" {
+		t.Fatal("investigation run lost on merge")
+	}
+	q = NBQueryConfig{InvestigationRunId: "run-2"}
+	q.MergeFrom(NBQueryConfig{InvestigationRunId: "run-1"})
+	if q.InvestigationRunId != "run-2" {
+		t.Fatal("the request's own run must win")
+	}
+}
+
+// configFieldsNotMerged are the NBQueryConfig fields MergeFrom leaves behind, each on purpose.
+var configFieldsNotMerged = map[string]string{
+	"LlmConfigReset":    "one-shot: applies to the request that set it",
+	"OriginalUserQuery": "set by the planner from each request's own query",
+	"SystemNote":        "that message only",
+	"DelegatedTarget":   "per child-agent call, saved on the agent row",
+	"ReadOnlyAgent":     "per child-agent call, saved on the agent row",
+	"SelectedAccounts":  "read from the conversation on every turn",
+}
+
+// A new NBQueryConfig field has to choose: MergeFrom carries it, or it is listed above with the reason. A field that
+// did neither lost the investigation run on every restarted turn, and the alert was investigated twice.
+func TestMergeFrom_EveryFieldIsCarriedOrListed(t *testing.T) {
+	typ := reflect.TypeFor[NBQueryConfig]()
+	for i := range typ.NumField() {
+		field := typ.Field(i)
+		t.Run(field.Name, func(t *testing.T) {
+			var src, got NBQueryConfig
+			setNonZero(reflect.ValueOf(&src).Elem().Field(i))
+			got.MergeFrom(src)
+			merged := !reflect.ValueOf(got).Field(i).IsZero()
+			_, listed := configFieldsNotMerged[field.Name]
+			if merged == listed {
+				t.Fatalf("merged=%v listed=%v: carry %s in MergeFrom, or list it in configFieldsNotMerged with the reason", merged, listed, field.Name)
+			}
+		})
+	}
+}
+
+func setNonZero(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString("x")
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v.SetInt(1)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		v.SetUint(1)
+	case reflect.Float32, reflect.Float64:
+		v.SetFloat(1)
+	case reflect.Map:
+		v.Set(reflect.MakeMap(v.Type()))
+		v.SetMapIndex(reflect.ValueOf("x").Convert(v.Type().Key()), reflect.New(v.Type().Elem()).Elem())
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		setNonZero(v.Index(0))
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		setNonZero(v.Elem())
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if v.Field(i).CanSet() {
+				setNonZero(v.Field(i))
+			}
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import ClusterDropDown from '@shared/navigation/ClusterDropDown';
 import ConversationLoader from '@shared/ConversationLoader';
 import { LiveStatusLoader } from './common/liveStatus';
 import Tooltip from '@ui/Tooltip';
+import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import { Skeleton } from '@ui/Skeleton';
 import AskNudgebeeLayout from '@shared/layout/AskNudgebeeLayoutV2';
 import { MAIN_RAIL_WIDTH, NUBI_SUBNAV_WIDTH, CONVERSATION_LIST_WIDTH_PX } from '@shared/layout/railWidths';
@@ -22,7 +23,7 @@ import { useConversationSuggestions } from '@hooks/useConversationSuggestions';
 import { useLLMInvestigationControl } from '@hooks/useLLMInvestigationControl';
 import { useTokenUsage } from '@hooks/useTokenUsage';
 import { useFollowLatest } from '@hooks/useFollowLatest';
-import { getUserSession, hasReadAccess, hasPermission } from '@lib/auth';
+import { getUserSession, hasReadAccess, hasPermission, hasFeatureAccess } from '@lib/auth';
 import { applyFiltersOnRouter } from '@lib/router';
 import { Avatar, Box, CircularProgress, Typography } from '@mui/material';
 import { Divider } from '@ui/Divider';
@@ -755,6 +756,53 @@ const KubernetesLLMResponseGenerator = ({
   }, []);
   const [queueImageDraft, setQueueImageDraft] = useState(undefined);
   const [queueSubmitError, setQueueSubmitError] = useState(null);
+  const [aiReadOnly, setAiReadOnly] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    hasFeatureAccess('AI_READ_ONLY_MODE')
+      .then((on) => {
+        if (!cancelled) setAiReadOnly(on);
+      })
+      .catch((err) => {
+        console.error('Failed to check AI read-only mode:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const readOnlyNote = aiReadOnly ? (
+    <Box
+      data-testid='nubi-read-only-note'
+      sx={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: ds.space[1], pt: ds.space[1] }}
+    >
+      <Typography
+        sx={{
+          fontSize: 'var(--ds-text-caption)',
+          fontFamily: ds.font.sans,
+          fontWeight: 'var(--ds-font-weight-medium)',
+          color: 'var(--ds-gray-600)',
+        }}
+      >
+        Read-only mode
+      </Typography>
+      <Tooltip
+        variant='explainer'
+        placement='top'
+        title='Read-only mode'
+        desc='Nubi can investigate and answer questions, but nothing changes: changes from Nubi, automations and Remediation Run are refused, and no approval can allow them. Nubi gives you the command to run yourself.'
+      >
+        <Box
+          component='span'
+          tabIndex={0}
+          aria-label='What read-only mode means'
+          data-testid='nubi-read-only-info'
+          sx={{ display: 'inline-flex', color: 'var(--ds-gray-500)', cursor: 'help' }}
+        >
+          <InfoOutlinedIcon sx={{ fontSize: 'var(--ds-text-small)' }} />
+        </Box>
+      </Tooltip>
+    </Box>
+  ) : null;
 
   const queueScope = `${accountId}:${conversationIdAtDb}:${selectedSessionId}`;
   const queueScopeRef = useRef(queueScope);
@@ -1502,10 +1550,8 @@ const KubernetesLLMResponseGenerator = ({
   );
 
   const handleTokenUsageHover = useCallback(async () => {
-    // Usage metrics resolve by either key — session_id (normal chats) or conversation_id
-    // (workflow/autopilot conversations are opened by conversation_id and have no session_id
-    // in the URL). The backend normalizes whichever is passed. Mirror the same fallback the
-    // rest of this component uses (e.g. fetchConversation, share id).
+    // Usage metrics resolve by conversation_id (the conversation's own id) when known, else by
+    // session_id + account_id — never a conversation id passed off as a session id.
     const usageKey = selectedSessionId || selectedConversationId;
     // Re-read once the snapshot is older than the TTL. The first fetch fires the
     // moment the run settles, but post-response background calls (follow-up
@@ -1517,7 +1563,7 @@ const KubernetesLLMResponseGenerator = ({
     if ((!isTokenDataFetched || isStale) && !isFetchingTokenData && usageKey) {
       setIsFetchingTokenData(true);
       try {
-        await fetchTokenUsage(usageKey);
+        await fetchTokenUsage(selectedSessionId, selectedConversationId);
         tokenUsageFetchedAtRef.current = Date.now();
         setIsTokenDataFetched(true);
       } catch (error) {
@@ -1661,7 +1707,7 @@ const KubernetesLLMResponseGenerator = ({
             selectedId={selectedSessionId || selectedConversationId}
             isVisible={isConversationListVisible}
             onClose={() => setIsConversationListVisible(false)}
-            handleLike={(id, starred) => handleLike(id, starred, selectedSessionId || selectedConversationId)}
+            handleLike={(id, starred) => handleLike(id, starred, selectedConversationId)}
             likedConversations={likedConversations}
             setLikedConversations={setLikedConversations}
             triggerButtonRef={historyButtonRef}
@@ -1676,7 +1722,7 @@ const KubernetesLLMResponseGenerator = ({
             likedConversations={likedConversations}
             setLikedConversations={setLikedConversations}
             savingStates={savingStates}
-            handleLike={(id, starred) => handleLike(id, starred, selectedSessionId || selectedConversationId)}
+            handleLike={(id, starred) => handleLike(id, starred, selectedConversationId)}
             activeFilter={activeFilter}
             setSelectedConversation={setSelectedConversation}
             rawConversations={rawConversations}
@@ -2196,6 +2242,7 @@ const KubernetesLLMResponseGenerator = ({
                           }}
                         />
                       </SummaryBlock>
+                      {readOnlyNote}
                     </Box>
                   </Box>
                 ) : null}
@@ -2649,6 +2696,7 @@ const KubernetesLLMResponseGenerator = ({
                   />
                 </SummaryBlock>
               )}
+              {readOnlyNote && <Box sx={{ backgroundColor: 'var(--ds-background-100)' }}>{readOnlyNote}</Box>}
               {!popup && (
                 <Box sx={{ backgroundColor: 'var(--ds-background-100)', pb: ds.space.mul(0, 3) }}>
                   <Typography

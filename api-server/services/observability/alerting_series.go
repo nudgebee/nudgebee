@@ -5,10 +5,12 @@ import "sort"
 // markAlertingSeries moves the series that belong to the object the alert fired
 // for to the front of the rule's result and flags them "alerting": true.
 //
-// The rule's expression runs unchanged, so a rule that fires per object (per
-// database, deployment, volume, node) returns every breaching object in no set
-// order, and whichever came first is what the chart led with and the model
-// quoted. The other series are kept: several objects breaching together matters.
+// A rule that fires per object (per database, deployment, volume, node) returns
+// every breaching object in no set order, and whichever came first is what the
+// chart led with and the model quoted. The other series are kept: several objects
+// breaching together matters. That holds only when the auto action had to run the
+// rule unscoped: a rule that aggregates `by` the event's labels is narrowed to the
+// event's object first (scopeRuleExprToEvent), so its result holds that object alone.
 //
 // A series belongs to the alert when it agrees with the event on every label
 // that tells the series apart — present on the event and valued differently

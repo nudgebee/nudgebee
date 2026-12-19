@@ -40,7 +40,7 @@ interface ToolCallsModalProps {
   counts?: ToolCallCounts;
   onClose: () => void;
   /** Open the full conversation detail, focused on this invocation's agent. */
-  onSelectRun: (sessionId: string, accountId?: string, agentId?: string) => void;
+  onSelectRun: (sessionId: string, accountId?: string, agentId?: string, conversationId?: string) => void;
 }
 
 const STATUS_OPTIONS: { value: ToolStatusGroup; label: string }[] = [
@@ -89,7 +89,7 @@ const HEADERS = [
 ];
 
 function toRow(r: ToolCallRow, onOpen: (r: ToolCallRow) => void) {
-  const title = r.conversation_title || r.conversation_id || '(conversation)';
+  const title = r.conversation_title || r.session_id || r.conversation_id || '(conversation)';
   const detail = r.stderr || r.response || r.parameters || '';
   return [
     {
@@ -208,7 +208,7 @@ export function ToolCallsModal({
   }, [open, toolName, accountId, filters.startDate, filters.endDate, sourcesKey, status, filters.userId]);
 
   const openRun = (r: ToolCallRow) => {
-    onSelectRun(r.conversation_id, r.account_id, r.agent_id);
+    onSelectRun(r.session_id, r.account_id, r.agent_id, r.conversation_id);
     onClose();
   };
 

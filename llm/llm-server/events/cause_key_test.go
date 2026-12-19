@@ -69,7 +69,7 @@ func TestAlertFingerprintOfSession(t *testing.T) {
 	fp, ok := AlertFingerprintOfSession("event-fp-1")
 	assert.True(t, ok)
 	assert.Equal(t, "fp-1", fp)
-	for _, s := range []string{"event-rca-fp-1", "C1-1700000000.1", "event-"} {
+	for _, s := range []string{"event-rca-fp-1", "C1-1700000000.1", "event-", "event-archived-fp-1-1700000000000"} {
 		_, ok := AlertFingerprintOfSession(s)
 		assert.False(t, ok, s)
 	}

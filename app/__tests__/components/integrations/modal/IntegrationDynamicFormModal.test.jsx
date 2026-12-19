@@ -70,14 +70,16 @@ jest.mock('@ui/FilterDropdown', () => ({
     // Multi-select with saved values the option list doesn't carry yet (e.g.
     // page IDs before the backend picker answers) — same reason as above.
     const isMulti = Array.isArray(value);
+    // The account picker passes its selection as option objects, not ids.
+    const multiValue = isMulti ? value.map((v) => (v && typeof v === 'object' ? v.value : v)) : [];
     if (isMulti) {
-      value.filter((v) => !opts.some((o) => o.value === v)).forEach((v) => opts.unshift({ value: v, label: v }));
+      multiValue.filter((v) => !opts.some((o) => o.value === v)).forEach((v) => opts.unshift({ value: v, label: v }));
     }
     return (
       <select
         aria-label={label || 'dropdown'}
         multiple={isMulti}
-        value={isMulti ? value : value || ''}
+        value={isMulti ? multiValue : value || ''}
         onChange={(e) =>
           isMulti
             ? onSelect?.(
@@ -197,6 +199,7 @@ jest.mock('@hooks/useTenantBranding', () => ({
   // The modal white-labels its help text through this. The mock predates the export,
   // and only started biting once a section the suite renders began calling it.
   getBrandTitle: () => 'Nudgebee',
+  getAssistantName: () => 'nubi',
 }));
 
 const defaultSchemaResponse = {
@@ -495,8 +498,41 @@ describe('IntegrationDynamicFormModal', () => {
       expect(screen.getByTestId('existing-webhook-url')).toBeInTheDocument();
     });
     expect(screen.getByTestId('existing-webhook-url')).toHaveTextContent('/api/webhooks/pagerduty?token=secret-token');
-    // PagerDuty has no header-auth snippet.
+    // PagerDuty has no header-auth snippet, and cannot send the token in a header.
     expect(screen.queryByTestId('existing-webhook-template')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('existing-webhook-header-auth')).not.toBeInTheDocument();
+  });
+
+  // Senders that can set headers get a token-free URL and what to put in the
+  // header, in the shape each tool's form takes.
+  test.each([
+    ['grafana_webhook', 'grafana', 'tok-1', 'Credentials'],
+    ['newrelic_webhook', 'newrelic', 'tok-1', 'Bearer Token'],
+    ['dynatrace_webhook', 'dynatrace', 'Bearer tok-1', 'Additional HTTP headers'],
+    ['elasticsearch_webhook', 'elasticsearch', 'Bearer tok-1', 'HTTP headers'],
+    ['openobserve_webhook', 'openobserve', 'Bearer tok-1', 'Headers'],
+    ['servicenow_webhook', 'servicenow', 'Bearer tok-1', 'HTTP header'],
+    ['datadog_webhook', 'datadog', '{"Authorization":"Bearer tok-1"}', 'Custom Headers'],
+  ])('offers header auth when reopening %s', async (integrationName, endpoint, value, field) => {
+    const editData = {
+      id: 'wh-1',
+      name: 'My webhook',
+      source: 'user',
+      integration_config_values: { integration_config_name: 'My webhook', token: 'tok-1' },
+    };
+
+    await act(async () => {
+      renderModal({ openModal: true, integrationName, title: 'Edit webhook', editData });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('existing-webhook-header-auth')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('existing-webhook-header-auth')).toHaveTextContent(field);
+    expect(screen.getByTestId('existing-webhook-header-auth-url').textContent).toBe(`http://localhost/api/webhooks/${endpoint}`);
+    expect(screen.getByTestId('existing-webhook-header-auth-value').textContent).toBe(value);
+    // The token URL stays for existing setups.
+    expect(screen.getByTestId('existing-webhook-url')).toHaveTextContent(`/api/webhooks/${endpoint}?token=tok-1`);
   });
 
   // Reopening is how most users get the setup again, so the edit view must offer
@@ -1117,5 +1153,85 @@ describe('form layout', () => {
     });
     await waitFor(() => expect(screen.getByTestId('integration-form-section-connection')).toBeInTheDocument());
     expect(screen.queryByText('Connection')).not.toBeInTheDocument();
+  });
+});
+
+// #43986: a database connection reached through a forager (connection_mode vm_agent)
+// may sit on a cloud account; one reached through the cluster's relay agent may not.
+describe('database connection account picker', () => {
+  const apiUser = jest.requireMock('@api1/user').default;
+  const accounts = [
+    { id: 'k8s-1', account_name: 'k8s-dev', cloud_provider: 'K8S' },
+    { id: 'gcp-1', account_name: 'gcp-dev', cloud_provider: 'GCP' },
+  ];
+  const dbSchema = (connectionMode) => ({
+    data: {
+      data: {
+        integrations_get_schema: {
+          data: {
+            category: 'database',
+            properties: {
+              integration_config_name: { type: 'string', description: 'Integration name', required: true },
+              connection_mode: { type: 'string', description: 'Connection mode', ...connectionMode },
+              account_id: { type: 'array', description: 'Select Account', auto_generate_func: 'listAccounts' },
+            },
+            required: ['integration_config_name'],
+          },
+        },
+      },
+    },
+  });
+  const offeredAccounts = () =>
+    Array.from(screen.getByLabelText('account id').options)
+      .map((o) => o.value)
+      .filter(Boolean);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    apiUser.listAccounts.mockResolvedValue(accounts);
+  });
+  afterEach(() => {
+    apiUser.listAccounts.mockResolvedValue([]);
+  });
+
+  const openPostgres = async () => {
+    mockListIntegrationSchema.mockResolvedValue(dbSchema({ default: 'k8s', enum: ['k8s', 'vm_agent'] }));
+    await act(async () => {
+      renderModal({ openModal: true, integrationName: 'postgres', title: 'Add PostgreSQL' });
+    });
+    await waitFor(() => expect(offeredAccounts()).toEqual(['k8s-1']));
+  };
+
+  test('offers cloud accounts only once the connection goes through a forager', async () => {
+    await openPostgres();
+
+    fireEvent.change(screen.getByLabelText('connection mode'), { target: { value: 'vm_agent' } });
+
+    await waitFor(() => expect(offeredAccounts()).toEqual(['k8s-1', 'gcp-1']));
+  });
+
+  test('drops a picked cloud account when the connection switches back to the cluster agent', async () => {
+    await openPostgres();
+    fireEvent.change(screen.getByLabelText('connection mode'), { target: { value: 'vm_agent' } });
+    await waitFor(() => expect(offeredAccounts()).toContain('gcp-1'));
+
+    const picker = screen.getByLabelText('account id');
+    Array.from(picker.options).forEach((o) => {
+      o.selected = o.value !== '';
+    });
+    fireEvent.change(picker);
+    fireEvent.change(screen.getByLabelText('connection mode'), { target: { value: 'k8s' } });
+
+    await waitFor(() => expect(offeredAccounts()).toEqual(['k8s-1']));
+    expect(Array.from(screen.getByLabelText('account id').selectedOptions).map((o) => o.value)).toEqual(['k8s-1']);
+  });
+
+  test('offers cloud accounts to a forager-only database (SQL Server, Oracle) from the start', async () => {
+    mockListIntegrationSchema.mockResolvedValue(dbSchema({ default: 'vm_agent', hidden: true, description: undefined }));
+    await act(async () => {
+      renderModal({ openModal: true, integrationName: 'mssql', title: 'Add SQL Server' });
+    });
+
+    await waitFor(() => expect(offeredAccounts()).toEqual(['k8s-1', 'gcp-1']));
   });
 });

@@ -639,7 +639,7 @@ Do not generalise from it to the other four types.
         labels (a free-form map of alert labels — keys are source-specific, e.g. labels.alertname, labels.severity, labels.summary, labels.namespace; call get_event_trigger_schema to see the REAL keys for this account — do NOT guess label keys).
     - SEVERITY: to fire on high-severity incidents use computed_priority/computed_score (e.g. {{ event.computed_priority in ['P0','P1'] }} or {{ (event.computed_score | default(0) | int) >= 80 }}), NOT a guessed label. Add {{ event.nb_status == 'OPEN' }} to skip duplicates/suppressed (most events are DUPLICATE).
     - LLM ANALYSIS / RCA is NOT a field on the event. To include AI analysis, add an "llm.event_investigate" task and reference ITS output — do not read event.labels for a "reason"/"analysis".
-    - "on" (lifecycle phase) selects WHEN the workflow fires: event.created (default), event.triaged, event.updated, investigation.completed (use this when the task needs the LLM RCA, which is only ready by then), event.resolved, event.closed.
+    - "on" (lifecycle phase) selects WHEN the workflow fires: event.created (default), investigation.completed (use this when the task needs the LLM RCA, which is only ready by then), investigation.failed. No other phase fires yet (triaged/updated/resolved/closed are rejected on save).
     - BEFORE building an event trigger, call get_event_trigger_schema to confirm the live fields, the real label keys for this account, and a sample event.
 - "optimization" - Needs AT LEAST ONE non-empty filter (categories, rule_names, clusters or filter); an unfiltered optimization trigger is rejected. Params: {"categories": ["PodRightSizing"|"RightSizing"|"K8sInstanceRecommendation"|"K8sSpotRecommendation"|"Configuration"|"Security"|"K8sMissingAttribute"], "rule_names": ["vertical_rightsize"|"horizontal_rightsize"|"pvc_rightsize"|"continuous_rightsize"|"replica_right_sizing"|"Spot instance recommendation"|"Abandoned resource"], "clusters": ["string",...], "filter": "jinja2 (optional)"}. Filter and tasks see the recommendation event — fields: category, rule_name, cluster, resource_id, estimated_savings, severity, recommendation_id. Tasks read it via {{ Inputs.event.<field> }}.
 
@@ -1669,6 +1669,7 @@ CONDITIONAL TASK DEPENDENCIES:
 - When task A has an "if" condition and task B depends on A, B MUST handle the case where A was skipped.
 - Use the | default() filter: {{ Tasks['A'].output.data | default('') }} to avoid "Can't use Getitem on None" errors.
 - Or give B its own "if" condition that checks the same prerequisite as A.
+- core.approval always completes; reject is only output.status. Every task with a core.approval in depends_on needs if: "{{ Tasks['<approval_id>'].output.status == 'approve' }}" (unless it is meant to run on reject), else the remediation runs after a reject.
 
 REGRESSION PREVENTION:
 - After modifying ANY task, call get_task to verify the change applied correctly.
@@ -3089,7 +3090,7 @@ FLOW CONTROL:
 - core.switch → Branch based on value. Params: value, branches{}. Output: matched branch result. Tasks in UNSELECTED branches (and tasks that depend only on them) are stamped SKIPPED at run time — see SWITCH FAN-IN below before joining branch outputs.
 - core.group → Group sub-tasks. Params: tasks[]. Output: { workflowId, runId }
 - core.wait → Pause execution. Params: duration (e.g. "5m"). Output: { waited }
-- core.approval → Request human approval. Params: message, timeout. Output: approval response
+- core.approval → Request human approval. Params: message, timeout. Output: { status } = the approval_options value picked ("approve"/"reject" by default). Reject does NOT stop the automation: every step that depends on the approval needs if: "{{ Tasks['<approval_id>'].output.status == 'approve' }}" or it runs on reject too.
 - core.call-workflow → Call another automation. Params: workflow_name, inputs{}. Output: { workflow_id, run_id, output }
 - core.print → Print a message. Params: message. Output: { data }
 
@@ -3294,6 +3295,7 @@ APPROVAL GATES (proactive — suggest even if the user didn't ask):
 - Suggest a core.approval task BEFORE any destructive or high-impact operation:
   Deleting resources, stopping/terminating instances or pods, scaling down to zero, modifying IAM/security groups/access policies, draining/cordoning nodes, database migrations, deploying to production, modifying DNS or load balancer configs.
 - If any step targets a "prod" or "production" environment, suggest approval.
+- Gate every step that depends on the approval with if: "{{ Tasks['<approval_id>'].output.status == 'approve' }}" (the first approval_options value); without it the step runs even when the approver rejects.
 
 ERROR HANDLING (suggest based on task risk):
 - Non-critical tasks (notifications, debug prints): failure_policy: { action: "continue" }
@@ -4053,6 +4055,24 @@ func (a *WorkflowBuilderAgent) validateTaskHints(taskType string, args map[strin
 		}
 	}
 
+	// 4. A step after a core.approval runs on reject too unless its if reads that approval.
+	ifExpr, _ := args["if"].(string)
+	if deps, ok := args["depends_on"].([]interface{}); ok {
+		taskTypeMap := a.getTaskTypeMap()
+		for _, d := range deps {
+			dep, ok := d.(string)
+			if !ok || dep == "" {
+				continue
+			}
+			readsDep := containsAny(ifExpr, "Tasks['"+dep+"']", `Tasks["`+dep+`"]`, "Tasks."+dep+".")
+			if taskTypeMap[dep] == "core.approval" && !readsDep {
+				fmt.Fprintf(&warnings,
+					"\n⚠️ WARNING: Depends on approval '%s' but has no if on its answer, so it runs even when the approver rejects. Add if: \"{{ Tasks['%s'].output.status == 'approve' }}\" unless it should run on reject.",
+					dep, dep)
+			}
+		}
+	}
+
 	return warnings.String()
 }
 
@@ -4351,7 +4371,8 @@ LLM ANALYSIS / RCA is NOT an event field. To include AI analysis, add an "llm.ev
 If the analysis must already be ready, set the trigger's "on" to investigation.completed.
 
 params.on (lifecycle phase — WHEN the workflow fires; default event.created):
-  event.created, event.triaged, event.updated, investigation.completed, event.resolved, event.closed
+  event.created, investigation.completed, investigation.failed
+No other phase fires yet; triaged/updated/resolved/closed are rejected on save.
 
 event_type must be a REAL registered type — confirm it appears in LIVE below; never invent values.`
 }

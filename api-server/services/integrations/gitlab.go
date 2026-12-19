@@ -177,6 +177,9 @@ func (g Gitlab) ListUsers(ctx context.Context, values []core.IntegrationConfigVa
 		}
 		page = int(resp.NextPage)
 	}
+	if page > 0 {
+		return out, fmt.Errorf("gitlab: stopped at %d-page safety cap: %w", gitlabMaxPages, core.ErrIncompleteUserList)
+	}
 	return out, nil
 }
 
@@ -212,6 +215,9 @@ const gitlabEmailConcurrency = 10
 func listGitlabGroupMembers(ctx context.Context, client *gitlab.Client, groups []string) ([]core.ExternalUser, error) {
 	seen := map[string]bool{}
 	var out []core.ExternalUser
+	// incomplete records groups that could not be listed in full; their members are
+	// missing from out, so the caller must not treat them as removed at source.
+	var incomplete []string
 	for _, group := range groups {
 		page := 1
 		for i := 0; i < gitlabMaxPages && page > 0; i++ {
@@ -223,6 +229,10 @@ func listGitlabGroupMembers(ctx context.Context, client *gitlab.Client, groups [
 			}, gitlab.WithContext(ctx))
 			if err != nil {
 				if resp != nil && resp.StatusCode == http.StatusNotFound {
+					// Group deleted, renamed, or the token lost access: skip it but
+					// keep listing the others.
+					incomplete = append(incomplete, group+" (not found)")
+					page = 0
 					break
 				}
 				return nil, fmt.Errorf("gitlab: list group members failed for %q: %w", group, err)
@@ -247,6 +257,12 @@ func listGitlabGroupMembers(ctx context.Context, client *gitlab.Client, groups [
 			out = append(out, enrichGitlabMemberEmails(ctx, client, pendingMembers, pendingUsers)...)
 			page = int(resp.NextPage)
 		}
+		if page > 0 {
+			incomplete = append(incomplete, fmt.Sprintf("%s (stopped at %d-page safety cap)", group, gitlabMaxPages))
+		}
+	}
+	if len(incomplete) > 0 {
+		return out, fmt.Errorf("gitlab: groups not fully listed: %s: %w", strings.Join(incomplete, ", "), core.ErrIncompleteUserList)
 	}
 	return out, nil
 }

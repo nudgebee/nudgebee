@@ -8,7 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-from notifications_server import sync_engine, teams_app, slack_app
+from notifications_server import sync_engine, slack_app
 from notifications_server.security.webhook_auth import internal_token_valid, slack_signature_valid
 from notifications_server.services import remediation_actions, spend_anomaly_actions
 from notifications_server.services.actions_common import (
@@ -48,7 +48,7 @@ async def handle_slack_events(request: Request):
     if payload.get("type") == "url_verification":
         return PlainTextResponse(payload.get("challenge", ""))
 
-    service = SlackEventsService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app)
+    service = SlackEventsService(engine=sync_engine, slack_app=slack_app)
     try:
         await run_in_threadpool(service.execute_event, payload)
     finally:
@@ -87,7 +87,7 @@ async def handle_slack_interactive_action(request: Request, background_tasks: Ba
         msg = f"Illegal trigger request {payload}"
         raise HTTPException(status_code=400, detail={"error": msg, "actions": actions})
 
-    service = SlackInteractiveActionsService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app)
+    service = SlackInteractiveActionsService(engine=sync_engine, slack_app=slack_app)
     try:
         result = await run_in_threadpool(service.execute_action, payload, background_tasks)
     finally:
@@ -129,7 +129,7 @@ async def handle_ms_teams_events(request: Request, background_tasks: BackgroundT
     # DB session are built in that thread, and asyncio.run drives the handlers in
     # a loop confined to it.
     def execute_and_close():
-        service = MsTeamsEventsService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app)
+        service = MsTeamsEventsService(engine=sync_engine, slack_app=slack_app)
         try:
             asyncio.run(service.execute_event(payload))
         finally:
@@ -159,7 +159,7 @@ async def handle_google_chat_events(request: Request, background_tasks: Backgrou
     # (and its thread-local scoped DB session) is built inside the worker so its whole
     # lifecycle — create, use, close — stays on that one thread.
     def execute_and_close():
-        service = GoogleChatEventsService(engine=sync_engine, slack_app=slack_app, teams_app=teams_app)
+        service = GoogleChatEventsService(engine=sync_engine, slack_app=slack_app)
         try:
             asyncio.run(service.execute_event(payload))
         finally:

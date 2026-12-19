@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"nudgebee/llm/agents/core"
 	"nudgebee/llm/audit"
 	"nudgebee/llm/common"
 	"nudgebee/llm/events"
@@ -28,6 +29,16 @@ import (
 
 // isRunSlot reports whether a slot is a step a person approves by pressing Run: an action's execute
 // command (an empty slot is execute) or its rollback. Verify and outcome are reads that annotate a run.
+// remediationReadOnlyRejection refuses a step that changes something (execute,
+// rollback, or an automation step) for a read-only tenant. Recording a manual
+// step, declining and verify checks still work.
+func remediationReadOnlyRejection(ctx *security.RequestContext, slot, accountID string) string {
+	if !isRunSlot(slot) || !core.TenantReadOnly(ctx, accountID) {
+		return ""
+	}
+	return "remediation: AI is set to read-only for this workspace, so NudgeBee does not run this change. Run the command yourself to apply it."
+}
+
 func isRunSlot(slot string) bool {
 	switch strings.ToLower(strings.TrimSpace(slot)) {
 	case "", RemediationSlotExecute, RemediationSlotRollback:
@@ -467,8 +478,10 @@ func checkRejection(ctx *security.RequestContext, accountId, provider, command s
 // runNotSettledMessage answers a run whose result could not be confirmed as saved.
 const runNotSettledMessage = "This run's outcome could not be confirmed: saving its result failed or could not be verified, so its recorded state may not match what happened. Check the cluster, and do not run this step again until its recorded state is reconciled."
 
-// RegisterRemediationRunReaper starts the leader job that marks Unknown every run still InProgress
-// events.UnknownRerunWait after it was claimed: the process that claimed it died, or its settle failed.
+// RegisterRemediationRunReaper starts the leader job that marks Unknown every run still InProgress whose settle
+// will not come (events.ReapRemediationRuns): claimed UnknownRerunWait ago, or by a worker that is gone. The
+// restart sweeps (conversation_sync.go) run the same reap before they re-run a turn, so the turn reads the run as
+// unknown, not as running.
 func RegisterRemediationRunReaper() error {
 	return common.NewLeaderIntervalJob("remediation_run_reaper", reapRemediationRuns, time.Minute)
 }
@@ -480,7 +493,7 @@ func reapRemediationRuns() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), decisionDBTimeout)
 	defer cancel()
-	reaped, err := events.ReapRemediationRuns(ctx, dbManager.Db)
+	reaped, err := events.ReapRemediationRuns(ctx, dbManager.Db, time.Since(processStartedAt))
 	if err != nil {
 		return fmt.Errorf("remediation_run_reaper: %w", err)
 	}

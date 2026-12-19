@@ -59,14 +59,12 @@ class IsolationTree(AnomalyAlgoAbstract):
         config: IsolationTreeConfig,
     ) -> Tuple[pd.Series, np.ndarray]:
         """Run anomaly detection on the detection window using trained model."""
-        if (
-            detection_data is None
-            or detection_data.empty
-            or scores_threshold is None
-            or model is None
-            or scaler is None
-        ):
+        if detection_data is None or detection_data.empty:
             return pd.Series([], dtype=bool), np.array([])
+        if scores_threshold is None or model is None or scaler is None:
+            # No model (training window was constant): flag nothing, but keep one entry per
+            # detection point so the result stays aligned with detection_data.
+            return pd.Series(False, index=detection_data.index), np.zeros(len(detection_data))
 
         detection_reshaped = detection_data.to_numpy().reshape(-1, 1)
         detection_scaled = scaler.transform(detection_reshaped)

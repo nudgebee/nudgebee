@@ -57,7 +57,7 @@ func TestDocumentKeyFromMetadataKeepsServiceNowMarksAcrossVersions(t *testing.T)
 }
 
 func TestValidKBNoteCategory(t *testing.T) {
-	for _, category := range []string{"", KBNoteCategorySOP, KBNoteCategoryFact} {
+	for _, category := range []string{"", KBNoteCategorySOP, KBNoteCategoryFact, KBNoteCategoryExcluded} {
 		assert.True(t, ValidKBNoteCategory(category), category)
 	}
 	for _, category := range []string{"policy", "SOP", "procedure"} {

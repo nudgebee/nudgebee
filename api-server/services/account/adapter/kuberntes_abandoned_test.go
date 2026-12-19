@@ -12,7 +12,7 @@ import (
 // alone queued a task with a null name, which the agent refused.
 func TestAbandonedScaleParamsFallsBackToTheResourceRow(t *testing.T) {
 	name, kind := "orders-worker", "Deployment"
-	params, err := abandonedScaleParams(models.Resource{
+	params, err := WorkloadScaleParams(models.Resource{
 		Name: &name,
 		Type: &kind,
 		Meta: jsonFixture(t, map[string]any{"namespace": "payments", "config": map[string]any{"labels": map[string]any{}}}),
@@ -29,7 +29,7 @@ func TestAbandonedScaleParamsFallsBackToTheResourceRow(t *testing.T) {
 
 func TestAbandonedScaleParamsPrefersTheControllerKeys(t *testing.T) {
 	name, kind := "orders-worker-7d9f", "ReplicaSet"
-	params, err := abandonedScaleParams(models.Resource{
+	params, err := WorkloadScaleParams(models.Resource{
 		Name: &name,
 		Type: &kind,
 		Meta: jsonFixture(t, map[string]any{"namespace": "payments", "controller": "orders-worker", "controllerKind": "Deployment"}),
@@ -49,7 +49,7 @@ func TestAbandonedScaleParamsRefusesAnUnnamedTarget(t *testing.T) {
 		"no namespace": {Name: &kind, Type: &kind, Meta: jsonFixture(t, map[string]any{})},
 	} {
 		t.Run(label, func(t *testing.T) {
-			if _, err := abandonedScaleParams(resource); err == nil || !strings.Contains(err.Error(), "required") {
+			if _, err := WorkloadScaleParams(resource); err == nil || !strings.Contains(err.Error(), "required") {
 				t.Fatalf("expected a refusal, got %v", err)
 			}
 		})

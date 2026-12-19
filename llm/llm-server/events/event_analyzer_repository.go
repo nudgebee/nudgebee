@@ -122,7 +122,12 @@ const (
 
 const (
 	SessionIdPrefixEvent    = "event-"
+	SessionIdPrefixIncident = "incident-"
 	SessionIdPrefixEventRCA = "event-rca-"
+	// An alert's conversation past its size is renamed event-archived-<fingerprint>-<unix ms> and the next run
+	// starts a fresh event-<fingerprint> (#44529). The event- prefix keeps its cost under the investigation budget;
+	// it is no longer the alert's conversation (AlertFingerprintOfSession).
+	SessionIdPrefixEventArchived = "event-archived-"
 )
 
 // AnalysisStatus defines the status of an analysis.
@@ -951,28 +956,36 @@ func (r *EventAnalysisRepository) GetDuplicateChainSpan(ctx *security.RequestCon
 	return f, l, nil
 }
 
-// maxFiringTimes caps the firings ListWorkloadFiringTimes returns; a flapping
-// alert fires thousands of times, and only its latest firings set its pattern.
-const maxFiringTimes = 500
+// maxFirings caps the firings ListWorkloadFirings returns; a flapping alert
+// fires thousands of times, and only its latest firings set its pattern.
+const maxFirings = 500
 
-// ListWorkloadFiringTimes returns when this alert fired on this workload of the
-// account between since and until, oldest first, keeping the latest
-// maxFiringTimes. The workload is the owner (a pod's Deployment or StatefulSet)
-// or, without one, the subject: a fingerprint would count a Deployment's
-// restarted pod as a new alert, and hid about one repeat problem in seven.
-func (r *EventAnalysisRepository) ListWorkloadFiringTimes(ctx *security.RequestContext, accountId, aggregationKey, namespace, workload string, since, until time.Time) ([]time.Time, error) {
-	var times []time.Time
-	err := r.dbManager.Db.Select(&times, `select starts_at from events
+// Firing is one firing of an alert: when it started and, once it closed, when
+// it ended (nil while it is still open).
+type Firing struct {
+	StartsAt time.Time  `db:"starts_at"`
+	EndsAt   *time.Time `db:"ends_at"`
+}
+
+// ListWorkloadFirings returns this alert's firings on this workload of the
+// account that started between since and until, oldest first, keeping the
+// latest maxFirings. The workload is the owner (a pod's Deployment or
+// StatefulSet) or, without one, the subject: a fingerprint would count a
+// Deployment's restarted pod as a new alert, and hid about one repeat problem
+// in seven.
+func (r *EventAnalysisRepository) ListWorkloadFirings(ctx *security.RequestContext, accountId, aggregationKey, namespace, workload string, since, until time.Time) ([]Firing, error) {
+	var firings []Firing
+	err := r.dbManager.Db.Select(&firings, `select starts_at, ends_at from events
 		where cloud_account_id = $1 and aggregation_key = $2
 		  and coalesce(subject_namespace, '') = $3
 		  and coalesce(nullif(subject_owner, ''), subject_name, '') = $4
 		  and starts_at > $5 and starts_at <= $6
-		order by starts_at desc limit $7`, accountId, aggregationKey, namespace, workload, since, until, maxFiringTimes)
+		order by starts_at desc limit $7`, accountId, aggregationKey, namespace, workload, since, until, maxFirings)
 	if err != nil {
-		return nil, fmt.Errorf("ListWorkloadFiringTimes: %w", err)
+		return nil, fmt.Errorf("ListWorkloadFirings: %w", err)
 	}
-	slices.Reverse(times)
-	return times, nil
+	slices.Reverse(firings)
+	return firings, nil
 }
 
 // UpdateAnalysisSummary replaces the stored text of one completed analysis row,
@@ -1399,9 +1412,10 @@ func (r *EventAnalysisRepository) SetAccountRCAFormat(ctx *security.RequestConte
 }
 
 // AlertFingerprintOfSession is the alert fingerprint of an alert's conversation, event-<fingerprint>, and
-// whether session is one. An RCA session (event-rca-<fingerprint>) is not.
+// whether session is one. An RCA session (event-rca-<fingerprint>) is not, nor is an archived conversation
+// (SessionIdPrefixEventArchived).
 func AlertFingerprintOfSession(session string) (string, bool) {
-	if strings.HasPrefix(session, SessionIdPrefixEventRCA) {
+	if strings.HasPrefix(session, SessionIdPrefixEventRCA) || strings.HasPrefix(session, SessionIdPrefixEventArchived) {
 		return "", false
 	}
 	fingerprint, ok := strings.CutPrefix(session, SessionIdPrefixEvent)

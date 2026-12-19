@@ -1,8 +1,8 @@
-import { queryGraphQL, splitAndParallelQuery, gqlStringify } from '@lib/HttpService';
+import { queryGraphQL, splitAndParallelQuery, gqlStringify, escapeLikePattern } from '@lib/HttpService';
 import { GraphQLReadError, throwOnGraphQLErrors } from '@lib/accessDenied';
+import { getGraphqlErrorMessage, mapUpstreamError } from '@lib/errorMessages';
 export const RECOMMENDATION_STATUS = ['Open', 'Archive', 'Closed', 'Dismissed', 'Assigned', 'InProgress'];
 export const RECOMMENDATION_SERVERITY = ['Critical', 'High', 'Medium', 'Low', 'Info'];
-import { getStartOfDay, getEndOfDay } from '@lib/datetime';
 import ticketsApi from '@api1/tickets';
 import { recommendationDetails } from './data';
 import getMockData from '@api1/mock';
@@ -143,11 +143,6 @@ query k8s_recommendation_summary {
     rows{
       count
       sum_estimated_savings
-    }
-  }
-  yesterday_spends_aggregate: spend_groupings_v2(where: __WHERE4__){
-    rows{
-      spend_amount
     }
   }
 }`;
@@ -830,10 +825,12 @@ const apiRecommendations = {
         gqlQuery['account_object_id'] = { _ilike: '%' + accountObjectId + '%' };
       }
       if (search && search.trim()) {
-        // Top-level _or is AND-ed with the sibling filters by the query engine.
-        // Trimmed so a whitespace-only term doesn't become a near-wildcard '%  %' match.
-        const pattern = { _ilike: '%' + search.trim() + '%' };
-        gqlQuery['_or'] = [{ account_object_id: pattern }, { resource_name: pattern }];
+        // `search` matches account_object_id or the active resource's name, as two
+        // indexed lookups (api-server query/recommendation_search.go). The old _or on
+        // resource_name made the server join every recommendation before filtering.
+        // Trimmed so a whitespace-only term doesn't become a near-wildcard '%  %' match;
+        // escaped so a typed % or _ is matched literally.
+        gqlQuery['search'] = { _ilike: '%' + escapeLikePattern(search.trim()) + '%' };
       }
       if (Array.isArray(category)) {
         gqlQuery['category'] = { _in: category };
@@ -1078,9 +1075,6 @@ const apiRecommendations = {
     }
 
     try {
-      const yeserdayStartDay = getStartOfDay(new Date());
-      yeserdayStartDay.setDate(yeserdayStartDay.getDate() - 1);
-
       const gqlQuery: any = {};
       if (accountId) {
         gqlQuery['account_id'] = { _eq: accountId };
@@ -1144,20 +1138,12 @@ const apiRecommendations = {
         status: { _in: ['Open', 'InProgress'] },
         estimated_savings: { _lt: 0 },
       };
-      const where4: any = {
-        ...(accountId ? { account_id: { _eq: accountId } } : {}),
-        spend_date: { _gt: yeserdayStartDay.toISOString(), _lt: getEndOfDay(yeserdayStartDay).toISOString() },
-        exclude_aggregate: { _eq: false },
-      };
-      const query = LIST_k8_RECOMMENDATION_SUMMARY.replace('__WHERE4__', gqlStringify(where4))
-        .replace('__WHERE2__', gqlStringify(where2))
-        .replace('__WHERE__', gqlStringify(gqlQuery));
+      const query = LIST_k8_RECOMMENDATION_SUMMARY.replace('__WHERE2__', gqlStringify(where2)).replace('__WHERE__', gqlStringify(gqlQuery));
 
       const response = await queryGraphQL(query, 'k8s_recommendation_summary', {});
 
       return {
         data: {
-          yesterday_spends_aggregate: { aggregate: { sum: { amount: response?.data?.data?.yesterday_spends_aggregate?.rows?.[0]?.spend_amount } } },
           recommendation_aggregate: {
             aggregate: {
               count: response?.data?.data?.recommendation_aggregate?.rows?.[0]?.count,
@@ -1244,9 +1230,12 @@ const apiRecommendations = {
         gqlQuery['account_object_id'] = { _ilike: '%' + accountObjectId + '%' };
       }
       if (search && search.trim()) {
-        // Trimmed so a whitespace-only term doesn't become a near-wildcard '%  %' match.
-        const pattern = { _ilike: '%' + search.trim() + '%' };
-        gqlQuery['_or'] = [{ account_object_id: pattern }, { resource_name: pattern }];
+        // `search` matches account_object_id or the active resource's name, as two
+        // indexed lookups (api-server query/recommendation_search.go). The old _or on
+        // resource_name made the server join every recommendation before filtering.
+        // Trimmed so a whitespace-only term doesn't become a near-wildcard '%  %' match;
+        // escaped so a typed % or _ is matched literally.
+        gqlQuery['search'] = { _ilike: '%' + escapeLikePattern(search.trim()) + '%' };
       }
       if (Array.isArray(category)) {
         gqlQuery['category'] = { _in: category };
@@ -1404,9 +1393,10 @@ const apiRecommendations = {
         gqlQuery['account_object_id'] = { _ilike: '%' + accountObjectId + '%' };
       }
       if (search && search.trim()) {
-        // Trimmed so a whitespace-only term doesn't become a near-wildcard '%  %' match.
-        const pattern = { _ilike: '%' + search.trim() + '%' };
-        gqlQuery['_or'] = [{ account_object_id: pattern }, { resource_name: pattern }];
+        // Same `search` as getK8sRecommendation, so the safety chips count the
+        // rows the table lists. Trimmed so a whitespace-only term doesn't become a
+        // near-wildcard '%  %' match; escaped so a typed % or _ is matched literally.
+        gqlQuery['search'] = { _ilike: '%' + escapeLikePattern(search.trim()) + '%' };
       }
       if (Array.isArray(category)) {
         gqlQuery['category'] = { _in: category };
@@ -1643,14 +1633,20 @@ const apiRecommendations = {
     ruleName,
   }: {
     accountId: string;
-    status: string;
+    status: string | string[];
     category: string;
     ruleName: string;
   }): Promise<string[]> {
     if (accountId === 'demo') {
       return [];
     }
-    const statusFilter = status ? `, status: {_eq: "${status}"}` : '';
+    const statusFilter = Array.isArray(status)
+      ? status.length > 0
+        ? `, status: {_in: ${JSON.stringify(status)}}`
+        : ''
+      : status
+      ? `, status: {_eq: "${status}"}`
+      : '';
 
     if (
       (category === 'RightSizing' && (ruleName === 'pv_rightsize' || ruleName === 'abandoned_resource' || ruleName === 'replica_right_sizing')) ||
@@ -1685,12 +1681,17 @@ const apiRecommendations = {
     } else if (category === 'Configuration') {
       // Get namespaces from both resource_k8s_namespace field and from recommendation JSON
       const withRuleName = !!ruleName;
-      const withStatus = !!status;
+      // A single status keeps the variable form; a list is inlined as `_in`.
+      const statusEq = Array.isArray(status) ? (status.length === 1 ? status[0] : undefined) : status;
+      const statusIn = Array.isArray(status) && status.length > 1 ? `, status: {_in: ${JSON.stringify(status)}}` : '';
+      const withStatus = !!statusEq;
       const NAMESAPCES = `
       query list_namespaces($accountId: String!${withStatus ? ', $status: String!' : ''}${withRuleName ? ', $ruleName: String!' : ''}) {
         recommendation: recommendations_list(where: {
           account_id: {_eq: $accountId},
-          category: {_eq: "Configuration"}${withStatus ? ', status: {_eq: $status}' : ''}${withRuleName ? ', rule_name: {_eq: $ruleName}' : ''}
+          category: {_eq: "Configuration"}${withStatus ? ', status: {_eq: $status}' : ''}${statusIn}${
+        withRuleName ? ', rule_name: {_eq: $ruleName}' : ''
+      }
         }) {
           rows{
             resource_k8s_namespace
@@ -1703,7 +1704,7 @@ const apiRecommendations = {
         accountId,
       };
       if (withStatus) {
-        variables.status = status;
+        variables.status = statusEq;
       }
       if (withRuleName) {
         variables.ruleName = ruleName;
@@ -2094,10 +2095,34 @@ const apiRecommendations = {
       account_id: accountId,
       job_name: jobName,
     });
-    return {
-      data: response?.data?.recommendation_job_create?.data,
-      errors: response?.data?.errors,
-    };
+    const failure = getGraphqlErrorMessage(response, 'Could not start the scan.');
+    if (failure) throw new Error(failure);
+    const job = response?.data?.data?.recommendation_job_create;
+    // queryGraphQL also resolves when the request failed before reaching the gateway.
+    if (!job) throw new Error(mapUpstreamError(response?.status, 'Could not reach the server. Please try again.'));
+    return { data: job.data, errors: null };
+  },
+
+  /**
+   * The latest whole-account pod and PVC rightsizing scan of the account, one row per
+   * kind, as api-server returns them (see RightsizingScanStatus). Throws when the
+   * request fails, so the caller can fall back to its own last-scan date.
+   */
+  async listRightsizingScans(accountId: string) {
+    if (accountId === 'demo') return [];
+    const LIST_RIGHTSIZING_SCANS = `
+    query ListRightsizingScans($accountId: String!) {
+      recommendations_list_rightsizing_scans(object: { account_id: $accountId }) {
+        data
+      }
+    }
+    `;
+    const response = await queryGraphQL(LIST_RIGHTSIZING_SCANS, 'ListRightsizingScans', { accountId });
+    const failure = getGraphqlErrorMessage(response, 'Could not read the scan status.');
+    if (failure) throw new Error(failure);
+    const result = response?.data?.data?.recommendations_list_rightsizing_scans;
+    if (!result) throw new Error(mapUpstreamError(response?.status, 'Could not read the scan status.'));
+    return result.data || [];
   },
 
   async listRecommendationFilter(accountId: string, output: any, query: any) {
@@ -2231,6 +2256,49 @@ const apiRecommendations = {
       return resolutionMap;
     } catch (error) {
       console.error('Error fetching active resolutions:', error);
+      return new Map();
+    }
+  },
+  /**
+   * Latest still-running resolution of any kind (pull request, ticket, deployment
+   * change, command, automation) per recommendation — what the "fix in progress"
+   * marker names.
+   */
+  async listInProgressResolutionsByRecommendationIds(recommendationIds: string[]) {
+    if (!recommendationIds || recommendationIds.length === 0) {
+      return new Map();
+    }
+    const GET_IN_PROGRESS_RESOLUTIONS = `
+      query GetInProgressResolutions($where: RecommendationResolutionWhereRequest) {
+        recommendation_resolution: recommendation_resolution_v2(where: $where, order_by: [{column: "updated_at", order: desc}]) {
+          rows {
+            id
+            recommendation_id
+            type_reference_id
+            status
+            type
+            updated_at
+          }
+        }
+      }
+    `;
+    try {
+      const response = await queryGraphQL(GET_IN_PROGRESS_RESOLUTIONS, 'GetInProgressResolutions', {
+        where: {
+          recommendation_id: { _in: recommendationIds },
+          status: { _eq: 'InProgress' },
+        },
+      });
+      const resolutions = response?.data?.data?.recommendation_resolution?.rows || [];
+      const resolutionMap = new Map();
+      for (const resolution of resolutions) {
+        if (!resolutionMap.has(resolution.recommendation_id)) {
+          resolutionMap.set(resolution.recommendation_id, resolution);
+        }
+      }
+      return resolutionMap;
+    } catch (error) {
+      console.error('Error fetching in-progress resolutions:', error);
       return new Map();
     }
   },
@@ -2728,6 +2796,7 @@ const apiRecommendations = {
           (response?.data?.data?.count_optimize_recommendations?.rows?.[0]?.count ?? 0) +
           (response?.data?.data?.count_unset_request_recommendations?.rows?.[0]?.count ?? 0),
       },
+      errors: response?.data?.errors,
     };
   },
 

@@ -316,6 +316,7 @@ func generateCompactResponse(ctx *security.RequestContext, accountId, conversati
 	if err != nil {
 		return "", fmt.Errorf("generateCompactResponse: loading slack formatter prompt: %w", err)
 	}
+	systemPrompt = prompts.ApplyRunbookSteps(systemPrompt, knowledge.RunbookStepsEnabled(ctx.GetLogger(), ctx.GetSecurityContext().GetTenantId(), accountId))
 
 	userPrompt := fmt.Sprintf(`
 **Question** = %s
@@ -409,7 +410,8 @@ type additionalConversationSessionRequestConfig struct {
 	platform              string
 	// callerSource is the source the caller sent, before any fallback to the
 	// conversation's stored source.
-	callerSource ConversationSource
+	callerSource   ConversationSource
+	userChatOrigin bool
 }
 
 type ConversationSessionRequestConfig interface {
@@ -508,6 +510,24 @@ func (h sessionRequestWithCallerSource) apply(c *additionalConversationSessionRe
 func ConversationSessionRequestWithCallerSource(source ConversationSource) ConversationSessionRequestConfig {
 	return sessionRequestWithCallerSource{
 		source: source,
+	}
+}
+
+type sessionRequestWithUserChatOrigin struct {
+	userChat bool
+}
+
+func (h sessionRequestWithUserChatOrigin) apply(c *additionalConversationSessionRequestConfig) {
+	c.userChatOrigin = h.userChat
+}
+
+// ConversationSessionRequestWithUserChatOrigin says whether the turn is a
+// person's own chat message, as the chat endpoint judged it when the message
+// arrived. A new message row saved for the turn is marked with it; see
+// NBAgentRequest.UserChatOrigin.
+func ConversationSessionRequestWithUserChatOrigin(userChat bool) ConversationSessionRequestConfig {
+	return sessionRequestWithUserChatOrigin{
+		userChat: userChat,
 	}
 }
 
@@ -923,6 +943,7 @@ func HandleConversationSessionRequest(ctx *security.RequestContext, agent NBAgen
 		AskerRef:              defaultConfig.askerRef,
 		Title:                 defaultConfig.title,
 		CallerSource:          defaultConfig.callerSource,
+		UserChatOrigin:        defaultConfig.userChatOrigin,
 		Platform:              defaultConfig.platform,
 	}
 
@@ -1439,6 +1460,7 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 				ctx.GetLogger().Error("conversation: unable to save conversation to DB", "error", err)
 				return NBAgentResponse{}, err
 			}
+			recordSelectedAccounts(ctx, id.String(), selectedAccountsFor(ctx, tenantId, request))
 			conversation, err = GetConversationDao().GetConversation(id.String())
 			if err != nil {
 				ctx.GetLogger().Error("conversation: Failed to load conversation from DB", "error", err)
@@ -1574,6 +1596,14 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 	if IsReadOnlyRun(ctx) {
 		request.QueryConfig.ReadOnlyRun = true
 	}
+	// An automation's AI step has no person in it, so an approval or a question
+	// it raises can never be answered and the step used to sit WAITING until the
+	// unattended expiry ended the whole automation, skipping its later steps.
+	// Marking the run lets those prompts end the step instead. Unlike a
+	// read-only run it still makes the changes a tool approval rule allows.
+	if request.ConversationSource == ConversationSourceAutomation {
+		ctx.SetContext(withUnattendedRunContext(ctx.GetContext()))
+	}
 	// Before the message's stored config is restored below: only the caller's own config is dropped.
 	dropCallerApprovalsInAlertChat(ctx, request.AccountId, conversation.SessionID, &request.QueryConfig)
 
@@ -1635,6 +1665,13 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 			return NBAgentResponse{}, err
 		}
 		request.MessageId = messageId.String()
+
+		// On the row, so whatever later resumes or recovers this turn reads it from there.
+		if request.UserChatOrigin {
+			if err := MarkUserChatMessage(request.MessageId); err != nil {
+				ctx.GetLogger().Warn("conversation: unable to mark the message as a person's chat message", "error", err, "message_id", request.MessageId)
+			}
+		}
 
 		// Best-effort: the citation must never fail the turn. Attached to the
 		// turn's message row, where the channel context was injected.
@@ -1742,6 +1779,7 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 		}
 
 	}
+	request.QueryConfig.SelectedAccounts = conversationAccounts(ctx, request.ConversationSource, conversation.ID.String())
 
 	// Single-shot internal classifiers (e.g. webhook_subject_name_extractor) get a
 	// throwaway conversation per call with no user-facing title — skip the
@@ -1806,9 +1844,7 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 	}
 
 	// "/skill-name question" puts that skill in front of the question.
-	var commandSkills []knowledge.SkillCommand
-	request, commandSkills = evalSkillCommand(ctx, request)
-	saveSkillCommandReferences(ctx, request, conversation.ID.String(), commandSkills)
+	request = applySkillCommands(ctx, agent, request, conversation.ID.String())
 
 	// Resolved after the message config merge, so a chat pick made on an
 	// earlier turn carries over; sub-agents inherit it through ctx.
@@ -1983,7 +2019,9 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 			}
 		}
 
-		if status == ConversationStatusCompleted && agentResponse.AgentName != llmruntime.ToolLlm {
+		// Not for a single-shot classifier: no person asked, so there is no time
+		// saved to count and no answer to grade.
+		if status == ConversationStatusCompleted && agentResponse.AgentName != llmruntime.ToolLlm && !isSingleShotClassifier(agent) {
 			computeProductivityMetricsAsync(ctx, request.UserId, request.AccountId, request.ConversationId, request.MessageId)
 			// Post-hoc answer grading. Runs only after the answer row is
 			// committed above, so the grader reads the same text the user sees,
@@ -1992,6 +2030,7 @@ func handleConversationRequest(ctx *security.RequestContext, request NBAgentRequ
 			// flag and on the turn being an investigation.
 			ScoreAnswerConfidenceAsync(ctx, request, toolcore.StripChartData(agentResponseContent))
 		}
+		runAfterAnswerSaved(ctx, request, status)
 
 		if status == ConversationStatusCompleted || status == ConversationStatusFailed {
 			dispatchNextQueuedMessage(ctx, agent, conversation)
@@ -2148,6 +2187,18 @@ func findSkillMentions(text string) []skillMention {
 		i = end - 1
 	}
 	return out
+}
+
+// applySkillCommands runs evalSkillCommand and records the skills it loaded. Not
+// for a single-shot classifier: its query is built by a program and carries text
+// an alert's sender wrote, where "/name" is data, not a command.
+func applySkillCommands(ctx *security.RequestContext, agent NBAgent, request NBAgentRequest, conversationId string) NBAgentRequest {
+	if isSingleShotClassifier(agent) {
+		return request
+	}
+	request, commandSkills := evalSkillCommand(ctx, request)
+	saveSkillCommandReferences(ctx, request, conversationId, commandSkills)
+	return request
 }
 
 // evalSkillCommand handles "/skill-name" (or "/call skill-name") words in a

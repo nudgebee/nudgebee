@@ -12,6 +12,7 @@ query autopilotListing($limit:Int, $offset:Int) {
       status
       category
       account_id
+      account_name
       last_executed_time
       last_schedule_time
       id
@@ -73,8 +74,8 @@ export const RECOMMENDATION_DATA = `
 } `;
 
 export const UPDATE_AUTOPILOT_STATUS = `
-mutation UpdateAutoPilotStatus( $id: uuid!,$account_id: uuid! ,$status: String!) {
-  autooptimize_update_status(arg1: {id: $id, account_id:$account_id, status: $status }){
+mutation UpdateAutoPilotStatus( $id: uuid!,$account_id: uuid! ,$status: String!, $go_live: Boolean) {
+  autooptimize_update_status(arg1: {id: $id, account_id:$account_id, status: $status, go_live: $go_live }){
     status
   }
 }`;
@@ -125,8 +126,8 @@ mutation decideAutoOptimizeApproval($id: uuid!, $accountId: uuid!, $status: Stri
 `;
 
 export const GET_APPROVAL_TASKS = `
-query getApprovalTasks($where: AutoPilotTaskWhereRequest) {
-  auto_pilot_task: autooptimize_list_tasks(where: $where) {
+query getApprovalTasks($where: AutoPilotTaskWhereRequest, $limit: Int) {
+  auto_pilot_task: autooptimize_list_tasks(where: $where, limit: $limit) {
     rows {
       id
       name
@@ -135,6 +136,18 @@ query getApprovalTasks($where: AutoPilotTaskWhereRequest) {
       recommendation_id
       meta
       resource_filter
+      attributes
+    }
+  }
+}
+`;
+
+export const GET_APPROVAL_TASK_OUTCOMES = `
+query getApprovalTaskOutcomes($where: AutoPilotTaskWhereRequest, $limit: Int) {
+  auto_pilot_task: autooptimize_list_tasks(where: $where, limit: $limit) {
+    rows {
+      id
+      status
       attributes
     }
   }
@@ -203,7 +216,16 @@ const apiAutoPilot = {
   async listAutoPilot(
     limit = 10,
     offset = 0,
-    query: { accountName?: string; name?: string; accountId?: string; status?: string; category?: string; id?: string } = {}
+    query: {
+      accountName?: string;
+      name?: string;
+      accountId?: string;
+      accountIds?: string[];
+      status?: string;
+      dryRun?: string;
+      category?: string;
+      id?: string;
+    } = {}
   ) {
     if (query.accountName === 'Demo' || query.accountId === 'demo') {
       const demoData = await getMockData('autoPilot');
@@ -222,11 +244,19 @@ const apiAutoPilot = {
     if (query.accountId) {
       where.push({ account_id: { _eq: query.accountId } });
     }
+    if (query.accountIds?.length) {
+      where.push({ account_id: { _in: query.accountIds } });
+    }
     if (query.name) {
       where.push({ name: { _ilike: '%' + query.name + '%' } });
     }
-    if (query.status) {
+    if (query.status === 'Active') {
+      where.push({ status: { _in: ['Active', 'Dryrun'] } });
+    } else if (query.status) {
       where.push({ status: { _eq: query.status } });
+    }
+    if (query.dryRun) {
+      where.push({ dry_run: { _eq: query.dryRun === 'true' } });
     }
     if (query.category) {
       where.push({ category: { _eq: query.category } });
@@ -334,9 +364,14 @@ const apiAutoPilot = {
     };
   },
 
-  async updateAutoPilotStatus(id: string, accountId: string, status: string) {
+  async updateAutoPilotStatus(id: string, accountId: string, status: string, goLive = false) {
     if (accountId === 'demo') return null;
-    const response = await queryGraphQL(UPDATE_AUTOPILOT_STATUS, 'UpdateAutoPilotStatus', { id: id, account_id: accountId, status: status });
+    const response = await queryGraphQL(UPDATE_AUTOPILOT_STATUS, 'UpdateAutoPilotStatus', {
+      id: id,
+      account_id: accountId,
+      status: status,
+      go_live: goLive,
+    });
     const data = response?.data;
     return {
       data,
@@ -411,12 +446,24 @@ const apiAutoPilot = {
   },
   async getApprovalTasks(taskIds: string[]) {
     if (!taskIds?.length) return [];
-    const response = await queryGraphQL(GET_APPROVAL_TASKS, 'getApprovalTasks', { where: { id: { _in: taskIds } } });
+    const response = await queryGraphQL(GET_APPROVAL_TASKS, 'getApprovalTasks', { where: { id: { _in: taskIds } }, limit: taskIds.length });
     const rows = response?.data?.data?.auto_pilot_task?.rows || [];
     return rows.map((task: any) => ({
       ...task,
       meta: typeof task.meta === 'string' ? safeJSONParse(task.meta) : task.meta,
       resource_filter: typeof task.resource_filter === 'string' ? safeJSONParse(task.resource_filter) : task.resource_filter,
+      attributes: typeof task.attributes === 'string' ? safeJSONParse(task.attributes) : task.attributes,
+    }));
+  },
+  async getApprovalTaskOutcomes(taskIds: string[]) {
+    if (!taskIds?.length) return [];
+    const response = await queryGraphQL(GET_APPROVAL_TASK_OUTCOMES, 'getApprovalTaskOutcomes', {
+      where: { id: { _in: taskIds } },
+      limit: taskIds.length,
+    });
+    const rows = response?.data?.data?.auto_pilot_task?.rows || [];
+    return rows.map((task: any) => ({
+      ...task,
       attributes: typeof task.attributes === 'string' ? safeJSONParse(task.attributes) : task.attributes,
     }));
   },

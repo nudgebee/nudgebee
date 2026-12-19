@@ -66,7 +66,7 @@ type RequestContext struct {
 	// Set by the route stage; consumed by metering as the routing decision record.
 	Decision routing.Decision
 
-	// RejectReason is set by whichever stage stops the request (rate_limited,
+	// RejectReason is set by whichever stage stops the request (rate_limited, quota_unavailable,
 	// no_credentials, blocked, …); the handler records it on the rejection usage row.
 	RejectReason string
 

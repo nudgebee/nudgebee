@@ -71,8 +71,10 @@ var workspaceNbctlActions = map[string]nbctlAction{
 		"account_id": true, "queries": nbctlFields{"query": true}, "instant": true,
 		"start_time": true, "end_time": true, "step_interval": true, "request": nbctlProviderParams,
 	}},
-	"metrics_list_labels":       {rpcPath: "/rpc/metrics", module: "metrics", roles: nbctlMetricsRoles, fields: nbctlFields{"account_id": true, "metric": true}},
-	"metrics_list_label_values": {rpcPath: "/rpc/metrics", module: "metrics", roles: nbctlMetricsRoles, fields: nbctlFields{"account_id": true, "label": true}},
+	"metrics_list_labels": {rpcPath: "/rpc/metrics", module: "metrics", roles: nbctlMetricsRoles, fields: nbctlFields{"account_id": true, "metric": true}},
+	"metrics_list_label_values": {rpcPath: "/rpc/metrics", module: "metrics", roles: nbctlMetricsRoles, fields: nbctlFields{
+		"account_id": true, "label": true, "start_time": true, "end_time": true, "request": nbctlProviderParams,
+	}},
 	"metrics_list_names": {rpcPath: "/rpc/metrics", module: "metrics", roles: []string{
 		"account_admin", "account_admin_readonly", "k8s_namespace_admin", "k8s_namespace_admin_readonly",
 		"tenant_usage", "tenant_admin_readonly", "tenant_admin",
@@ -86,6 +88,7 @@ var workspaceNbctlActions = map[string]nbctlAction{
 	}},
 	"logs_list_label_values": {rpcPath: "/rpc/logs", module: "logs", roles: nbctlLogsRoles, fields: nbctlFields{
 		"account_id": true, "label_name": true, "request": nbctlProviderParams,
+		"start_time": true, "end_time": true, "current_filters": true,
 	}},
 }
 

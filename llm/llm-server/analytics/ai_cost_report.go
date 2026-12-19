@@ -1,6 +1,7 @@
 package analytics
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
@@ -631,17 +632,26 @@ func RunAiCostReportDispatch(now time.Time) error {
 			}
 		}
 
+		markSent := func(outcome string) {
+			if err := markDispatchSent(dbManager, schedule.TenantID, referenceDate, outcome); err != nil {
+				slog.Error("RunAiCostReportDispatch: failed to record the send", "tenant_id", schedule.TenantID, "error", err)
+			}
+		}
+
 		report, err := GetAiCostAccountReportForTenant(schedule.TenantID, referenceDate, schedule.SendHourUTC)
 		if err != nil {
 			releaseClaim("failed to compute report", err)
 			continue
 		}
 		if len(report.Accounts) == 0 {
-			continue // nothing to report — no AI usage anywhere in the tenant; claim stands, no retry needed.
+			markSent("skipped: no AI usage") // nothing to report; claim stands, no retry needed.
+			continue
 		}
 		if err := publishAiCostAccountReport(report); err != nil {
 			releaseClaim("failed to publish report", err)
+			continue
 		}
+		markSent("queued")
 	}
 	return nil
 }
@@ -668,5 +678,5 @@ func publishAiCostAccountReport(report AiCostAccountReport) error {
 		"tenant_id":  report.TenantID,
 		"parameters": report,
 	}
-	return common.MqPublish(aiCostNotificationsExchange, aiCostNotificationsQueue, message)
+	return common.MqPublishPersistent(context.Background(), aiCostNotificationsExchange, aiCostNotificationsQueue, message)
 }

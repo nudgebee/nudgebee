@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"nudgebee/services/common"
 	"nudgebee/services/integrations"
@@ -271,7 +270,7 @@ func (s *AzureAppInsightsTraceSource) CountTraces(sc *security.RequestContext, t
 		return common.OpenTelemetryTraceCount{}, fmt.Errorf("azure trace query failed: status=%d body=%s", body.StatusCode, body.Body)
 	}
 
-	bodyBytes, err := io.ReadAll(body.Body)
+	bodyBytes, err := readProviderBody(body.Body)
 	if err != nil {
 		return common.OpenTelemetryTraceCount{}, fmt.Errorf("failed to read azure traces body: %w", err)
 	}
@@ -364,7 +363,7 @@ func (s *AzureAppInsightsTraceSource) GetLabelValues(sc *security.RequestContext
 		return common.OpenTelemetryTraceLabelValues{}, fmt.Errorf("azure trace query failed: status=%d body=%s", body.StatusCode, body.Body)
 	}
 
-	bodyBytes, err := io.ReadAll(body.Body)
+	bodyBytes, err := readProviderBody(body.Body)
 	if err != nil {
 		return common.OpenTelemetryTraceLabelValues{}, fmt.Errorf("failed to read azure traces body: %w", err)
 	}
@@ -500,7 +499,7 @@ func (s *AzureAppInsightsTraceSource) QueryTraces(sc *security.RequestContext, t
 		return nil, fmt.Errorf("azure trace query failed: status=%d body=%s", body.StatusCode, body.Body)
 	}
 
-	bodyBytes, err := io.ReadAll(body.Body)
+	bodyBytes, err := readProviderBody(body.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read azure traces body: %w", err)
 	}
@@ -696,11 +695,11 @@ func (s *AzureAppInsightsSource) ExecuteQuery(ctx *security.RequestContext, azur
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(res.Body)
+		bodyBytes, _ := readProviderBody(res.Body)
 		return AzureResponse{}, fmt.Errorf("azure log query failed: status=%d body=%s", res.StatusCode, string(bodyBytes))
 	}
 
-	bodyBytes, err := io.ReadAll(res.Body)
+	bodyBytes, err := readProviderBody(res.Body)
 	if err != nil {
 		return AzureResponse{}, fmt.Errorf("failed to read azure log body: %w", err)
 	}

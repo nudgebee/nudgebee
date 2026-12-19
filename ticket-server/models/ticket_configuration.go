@@ -98,6 +98,9 @@ type ConfigurationRequest struct {
 
 type ConfigurationInput struct {
 	Object TicketConfigurations `json:"object"`
+	// GithubUserToken proves which installations of Nudgebee's GitHub App the
+	// connecting GitHub user can access. Used once, never stored.
+	GithubUserToken string `json:"github_user_token,omitempty"`
 }
 
 type IssueTemplateMetaRequest struct {

@@ -16,6 +16,7 @@ import { Card } from '@ui/Card';
 import { Banner } from '@ui/Banner';
 import { CostCallout } from '@ui/CostCallout';
 import { EmptyState } from '@ui/EmptyState';
+import Tooltip from '@ui/Tooltip';
 import HeaderLabel from '@components/llm/cost-analyser/components/HeaderLabel';
 import { fmtTokens, fmtDuration, fmtPct } from '@components/llm/cost-analyser/format';
 import { makeSeverity, SeverityCell, type Severity } from '@components/llm/cost-analyser/components/severity';
@@ -26,6 +27,11 @@ interface ModelsViewProps {
   loading: boolean;
   error: string | null;
 }
+
+const MODEL_PRICING_URL = '/user-management?budgetsTab=pricing#ai-tools/budgets-limits';
+
+// $0 with unpriced requests is a missing price, not a free model (#40446).
+const isUnpriced = (r: GatewayGroupRow) => (r.unpriced_requests ?? 0) > 0 && !r.cost_usd;
 
 const numCell = { fontSize: 'var(--ds-text-body)', color: 'var(--ds-gray-700)', fontVariantNumeric: 'tabular-nums' } as const;
 
@@ -78,9 +84,23 @@ function toRow(r: GatewayGroupRow, costSev: (v: number) => Severity, latSev: (v:
       data: r.cost_usd,
       component: (
         <Box sx={{ display: 'inline-flex', justifyContent: 'flex-end', width: '100%' }}>
-          <SeverityCell severity={costSev(r.cost_usd)} metric='cost'>
-            <CostCallout value={r.cost_usd} size='sm' tone='neutral' fractionDigits={3} />
-          </SeverityCell>
+          {isUnpriced(r) ? (
+            <Tooltip
+              variant='interactive'
+              title='No price for this model'
+              desc='Cost is not tracked until the model has a price. Requests made before then stay unpriced.'
+              linkText='Set a price in Model Pricing →'
+              linkUrl={MODEL_PRICING_URL}
+            >
+              <Box component='span' sx={{ ...numCell, color: 'var(--ds-amber-700)', cursor: 'default' }}>
+                No price
+              </Box>
+            </Tooltip>
+          ) : (
+            <SeverityCell severity={costSev(r.cost_usd)} metric='cost'>
+              <CostCallout value={r.cost_usd} size='sm' tone='neutral' fractionDigits={3} />
+            </SeverityCell>
+          )}
         </Box>
       ),
     },

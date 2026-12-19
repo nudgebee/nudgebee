@@ -23,6 +23,7 @@ import { CloudRecentEvents } from '@components/cloudaccount/CloudRecentEvents';
 import { useLiveResourceMetrics } from '@components/cloudaccount/cloud-metrics/useLiveResourceMetrics';
 import { useServiceResources } from '@components/cloudaccount/cloud-metrics/useServiceResources';
 import { LiveMetricCharts } from '@components/cloudaccount/cloud-metrics/LiveMetricCharts';
+import { getNativeStateForCategory, getStateDropdownOptions, getInstanceState as getNativeInstanceState } from '@components/cloudaccount/stateFilter';
 
 const _INSTANCE_TABLE_ID = 'INSTANCE_TABLE_ID';
 
@@ -85,6 +86,26 @@ const DEFAULT_CLOUD_LABELS: Record<string, string> = {
 const getCloudLabels = (serviceName: string) => {
   const labels = CLOUD_LABEL_MAP[serviceName] || DEFAULT_CLOUD_LABELS;
   return labels;
+};
+
+// Instance State legend color, by the titleCased native-state label (shared across every
+// provider that renders its own native-state legend, e.g. GCP, Azure), not by position —
+// so "Running" is always green and "Terminated" is always red regardless of where each
+// falls in a given provider's state list (see NATIVE_STATE_OPTIONS in stateFilter.ts).
+const NATIVE_STATE_LABEL_COLOR_TOKENS: Record<string, string> = {
+  Running: ds.green[400],
+  Provisioning: ds.amber[300],
+  Staging: ds.amber[400],
+  Starting: ds.amber[400],
+  Stopping: ds.amber[600],
+  Deallocating: ds.amber[600],
+  Suspending: ds.amber[600],
+  Stopped: ds.gray[400],
+  Deallocated: ds.gray[500],
+  Unknown: ds.gray[300],
+  Suspended: ds.purple[400],
+  Repairing: ds.red[300],
+  Terminated: ds.red[500],
 };
 
 const StateLabel = ({ color, label, value, onClick }: { color: string; label: string; value: number; onClick?: () => void }) => (
@@ -167,6 +188,19 @@ const ClusterSummary = ({ accountId, ec2Summary = {}, serviceName = '' }: any) =
     () => resolveColors([ds.amber[400], ds.green[400], ds.amber[600], ds.red[500], ds.gray[200], ds.blue[500]]),
     []
   );
+  const isNativeStateLegend = serviceName === 'Compute Engine' || serviceName === 'microsoft.compute/virtualmachines';
+  // GCP and Azure each have native states the AWS 6-bucket scheme above can't represent
+  // (GCP: Provisioning/Suspending/Suspended/Repairing; Azure: Starting/Deallocating/
+  // Unknown), so both render a legend driven by the same option list Instances.tsx's
+  // State filter uses, instead of forcing every provider through AWS's bucket names.
+  const nativeStateOptions = useMemo(
+    () => (isNativeStateLegend ? getStateDropdownOptions(serviceName).filter((o) => o.value !== 'all') : []),
+    [isNativeStateLegend, serviceName]
+  );
+  const NATIVE_STATE_CHART_COLORS = useMemo(
+    () => resolveColors(nativeStateOptions.map((o) => NATIVE_STATE_LABEL_COLOR_TOKENS[o.label] || ds.gray[300])),
+    [nativeStateOptions]
+  );
 
   // Single-pass derivation over cloud_resourses: instance types, spot count, and
   // per-state counts. Replaces 8 separate .filter()/.map() full-array scans that
@@ -225,6 +259,28 @@ const ClusterSummary = ({ accountId, ec2Summary = {}, serviceName = '' }: any) =
       terminatedInstanceCount: terminated,
     };
   }, [ec2Summary?.cloud_resourses]);
+  // Tallies raw native state values (GCP `meta.status`, Azure `meta.powerState`) directly
+  // against `nativeStateOptions`, rather than forcing them through the AWS 6-bucket
+  // classifier above (which only recognizes AWS/Azure's own running/stopped/etc. spellings
+  // and silently drops anything else — the bug this whole native-legend path exists for).
+  const nativeStateCounts = useMemo(() => {
+    if (!isNativeStateLegend) return {};
+    const counts: Record<string, number> = {};
+    for (const resource of (ec2Summary?.cloud_resourses as any[]) || []) {
+      const raw = getNativeInstanceState(serviceName, resource.meta);
+      if (!raw) continue;
+      const state = serviceName === 'Compute Engine' ? raw.toUpperCase() : raw.toLowerCase();
+      counts[state] = (counts[state] || 0) + 1;
+    }
+    return counts;
+  }, [ec2Summary?.cloud_resourses, isNativeStateLegend, serviceName]);
+  const stateLabels = isNativeStateLegend
+    ? nativeStateOptions.map((o) => o.label)
+    : ['Pending', 'Running', 'Stopping', 'Stopped', 'Shutting Down', 'Terminated'];
+  const stateValues = isNativeStateLegend
+    ? nativeStateOptions.map((o) => nativeStateCounts[o.value] || 0)
+    : [pendingInstanceCount, runningInstanceCount, stoppingInstanceCount, stoppedInstanceCount, shuttingdownInstanceCount, terminatedInstanceCount];
+  const stateColors = isNativeStateLegend ? NATIVE_STATE_CHART_COLORS : INSTANCE_STATE_CHART_COLORS;
   const ebsVolumeCount = ec2Summary?.ebs_count?.aggregate?.count || 0;
   const nicsCount = ec2Summary?.nics_count?.aggregate?.count || ec2Summary?.cluster_data?.daemonSet || 0;
   const instancesCount = ec2Summary?.cloud_resourses_count || ec2Summary?.cloud_resourses?.length || 0;
@@ -233,9 +289,9 @@ const ClusterSummary = ({ accountId, ec2Summary = {}, serviceName = '' }: any) =
   const [showAllInstanceTypes, setShowAllInstanceTypes] = useState(false);
   const onDemandInstances = instancesCount - spotInstances;
 
-  // "View all instances" deeplink — subtab=2 + `#…/instances` hash convention
-  // shared across cloud-account Summary tabs. Populated post-mount via useEffect
-  // to avoid an SSR hydration mismatch: a render-time `window` access would emit
+  // "View all instances" deeplink — `#…/instances` hash convention shared
+  // across cloud-account Summary tabs. Populated post-mount via useEffect to
+  // avoid an SSR hydration mismatch: a render-time `window` access would emit
   // `''` on the server but a real URL on the client, breaking React hydration.
   // Click handlers route through it; CustomTable's `linkToShowAll` consumes it
   // via `window.open(linkToShowAll, '_blank')` (not an <a href>).
@@ -243,14 +299,21 @@ const ClusterSummary = ({ accountId, ec2Summary = {}, serviceName = '' }: any) =
 
   useEffect(() => {
     const url = new URL(window.location.href);
-    url.searchParams.set('subtab', '2');
     const currentHash = url.hash.split('/')[0] || '';
     url.hash = currentHash.replace('#', '') + '/instances';
     setInstancesUrl(url.toString());
   }, []);
 
-  const handleNavigateToInstances = () => {
-    if (instancesUrl) router.push(instancesUrl);
+  const handleNavigateToInstances = (category?: string) => {
+    if (!instancesUrl) return;
+    const nativeState = category ? getNativeStateForCategory(serviceName, category) : undefined;
+    if (!nativeState) {
+      router.push(instancesUrl);
+      return;
+    }
+    const url = new URL(instancesUrl);
+    url.searchParams.set('state', nativeState);
+    router.push(url.toString());
   };
 
   useEffect(() => {
@@ -395,39 +458,19 @@ const ClusterSummary = ({ accountId, ec2Summary = {}, serviceName = '' }: any) =
           <Chart.Doughnut
             borderWidth={0}
             borderRadius={0}
-            values={[
-              pendingInstanceCount,
-              runningInstanceCount,
-              stoppingInstanceCount,
-              stoppedInstanceCount,
-              shuttingdownInstanceCount,
-              terminatedInstanceCount,
-            ]}
-            labels={['Pending', 'Running', 'Stopping', 'Stopped', 'Shutting Down', 'Terminated']}
+            values={stateValues}
+            labels={stateLabels}
             displayValue={instancesCount}
             valueUnit=''
-            colors={INSTANCE_STATE_CHART_COLORS}
+            colors={stateColors}
             enableTooltip
             displayOnlyValueOnTooltip
             onItemClick={undefined}
           />
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: ds.space[1], marginBottom: ds.space[2] }}>
-            <StateLabel color={INSTANCE_STATE_CHART_COLORS[0]} label='Pending' value={pendingInstanceCount} onClick={handleNavigateToInstances} />
-            <StateLabel color={INSTANCE_STATE_CHART_COLORS[1]} label='Running' value={runningInstanceCount} onClick={handleNavigateToInstances} />
-            <StateLabel color={INSTANCE_STATE_CHART_COLORS[2]} label='Stopping' value={stoppingInstanceCount} onClick={handleNavigateToInstances} />
-            <StateLabel color={INSTANCE_STATE_CHART_COLORS[3]} label='Stopped' value={stoppedInstanceCount} onClick={handleNavigateToInstances} />
-            <StateLabel
-              color={INSTANCE_STATE_CHART_COLORS[4]}
-              label='Shutting Down'
-              value={shuttingdownInstanceCount}
-              onClick={handleNavigateToInstances}
-            />
-            <StateLabel
-              color={INSTANCE_STATE_CHART_COLORS[5]}
-              label='Terminated'
-              value={terminatedInstanceCount}
-              onClick={handleNavigateToInstances}
-            />
+            {stateLabels.map((label, i) => (
+              <StateLabel key={label} color={stateColors[i]} label={label} value={stateValues[i]} onClick={() => handleNavigateToInstances(label)} />
+            ))}
           </Box>
         </Box>
       </DSCard>
@@ -469,7 +512,6 @@ const EC2UtilizationAndHealth = ({ accountId, clusterSummary = {}, serviceName }
 
   const handleOptimizeClick = () => {
     const url = new URL(window.location.href);
-    url.searchParams.set('subtab', '1');
     const currentHash = url.hash.split('/')[0] || '';
     url.hash = currentHash.replace('#', '') + '/optimize';
     router.push(url.toString());

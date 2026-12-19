@@ -20,6 +20,28 @@ import "time"
 // resolution_rate = 0 and classifies it "broken", which is how a healthy
 // alert ends up recommended for manual review. COALESCE keeps any end time the
 // ingest path already recorded.
+//
+// A fingerprint close also requires `starts_at <= ends_at`, written
+// `(starts_at is null or starts_at <= $N)`. A fingerprint names every firing of
+// an alert, so without it a resolve delivered late — a retry, or a slow queue —
+// closes the firing that came after it: firing#1, resolved#1, firing#2, then
+// resolved#1 again closes firing#2 with an end time earlier than its own start,
+// and an active alert reads as resolved. A resolve that reported no end time is
+// stamped with the delivery time, so it still closes every firing that started
+// before it arrived. A row with no starts_at stays closable, as before. A close
+// by finding_id names one firing and is not guarded.
+//
+// The guard compares a sender's start with a sender's or this server's end, so
+// it only holds if both are on one clock. The columns are `timestamp without
+// time zone` and lib/pq drops the offset on write, so a time written to or
+// compared with them must already be UTC; DBTime makes it so.
+
+// DBTime is t as events.starts_at and events.ends_at store it: UTC. Without it
+// lib/pq would store the wall clock of t's own zone, so an event from a sender
+// at +05:30 would start 5h30m after a resolve that ended at the same instant.
+func DBTime(t time.Time) time.Time {
+	return t.UTC()
+}
 
 // ResolveEventQuery closes the event a webhook resolve delivery refers to.
 //
@@ -36,7 +58,7 @@ import "time"
 // Tenant-scoped so the finding_id predicate can use events_cloudaccount_findingid,
 // whose leading column is tenant. Verified on a real dataset: both predicates
 // resolve through a BitmapOr of index scans, no sequential scan.
-const ResolveEventQuery = `update events set status = $4, ends_at = COALESCE(ends_at, $5) where tenant = $1 and cloud_account_id = $2 and (fingerprint = $3 or finding_id = $3) and status != $4 returning id`
+const ResolveEventQuery = `update events set status = $4, ends_at = COALESCE(ends_at, $5) where tenant = $1 and cloud_account_id = $2 and (finding_id = $3 or (fingerprint = $3 and (starts_at is null or starts_at <= $5))) and status != $4 returning id`
 
 // CloseEventByIdQuery closes the one event a trigger_investigation resolve names by
 // finding_id (issue #39585). InvestigateEvent has already looked the row up by
@@ -55,15 +77,15 @@ const CloseEventByIdQuery = `update events set status = $2, ends_at = COALESCE(e
 // Scoped to the same source for the same reason as CloseEventByIdQuery: the
 // fingerprint is sender-chosen, and another integration's events sharing it are
 // not this sender's to close.
-const CloseEventsByFingerprintQuery = `update events set status = $4, ends_at = COALESCE(ends_at, $5) where tenant = $1 and cloud_account_id = $2 and fingerprint = $3 and source = $6 and status != $4 returning id`
+const CloseEventsByFingerprintQuery = `update events set status = $4, ends_at = COALESCE(ends_at, $5) where tenant = $1 and cloud_account_id = $2 and fingerprint = $3 and source = $6 and (starts_at is null or starts_at <= $5) and status != $4 returning id`
 
 // ResolveEndsAt is the end time to stamp on an event a resolve closes: the end
 // time the sender reported, or the delivery time when it reported none
 // (PagerDuty's incident.resolved, ServiceNow, and the generic webhook all leave
-// it zero).
+// it zero). Either way in UTC, see DBTime.
 func ResolveEndsAt(reported time.Time) time.Time {
 	if !reported.IsZero() {
-		return reported
+		return DBTime(reported)
 	}
-	return time.Now().UTC()
+	return DBTime(time.Now())
 }

@@ -9,17 +9,30 @@ import (
 )
 
 // event_rules.severity is FK-constrained to exactly {critical, warning}; a
-// provider or webhook reporting anything else must be clamped, not passed through, or the
+// provider or webhook reporting anything else must be narrowed, not passed through, or the
 // insert fails with 23503.
-func TestNormalizeRuleSeverity(t *testing.T) {
+func TestNarrowSeverityStaysInTheForeignKey(t *testing.T) {
 	allowed := map[string]bool{"critical": true, "warning": true}
 	for _, in := range []string{"critical", "warning", "high", "P1", "info", "", "banana"} {
-		got := normalizeRuleSeverity(in)
+		got := NarrowSeverity(in)
 		assert.True(t, allowed[got], "severity %q produced %q", in, got)
 	}
-	assert.Equal(t, "critical", normalizeRuleSeverity("critical"))
-	assert.Equal(t, "critical", normalizeRuleSeverity(" Critical "))
-	assert.Equal(t, "warning", normalizeRuleSeverity("high"))
+	assert.Equal(t, "critical", NarrowSeverity(" Critical "))
+	assert.Equal(t, "critical", NarrowSeverity("high"))
+}
+
+// What is sent to the provider is what is stored: both severity fields are
+// narrowed before the request goes out.
+func TestNarrowRequestSeverity(t *testing.T) {
+	req := EventConfig{Severity: "info"}
+	req.Labels.Severity = "Critical "
+	narrowRequestSeverity(&req)
+	assert.Equal(t, "warning", req.Severity)
+	assert.Equal(t, "critical", req.Labels.Severity)
+
+	unlabelled := EventConfig{Severity: "critical"}
+	narrowRequestSeverity(&unlabelled)
+	assert.Equal(t, "", unlabelled.Labels.Severity, "an absent label stays absent")
 }
 
 // Every syncable source must resolve to a provider pair the alertrule registry
@@ -27,7 +40,11 @@ func TestNormalizeRuleSeverity(t *testing.T) {
 // synced rule is the definition, not a firing of it.
 func TestSyncableProvidersAreWellFormed(t *testing.T) {
 	// Webhook sources named before the *_webhook convention settled.
-	webhookSourceExceptions := map[string]string{"prometheus": "prometheus_alertmanager_webhook"}
+	webhookSourceExceptions := map[string]string{
+		"prometheus": "prometheus_alertmanager_webhook",
+		// Two Splunk products: see TestSplunkSyncWritesObservabilityWebhookSourceNotEnterprise.
+		"splunk": "splunk_observability_webhook",
+	}
 	assert.NotEmpty(t, SyncableProviders())
 	for source, entry := range syncableProviders {
 		assert.NotEmpty(t, entry.provider, "source %q has no provider", source)
@@ -42,6 +59,29 @@ func TestSyncableProvidersAreWellFormed(t *testing.T) {
 		}
 		assert.Equal(t, want, entry.ruleSource,
 			"source %q must write to its own *_webhook event_rules.source", source)
+	}
+}
+
+// The "splunk" source is Splunk Observability Cloud (SignalFx): its provider is
+// splunk_observability_platform, so its detectors must land on the source of the
+// webhook that reports detector firings, splunk_observability_webhook. Writing them
+// under splunk_webhook (Splunk Enterprise saved searches, a different product
+// since V934) would mix the two, and deletion reconciliation would disable every
+// Enterprise row the detector listing did not return (#41425).
+//
+// Both writers key the row on the detector's name, with its id as
+// external_rule_id: same-named detectors share one row, and a renamed detector
+// gets a new one.
+func TestSplunkSyncWritesObservabilityWebhookSourceNotEnterprise(t *testing.T) {
+	entry := syncableProviders["splunk"]
+	assert.Equal(t, "splunk_observability_platform", entry.provider)
+	assert.Equal(t, "user", entry.providerSource)
+	assert.Equal(t, "splunk_observability_webhook", entry.ruleSource)
+
+	for source, e := range syncableProviders {
+		if e.provider == "splunk_observability_platform" {
+			assert.NotEqual(t, "splunk_webhook", e.ruleSource, "source %q maps SignalFx detectors onto Splunk Enterprise rows", source)
+		}
 	}
 }
 

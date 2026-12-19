@@ -157,12 +157,28 @@ func TestOrgAgentSharingGrants(t *testing.T) {
 				assertAgentGrant(t, err, tc.allow)
 			})
 		}
-		t.Run("account_admin_a on an organisation-wide agent", func(t *testing.T) {
-			mock := agentGrantMockDB(t)
-			expectLockedAgentOwner(mock, agentGrantTenant, toolcore.VisibilityOrganisation)
-			err := SetCustomAgentAccountSwitch(callers["account_admin_a"], agentGrantItem, agentGrantAccountA, false)
-			assertAgentGrant(t, err, true)
-		})
+		// An organisation-wide agent: an account admin, or an ai_agents:Write grant
+		// bound to the account, switches it for that account; the same grant bound
+		// to another account, a Read grant or another module's grant does not.
+		callers["agents_write_scoped_b"] = agentGrantCaller(t, nil, nil, nil,
+			map[string]map[string]bool{agentGrantAccountB: {"ai_agents:Write": true}})
+		callers["tools_write_scoped_a"] = agentGrantCaller(t, nil, nil, nil,
+			map[string]map[string]bool{agentGrantAccountA: {"ai_tools:Write": true}})
+		for _, tc := range []agentGrantCase{
+			{"account_admin_a", true},
+			{"agents_write_scoped_a", true},
+			{"agents_write_scoped_b", false},
+			{"agents_read_scoped_a", false},
+			{"tools_write_scoped_a", false},
+			{"no_role", false},
+		} {
+			t.Run(tc.caller+" on an organisation-wide agent", func(t *testing.T) {
+				mock := agentGrantMockDB(t)
+				expectLockedAgentOwner(mock, agentGrantTenant, toolcore.VisibilityOrganisation)
+				err := SetCustomAgentAccountSwitch(callers[tc.caller], agentGrantItem, agentGrantAccountA, false)
+				assertAgentGrant(t, err, tc.allow)
+			})
+		}
 	})
 
 	t.Run("ai_list_agent_account_overrides", func(t *testing.T) {
@@ -198,11 +214,11 @@ func (a agentPqArrayArg) Match(v driver.Value) bool {
 
 // The tenant-wide agent list (ai_list_agents without an account): tenant-wide
 // readers keep the unfiltered query; everyone else gets account agents of the
-// accounts they may read ($3) and the organisation agents as before ($4: every
-// account of the tenant). An account admin of A sees A's custom agents only.
+// accounts they may read ($3), and selected-accounts agents only when switched
+// on for one of those accounts ($4). An account admin of A, or an ai_agents
+// grant bound to A, sees nothing that is B's alone.
 func TestListCustomAgentsForTenantGrants(t *testing.T) {
 	callers := agentGrantCallers(t)
-	all := agentPqArrayArg{agentGrantAccountA, agentGrantAccountB}
 	for _, tc := range []struct {
 		caller   string
 		readable agentPqArrayArg // nil: sees every account (no account filter)
@@ -224,11 +240,45 @@ func TestListCustomAgentsForTenantGrants(t *testing.T) {
 			if tc.readable == nil {
 				q.WithArgs(AgentTypeCustom, agentGrantTenant)
 			} else {
-				q.WithArgs(AgentTypeCustom, agentGrantTenant, tc.readable, all)
+				q.WithArgs(AgentTypeCustom, agentGrantTenant, tc.readable, tc.readable)
 			}
 			q.WillReturnRows(sqlmock.NewRows([]string{"id"}))
 			ListCustomAgentsForTenant(callers[tc.caller], false)
 			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+// A selected-accounts agent in the tenant-wide list carries the names of the
+// accounts it is switched on for; someone who does not read every account gets
+// only the names of the ones they read, so an ai_agents grant bound to A never
+// shows B's name.
+func TestListCustomAgentsForTenantSelectedAccountNames(t *testing.T) {
+	callers := agentGrantCallers(t)
+	for _, tc := range []struct {
+		caller string
+		names  []any // the args the names query is expected with
+	}{
+		{"tenant_admin", []any{agentPqArrayArg{agentGrantItem}}},
+		{"account_admin_a", []any{agentPqArrayArg{agentGrantItem}, agentPqArrayArg{agentGrantAccountA}}},
+		{"agents_read_scoped_a", []any{agentPqArrayArg{agentGrantItem}, agentPqArrayArg{agentGrantAccountA}}},
+	} {
+		t.Run(tc.caller, func(t *testing.T) {
+			mock := agentGrantMockDB(t)
+			mock.ExpectQuery(`FROM llm_agents lg`).WillReturnRows(sqlmock.NewRows(
+				[]string{"id", "name", "description", "type", "status", "executor_type", "system_prompt", "visibility"}).
+				AddRow([]byte(agentGrantItem), "triage", "triages", string(AgentTypeCustom), string(AgentStatusEnabled),
+					string(AgentPlannerTypeReAct), "triage it", toolcore.VisibilitySelectedAccounts))
+			args := make([]driver.Value, len(tc.names))
+			for i, a := range tc.names {
+				args[i] = a
+			}
+			mock.ExpectQuery(`FROM llm_agent_account_overrides o`).WithArgs(args...).
+				WillReturnRows(sqlmock.NewRows([]string{"agent_id", "names"}).AddRow(agentGrantItem, "{prod-a}"))
+			agents := ListCustomAgentsForTenant(callers[tc.caller], false)
+			assert.NoError(t, mock.ExpectationsWereMet())
+			require.Len(t, agents, 1)
+			assert.Equal(t, []string{"prod-a"}, agents[0].AccountNames)
 		})
 	}
 }

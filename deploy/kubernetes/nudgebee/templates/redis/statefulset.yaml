@@ -226,6 +226,47 @@ spec:
               mountPath: /etc/redis
             - name: tmp
               mountPath: /tmp
+        {{- $metrics := .Values.redis.metrics | default (dict) }}
+        {{- if $metrics.enabled }}
+        # redis_exporter. No command: the upstream image and the Bitnami build an
+        # older install may still pin both read REDIS_ADDR / REDIS_PASSWORD.
+        - name: metrics
+          image: {{ include "nudgebee.redis.metricsImage" . }}
+          imagePullPolicy: {{ $metrics.image.pullPolicy | default "IfNotPresent" }}
+          env:
+            - name: REDIS_ADDR
+              value: {{ printf "redis://127.0.0.1:%d" $port | quote }}
+            {{- if .Values.redis.auth.enabled }}
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "nudgebee.redis.secretName" . }}
+                  key: {{ include "nudgebee.redis.secretKey" . }}
+            {{- end }}
+          ports:
+            - name: http-metrics
+              containerPort: 9121
+          # Liveness only: a readiness probe here would take the whole pod out of
+          # the redis-master Service whenever the exporter stalls.
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http-metrics
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          {{- with $metrics.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if ne (toString $ctrSC.enabled) "false" }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          {{- end }}
+        {{- end }}
       volumes:
         - name: config
           configMap:

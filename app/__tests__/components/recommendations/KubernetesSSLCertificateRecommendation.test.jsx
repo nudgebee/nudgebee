@@ -107,7 +107,7 @@ jest.mock('@components/tickets/TicketCreatePopupForm', () => ({
       <div data-testid='ticket-modal'>
         <div data-testid='ticket-subject'>{ticketData.subject}</div>
         <div data-testid='ticket-desc'>{ticketData.description}</div>
-        <button data-testid='ticket-success' onClick={onSuccess}>
+        <button data-testid='ticket-success' onClick={() => onSuccess({ ticketId: 'T-NEW', url: 'https://t/new' })}>
           Success
         </button>
         <button data-testid='ticket-failure' onClick={() => onFailure('Bad')}>
@@ -234,8 +234,9 @@ const sampleRecs = [
   },
 ];
 
+// Copied per call: the component sorts this array and writes new tickets into it.
 const mockResponse = (items = sampleRecs) => ({
-  data: { recommendation: items, recommendation_aggregate: { aggregate: { count: items.length } } },
+  data: { recommendation: [...items], recommendation_aggregate: { aggregate: { count: items.length } } },
 });
 
 describe('KubernetesSSLCertificateRecommendation (integration)', () => {
@@ -323,15 +324,19 @@ describe('KubernetesSSLCertificateRecommendation (integration)', () => {
     expect(screen.getByTestId('ticket-desc').textContent).toMatch(/\*\*Certificate Expire In\*\*: 30 days/);
   });
 
-  it('refetches list after ticket success (but not summary)', async () => {
+  it('shows the new ticket on its row after ticket success, without refetching', async () => {
     render(<KubernetesSSLCertificateRecommendation kubernetes={{ id: 'acc-1' }} />);
     await waitFor(() => expect(screen.getByTestId('menu-Create Ticket-r-1')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('menu-Create Ticket-r-1'));
     recommendationApi.getK8sRecommendation.mockClear();
+    recommendationApi.getK8sRecommendationSummary.mockClear();
 
     fireEvent.click(screen.getByTestId('ticket-success'));
 
-    await waitFor(() => expect(recommendationApi.getK8sRecommendation).toHaveBeenCalled());
+    expect(await screen.findByText('T-NEW')).toHaveAttribute('href', 'https://t/new');
+    expect(screen.getByTestId('menu-Create Ticket-r-1')).toBeDisabled();
+    expect(recommendationApi.getK8sRecommendation).not.toHaveBeenCalled();
+    expect(recommendationApi.getK8sRecommendationSummary).not.toHaveBeenCalled();
   });
 
   it('snackbar error on ticket failure', async () => {

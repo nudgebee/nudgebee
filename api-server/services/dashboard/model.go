@@ -153,6 +153,13 @@ type Panel struct {
 	// field. Only meaningful alongside Provider: without one, each account is on
 	// its own default provider and forcing one index across them is nonsense.
 	ProviderIndex string `json:"provider_index,omitempty"`
+	// Region pins the AWS region a CloudWatch metrics panel reads, e.g. a
+	// database that lives outside its account's home region.
+	//
+	// Empty means each account's own region, which is what every panel resolved
+	// before this field. Only meaningful on a metrics panel that queries
+	// CloudWatch: the panel's own Provider, else every AWS account's default.
+	Region string `json:"region,omitempty"`
 	// IntegrationId pins which of the account's integrations a postgresql /
 	// redis / rabbitmq panel runs against, when the account has several.
 	//

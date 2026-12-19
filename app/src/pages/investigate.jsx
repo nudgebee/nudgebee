@@ -83,6 +83,8 @@ import { Button } from '@ui/Button';
 import { Chip } from '@ui/Chip';
 import TextEnricherDynamicCard from '@components/k8s/investigate/cards/TextEnricherDynamicCard';
 import ShowingTableCard from '@components/k8s/investigate/cards/ShowingTableCard';
+import HtmlEvidenceCard from '@components/k8s/investigate/cards/HtmlEvidenceCard';
+import { AUTHORED_EVIDENCE_RENDERER, AUTHORED_HTML_EVIDENCE_RENDERER } from '@components/k8s/investigate/cards/authoredEvidence';
 import LLMResponseCard from '@components/k8s/investigate/cards/LLMResponseCard';
 import WebhookEventDescription from '@components/k8s/investigate/cards/WebhookEventDescription';
 import KnowledgeGraphCard from '@components/k8s/investigate/cards/KnowledgeGraphCard';
@@ -116,6 +118,13 @@ import DatadogMonitorSearch from '@components/k8s/investigate/cards/DatadogMonit
 import SafeIcon from '@shared/icons/SafeIcon';
 import RemediationPanel, { isRemediationPlan, runnableActionCount } from '@components/k8s/investigate/cards/RemediationPanel';
 import RemediationLoopPanel from '@components/k8s/investigate/cards/RemediationLoopPanel';
+import {
+  PastFixes,
+  SimilarIncidentsPanel,
+  pastFixesOf,
+  similarMatchCount,
+  useSimilarIncidents,
+} from '@components/k8s/investigate/cards/SimilarIncidents';
 import RemediationResolutionCard from '@components/k8s/investigate/RemediationResolutionCard';
 import { chosenOption, loopNeedsPoll, loopOf, pendingFor, planOptions } from '@components/k8s/investigate/remediationLoop';
 import { describeAnalysisStage } from '@components/k8s/investigate/analysisStage';
@@ -793,10 +802,7 @@ const Investigate = () => {
   // reading the evidence.
   const readerChoseViewRef = useRef(false);
 
-  // Tab 0 only exists while the AskAiCard does. If the card goes away with tab 0 selected, show Evidence
-  // rather than pointing Tabs at a value it has no child for.
   const hasAskAiTab = matchedOptions.some((option) => option?.id === 'AskAiCard');
-  const activeTab = tabValue === 0 && !hasAskAiTab ? 1 : tabValue;
 
   useEffect(() => {
     if (readerChoseViewRef.current) return;
@@ -903,6 +909,10 @@ const Investigate = () => {
       }
     }
 
+    // Same batch as setRow, so no commit shows the row with the loading flag off. Only when the
+    // event changes: the card effect keys on row.id, so a same-id reload (Update event) would set
+    // the flag with nothing to clear it.
+    if (data.id && data.id !== row?.id) setIsGeneratingCards(true);
     setRow(data);
 
     if (result) {
@@ -1156,9 +1166,21 @@ const Investigate = () => {
 
   useEffect(() => {
     const { isCancelled: isGenCancelled, trackTimeout, safeSetState, safeDelay } = startGeneration();
+    // The flag drives the Evidence tab's count and loader, so it must clear even when a
+    // request in buildEvidenceCards throws: try/finally, not a reset at the end of the body.
     async function renderEvidenceCardAndRecommendations() {
       setIsGeneratingCards(true);
-      const result = row?.evidences.filter((g) => g != null) || [];
+      try {
+        await buildEvidenceCards();
+      } finally {
+        trackTimeout(() => {
+          safeSetState(setCurrentInvestigation, null);
+          safeSetState(setIsGeneratingCards, false);
+        }, 1);
+      }
+    }
+    async function buildEvidenceCards() {
+      const result = (row?.evidences ?? []).filter((g) => g != null);
       const repeatedChanges = foldRepeatedChanges(result);
       const criticalCards = [];
       const highCards = [];
@@ -1274,16 +1296,24 @@ const Investigate = () => {
         // Evidence an automation wrote (events.add_evidence). One dispatch key
         // for every type it offers, switching on the element's own `type` from
         // here — the author picks the type, and api-server refuses one this
-        // block cannot draw, so a saved card always appears.
-        if (actionType === 'workflow_evidence') {
+        // block cannot draw, so a saved card always appears. Only markdown goes
+        // to the markdown card: a type this block does not know is skipped
+        // rather than drawn into the page as markdown.
+        if (actionType === AUTHORED_EVIDENCE_RENDERER) {
           let card;
           if (d.type === 'json') {
             card = new ShowingObjectCard(d, row, i);
           } else if (d.type === 'table') {
             card = new ShowingTableCard(d, i);
-          } else {
+          } else if (d.type === 'markdown') {
             card = new TextEnricherDynamicCard(d, i);
           }
+          if (card && (await card.canRenderContent())) pushCard(card);
+        }
+        // An html card (an alert email as sent) has its own key, and is drawn
+        // only inside HtmlEvidenceFrame's sandbox.
+        if (actionType === AUTHORED_HTML_EVIDENCE_RENDERER) {
+          const card = new HtmlEvidenceCard(d, i);
           if (await card.canRenderContent()) pushCard(card);
         }
 
@@ -1306,11 +1336,11 @@ const Investigate = () => {
         }
 
         if (!isK8s && (actionType == 'datadog_logs' || actionType == 'logs')) {
-          const card = new SignozDatadogLogCard(d, row);
+          const card = new SignozDatadogLogCard(d, row, i);
           if (await card.canRenderContent()) dynamicCards.push(card);
         }
         if (actionType == 'datadog_metrics_details' || actionType == 'metrics') {
-          const card = new QueryMetricsCard('', d, row);
+          const card = new QueryMetricsCard('', d, row, i);
           if (await card.canRenderContent()) dynamicCards.push(card);
         }
         if (actionType == 'datadog_monitors_search') {
@@ -1320,7 +1350,7 @@ const Investigate = () => {
         // K8s-only action types
         if (isK8s) {
           if (actionType == 'signoz_logs_enricher' || actionType == 'datadog_logs' || actionType == 'logs' || actionType == 'dynatrace_logs') {
-            const card = new SignozDatadogLogCard(d, row);
+            const card = new SignozDatadogLogCard(d, row, i);
             if (await card.canRenderContent()) dynamicCards.push(card);
           }
           if (actionType == 'application_performance_metrics') {
@@ -1536,15 +1566,10 @@ const Investigate = () => {
           safeSetState(setCurrentInvestigation, null);
         }
       }
-
-      trackTimeout(() => {
-        safeSetState(setCurrentInvestigation, null);
-        safeSetState(setIsGeneratingCards, false);
-      }, 1);
     }
 
     if (isRenderInvestigationCard && row?.id) {
-      renderEvidenceCardAndRecommendations();
+      renderEvidenceCardAndRecommendations().catch(console.error);
     }
     return () => {
       cancelGeneration();
@@ -1698,6 +1723,7 @@ const Investigate = () => {
     setLoading(false);
     setMatchedOptions([]);
     setCurrentInvestigation(null);
+    setIsGeneratingCards(false);
     setOpenCardKey(null);
     setCollapsedObj({});
     setGenerateRcaVisible(false);
@@ -1856,6 +1882,16 @@ const Investigate = () => {
     askAiCard && !askAiCard.errorMessage && askAiCard.isCompleted?.() && remediationEventId && remediationAccountId
       ? `${remediationEventId}-${askAiCard.refreshRenderId || 0}`
       : '';
+  // Similar past incidents (#42424). The page owns the search, so its tab and the Remediation tab's "Fixed before" read
+  // one result, and its poll survives switching tabs. The plan key names the completed analysis: a re-run reads again,
+  // and the search can only start once there is one.
+  const similarIncidents = useSimilarIncidents(remediationAccountId, remediationEventId, remediationPlanKey);
+  const hasSimilarTab = hasAskAiTab && similarIncidents.view.kind !== 'hidden';
+  const similarCount = similarMatchCount(similarIncidents.view);
+  const pastFixes = pastFixesOf(similarIncidents.view);
+  // Tab 0 only exists while the AskAiCard does, and tab 4 while the account has similar incidents on. If either goes
+  // away while selected, show Evidence rather than pointing Tabs at a value it has no child for.
+  const activeTab = (tabValue === 0 && !hasAskAiTab) || (tabValue === 4 && !hasSimilarTab) ? 1 : tabValue;
   // One owner for the remediation reads (useRemediationRead): reads never overlap, a slow read is never thrown away,
   // and a reload asked during a read runs once it settles. The key names the analysis the plan belongs to; before the
   // analysis completes the event is still read once, so the remediation loop's state shows (a duplicate has no
@@ -2511,12 +2547,15 @@ const Investigate = () => {
                                       cards. Nothing in it is a task, and the honest name frees "Remediation"
                                       for the tab that actually acts on the event. */}
                                   Evidence
-                                  <Box
-                                    component='span'
-                                    sx={{ fontWeight: 'var(--ds-font-weight-regular)', color: ds.gray[600], fontSize: 'var(--ds-text-small)' }}
-                                  >
-                                    ({matchedOptions.filter((option) => option?.id !== 'AskAiCard' && option?.id !== 'RCACard').length})
-                                  </Box>
+                                  {/* Hidden until the cards are built: a partial count climbs from 0. */}
+                                  {!isGeneratingCards && row?.id && (
+                                    <Box
+                                      component='span'
+                                      sx={{ fontWeight: 'var(--ds-font-weight-regular)', color: ds.gray[600], fontSize: 'var(--ds-text-small)' }}
+                                    >
+                                      ({matchedOptions.filter((option) => option?.id !== 'AskAiCard' && option?.id !== 'RCACard').length})
+                                    </Box>
+                                  )}
                                 </Box>
                               }
                               {...a11yProps(1)}
@@ -2542,6 +2581,24 @@ const Investigate = () => {
                               {...a11yProps(3)}
                               value={3}
                             />
+                            {/* Last, so appearing once the flag is read moves no other tab. */}
+                            {hasSimilarTab && (
+                              <Tab
+                                data-testid='similar-incidents-tab'
+                                label={
+                                  <Box component='span' sx={{ display: 'flex', alignItems: 'center', gap: ds.space[1] }}>
+                                    Similar incidents
+                                    {similarCount !== null && (
+                                      <Box component='span' sx={{ fontWeight: ds.weight.regular, color: ds.gray[600], fontSize: ds.text.small }}>
+                                        ({similarCount})
+                                      </Box>
+                                    )}
+                                  </Box>
+                                }
+                                {...a11yProps(4)}
+                                value={4}
+                              />
+                            )}
                           </Tabs>
                         </Box>
                         <Box sx={{ display: 'flex', alignItems: 'center', pb: 'var(--ds-space-2)' }}>
@@ -2996,10 +3053,14 @@ const Investigate = () => {
                                 );
                               })()}
 
+                            {/* What fixed past incidents with the same root cause, from the Similar incidents search. */}
+                            <PastFixes fixes={pastFixes} headingSx={remediationSectionSx} />
+
                             {!remediationLoopOn &&
                               remediationRows.length === 0 &&
                               previousRuns.length === 0 &&
                               !hasAlertControls &&
+                              pastFixes.length === 0 &&
                               assistantHasNothingToAdd && (
                                 <Text value='No fixes are available for this event yet.' sx={{ fontSize: ds.text.bodyLg, color: ds.gray[600] }} />
                               )}
@@ -3409,6 +3470,9 @@ const Investigate = () => {
                                 })}
                           </Box>
                         </TabPanel>
+                        <TabPanel value={activeTab} index={4} className='custom-panel'>
+                          <SimilarIncidentsPanel state={similarIncidents} canSearch={!!remediationPlanKey} />
+                        </TabPanel>
                         <TabPanel value={activeTab} index={1} className='custom-panel'>
                           <Box sx={{ display: 'flex', flexDirection: 'column' }}>
                             {matchedOptions
@@ -3433,9 +3497,11 @@ const Investigate = () => {
                                   />
                                 </div>
                               ))}
-                            {currentInvestigation?.text && (
+                            {(currentInvestigation?.text || isGeneratingCards) && (
                               <Card elevation='flat' sx={{ textAlign: 'center' }}>
-                                <ConversationLoader label={`Loading ${currentInvestigation.text}`} />
+                                <ConversationLoader
+                                  label={currentInvestigation?.text ? `Loading ${currentInvestigation.text}` : 'Loading evidence'}
+                                />
                               </Card>
                             )}
                           </Box>

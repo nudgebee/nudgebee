@@ -1,7 +1,7 @@
 import type { DashboardDefinition, Panel, PanelDatasource, PanelTarget, PanelType } from '@api1/dashboards';
 import type { PanelScope } from './panelAccounts';
 import type { GrafanaImportResult } from './grafanaImport';
-import { providerTypeOf } from './panelProviders';
+import { AWS_METRICS_PROVIDER, isAwsRegion, providerTypeOf } from './panelProviders';
 import { readVariables } from './dashboardVariables';
 import { referencedVariables } from './templating';
 
@@ -275,11 +275,15 @@ function convertPanel(source: any, scope: PanelScope, usedIds: Set<number>, warn
  * resolves one per account (metrics, logs, traces), and an index only beside a
  * provider. Anything else would reject the whole import at save.
  */
-function providerOf(source: any, datasource: PanelDatasource): Pick<Panel, 'provider' | 'provider_index'> {
+function providerOf(source: any, datasource: PanelDatasource): Pick<Panel, 'provider' | 'provider_index' | 'region'> {
   const provider = typeof source.provider === 'string' ? source.provider.trim() : '';
-  if (!provider || !providerTypeOf(datasource)) return {};
+  // A region stands without a provider: an AWS account's metrics default is CloudWatch.
+  const region = typeof source.region === 'string' ? source.region.trim() : '';
+  const keepRegion = datasource === 'metrics' && (!provider || provider === AWS_METRICS_PROVIDER) && isAwsRegion(region);
+  const regionField = keepRegion ? { region } : {};
+  if (!provider || !providerTypeOf(datasource)) return regionField;
   const index = typeof source.provider_index === 'string' ? source.provider_index.trim() : '';
-  return { provider, ...(index ? { provider_index: index } : {}) };
+  return { provider, ...(index ? { provider_index: index } : {}), ...regionField };
 }
 
 function convertTargets(targets: any, datasource: PanelDatasource): PanelTarget[] {

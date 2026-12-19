@@ -7,9 +7,13 @@ global:
     registry: 'ghcr.io/nudgebee'
   imagePullSecrets: []
   initImages:
-    # UBI 9 image with the PostgreSQL client tools (pg_isready).
-    postgres: 'ghcr.io/nudgebee/postgres-client:ubi9-nb1'
-    curl: 'ghcr.io/nudgebee/curl:8.23.0'
+    # Registry for the names below. Empty uses global.image.registry. A value
+    # with a path, such as registry.example.com/postgres:16, is used as is.
+    registry: ''
+    # UBI 9 image with the PostgreSQL client tools (pg_isready), built from
+    # deploy/containers/postgres-client; bump its VERSION and this tag together.
+    postgres: 'postgres-client:ubi9-nb1'
+    curl: 'curl:8.23.0'
   # `helm test` connection pods only (each service chart's
   # templates/tests/test-connection.yaml). A full ref, like initImages above,
   # rather than a repository composed onto global.image.registry: this is a
@@ -122,6 +126,10 @@ nudgebee_secret:
   # override to their internal registry via values-enterprise.yaml.
   NEXT_PUBLIC_DEFAULT_IMAGE_REGISTRY: 'ghcr.io/nudgebee'
 
+  # Admin > Diagnostics (support bundle and agent version list). Read by both the
+  # app and services-server. Set 'false' to hide the tab and refuse the bundle.
+  DIAGNOSTICS_ENABLED: 'true'
+
 
 postgresql:
   enabled: true
@@ -136,6 +144,15 @@ postgresql:
   primary:
     persistence:
       size: 50Gi
+    # Bitnami's default max_connections is 100, shared by the app (60-90 on
+    # dev) and Temporal (~50 in practice under its maxConns caps below), which
+    # leaves no headroom. Changing this restarts Postgres once: the StatefulSet
+    # carries a checksum of the extended configuration.
+    # Every service's pool cap counts against this; the per-tier totals, and why
+    # they do not fit under 300, are in docs/sizing-and-tiers.md ("Postgres
+    # connection budget").
+    extendedConfiguration: |
+      max_connections = 300
     # The bundled database ran BestEffort-ish: a 256Mi request and NO limit,
     # against 934Mi-2.4Gi measured average and a 4.5Gi peak on a small install.
     # An under-requested database is the worst thing on the node to get wrong —
@@ -206,11 +223,11 @@ postgresql:
     # (monitoring.coreos.com/v1). A cluster without the operator installed has
     # no such kinds, and the install fails with `no matches for kind
     # "ServiceMonitor"` - so these default to false and the chart installs
-    # anywhere. The exporter sidecar above stays on either way: metrics are
+    # anywhere. The Postgres exporter sidecar above stays on either way: metrics are
     # still served on /metrics, they are just not auto-discovered.
     #
-    # Turn them on with the ready-made overlay, which flips postgres and
-    # rabbitmq together:
+    # Turn them on with the ready-made overlay, which flips postgres,
+    # rabbitmq and redis together:
     #   helm install ... -f values-monitoring.yaml
     #
     # Bitnami's templates gate on these values only, never on
@@ -220,89 +237,92 @@ postgresql:
       enabled: false
     prometheusRule:
       enabled: false
-      additionalRules:
-        - name: postgres.rules
-          groups:
-            - name: postgres.rules
-              rules:
-                - alert: PostgresInstanceDown
-                  expr: up{job="postgresql"} == 0
-                  for: 2m
-                  labels:
-                    severity: critical
-                  annotations:
-                    summary: 'PostgreSQL instance is down'
-                    description: 'No metrics received from PostgreSQL (instance: {{ $labels.instance }})'
+      # Rendered as one group by templates/postgresql/services.yaml, which reads
+      # `rules` only (like Bitnami's chart). These used to sit under an
+      # `additionalRules` key nothing reads, and selected job="postgresql" while
+      # the ServiceMonitor's job is the metrics Service's name, so no Postgres
+      # alert was ever installed. Values pass through Helm's tpl: Helm expressions
+      # scope each rule to this release, and Prometheus' own {{ $labels }} /
+      # {{ $value }} are escaped as {{ `...` }} so they reach Prometheus as written.
+      rules:
+        - alert: PostgresInstanceDown
+          expr: 'up{job="{{ .Values.fullnameOverride | default "postgresql" }}-metrics", namespace="{{ .Release.Namespace }}"} == 0'
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'PostgreSQL instance is down'
+            description: 'No metrics received from PostgreSQL (instance: {{ `{{ $labels.instance }}` }})'
 
-                - alert: PostgresTooManyConnections
-                  expr: pg_stat_activity_count{job="postgresql"} > 100
-                  for: 5m
-                  labels:
-                    severity: warning
-                  annotations:
-                    summary: 'PostgreSQL too many connections'
-                    description: 'Instance {{ $labels.instance }} has over 100 active connections'
+        # Client connections as a share of max_connections. It used to compare
+        # each (database, state) series with a fixed 100 while max_connections
+        # is 300, so it could not fire. Every service names its connections
+        # (application_name), so the same metric summed by application_name
+        # says which service holds them.
+        - alert: PostgresTooManyConnections
+          expr: 'sum by (namespace, instance) (pg_stat_activity_count{job="{{ .Values.fullnameOverride | default "postgresql" }}-metrics", namespace="{{ .Release.Namespace }}", backend_type="client backend"}) / on (namespace, instance) max by (namespace, instance) (pg_settings_max_connections{job="{{ .Values.fullnameOverride | default "postgresql" }}-metrics", namespace="{{ .Release.Namespace }}"}) > 0.8'
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'PostgreSQL is near max_connections'
+            description: '{{ `{{ $value | humanizePercentage }}` }} of max_connections in use on {{ `{{ $labels.instance }}` }}. sum by (application_name) (pg_stat_activity_count) shows which services hold them.'
 
-                # prometheus-community v0.20 renamed pg_replication_lag ->
-                # pg_replication_lag_seconds (seconds). The old expr `> 10000000`
-                # with a "> 10MB" byte-oriented description never fired against a
-                # seconds metric (10M s = 115 days); use a 300s (5 min) lag
-                # threshold. TODO(ops): confirm the desired replication-lag SLO.
-                - alert: PostgresReplicationLag
-                  expr: pg_replication_lag_seconds{job="postgresql"} > 300
-                  for: 5m
-                  labels:
-                    severity: warning
-                  annotations:
-                    summary: 'PostgreSQL replication lag detected'
-                    description: 'Replication lag on {{ $labels.instance }} > 5 minutes'
+        # prometheus-community v0.20 renamed pg_replication_lag ->
+        # pg_replication_lag_seconds (seconds). The old expr `> 10000000`
+        # with a "> 10MB" byte-oriented description never fired against a
+        # seconds metric (10M s = 115 days); use a 300s (5 min) lag
+        # threshold. TODO(ops): confirm the desired replication-lag SLO.
+        - alert: PostgresReplicationLag
+          expr: 'pg_replication_lag_seconds{job="{{ .Values.fullnameOverride | default "postgresql" }}-metrics", namespace="{{ .Release.Namespace }}"} > 300'
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'PostgreSQL replication lag detected'
+            description: 'Replication lag on {{ `{{ $labels.instance }}` }} > 5 minutes'
 
-                # prometheus-community v0.20 renamed pg_stat_activity_max_tx_duration_seconds
-                # -> pg_stat_activity_max_tx_duration (still seconds; 300 = 5 min).
-                - alert: PostgresLongRunningQuery
-                  expr: pg_stat_activity_max_tx_duration{job="postgresql"} > 300
-                  for: 5m
-                  labels:
-                    severity: warning
-                  annotations:
-                    summary: 'Long-running query'
-                    description: 'A query has been running > 5 minutes on {{ $labels.instance }}'
+        # prometheus-community v0.20 renamed pg_stat_activity_max_tx_duration_seconds
+        # -> pg_stat_activity_max_tx_duration (still seconds; 300 = 5 min).
+        - alert: PostgresLongRunningQuery
+          expr: 'pg_stat_activity_max_tx_duration{job="{{ .Values.fullnameOverride | default "postgresql" }}-metrics", namespace="{{ .Release.Namespace }}"} > 300'
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Long-running query'
+            description: 'A query has been running > 5 minutes on {{ `{{ $labels.instance }}` }}'
 
-                # Disk exhaustion is the one Postgres failure mode with no warning
-                # and no self-recovery: the instance stops accepting writes and the
-                # whole install goes down. Nothing else in this ruleset covered it,
-                # which on an unattended on-prem install is the gap that matters most.
-                #
-                # Sourced from kubelet, not the postgres exporter -- the exporter
-                # publishes no filesystem metric. So this covers the BUNDLED
-                # in-cluster Postgres only; an install pointed at an external or
-                # managed Postgres has no kubelet_volume_stats series for it and
-                # these alerts are simply inert there.
-                #
-                # The PVC name follows postgresql.fullnameOverride above
-                # (`postgresql` -> `data-postgresql-0`). Prometheus regexes are fully
-                # anchored, so this does not match other releases' volumes.
-                - alert: PostgresDiskSpaceLow
-                  expr: |
-                    kubelet_volume_stats_available_bytes{persistentvolumeclaim=~"data-postgresql.*"}
-                      / kubelet_volume_stats_capacity_bytes{persistentvolumeclaim=~"data-postgresql.*"} < 0.15
-                  for: 10m
-                  labels:
-                    severity: warning
-                  annotations:
-                    summary: 'PostgreSQL volume is running low on space'
-                    description: 'PVC {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }} is over 85% full. Note that VACUUM alone does not return space to the filesystem.'
+        # Disk exhaustion is the one Postgres failure mode with no warning
+        # and no self-recovery: the instance stops accepting writes and the
+        # whole install goes down. Nothing else in this ruleset covered it,
+        # which on an unattended on-prem install is the gap that matters most.
+        #
+        # Sourced from kubelet, not the postgres exporter -- the exporter
+        # publishes no filesystem metric. So this covers the BUNDLED
+        # in-cluster Postgres only; an install pointed at an external or
+        # managed Postgres has no kubelet_volume_stats series for it and
+        # these alerts are simply inert there.
+        #
+        # The PVC name follows postgresql.fullnameOverride (`postgresql` ->
+        # `data-postgresql-0`), scoped to this release's namespace.
+        - alert: PostgresDiskSpaceLow
+          expr: 'kubelet_volume_stats_available_bytes{persistentvolumeclaim=~"data-{{ .Values.fullnameOverride | default "postgresql" }}-.*", namespace="{{ .Release.Namespace }}"} / kubelet_volume_stats_capacity_bytes{persistentvolumeclaim=~"data-{{ .Values.fullnameOverride | default "postgresql" }}-.*", namespace="{{ .Release.Namespace }}"} < 0.15'
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'PostgreSQL volume is running low on space'
+            description: 'PVC {{ `{{ $labels.persistentvolumeclaim }}` }} in {{ `{{ $labels.namespace }}` }} is over 85% full. Note that VACUUM alone does not return space to the filesystem.'
 
-                - alert: PostgresDiskSpaceCritical
-                  expr: |
-                    kubelet_volume_stats_available_bytes{persistentvolumeclaim=~"data-postgresql.*"}
-                      / kubelet_volume_stats_capacity_bytes{persistentvolumeclaim=~"data-postgresql.*"} < 0.05
-                  for: 5m
-                  labels:
-                    severity: critical
-                  annotations:
-                    summary: 'PostgreSQL volume is nearly full'
-                    description: 'PVC {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }} is over 95% full. Postgres stops accepting writes when the volume fills; expand the PVC or reclaim space now.'
+        - alert: PostgresDiskSpaceCritical
+          expr: 'kubelet_volume_stats_available_bytes{persistentvolumeclaim=~"data-{{ .Values.fullnameOverride | default "postgresql" }}-.*", namespace="{{ .Release.Namespace }}"} / kubelet_volume_stats_capacity_bytes{persistentvolumeclaim=~"data-{{ .Values.fullnameOverride | default "postgresql" }}-.*", namespace="{{ .Release.Namespace }}"} < 0.05'
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'PostgreSQL volume is nearly full'
+            description: 'PVC {{ `{{ $labels.persistentvolumeclaim }}` }} in {{ `{{ $labels.namespace }}` }} is over 95% full. Postgres stops accepting writes when the volume fills; expand the PVC or reclaim space now.'
 
 clickhouse:
   enabled: false
@@ -338,22 +358,29 @@ redis:
   commonConfiguration: |-
     appendonly yes
     save ""
-  # Used for locks and caches, not as a data store: measured 7-21Mi across every
-  # deployment. Shipped with no requests or limits, which made it BestEffort and
-  # therefore an eviction candidate — and losing the lock store wedges the
-  # schedulers that depend on it. See docs/sizing-and-tiers.md.
+  # Holds caches, locks, dedupe markers, quotas and sessions. Measured 2026-11-13
+  # (#43453): 2-47Mi on installs of this chart, 164Mi on SaaS dev and 114Mi on
+  # SaaS test. 87% of the SaaS figure is cache tag sets that only grow (#43461),
+  # so usage creeps up with traffic. AOF rewrite forks; its copy-on-write was 2Mi.
   master:
     disableCommands:
       - FLUSHDB
       - FLUSHALL
     configuration: ''
+    # Redis' own memory ceiling. Empty = 75% of resources.limits.memory (384mb
+    # for the default 512Mi), leaving the rest for the AOF rewrite fork, client
+    # buffers and fragmentation, so Redis refuses writes before the kernel kills
+    # the pod. Set a size ("300mb", bytes) to override, or "0" for no ceiling.
+    # Paired with `maxmemory-policy noeviction`: evicting would drop locks and
+    # sessions, so a full Redis fails writes (OOM error) and keeps serving reads.
+    maxmemory: ''
     resources:
       limits:
-        cpu: 200m
-        memory: 250Mi
+        cpu: 500m
+        memory: 512Mi
       requests:
-        cpu: 25m
-        memory: 50Mi
+        cpu: 50m
+        memory: 100Mi
     nodeSelector: {}
     tolerations: []
     affinity: {}
@@ -380,6 +407,86 @@ redis:
       existingClaim: ''
       medium: ''
       sizeLimit: ''
+  # redis_exporter sidecar, served on the `<fullname>-metrics` Service (port 9121).
+  # Off by default so a plain upgrade pulls no new image (an install using
+  # global.imageRegistry would otherwise need it mirrored, or Redis never goes
+  # Ready). values-monitoring.yaml turns it on with the ServiceMonitor and rules.
+  metrics:
+    enabled: false
+    # Upstream oliver006/redis_exporter (MIT, scratch image), mirrored to ghcr
+    # by nudgebee-mirrors/clone-third-party.sh. Measured 8-15Mi.
+    image:
+      registry: 'ghcr.io/nudgebee'
+      repository: redis-exporter
+      tag: v1.96.0
+      digest: ''
+      pullPolicy: IfNotPresent
+    resources:
+      limits:
+        cpu: 100m
+        memory: 64Mi
+      requests:
+        cpu: 10m
+        memory: 32Mi
+    # Prometheus Operator CRDs: off by default for the same reason as Postgres
+    # (the install fails on a cluster without the operator). values-monitoring.yaml
+    # turns them on.
+    serviceMonitor:
+      enabled: false
+      namespace: ''
+      interval: 30s
+      scrapeTimeout: ''
+      labels: {}
+      relabelings: []
+      metricRelabelings: []
+    prometheusRule:
+      enabled: false
+      namespace: ''
+      labels: {}
+      # Rendered through tpl: Helm expressions scope each rule to this release;
+      # Prometheus' own {{ $labels }} / {{ $value }} are escaped with {{ `...` }}.
+      rules:
+        - alert: RedisDown
+          # absent(): with the pod gone there is no `up` series at all to be 0.
+          expr: 'up{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"} == 0 or redis_up{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"} == 0 or absent(up{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"})'
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Redis is down'
+            description: 'The Redis exporter on {{ `{{ $labels.instance }}` }} cannot reach Redis. Every service depends on it for locks, caches and sessions.'
+
+        # Against maxmemory, where Redis starts refusing writes, not the pod limit.
+        # The `> 0` drops installs that run with no maxmemory (0), which would
+        # otherwise divide to +Inf.
+        - alert: RedisMemoryHigh
+          expr: 'redis_memory_used_bytes{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"} / (redis_memory_max_bytes{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"} > 0) > 0.7'
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Redis memory is above 70% of maxmemory'
+            description: 'Redis on {{ `{{ $labels.instance }}` }} uses {{ `{{ $value | humanizePercentage }}` }} of maxmemory. At 100% it refuses writes: raise redis.master.resources.limits.memory, or find the growing keys (gocache_tag_namespace:* sets are the usual cause).'
+
+        - alert: RedisMemoryCritical
+          expr: 'redis_memory_used_bytes{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"} / (redis_memory_max_bytes{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"} > 0) > 0.9'
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Redis memory is above 90% of maxmemory'
+            description: 'Redis on {{ `{{ $labels.instance }}` }} uses {{ `{{ $value | humanizePercentage }}` }} of maxmemory and will soon refuse writes.'
+
+        # The OOM error series only appears with the first refused write, which
+        # increase() cannot see (it needs two samples), so a newly appeared
+        # series counts too.
+        - alert: RedisRejectingWrites
+          expr: 'increase(redis_errors_total{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}", err="OOM"}[5m]) > 0 or (redis_errors_total{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}", err="OOM"} unless redis_errors_total{job="{{ include "nudgebee.redis.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}", err="OOM"} offset 5m) > 0'
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Redis is full and refusing writes'
+            description: 'Redis on {{ `{{ $labels.instance }}` }} hit maxmemory and is failing writes with OOM errors. Locks, dedupe markers, rate limits and sessions cannot be written until memory is freed or the limit is raised.'
 rabbitmq:
   enabled: true
   fullnameOverride: rabbitmq
@@ -601,10 +708,17 @@ services-server:
     TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb2'
     POPEYE_IMAGE: 'ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.2'
     KUBE_BENCH_IMAGE: 'ghcr.io/nudgebee/kube-bench:v0.16.0-nb2'
+    LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
 k8s-collector:
   fullnameOverride: k8s-collector
 relay-server:
   fullnameOverride: relay-server
+  env:
+    RELAY_WORKSPACE_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
+    # Set to 'true' only if this cluster's network blocks the agent's websocket.
+    # The relay then calls the agent over HTTP at the address the agent reports,
+    # with no address checks, so leave it off otherwise.
+    # RELAY_AGENT_HTTP_FALLBACK: 'false'
 app:
   fullnameOverride: app
   replicaCount: 1
@@ -658,6 +772,7 @@ llm-server:
   env:
     LLM_SERVER_AGENT_CODEAGENT_IMAGE: 'ghcr.io/nudgebee/code-analysis-agent:latest'
     LLM_SERVER_AGENT_CODEAGENT_IMAGE_PULL_SECRET: ''
+    LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
 rag-server:
   enabled: true
   fullnameOverride: rag-server
@@ -805,6 +920,11 @@ temporal:
     # change one, change the other. The tier overlays in values-medium/large.yaml
     # carry their own GOMEMLIMIT for the same reason.
     #
+    # PGAPPNAME names each service's Postgres connections in pg_stat_activity
+    # (temporal-history, ...) so connection use can be attributed. Helm replaces
+    # a list rather than merging it, so the tier overlays repeat it too; a
+    # service list without it connects unnamed.
+    #
     # history's request is 1.5Gi, not 1Gi: a small install (oss) averages 1199Mi,
     # which a 1Gi request does not cover.
     #
@@ -831,6 +951,8 @@ temporal:
       additionalEnv:
         - name: GOMEMLIMIT
           value: '450MiB'
+        - name: PGAPPNAME
+          value: 'temporal-frontend'
     matching:
       resources:
         limits: { cpu: 500m, memory: 500Mi }
@@ -838,6 +960,8 @@ temporal:
       additionalEnv:
         - name: GOMEMLIMIT
           value: '450MiB'
+        - name: PGAPPNAME
+          value: 'temporal-matching'
     worker:
       resources:
         limits: { cpu: 500m, memory: 500Mi }
@@ -845,6 +969,8 @@ temporal:
       additionalEnv:
         - name: GOMEMLIMIT
           value: '450MiB'
+        - name: PGAPPNAME
+          value: 'temporal-worker'
     history:
       resources:
         limits: { cpu: 1000m, memory: 3Gi }
@@ -853,6 +979,8 @@ temporal:
         # 90% of the 3Gi limit above.
         - name: GOMEMLIMIT
           value: '2765MiB'
+        - name: PGAPPNAME
+          value: 'temporal-history'
     dynamicConfig:
       limit.customSearchAttributes.keyword:
         - value: 100
@@ -903,6 +1031,17 @@ temporal:
       # (temporalio/temporal#2104), so this is a safe no-op where the DBs already
       # exist (e.g. an existing deployment). manageSchema true lets the schema job
       # run setup-schema/update-schema (also idempotent) to migrate on every deploy.
+      #
+      # maxConns caps each pod's pool per store. Unset, Go's database/sql opens
+      # connections without limit: when Postgres slowed down, temporal-history
+      # grew from ~50 to 300-370 connections on dev (2026-11-03), hit
+      # max_connections and failed its own writes (`too many clients`), which
+      # stalled scheduler workflows. A capped pool queues instead. maxIdleConns
+      # matches maxConns so a busy pool reuses connections rather than churning
+      # them. Sized from dev's normal days: all temporal pods together peak at
+      # 36 (p95) / 43 (max) on the main store, mostly history, and 8 on
+      # visibility. frontend/matching/worker sit near 2 each, so the practical
+      # ceiling is history's 40 + 10, not 4 x 50.
       persistence:
         defaultStore: default
         visibilityStore: visibility
@@ -918,6 +1057,9 @@ temporal:
               existingSecret: 'nudgebee-temporal'
               createDatabase: true
               manageSchema: true
+              maxConns: 40
+              maxIdleConns: 40
+              maxConnLifetime: '1h'
           visibility:
             sql:
               pluginName: postgres12
@@ -928,9 +1070,17 @@ temporal:
               existingSecret: 'nudgebee-temporal'
               createDatabase: true
               manageSchema: true
+              maxConns: 10
+              maxIdleConns: 10
+              maxConnLifetime: '1h'
 workflow-server:
   enabled: true
   fullnameOverride: workflow-server
+  env:
+    LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
+    SCRIPT_EXECUTOR_NODE_IMAGE: 'node:22-alpine'
+    SCRIPT_EXECUTOR_POWERSHELL_IMAGE: 'mcr.microsoft.com/powershell:lts-alpine-3.17'
+    SCRIPT_EXECUTOR_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
 cost-server:
   enabled: true
   fullnameOverride: cost-server

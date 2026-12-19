@@ -2,10 +2,16 @@ package events
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"nudgebee/llm/common"
+	"nudgebee/llm/security"
 )
 
 // TestDigestMarshalsJsonbAsObjects guards the jsonb columns against being typed
@@ -36,4 +42,47 @@ func TestDigestMarshalsJsonbAsObjects(t *testing.T) {
 
 	_, ok = out["top_classes"].([]any)
 	assert.True(t, ok, "top_classes must marshal as an array, got %T", out["top_classes"])
+}
+
+// mockDigestMetastore serves the digest queries from sqlmock.
+func mockDigestMetastore(t *testing.T) sqlmock.Sqlmock {
+	t.Helper()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	common.RegisterDatabaseManagerHook(common.Metastore, func() (*common.DatabaseManager, error) {
+		return &common.DatabaseManager{Db: sqlx.NewDb(db, "postgres")}, nil
+	})
+	t.Cleanup(func() {
+		common.RegisterDatabaseManagerHook(common.Metastore, nil)
+		_ = db.Close()
+	})
+	return mock
+}
+
+// A playbook update or a remediation planning request is a COMPLETED
+// event_log_analysis row written whenever the work runs, often weeks after the
+// event. The digest counts analyses, so both the week scan and the event set
+// every counter starts from must leave those rows out, or a quiet week with
+// only bookkeeping in it would be digested and its events counted.
+func TestDigestLeavesOutBookkeepingAnalysisRows(t *testing.T) {
+	ctx := security.NewRequestContextForSuperAdmin()
+	stop := errors.New("stop")
+	const excluded = `ela.analysis_type NOT IN \('playbook_fold', 'remediation_planning'\)`
+
+	t.Run("pending weeks", func(t *testing.T) {
+		mock := mockDigestMetastore(t)
+		mock.ExpectQuery(`active AS \(.*JOIN event_log_analysis ela ON ela.recorded_at >= w.period_start AND ela.recorded_at < w.period_start \+ 7 AND ` + excluded).
+			WillReturnError(stop)
+		_, err := FindPendingDigestPeriods(ctx)
+		require.ErrorIs(t, err, stop)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+	t.Run("events of the week", func(t *testing.T) {
+		mock := mockDigestMetastore(t)
+		mock.ExpectQuery(`ana AS \(.*WHERE ca.tenant = \$1::uuid AND ela.recorded_at >= \$2 AND ela.recorded_at < \$3 AND ` + excluded + ` \)`).
+			WillReturnError(stop)
+		_, err := GetDigestMetrics(ctx, DigestPeriod{TenantID: "tenant-1"})
+		require.ErrorIs(t, err, stop)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

@@ -21,7 +21,9 @@ const ACCOUNTS = [
 
 // `account_ids: []` / `flow_sources: []` is the common real state — the hourly
 // cron pre-creates the default row that way, and both sides read it as "all".
-const mockLoad = (filter = { account_ids: [], flow_sources: [] }) => {
+// `switched_on_flow_sources` comes back resolved: with nothing saved, the
+// backend's defaults (AWS VPC flow logs on, Azure off).
+const mockLoad = (filter = { account_ids: [], flow_sources: [], switched_on_flow_sources: ['aws-vpc-flow'] }) => {
   apiKnowledgeGraph.getCloudAccounts.mockResolvedValue({ data: { data: { cloud_accounts: { rows: ACCOUNTS } } } });
   apiKnowledgeGraph.getTenantFilter.mockResolvedValue({ data: { data: { kg_get_tenant_filter: filter } } });
   apiKnowledgeGraph.upsertTenantFilter.mockResolvedValue({
@@ -62,7 +64,13 @@ it('warns which account loses its nodes, and confirms before saving', async () =
 
   await screen.findByText('Remove coverage from the Knowledge Graph?');
   fireEvent.click(screen.getByRole('button', { name: 'Remove and save' }));
-  await waitFor(() => expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({ accountIds: ['a2'], flowSources: [] }));
+  await waitFor(() =>
+    expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({
+      accountIds: ['a2'],
+      flowSources: [],
+      switchedOnFlowSources: ['aws-vpc-flow'],
+    })
+  );
 });
 
 it('abandons the removal when the confirm is cancelled', async () => {
@@ -94,7 +102,9 @@ it('saves straight through when coverage is only added', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   expect(screen.queryByText('Remove coverage from the Knowledge Graph?')).not.toBeInTheDocument();
   // Full selection collapses to [] so accounts added later stay covered.
-  await waitFor(() => expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({ accountIds: [], flowSources: [] }));
+  await waitFor(() =>
+    expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({ accountIds: [], flowSources: [], switchedOnFlowSources: [] })
+  );
 });
 
 it('does not claim a removal when every account is unticked, because empty means all', async () => {
@@ -109,7 +119,9 @@ it('does not claim a removal when every account is unticked, because empty means
   // No removals to confirm: the payload resolves back to full coverage.
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   expect(screen.queryByText('Remove coverage from the Knowledge Graph?')).not.toBeInTheDocument();
-  await waitFor(() => expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({ accountIds: [], flowSources: [] }));
+  await waitFor(() =>
+    expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({ accountIds: [], flowSources: [], switchedOnFlowSources: ['aws-vpc-flow'] })
+  );
 });
 
 it('stays silent when the settings fail to load, instead of warning about an unpopulated form', async () => {
@@ -135,4 +147,136 @@ it('re-ticks everything after an all-unticked save, because that is what was sto
   await waitFor(() => expect(screen.getByRole('checkbox', { name: /Prod AWS/ })).toBeChecked());
   expect(screen.getByRole('checkbox', { name: /Staging GCP/ })).toBeChecked();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+// #43285: a saved selection that predates the Cosmos source leaves it unticked,
+// so the tenant can see it is off and turn it on; an "all" selection ticks it.
+it('offers Azure Cosmos DB logs as a source, ticked only when the saved selection includes it', async () => {
+  mockLoad({ account_ids: [], flow_sources: ['ebpf', 'traces'] });
+  await renderTab();
+  expect(screen.getByRole('checkbox', { name: /Azure Cosmos DB logs/ })).not.toBeChecked();
+});
+
+it('ticks Azure Cosmos DB logs when every source is selected', async () => {
+  await renderTab();
+  expect(screen.getByRole('checkbox', { name: /Azure Cosmos DB logs/ })).toBeChecked();
+});
+
+// #43479: and for Azure PostgreSQL.
+it('offers Azure PostgreSQL logs, unticked for a saved selection that predates it', async () => {
+  mockLoad({ account_ids: [], flow_sources: ['ebpf', 'azure-mysql-dataplane'] });
+  await renderTab();
+  expect(screen.getByRole('checkbox', { name: /Azure PostgreSQL logs/ })).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: /Azure MySQL logs/ })).toBeChecked();
+});
+
+// #43478: and for Azure MySQL.
+it('offers Azure MySQL logs, unticked for a saved selection that predates it', async () => {
+  mockLoad({ account_ids: [], flow_sources: ['ebpf', 'azure-sql-dataplane'] });
+  await renderTab();
+  expect(screen.getByRole('checkbox', { name: /Azure MySQL logs/ })).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: /Azure SQL logs/ })).toBeChecked();
+});
+
+// #43477: and for Azure SQL.
+it('offers Azure SQL logs, unticked for a saved selection that predates it', async () => {
+  mockLoad({ account_ids: [], flow_sources: ['ebpf', 'azure-storage-dataplane'] });
+  await renderTab();
+  expect(screen.getByRole('checkbox', { name: /Azure SQL logs/ })).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: /Azure Storage logs/ })).toBeChecked();
+});
+
+// #43474: same rule for the Storage source.
+it('offers Azure Storage logs, unticked for a saved selection that predates it', async () => {
+  mockLoad({ account_ids: [], flow_sources: ['ebpf', 'azure-cosmos-dataplane'] });
+  await renderTab();
+  expect(screen.getByRole('checkbox', { name: /Azure Storage logs/ })).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: /Azure Cosmos DB logs/ })).toBeChecked();
+});
+
+it('shows the flow-log switches as the backend resolved them', async () => {
+  await renderTab();
+  expect(screen.getByRole('checkbox', { name: /AWS VPC flow logs/ })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: /Azure VNet flow logs/ })).not.toBeChecked();
+});
+
+it('switches Azure flow logs on without a removal warning', async () => {
+  await renderTab();
+  fireEvent.click(screen.getByRole('checkbox', { name: /Azure VNet flow logs/ }));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() =>
+    expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({
+      accountIds: [],
+      flowSources: [],
+      switchedOnFlowSources: ['aws-vpc-flow', 'azure-vnet-flow'],
+    })
+  );
+});
+
+// Unlike the coverage lists, no ticked flow-log box means "none": switching AWS
+// off drops its edges on save, so it gets the same warning and confirm.
+it('warns and confirms before switching AWS flow logs off', async () => {
+  await renderTab();
+  fireEvent.click(screen.getByRole('checkbox', { name: /AWS VPC flow logs/ }));
+  expect(screen.getByRole('alert')).toHaveTextContent('1 flow source (AWS VPC flow logs) loses every edge it created');
+  expect(screen.getByRole('alert')).not.toHaveTextContent(/means .all./);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(apiKnowledgeGraph.upsertTenantFilter).not.toHaveBeenCalled();
+  await screen.findByText('Remove coverage from the Knowledge Graph?');
+  fireEvent.click(screen.getByRole('button', { name: 'Remove and save' }));
+  await waitFor(() =>
+    expect(apiKnowledgeGraph.upsertTenantFilter).toHaveBeenCalledWith({ accountIds: [], flowSources: [], switchedOnFlowSources: [] })
+  );
+});
+
+// #43881: queryGraphQL resolves (it does not throw) on an HTTP 500 or a network
+// failure, with no `errors` array and no payload. Read as "nothing saved", that
+// ticked every box over the tenant's real filter with Save enabled.
+describe('when a read fails without an errors array', () => {
+  const HTTP_500 = { data: '', status: 500 };
+  const NETWORK_FAILURE = {};
+
+  it.each([
+    ['the saved filter answers HTTP 500', 'getTenantFilter', HTTP_500],
+    ['the saved filter read hits a network failure', 'getTenantFilter', NETWORK_FAILURE],
+    ['the accounts read answers HTTP 500', 'getCloudAccounts', HTTP_500],
+  ])('%s: shows the load error, ticks nothing and cannot save', async (_, read, failedResponse) => {
+    mockLoad({ account_ids: ['a1'], flow_sources: ['ebpf'], switched_on_flow_sources: ['aws-vpc-flow'] });
+    apiKnowledgeGraph[read].mockResolvedValueOnce(failedResponse);
+    render(<KGCoverageTab open onClose={jest.fn()} onSaved={jest.fn()} />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load Knowledge Graph settings');
+    expect(screen.queryAllByRole('checkbox').filter((c) => c.checked)).toEqual([]);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(apiKnowledgeGraph.upsertTenantFilter).not.toHaveBeenCalled();
+  });
+
+  it('Retry shows the saved partial selection once the read succeeds', async () => {
+    mockLoad({ account_ids: ['a1'], flow_sources: ['ebpf'], switched_on_flow_sources: ['aws-vpc-flow'] });
+    apiKnowledgeGraph.getTenantFilter.mockResolvedValueOnce(HTTP_500);
+    render(<KGCoverageTab open onClose={jest.fn()} onSaved={jest.fn()} />);
+    await screen.findByRole('alert');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByRole('checkbox', { name: /Prod AWS/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Staging GCP/ })).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /eBPF/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Traces/ })).not.toBeChecked();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled();
+  });
+
+  it('a tenant with nothing saved still ticks every box', async () => {
+    mockLoad({ exists: false, account_ids: [], flow_sources: [], switched_on_flow_sources: ['aws-vpc-flow'] });
+    await renderTab();
+
+    expect(screen.getByRole('checkbox', { name: /Prod AWS/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Staging GCP/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /eBPF/ })).toBeChecked();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 });

@@ -351,6 +351,28 @@ func TestValidateWorkflow(t *testing.T) {
 		assert.NoError(t, model.ValidateWorkflow(wf))
 	})
 
+	t.Run("Event trigger - emitted lifecycle phases accepted", func(t *testing.T) {
+		for _, on := range []string{"", "event.created", "investigation.completed", "investigation.failed"} {
+			wf := eventWorkflow(map[string]any{"event_type": "alert", "on": on})
+			assert.NoError(t, model.ValidateWorkflow(wf), on)
+		}
+	})
+
+	t.Run("Event trigger - phases api-server never emits rejected", func(t *testing.T) {
+		for _, on := range []string{"event.triaged", "event.updated", "event.resolved", "event.closed", "investigation.waiting", "investigation.enqueued"} {
+			wf := eventWorkflow(map[string]any{"event_type": "alert", "on": on})
+			if err := model.ValidateWorkflow(wf); assert.Error(t, err, on) {
+				assert.Contains(t, err.Error(), "on_phase_not_emitted", on)
+			}
+		}
+	})
+
+	t.Run("Event trigger - unknown lifecycle phase rejected", func(t *testing.T) {
+		err := model.ValidateWorkflow(eventWorkflow(map[string]any{"event_type": "alert", "on": "event.bogus"}))
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "on_invalid_phase")
+	})
+
 	t.Run("Event trigger - no event_type and no filter rejected", func(t *testing.T) {
 		wf := eventWorkflow(map[string]any{})
 		err := model.ValidateWorkflow(wf)
@@ -405,6 +427,25 @@ func TestValidateWorkflow(t *testing.T) {
 		err := model.ValidateWorkflow(wf)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "filter_invalid_syntax")
+	})
+
+	// #43832: a filter with no template tags renders as itself, so it never matches.
+	t.Run("Event trigger - filter without template tags rejected", func(t *testing.T) {
+		wf := eventWorkflow(map[string]any{"filter": `event.event_type == "ConfigurationChange/KubernetesResource/Change"`})
+		err := model.ValidateWorkflow(wf)
+		if !assert.Error(t, err) {
+			return
+		}
+		assert.Contains(t, err.Error(), "filter_invalid_syntax")
+		var ve validator.ValidationErrors
+		if assert.ErrorAs(t, err, &ve) {
+			assert.Equal(t, `Event trigger filter: Filter expression should use template syntax like {{ event.property == "value" }}`, ve[0].Param())
+		}
+	})
+
+	t.Run("Event trigger - templated filter accepted", func(t *testing.T) {
+		wf := eventWorkflow(map[string]any{"filter": `{{ event.event_type == "ConfigurationChange/KubernetesResource/Change" }}`})
+		assert.NoError(t, model.ValidateWorkflow(wf))
 	})
 
 	t.Run("Event trigger - accounts list accepted", func(t *testing.T) {

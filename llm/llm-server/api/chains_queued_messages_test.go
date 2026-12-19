@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -28,6 +29,7 @@ type mockQueuedMessageDao struct {
 	updatedMessages     map[string]string
 	conversationStatus  map[string]core.ConversationStatus
 	terminateCalledWith []string
+	metadata            map[string]map[string]any
 }
 
 func newMockQueuedMessageDao() *mockQueuedMessageDao {
@@ -38,7 +40,13 @@ func newMockQueuedMessageDao() *mockQueuedMessageDao {
 		updatedMessages:     make(map[string]string),
 		conversationStatus:  make(map[string]core.ConversationStatus),
 		terminateCalledWith: make([]string, 0),
+		metadata:            make(map[string]map[string]any),
 	}
+}
+
+func (m *mockQueuedMessageDao) UpdateConversationMessageMetadata(id string, metadata map[string]any) error {
+	m.metadata[id] = metadata
+	return nil
 }
 
 func (m *mockQueuedMessageDao) SaveConversationMessage(
@@ -464,4 +472,90 @@ func TestQueueAdmits(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// Only a person's own message is a user chat message: an automation's request, the system user's, an answer to a
+// follow-up or an approval, a dismissal and a pick of one of an alert's fixes are not.
+func TestUserChatMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		request ConversationApiRequest
+		want    bool
+	}{
+		{"a person's message", ConversationApiRequest{Query: "why did checkout restart?", UserId: "u1"}, true},
+		{"a person's message from a chat channel", ConversationApiRequest{Query: "it is the database", UserId: "u1", Source: core.ConversationSourceInstantNotification}, true},
+		{"an answer to a follow-up or an approval", ConversationApiRequest{Query: "yes", UserId: "u1", AgentId: uuid.NewString()}, false},
+		{"a dismissal", ConversationApiRequest{Resolution: "dismiss", UserId: "u1"}, false},
+		{"a pick of a fix", ConversationApiRequest{Query: "Use this fix", UserId: "u1", RemediationPick: &remediationPickRequest{Option: 1, Kind: "run"}}, false},
+		{"an automation's request", ConversationApiRequest{Query: "summarise", UserId: "u1", Source: core.ConversationSourceAutomation}, false},
+		{"the system user", ConversationApiRequest{Query: "summarise", UserId: security.GetSystemUserId()}, false},
+		{"no user", ConversationApiRequest{Query: "summarise"}, false},
+	} {
+		assert.Equal(t, tc.want, userChatMessage(tc.request), tc.name)
+	}
+}
+
+// A person's queued message is marked on its QUEUED row, which the dispatch later runs as it is; any other queued
+// message is not.
+func TestQueueConversationMessage_MarksAPersonsMessage(t *testing.T) {
+	mockDao := newMockQueuedMessageDao()
+	original := core.PeekConversationDao()
+	t.Cleanup(func() { core.SetConversationDao(original) })
+	core.SetConversationDao(mockDao)
+	conversation := core.Conversation{ID: uuid.New(), AccountID: uuid.New(), Status: core.ConversationStatusInProgress}
+	request := func(userChat bool) *ConversationApiRequest {
+		return &ConversationApiRequest{Query: "and the database?", UserId: uuid.NewString(), AccountId: conversation.AccountID.String(), userChat: userChat}
+	}
+
+	personsID, err := queueConversationMessage(conversation, request(true), "")
+	require.NoError(t, err)
+	_, err = queueConversationMessage(conversation, request(false), "")
+	require.NoError(t, err)
+
+	require.Len(t, mockDao.savedMessages, 2)
+	assert.Equal(t, map[string]map[string]any{personsID.String(): {"origin": core.MessageOriginUserChat}}, mockDao.metadata)
+}
+
+// queueingChatDao serves /chat on a conversation whose turn is still running, so a new message waits in the queue.
+type queueingChatDao struct {
+	core.IConversationDao
+	conversation core.Conversation
+	queued       []string
+	metadata     map[string]map[string]any
+}
+
+func (d *queueingChatDao) GetConversation(string) (core.Conversation, error) {
+	return d.conversation, nil
+}
+
+func (d *queueingChatDao) SaveConversationMessage(id, _, _, _ string, _ core.MessageRole, _ core.MessageType, _, _, _ string, _ uuid.UUID, _ any, _, _, _ string, status core.ConversationStatus) (uuid.UUID, error) {
+	if status != core.ConversationStatusQueued {
+		return uuid.Nil, fmt.Errorf("unexpected %s message", status)
+	}
+	d.queued = append(d.queued, id)
+	return uuid.Parse(id)
+}
+
+func (d *queueingChatDao) UpdateConversationMessageMetadata(id string, metadata map[string]any) error {
+	d.metadata[id] = metadata
+	return nil
+}
+
+// A person's message sent to /chat while the alert's conversation is busy is queued with the mark on its row.
+func TestChat_QueuedPersonMessageIsMarked(t *testing.T) {
+	r, _ := visibilityServer(t, false)
+	config.Config.QueuedMessagesEnabled = true
+	dao := &queueingChatDao{
+		conversation: core.Conversation{ID: uuid.New(), AccountID: uuid.MustParse(authzAcctA), SessionID: "event-fp-1", Status: core.ConversationStatusInProgress},
+		metadata:     map[string]map[string]any{},
+	}
+	core.SetConversationDao(dao)
+
+	w := visibilityPost(t, r, "/v1/completions/chat", "account_admin_a", map[string]any{
+		"account_id": authzAcctA, "conversation_id": dao.conversation.ID.String(), "query": "is the database the cause?",
+	})
+
+	require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+	require.Len(t, dao.queued, 1)
+	assert.Equal(t, map[string]map[string]any{dao.queued[0]: {"origin": core.MessageOriginUserChat}}, dao.metadata)
 }

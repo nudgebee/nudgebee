@@ -481,6 +481,11 @@ const ToolApprovalsAdminTab: React.FC = () => {
           <Typography variant='body2' color='text.secondary'>
             Skip interactive confirmation only when the selected tool, account, command, and arguments match. Access checks still apply.
           </Typography>
+          {!canWrite && (
+            <Typography variant='body2' color='text.secondary'>
+              Only a tenant admin can add or change rules.
+            </Typography>
+          )}
         </Box>
         <Button tone='primary' onClick={() => openEditor()} disabled={!canWrite}>
           Add rule
@@ -604,8 +609,9 @@ const ToolApprovalsAdminTab: React.FC = () => {
               instructionText={
                 <>
                   Lists only tools that ask for approval, since a rule skips that ask: built-in tools that can change something (decided per call),
-                  MCP tools marked as needing approval, and custom tools that are not read-only. Other MCP tools run without asking, so they are not
-                  listed{unmarkedMcp.length > 0 ? ` (none marked yet in ${unmarkedMcp.join(', ')})` : ''}. Mark MCP tools in{' '}
+                  MCP tools marked as needing approval, and custom tools that are not read-only. Other MCP tools are not listed
+                  {unmarkedMcp.length > 0 ? ` (none marked yet in ${unmarkedMcp.join(', ')})` : ''}: they run without asking, or ask because their
+                  server doesn&apos;t mark them read-only; to skip that ask with a rule, mark the tool first. Mark MCP tools in{' '}
                   <Link href='/user-management#ai-tools/tools-mcp' openInNew>
                     AI &amp; Tools → Tools &amp; MCP → MCP Servers
                   </Link>

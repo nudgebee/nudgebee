@@ -44,6 +44,47 @@ type ObservabilityLogResponse struct {
 	// widened a narrow one, or defaulted or reset a missing or inverted one.
 	// Empty when the read ran over the window asked for.
 	WindowNote string `json:"window_note,omitempty"`
+
+	// Mode is LogResultModeCount when the backend answered a count-mode request
+	// (QueryBuilder.Count) with counts instead of lines; empty for a line read. The
+	// fields below are set only for a count, and Logs is then empty without meaning
+	// that nothing matched.
+	Mode string `json:"mode,omitempty"`
+	// Total is the exact number of matching lines in the window counted.
+	Total         *int64 `json:"total,omitempty"`
+	TotalRelation string `json:"total_relation,omitempty"`
+	// Series has one entry per group, largest first: one value per bucket with an
+	// interval, otherwise a single value.
+	Series []ObservabilityMetricsQuerySeries `json:"series,omitempty"`
+	// SeriesNote says how the count differs from the one asked for (a widened
+	// interval, a group list the backend could not finish).
+	SeriesNote string `json:"series_note,omitempty"`
+	// Truncated is set when groups were left out of Series.
+	Truncated bool                          `json:"truncated,omitempty"`
+	Count     *ObservabilityLogCountDetails `json:"count,omitempty"`
+}
+
+// LogResultModeCount is services-server's `mode` for an answer that holds counts.
+const LogResultModeCount = "count"
+
+// ObservabilityLogCountDetails mirrors services-server's observability.LogCountDetails:
+// what only a count-mode answer knows.
+type ObservabilityLogCountDetails struct {
+	// Ungrouped counts matching lines with no value for a group_by field: in Total,
+	// in no series.
+	Ungrouped int64 `json:"ungrouped"`
+	// GroupsTotal is how many groups matched and GroupsOmitted how many the group
+	// limit left out. When Complete is false the backend could not list every group,
+	// and GroupsTotal is a lower bound.
+	GroupsTotal   int  `json:"groups_total"`
+	GroupsOmitted int  `json:"groups_omitted"`
+	Complete      bool `json:"complete"`
+	// Interval is the bucket size used; empty without one.
+	Interval string `json:"interval,omitempty"`
+	// StartTime and EndTime (unix ms) are the window actually counted; with an
+	// interval, the window asked for widened to whole buckets.
+	StartTime int64 `json:"start_time"`
+	EndTime   int64 `json:"end_time"`
 }
 
 // ObservabilityLogCoverage says a log read returned as many lines as its

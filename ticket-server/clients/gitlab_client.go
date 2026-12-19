@@ -2,6 +2,7 @@ package clients
 
 import (
 	"fmt"
+	"nudgebee/tickets-server/common"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go"
 )
@@ -12,7 +13,7 @@ import (
 func CreateGitLabClient(token, baseURL string) (*gitlab.Client, error) {
 	if baseURL == "" {
 		// Default to gitlab.com
-		client, err := gitlab.NewClient(token)
+		client, err := gitlab.NewClient(token, gitlab.WithHTTPClient(common.HttpClient()))
 		if err != nil {
 			return nil, fmt.Errorf("failed to create GitLab client: %w", err)
 		}
@@ -20,7 +21,7 @@ func CreateGitLabClient(token, baseURL string) (*gitlab.Client, error) {
 	}
 
 	// Self-hosted GitLab instance
-	client, err := gitlab.NewClient(token, gitlab.WithBaseURL(baseURL))
+	client, err := gitlab.NewClient(token, gitlab.WithBaseURL(baseURL), gitlab.WithHTTPClient(common.HttpClient()))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create GitLab client with base URL %s: %w", baseURL, err)
 	}

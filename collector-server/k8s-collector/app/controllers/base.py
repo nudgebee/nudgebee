@@ -1,16 +1,10 @@
-import functools
 import logging
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 
-from tornado.ioloop import IOLoop
-
 from db import database
 from utils.datetime_utils import utc_now
-
-tp_executor = ThreadPoolExecutor(30)
 
 # How long a cached agent credential stays usable. This is a revocation window,
 # not just a performance knob: agent credentials are rotated and agents deleted
@@ -82,37 +76,6 @@ class BaseController(object):
                     (new_date, account_id),
                 )
             conn.commit()
-
-
-class BaseAsyncControllerWrapper(object):
-    """
-    Used to wrap sync controller methods to return futures
-    """
-
-    def __init__(self, config_cl=None):
-        self.config_cl = config_cl
-        self.executor = tp_executor
-        self._controller = None
-        self.io_loop = IOLoop.current()
-
-    @property
-    def controller(self):
-        if not self._controller:
-            self._controller = self._get_controller_class()(self.config_cl)
-        return self._controller
-
-    def _get_controller_class(self):
-        raise NotImplementedError
-
-    def get_awaitable(self, meth_name, *args, **kwargs):
-        method = getattr(self.controller, meth_name)
-        return self.io_loop.run_in_executor(self.executor, functools.partial(method, *args, **kwargs))
-
-    def __getattr__(self, name):
-        def _missing(*args, **kwargs):
-            return self.get_awaitable(name, *args, **kwargs)
-
-        return _missing
 
 
 class CredCache:

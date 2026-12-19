@@ -198,5 +198,26 @@ func GetSecurityContext(request GetSecurityContextRequest) (GetSecurityContextRe
 
 	return GetSecurityContextResponse{
 		Context: securityContext,
+		Session: buildSessionContext(request.TenantId, securityContext),
 	}, nil
+}
+
+// buildSessionContext projects a resolved SecurityContext into the payload the
+// Next.js session needs. Everything but CustomRolesEnabled comes off the
+// context NewSecurityContext already resolved (and cached for 30 min), so this
+// endpoint stays the single source of truth and the single cache. The
+// CUSTOM_ROLES flag is not on the context, so it is read here: one indexed
+// feature_flag lookup per call.
+func buildSessionContext(tenantId string, sc *security.SecurityContext) *SessionContext {
+	return &SessionContext{
+		Roles:                        sc.GetRoles(),
+		AccountIds:                   sc.ScopedEntityIdsForRole(security.AUTH_ACCOUNT_ADMIN_ROLE),
+		ReadOnlyAccountIds:           sc.ScopedEntityIdsForRole(security.AUTH_ACCOUNT_READ_ADMIN_ROLE),
+		NamespacedAccountIds:         sc.ScopedEntityIdsForRole(security.AUTH_K8S_NAMESPACE_ADMIN_ROLE),
+		NamespacedReadOnlyAccountIds: sc.ScopedEntityIdsForRole(security.AUTH_K8S_NAMESPACE_READ_ADMIN_ROLE),
+		K8sNamespaces:                sc.GetK8sNamespaces(),
+		Permissions:                  sc.SessionPermissionKeys(),
+		CustomRolesEnabled:           security.CustomRolesEnabled(tenantId),
+		BoundGrants:                  sc.GetScopedPermissionsByAccount(),
+	}
 }

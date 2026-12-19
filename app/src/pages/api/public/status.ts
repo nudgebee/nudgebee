@@ -97,7 +97,7 @@ interface ComponentDef {
 const COMPONENTS: ComponentDef[] = [
   { id: 'api', name: 'API', probes: [{ kind: 'http', name: 'API', envVar: 'SERVICE_API_SERVER_URL', path: '/health' }] },
   { id: 'ingest', name: 'Data Ingest', probes: [{ kind: 'http', name: 'Data Ingest', envVar: 'RELAY_SERVER_ENDPOINT', path: '/status' }] },
-  { id: 'ai', name: 'Nubi AI', probes: [{ kind: 'http', name: 'Nubi AI', envVar: 'LLM_SERVER_URL', path: '/health' }] },
+  { id: 'ai', name: 'AI Assistant', probes: [{ kind: 'http', name: 'AI Assistant', envVar: 'LLM_SERVER_URL', path: '/health' }] },
   {
     id: 'automation',
     name: 'Automation',

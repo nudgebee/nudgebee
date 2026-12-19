@@ -24,6 +24,9 @@ import (
 //     organisation KB is an integration's (#40605);
 //   - never while the organisation KB itself is switched off.
 //
+// Alert playbook rows (kb_type alert_playbook) are left out by both queries
+// before the rule runs: they are never visible and never shadow a name.
+//
 // Account-owned KBs are untouched: reads keep their kb.account_id = $1 clause
 // and add the organisation ids only when there are some.
 
@@ -181,10 +184,12 @@ func loadOrgKBVisibilityRows(ctx context.Context, accountId string) []kbVisibili
 		LEFT JOIN integrations i ON i.id = kb.integration_id
 		LEFT JOIN llm_kb_account_overrides o ON o.kb_id = kb.id AND o.account_id = $1
 		WHERE kb.status != 'archived'
+		  AND kb.kb_type <> 'alert_playbook'
 		  AND (kb.integration_id IS NULL OR i.status = 'enabled')
 		  AND (kb.account_id IS NULL OR (kb.account_id = $1 AND kb.integration_id IS NULL))`, accountId)
 	// An integration's knowledge base is its organisation row (#40605); a
-	// per-account integration row is the old shape and is not loaded.
+	// per-account integration row is the old shape and is not loaded. An alert
+	// playbook row is not knowledge: it neither shows nor shadows anything.
 	if err != nil {
 		slog.Warn("kb: organisation visibility query failed", "error", err, "account_id", accountId)
 		return nil
@@ -195,20 +200,27 @@ func loadOrgKBVisibilityRows(ctx context.Context, accountId string) []kbVisibili
 // KBAccountScope returns the WHERE predicate that limits table alias `alias`
 // to the KBs accountId may read, plus the extra argument it needs. accountParam
 // is the placeholder number already bound to accountId; nextParam is the next
-// free one. With no visible organisation KBs the predicate is exactly
-// "<alias>.account_id = $accountParam" and no argument is added, so existing
-// queries are unchanged.
+// free one. With no visible organisation KBs the predicate is
+// "(<alias>.account_id = $accountParam AND <alias>.kb_type <> 'alert_playbook')"
+// and no argument is added.
+//
+// Alert playbook rows are internal state kept by event analysis, not knowledge
+// a person or an agent reads, so every account-scoped read leaves them out
+// here. The whole predicate is parenthesised so it is safe to AND or OR in.
 func KBAccountScope(alias string, accountParam, nextParam int, orgIDs []string) (string, []any) {
 	col := "account_id"
 	idCol := "id"
+	typeCol := "kb_type"
 	if alias != "" {
 		col = alias + ".account_id"
 		idCol = alias + ".id"
+		typeCol = alias + ".kb_type"
 	}
+	notPlaybook := typeCol + " <> 'alert_playbook'"
 	if len(orgIDs) == 0 {
-		return fmt.Sprintf("%s = $%d", col, accountParam), nil
+		return fmt.Sprintf("(%s = $%d AND %s)", col, accountParam, notPlaybook), nil
 	}
-	return fmt.Sprintf("(%s = $%d OR %s = ANY($%d::uuid[]))", col, accountParam, idCol, nextParam), []any{pq.Array(orgIDs)}
+	return fmt.Sprintf("((%s = $%d OR %s = ANY($%d::uuid[])) AND %s)", col, accountParam, idCol, nextParam, notPlaybook), []any{pq.Array(orgIDs)}
 }
 
 // KBMappingsJoin is the agent-mapping source for mapping-driven reads. A manual

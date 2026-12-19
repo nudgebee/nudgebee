@@ -21,6 +21,7 @@ import { snakeToTitleCase, toKebabCase } from 'src/utils/common';
 import { action } from 'src/utils/actionStyles';
 import apiTicketIntegrations from '@api1/tickets';
 import { getIntegrationDescription } from '@lib/integrationDescriptions';
+import RefreshButton from '@shared/buttons/RefreshButton';
 // Note: Test Connection has moved into the Add/Edit modal. To re-verify a
 // saved integration, open Edit and click Test Connection (the stored token is
 // rehydrated server-side when the field is left as the masked placeholder).
@@ -318,7 +319,7 @@ const TicketingIntegrationTile = ({ tool, displayName, cloudProvider, AccountMod
           </ListingLayout.Body>
         ) : (
           <>
-            <ListingLayout.Toolbar>
+            <ListingLayout.Toolbar actions={<RefreshButton id={`${tool}-integrations-refresh`} onRefresh={listConfigurations} loading={loading} />}>
               <FilterDropdown
                 id={`${tool}-status-filter`}
                 label='Status'

@@ -37,16 +37,30 @@ const (
 	accountFloorFailNote = "unable to verify account"
 )
 
-// accountIdKeys are compared lowercased with '_' removed: handlers decode JSON
-// and mapstructure case-insensitively, so ACCOUNT_ID and accountId reach the
-// same field as account_id.
-var accountIdKeys = map[string]bool{
-	"accountid": true, "cloudaccountid": true,
-	"accountids": true, "cloudaccountids": true,
-}
+// accountIdKeys are matched with '_' removed and under Unicode case folding
+// (strings.EqualFold), the folding encoding/json and mapstructure use to bind a
+// key to a field: ACCOUNT_ID, accountId and account_idſ (ſ folds to s) all
+// reach an account_id field, so all must be checked.
+var accountIdKeys = []string{"accountid", "cloudaccountid", "accountids", "cloudaccountids"}
 
 func isAccountIdKey(key string) bool {
-	return accountIdKeys[strings.ReplaceAll(strings.ToLower(key), "_", "")]
+	k := strings.ReplaceAll(key, "_", "")
+	return slices.ContainsFunc(accountIdKeys, func(want string) bool { return strings.EqualFold(k, want) })
+}
+
+// floorExemptActions are handlers whose entire job is to accept an
+// account_id that may legitimately belong to another tenant and answer
+// safely about it — the floor's "must belong to the request's tenant" rule
+// doesn't apply to them, it defeats them. Each exempted handler is
+// responsible for its own cross-tenant safety (see its own doc comment).
+var floorExemptActions = map[string]bool{
+	// CheckAccountTenantAccess (account/tenant_access.go): resolves which
+	// tenant owns account_id and whether the caller is a member of it, for
+	// the "this account belongs to tenant X" switch-tenant prompt. Already
+	// returns the same no-information response for "doesn't exist" and
+	// "belongs to a tenant you're not a member of" — safe to receive a
+	// foreign account_id, that's the point of the call.
+	"accounts_check_tenant_access": true,
 }
 
 func init() {
@@ -79,6 +93,12 @@ func AccountTenantFloor() gin.HandlerFunc {
 		if dec.Decode(&payload) != nil {
 			c.Next()
 			return
+		}
+		if action, _ := payload["action"].(map[string]any); action != nil {
+			if name, _ := action["name"].(string); floorExemptActions[name] {
+				c.Next()
+				return
+			}
 		}
 		sessionVars, _ := payload["session_variables"].(map[string]any)
 		tenantId := c.GetHeader("x-tenant-id")

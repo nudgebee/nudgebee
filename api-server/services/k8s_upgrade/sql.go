@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"nudgebee/services/audit"
+	"nudgebee/services/cloud"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 	"strings"
@@ -661,15 +663,13 @@ func RecordUpsertActivity(userID, tenantID, operation string, request TaskUpsert
 	return err
 }
 
-func RecordCommandExecution(ctx *security.RequestContext, tenantID string, request ExecuteCommandRequest, output string, success bool) error {
-	dbm, err := database.GetDatabaseManager(database.Metastore)
-	if err != nil {
-		return fmt.Errorf("failed to get database manager: %w", err)
-	}
-
-	userID := ctx.GetSecurityContext().GetUserId()
-
-	auditRecord := UpgradePlanAudit{
+// commandExecutionAudit builds the audit row for one executed command. The
+// command and its output are stored as text that every role able to view the
+// upgrade plan can read, so both pass through the audit value rules first: a
+// command can carry a password or token, and output such as `kubectl get -o
+// yaml` prints inline env values.
+func commandExecutionAudit(tenantID string, request ExecuteCommandRequest, output string, success bool, userID string) UpgradePlanAudit {
+	return UpgradePlanAudit{
 		TenantID:   tenantID,
 		AccountID:  request.AccountID,
 		PlanID:     request.PlanID,
@@ -677,11 +677,21 @@ func RecordCommandExecution(ctx *security.RequestContext, tenantID string, reque
 		TaskID:     request.TaskID,
 		Field:      "command",
 		Action:     "execute",
-		OldValue:   request.Command,
-		NewValue:   output,
+		OldValue:   audit.RedactText(request.Command),
+		NewValue:   audit.RedactText(output),
 		ActionedBy: userID,
 		Comment:    fmt.Sprintf("Success: %t", success),
 	}
+}
+
+func RecordCommandExecution(ctx *security.RequestContext, tenantID string, request ExecuteCommandRequest, output string, success bool) error {
+	dbm, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return fmt.Errorf("failed to get database manager: %w", err)
+	}
+
+	userID := ctx.GetSecurityContext().GetUserId()
+	auditRecord := commandExecutionAudit(tenantID, request, output, success, userID)
 
 	_, err = dbm.Db.NamedExec(`
 		INSERT INTO upgrade_plan_audit (
@@ -748,6 +758,16 @@ func updateStepStatusBasedOnRequiredTasks(ctx *security.RequestContext, stepID s
 	return nil
 }
 
+// cloudAccountWithheldAttr is set by getCloudAccountAttributes when the cluster
+// has a linked cloud account the caller may not read, so a check that needs it
+// can say why it skipped that part instead of looking like a pass.
+const (
+	cloudAccountWithheldAttr      = "cloud_account_withheld"
+	linkedCloudAccountNotReadable = "needs read access to the cluster's linked cloud account"
+	// linkedCloudAccountModule is the grant module that reads a cloud account.
+	linkedCloudAccountModule = "cloud"
+)
+
 func getCloudAccountAttributes(ctx *security.RequestContext, accountID string) (map[string]string, error) {
 	databaseManager, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
@@ -796,8 +816,14 @@ func getCloudAccountAttributes(ctx *security.RequestContext, accountID string) (
 	if accountNumber, exists := attributes["k8s_provider_account_number"]; exists && accountNumber != "" {
 		// account_number is not unique across tenants; pin the lookup to the
 		// tenant that owns the k8s account being checked.
-		cloudAccountQuery := `select id from cloud_accounts where account_number = $1
-			and tenant = (select tenant from cloud_accounts where id = $2::uuid)`
+		// Only an active account: a tenant can keep a disabled account for the
+		// same AWS account / GCP project / Azure subscription, and its row is
+		// usually the oldest, so without this the check would use it.
+		cloudAccountQuery := `select ca.id from cloud_accounts ca where ` + cloud.K8sProviderAccountMatchSQL("ca", "$1") + `
+			and ca.status = 'active'
+			and ca.tenant = (select tenant from cloud_accounts where id = $2::uuid)
+			order by ca.created_at
+			limit 1`
 
 		var cloudAccountID string
 		err := databaseManager.Db.QueryRowx(cloudAccountQuery, accountNumber, accountID).Scan(&cloudAccountID)
@@ -805,6 +831,19 @@ func getCloudAccountAttributes(ctx *security.RequestContext, accountID string) (
 			return nil, fmt.Errorf("failed to query cloud account ID for account_number %s: %w", accountNumber, err)
 		}
 
+		// The load-balancer and node-group checks run CLI commands with this
+		// account's credentials and read its inventory, so they get it only when
+		// the caller may read that cloud account too: a built-in role on it, or a
+		// cloud grant there (tenant-wide or bound to it). Not the action's own
+		// key (clusters:Read, upgrade:Execute), which is about the cluster: a
+		// tenant-wide upgrade grant must not reach every linked cloud account.
+		// Otherwise the checks report what they skipped.
+		if !ctx.GetSecurityContext().CanReadAccountData(cloudAccountID, linkedCloudAccountModule) {
+			ctx.GetLogger().Info("caller cannot read the cluster's cloud account; skipping its provider details",
+				"account_id", accountID, "cloud_account_id", cloudAccountID)
+			attributes[cloudAccountWithheldAttr] = "true"
+			return attributes, nil
+		}
 		attributes["cloud_account_id"] = cloudAccountID
 	}
 

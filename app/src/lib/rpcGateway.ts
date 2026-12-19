@@ -16,6 +16,7 @@ import { isSessionRevoked } from '@lib/sessionRevocation';
 import { loadActionInputSchema, loadRpcRoutes, type RpcRoute, type SchemaFieldInfo } from '@lib/rpcRoutes';
 import { elevateRoles } from '@lib/authHooks';
 import { pickDefaultRole } from '@lib/rolePriority';
+import { resolveSessionContext } from '@lib/sessionContext';
 import { stripSuperAdminRoles } from '@lib/superAdminRoles';
 import { isTokenScopeBlockedAction } from '@lib/permissionCatalog';
 import { actionHasProviderGrant } from '@lib/integrationProviderGrants';
@@ -108,6 +109,48 @@ export type AuthContext = {
   jwt: JWT;
 };
 
+// Thrown when the caller is authenticated but their grant set could not be
+// loaded from the api-server. MUST NOT be answered with 401: that signs the
+// user out, turning a transient api-server blip into a mass re-login. Its
+// `name` is AuthUnavailableError's (@lib/apiToken), which every gateway route
+// already answers with 503; the class exists only so identity-only callers
+// (@lib/sessionToken) can tell "grants unavailable" from "credential could not
+// be checked".
+export class AuthorizationUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AuthUnavailableError';
+  }
+}
+
+// Load the grant set for a cookie-flow caller and graft it onto the decoded
+// JWT, which no longer carries it (#34723). API-key callers skip this: their
+// session is minted by createBearerSession from the same resolveSessionContext
+// (#44141), and is cached for the key with it.
+async function attachSessionAuthorization(jwt: JWT): Promise<void> {
+  const userId = (jwt.id as string | undefined) || (jwt.sub as string | undefined);
+  const tenantId = (jwt.tenant as { id?: string } | undefined)?.id;
+  if (!userId || !tenantId) {
+    // No tenant on the token means there is no grant set to load; the role gate
+    // downstream rejects this as `no_tenant_role`.
+    jwt.roles = [];
+    jwt.permissions = [];
+    return;
+  }
+  try {
+    const ctx = await resolveSessionContext(userId, tenantId);
+    // Super admins reach tenants they hold no user_roles row in; their
+    // elevation is a token flag the api-server cannot see. Mirrors the session
+    // callback in [...nextauth].ts. With SUPER_ADMIN_ENABLED off such a token
+    // never gets here: readSessionToken refuses it (restrictSuperAdmin).
+    const elevated = !!(jwt.isSuperAdmin || jwt.isSuperAdminReadonly);
+    jwt.roles = ctx.roles.length === 0 && elevated ? ['tenant_admin_readonly'] : ctx.roles;
+    jwt.permissions = ctx.permissions;
+  } catch (err: any) {
+    throw new AuthorizationUnavailableError(err?.message ?? 'unable to resolve authorization payload');
+  }
+}
+
 export async function authenticateRequest(req: NextApiRequest): Promise<AuthContext | null> {
   let token: string | null = null;
   // Set on the PAT flow only: a PAT resolves straight to a session, so the
@@ -157,6 +200,7 @@ export async function authenticateRequest(req: NextApiRequest): Promise<AuthCont
     if (userId && wrapperIat !== undefined) {
       if (await isSessionRevoked(userId, null, wrapperIat)) return null;
     }
+    await attachSessionAuthorization(jwt);
   }
   return { token: token ?? '', jwt };
 }
@@ -269,7 +313,9 @@ const SCOPED_PERMISSION_PREFIX = 'scoped:';
 //     flags it `account_enforced: true`: its handler has been VERIFIED to check
 //     every account it reads or writes against the caller's grant
 //     (CanAccessAccount / CanReadAccountData / HasScopedPermission, runbook
-//     ResolveReadableAccounts). Every other custom-handler action fails closed,
+//     ResolveReadableAccounts), or `account_agnostic: true`: its handler reads
+//     and writes no account's data, so a grant bound to any account of the
+//     module reaches it. Every other custom-handler action fails closed,
 //     because the gateway cannot know which account it will operate on; the
 //     caller falls through to the built-in role check and is denied.
 //
@@ -278,7 +324,7 @@ const SCOPED_PERMISSION_PREFIX = 'scoped:';
 // backend's bound-grant table (TestAccountEnforcedActionsHaveABoundGrantCase pins
 // both). Removing a check without removing the flag silently widens a bound role
 // to tenant-wide.
-type GrantRoute = Pick<RpcRoute, 'permission' | 'handler'> & Partial<Pick<RpcRoute, 'accountEnforced'>>;
+type GrantRoute = Pick<RpcRoute, 'permission' | 'handler'> & Partial<Pick<RpcRoute, 'accountEnforced' | 'accountAgnostic'>>;
 
 export function actionHasCustomGrant(route: GrantRoute, permissions: string[]): boolean {
   const perm = route.permission;
@@ -288,7 +334,7 @@ export function actionHasCustomGrant(route: GrantRoute, permissions: string[]): 
   if (permissions.includes(perm) || (writeVariant !== null && permissions.includes(writeVariant))) {
     return true;
   }
-  if (!route.handler.endsWith('/rpc/query') && !route.accountEnforced) return false;
+  if (!route.handler.endsWith('/rpc/query') && !route.accountEnforced && !route.accountAgnostic) return false;
   return (
     permissions.includes(SCOPED_PERMISSION_PREFIX + perm) || (writeVariant !== null && permissions.includes(SCOPED_PERMISSION_PREFIX + writeVariant))
   );
@@ -541,7 +587,16 @@ export async function forwardAction(opts: ForwardOptions): Promise<ForwardResult
   }
 
   if (!upstream.ok) {
-    return { ok: false, error: { kind: 'upstream_error', method: opts.method, url: upstreamUrl, status: upstream.status, payload } };
+    return {
+      ok: false,
+      error: {
+        kind: 'upstream_error',
+        method: opts.method,
+        url: upstreamUrl,
+        status: upstream.status,
+        payload: sanitizeUpstreamErrorPayload(payload, opts.requestId),
+      },
+    };
   }
   return { ok: true, payload };
 }
@@ -845,6 +900,64 @@ export function bypassGraphQLAsServer(opts: {
 export function traceIdFromTraceparent(traceparent: string | undefined): string {
   const traceId = traceparent?.split('-')[1] ?? '';
   return /^[0-9a-f]{32}$/.test(traceId) ? traceId : '';
+}
+
+// Database-driver error signatures. A raw driver error (from any of the many
+// Go handlers that return err.Error() on a DB failure) leaks schema, SQL and
+// sometimes row data back to the browser. We redact a message to a generic one
+// ONLY when it carries one of these signatures, so ordinary validation
+// messages ("account_id is required") are left untouched.
+const DB_ERROR_SIGNATURES: RegExp[] = [
+  /\bpq:/i, // lib/pq, e.g. "pq: duplicate key value violates ..."
+  /\bpgx\b/i, // pgx driver
+  /\bSQLSTATE\b/i, // Postgres SQLSTATE codes
+  /\bsql:\s/i, // Go database/sql, e.g. "sql: no rows in result set"
+  /\bDB::Exception\b/, // ClickHouse
+  /\bCode:\s*\d+\b[\s\S]*\bException\b/, // ClickHouse "Code: 47. DB::Exception"
+  /\bduplicate key value violates\b/i,
+  /\bviolates (foreign key|unique|not-null|check) constraint\b/i,
+  /\b(relation|column|table) "[^"]+" does not exist\b/i,
+  /\bsyntax error at or near\b/i,
+];
+
+function looksLikeDbError(message: string): boolean {
+  return DB_ERROR_SIGNATURES.some((re) => re.test(message));
+}
+
+// sanitizeErrorMessage replaces a database-driver error with a generic message,
+// keeping the request ref so support can find the real detail in the logs. A
+// message with no driver signature is returned unchanged.
+export function sanitizeErrorMessage(message: string, ref?: string): string {
+  if (typeof message !== 'string' || !looksLikeDbError(message)) return message;
+  return ref ? `A database error occurred on the server (ref: ${ref}).` : 'A database error occurred on the server.';
+}
+
+function sanitizeErrorEnvelopeItem(item: unknown, ref?: string): unknown {
+  if (typeof item === 'string') return sanitizeErrorMessage(item, ref);
+  if (!item || typeof item !== 'object') return item;
+  const obj = item as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...obj };
+  if (typeof out.message === 'string') out.message = sanitizeErrorMessage(out.message, ref);
+  if (typeof out.error === 'string') out.error = sanitizeErrorMessage(out.error, ref);
+  if (Array.isArray(out.errors)) {
+    out.errors = out.errors.map((e) =>
+      e && typeof e === 'object' && typeof (e as { message?: unknown }).message === 'string'
+        ? { ...(e as object), message: sanitizeErrorMessage((e as { message: string }).message, ref) }
+        : e
+    );
+  }
+  return out;
+}
+
+// sanitizeUpstreamErrorPayload walks the error envelopes our Go services emit
+// (`{message}`, `{error}`, `{errors:[{message}]}`, `[{message}]`, or a bare
+// string) and redacts any database-driver detail. It is applied once, where
+// forwardAction captures an upstream error body, so every consumer — the
+// JSON-RPC `data.payload`, the GraphQL `extensions.upstream.body`, and the
+// message extractUpstreamErrorDetail pulls out — sees the redacted form.
+export function sanitizeUpstreamErrorPayload(payload: unknown, ref?: string): unknown {
+  if (Array.isArray(payload)) return payload.map((item) => sanitizeErrorEnvelopeItem(item, ref));
+  return sanitizeErrorEnvelopeItem(payload, ref);
 }
 
 function forwardErrorMessage(err: ForwardError): string {

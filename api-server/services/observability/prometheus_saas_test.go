@@ -282,6 +282,22 @@ func TestPrometheusSaas_FetchMetricLabelValues(t *testing.T) {
 	assert.Equal(t, `{__name__="up"}`, got.URL.Query().Get("match[]"))
 }
 
+// label_matchers scope the lookup with or without a metric.
+func TestPrometheusSaas_FetchMetricLabelValues_LabelMatchers(t *testing.T) {
+	recorder := newPrometheusSaasServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"success","data":["up"]}`))
+	})
+	matchers := []any{map[string]any{"label": "namespace", "operator": "_eq", "value": "demo"}}
+
+	_, err := (&PrometheusSaasMetricSource{}).FetchMetricLabelValues(testRequestContext(), FetchMetricsLabelValueRequest{
+		AccountId: "acc",
+		Label:     "__name__",
+		Request:   map[string]any{"label_matchers": matchers},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, `{namespace="demo"}`, recorder.first(t).URL.Query().Get("match[]"))
+}
+
 // The UI and the agent source send the metric as metric_name.
 func TestPrometheusSaas_FetchMetricLabelValues_MetricNameAndDefaultWindow(t *testing.T) {
 	recorder := newPrometheusSaasServer(t, func(w http.ResponseWriter, _ *http.Request) {

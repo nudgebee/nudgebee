@@ -129,8 +129,12 @@ def format_recommendation_label(rec: "Recommendation") -> str:
     return label
 
 
-def calculate_trend(current: int, previous: int) -> str:
-    """Calculate trend indicator for event counts"""
+def calculate_trend(current: int, previous: Optional[int]) -> str:
+    """Calculate trend indicator for event counts. previous is None when the
+    previous day's counts could not be loaded: no comparison is shown, rather
+    than one against zero."""
+    if previous is None:
+        return ""
     if previous == 0:
         return "(none yesterday)"
 
@@ -232,7 +236,7 @@ def add_highlights_blocks(
         count = current_events.get(event_type, 0)
         if count > 0:
             trend = calculate_trend(count, previous_events.get(event_type, 0))
-            event_texts.append(f"{label}: {count} {trend}")
+            event_texts.append(f"{label}: {count} {trend}".rstrip())
 
     if event_texts:
         blocks.append(create_section_block("• " + ", ".join(event_texts)))
@@ -336,9 +340,9 @@ def process_account_data_as_attachments(params: DailyRecapParams) -> List[Dict[s
         }
 
         previous_events = {
-            "app": previous_app_events.get(account_id, 0),
-            "node": previous_node_events.get(account_id, 0),
-            "pod": previous_pod_events.get(account_id, 0),
+            "app": previous_app_events.get(account_id, 0 if previous_data else None),
+            "node": previous_node_events.get(account_id, 0 if previous_data else None),
+            "pod": previous_pod_events.get(account_id, 0 if previous_data else None),
         }
 
         account_recommendations = recommendations_by_account.get(account_id, [])

@@ -236,7 +236,7 @@ const (
 type NBToolResponseReference struct {
 	Text        string `json:"text"`
 	Url         string `json:"url"`
-	Type        string `json:"type"` // "link", "file", "k8s_resource", "citation"
+	Type        string `json:"type"` // "link", "file", "k8s_resource", "citation", "step"
 	Query       string `json:"query"`
 	Description string `json:"description"`
 	// Snippet is the retrieved text this reference stands for. Description
@@ -249,6 +249,12 @@ type NBToolResponseReference struct {
 	// back from the saved reference along with Snippet.
 	Handle    string `json:"handle,omitempty"`
 	SourceUrl string `json:"source_url,omitempty"`
+	// KBID, DocumentID and Purpose identify a retrieved knowledge document well
+	// enough to read it again after the turn-scoped candidate handle that loaded it
+	// has expired. Set only for retrieved knowledge-base documents.
+	KBID       string `json:"kb_id,omitempty"`
+	DocumentID string `json:"document_id,omitempty"`
+	Purpose    string `json:"purpose,omitempty"`
 }
 
 type NBToolResponse struct {
@@ -455,6 +461,19 @@ func ResultCanChange(tool NBTool) bool {
 	return false
 }
 
+// ReadOnlySafety is implemented by tools that can tell, without a classifier,
+// that a call cannot change anything. Read-only modes refuse an undecided call
+// of such a tool unless it is safe.
+type ReadOnlySafety interface {
+	ReadOnlySafe(input string) bool
+}
+
+// ReadOnlyClassifier gives the prompt that judges a whole input, for a
+// read-only mode to classify an input the tool cannot vouch for.
+type ReadOnlyClassifier interface {
+	ReadOnlyClassifierPrompt() string
+}
+
 type ToolRequestInferencePrompt interface {
 	InferToolRequestTypePrompt(ctx *security.RequestContext, toolName, input string) (string, error)
 }
@@ -528,8 +547,8 @@ type ToolConfirmationExempt interface {
 
 // ToolConfirmationPrompt is an optional interface for write tools that can
 // express a pending action in operator terms. The confirmation card shows the
-// returned question instead of the default "Tool(x) is trying to <type>
-// cluster resources / Command - <raw input>" rendering — raw tool input is
+// returned question instead of the default "Allow this change? It will <type>
+// resources … / Command - <raw input>" rendering — raw tool input is
 // often just ids, which tells the approver nothing about the actual change.
 // Return "" to fall back to the default rendering.
 type ToolConfirmationPrompt interface {
@@ -540,6 +559,14 @@ type ToolConfirmationPrompt interface {
 // on the conversation's account (runbook-server refuses reads with no user).
 type ToolConfirmationPromptFor interface {
 	ConfirmationQuestionFor(accountId, userId, toolInput string) string
+}
+
+// ApprovalInputTool is an optional interface for a tool whose Call() resolves
+// its command from its own config rather than the LLM's call arguments (e.g.
+// a fixed Container Command). Tool Approval matching and the confirmation
+// card use ApprovalInput's result instead of the raw tool input when present.
+type ApprovalInputTool interface {
+	ApprovalInput(toolInput string) string
 }
 
 type ToolConfigSource string

@@ -65,4 +65,11 @@ describe('encodeSessionJWT', () => {
     // createBearerSession reads the roles back off the user object.
     expect(user.roles).toEqual(['tenant_usage']);
   });
+
+  it('adds no marker when told the roles came from the api-server (#44141)', async () => {
+    const user = { id: 'u1', tenant: { id: 't1' }, roles: ['super_admin'] };
+    await encodeSessionJWT(user, {}, 0, 0, { usageMarker: false });
+    expect(mockSignedClaims[0].allowed_roles).toEqual([]);
+    expect(user.roles).toEqual([]);
+  });
 });

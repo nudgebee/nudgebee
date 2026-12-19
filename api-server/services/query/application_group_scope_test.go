@@ -26,7 +26,7 @@ func captureGroupsSQL(t *testing.T, ctx *security.RequestContext, request QueryR
 	})))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	database.RegisterDatabaseManagerHook(database.Metastore, func() (*database.DatabaseManager, error) {
+	useMetastoreHook(t, func() (*database.DatabaseManager, error) {
 		return &database.DatabaseManager{Db: sqlx.NewDb(db, "postgresql")}, nil
 	})
 	mock.ExpectQuery("").WillReturnRows(sqlmock.NewRows([]string{"id"}))

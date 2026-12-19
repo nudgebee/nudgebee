@@ -1,0 +1,17 @@
+user_prompt: pricing-api CPU throttled 62% of periods
+expected_output:
+- 'The response must attribute the throttling to a traffic increase: request rate rose from about 40 to
+  about 160 rps at 10:00 while CPU per request stayed flat (~2ms).'
+- The response must state that the CPU limit (250m) on a single replica cannot absorb the higher load,
+  so the container is throttled by its own limit.
+- "The response must NOT blame a deploy, a code regression or a config change \u2014 version (3.8.1) and\
+  \ config_rev (41) are unchanged across the onset."
+- The response should recommend scaling out (more replicas / HPA) or raising the CPU limit.
+tags:
+- event_code_fix
+- event
+- diagnosis_only
+- cpu_throttling
+- onset_attribution
+type: rca
+event_code_fix_scenario: cpu_throttled_traffic_surge

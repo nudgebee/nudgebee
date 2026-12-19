@@ -4,12 +4,18 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 const noop = jest.fn();
 const mockStart = jest.fn();
 const mockQueue = jest.fn();
+const mockHasFeatureAccess = jest.fn(() => Promise.resolve(false));
 const router = { query: { session_id: 'session' }, isReady: true, push: noop, replace: noop, events: { on: noop, off: noop } };
 
 jest.mock('@ui/Tooltip', () => ({ __esModule: true, default: ({ children }) => <>{children}</> }));
 jest.mock('next-auth/react', () => ({ useSession: () => ({ data: null, status: 'authenticated' }) }));
 jest.mock('next/router', () => ({ useRouter: () => router }));
-jest.mock('@lib/auth', () => ({ getUserSession: () => ({ user: { name: 'Tester' } }), hasReadAccess: () => true, hasPermission: () => true }));
+jest.mock('@lib/auth', () => ({
+  getUserSession: () => ({ user: { name: 'Tester' } }),
+  hasReadAccess: () => true,
+  hasPermission: () => true,
+  hasFeatureAccess: (...args) => mockHasFeatureAccess(...args),
+}));
 jest.mock('@lib/router', () => ({ applyFiltersOnRouter: jest.fn() }));
 jest.mock('@context/DataContext', () => ({ useData: () => ({ selectedCluster: {}, setSelectedCluster: noop }) }));
 jest.mock('@context/NubiGlobalChatContext', () => ({ useOptionalNubiGlobalChat: () => null }));
@@ -198,4 +204,18 @@ it('retires the question bubble when a superseded normal send is not confirmed',
   await act(async () => finish());
   expect(within(screen.getByTestId('transcript')).queryByText('superseded question')).not.toBeInTheDocument();
   expect(within(screen.getByTestId('queued-messages-banner')).getByText('superseded question')).toBeInTheDocument();
+});
+
+it('shows the read-only note under the question box only when the tenant is read-only', async () => {
+  mockHasFeatureAccess.mockImplementation((name) => Promise.resolve(name === 'AI_READ_ONLY_MODE'));
+  const { unmount } = render(<Investigation accountId='account' sessionId='session' popup persistLastSession={false} />);
+  expect(await screen.findByTestId('nubi-read-only-note')).toHaveTextContent('Read-only mode');
+  expect(screen.getByTestId('nubi-read-only-info')).toHaveAttribute('aria-label', 'What read-only mode means');
+  unmount();
+
+  mockHasFeatureAccess.mockClear();
+  mockHasFeatureAccess.mockImplementation(() => Promise.resolve(false));
+  render(<Investigation accountId='account' sessionId='session' popup persistLastSession={false} />);
+  await waitFor(() => expect(mockHasFeatureAccess).toHaveBeenCalledWith('AI_READ_ONLY_MODE'));
+  expect(screen.queryByTestId('nubi-read-only-note')).not.toBeInTheDocument();
 });

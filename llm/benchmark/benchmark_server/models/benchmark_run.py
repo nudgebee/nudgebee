@@ -5,10 +5,12 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, relationship
@@ -33,9 +35,13 @@ class BenchmarkRun(Base):
 
     # LLM config
     tool_config = Column(String(64), nullable=True)
-    # Per-request log backend pin forwarded to the llm-server chat config
-    # (e.g. "k8s" forces kubectl logs). Persisted so rerun/restart honour it.
-    log_provider_override = Column(String(32), nullable=True)
+    # Per-request K8s orchestrator mode forwarded to the llm-server chat
+    # config (e.g. "native" selects the kubectl-first k8s_orchestrator_native
+    # variant). Persisted so rerun/restart honour it. Renamed from
+    # log_provider_override — the old field carried "k8s" to pin the log
+    # backend, superseded by the mode signal that now selects the whole
+    # orchestrator variant. See _apply_migrations for the DB rename.
+    k8s_orchestrator_mode = Column(String(32), nullable=True)
 
     # Which configured LLM slot every call in the run resolves through, as
     # {layer}:{scope}[:{name}] (env:global, db:<uuid>:tier:summary, ...). Pins
@@ -76,6 +82,26 @@ class BenchmarkRun(Base):
     # Structured data
     errors = Column(JSONB, default=list)
     report_json = Column(JSONB, nullable=True)
+
+    # Which server process is executing the run, and when it last said so.
+    # A run whose owner stopped heartbeating was orphaned by a restart and is
+    # resumed by another process (run_manager.resume_orphaned_runs).
+    owner_id = Column(String(128), nullable=True)
+    heartbeat_at = Column(DateTime, nullable=True)
+    auto_resume_count = Column(Integer, nullable=True, default=0)
+
+    # Caller-supplied key so a retried POST /run returns the existing run.
+    idempotency_key = Column(String(128), nullable=True)
+
+    __table_args__ = (
+        Index(
+            "uq_llm_benchmark_runs_tenant_idempotency",
+            "tenant_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
+    )
 
     # Relationship
     test_results = relationship(

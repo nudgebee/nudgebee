@@ -33,7 +33,7 @@ from rag.core.documents.loaders import (
     load_recommendations_json_docs,
 )
 from rag.core.documents.scraper import load_confluence_docs, load_nudgebee_docs, load_servicenow_kb
-from utils.config import Module
+from utils.config import Config, Module
 from utils.shared import release_lock
 
 router = APIRouter()
@@ -148,6 +148,43 @@ def _cleanup_temp_file(file_path: str) -> None:
             logger.error(f"Failed to delete temporary file {file_path}: {ex}")
 
 
+def _load_one_module(module_name: str, loader_func: Any, account_ids: Optional[List[str]], force: bool) -> bool:
+    """Run one module's loader, abandoning it if it outstays its welcome.
+
+    The loaders have no deadline of their own and the refresh holds the
+    all-modules lock until they all return, so a single hang left every later
+    refresh answering "already running" until the pod restarted. Abandoning the
+    thread lets the remaining modules load and the lock be released; it is a
+    daemon, so a hung loader dies with the process.
+    """
+    timeout = Config.load_module_timeout_seconds
+    failure: List[Exception] = []
+    done = threading.Event()
+    abandoned = threading.Event()
+
+    def run() -> None:
+        try:
+            loader_func(account_ids, force)
+            if abandoned.is_set():
+                logger.info(f"Abandoned {module_name} loader finished after all; its documents are loaded")
+        except Exception as e:
+            failure.append(e)
+            # Nobody reads `failure` once we have moved on, so say it here.
+            if abandoned.is_set():
+                logger.error(f"Abandoned {module_name} loader failed after all: {e}", exc_info=e)
+        finally:
+            done.set()
+
+    threading.Thread(target=run, name=f"load-{module_name}", daemon=True).start()
+    if not done.wait(timeout):
+        abandoned.set()
+        logger.error(f"Loading {module_name} documents is still running after {timeout}s; moving on without it")
+        return False
+    if failure:
+        raise failure[0]
+    return True
+
+
 def _load_all_docs(account_ids: Optional[List[str]], force: bool = False) -> None:
     """Load all documents with memory optimization and error handling."""
     module_loaders: List[tuple[str, Any]] = [
@@ -164,8 +201,8 @@ def _load_all_docs(account_ids: Optional[List[str]], force: bool = False) -> Non
     for module_name, loader_func in module_loaders:
         try:
             logger.info(f"Loading {module_name} documents...")
-            loader_func(account_ids, force)
-            logger.info(f"Completed loading {module_name} documents")
+            if _load_one_module(module_name, loader_func, account_ids, force):
+                logger.info(f"Completed loading {module_name} documents")
 
         except Exception as e:
             logger.exception(f"Error loading {module_name} documents: {e}")

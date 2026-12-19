@@ -25,7 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 # ---------------------------------------------------------------------------
-# Bypass the heavy `notifications_server/__init__.py` (which imports msal,
+# Bypass the heavy `notifications_server/__init__.py` (which imports
 # slack_bolt, and instantiates a Postgres engine on import). For these unit
 # tests we only need the ORM models and the rules service module, so we stub
 # the package root before the real submodules are imported.

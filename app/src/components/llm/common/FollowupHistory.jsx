@@ -48,8 +48,8 @@ const FollowupRow = ({ followup }) => {
   if (record.outcome === 'auto_approved') {
     kind = 'Approved by rule';
   }
-  // For an approval the command is what the user judged; the "Tool(x) is trying to…"
-  // preamble only repeats the tool name, so show it only when there is no command.
+  // For an approval the command is what the user judged; the card text above the
+  // "Command - " line is shown only when there is no command.
   const showQuestion = record.question && !(record.isApproval && record.command);
 
   return (

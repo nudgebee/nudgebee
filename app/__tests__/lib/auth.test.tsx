@@ -31,6 +31,7 @@ import {
   hasDefaultOnFeatureAccess,
 } from '@lib/auth';
 import { queryGraphQL } from '@lib/HttpService';
+import { hasCloudActionAccess } from '@components/cloudaccount/resourceActions';
 
 // Render withAuth(...) once to push `session` into the module-global userData.
 function applySession(data: any) {
@@ -176,8 +177,14 @@ describe('per-account grants (session.boundGrants)', () => {
   });
 
   it('ignores a bound grant on a module whose custom handlers are not verified', () => {
+    applySession({ roles: [], customRolesEnabled: true, permissions: ['scoped:kg:Read'], boundGrants: { 'acct-a': ['kg:Read'] } });
+    expect(hasGrantOnAccount('kg', 'Read', 'acct-a')).toBe(false);
+  });
+
+  it('honours a bound grant on a module whose custom handlers are verified', () => {
     applySession({ roles: [], customRolesEnabled: true, ...BOUND });
-    expect(hasGrantOnAccount('logs', 'Read', 'acct-a')).toBe(false);
+    expect(hasGrantOnAccount('logs', 'Read', 'acct-a')).toBe(true);
+    expect(hasGrantOnAccount('logs', 'Read', 'acct-b')).toBe(false);
   });
 
   it('counts a tenant-wide grant on every account, and nothing with the feature off', () => {
@@ -185,6 +192,14 @@ describe('per-account grants (session.boundGrants)', () => {
     expect(hasGrantOnAccount('metrics', 'Read', 'acct-b')).toBe(true);
     applySession({ roles: [], customRolesEnabled: false, ...BOUND });
     expect(hasGrantOnAccount('slo', 'Write', 'acct-a')).toBe(false);
+  });
+
+  it('opens the cloud resource action menus on a cloud:Execute grant bound to the account', () => {
+    applySession({ roles: [], customRolesEnabled: true, permissions: ['scoped:cloud:Execute'], boundGrants: { 'acct-a': ['cloud:Execute'] } });
+    expect(hasCloudActionAccess('acct-a')).toBe(true);
+    expect(hasCloudActionAccess('acct-b')).toBe(false);
+    applySession({ roles: [], customRolesEnabled: true, permissions: ['cloud:Execute'] });
+    expect(hasCloudActionAccess('acct-b')).toBe(true);
   });
 
   it('keeps the built-in role path of canOnAccount', () => {

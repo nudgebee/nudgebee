@@ -239,14 +239,10 @@ class DatadogMetricsService(MetricsService):
         mem_query = self._build_query("max", DD_MEMORY_METRIC, object.namespace, object.kind, object.name)
 
         # Fetch CPU and Memory in parallel
-        try:
-            cpu_data, mem_data = await asyncio.gather(
-                self._async_query_datadog(cpu_query, from_ts, to_ts),
-                self._async_query_datadog(mem_query, from_ts, to_ts),
-            )
-        except Exception as e:
-            logger.error(f"Datadog query failed for {object}: {e}")
-            return {key: {} for key in strategy.metrics}
+        cpu_data, mem_data = await asyncio.gather(
+            self._async_query_datadog(cpu_query, from_ts, to_ts),
+            self._async_query_datadog(mem_query, from_ts, to_ts),
+        )
 
         # Parse raw series grouped by container and pod
         cpu_by_container = self._parse_series_by_pod_container(cpu_data)

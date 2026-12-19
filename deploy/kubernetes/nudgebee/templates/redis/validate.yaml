@@ -1,7 +1,7 @@
 {{- /*
 Redis features the Bitnami subchart offered and this chart does not render.
 Fails on install AND upgrade: an operator who turned one of these on would
-otherwise lose it without a word (HA, TLS, metrics), which is worse than an
+otherwise lose it without a word (HA, TLS), which is worse than an
 upgrade that stops and says what to change. A default install sets none of them.
 */ -}}
 {{- if .Values.redis.enabled }}
@@ -15,9 +15,6 @@ upgrade that stops and says what to change. A default install sets none of them.
   {{- end }}
   {{- if (($r.tls | default (dict)).enabled) }}
     {{- $unsupported = append $unsupported "redis.tls.enabled" }}
-  {{- end }}
-  {{- if (($r.metrics | default (dict)).enabled) }}
-    {{- $unsupported = append $unsupported "redis.metrics.enabled" }}
   {{- end }}
   {{- if and $r.master.kind (ne (toString $r.master.kind) "StatefulSet") }}
     {{- $unsupported = append $unsupported (printf "redis.master.kind=%s" $r.master.kind) }}

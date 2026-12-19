@@ -164,6 +164,10 @@ type Resource struct {
 	Tags        map[string][]string `json:"tags" mapstructure:"tags"`
 	Meta        map[string]any      `json:"meta" mapstructure:"meta"`
 	CreatedAt   time.Time           `json:"created_at" mapstructure:"created_at" validate:"required"`
+	// RowId is the cloud_resourses row id when the resource was read from the
+	// inventory table; empty when it came from the provider's API. Not part of
+	// the evidence shown on the resource card.
+	RowId string `json:"-" mapstructure:"-"`
 }
 
 type QueryLogsRequest struct {

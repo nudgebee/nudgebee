@@ -62,6 +62,22 @@ var EdgeTypePriorities = map[core.RelationshipType]map[string]EdgeSourcePriority
 		"newrelic-apm":     EdgePriority7, // External APM source (NRQL Span aggregation)
 		"elastic-apm":      EdgePriority8, // External APM source (Elastic APM service_destination metrics + parent.id join)
 		"aws-vpc-flow":     EdgePriority9, // VPC Flow Logs: sees cloud-managed edges others miss, but coarsest (no L7/latency) — loses to any richer source that corroborates
+		"azure-vnet-flow":  EdgePriority9, // Azure VNet flow logs via Traffic Analytics: same coarseness as aws-vpc-flow
+		// Cosmos DB data-plane logs: IP-derived like the flow-log sources. It can
+		// share a node pair with azure-vnet-flow (a VM reaching Cosmos through a
+		// private endpoint); at equal priority the second merges in as a
+		// contributor, so neither loses data.
+		"azure-cosmos-dataplane": EdgePriority9,
+		// Storage request logs: the same evidence class as Cosmos. An app whose
+		// settings name the account also gets an app_config edge; on a pair
+		// with both, this observed edge wins and the config edge contributes.
+		"azure-storage-dataplane": EdgePriority9,
+		// Azure SQL auditing logs: the same evidence class as Cosmos and Storage.
+		"azure-sql-dataplane": EdgePriority9,
+		// MySQL flexible server audit logs: the same evidence class.
+		"azure-mysql-dataplane": EdgePriority9,
+		// PostgreSQL flexible server connection logs: the same evidence class.
+		"azure-postgres-dataplane": EdgePriority9,
 	},
 	core.RelationshipResolvesTo: {
 		"k8s":              EdgePriority1, // K8s DNS resolution
@@ -117,10 +133,11 @@ var EdgeTypePriorities = map[core.RelationshipType]map[string]EdgeSourcePriority
 		"datadog-apm":  EdgePriority6,
 		"newrelic-apm": EdgePriority7,
 	},
-	// CONNECTION_REJECTED is produced only by the VPC-flow source (the security
-	// view of blocked traffic). Sole producer, so priority is nominal.
+	// CONNECTION_REJECTED is produced only by the flow-log sources (the security
+	// view of blocked traffic), one per cloud, so priority is nominal.
 	core.RelationshipConnectionRejected: {
-		"aws-vpc-flow": EdgePriority1,
+		"aws-vpc-flow":    EdgePriority1,
+		"azure-vnet-flow": EdgePriority1,
 	},
 }
 

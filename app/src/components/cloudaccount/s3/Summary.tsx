@@ -35,7 +35,6 @@ const S3ClusterSummary = ({ s3Summary = {} }: any) => {
   // current top-level tab hash (e.g. `#s3`) and appends `/instances`.
   const handleNavigateToInstances = () => {
     const url = new URL(window.location.href);
-    url.searchParams.set('subtab', '2');
     const currentHash = url.hash.split('/')[0] || '';
     url.hash = currentHash.replace('#', '') + '/instances';
     router.push(url.toString());
@@ -77,7 +76,6 @@ const S3UtilizationAndHealth = ({ accountId, clusterSummary = {}, serviceName }:
 
   const handleOptimizeClick = () => {
     const url = new URL(window.location.href);
-    url.searchParams.set('subtab', '1');
     const currentHash = url.hash.split('/')[0] || '';
     url.hash = currentHash.replace('#', '') + '/optimize';
     router.push(url.toString());
