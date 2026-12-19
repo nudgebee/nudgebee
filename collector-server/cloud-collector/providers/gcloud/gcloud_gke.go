@@ -43,15 +43,19 @@ func (s *gkeService) GetResources(ctx providers.CloudProviderContext, account pr
 	}()
 	var resources []providers.Resource
 
-	// List all clusters in the project
-	// GKE clusters can be regional or zonal
-	parent := fmt.Sprintf("projects/%s/locations/%s", session.ProjectId, region)
-	if region == "" || region == "global" {
-		parent = fmt.Sprintf("projects/%s/locations/-", session.ProjectId)
-	}
-
+	// GKE clusters can be regional or zonal. ListClusters with a "locations/-"
+	// parent returns every cluster in the project in a single call, so the region
+	// argument is ignored (GKE is registered in globalGcloudServices, so the caller
+	// collapses it to a single pass — see ListResources).
+	//
+	// This also avoids passing a GCP multi-region location ID (e.g. "asia", "us",
+	// "nam5") to ListClusters. The sibling-service region fallback in StoreResources
+	// can seed such values from BigQuery/Storage/Firestore/Artifact Registry rows,
+	// and ListClusters only accepts a specific region/zone or "-" — a multi-region
+	// value fails with InvalidArgument ("Location \"asia\" does not exist"), which
+	// aborted the whole GKE sync and fired the Feature Sync Errors alert.
 	req := &containerpb.ListClustersRequest{
-		Parent: parent,
+		Parent: fmt.Sprintf("projects/%s/locations/-", session.ProjectId),
 	}
 
 	resp, err := client.ListClusters(ctx.GetContext(), req)
@@ -60,21 +64,6 @@ func (s *gkeService) GetResources(ctx providers.CloudProviderContext, account pr
 	}
 
 	for _, cluster := range resp.Clusters {
-		// Filter by region if specified
-		if region != "" && region != "global" {
-			// Extract region from location (zone format: us-central1-a, region format: us-central1)
-			clusterRegion := cluster.Location
-			if strings.Contains(cluster.Location, "-") {
-				parts := strings.Split(cluster.Location, "-")
-				if len(parts) >= 2 {
-					clusterRegion = strings.Join(parts[:2], "-")
-				}
-			}
-			if !strings.HasPrefix(clusterRegion, region) {
-				continue
-			}
-		}
-
 		resource := s.clusterToResource(cluster, session.ProjectId)
 		resources = append(resources, resource)
 	}

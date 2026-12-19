@@ -462,6 +462,9 @@ class CommonService:
                 IntegrationConfigValue.name == "is_default",
                 IntegrationConfigValue.value == "true",
             )
+            # Deterministic pick if the single-default invariant is ever violated,
+            # matching the async send-path resolver in message.py.
+            .order_by(IntegrationConfigValue.integration_id)
             .first()
         )
         return by_id.get(default_row.integration_id) if default_row else None
