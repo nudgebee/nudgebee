@@ -10,6 +10,10 @@ data:
     # Holds the schema Job until Postgres accepts connections. pg_isready needs no
     # password or database, so it works before the Temporal databases exist. Gives
     # up after 10 minutes and lets the Job run and report the error.
+    # Without a user, libpq looks one up in /etc/passwd. The image runs as a uid
+    # with no entry there, so pg_isready would answer "no attempt" without ever
+    # connecting. Any name works: pg_isready never logs in.
+    export PGUSER="${PGUSER:-postgres}"
     deadline=$(( $(date +%s) + 600 ))
     wait_for() {
       until pg_isready -q -t 5 -h "$1" -p "$2"; do
