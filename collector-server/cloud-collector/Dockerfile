@@ -66,7 +66,13 @@ USER 0
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
     && microdnf -y upgrade --refresh \
     && microdnf clean all && rm -rf /var/cache/yum /var/cache/dnf \
-    && /opt/azure-cli-venv/bin/python -m pip install --no-cache-dir "semver>=3.1.3,<4"
+    && /opt/azure-cli-venv/bin/python -m pip install --no-cache-dir "semver>=3.1.3,<4" \
+    && mkdir /tmp/az-build && export HOME=/tmp/az-build TMPDIR=/tmp/az-build \
+    && /opt/azure-cli-venv/bin/az extension add --upgrade --name costmanagement \
+    && /opt/azure-cli-venv/bin/az extension add --upgrade --name log-analytics --allow-preview true \
+    && /opt/azure-cli-venv/bin/az extension add --upgrade --name resource-graph \
+    && /opt/azure-cli-venv/bin/az extension add --upgrade --name scheduled-query \
+    && rm -rf /tmp/az-build
 
 # tini (PID 1 init, see the base image Dockerfile) reaps orphans of the CLI tools this
 # server spawns (az, gcloud, ...); without it they become permanent zombies (#36530).
