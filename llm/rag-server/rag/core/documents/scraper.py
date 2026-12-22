@@ -988,7 +988,7 @@ def _process_servicenow_integration(
         figure_documents, figure_warning = build_page_figure_documents(
             account_id,
             lambda source: page_figures.default_fetcher(
-                getattr(client, "session", None), instance_url, failed=failed_image_urls
+                getattr(client, "session", None), client.base_url, failed=failed_image_urls
             ),
             sources,
             collection_name,
