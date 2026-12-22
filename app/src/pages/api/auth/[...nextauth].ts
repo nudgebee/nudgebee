@@ -12,7 +12,7 @@ import Auth0Provider from 'next-auth/providers/auth0';
 import { Client } from 'ldapts';
 import axios from 'axios';
 import { isSessionRevoked, logRevokeFailed, revokeAllUserSessions } from '@lib/sessionRevocation';
-import { throttleEmailSignIn } from '@lib/signInThrottle';
+import { MAX_EMAIL_LENGTH, requireSignInEmail, throttleEmailSignIn } from '@lib/signInThrottle';
 
 import {
   updateUserAccountAccessed,
@@ -601,6 +601,7 @@ if (process.env.EMAIL_SERVER_HOST && (process.env.NEXTAUTH_MAGICLINK_CREDS_ENABL
   providers.push(
     EmailProvider({
       maxAge: 10 * 60,
+      normalizeIdentifier: requireSignInEmail,
       server: {
         host: process.env.EMAIL_SERVER_HOST,
         port: parseInt(process.env.EMAIL_SERVER_PORT ?? '465'),
@@ -852,6 +853,10 @@ if (process.env.NEXTAUTH_DUMMY_CREDS_ENABLED == 'true') {
         const emailPattern = new RegExp('[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+.[a-zA-Z]{2,4}$');
         if (!credentials?.username) {
           throw Error('Invalid Username');
+        }
+        // Checked first: the pattern is quadratic, and a JSON body can hold any type.
+        if (typeof credentials.username !== 'string' || credentials.username.length > MAX_EMAIL_LENGTH) {
+          throw Error('Invalid Email format');
         }
         if (!emailPattern.test(credentials?.username as string)) {
           throw Error('Invalid Email format');

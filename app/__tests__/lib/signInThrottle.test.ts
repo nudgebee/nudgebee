@@ -16,7 +16,14 @@ function makeRes() {
   return res;
 }
 
-const signInRequest = { method: 'POST', url: '/api/auth/signin/email', headers: {}, socket: {}, body: { email: 'a@example.com', json: 'true' } };
+const signInRequest = {
+  method: 'POST',
+  url: '/api/auth/signin/email',
+  query: { nextauth: ['signin', 'email'] },
+  headers: {},
+  socket: {},
+  body: { email: 'a@example.com', json: 'true' },
+};
 
 describe('throttleEmailSignIn without an EE limiter', () => {
   afterEach(() => {
@@ -53,14 +60,29 @@ describe('throttleEmailSignIn without an EE limiter', () => {
     registerGatewayRateLimiter({ preAuth });
     const others = [
       { ...signInRequest, method: 'GET' },
-      { ...signInRequest, url: '/api/auth/signin/google' },
-      { ...signInRequest, url: '/api/auth/callback/email?token=t&email=a%40example.com' },
-      { ...signInRequest, url: '/api/auth/session' },
+      { ...signInRequest, url: '/api/auth/signin/google', query: { nextauth: ['signin', 'google'] } },
+      { ...signInRequest, url: '/api/auth/callback/email?token=t&email=a%40example.com', query: { nextauth: ['callback', 'email'] } },
+      { ...signInRequest, url: '/api/auth/session', query: { nextauth: ['session'] } },
     ];
     for (const req of others) {
       await expect(throttleEmailSignIn(req as unknown as NextApiRequest, makeRes() as unknown as NextApiResponse)).resolves.toBe(false);
     }
     expect(preAuth).not.toHaveBeenCalled();
+  });
+
+  // NextAuth sends a link for each of these: it reads the first two decoded path
+  // segments and ignores the rest. `query.nextauth` is what Next parses from the URL.
+  it.each([
+    ['/api/auth/signin/email/x', ['signin', 'email', 'x']],
+    ['/api/auth/signin/%65mail', ['signin', 'email']],
+    ['/api/auth/%73ignin/email?a=1', ['signin', 'email']],
+  ])('throttles %s, which NextAuth also treats as magic-link sign-in', async (url, nextauth) => {
+    registerGatewayRateLimiter({ preAuth: async () => ({ allowed: false, retryAfterSec: 60 }) });
+    const res = makeRes();
+    const req = { ...signInRequest, url, query: { nextauth } };
+
+    await expect(throttleEmailSignIn(req as unknown as NextApiRequest, res as unknown as NextApiResponse)).resolves.toBe(true);
+    expect(res.statusCode).toBe(429);
   });
 });
 
@@ -80,4 +102,17 @@ describe('normalizeSignInEmail', () => {
       expect(normalizeSignInEmail(raw)).toBe('');
     }
   );
+
+  it('accepts the longest valid address and refuses a longer one before normalising it', () => {
+    const domain = '@example.com';
+    const longest = 'a'.repeat(320 - domain.length) + domain;
+    expect(normalizeSignInEmail(longest)).toBe(longest);
+
+    const normalize = jest.spyOn(String.prototype, 'normalize');
+    const refused = normalizeSignInEmail(`a${longest}`);
+    const calls = normalize.mock.calls.length;
+    normalize.mockRestore();
+    expect(refused).toBe('');
+    expect(calls).toBe(0);
+  });
 });

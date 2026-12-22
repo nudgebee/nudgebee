@@ -19,12 +19,20 @@ export const SIGNIN_THROTTLED_ERROR = 'TooManyRequests';
 
 const ERROR_PATH = `/auth/error?error=${SIGNIN_THROTTLED_ERROR}`;
 
+// Reads the route the way NextAuth does (next-auth/next/index.js): the first two
+// decoded path segments, ignoring the rest. Matching on req.url instead lets
+// /signin/email/x and /signin/%65mail send a link without being counted.
 function isEmailSignInRequest(req: NextApiRequest): boolean {
-  if (req.method !== 'POST' || !req.url) {
-    return false;
-  }
-  return req.url.split('?')[0].endsWith('/api/auth/signin/email');
+  const route = req.query?.nextauth;
+  return req.method === 'POST' && route?.[0] === 'signin' && route[1] === 'email';
 }
+
+/**
+ * Longest address RFC 5321 allows (64 + "@" + 255). Anyone can post up to 1 MB as a
+ * sign-in email, and Unicode normalisation or an email pattern on that much text
+ * blocks the process for seconds, so check the length before either.
+ */
+export const MAX_EMAIL_LENGTH = 320;
 
 /**
  * The address NextAuth will send the link to, normalised the way next-auth's
@@ -34,7 +42,7 @@ function isEmailSignInRequest(req: NextApiRequest): boolean {
  * NextAuth would reject anyway; only the per-IP budget applies to those.
  */
 export function normalizeSignInEmail(raw: unknown): string {
-  if (typeof raw !== 'string') {
+  if (typeof raw !== 'string' || raw.length > MAX_EMAIL_LENGTH) {
     return '';
   }
   const trimmed = raw.normalize('NFKC').trim();
@@ -47,6 +55,18 @@ export function normalizeSignInEmail(raw: unknown): string {
     return '';
   }
   return `${local}@${domain}`;
+}
+
+/**
+ * The email provider's `normalizeIdentifier`. Replaces next-auth's default, which
+ * has no length check, and keeps the address it sends to the one counted above.
+ */
+export function requireSignInEmail(raw: string): string {
+  const email = normalizeSignInEmail(raw);
+  if (!email) {
+    throw new Error('Invalid email address format.');
+  }
+  return email;
 }
 
 async function refusedFor(req: NextApiRequest): Promise<number | null> {
