@@ -205,7 +205,11 @@ func (e *plannerExecutor) approvalKey(tool toolcore.NBTool, action NBAgentPlanne
 		return action.Tool
 	}
 	sum := sha256.Sum256([]byte(strings.TrimSpace(action.ToolInput)))
-	return confirmationKeyWithTarget(confirmationKeyForAction(tool, action), target) + "#" + hex.EncodeToString(sum[:])[:12]
+	key := confirmationKeyWithTarget(confirmationKeyForAction(tool, action), target) + "#" + hex.EncodeToString(sum[:])[:12]
+	if runs := e.shellChangeRuns(action); runs > 0 {
+		key += fmt.Sprintf("~%d", runs+1) // a repeat of a shell change is a new change
+	}
+	return key
 }
 
 // runsWhereItWouldAnyway: main keyed this call by the bare tool name, so a caller's approval for the tool

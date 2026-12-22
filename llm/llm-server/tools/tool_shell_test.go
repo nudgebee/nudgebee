@@ -680,3 +680,8 @@ func TestShellNbctlHint_CountingSentenceFollowsTheAccount(t *testing.T) {
 		assert.Equal(t, shellToolDescription+shellNbctlHint, ShellTool{}.Description())
 	})
 }
+
+// A file read again after a later command rewrote it must not come from the turn cache (#48602).
+func TestShellResultCanChange(t *testing.T) {
+	assert.True(t, core.ResultCanChange(ShellTool{}))
+}

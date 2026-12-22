@@ -49,6 +49,9 @@ func (m ShellTool) GetType() core.NBToolType {
 	return core.NBToolTypeTool
 }
 
+// ResultCanChange: a command reads files that any call in the conversation can rewrite (#48602).
+func (m ShellTool) ResultCanChange() bool { return true }
+
 func (m ShellTool) Description() string {
 	if config.Config.LlmServerWorkspaceNbctlEnabled {
 		return shellToolDescription + shellNbctlHintFor(m.AccountId)

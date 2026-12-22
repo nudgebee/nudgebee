@@ -129,6 +129,16 @@ func TestCountConsecutiveNoProgressForTool(t *testing.T) {
 			want:    0, // same input — turn cache handles this, not us
 		},
 		{
+			name: "an identical shell command counts, since it runs again each time",
+			steps: []NBAgentPlannerToolActionStep{
+				step("shell_execute", "cat a", ToolStatusSuccess, "same output"),
+				step("shell_execute", "cat a", ToolStatusSuccess, "same output"),
+			},
+			action:  NBAgentPlannerToolAction{Tool: "shell_execute", ToolInput: "cat a"},
+			current: step("shell_execute", "cat a", ToolStatusSuccess, "same output"),
+			want:    3,
+		},
+		{
 			// Regression guard: without the onlyMatchObservation flag we'd walk past
 			// the successful step at `b` and absorb the older 503 failure into the
 			// count, inflating it to 3 and firing the loop-breaker on what is really
