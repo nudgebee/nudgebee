@@ -61,6 +61,7 @@ def db(monkeypatch):
                 " is_active boolean, mapped_user_id text, updated_at text)"
             )
         )
+        c.execute(text("CREATE TABLE users (id text, status text)"))
         # The production index (V1068), so a second marker of one message is refused as there.
         c.execute(
             text(
@@ -164,12 +165,13 @@ def thread(engine, fingerprint=FP, ts=THREAD):
         s.commit()
 
 
-def link(engine, slack_user="U1"):
+def link(engine, slack_user="U1", status="active"):
     with engine.begin() as c:
         c.execute(
             text("INSERT INTO integration_user_accounts VALUES (:t, 'slack', :u, true, :m, '2026-10-19')"),
             {"t": TENANT, "u": slack_user, "m": USER},
         )
+        c.execute(text("INSERT INTO users VALUES (:m, :s)"), {"m": USER, "s": status})
 
 
 def options(status="Pick a fix", buttons=None, text_="### Fix options\n**Option 1 · Roll back**"):
@@ -552,6 +554,25 @@ def test_an_unlinked_clicker_is_told_to_link_and_nothing_is_sent(db, slack, http
     assert len(told) == 3 and all("Link your Slack account" in t for t in told)
 
 
+@pytest.mark.parametrize(
+    "value,token",
+    [
+        ({"k": "pick", "o": 1}, PLAN_TOKEN),
+        ({"k": "pr", "o": 1}, PLAN_TOKEN),
+        ({"k": "manual", "o": 3}, PLAN_TOKEN),
+        ({"k": "plan"}, PLAN_TOKEN),
+        ({"k": "recheck"}, PLAN_TOKEN),
+        ({"k": "resolve", "r": RUN}, RUN_TOKEN),
+    ],
+)
+def test_a_suspended_users_button_sends_nothing(db, slack, http, value, token):
+    link(db, status="suspended")
+    service, told, _, _ = click_service(db, slack)
+    ra.handle_block_action(service, block_action(value, token=token))
+    assert http.calls == []
+    assert len(told) == 1 and "Link your Slack account" in told[0]
+
+
 def test_i_made_this_change_is_the_manual_record(db, slack, http):
     link(db)
     service, told, _, _ = click_service(db, slack)
@@ -659,6 +680,29 @@ def test_the_replan_modal_asks_for_other_fixes_with_the_reasons_and_note(db, sla
         "note": "needs a change window",
     }
     assert told == [ra.REPLAN_SENT.format(brand=ra._brand())]
+
+
+def test_a_suspended_users_replan_sends_nothing(db, slack, http):
+    link(db, status="suspended")
+    service, told, _, _ = click_service(db, slack)
+    private = {"c": CHANNEL, "t": THREAD, "m": "9.1", "team": TEAM, "token": PLAN_TOKEN}
+    values = {"note": {"note": {"type": "plain_text_input", "value": "another way"}}}
+    ra.handle_view_submission(service, view_submission(ra.CALLBACK_REPLAN, private, values))
+    assert http.calls == []
+    assert len(told) == 1 and "Link your Slack account" in told[0]
+
+
+def test_a_suspended_user_cant_answer_an_approval(db):
+    link(db, status="suspended")
+    replies = []
+    events = SimpleNamespace(
+        session=SimpleNamespace(get_bind=lambda: db), reply=lambda channel, team, ts, text_: replies.append(text_)
+    )
+    events._alert_thread_replier = Events._alert_thread_replier.__get__(events)
+    entry = {"alert_thread": True, "tenant_id": TENANT, "user_id": "the-asker"}
+    # Past the refusal it would build and send the answer, which this stand-in can't do.
+    Events._submit_followup(events, entry, CHANNEL, TEAM, THREAD, "U1", "yes")
+    assert len(replies) == 1 and "isn't linked to a user here" in replies[0]
 
 
 @pytest.mark.parametrize("answer,sent", [("yes", "yes"), ("no", "no"), ("norecheck", "no")])

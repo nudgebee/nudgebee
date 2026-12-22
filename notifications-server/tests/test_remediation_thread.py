@@ -55,6 +55,7 @@ def db(monkeypatch):
                 " is_active boolean, mapped_user_id text, updated_at text)"
             )
         )
+        c.execute(text("CREATE TABLE users (id text, status text)"))
     monkeypatch.setattr(rt, "sync_engine", engine)
     # The Teams thread is drawn beside Slack's; one in-memory connection can't serve both threads at once.
     monkeypatch.setattr(rt, "TEAMS_SENDS", InlineSends())
@@ -333,12 +334,13 @@ def test_a_waiting_send_slack_refuses_keeps_waiting(db, slack):
         )
 
 
-def link(engine, slack_user="U1"):
+def link(engine, slack_user="U1", user=USER, status="active", updated_at="2026-10-19"):
     with engine.begin() as c:
         c.execute(
-            text("INSERT INTO integration_user_accounts VALUES (:t, 'slack', :u, true, :m, '2026-10-19')"),
-            {"t": TENANT, "u": slack_user, "m": USER},
+            text("INSERT INTO integration_user_accounts VALUES (:t, 'slack', :u, true, :m, :at)"),
+            {"t": TENANT, "u": slack_user, "m": user, "at": updated_at},
         )
+        c.execute(text("INSERT INTO users VALUES (:m, :s)"), {"m": user, "s": status})
 
 
 class FakeResponse:
@@ -375,6 +377,30 @@ def test_a_click_is_decided_by_llm_server_as_the_linked_user(db, monkeypatch):
         "source": "slack",
     }, "the step and plan version, never a command: llm-server reads the step's own"
     assert not rt.decide(TOKEN, "approve", "U1").settled
+
+
+@pytest.mark.parametrize("option", ["run", "decline"])
+def test_a_suspended_users_click_decides_nothing(db, monkeypatch, option):
+    calls = []
+    monkeypatch.setattr(rt.requests, "post", lambda *a, **k: calls.append(k) or FakeResponse(200, {}))
+    link(db, status="suspended")
+    out = rt.decide(TOKEN, option, "U1")
+    assert calls == []
+    assert not out.settled and "Identity Sync" in out.message
+
+
+@pytest.mark.parametrize("status", ["active", "inactive", None])
+def test_every_other_linked_user_is_found(db, status):
+    link(db, status=status)
+    with Session(db) as session:
+        assert rt.linked_user(session, TENANT, "U1") == USER
+
+
+def test_a_suspended_user_is_not_taken_for_an_earlier_link(db):
+    link(db, user="99999999-7777-4777-8777-777777777777", updated_at="2026-10-01")
+    link(db, status="suspended")
+    with Session(db) as session:
+        assert rt.linked_user(session, TENANT, "U1") is None
 
 
 @pytest.mark.parametrize(

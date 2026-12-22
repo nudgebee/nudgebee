@@ -36,6 +36,7 @@ from notifications_server import slack_app, sync_engine
 from notifications_server.configs.settings import settings
 from notifications_server.message_templates.slack.generic import _build_buttons, _chunk_into_sections
 from notifications_server.models.models import SentNotifications
+from notifications_server.repositories.user_repository import SUSPENDED_USER_STATUS
 from notifications_server.services import delivery_records
 from notifications_server.services.cache import Cache
 from notifications_server.services.common import latest_slack_notification
@@ -926,15 +927,19 @@ def flush_pending(tenant_id, fingerprint) -> int:
 
 def linked_user(session, tenant_id, slack_user_id) -> Optional[str]:
     """The user Identity Sync linked to this Slack user id in this tenant. Keyed on Slack's user id, which a
-    workspace member can't change, not on the profile email, which can be edited."""
+    workspace member can't change, not on the profile email, which can be edited. None for a suspended user: the
+    newest link decides, so they are never taken for the user of an older one."""
     row = session.execute(
-        text("""SELECT mapped_user_id FROM integration_user_accounts
-                WHERE tenant_id = :tenant AND integration_type = 'slack' AND external_user_id = :slack_user
-                  AND is_active AND mapped_user_id IS NOT NULL
-                ORDER BY updated_at DESC LIMIT 1"""),
+        text("""SELECT a.mapped_user_id, u.status FROM integration_user_accounts a
+                JOIN users u ON u.id = a.mapped_user_id
+                WHERE a.tenant_id = :tenant AND a.integration_type = 'slack' AND a.external_user_id = :slack_user
+                  AND a.is_active
+                ORDER BY a.updated_at DESC LIMIT 1"""),
         {"tenant": str(tenant_id), "slack_user": str(slack_user_id)},
     ).first()
-    return str(row[0]) if row and row[0] else None
+    if not row or row[1] == SUSPENDED_USER_STATUS:
+        return None
+    return str(row[0])
 
 
 @dataclass
