@@ -236,12 +236,15 @@ spec:
               }
               # amcheck covers btree only. GIN/GiST/hash indexes on collatable columns (btree_gin,
               # for one) follow the same sort order, so rebuild them whenever the btree check passed.
+              # Expression and partial btree indexes (lower(name), for one) too: glibc versions also
+              # differ in upper/lower case, which the check's index order does not show.
+              # pg_depend finds text columns used only inside an expression or a WHERE clause.
               reindex_other() {
-                stmt=$(q -d "$1" -c "select string_agg(format('reindex index %s', c.oid::regclass), '; ') from pg_index i join pg_class c on c.oid=i.indexrelid join pg_am a on a.oid=c.relam where a.amname <> 'btree' and c.relkind = 'i' and c.relpersistence <> 't' and i.indisvalid and exists (select 1 from pg_attribute att where att.attrelid = c.oid and att.attcollation <> 0)") \
-                  || { echo "  could not list the non-btree indexes of $1; not starting PostgreSQL on unverified indexes"; exit 1; }
+                stmt=$(q -d "$1" -c "select string_agg(format('reindex index %s', c.oid::regclass), '; ') from pg_index i join pg_class c on c.oid=i.indexrelid join pg_am a on a.oid=c.relam where (a.amname <> 'btree' or i.indexprs is not null or i.indpred is not null) and c.relkind = 'i' and c.relpersistence <> 't' and i.indisvalid and (exists (select 1 from pg_attribute att where att.attrelid = c.oid and att.attcollation <> 0) or exists (select 1 from pg_depend d join pg_attribute att on att.attrelid = d.refobjid and att.attnum = d.refobjsubid where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.refclassid = 'pg_class'::regclass and att.attcollation <> 0))") \
+                  || { echo "  could not list the indexes to rebuild in $1; not starting PostgreSQL on unverified indexes"; exit 1; }
                 [ -z "$stmt" ] && return 0
-                echo "  rebuilding non-btree indexes on collatable columns"
-                q -d "$1" -c "$stmt" >/dev/null || { echo "  REINDEX of non-btree indexes in $1 failed; not starting PostgreSQL on unverified indexes"; exit 1; }
+                echo "  rebuilding non-btree, expression and partial indexes on collatable columns"
+                q -d "$1" -c "$stmt" >/dev/null || { echo "  REINDEX in $1 failed; not starting PostgreSQL on unverified indexes"; exit 1; }
               }
               {{- end }}
               # Nothing else can run PostgreSQL on this volume before the main
