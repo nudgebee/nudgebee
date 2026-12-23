@@ -1,7 +1,8 @@
 {{- if .Values.rabbitmq.enabled }}
 {{- $r := include "nudgebee.rabbitmq.values" . | fromYaml }}
-{{- $podSC := $r.podSecurityContext }}
-{{- $ctrSC := $r.containerSecurityContext }}
+{{- $ids := include "nudgebee.datastore.runningIds" (dict "root" $ "name" (include "nudgebee.rabbitmq.fullname" .)) | fromYaml }}
+{{- $podSC := merge (dict) ($r.podSecurityContext | default (dict)) (pick $ids "fsGroup") }}
+{{- $ctrSC := merge (dict) ($r.containerSecurityContext | default (dict)) (pick $ids "runAsUser") }}
 {{- /*
 RabbitMQ 4.x refuses to join or upgrade a cluster that has stable feature
 flags disabled. Installs that started on Bitnami 12.6.1's default image (3.12)

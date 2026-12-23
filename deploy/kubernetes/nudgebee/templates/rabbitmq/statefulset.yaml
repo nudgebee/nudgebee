@@ -4,8 +4,9 @@
 {{- $headless := include "nudgebee.rabbitmq.headlessName" . }}
 {{- $podLabels := merge (dict) ($r.podLabels | default (dict)) ($r.commonLabels | default (dict)) }}
 {{- $p := $r.persistence }}
-{{- $podSC := $r.podSecurityContext }}
-{{- $ctrSC := $r.containerSecurityContext }}
+{{- $ids := include "nudgebee.datastore.runningIds" (dict "root" $ "name" (include "nudgebee.rabbitmq.fullname" .)) | fromYaml }}
+{{- $podSC := merge (dict) ($r.podSecurityContext | default (dict)) (pick $ids "fsGroup") }}
+{{- $ctrSC := merge (dict) ($r.containerSecurityContext | default (dict)) (pick $ids "runAsUser") }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:

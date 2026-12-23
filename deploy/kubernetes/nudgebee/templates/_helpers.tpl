@@ -125,3 +125,29 @@ imagePullSecrets:
 {{- end }}
 {{- end }}
 {{- end }}
+
+{{/*
+The fixed uid and fsGroup a bundled datastore already runs with, as YAML, when
+global.fixedUserIds is false (OpenShift). Its volume belongs to that uid, so an upgrade
+that dropped it would leave the datastore unable to read its own data. Empty when the
+platform assigns the ids (it sets them on the pod, not on the StatefulSet), on a new
+install, and offline (helm template, Argo CD), where lookup finds nothing.
+Pass (dict "root" $ "name" <StatefulSet name>). Values set explicitly win.
+*/}}
+{{- define "nudgebee.datastore.runningIds" -}}
+{{- if eq (toString .root.Values.global.fixedUserIds) "false" -}}
+{{- $sts := lookup "apps/v1" "StatefulSet" .root.Release.Namespace .name | default dict -}}
+{{- $pod := dig "spec" "template" "spec" dict $sts -}}
+{{- $uid := dig "securityContext" "runAsUser" "" $pod -}}
+{{- $containers := $pod.containers | default list -}}
+{{- if and (not $uid) $containers -}}
+  {{- $uid = dig "securityContext" "runAsUser" "" (first $containers) -}}
+{{- end -}}
+{{- with $uid }}
+runAsUser: {{ int64 . }}
+{{- end }}
+{{- with dig "securityContext" "fsGroup" "" $pod }}
+fsGroup: {{ int64 . }}
+{{- end }}
+{{- end -}}
+{{- end -}}
