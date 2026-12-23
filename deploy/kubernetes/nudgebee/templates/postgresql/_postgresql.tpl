@@ -412,9 +412,14 @@ empty one). Say what is wrong and how to fix it, and stop here.
 */ -}}
 {{- define "nudgebee.postgresql.redhatOwnerCheck" -}}
 if [ -e "$PGDATA" ] && [ "$(stat -c %u "$PGDATA")" != "$(id -u)" ]; then
-  echo "ERROR: $PGDATA is owned by uid $(stat -c %u "$PGDATA") but this pod runs as uid $(id -u); PostgreSQL will not start on it."
-  echo "This is an existing install whose volume belongs to the old fixed uid. Either keep that uid by adding -f values-openshift-existing.yaml to the upgrade,"
-  echo "or chown the volume to the new uid first (recipe in values-openshift.yaml). Then delete this pod: a StatefulSet does not replace a pod that never became Ready."
+  owner=$(stat -c %u "$PGDATA")
+  echo "ERROR: PostgreSQL did not start. Its data belongs to user $owner, but this pod runs as user $(id -u). No data was changed."
+  if [ "$owner" = 1001 ]; then
+    echo "To fix it: 1) run the same helm upgrade again with -f values-openshift-existing.yaml after values-openshift.yaml. 2) Delete this pod: oc delete pod ${HOSTNAME:-postgresql-0}"
+    echo "To give the data to user $(id -u) instead, follow the chown recipe in values-openshift.yaml."
+  else
+    echo "To fix it, give the data to user $(id -u): follow the chown recipe in values-openshift.yaml."
+  fi
   exit 1
 fi
 {{- end -}}

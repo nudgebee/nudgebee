@@ -27,16 +27,20 @@
 #
 # Fresh install: use this file as it is.
 #
-# Existing install (volumes owned by uid 1001, running under an SCC you granted): add
-# values-openshift-existing.yaml AFTER this file. It keeps uid and fsGroup 1001, so no
-# volume changes owner, nothing needs a chown, and the SCC you already have keeps
-# working (nonroot-v2 is enough):
+# Existing install (volumes owned by uid 1001, running under an SCC you granted): use this
+# file as it is with `helm upgrade`. PostgreSQL, Redis and RabbitMQ keep the uid and
+# fsGroup they already run with, so no volume changes owner and the SCC you already have
+# keeps working (nonroot-v2 is enough).
+#
+# Argo CD and `helm template` can't see the running install, and neither can an upgrade
+# that comes after one that already switched the uid. There, add
+# values-openshift-existing.yaml AFTER this file; it also keeps Temporal's uid:
 #
 #   helm upgrade nudgebee ./nudgebee -f nudgebee/values.yaml \
 #     -f nudgebee/values-openshift.yaml -f nudgebee/values-openshift-existing.yaml ...
 #
-# Every later `helm upgrade` has to pass the same -f files. Without that file an existing
-# install cannot switch to an arbitrary uid: PostgreSQL refuses a data directory it does
+# Those installs have to pass the same -f files every time. Without that file they
+# cannot switch to an arbitrary uid: PostgreSQL refuses a data directory it does
 # not own and the pod crash-loops. A StatefulSet does not replace a pod that never became
 # Ready, so after fixing the values, delete the pod. To move an existing install to the
 # assigned uids instead, chown the volumes with the recipe below, then upgrade with this
@@ -57,8 +61,10 @@
 # Local 4.22; the Redis and RabbitMQ volumes work the same way but were not run.
 #
 #   1. Stop what writes to the volumes so nothing writes while they are chowned (the
-#      database; Redis and RabbitMQ too if you chown their claims):
-#        oc scale sts/postgresql -n NS --replicas=0
+#      database; Redis and RabbitMQ too if you chown their claims). Delete the
+#      StatefulSet, do not scale it down: the volume stays, and the upgrade in step 4
+#      would otherwise keep the uid it finds on it:
+#        oc delete sts/postgresql -n NS
 #   2. Read the namespace's first uid (the number before the "/"):
 #        oc get ns NS -o jsonpath='{.metadata.annotations.openshift\.io/sa\.scc\.uid-range}'
 #   3. Let a one-off pod run as root, chown the volume, then take the grant back.
@@ -75,9 +81,9 @@
 #        oc adm policy remove-scc-from-user privileged -z default -n NS
 #      (UID is the number from step 2; the Redis claim is redis-data-redis-master-0 and
 #      the RabbitMQ claim is data-rabbitmq-0. RabbitMQ also wrote its volume as 1001, so
-#      an install that skips the chown keeps 1001 for it through values-openshift-existing.yaml.)
-#   4. helm upgrade with this overlay. The StatefulSet is scaled back up by the
-#      upgrade; on first start the chart verifies the text indexes and refreshes
+#      an install that skips the chown keeps 1001 for it.)
+#   4. helm upgrade with this overlay. The upgrade creates the StatefulSet again;
+#      on first start the chart verifies the text indexes and refreshes
 #      the collation version (see the refresh-collation-version init container).
 # Not covered yet: the nudgebee-built and mirrored images (qdrant, temporal,
 # postgres-exporter), which have no Red Hat catalog entry yet.

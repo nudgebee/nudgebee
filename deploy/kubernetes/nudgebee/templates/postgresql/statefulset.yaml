@@ -10,8 +10,9 @@
 {{- $adminKey := include "nudgebee.postgresql.adminPasswordKey" . }}
 {{- $database := include "nudgebee.postgresql.database" . }}
 {{- $customUser := $r.auth.username }}
-{{- $podSC := $p.podSecurityContext }}
-{{- $ctrSC := $p.containerSecurityContext }}
+{{- $ids := include "nudgebee.datastore.runningIds" (dict "root" $ "name" $name) | fromYaml }}
+{{- $podSC := merge (dict) $p.podSecurityContext (pick $ids "fsGroup") }}
+{{- $ctrSC := merge (dict) $p.containerSecurityContext (pick $ids "runAsUser") }}
 {{- /* image.flavor: "official" (docker-library postgres, the default) or "redhat" (Red Hat's rhel9/postgresql-16). */}}
 {{- $redhat := eq (toString $r.image.flavor) "redhat" }}
 apiVersion: apps/v1
