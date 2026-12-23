@@ -955,8 +955,7 @@ class TestFailures:
         assert usage["status"] == "success" and usage["document_count"] == 2 and usage["total_tokens"] == 30
 
     def test_an_embedding_outage_writes_no_rollup_for_chunks_that_never_landed(self, stack):
-        # generate_embeddings_batch never raises: on an outage it logs and
-        # returns, so process_documents believes the load worked. The rollup is
+        # An embedding outage fails the load. The rollup is
         # worked out from what the collection really holds, so it cannot claim
         # labels for chunks that are not there.
         stack.emb.fail_with = RuntimeError("embedding provider outage")

@@ -304,24 +304,15 @@ func fetchConfluenceRunbook(accountId, rawURL string) (RunbookRef, error) {
 	}
 	host := strings.TrimSuffix(configs["host"], "/")
 	mode := confluenceAuthType(configs["auth_type"])
-	apiBase := confluenceAPIBase(host, mode)
-	apiURL := fmt.Sprintf("%s/content/%s?expand=body.view", apiBase, pageID)
-	var queryParams []common.HttpOption
-	if pageID == "" {
-		// A display link names the page by space and title; the content search
-		// returns it as a one-element results list.
-		apiURL = apiBase + "/content"
-		queryParams = append(queryParams, common.HttpWithQueryParams(map[string]string{
-			"spaceKey": space, "title": title, "expand": "body.view", "limit": "1",
-		}))
-	}
+	apiURL, queryParams := confluencePageRequest(host, mode, pageID, space, title)
 
-	resp, err := common.HttpGet(apiURL, append(queryParams,
+	resp, err := common.HttpGet(apiURL,
+		common.HttpWithQueryParams(queryParams),
 		common.HttpWithTimeout(runbookFetchTimeout),
 		common.HttpWithHeaders(map[string]string{
 			"Authorization": confluenceAuthHeader(mode, configs["username"], configs["token"]),
 			"Content-Type":  "application/json",
-		}))...,
+		}),
 	)
 	if err != nil {
 		return RunbookRef{}, fmt.Errorf("runbook: confluence GET: %w", err)

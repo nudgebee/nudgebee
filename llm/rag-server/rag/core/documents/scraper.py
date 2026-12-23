@@ -4,7 +4,7 @@ import re
 import time
 import uuid
 import xml.etree.ElementTree as ET
-from typing import List
+from typing import List, Tuple
 from urllib.parse import urlparse
 
 import pysnow  # type: ignore[import-untyped]
@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup, NavigableString
 from filelock import FileLock, Timeout
 from markdownify import MarkdownConverter  # type: ignore[import-untyped]
 from rag.core.documents import page_figures, page_roles, source_store
+from rag.core.documents.confluence_cloud import ConfluenceCloud
 from rag.core.documents.figure_describer import describe_figures
 from rag.core.documents.processing import (
     handle_updated_documents,
@@ -67,7 +68,8 @@ def build_confluence_client(config):
     serves its API under ``/wiki`` while Data Center serves it beneath whatever
     context path the instance uses, so the URL is normalised here rather than
     left to the library's hostname sniff — that sniff misses Cloud sites on
-    custom domains.
+    custom domains. Cloud gets its own client because it no longer serves the
+    v1 API the library calls.
     """
     host = (config.get("host") or "").strip().rstrip("/")
     mode = confluence_auth_type(config.get("auth_type"))
@@ -77,32 +79,27 @@ def build_confluence_client(config):
 
     if mode == CONFLUENCE_AUTH_DATACENTER_PAT:
         return Confluence(url=host, token=config.get("token"), cloud=False)
-    return Confluence(
-        url=host,
-        username=config.get("username"),
-        password=config.get("token"),
-        cloud=(mode == CONFLUENCE_AUTH_CLOUD_API_TOKEN),
-    )
+    if mode == CONFLUENCE_AUTH_CLOUD_API_TOKEN:
+        return ConfluenceCloud(url=host, username=config.get("username"), password=config.get("token"), cloud=True)
+    return Confluence(url=host, username=config.get("username"), password=config.get("token"), cloud=False)
 
 
 def fetch_all_pages(confluence, space_key):
-    try:
-        page_list = []
-        limit = 50
-        start = 0
+    if isinstance(confluence, ConfluenceCloud):
+        return confluence.list_space_pages(space_key)
+    page_list = []
+    limit = 50
+    start = 0
 
-        while True:
-            pages = confluence.get_all_pages_from_space(space_key, start=start, limit=limit)
-            if not pages:
-                break
+    while True:
+        pages = confluence.get_all_pages_from_space(space_key, start=start, limit=limit)
+        if not pages:
+            break
 
-            page_list.extend(pages)
-            start += limit
+        page_list.extend(pages)
+        start += limit
 
-        return page_list
-    except Exception as e:
-        logger.warning(f"Failed to fetch pages in space {space_key}: {e}")
-        return []
+    return page_list
 
 
 def fetch_page(confluence, p_id):
@@ -347,7 +344,12 @@ def collect_confluence_space_documents(confluence, space_key, stats, sources=Non
     the load history records one row per sync, not one per page batch.
     """
     visited_pages: set = set()
-    all_pages = fetch_all_pages(confluence, space_key)
+    try:
+        all_pages = fetch_all_pages(confluence, space_key)
+    except Exception as e:
+        logger.warning(f"Failed to fetch pages in space {space_key}: {e}")
+        stats["failed_spaces"] += 1
+        return []
     if not all_pages:
         # A space that yields no pages is either genuinely empty or unreadable
         # by these credentials. On-premise instances have heterogeneous space
@@ -367,6 +369,8 @@ def fetch_all_spaces(confluence):
     Enterprise Data Center instances routinely hold more spaces than a single
     page returns, and a truncated list silently indexes a subset.
     """
+    if isinstance(confluence, ConfluenceCloud):
+        return confluence.list_space_keys()
     space_keys: List[str] = []
     start = 0
     limit = 100
@@ -374,12 +378,10 @@ def fetch_all_spaces(confluence):
         try:
             spaces = confluence.get_all_spaces(start=start, limit=limit)
         except Exception as e:
-            logger.warning(f"Failed to fetch spaces at offset {start}: {e}")
-            break
+            raise RuntimeError(f"Failed to list Confluence spaces at offset {start}: {e}") from e
         results = spaces.get("results") if isinstance(spaces, dict) else None
         if not isinstance(results, list):
-            logger.warning("Unexpected format for spaces")
-            break
+            raise RuntimeError(f"Unexpected format for Confluence spaces at offset {start}")
         space_keys.extend(space["key"] for space in results if space.get("key"))
         if len(results) < limit:
             break
@@ -461,7 +463,7 @@ def _process_integration(
         space_key = config.get("namespace")
         tree_roots = configured_page_trees(config)
 
-        stats = {"failed_pages": 0, "empty_spaces": 0, "failed_roots": 0}
+        stats = {"failed_pages": 0, "empty_spaces": 0, "failed_roots": 0, "failed_spaces": 0}
         documents: List[Document] = []
         # The pages exactly as fetched, kept so a user can see what was indexed rather
         # than a reconstruction of it. Stamped with the same run id as the points, so
@@ -498,13 +500,15 @@ def _process_integration(
         page_count = len(documents)
         documents.extend(figure_documents)
 
-        if stats["failed_pages"] or stats["empty_spaces"] or stats["failed_roots"]:
+        if stats["failed_pages"] or stats["empty_spaces"] or stats["failed_roots"] or stats["failed_spaces"]:
             logger.warning(
                 "Confluence integration %s scraped with gaps: %s unreadable pages, "
-                "%s of %s spaces returned nothing, %s of %s page trees unreadable",
+                "%s of %s spaces returned nothing, %s of %s spaces failed, %s of %s page trees unreadable",
                 integration_id,
                 stats["failed_pages"],
                 stats["empty_spaces"],
+                len(space_keys),
+                stats["failed_spaces"],
                 len(space_keys),
                 stats["failed_roots"],
                 len(tree_roots),
@@ -563,6 +567,20 @@ def _process_integration(
         roles = page_roles.sync_page_roles(get_qdrant_client, confluence, config, collection_name, fetch_page)
         if roles["roots"] or roles["error"]:
             logger.info(f"Confluence integration {integration_id}: incident RCA labels {roles}")
+        # An incomplete scrape must not prune: every page it missed would be deleted from the index.
+        if stats["failed_spaces"] or stats["failed_pages"]:
+            gaps = []
+            if stats["failed_spaces"]:
+                gaps.append(f"{stats['failed_spaces']} of {len(space_keys)} Confluence spaces")
+            if stats["failed_pages"]:
+                gaps.append(f"{stats['failed_pages']} Confluence pages")
+            message = (
+                f"{' and '.join(gaps)} could not be read, so this sync was incomplete. "
+                "Pages indexed earlier were kept and nothing was removed."
+            )
+            logger.error(f"Confluence integration {integration_id}: {message}")
+            update_integration_kb_load_result(integration_id, "error", error_message=message)
+            return []
         # Pages, not `document_ids`: process_documents chunks long documents, so
         # its ids are embedding units. The KB's document_count is the number the
         # list column shows beside a drilldown that lists one row per page.
@@ -1210,13 +1228,9 @@ def _response_html(resp: requests.Response) -> str:
 
 
 def _fetch_nudgebee_doc_page(page_url: str, base_url: str) -> Document | None:
-    """Fetch a single Nudgebee doc page and return a Document or None."""
-    try:
-        resp = requests.get(page_url, timeout=30)
-        resp.raise_for_status()
-    except Exception as e:
-        logger.warning(f"Failed to fetch Nudgebee doc page {page_url}: {e}")
-        return None
+    """Fetch a single Nudgebee doc page; None when it has no content, raises when it cannot be fetched."""
+    resp = requests.get(page_url, timeout=30)
+    resp.raise_for_status()
 
     content, title = _extract_nudgebee_doc_content(_response_html(resp))
     if not content:
@@ -1236,15 +1250,23 @@ def _fetch_nudgebee_doc_page(page_url: str, base_url: str) -> Document | None:
     )
 
 
-def _fetch_nudgebee_doc_batch(urls: List[str], base_url: str, start_idx: int, total_urls: int) -> List[Document]:
-    """Fetch a batch of Nudgebee doc pages and return successfully fetched documents."""
+def _fetch_nudgebee_doc_batch(
+    urls: List[str], base_url: str, start_idx: int, total_urls: int
+) -> Tuple[List[Document], int]:
+    """Fetch a batch of Nudgebee doc pages; returns the fetched documents and how many pages failed."""
     docs = []
+    failed = 0
     for idx, page_url in enumerate(urls, start_idx + 1):
         logger.info(f"Fetching page {idx}/{total_urls}: {page_url}")
-        doc = _fetch_nudgebee_doc_page(page_url, base_url)
+        try:
+            doc = _fetch_nudgebee_doc_page(page_url, base_url)
+        except Exception as e:
+            logger.warning(f"Failed to fetch Nudgebee doc page {page_url}: {e}")
+            failed += 1
+            continue
         if doc:
             docs.append(doc)
-    return docs
+    return docs, failed
 
 
 def load_nudgebee_docs(account_ids: List[str] | None = None, force: bool = False):
@@ -1269,6 +1291,8 @@ def load_nudgebee_docs(account_ids: List[str] | None = None, force: bool = False
     base_url = Config.nudgebee_docs_url
     embeddings = get_embeddings("")
     all_document_ids = []
+    failed_pages = 0
+    failed_batches = 0
     collection_name = get_collection_name(None, "nudgebee_docs")
     assert collection_name is not None
     total_batches = (total_urls + fetch_batch_size - 1) // fetch_batch_size
@@ -1300,7 +1324,8 @@ def load_nudgebee_docs(account_ids: List[str] | None = None, force: bool = False
         batch_urls = urls[batch_start : batch_start + fetch_batch_size]
         logger.info(f"Fetching page batch {batch_num}/{total_batches} ({len(batch_urls)} pages)...")
 
-        batch_docs = _fetch_nudgebee_doc_batch(batch_urls, base_url, batch_start, total_urls)
+        batch_docs, batch_failed = _fetch_nudgebee_doc_batch(batch_urls, base_url, batch_start, total_urls)
+        failed_pages += batch_failed
         if not batch_docs:
             continue
 
@@ -1317,8 +1342,16 @@ def load_nudgebee_docs(account_ids: List[str] | None = None, force: bool = False
 
         if doc_ids:
             all_document_ids.extend(doc_ids)
+        else:
+            failed_batches += 1
 
-    if all_document_ids and collection_name:
+    # The collection is shared by every tenant: pruning against a short list deletes docs for all of them.
+    if failed_pages or failed_batches:
+        logger.error(
+            f"Nudgebee docs sync incomplete ({failed_pages} pages failed to fetch, {failed_batches} batches "
+            "failed to embed); previously indexed docs were kept and nothing was removed"
+        )
+    elif all_document_ids and collection_name:
         handle_updated_documents(collection_name, all_document_ids)
 
     logger.info(f"Finished processing Nudgebee docs. Total documents: {len(all_document_ids)}")

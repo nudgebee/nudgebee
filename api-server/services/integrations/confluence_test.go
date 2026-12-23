@@ -21,11 +21,11 @@ func TestConfluence_APIBase(t *testing.T) {
 		mode string
 		want string
 	}{
-		{"cloud bare host", "https://acme.atlassian.net", ConfluenceAuthCloudAPIToken, "https://acme.atlassian.net/wiki/rest/api"},
-		{"cloud trailing slash", "https://acme.atlassian.net/", ConfluenceAuthCloudAPIToken, "https://acme.atlassian.net/wiki/rest/api"},
-		{"cloud host already carries /wiki", "https://acme.atlassian.net/wiki", ConfluenceAuthCloudAPIToken, "https://acme.atlassian.net/wiki/rest/api"},
-		{"empty mode is treated as cloud", "https://acme.atlassian.net", "", "https://acme.atlassian.net/wiki/rest/api"},
-		{"unknown mode is treated as cloud", "https://acme.atlassian.net", "carrier-pigeon", "https://acme.atlassian.net/wiki/rest/api"},
+		{"cloud bare host", "https://acme.atlassian.net", ConfluenceAuthCloudAPIToken, "https://acme.atlassian.net/wiki/api/v2"},
+		{"cloud trailing slash", "https://acme.atlassian.net/", ConfluenceAuthCloudAPIToken, "https://acme.atlassian.net/wiki/api/v2"},
+		{"cloud host already carries /wiki", "https://acme.atlassian.net/wiki", ConfluenceAuthCloudAPIToken, "https://acme.atlassian.net/wiki/api/v2"},
+		{"empty mode is treated as cloud", "https://acme.atlassian.net", "", "https://acme.atlassian.net/wiki/api/v2"},
+		{"unknown mode is treated as cloud", "https://acme.atlassian.net", "carrier-pigeon", "https://acme.atlassian.net/wiki/api/v2"},
 
 		{"dc pat has no /wiki", "https://wiki.acme.internal", ConfluenceAuthDataCenterPAT, "https://wiki.acme.internal/rest/api"},
 		{"dc basic has no /wiki", "https://wiki.acme.internal", ConfluenceAuthDataCenterPassword, "https://wiki.acme.internal/rest/api"},
@@ -155,7 +155,7 @@ func TestConfluence_TestConnection_CloudAPIToken(t *testing.T) {
 
 	assert.Empty(t, errs)
 	assert.Equal(t, "Basic bWVAYWNtZS5jb206c2VjcmV0", gotAuth)
-	assert.Equal(t, "/wiki/rest/api/space", gotPath)
+	assert.Equal(t, "/wiki/api/v2/spaces", gotPath)
 }
 
 func TestConfluence_TestConnection_UnauthorizedMessageIsTypeSpecific(t *testing.T) {

@@ -42,7 +42,8 @@ type confluencePage struct {
 	ID       string
 	Title    string
 	SpaceKey string
-	// Ancestors are the IDs of the pages above this one, root first. Only a page read by ID or title carries them.
+	// Ancestors are the IDs of the pages above this one, root first. Data Center sends them with a page read by ID or
+	// title; Cloud needs confluenceLoadAncestors.
 	Ancestors []string
 }
 
@@ -132,6 +133,9 @@ func confluenceParsePageRef(input, host string) (confluencePageRef, error) {
 // confluenceResolvePage fetches the page a reference points at, which also
 // proves it exists and is readable by these credentials.
 func confluenceResolvePage(apiBase, authHeader string, ref confluencePageRef) (confluencePage, error) {
+	if confluenceIsCloudAPI(apiBase) {
+		return confluenceCloudResolvePage(apiBase, authHeader, ref)
+	}
 	var (
 		result *confluenceProbeResult
 		err    error
@@ -149,14 +153,8 @@ func confluenceResolvePage(apiBase, authHeader string, ref confluencePageRef) (c
 	if err != nil {
 		return confluencePage{}, fmt.Errorf("failed to look up Confluence page %q: %w", ref.raw, err)
 	}
-	switch result.statusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		return confluencePage{}, fmt.Errorf("Confluence page %q does not exist or is not accessible to these credentials", ref.raw)
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return confluencePage{}, fmt.Errorf("these credentials cannot read Confluence page %q (HTTP %d)", ref.raw, result.statusCode)
-	default:
-		return confluencePage{}, fmt.Errorf("failed to look up Confluence page %q: Confluence returned HTTP %d", ref.raw, result.statusCode)
+	if err := confluencePageStatusError(result.statusCode, ref); err != nil {
+		return confluencePage{}, err
 	}
 
 	var page confluencePageJSON
@@ -186,6 +184,19 @@ func confluenceResolvePage(apiBase, authHeader string, ref confluencePageRef) (c
 		}
 	}
 	return out, nil
+}
+
+func confluencePageStatusError(statusCode int, ref confluencePageRef) error {
+	switch statusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusNotFound:
+		return fmt.Errorf("Confluence page %q does not exist or is not accessible to these credentials", ref.raw)
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return fmt.Errorf("these credentials cannot read Confluence page %q (HTTP %d)", ref.raw, statusCode)
+	default:
+		return fmt.Errorf("failed to look up Confluence page %q: Confluence returned HTTP %d", ref.raw, statusCode)
+	}
 }
 
 // confluenceRCATreesInScope checks that every RCA tree lies inside what the integration indexes: under one of the
@@ -325,6 +336,9 @@ func confluenceNormalizePageField(values []core.IntegrationConfigValue, field st
 // the top of the page tree as users see it in the sidebar. Orphan pages with
 // no parent are not listed; they can still be pasted as URLs.
 func confluenceListTopLevelPages(apiBase, authHeader, spaceKey string) ([]confluencePage, error) {
+	if confluenceIsCloudAPI(apiBase) {
+		return confluenceCloudListTopLevelPages(apiBase, authHeader, spaceKey)
+	}
 	result, err := confluenceGet(apiBase+"/space/"+url.PathEscape(spaceKey), authHeader, map[string]string{"expand": "homepage"})
 	if err != nil {
 		return nil, err

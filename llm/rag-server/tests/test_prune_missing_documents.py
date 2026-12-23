@@ -66,3 +66,46 @@ def test_prune_is_a_no_op_when_nothing_is_stale(qdrant):
     assert processing.handle_updated_documents(COLLECTION, [current]) is False
     assert _ids(qdrant) == {str(uuid.UUID(current))}
     assert qdrant.refresh_calls == []  # nothing pruned, nothing to correct
+
+
+def _nudgebee_docs_sync(monkeypatch, failing_urls=(), embed_fails=False):
+    """Run load_nudgebee_docs with fake fetch/embed; returns the prune calls."""
+    from rag.core.documents import scraper
+    from rag.core.types import Document
+
+    urls = [f"https://docs.example.com/docs/p{i}" for i in range(4)]
+    monkeypatch.setattr(scraper, "_fetch_nudgebee_sitemap_urls", lambda: urls)
+    monkeypatch.setattr(scraper.Config, "nudgebee_docs_fetch_batch_size", 2)
+    monkeypatch.setattr(scraper, "get_embeddings", lambda account_id: None)
+    monkeypatch.setattr("rag.vector_store.ensure_collection_exists", lambda **k: object())
+
+    def fetch(page_url, base_url):
+        if page_url in failing_urls:
+            raise RuntimeError("HTTP 502 Bad Gateway")
+        return Document(page_content=page_url, metadata={"url": page_url})
+
+    monkeypatch.setattr(scraper, "_fetch_nudgebee_doc_page", fetch)
+
+    def process_documents(documents, embeddings, **kw):
+        if embed_fails and documents[0].metadata["url"] == urls[2]:
+            return kw["collection_name"], []
+        return kw["collection_name"], [d.page_content for d in documents]
+
+    monkeypatch.setattr(scraper, "process_documents", process_documents)
+    pruned = []
+    monkeypatch.setattr(scraper, "handle_updated_documents", lambda name, ids: pruned.append(ids))
+    scraper.load_nudgebee_docs()
+    return pruned
+
+
+def test_product_docs_prune_after_a_complete_sync(monkeypatch):
+    assert [len(ids) for ids in _nudgebee_docs_sync(monkeypatch)] == [4]
+
+
+def test_product_docs_keep_everything_when_a_page_fails_to_fetch(monkeypatch):
+    # The collection is shared by every tenant; a short list would delete the page for all of them.
+    assert _nudgebee_docs_sync(monkeypatch, failing_urls={"https://docs.example.com/docs/p1"}) == []
+
+
+def test_product_docs_keep_everything_when_a_batch_fails_to_embed(monkeypatch):
+    assert _nudgebee_docs_sync(monkeypatch, embed_fails=True) == []

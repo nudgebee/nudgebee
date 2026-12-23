@@ -110,3 +110,31 @@ func TestConfluenceScopeCQL(t *testing.T) {
 		})
 	}
 }
+
+func TestConfluencePageRequest(t *testing.T) {
+	const cloud, dc = "https://acme.atlassian.net", "https://wiki.acme.internal/confluence"
+	cases := []struct {
+		name, host, mode, pageID, space, title string
+		wantURL                                string
+		wantParams                             map[string]string
+	}{
+		{name: "cloud by id uses v2", host: cloud, mode: confluenceAuthCloudAPIToken, pageID: "42",
+			wantURL: cloud + "/wiki/api/v2/pages/42", wantParams: map[string]string{"body-format": "view"}},
+		{name: "cloud by title uses CQL search", host: cloud + "/wiki", mode: "", space: "OPS", title: `Say "hi" \o/`,
+			wantURL: cloud + "/wiki/rest/api/content/search",
+			wantParams: map[string]string{"expand": "body.view", "limit": "1",
+				"cql": `type=page AND space="OPS" AND title="Say \"hi\" \\o/"`}},
+		{name: "dc by id stays on v1", host: dc, mode: confluenceAuthDataCenterPAT, pageID: "42",
+			wantURL: dc + "/rest/api/content/42", wantParams: map[string]string{"expand": "body.view"}},
+		{name: "dc by title stays on v1", host: dc, mode: confluenceAuthDataCenterPassword, space: "OPS", title: "Restart",
+			wantURL:    dc + "/rest/api/content",
+			wantParams: map[string]string{"spaceKey": "OPS", "title": "Restart", "expand": "body.view", "limit": "1"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			gotURL, gotParams := confluencePageRequest(c.host, c.mode, c.pageID, c.space, c.title)
+			assert.Equal(t, c.wantURL, gotURL)
+			assert.Equal(t, c.wantParams, gotParams)
+		})
+	}
+}
