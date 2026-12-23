@@ -73,6 +73,13 @@
     "immutable_workdir": true
   },
   {
+    "name": "postgres",
+    "context": "deploy/kubernetes/nudgebee-mirrors/postgres-ubi",
+    "enforced": true,
+    "smoke": "postgres --version",
+    "immutable_workdir": true
+  },
+  {
     "name": "redis",
     "context": "deploy/kubernetes/nudgebee-mirrors/redis",
     "enforced": true,

@@ -1,0 +1,7 @@
+[pgdg16]
+name=PostgreSQL 16 for Enterprise Linux 9
+baseurl=https://download.postgresql.org/pub/repos/yum/16/redhat/rhel-9-$basearch
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/PGDG-RPM-GPG-KEY-RHEL file:///etc/pki/rpm-gpg/PGDG-RPM-GPG-KEY-AARCH64-RHEL
+module_hotfixes=1
