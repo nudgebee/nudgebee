@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
@@ -92,5 +93,39 @@ func TestOracleServiceNameIsQuoted(t *testing.T) {
 			got := captureRelayCommandWithConfigs(t, RelayJobOracle, tc.command, tc.raw, tc.configs)
 			assert.Contains(t, got, tc.want)
 		})
+	}
+}
+
+// psql reads a database name containing = or :// as a connection string and
+// connects where it says, with the integration's password. It is refused
+// before anything is sent, whatever the caller and connection mode.
+func TestPostgresDatabaseNameCannotBeConnectionString(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reqCtx := security.NewRequestContext(context.Background(), security.NewSecurityContextForSuperAdmin(), logger, nil, nil)
+	sent := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sent++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"response": "1", "exit_code": 0}})
+	}))
+	defer srv.Close()
+	orig := config.Config.RelayServerEndpoint
+	config.Config.RelayServerEndpoint = srv.URL
+	defer func() { config.Config.RelayServerEndpoint = orig }()
+
+	for _, name := range []string{"host=other port=5432", "port=6432", "postgresql://other/app", "postgres://other/app"} {
+		for command, raw := range map[string]bool{"psql -c 'SELECT 1'": true, "SELECT 1": false} {
+			toolCtx := core.NbToolContext{AccountId: "test-account", Ctx: reqCtx, ToolConfig: core.ToolConfig{Name: "ds"}}
+			_, err := ExecuteContainerJob(toolCtx, RelayJobPostgres, command, "test-account", map[string]any{"database": name}, raw)
+			var blocked *CommandBlockedError
+			require.ErrorAs(t, err, &blocked, "%s with %s", name, command)
+			require.ErrorContains(t, err, "a connection string is not allowed")
+		}
+	}
+	require.Zero(t, sent, "a refused command reached the relay")
+
+	for _, name := range []string{"analytics", "my-db", "db$1", "Sales Reports"} {
+		command := captureRelayCommandWithConfigs(t, RelayJobPostgres, "psql -c 'SELECT 1'", true, map[string]any{"database": name})
+		require.Contains(t, command, " --dbname "+common.ShellEscape(name)+" ")
 	}
 }

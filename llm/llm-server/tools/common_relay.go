@@ -749,6 +749,12 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 		}
 	}
 
+	if database, ok := configs["database"].(string); ok && module == RelayJobPostgres {
+		if err := dsCheckPsqlConninfo(database); err != nil {
+			return nil, datastoreRefused(toolContext, module, err)
+		}
+	}
+
 	// Route DB queries to proxy agent for vm_agent integrations
 	if isDBProxyModule(module) && isVMAgentMode(toolContext.ToolConfig.Values) {
 		// When called from the workspace shim (raw=true) the query is already
