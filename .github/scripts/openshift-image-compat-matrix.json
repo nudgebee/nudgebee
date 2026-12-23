@@ -73,6 +73,13 @@
     "immutable_workdir": true
   },
   {
+    "name": "redis",
+    "context": "deploy/kubernetes/nudgebee-mirrors/redis",
+    "enforced": true,
+    "smoke": "redis-server --version",
+    "writable": "/data"
+  },
+  {
     "name": "app",
     "context": "app",
     "enforced": true,
