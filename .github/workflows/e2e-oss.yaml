@@ -50,7 +50,7 @@ permissions:
 jobs:
   e2e:
     name: E2E PW Automation Tests (OSS)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, X64]
     timeout-minutes: 180
 
     permissions:
