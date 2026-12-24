@@ -13,8 +13,14 @@
 {{- $ids := include "nudgebee.datastore.runningIds" (dict "root" $ "name" $name) | fromYaml }}
 {{- $podSC := merge (dict) ($p.podSecurityContext | default (dict)) (pick $ids "fsGroup") }}
 {{- $ctrSC := merge (dict) ($p.containerSecurityContext | default (dict)) (pick $ids "runAsUser") }}
-{{- /* image.flavor: "official" (docker-library postgres, the default) or "redhat" (Red Hat's rhel9/postgresql-16). */}}
+{{- /*
+image.flavor: "ubi" (nudgebee-mirrors/postgres-ubi, the default), "official"
+(docker-library postgres) or "redhat" (Red Hat's rhel9/postgresql-16).
+*/}}
+{{- $ubi := eq (toString $r.image.flavor) "ubi" }}
 {{- $redhat := eq (toString $r.image.flavor) "redhat" }}
+{{- /* Neither ships docker-entrypoint.sh, so this template starts PostgreSQL itself. */}}
+{{- $ownStart := or $ubi $redhat }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -166,6 +172,12 @@ spec:
           differ): REINDEX DATABASE, with no time limit since nothing is served
           yet, then refresh. PostgreSQL does not start on unverified indexes; if
           the REINDEX fails the init container fails and the pod retries.
+        - ubi (glibc 2.34, but with the locale rules of Debian's 2.41 compiled in):
+          a database last used on Debian 2.41 needs no check at all. One last used
+          on rhel9/postgresql-16 records the same glibc version but has other
+          upper/lower case rules, so its affected indexes are rebuilt first; the
+          sort order is the same. Any other is handled as for bitnami.
+          $PGDATA/.nb-locale-rules records which rules the data has.
         amcheck is created only where missing, and dropped again afterwards.
 
         After a run that leaves nothing mismatched, it records this image's glibc
@@ -199,9 +211,12 @@ spec:
             - -c
             - |
               set -u
-              {{- if $redhat }}
+              {{- if $ownStart }}
               {{- include "nudgebee.postgresql.redhatPasswd" . | nindent 14 }}
               {{- include "nudgebee.postgresql.redhatOwnerCheck" . | nindent 14 }}
+              {{- end }}
+              {{- if $ubi }}
+              [ -n "${PG_LOCALE_RULES:-}" ] || { echo "This image does not say which locale rules it has. If it is not Nudgebee's UBI image, set postgresql.image.flavor to official or redhat."; exit 1; }
               {{- end }}
               [ -s "$PGDATA/PG_VERSION" ] || { echo "Empty PGDATA; nothing to refresh."; exit 0; }
               budget=240; start=$(date +%s)
@@ -235,6 +250,8 @@ spec:
                 refresh_db "$1" || { echo "  collation version of $1 did not refresh after REINDEX"; exit 1; }
                 echo "  $1 reindexed; collation version refreshed"
               }
+              {{- end }}
+              {{- if $ownStart }}
               # amcheck covers btree only. GIN/GiST/hash indexes on collatable columns (btree_gin,
               # for one) follow the same sort order, so rebuild them whenever the btree check passed.
               # Expression and partial btree indexes (lower(name), for one) too: glibc versions also
@@ -259,13 +276,20 @@ spec:
               marker="$PGDATA/.nb-collation-glibc"
               # Empty if getconf can't tell; then no marker is written or matched.
               glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
+              {{- if $ubi }}
+              version="${glibc#glibc }"
+              rules="$PGDATA/.nb-locale-rules"
+              # What the redhat flavor's image leaves behind.
+              redhat_marker="$glibc"
+              glibc="$glibc, rules $PG_LOCALE_RULES"
+              {{- end }}
               if [ -n "$glibc" ] && [ -f "$marker" ] && [ "$(cat "$marker")" = "$glibc" ]; then
                 echo "Collation versions already refreshed for $glibc."; exit 0
               fi
               log=/var/run/postgresql/collation-refresh.log
               if ! pg_ctl -D "$PGDATA" -w -t 120 -l "$log" -o "-c config_file=/etc/postgresql/postgresql.conf -c hba_file=/etc/postgresql/pg_hba.conf -c listen_addresses='' -c unix_socket_directories=/var/run/postgresql -p $PGPORT" start >/dev/null; then
                 cat "$log"
-                {{- if $redhat }}
+                {{- if $ownStart }}
                 echo "PostgreSQL did not start here; not starting it on unverified indexes."; exit 1
                 {{- else }}
                 echo "PostgreSQL did not start here; leaving collation versions as they are."; exit 0
@@ -278,6 +302,29 @@ spec:
               unverified() { reindex_db "$1"; }
               {{- else }}
               unverified() { skipped="$skipped\n  $1"; }
+              {{- end }}
+              {{- if $ubi }}
+              if [ "$(cat "$rules" 2>/dev/null)" != "$PG_LOCALE_RULES" ] || [ "$(cat "$marker" 2>/dev/null)" = "$redhat_marker" ]; then
+                # Same glibc version, other rules: last used on Red Hat's image.
+                dbs=$(q -d postgres -c "select datname from pg_database where datallowconn and datlocprovider = 'c' and datcollversion = '$version' order by pg_database_size(oid)") \
+                  || { echo "could not list the databases; not starting PostgreSQL on unverified indexes"; exit 1; }
+                while IFS= read -r db; do
+                  [ -n "$db" ] || continue
+                  echo "== $db (created or last checked on Red Hat's image)"
+                  reindex_other "$db"
+                done <<EOF
+              $dbs
+              EOF
+                # Rules first: from here on, this glibc version means these rules.
+                echo "$PG_LOCALE_RULES" > "$rules" && rm -f "$marker" || exit 1
+              fi
+              # Same rules, other glibc version: only the recorded version changes. One transaction,
+              # so an interrupted start leaves all of them or none.
+              stmt=$(q -d postgres -c "select string_agg(format('alter database %I refresh collation version', datname), '; ') from pg_database where datallowconn and datlocprovider = 'c' and datcollversion = '$PG_LOCALE_RULES'")
+              if [ -n "$stmt" ]; then
+                q -d postgres -c "$stmt" >/dev/null || { echo "could not refresh the collation version"; exit 1; }
+                echo "Databases last used on glibc $PG_LOCALE_RULES: same locale rules, collation version refreshed"
+              fi
               {{- end }}
               # template1 first: CREATE DATABASE fails while it is mismatched,
               # and it is small. Then smallest first, so a large database that
@@ -354,8 +401,8 @@ spec:
           # The official entrypoint initialises an empty PGDATA (fresh install)
           # and otherwise just starts postgres on the existing data. Config
           # comes from the ConfigMap, as Bitnami kept it outside PGDATA.
-          {{- if $redhat }}
-          # Red Hat's image has no docker-entrypoint.sh, and its own
+          {{- if $ownStart }}
+          # These images have no docker-entrypoint.sh, and Red Hat's own
           # run-postgresql is deliberately NOT used: it fixes PGDATA at
           # /var/lib/pgsql/data/userdata, so on an upgrade it would ignore the
           # existing database in {{ $r.postgresqlDataDir }} and initialise an
@@ -393,6 +440,9 @@ spec:
                   esac
                 done
                 pg_ctl -D "$PGDATA" -m fast -w stop
+                {{- if $ubi }}
+                echo "$PG_LOCALE_RULES" > "$PGDATA/.nb-locale-rules"
+                {{- end }}
               fi
               exec postgres -c config_file=/etc/postgresql/postgresql.conf -c hba_file=/etc/postgresql/pg_hba.conf
           {{- else }}

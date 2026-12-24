@@ -1,8 +1,9 @@
 # OpenShift overlay for the nudgebee umbrella chart.
 #
-# Points the bundled third-party components at Red Hat's own images, which are
-# already in the Red Hat catalog (Red Hat chart certification needs every image
-# in the chart to be). Use in addition to values.yaml:
+# Points bundled third-party components at Red Hat's own images, which are already
+# in the Red Hat catalog (Red Hat chart certification needs every image in the
+# chart to be). PostgreSQL and Redis use values.yaml's UBI images, certified like
+# our own. Use in addition to values.yaml:
 #
 #   helm install nudgebee ./nudgebee \
 #     -f nudgebee/values.yaml -f nudgebee/values-openshift.yaml ...
@@ -46,14 +47,16 @@
 # assigned uids instead, chown the volumes with the recipe below, then upgrade with this
 # file alone.
 #
-# Do not go back to the previous PostgreSQL image after the upgrade: its indexes were
-# checked or rebuilt under this image's glibc, so the old image would read them wrongly.
+# Coming from the release that used Red Hat's rhel9/postgresql-16 image: do not go back to
+# it after the upgrade. Its upper/lower case rules differ for some characters, so it would
+# read the indexes wrongly.
 #
-# On a large database the first start rebuilds the indexes before PostgreSQL accepts
-# connections, which can outlast `helm upgrade --wait`'s default 5m timeout. Pass a long
+# The same difference makes the first start rebuild some of that install's text indexes
+# before PostgreSQL accepts connections. On a large database this can outlast
+# `helm upgrade --wait`'s default 5m timeout. Pass a long
 # --timeout and do not use --atomic: a rollback mid-reindex leaves the pod stuck in Init
 # until someone deletes it. The rebuild writes the new indexes before dropping the old
-# ones, so the volume needs free space of about the indexes' size; on a nearly full
+# ones, so the volume needs free space of about the largest one's size; on a nearly full
 # volume the init container exits 1 and the pod crash-loops on the same reindex.
 #
 # Chown recipe (existing install, volumes owned by 1001). Run as a cluster admin,
@@ -92,8 +95,8 @@ global:
   # PostgreSQL, Redis and RabbitMQ run as the uid and fsGroup OpenShift assigns.
   fixedUserIds: false
   initImages:
-    # Waits for Postgres with pg_isready; the same Red Hat image as the database.
-    postgres: 'registry.redhat.io/rhel9/postgresql-16:1-1796911014'
+    # Waits for Postgres with pg_isready; the same image as the database.
+    postgres: 'ghcr.io/nudgebee/postgres:16.16-ubi9-nb1'
   # `helm test` pods. ubi-minimal has curl but no wget.
   testImage: 'registry.access.redhat.com/ubi9/ubi-minimal:9.8-1794186349'
   testCommand: ['curl', '-fsS', '-o', '/dev/null', '--max-time', '30']
@@ -101,20 +104,12 @@ global:
 # rag-server's one-time StatefulSet-to-Deployment migration hooks (pre/post-upgrade
 # Jobs, never run on a fresh install) need a shell and kubectl. Red Hat's ose-cli
 # has both; hi/kubectl has no /bin/sh. registry.redhat.io needs the cluster's
-# global pull secret (or global.imagePullSecrets elsewhere), like the PostgreSQL
-# and Redis images. ose-cli is kubectl 1.35: the hooks only use get/delete/rollout
-# status on core/apps objects.
+# global pull secret (or global.imagePullSecrets elsewhere). ose-cli is kubectl 1.35:
+# the hooks only use get/delete/rollout status on core/apps objects.
 rag-server:
   migrationHookImage: 'registry.redhat.io/openshift4/ose-cli-rhel9:v4.22.0-202611031655.p2.ga726d94.assembly.stream.el9'
 
 postgresql:
-  image:
-    registry: 'registry.redhat.io'
-    repository: rhel9/postgresql-16
-    tag: '1-1796911014'
-    # Selects the StatefulSet's start-up for Red Hat's image (it has no
-    # docker-entrypoint.sh). Existing data in PGDATA is kept.
-    flavor: redhat
   # The postgres-exporter sidecar has no Red Hat catalog image, and the chart
   # check needs every image to be certified, so the OpenShift install runs
   # without it. That drops the PostgreSQL metrics (and the alert rules built on
@@ -122,19 +117,9 @@ postgresql:
   metrics:
     enabled: false
 
-redis:
-  image:
-    registry: 'registry.redhat.io'
-    repository: rhel9/redis-7
-    tag: '1-1796900674'
+# Redis needs no entry: values.yaml already uses a UBI 9 image everywhere.
 
-rabbitmq:
-  image:
-    registry: 'registry.access.redhat.com'
-    repository: hi/rabbitmq
-    tag: '4.2.9-1794278677'
-    # No wget in this image, so the probes use the CLI.
-    flavor: redhat
+# RabbitMQ needs no entry: values.yaml already uses Red Hat's image everywhere.
 
 # Qdrant: the default values.yaml sets fsGroup 1001 so volumes left root-owned
 # by the old Debian image stay writable. restricted-v2 only admits an fsGroup
@@ -158,7 +143,7 @@ temporal:
     # the subchart takes this list as is, so the image has to be repeated here.
     additionalInitContainers:
       - name: wait-for-schema
-        image: 'registry.redhat.io/rhel9/postgresql-16:1-1796911014'
+        image: 'ghcr.io/nudgebee/postgres:16.16-ubi9-nb1'
         command: ['sh', '/schema-wait/wait.sh']
         env:
           - name: PGPASSWORD
@@ -172,7 +157,7 @@ temporal:
   admintools:
     additionalInitContainers:
       - name: wait-for-postgres
-        image: 'registry.redhat.io/rhel9/postgresql-16:1-1796911014'
+        image: 'ghcr.io/nudgebee/postgres:16.16-ubi9-nb1'
         command: ['sh', '/schema-wait/postgres.sh']
         volumeMounts:
           - name: schema-wait
