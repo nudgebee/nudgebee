@@ -187,16 +187,15 @@ postgresql:
   # See docs/security/postgresql-official-image-spec.md.
   image:
     registry: 'ghcr.io/nudgebee'
-    # Patched mirror of the official postgres:16.15-trixie image
-    # (nudgebee-mirrors/postgres-trixie). Debian, not Alpine: existing
-    # databases sort text with glibc's en_US.UTF-8 collation, which musl
-    # does not implement, so Alpine would silently mis-order text indexes.
+    # PostgreSQL on Red Hat UBI 9 (nudgebee-mirrors/postgres-ubi), the same image on
+    # OpenShift. It carries Debian's en_US.UTF-8 rules, so a database from the
+    # 16.15-trixie image it replaces needs no index check or rebuild.
     repository: postgres
-    tag: '16.15-trixie-nb1'
-    # "official" (docker-library postgres, above) or "redhat" (Red Hat's
-    # rhel9/postgresql-16): which image the start-up script is written for.
-    # values-openshift.yaml sets "redhat" together with that image.
-    flavor: official
+    tag: '16.16-ubi9-nb1'
+    # Which image the start-up script is written for: "ubi" (above), "official"
+    # (docker-library postgres) or "redhat" (Red Hat's rhel9/postgresql-16).
+    # Set it together with the image.
+    flavor: ubi
   metrics:
     enabled: true
     # postgres-exporter sidecar: measured 16Mi. Bounded so a scrape storm cannot
@@ -341,10 +340,10 @@ redis:
   # and keeps the same PVC and data. See docs/security/redis-official-image-spec.md.
   image:
     registry: 'ghcr.io/nudgebee'
-    # Mirror of the official redis:7.2.17-alpine image
-    # (nudgebee-mirrors/clone-third-party.sh); 0 Critical/High in Grype.
+    # Red Hat's Redis package on UBI 9, used on every platform (OpenShift included).
+    # Built by nudgebee-mirrors/redis; pulled without credentials.
     repository: redis
-    tag: 7.2.17-alpine
+    tag: 7.2.17-ubi9-nb1
     digest: ''
     pullPolicy: IfNotPresent
     pullSecrets: []
@@ -508,14 +507,15 @@ rabbitmq:
   # one-way upgrade: 3.13 cannot boot on the data afterwards.
   # See docs/security/rabbitmq-official-image-spec.md.
   image:
-    registry: 'ghcr.io/nudgebee'
-    # Mirror of the official rabbitmq:4.2.9-management-alpine image
-    # (nudgebee-mirrors/clone-third-party.sh); 0 Critical/High in Grype.
-    repository: rabbitmq
-    tag: 4.2.9-management-alpine
-    # `redhat` for Red Hat's hi/rabbitmq: it has no wget, so the probes use the
-    # CLI instead of the management API. Everything else is the same.
-    flavor: official
+    # Red Hat's hardened image, used on every platform (OpenShift included). It is
+    # pulled without credentials.
+    registry: 'registry.access.redhat.com'
+    repository: hi/rabbitmq
+    tag: '4.2.9-1794278677'
+    # `redhat` probes the broker with the RabbitMQ CLI, because this image has no
+    # wget; that works on the official image too. `official` probes the management
+    # API with wget, for installs that pin the official Alpine image.
+    flavor: redhat
   extraConfiguration: |-
     consumer_timeout = 3600000
   # Ready = the AMQP listener accepts connections (the check the RabbitMQ

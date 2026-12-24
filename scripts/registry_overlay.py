@@ -21,6 +21,7 @@ import tempfile
 from pathlib import Path
 
 GHCR = "ghcr.io/nudgebee"
+REDHAT = "registry.access.redhat.com"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_CHART = REPO_ROOT / "deploy/kubernetes/nudgebee"
 CHECK_REGISTRY = "registry.example.com/mirror"
@@ -121,6 +122,10 @@ def collect(node, registry):
     if node.get("registry") == "ghcr.io" and str(node.get("repository", "")).startswith("nudgebee/"):
         overlay["registry"] = registry
         overlay["repository"] = node["repository"].removeprefix("nudgebee/")
+    elif node.get("registry") == REDHAT and node.get("repository"):
+        # Same shape as retarget(): a mirror keeps only the last path part.
+        overlay["registry"] = registry
+        overlay["repository"] = str(node["repository"]).rsplit("/", 1)[-1]
     for key, value in node.items():
         if isinstance(value, dict):
             child = collect(value, registry)

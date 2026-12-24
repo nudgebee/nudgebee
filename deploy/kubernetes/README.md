@@ -370,6 +370,27 @@ To pin a specific chart version, add `--version <X.Y.Z>`. `helm history nudgebee
 
 Helm upgrades keep each datastore's current password and print a warning if it is still the old built-in one. **Argo CD:** an unset datastore password renders as the old built-in value, as before, so a sync doesn't change it; set them in your values and rotate — see [Datastore passwords](#datastore-passwords).
 
+### Upgrading to the release with one PostgreSQL image
+
+The bundled PostgreSQL moves to `ghcr.io/nudgebee/postgres:16.16-ubi9-nb1` on every platform. Data is kept and PostgreSQL restarts once.
+
+- **From the default image (`16.15-trixie-nb1`):** no index check or rebuild, whatever the database size. `helm rollback` works too, but the old image checks its indexes again for up to 4 minutes.
+- **From the OpenShift image (`rhel9/postgresql-16`):** some text indexes are rebuilt before PostgreSQL accepts connections. We estimate 10 to 30 minutes for a 200 GB database, so pass a long `--timeout` and don't use `--atomic`. Don't roll back to that image: lookups on some rare characters could miss rows.
+- **You use your own registry:** copy the new image there before upgrading.
+- **You set `postgresql.image` yourself:** also set `postgresql.image.flavor` to `official` or `redhat`, or PostgreSQL won't start.
+
+### Upgrading to the release with Red Hat's RabbitMQ image
+
+The bundled RabbitMQ moves from `ghcr.io/nudgebee/rabbitmq` to `registry.access.redhat.com/hi/rabbitmq`, the same RabbitMQ version. It needs no pull credentials, and queues, messages and users are kept. The broker restarts once.
+
+If your cluster can't reach `registry.access.redhat.com`, copy the image to your registry before upgrading, or the RabbitMQ pod won't start: regenerate the overlay as in [Use your own registry](#use-your-own-registry). With `global.imageRegistry` set, the image is read from `<your registry>/hi/rabbitmq`.
+
+### Upgrading to the release with the UBI Redis image
+
+The bundled Redis moves from `ghcr.io/nudgebee/redis:7.2.17-alpine` to `ghcr.io/nudgebee/redis:7.2.17-ubi9-nb1`, the same Redis version. On OpenShift it replaces `registry.redhat.io/rhel9/redis-7`. It needs no pull credentials, and the data is kept. Redis restarts once.
+
+If you mirror images to your own registry, copy the new tag before upgrading.
+
 ### Upgrading from 1.12 or older
 
 1.13 deploys the official PostgreSQL, RabbitMQ and Redis images instead of the Bitnami subcharts.

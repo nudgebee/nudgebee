@@ -31,7 +31,8 @@ metadata:
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 300
+  # Includes pulling the new RabbitMQ image, which takes minutes on a slow link.
+  activeDeadlineSeconds: 600
   ttlSecondsAfterFinished: 600
   template:
     spec:

@@ -201,10 +201,10 @@ jobs:
       matrix:
         ref:
           # --- ghcr.io/nudgebee infra mirrors (current values.yaml pins) ---
-          - ghcr.io/nudgebee/postgres:16.15-trixie-nb1
+          - ghcr.io/nudgebee/postgres:16.16-ubi9-nb1
           - ghcr.io/nudgebee/postgres-client:ubi9-nb1
-          - ghcr.io/nudgebee/redis:7.2.17-alpine
-          - ghcr.io/nudgebee/rabbitmq:4.2.9-management-alpine
+          - ghcr.io/nudgebee/redis:7.2.17-ubi9-nb1
+          - registry.access.redhat.com/hi/rabbitmq:4.2.9-1794278677
           - ghcr.io/nudgebee/postgres-exporter:v0.20.1-nb4
           - registry.access.redhat.com/ubi9/nginx-126:1-1793639981
           - ghcr.io/nudgebee/kubewatch:2.14.1-nb.3

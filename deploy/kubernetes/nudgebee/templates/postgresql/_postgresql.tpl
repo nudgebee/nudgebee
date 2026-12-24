@@ -389,7 +389,7 @@ Use: (dict "custom" <map> "root" $)
 {{- end -}}
 
 {{- /*
-Shell prelude for image.flavor=redhat. OpenShift runs the pod as an arbitrary
+Shell prelude for image.flavor=ubi and redhat. OpenShift runs the pod as an arbitrary
 uid with no /etc/passwd entry, and PostgreSQL refuses to start without one
 ("could not look up effective user ID"). Red Hat's own run-postgresql solves it
 with nss_wrapper; this does the same, writing to the shared run volume so it
@@ -404,7 +404,7 @@ fi
 {{- end -}}
 
 {{- /*
-Preflight for image.flavor=redhat: PostgreSQL refuses a data directory that the
+Preflight for image.flavor=ubi and redhat: PostgreSQL refuses a data directory that the
 user it runs as does not own. On an upgrade from the official image the volume is
 owned by the old fixed uid (1001) while OpenShift assigns a new one, and the plain
 failure is easy to misread (the refresh would take the unreadable directory for an
