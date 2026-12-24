@@ -277,8 +277,8 @@ func init() {
 	viper.SetDefault("SCRIPT_EXECUTOR_IMAGE_PULL_SECRET", "")
 	// SCRIPT_EXECUTOR_NODE_IMAGE / _POWERSHELL_IMAGE are only used by the agent
 	// (relay) executor, which runs script pods in the customer's own cluster.
-	viper.SetDefault("SCRIPT_EXECUTOR_NODE_IMAGE", "node:22-alpine")
-	viper.SetDefault("SCRIPT_EXECUTOR_POWERSHELL_IMAGE", "mcr.microsoft.com/powershell:lts-alpine-3.17")
+	viper.SetDefault("SCRIPT_EXECUTOR_NODE_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.5.2")
+	viper.SetDefault("SCRIPT_EXECUTOR_POWERSHELL_IMAGE", "ghcr.io/nudgebee/nudgebee-debug:0.5.2")
 
 	viper.SetDefault("notification_service_url", "http://notifications:8080")
 	viper.SetDefault("notification_server_token", "")

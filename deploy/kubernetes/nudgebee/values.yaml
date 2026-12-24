@@ -19,11 +19,10 @@ global:
   # rather than a repository composed onto global.image.registry: this is a
   # third-party image, so a private-registry install has to mirror it under
   # whatever name that registry uses.
-  testImage: 'ghcr.io/nudgebee/busybox:1.37.0'
-  # Program and flags the test pods run before the URL. Empty means `wget`,
-  # which the busybox image above has. An image without wget (Red Hat's
-  # ubi-minimal) sets e.g. ['curl', '-fsS', '-o', '/dev/null', '--max-time', '30'].
-  testCommand: []
+  testImage: 'registry.access.redhat.com/ubi9/ubi-minimal:9.8-1794186349'
+  # Program and flags the test pods run before the URL. ubi-minimal has curl but
+  # no wget. Empty means `wget`: set it to [] with an image that has only wget (busybox).
+  testCommand: ['curl', '-fsS', '-o', '/dev/null', '--max-time', '30']
   # StorageClass for every PVC the stack creates: postgresql, redis, rabbitmq,
   # clickhouse (bitnami subcharts read this global directly) and qdrant. The
   # bundled nudgebee-agent reads the same global with the same precedence, so
@@ -1078,8 +1077,8 @@ workflow-server:
   fullnameOverride: workflow-server
   env:
     LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
-    SCRIPT_EXECUTOR_NODE_IMAGE: 'node:22-alpine'
-    SCRIPT_EXECUTOR_POWERSHELL_IMAGE: 'mcr.microsoft.com/powershell:lts-alpine-3.17'
+    SCRIPT_EXECUTOR_NODE_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
+    SCRIPT_EXECUTOR_POWERSHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
     SCRIPT_EXECUTOR_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
 cost-server:
   enabled: true
