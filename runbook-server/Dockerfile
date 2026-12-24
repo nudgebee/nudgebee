@@ -1,6 +1,6 @@
 # --- Build Stage ---
 # Debian-based Go image (mirrored); the binary is static, so it runs on the UBI runtime
-FROM ghcr.io/nudgebee/golang:1.27.3 AS builder
+FROM ghcr.io/nudgebee/golang:1.27.5 AS builder
 
 # Use the builder image's bundled Go toolchain, never an auto-downloaded one.
 # Pins the compile to the base's Go and gives the build layer a distinct cache
