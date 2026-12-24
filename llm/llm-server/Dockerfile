@@ -23,11 +23,11 @@ ARG RUNTIME_BASE=llm-base
 # versions in lockstep with llm/code-analysis/Dockerfile: that image is the workspace
 # pod, and a version split would make the same agent prompt behave differently
 # depending on which execution path served the call.
-FROM ghcr.io/nudgebee/golang:1.27.3 AS gh-builder
+FROM ghcr.io/nudgebee/golang:1.27.5 AS gh-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 RUN git clone --depth 1 --branch v2.103.3 https://github.com/cli/cli.git /tmp/gh-src \
     && cd /tmp/gh-src \
-    && go get golang.org/x/net@v0.62.0 \
+    && go get golang.org/x/net@v0.64.0 \
     && go build -trimpath -ldflags="-s -w -X github.com/cli/cli/v2/internal/build.Version=v2.103.3" -o /go/bin/gh ./cmd/gh \
     && rm -rf /tmp/gh-src
 RUN go install gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0
@@ -103,7 +103,7 @@ RUN chmod g=u /opt/nb-home \
 USER 1001
 
 # --- Build Stage ---
-FROM ghcr.io/nudgebee/golang:1.27.3 AS build-stage
+FROM ghcr.io/nudgebee/golang:1.27.5 AS build-stage
 
 ARG TARGETPLATFORM
 ARG TARGETOS
