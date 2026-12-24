@@ -40,7 +40,7 @@
     "@xterm/xterm": "^6.0.0",
     "@aws-sdk/client-marketplace-metering": "^3.1152.0",
     "age-encryption": "0.3.1",
-    "axios": "1.20.0",
+    "axios": "1.21.0",
     "bcrypt": "^6.0.0",
     "chart.js": "^4.3.0",
     "cron-parser": "^5.10.2",
