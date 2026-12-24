@@ -412,8 +412,8 @@ All config is read by Viper from environment variables (and an optional `.env` f
 | `server_heartbeat_timeout_second` | `30` | |
 | `llm_server_tool_shell_image` | `ghcr.io/nudgebee/nudgebee-debug:0.5.2` | Debug toolbox image for shell tasks run via the agent (relay) in the customer's cluster. |
 | `script_executor_image` | `ghcr.io/nudgebee/nudgebee-debug:0.5.2` | Image the in-cluster executor runs scripts and the GitHub and GitLab CLI steps in. Needs `nudgebee-debug` 0.5.0 or later; pinned apart from `llm_server_tool_shell_image` so each can move on its own. |
-| `script_executor_node_image` | `node:22-alpine` | JavaScript image for the agent (relay) executor only (runs in the customer's cluster). |
-| `script_executor_powershell_image` | `mcr.microsoft.com/powershell:lts-alpine-3.17` | PowerShell image for the agent (relay) executor only; the in-cluster executor runs powershell in `script_executor_image`. |
+| `script_executor_node_image` | `ghcr.io/nudgebee/nudgebee-debug:0.5.2` | JavaScript image for the agent (relay) executor only (runs in the customer's cluster). |
+| `script_executor_powershell_image` | `ghcr.io/nudgebee/nudgebee-debug:0.5.2` | PowerShell image for the agent (relay) executor only; the in-cluster executor runs powershell in `script_executor_image`. |
 
 ---
 

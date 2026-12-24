@@ -132,7 +132,8 @@ def collect(node, registry):
             if child:
                 overlay[key] = child
         elif isinstance(value, str) and value:
-            if value == GHCR or value.startswith(GHCR + "/") or key.endswith("_IMAGE"):
+            # Red Hat images some charts give as a plain string (e.g. global.testImage).
+            if value == GHCR or value.startswith((GHCR + "/", REDHAT + "/")) or key.endswith("_IMAGE"):
                 overlay[key] = retarget(value, registry)
     return overlay
 

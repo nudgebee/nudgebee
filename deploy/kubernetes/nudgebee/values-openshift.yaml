@@ -97,9 +97,6 @@ global:
   initImages:
     # Waits for Postgres with pg_isready; the same image as the database.
     postgres: 'ghcr.io/nudgebee/postgres:16.16-ubi9-nb1'
-  # `helm test` pods. ubi-minimal has curl but no wget.
-  testImage: 'registry.access.redhat.com/ubi9/ubi-minimal:9.8-1794186349'
-  testCommand: ['curl', '-fsS', '-o', '/dev/null', '--max-time', '30']
 
 # rag-server's one-time StatefulSet-to-Deployment migration hooks (pre/post-upgrade
 # Jobs, never run on a fresh install) need a shell and kubectl. Red Hat's ose-cli
