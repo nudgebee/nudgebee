@@ -38,6 +38,9 @@ import { DropdownMenu } from '@ui/DropdownMenu';
 import { Divider } from '@ui/Divider';
 import { Comparison } from '@ui/Comparison';
 
+// Node prices are hourly; a node runs every hour of the month (#47538).
+const HOURS_PER_MONTH = 730;
+
 const initialStateSavingsData = [
   {
     title: 'Monthly Savings',
@@ -406,7 +409,7 @@ const KubernetesOptimizeSummary = ({ kubernetes }) => {
       return Object.entries(counts).map(([type, count]) => `${count} : ${type}`);
     };
 
-    const currentCost = current_instance_type?.cost ? current_instance_type.cost * 40 * 4.33 : '-';
+    const currentCost = current_instance_type?.cost ? current_instance_type.cost * HOURS_PER_MONTH : '-';
 
     // CHANGE: Use functional update (prevNodeRecommendation)
     setNodeRecommendation((prevNodeRecommendation) => ({
@@ -421,13 +424,13 @@ const KubernetesOptimizeSummary = ({ kubernetes }) => {
       },
       recommended_instance_type:
         recommended_instance_type?.map((type) => ({
-          cost: type.cost ? type.cost * 40 * 4.33 : '-',
+          cost: type.cost ? type.cost * HOURS_PER_MONTH : '-',
           number_of_nodes: type.number_of_nodes || '-',
           total_cpu: type.total_cpu || '-',
           total_memory: type.total_memory || '-',
           instance_types: formatInstanceTypes(type.instance_types),
           graviton: type.graviton || false,
-          percent: currentCost !== '-' && type.cost ? ((currentCost - type.cost * 40 * 4.33) / currentCost) * 100 : '-',
+          percent: currentCost !== '-' && type.cost ? ((currentCost - type.cost * HOURS_PER_MONTH) / currentCost) * 100 : '-',
         })) || [],
     }));
   };
