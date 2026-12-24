@@ -139,7 +139,7 @@ jobs:
           # (Red Hat chart certification; same upstream versions). Red Hat certifies
           # a digest, so these tags, like Qdrant's and Temporal's above, are never
           # overwritten (see `immutable` in merge).
-          - { image: clickhouse,        context: deploy/kubernetes/nudgebee-mirrors/clickhouse-ubi,         tag: 26.10.4-ubi9-nb-2 }
+          - { image: clickhouse,        context: deploy/kubernetes/nudgebee-mirrors/clickhouse-ubi,         tag: 26.12.5-ubi9-nb-1 }
           - { image: opentelemetry-collector-contrib, context: deploy/kubernetes/nudgebee-mirrors/otel-collector-contrib, tag: 0.164.0-nb2 }
         plat:
           - { arch: amd64, platform: linux/amd64, runner: ubuntu-latest }
@@ -213,7 +213,7 @@ jobs:
           - { image: redis,                tag: 7.2.17-ubi9-nb1, immutable: true }
           # immutable: an existing tag is left alone and the rebuild is published as
           # <tag>-<date>-<run>, to be certified before a chart moves to it.
-          - { image: clickhouse,        tag: 26.10.4-ubi9-nb-2, immutable: true }
+          - { image: clickhouse,        tag: 26.12.5-ubi9-nb-1, immutable: true }
           - { image: opentelemetry-collector-contrib, tag: 0.164.0-nb2, immutable: true }
     steps:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
