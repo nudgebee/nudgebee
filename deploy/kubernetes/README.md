@@ -33,10 +33,7 @@ deploy/kubernetes/
 ├── migrations/                     # Database migration job (pre-install/pre-upgrade hook)
 │
 ├── nudgebee-qdrant-server/         # Qdrant vector DB (local chart over upstream image)
-├── nudgebee-python-base-image/     # Shared Python base image
-├── nudgebee-ml-base-image/         # Shared ML base image
 ├── nudgebee-cloud-collector-base-image/
-├── nudgebee-debug/                 # Debug image
 ├── otel/                           # OpenTelemetry collector
 └── NB_HELM_CHART_GUIDE.md          # Chart architecture for contributors
 ```

@@ -19,7 +19,6 @@ global:
   imagePullSecrets: []
   initImages:
     postgres: 'ghcr.io/nudgebee/postgres-client:ubi9-nb1'
-    curl: 'ghcr.io/nudgebee/curl:8.23.0'
   # `helm test` connection pod (templates/tests/test-connection.yaml). Full ref,
   # like initImages above: a third-party image a private-registry install has to
   # mirror under whatever name that registry uses.
@@ -180,9 +179,9 @@ annotations: {}
 # parser_*.go against the new output schema.
 env:
   NOVA_IMAGE: 'ghcr.io/nudgebee/nova:2026-12-14T05-41-35_ea3dbd7f7dd96d6e583d7d4c755c9f13bdffaedf'
-  TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb2'
+  TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-ubi9-nb1'
   POPEYE_IMAGE: 'ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.3'
-  KUBE_BENCH_IMAGE: 'ghcr.io/nudgebee/kube-bench:v0.16.0-nb2'
+  KUBE_BENCH_IMAGE: 'ghcr.io/nudgebee/kube-bench:v0.16.0-ubi9-nb1'
   # Support diagnostics bundle (Settings > Diagnostics).
   # Self-hosted only; the install chart sets it in the shared secret.
   # DIAGNOSTICS_ENABLED: 'true'

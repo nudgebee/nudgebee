@@ -8,7 +8,6 @@ global:
   imagePullSecrets: []
   initImages:
     postgres: 'ghcr.io/nudgebee/postgres-client:ubi9-nb1'
-    curl: 'ghcr.io/nudgebee/curl:8.23.0'
   # `helm test` connection pod (templates/tests/test-connection.yaml). Full ref,
   # like initImages above: a third-party image a private-registry install has to
   # mirror under whatever name that registry uses.
@@ -175,4 +174,4 @@ env:
 # ---------------------------------------------------------------------------
 
 # Image for the pre-upgrade hooks that scale the StatefulSet (needs kubectl).
-migrationHookImage: 'ghcr.io/nudgebee/kubectl:1.32.13-nb2'
+migrationHookImage: 'ghcr.io/nudgebee/kubectl:1.32.13-ubi9-nb1'

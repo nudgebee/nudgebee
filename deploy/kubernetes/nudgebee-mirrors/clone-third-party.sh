@@ -23,18 +23,6 @@ IMAGES=(
   "docker.io/temporalio/server:1.31.4 temporal-server:1.31.4"
   "docker.io/temporalio/admin-tools:1.31.4 temporal-admin-tools:1.31.4"
   "docker.io/temporalio/ui:2.52.0 temporal-ui:2.52.0"
-  # `helm test` connection pods only (templates/tests/test-connection.yaml in the
-  # service charts). Pinned rather than the previous untagged `busybox`, which
-  # resolved to :latest.
-  "docker.io/library/busybox:1.37.0 busybox:1.37.0"
-  # The umbrella chart's own Redis is no longer a plain copy: it is built on UBI 9
-  # as redis:7.2.17-ubi9-nb1 by infra-mirrors-image.yaml.
-  # The umbrella chart's own RabbitMQ (templates/rabbitmq/, rabbitmq.image).
-  # The -management variant: the migration Job's rabbitmq scripts use the
-  # management HTTP API.
-  "docker.io/library/rabbitmq:4.2.9-management-alpine rabbitmq:4.2.9-management-alpine"
-  # Init container for the service pods (global.initImages.curl).
-  "docker.io/curlimages/curl:8.23.0 curl:8.23.0"
   # Consumed by the nudgebee-agent chart (k8s-agent repo), not the chart in this
   # repo — listed here so the mirror has one documented, reproducible source
   # instead of an ad-hoc push. Bump the chart's tag in the same change.
