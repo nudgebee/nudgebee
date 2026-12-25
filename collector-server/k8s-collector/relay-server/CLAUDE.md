@@ -143,6 +143,8 @@ The relay serves direct-mode MCP calls itself, before any agent check, and owns 
 | `/prometheus/api/v1/*` | GET/POST | Bearer + X-Scope-OrgID | HandlePrometheusApis | Legacy Prometheus endpoints (query, query_range, series, labels) |
 | `/api/proxy/*` | Any | Secret-Key | NewAPIProxyHandler | Generic API proxy (uses X-API-Base-URL header) |
 
+**Redirects never reach a caller.** Callers send `X-SECRET-KEY`, and an HTTP client that follows a redirect sends it on to the new host. An agent's 3xx reply is answered with 502 and its `Location` is dropped (`utils.RefuseAgentRedirect`, `utils.CopyAgentHeaders`); use both in any handler that writes an agent's own status or headers. A new client of the relay must also not follow redirects.
+
 ## Configuration
 
 ### Environment Variables

@@ -20,7 +20,8 @@ import (
 var errProxyBodyWrite = errors.New("writing proxied body")
 
 // writeProxiedReply unwraps an agent's AgentResponse → HTTPResponse reply and
-// writes it to c as the upstream's own status, headers and body.
+// writes it to c as the upstream's own status, headers and body, except that a
+// redirect is refused (utils.RefuseAgentRedirect).
 //
 // It holds as few copies of the reply as it can, because each one is the size
 // of the whole reply and a burst of large replies is what runs the relay out of
@@ -52,13 +53,13 @@ func writeProxiedReply(c *gin.Context, respBytes []byte) (ar models.AgentRespons
 		return ar, err
 	}
 
+	if utils.RefuseAgentRedirect(c, hrResp.StatusCode) {
+		return ar, nil
+	}
+
 	// Headers before the status: a writer that commits on WriteHeader would
 	// drop any set after it.
-	for k, values := range hrResp.Header {
-		for _, v := range values {
-			c.Header(k, v)
-		}
-	}
+	utils.CopyAgentHeaders(c, hrResp.Header)
 	c.Status(hrResp.StatusCode)
 	if _, err := io.Copy(c.Writer, base64.NewDecoder(base64.StdEncoding, strings.NewReader(hrResp.Body))); err != nil {
 		return ar, errors.Join(errProxyBodyWrite, err)

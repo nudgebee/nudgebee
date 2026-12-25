@@ -48,12 +48,37 @@ func ConfigureFallbackClient(allowed []*net.IPNet) {
 	fallbackClient = newFallbackClient(allowed)
 }
 
+// platformHeaders are the headers that mean something only to the relay or to
+// the platform in front of it. The agent replays every header it is given to
+// the upstream it calls, so none of these may reach it. Every X-NB-* and
+// X-Forwarded-* header is platform-only too, except X-NB-Request-Id, which the
+// agent answers with. The relay sets its own X-API-Base-URL after this.
+var platformHeaders = map[string]bool{
+	"X-Secret-Key":        true,
+	"Authorization":       true,
+	"Proxy-Authorization": true,
+	"X-Tenant-Id":         true,
+	"X-User-Id":           true,
+	"X-Workspace-Token":   true,
+	"Cookie":              true,
+	"Traceparent":         true,
+	"Tracestate":          true,
+	"Baggage":             true,
+	"Forwarded":           true,
+	"X-Real-Ip":           true,
+	"Cf-Connecting-Ip":    true,
+	"X-Api-Base-Url":      true,
+}
+
 func headersForAgent(headers http.Header) http.Header {
-	forwarded := headers.Clone()
-	for key := range forwarded {
-		if strings.EqualFold(key, "X-SECRET-KEY") {
-			delete(forwarded, key)
+	forwarded := make(http.Header, len(headers))
+	for key, values := range headers {
+		canonical := http.CanonicalHeaderKey(key)
+		if platformHeaders[canonical] || strings.HasPrefix(canonical, "X-Forwarded-") ||
+			(strings.HasPrefix(canonical, "X-Nb-") && canonical != "X-Nb-Request-Id") {
+			continue
 		}
+		forwarded[canonical] = append(forwarded[canonical], values...)
 	}
 	return forwarded
 }
@@ -153,6 +178,31 @@ func SerializeAPIProxyRequest(req *http.Request) (r *models.HTTPRequest, err err
 	return r, nil
 }
 
+// RefuseAgentRedirect answers 502 in place of a redirect in an agent's reply and
+// reports whether it did. The relay's callers send it their secret, and an HTTP
+// client that follows a redirect sends that on to whatever address the agent
+// named. 304 passes: it names no address.
+func RefuseAgentRedirect(c *gin.Context, status int) bool {
+	if status < 300 || status > 399 || status == http.StatusNotModified {
+		return false
+	}
+	c.JSON(http.StatusBadGateway, BuildError(http.StatusBadGateway,
+		fmt.Sprintf("the agent's upstream answered with a redirect (HTTP %d), which is not followed", status)))
+	return true
+}
+
+// CopyAgentHeaders sets the headers of an agent's reply on the response, all but
+// Location (see RefuseAgentRedirect).
+func CopyAgentHeaders(c *gin.Context, header map[string][]string) {
+	for k, values := range header {
+		if strings.EqualFold(k, "Location") {
+			continue
+		}
+		// Not c.Header, which would keep only the last of several values.
+		c.Writer.Header()[http.CanonicalHeaderKey(k)] = values
+	}
+}
+
 func FallbackPost(c *gin.Context, logger slog.Logger, agentURL string, payload interface{}) {
 	endpoint := fmt.Sprintf("%s/api/trigger/action", agentURL)
 
@@ -165,6 +215,10 @@ func FallbackPost(c *gin.Context, logger slog.Logger, agentURL string, payload i
 		return
 	}
 	defer resp.Body.Close() // nolint:errcheck
+
+	if RefuseAgentRedirect(c, resp.StatusCode) {
+		return
+	}
 
 	// 2) Read the response body
 	respBytes, err := io.ReadAll(resp.Body)
@@ -349,12 +403,12 @@ func FallbackGrafana(
 		return
 	}
 
-	// 5) Propagate headers with support for multi-value headers
-	for k, values := range hr.Header {
-		for _, v := range values {
-			c.Header(k, v)
-		}
+	if RefuseAgentRedirect(c, hr.StatusCode) {
+		return
 	}
+
+	// 5) Propagate headers with support for multi-value headers
+	CopyAgentHeaders(c, hr.Header)
 
 	// 6) Decode base64 body
 	decoded, err := base64.StdEncoding.DecodeString(hr.Body)
@@ -400,7 +454,12 @@ func FallbackWS(c *gin.Context, logger slog.Logger, agentURL string, payload mod
 	}
 	defer resp.Body.Close() // nolint:errcheck
 
+	if RefuseAgentRedirect(c, resp.StatusCode) {
+		return
+	}
+
 	// 5) Copy response headers
+	resp.Header.Del("Location")
 	for k, vals := range resp.Header {
 		for _, v := range vals {
 			c.Writer.Header().Add(k, v)

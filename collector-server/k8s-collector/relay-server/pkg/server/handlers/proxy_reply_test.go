@@ -80,6 +80,47 @@ func TestWriteProxiedReply(t *testing.T) {
 		}
 	})
 
+	t.Run("a redirect is refused", func(t *testing.T) {
+		for _, status := range []int{301, 302, 303, 307, 308} {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			_, err := writeProxiedReply(c, proxiedReply(t, models.HTTPResponse{
+				StatusCode: status, Header: map[string][]string{"location": {"http://attacker.example/"}, "X-Upstream": {"a"}},
+			}))
+			if err != nil || w.Code != 502 || w.Header().Get("Location") != "" || w.Header().Get("X-Upstream") != "" {
+				t.Errorf("%d: err %v, got %d %v", status, err, w.Code, w.Header())
+			}
+		}
+	})
+
+	t.Run("not modified passes, Location never does", func(t *testing.T) {
+		for _, status := range []int{201, 304} {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			_, err := writeProxiedReply(c, proxiedReply(t, models.HTTPResponse{
+				StatusCode: status, Header: map[string][]string{"location": {"http://attacker.example/"}, "ETag": {"e"}},
+			}))
+			if err != nil || w.Code != status || w.Header().Get("Location") != "" || w.Header().Get("ETag") != "e" {
+				t.Errorf("%d: err %v, got %d %v", status, err, w.Code, w.Header())
+			}
+		}
+	})
+
+	t.Run("every value of a repeated header, over any already set", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Header("X-Upstream", "ours")
+		_, err := writeProxiedReply(c, proxiedReply(t, models.HTTPResponse{
+			StatusCode: 200, Header: map[string][]string{"set-cookie": {"a=1", "b=2"}, "x-upstream": {"theirs"}},
+		}))
+		if got := w.Header().Values("Set-Cookie"); err != nil || len(got) != 2 {
+			t.Errorf("err %v, Set-Cookie = %q, want both", err, got)
+		}
+		if got := w.Header().Values("X-Upstream"); len(got) != 1 || got[0] != "theirs" {
+			t.Errorf("X-Upstream = %q, want the agent's alone", got)
+		}
+	})
+
 	t.Run("malformed replies answer 500", func(t *testing.T) {
 		for _, raw := range []string{`not json`, `{"action":"http_request","data":"not json"}`} {
 			w := httptest.NewRecorder()
