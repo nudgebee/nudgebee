@@ -221,12 +221,10 @@ jobs:
           - ghcr.io/nudgebee/temporal-server:1.31.4-nb3-20261212-145
           - ghcr.io/nudgebee/temporal-admin-tools:1.31.4-nb2-20261212-145
           # --- init / helper images the service charts mount ---
-          # global.initImages.curl, global.testImage, and rag-server's
-          # .Values.migrationHookImage. Small, but they run in-cluster and were
-          # never measured.
-          - ghcr.io/nudgebee/curl:8.23.0
-          - ghcr.io/nudgebee/busybox:1.37.0
-          - ghcr.io/nudgebee/kubectl:1.32.13-nb2
+          # global.testImage and rag-server's .Values.migrationHookImage. Small,
+          # but they run in-cluster and were never measured.
+          - registry.access.redhat.com/ubi9/ubi-minimal:9.8-1794186349
+          - ghcr.io/nudgebee/kubectl:1.32.13-ubi9-nb1
           # --- first-party agents / sidecars built in sibling repos ---
           # Measured here so the daily scan covers the whole deployed surface;
           # fixes land in the k8s-agent / node-agent / forager repos and these
@@ -241,8 +239,8 @@ jobs:
           - ghcr.io/nudgebee/forager:0.1.5
           # --- on-demand scanner images the platform launches ---
           - ghcr.io/nudgebee/nova:2026-12-14T05-41-35_ea3dbd7f7dd96d6e583d7d4c755c9f13bdffaedf
-          - ghcr.io/nudgebee/kube-bench:v0.16.0-nb2
-          - ghcr.io/nudgebee/trivy:0.76.1-nb3
+          - ghcr.io/nudgebee/kube-bench:v0.16.0-ubi9-nb1
+          - ghcr.io/nudgebee/trivy:0.76.1-ubi9-nb1
           - ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.3
           # --- agent-chart runtime dependencies (clickhouse mirror + otel) ---
           - ghcr.io/nudgebee/clickhouse:24.12.4-debian-12-r0-nb-3

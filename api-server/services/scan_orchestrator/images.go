@@ -24,9 +24,9 @@ import "os"
 // .github/workflows/scanner-images-verify.yaml, so a pin that 404s fails CI
 // instead of surfacing as an ImagePullBackOff at scan time.
 const (
-	defaultTrivyImage     = "ghcr.io/nudgebee/trivy:0.76.1-nb2"
+	defaultTrivyImage     = "ghcr.io/nudgebee/trivy:0.76.1-ubi9-nb1"
 	defaultPopeyeImage    = "ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.3"
-	defaultKubeBenchImage = "ghcr.io/nudgebee/kube-bench:v0.16.0-nb2"
+	defaultKubeBenchImage = "ghcr.io/nudgebee/kube-bench:v0.16.0-ubi9-nb1"
 	defaultNovaImage      = "ghcr.io/nudgebee/nova:2026-12-14T05-41-35_ea3dbd7f7dd96d6e583d7d4c755c9f13bdffaedf"
 )
 

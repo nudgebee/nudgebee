@@ -27,7 +27,7 @@ LOCAL_CHART = REPO_ROOT / "deploy/kubernetes/nudgebee"
 CHECK_REGISTRY = "registry.example.com/mirror"
 CHECK_PULL_SECRET = "mirror-pull"
 PROFILER_VARIANTS = ("bpf", "jvm", "perf", "python", "ruby")
-MOVER_IMAGE = "ubuntu"
+MOVER_IMAGE = f"{REDHAT}/ubi9/ubi-minimal:9.8-1794186349"
 
 # Optional components are on so the overlay, list and gate all see their images.
 ALL_ON = [

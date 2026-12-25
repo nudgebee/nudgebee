@@ -704,9 +704,9 @@ services-server:
   extraEnvFromSecret: 'nudgebee-bootstrap'
   env:
     NOVA_IMAGE: 'ghcr.io/nudgebee/nova:2026-12-14T05-41-35_ea3dbd7f7dd96d6e583d7d4c755c9f13bdffaedf'
-    TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb2'
+    TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-ubi9-nb1'
     POPEYE_IMAGE: 'ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.3'
-    KUBE_BENCH_IMAGE: 'ghcr.io/nudgebee/kube-bench:v0.16.0-nb2'
+    KUBE_BENCH_IMAGE: 'ghcr.io/nudgebee/kube-bench:v0.16.0-ubi9-nb1'
     LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
 k8s-collector:
   fullnameOverride: k8s-collector

@@ -4,7 +4,6 @@ global:
   imagePullSecrets: []
   initImages:
     postgres: 'ghcr.io/nudgebee/postgres-client:ubi9-nb1'
-    curl: 'ghcr.io/nudgebee/curl:8.23.0'
 
 image:
   repository: migrations
