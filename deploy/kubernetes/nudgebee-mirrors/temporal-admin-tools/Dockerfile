@@ -9,7 +9,7 @@
 # /etc/temporal/schema, sh and nc available, uid 1000, default CMD a standing shell.
 
 # Stage 1: rebuild the server-side tools.
-FROM ghcr.io/nudgebee/golang:1.26.10-alpine AS tools
+FROM ghcr.io/nudgebee/golang:1.26.12-alpine AS tools
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 ARG TEMPORAL_VERSION=v1.31.4
 RUN apk add --no-cache git \
@@ -25,7 +25,7 @@ RUN for t in sql:temporal-sql-tool cassandra:temporal-cassandra-tool \
     done
 
 # Stage 2: rebuild the temporal CLI.
-FROM ghcr.io/nudgebee/golang:1.26.10-alpine AS cli
+FROM ghcr.io/nudgebee/golang:1.26.12-alpine AS cli
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 ARG CLI_VERSION=1.9.1
 RUN apk add --no-cache git \

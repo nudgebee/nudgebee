@@ -13,7 +13,7 @@
 # same release. Admin-tools runs the schema jobs and must match the server.
 
 # Stage 1: rebuild temporal-server on a patched Go toolchain.
-FROM ghcr.io/nudgebee/golang:1.26.10-alpine AS build
+FROM ghcr.io/nudgebee/golang:1.26.12-alpine AS build
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 ARG TEMPORAL_VERSION=v1.31.4
 RUN apk add --no-cache git \
