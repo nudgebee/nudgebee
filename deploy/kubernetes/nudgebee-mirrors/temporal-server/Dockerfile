@@ -20,7 +20,7 @@ RUN apk add --no-cache git \
     && git clone --depth 1 --branch "${TEMPORAL_VERSION}" \
         https://github.com/temporalio/temporal /src
 WORKDIR /src
-RUN go get golang.org/x/net@v0.60.0 github.com/go-jose/go-jose/v4@v4.1.6 \
+RUN go get golang.org/x/net@v0.64.0 github.com/go-jose/go-jose/v4@v4.1.6 \
     && go mod tidy
 RUN go build -trimpath -tags disable_grpc_modules -ldflags "-s -w" \
     -o /out/temporal-server ./cmd/server

@@ -16,7 +16,7 @@ RUN apk add --no-cache git \
     && git clone --depth 1 --branch "${TEMPORAL_VERSION}" \
         https://github.com/temporalio/temporal /src
 WORKDIR /src
-RUN go get golang.org/x/net@v0.60.0 github.com/go-jose/go-jose/v4@v4.1.6 \
+RUN go get golang.org/x/net@v0.64.0 github.com/go-jose/go-jose/v4@v4.1.6 \
     && go mod tidy
 RUN for t in sql:temporal-sql-tool cassandra:temporal-cassandra-tool \
         elasticsearch:temporal-elasticsearch-tool tdbg:tdbg; do \
@@ -32,7 +32,7 @@ RUN apk add --no-cache git \
     && git clone --depth 1 --branch "v${CLI_VERSION}" \
         https://github.com/temporalio/cli /src
 WORKDIR /src
-RUN go get golang.org/x/net@v0.60.0 github.com/go-jose/go-jose/v4@v4.1.6 \
+RUN go get golang.org/x/net@v0.64.0 github.com/go-jose/go-jose/v4@v4.1.6 \
         github.com/labstack/echo/v4@v4.16.1 \
         github.com/gomarkdown/markdown@v0.0.0-20260724235538-61af6e1e6971 \
     && go mod tidy
