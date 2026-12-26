@@ -1,12 +1,10 @@
-# Patched mirror of aquasec/trivy, pulled by the on-demand scanner jobs
+# Trivy on Red Hat UBI 9, pulled by the on-demand scanner jobs
 # (trivy_cis_scan runs it directly; image_scanner copies /usr/local/bin/trivy
 # out of it into the scanned workload). Pinned in
 # api-server/services/scan_orchestrator/images.go (TRIVY_IMAGE).
 #
-# Re-mirror + an apk upgrade layer: the upstream tag snapshot lags Alpine
-# security releases (0.76.1 ships brotli-libs 1.2.0-r1, CVE-2026-111497).
-# Bump OS_PKG_EPOCH (ISO week) to force a re-pull; the weekly workflow run
-# passes the current week.
+# Bump OS_PKG_EPOCH (ISO week) to pull the current Red Hat patches; the weekly
+# workflow run passes the current week.
 #
 # 0.76.1 is the newest release and pins go-jose 4.1.5, so build the same source
 # with go-jose 4.1.6. CGO stays off because image_scanner runs the binary inside
@@ -17,14 +15,16 @@
 # files are scanned without downloading the ~1 GB upstream Java DB.
 
 # Stage 1: rebuild trivy.
-FROM ghcr.io/nudgebee/golang:1.27.3-alpine AS trivy
+FROM ghcr.io/nudgebee/golang:1.27.5-alpine AS trivy
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 ARG TRIVY_VERSION=0.76.1
 RUN apk add --no-cache git \
     && git clone --depth 1 --branch "v${TRIVY_VERSION}" \
         https://github.com/aquasecurity/trivy /src
 WORKDIR /src
-RUN go get github.com/go-jose/go-jose/v4@v4.1.6 && go mod tidy
+RUN go get github.com/go-jose/go-jose/v4@v4.1.6 golang.org/x/net@v0.64.0 \
+        github.com/klauspost/compress@v1.20.2 \
+    && go mod tidy
 RUN go build -trimpath \
     -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION}" \
     -o /trivy ./cmd/trivy
@@ -43,15 +43,38 @@ RUN mkdir -p /java-db /smoke/META-INF/maven/org.apache.logging.log4j/log4j-core 
     && mkdir /jar && cd /smoke && zip -qr /jar/log4j-core-2.14.1.jar META-INF \
     && echo smoke > /readme.txt && cd / && zip -q /jar/no-pom-1.0.jar readme.txt
 
-ARG OS_PKG_EPOCH=2026-W44
-FROM docker.io/aquasec/trivy:0.76.1
+# Stage 3: a static busybox. An image scan runs inside the scanned image, which may
+# have no shell and either libc, so services-server copies this one file into it.
+FROM ghcr.io/nudgebee/alpine:3.23 AS busybox
+RUN apk add --no-cache busybox-static
+
+# Stage 4: Red Hat UBI 9, so one image serves every platform.
+ARG OS_PKG_EPOCH=2026-W52
+FROM registry.access.redhat.com/ubi9/ubi-minimal
 
 ARG OS_PKG_EPOCH
+ARG TRIVY_VERSION=0.76.1
+ARG IMAGE_RELEASE=1
+LABEL name="nudgebee-trivy" \
+      maintainer="nudgebee" \
+      vendor="nudgebee" \
+      version="${TRIVY_VERSION}" \
+      release="${IMAGE_RELEASE}" \
+      summary="Trivy for Nudgebee scans" \
+      description="Trivy with an empty Java DB and a static busybox, for the Nudgebee CIS and image scan Jobs."
 
+# gzip: the CIS scan Job compresses its report.
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
-    && apk upgrade --no-cache
+    && microdnf update -y \
+    && microdnf install -y --nodocs --setopt=install_weak_deps=0 gzip \
+    && microdnf clean all
+COPY --from=trivy /src/LICENSE /licenses/LICENSE.trivy
+# The repo LICENSE comes in through the `repo` named context:
+#   docker buildx build --build-context repo=<repo root> .
+COPY --from=repo LICENSE /licenses/LICENSE
 COPY --from=trivy /trivy /usr/local/bin/trivy
 COPY --from=javadb /java-db /opt/nudgebee/java-db
+COPY --from=busybox /bin/busybox.static /opt/nudgebee/busybox
 
 # Fails the build when this trivy no longer works with the empty Java DB (a Java
 # DB layout change upstream). Two ways that shows: trivy refuses the DB, and every
@@ -70,3 +93,8 @@ RUN --mount=type=bind,from=javadb,source=/jar,target=/smoke \
     && grep -q 'file_path="no-pom-1.0.jar"' /tmp/smoke.log \
     && if grep -E 'Walk error|SQL logic error' /tmp/smoke.log; then exit 1; fi \
     && rm -rf /tmp/smoke-cache /tmp/smoke.json /tmp/smoke.log
+
+# A numeric non-root user, with a writable HOME for trivy's cache.
+ENV HOME=/tmp
+USER 65532:65532
+ENTRYPOINT ["trivy"]

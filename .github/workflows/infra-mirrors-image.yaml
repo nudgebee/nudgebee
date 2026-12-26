@@ -120,12 +120,12 @@ jobs:
           # one image for plain Kubernetes and OpenShift.
           - { image: postgres,          context: deploy/kubernetes/nudgebee-mirrors/postgres-ubi,      tag: 16.16-ubi9-nb1 }
           - { image: nginx,             context: deploy/kubernetes/nudgebee-mirrors/nginx,             tag: stable-alpine3.24-slim-nb1 }
-          # Same upstream versions, with the Go binaries rebuilt from source.
-          - { image: trivy,             context: deploy/kubernetes/nudgebee-mirrors/trivy,             tag: 0.76.1-nb3 }
-          - { image: kube-bench,        context: deploy/kubernetes/nudgebee-mirrors/kube-bench,        tag: v0.16.0-nb2 }
+          # Same upstream versions on Red Hat UBI 9, with the Go binaries rebuilt from source.
+          - { image: trivy,             context: deploy/kubernetes/nudgebee-mirrors/trivy,             tag: 0.76.1-ubi9-nb1 }
+          - { image: kube-bench,        context: deploy/kubernetes/nudgebee-mirrors/kube-bench,        tag: v0.16.0-ubi9-nb1 }
           # kubectl + /bin/sh only, for the rag-server migration hook. Replaces the
-          # alpine/k8s toolbox clone; same kubectl source tag, rebuilt on a patched Go.
-          - { image: kubectl,           context: deploy/kubernetes/nudgebee-mirrors/kubectl,           tag: 1.32.13-nb2 }
+          # alpine/k8s toolbox clone; same kubectl source tag, rebuilt on a patched Go, on UBI 9.
+          - { image: kubectl,           context: deploy/kubernetes/nudgebee-mirrors/kubectl,           tag: 1.32.13-ubi9-nb1 }
           # Upstream 1.31.4 images with their Go binaries rebuilt from the same tags on
           # a patched Go. Drop both once an upstream release carries the fixes.
           - { image: temporal-server,      context: deploy/kubernetes/nudgebee-mirrors/temporal-server,      tag: 1.31.4-nb3 }
@@ -204,9 +204,9 @@ jobs:
           - { image: postgres,          tag: 16.15-trixie-nb1 }
           - { image: postgres,          tag: 16.16-ubi9-nb1, immutable: true }
           - { image: nginx,             tag: stable-alpine3.24-slim-nb1 }
-          - { image: trivy,             tag: 0.76.1-nb3 }
-          - { image: kube-bench,        tag: v0.16.0-nb2 }
-          - { image: kubectl,           tag: 1.32.13-nb2 }
+          - { image: trivy,             tag: 0.76.1-ubi9-nb1, immutable: true }
+          - { image: kube-bench,        tag: v0.16.0-ubi9-nb1, immutable: true }
+          - { image: kubectl,           tag: 1.32.13-ubi9-nb1, immutable: true }
           - { image: temporal-server,      tag: 1.31.4-nb3, immutable: true }
           - { image: temporal-admin-tools, tag: 1.31.4-nb2, immutable: true }
           - { image: qdrant,               tag: v1.19.2-nb2, immutable: true }
