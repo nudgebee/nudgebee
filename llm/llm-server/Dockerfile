@@ -30,7 +30,11 @@ RUN git clone --depth 1 --branch v2.103.3 https://github.com/cli/cli.git /tmp/gh
     && go get golang.org/x/net@v0.64.0 \
     && go build -trimpath -ldflags="-s -w -X github.com/cli/cli/v2/internal/build.Version=v2.103.3" -o /go/bin/gh ./cmd/gh \
     && rm -rf /tmp/gh-src
-RUN go install gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0
+RUN git clone --depth 1 --branch v1.126.0 https://gitlab.com/gitlab-org/cli.git /tmp/glab-src \
+    && cd /tmp/glab-src \
+    && go get golang.org/x/net@v0.64.0 \
+    && go build -trimpath -ldflags="-s -w" -o /go/bin/glab ./cmd/glab \
+    && rm -rf /tmp/glab-src
 
 # --- Base: chroot with packages and the browser ---
 FROM registry.access.redhat.com/ubi9 AS rootfs-builder
