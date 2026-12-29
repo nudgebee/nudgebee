@@ -2,7 +2,6 @@ package observability
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -157,9 +156,17 @@ func formatOpenObserveLabelValue(v any) string {
 	}
 }
 
-// openObserveAuthHeader builds the Basic auth header every OpenObserve API call needs.
-func openObserveAuthHeader(username, password string) string {
-	return "Basic " + base64.StdEncoding.EncodeToString([]byte(username+":"+password))
+// openObserveOptions are the options of every OpenObserve API call: its headers
+// (Basic auth, or none through the proxy agent, which applies its own), the
+// timeout, and the proxy agent's transport when the integration is reached
+// through it. A config reached through the agent with no transport refuses.
+func openObserveOptions(cfg integrations.OpenObserveConfig, contentType string, timeout time.Duration, more ...common.HttpOption) ([]common.HttpOption, error) {
+	clientOpts, err := cfg.HTTPOptions()
+	if err != nil {
+		return nil, fmt.Errorf("openobserve: %w", err)
+	}
+	opts := append([]common.HttpOption{common.HttpWithHeaders(cfg.Headers(contentType)), common.HttpWithTimeout(timeout)}, more...)
+	return append(opts, clientOpts...), nil
 }
 
 func isSafeIdentifier(s string) bool {
@@ -451,7 +458,7 @@ func withOpenObserveCorrelationIDs(req FetchLogRequest, cfg integrations.OpenObs
 	if !whereMentionsField(req.QueryRequest.Where, openObserveCorrelationFields) {
 		return req
 	}
-	fields, err := fetchOpenObserveStreamFields(cfg.URL, cfg.OrgID, cfg.Username, cfg.Password, cfg.LogStream, "logs")
+	fields, err := fetchOpenObserveStreamFields(cfg, cfg.LogStream, "logs")
 	if err != nil {
 		return req
 	}
@@ -548,7 +555,7 @@ func withOpenObserveWorkloadPodFallback(req FetchLogRequest, cfg integrations.Op
 		!whereMentionsField(req.QueryRequest.Where, map[string]bool{workloadCol: true}) {
 		return req
 	}
-	fields, err := fetchOpenObserveStreamFields(cfg.URL, cfg.OrgID, cfg.Username, cfg.Password, cfg.LogStream, "logs")
+	fields, err := fetchOpenObserveStreamFields(cfg, cfg.LogStream, "logs")
 	if err != nil {
 		return req
 	}
@@ -681,16 +688,13 @@ func (s *OpenObserveLogSource) QueryLogs(ctx *security.RequestContext, req Fetch
 	}
 
 	endpoint := fmt.Sprintf("%s/api/%s/_search", cfg.URL, cfg.OrgID)
-	authHeader := openObserveAuthHeader(cfg.Username, cfg.Password)
+	opts, err := openObserveOptions(cfg, "application/json", 30*time.Second,
+		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))))
+	if err != nil {
+		return nil, err
+	}
 
-	resp, err := common.HttpPost(endpoint,
-		common.HttpWithHeaders(map[string]string{
-			"Authorization": authHeader,
-			"Content-Type":  "application/json",
-		}),
-		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))),
-		common.HttpWithTimeout(30*time.Second),
-	)
+	resp, err := common.HttpPost(endpoint, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("OpenObserve API request failed: %w", err)
 	}
@@ -847,16 +851,13 @@ func (s *OpenObserveLogSource) QueryLabelValues(ctx *security.RequestContext, re
 	}
 
 	endpoint := fmt.Sprintf("%s/api/%s/_search", cfg.URL, cfg.OrgID)
-	authHeader := openObserveAuthHeader(cfg.Username, cfg.Password)
+	opts, err := openObserveOptions(cfg, "application/json", 15*time.Second,
+		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))))
+	if err != nil {
+		return nil, err
+	}
 
-	resp, err := common.HttpPost(endpoint,
-		common.HttpWithHeaders(map[string]string{
-			"Authorization": authHeader,
-			"Content-Type":  "application/json",
-		}),
-		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))),
-		common.HttpWithTimeout(15*time.Second),
-	)
+	resp, err := common.HttpPost(endpoint, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("OpenObserve API request failed: %w", err)
 	}
@@ -1016,17 +1017,15 @@ func isOpenObserveIntegerColumn(fieldType string) bool {
 // with the Arrow type name as the value. Types matter as much as names: the same logical
 // field can arrive as Utf8 from one shipper and Int64 from another (severity_text vs a
 // numeric severity), and using the wrong one in a string context fails the whole query.
-func fetchOpenObserveStreamFields(url, orgID, username, password, stream, streamType string) (map[string]string, error) {
+func fetchOpenObserveStreamFields(cfg integrations.OpenObserveConfig, stream, streamType string) (map[string]string, error) {
 	endpoint := fmt.Sprintf("%s/api/%s/streams/%s/schema?type=%s",
-		url, neturl.PathEscape(orgID), neturl.PathEscape(stream), neturl.QueryEscape(streamType))
+		cfg.URL, neturl.PathEscape(cfg.OrgID), neturl.PathEscape(stream), neturl.QueryEscape(streamType))
 
-	resp, err := common.HttpGet(endpoint,
-		common.HttpWithHeaders(map[string]string{
-			"Authorization": openObserveAuthHeader(username, password),
-			"Content-Type":  "application/json",
-		}),
-		common.HttpWithTimeout(15*time.Second),
-	)
+	opts, err := openObserveOptions(cfg, "application/json", 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := common.HttpGet(endpoint, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("OpenObserve schema request failed: %w", err)
 	}
@@ -1407,7 +1406,7 @@ func (s *OpenObserveLogSource) QueryLogGroup(ctx *security.RequestContext, req F
 
 	// The stream schema decides which columns the aggregation can reference; guessing
 	// would make OpenObserve reject the whole query with a column-not-found error.
-	fields, err := fetchOpenObserveStreamFields(cfg.URL, cfg.OrgID, cfg.Username, cfg.Password, cfg.LogStream, "logs")
+	fields, err := fetchOpenObserveStreamFields(cfg, cfg.LogStream, "logs")
 	if err != nil {
 		// A stream OpenObserve has not materialised yet reports no schema. That means
 		// there is nothing to group, not that grouping is broken — and it happens
@@ -1449,15 +1448,13 @@ func (s *OpenObserveLogSource) QueryLogGroup(ctx *security.RequestContext, req F
 	}
 
 	endpoint := fmt.Sprintf("%s/api/%s/_search", cfg.URL, cfg.OrgID)
+	opts, err := openObserveOptions(cfg, "application/json", 60*time.Second,
+		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))))
+	if err != nil {
+		return LogGroupOutput{}, err
+	}
 
-	resp, err := common.HttpPost(endpoint,
-		common.HttpWithHeaders(map[string]string{
-			"Authorization": openObserveAuthHeader(cfg.Username, cfg.Password),
-			"Content-Type":  "application/json",
-		}),
-		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))),
-		common.HttpWithTimeout(60*time.Second),
-	)
+	resp, err := common.HttpPost(endpoint, opts...)
 	if err != nil {
 		ctx.GetLogger().Error("OpenObserveLogSource.QueryLogGroup: search request failed", "query", sql, "error", err)
 		if strings.Contains(strings.ToLower(err.Error()), "timeout") {

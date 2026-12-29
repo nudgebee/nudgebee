@@ -4039,3 +4039,116 @@ func TestLogCountResponse_LowerBoundIsSaidInWords(t *testing.T) {
 	assert.NotContains(t, exact.Response[0], "total_note")
 	assert.Contains(t, exact.Response[0], "total is still the exact count")
 }
+
+// emptyLogsWithFields is logs_execute_v2's body for a query that matched nothing, with
+// the reason and authority services-server set on it.
+func emptyLogsWithFields(t *testing.T, suggestion, reason string, authoritative bool) string {
+	t.Helper()
+	b, err := json.Marshal(toolcore.ObservabilityLogResponse{
+		Logs: []toolcore.ObservabilityLog{}, Suggestion: suggestion,
+		EmptyReason: reason, EmptyIsAuthoritative: authoritative,
+	})
+	require.NoError(t, err)
+	return string(b)
+}
+
+// The empty-result decision is made from the backend's fields alone: no provider is
+// named anywhere in the input (#43219).
+func TestEmptyResultVerdict(t *testing.T) {
+	tests := []struct {
+		reason        string
+		authoritative bool
+		want          emptyResultVerdict
+	}{
+		{toolcore.LogEmptyNoMatch, true, emptyResultFinal},
+		{toolcore.LogEmptyNoMatch, false, emptyResultDefault},
+		{toolcore.LogEmptyStreamUnknown, true, emptyResultReadKubectl},
+		{toolcore.LogEmptyStreamUnknown, false, emptyResultReadKubectl},
+		{toolcore.LogEmptyUnknownLabel, true, emptyResultDefault},
+		{"", true, emptyResultDefault},
+		{"", false, emptyResultDefault},
+		{"a_reason_from_a_newer_server", true, emptyResultDefault},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s/%v", tt.reason, tt.authoritative), func(t *testing.T) {
+			assert.Equal(t, tt.want, emptyResultVerdictFor(tt.reason, tt.authoritative))
+		})
+	}
+}
+
+// shouldFallbackToKubectl and isFinalEmptyResult follow the verdict; a failure and an
+// older server (no fields) keep today's behaviour.
+func TestEmptyResultFieldsDecideTheFallback(t *testing.T) {
+	var noProvider services_server.ObservabilityProvider
+	short := `{"where":{},"time_range":"5m"}`
+	long := `{"where":{},"time_range":"7d"}`
+	resp := func(reason string, authoritative bool) core.NBAgentResponse {
+		return makeFetchResponse(FetchLogsAgentName, `{"where":{}}`, emptyLogsWithFields(t, "", reason, authoritative), "", "", nil)
+	}
+	final := resp(toolcore.LogEmptyNoMatch, true)
+	unknownStream := resp(toolcore.LogEmptyStreamUnknown, true)
+	olderServer := resp("", false)
+	failed := core.NBAgentResponse{Status: core.ConversationStatusFailed, Response: []string{"boom"}}
+
+	assert.False(t, shouldFallbackToKubectl(final, noProvider, short), "an authoritative no-match is the answer")
+	assert.True(t, isFinalEmptyResult(final, noProvider, short))
+
+	assert.True(t, shouldFallbackToKubectl(unknownStream, noProvider, long), "a stream never stored goes to kubectl, whatever the window")
+	assert.False(t, isFinalEmptyResult(unknownStream, noProvider, short))
+
+	assert.True(t, shouldFallbackToKubectl(olderServer, noProvider, short), "no fields: today's short-window fallback")
+	assert.False(t, shouldFallbackToKubectl(olderServer, noProvider, long), "no fields: today's long-window answer")
+	assert.False(t, isFinalEmptyResult(olderServer, noProvider, short))
+
+	assert.True(t, shouldFallbackToKubectl(failed, noProvider, short), "a failure still falls back")
+	assert.False(t, isFinalEmptyResult(failed, noProvider, short))
+
+	noted := withEnvelopeField(final, "empty_result_note", authoritativeEmptyResultNote)
+	var envelope map[string]any
+	require.NoError(t, json.Unmarshal([]byte(noted.Response[0]), &envelope))
+	assert.Equal(t, authoritativeEmptyResultNote, envelope["empty_result_note"])
+	assert.True(t, fetchResponseIsEmpty(noted), "the note does not make the result look non-empty")
+}
+
+// Through executeCanonicalPlan: an authoritative no-match comes back as the answer with
+// its note and kubectl is not read; a stream the source never stored goes back to the
+// planner within the diagnosis budget and then to kubectl.
+func TestExecuteCanonicalPlan_EmptyResultFields(t *testing.T) {
+	const account = "acc-empty-result-fields"
+	withFakeDao(t)
+	provider := services_server.ObservabilityProvider{Provider: "any_backend"}
+	realLogs := func(acc string) (toolcore.NBTool, error) { return tools.NewNBLogToolV2(acc) }
+	realKubectl := func(string) (toolcore.NBTool, error) { return tools.KubectlExecuteTool{}, nil }
+	query := `{"where":{"namespace":{"_eq":"nudgebee"},"pod":{"_eq":"worker-0"}},"time_range":"15m","limit":100}`
+	const unknownPod = `value "worker-0" for label "pod" not found; closest valid value(s): [worker-1]`
+	run := func(t *testing.T, message, body string) (core.NBAgentResponse, bool) {
+		t.Helper()
+		logs := &cannedTool{resp: toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusSuccess, Data: body}}
+		kubectl := &cannedTool{resp: toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusSuccess, Data: `{"stdout":"kubectl line"}`}}
+		withCannedTool(t, account, tools.ToolLogsExecuteV2, logs, realLogs)
+		withCannedTool(t, account, tools.ToolExecuteKubectlCommand, kubectl, realKubectl)
+		var logged bytes.Buffer
+		ctx := security.NewRequestContext(context.Background(), security.NewSecurityContextForSuperAdmin(), slog.New(slog.NewTextHandler(&logged, nil)), nil, nil)
+		request := core.NBAgentRequest{AccountId: account, MessageId: t.Name() + "/" + message}
+		resp, err := (&FetchLogsAgent{accountId: account, provider: provider}).executeCanonicalPlan(ctx, request, provider, query)
+		require.NoError(t, err)
+		return resp, strings.Contains(logged.String(), "falling back to kubectl")
+	}
+
+	t.Run("an authoritative no-match is the answer", func(t *testing.T) {
+		resp, fellBack := run(t, "m1", emptyLogsWithFields(t, "", toolcore.LogEmptyNoMatch, true))
+		assert.False(t, fellBack)
+		assert.Contains(t, strings.Join(resp.Response, " "), "empty_result_note")
+	})
+
+	t.Run("a stream never stored goes back to the planner, then to kubectl", func(t *testing.T) {
+		body := emptyLogsWithFields(t, unknownPod, toolcore.LogEmptyStreamUnknown, true)
+		first, fellBack := run(t, "m2", body)
+		assert.False(t, fellBack)
+		assert.Equal(t, unknownPod, backendDiagnosis(first), "the planner gets the diagnosis first")
+		run(t, "m2", body)
+		third, fellBack := run(t, "m2", body)
+		assert.True(t, fellBack, "after the budget, kubectl is read")
+		assert.NotContains(t, strings.Join(third.Response, " "), "empty_result_note")
+	})
+}

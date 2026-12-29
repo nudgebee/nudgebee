@@ -437,7 +437,7 @@ func (m mcpIntegrationTool) Call(ctx NbToolContext, input NBToolCallRequest) (NB
 		sessionKey = ctx.ConversationId
 	}
 
-	response, err := executeMCPViaRelay(ctx.GoContext(), ctx.AccountId, m.config, "tools/call", callParams, sessionKey, time.Duration(config.Config.LlmServerMCPExecutionTimeoutSeconds)*time.Second)
+	response, err := executeMCPViaRelay(ctx.GoContext(), relay.FromRequestContext(ctx.Ctx), ctx.AccountId, m.config, "tools/call", callParams, sessionKey, time.Duration(config.Config.LlmServerMCPExecutionTimeoutSeconds)*time.Second)
 	// Record what the call says about the server (#40994). A call that timed
 	// out or got a 5xx starts a probe rather than counting as a failure: a slow
 	// or broken tool on a live server is not an outage.
@@ -577,7 +577,7 @@ func classifyMCPError(err error) string {
 // For vm_agent mode: relay routes to forager via RabbitMQ.
 // sessionKey, when set, gives the call its own upstream MCP session in the relay
 // instead of the account-wide shared one.
-func executeMCPViaRelay(ctx context.Context, accountID string, cfg mcpIntegrationConfig, method string, params map[string]any, sessionKey string, timeout time.Duration) (string, error) {
+func executeMCPViaRelay(ctx context.Context, scope relay.Scope, accountID string, cfg mcpIntegrationConfig, method string, params map[string]any, sessionKey string, timeout time.Duration) (string, error) {
 	actionParams := map[string]any{
 		"method": method,
 	}
@@ -652,7 +652,7 @@ func executeMCPViaRelay(ctx context.Context, accountID string, cfg mcpIntegratio
 		Quiet: true,
 	}
 
-	response, err := relay.Execute(ctx, body)
+	response, err := relay.Execute(ctx, scope, body)
 	if err != nil {
 		return "", fmt.Errorf("relay MCP request failed: %w", err)
 	}
@@ -905,6 +905,7 @@ func scanMCPIntegrationConfigs(rows *sqlx.Rows) ([]mcpIntegrationConfig, error) 
 			decrypted, err := common.Decrypt(val)
 			if err != nil {
 				slog.Error("mcp-integration: failed to decrypt config", "error", err, "key", *configKey)
+				common.MetricsDecryptFailed("integration_config_values")
 			} else {
 				val = decrypted
 			}
@@ -1056,7 +1057,7 @@ func runMCPDiscovery(accountId string, cfg mcpIntegrationConfig, authoritative b
 	seenCursors := map[string]bool{}
 	seenTools := map[string]bool{}
 	for page := 1; ; page++ {
-		response, err := executeMCPViaRelay(context.Background(), accountId, cfg, "tools/list", params, "", time.Duration(config.Config.LlmServerMCPDiscoveryTimeoutSeconds)*time.Second)
+		response, err := executeMCPViaRelay(context.Background(), relay.Platform("llm-server/mcp-discovery"), accountId, cfg, "tools/list", params, "", time.Duration(config.Config.LlmServerMCPDiscoveryTimeoutSeconds)*time.Second)
 		if err != nil {
 			toolCircuitBreakerInstance.RecordFailure(mcpDiscoveryImplType, CircuitBreakerKey{AccountId: accountId, InstanceId: cfg.IntegrationID})
 			common.MetricsToolDiscovery(mcpImplType, accountId, cfg.IntegrationID, "failure")

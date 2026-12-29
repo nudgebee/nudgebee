@@ -141,3 +141,148 @@ def test_points_indexed_before_chunk_index_still_list():
 
     assert _is_listed_point(legacy) is True
     assert _is_listed_point(unchunked) is True
+
+
+def _lookup_client(monkeypatch, points, missing=()):
+    calls = []
+
+    def scroll(**kwargs):
+        # Mimic Qdrant: points in order, the offset as an index, the next index as cursor.
+        calls.append(kwargs)
+        if kwargs["collection_name"] in missing:
+            raise Exception("Not found: Collection `%s` doesn't exist!" % kwargs["collection_name"])
+        start = kwargs["offset"] or 0
+        end = start + kwargs["limit"]
+        return points[start:end], (end if end < len(points) else None)
+
+    monkeypatch.setattr(collection, "get_qdrant_client", lambda: SimpleNamespace(scroll=scroll))
+    app = FastAPI()
+    app.include_router(collection_controller.router)
+    return TestClient(app), calls
+
+
+def test_lookup_finds_a_page_by_id_link_or_title_without_reading_content(monkeypatch):
+    chunks = [
+        _point(11, "part 2", {"title": "Deployment runbook", "page_id": "123", "parent_id": "d", "chunk_index": 1}),
+        _point(10, "part 1", {"title": "Deployment runbook", "page_id": "123", "parent_id": "d", "chunk_index": 0}),
+    ]
+    http, calls = _lookup_client(monkeypatch, chunks, missing={"gone_knowledge_base"})
+    body = {
+        "collections": ["c_knowledge_base", "gone_knowledge_base", "c_knowledge_base"],
+        "source_ids": ["123"],
+        "urls": ["https://wiki/x"],
+        "titles": ["Deployment runbook"],
+    }
+    response = http.post("/collections/documents/lookup", json=body)
+    assert response.status_code == 200
+    # One entry per document, through its first chunk; a missing collection holds nothing.
+    assert response.json()["data"] == {
+        "items": [
+            {
+                "collection": "c_knowledge_base",
+                "id": "10",
+                "title": "Deployment runbook",
+                "url": None,
+                "source_id": "123",
+            }
+        ],
+        "complete": True,
+    }
+    assert [c["collection_name"] for c in calls] == ["c_knowledge_base", "gone_knowledge_base"]
+    conditions = calls[0]["scroll_filter"].should
+    # A numeric id is looked for as a number too: Confluence stores page_id as one.
+    assert [(c.key, c.match.any) for c in conditions if c.key == "metadata.page_id"] == [
+        ("metadata.page_id", ["123"]),
+        ("metadata.page_id", [123]),
+    ]
+    assert [c.key for c in conditions][-2:] == ["metadata.url", "metadata.title"]
+    assert "metadata.parent_content" not in calls[0]["with_payload"].include
+    assert calls[0]["with_vectors"] is False
+
+
+def test_lookup_with_nothing_to_look_for_reads_nothing(monkeypatch):
+    http, calls = _lookup_client(monkeypatch, [])
+    response = http.post("/collections/documents/lookup", json={"collections": ["c_knowledge_base"]})
+    assert response.json()["data"] == {"items": [], "complete": True}
+    assert calls == []
+
+
+def test_lookup_reads_every_page_and_says_when_it_stopped_short(monkeypatch):
+    chunks = [_point(i, "x", {"title": f"Page {i}", "page_id": str(i)}) for i in range(5)]
+    http, calls = _lookup_client(monkeypatch, chunks)
+    monkeypatch.setattr(collection, "_DOCUMENT_LOOKUP_BATCH", 2)
+    body = {"collections": ["c_knowledge_base"], "titles": ["Page 4"]}
+    data = http.post("/collections/documents/lookup", json=body).json()["data"]
+    assert [item["id"] for item in data["items"]] == ["0", "1", "2", "3", "4"]
+    assert data["complete"] is True
+    assert len(calls) == 3
+
+    monkeypatch.setattr(collection, "_DOCUMENT_LOOKUP_LIMIT", 4)
+    data = http.post("/collections/documents/lookup", json=body).json()["data"]
+    assert data["complete"] is False, "a lookup cut short must not let an unread page read as absent"
+
+
+def _memory_http():
+    app = FastAPI()
+    app.include_router(collection_controller.router)
+    return TestClient(app)
+
+
+def test_memory_ids_lists_every_point_with_its_row_id(monkeypatch):
+    points = [
+        SimpleNamespace(id="r1", payload={"metadata": {"_id": "r1"}}),
+        SimpleNamespace(id="x9", payload={"metadata": {"_id": "r1"}}),  # extra point of row r1
+        SimpleNamespace(id="r2", payload={"metadata": {}}),
+        SimpleNamespace(id=5, payload={"metadata": {"_id": 5}}),
+    ]
+    seen = {}
+
+    def scroll(**kwargs):
+        seen.update(kwargs)
+        return points, "r3"
+
+    monkeypatch.setattr(collection, "get_qdrant_client", lambda: SimpleNamespace(scroll=scroll))
+    response = _memory_http().get("/memory/t1/memory_collective/ids", params={"limit": 3})
+    assert response.status_code == 200
+    assert response.json()["data"] == {
+        "items": [
+            {"point_id": "r1", "id": "r1"},
+            {"point_id": "x9", "id": "r1"},
+            {"point_id": "r2", "id": None},
+            {"point_id": "5", "id": "5"},
+        ],
+        "next_offset": "r3",
+    }
+    assert seen["collection_name"] == "t1_memory_collective"
+    assert seen["with_vectors"] is False
+
+
+def test_memory_ids_missing_collection_is_empty(monkeypatch):
+    def scroll(**kwargs):
+        raise Exception("Not found: Collection `t1_memory_patterns` doesn't exist!")
+
+    monkeypatch.setattr(collection, "get_qdrant_client", lambda: SimpleNamespace(scroll=scroll))
+    monkeypatch.setattr(collection, "is_not_found_error", lambda e: True)
+    response = _memory_http().get("/memory/t1/memory_patterns/ids")
+    assert response.status_code == 200
+    assert response.json()["data"] == {"items": [], "next_offset": None}
+
+
+def test_memory_ids_refuses_non_memory_modules():
+    response = _memory_http().get("/memory/t1/knowledge_base/ids")
+    assert response.status_code == 400
+
+
+def test_memory_ids_refuses_a_crafted_account_id():
+    response = _memory_http().get("/memory/x_memory_patterns_y/memory_patterns/ids")
+    assert response.status_code == 400
+
+
+def test_memory_ids_refuses_odd_module_names():
+    response = _memory_http().get("/memory/t1/memory_x.y/ids")
+    assert response.status_code == 400
+
+
+def test_memory_ids_refuses_a_malformed_offset():
+    response = _memory_http().get("/memory/t1/memory_patterns/ids", params={"offset": "not-a-point"})
+    assert response.status_code == 400

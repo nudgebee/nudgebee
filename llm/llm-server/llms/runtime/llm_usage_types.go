@@ -131,6 +131,10 @@ type TokenUsageRecord struct {
 	// Tier-experiment attribution (V836). Both NULL on legacy rows.
 	ModelTier *string // Resolved ModelTier this call ran on (reasoning/retrieval/summary). NULL when unstamped.
 	TaskType  *string // Top-level turn classification (query/investigation). NULL for sub-agent calls.
+	// Budget attribution for a call with no conversation (UsageLink). Used only
+	// when the row's conversation does not supply them.
+	TenantID  string
+	SessionID string
 }
 
 // tenantForPricing resolves the tenant whose price overrides apply to an

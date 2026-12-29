@@ -18,6 +18,23 @@ try {
   throw new Error('Invalid NUDGEBEE_ENCRYPTION_KEY provided. Please ensure it is a 64-character hex string.');
 }
 
+// Optional second key decrypt() tries during key rotation; encrypt() never uses it.
+const NUDGEBEE_ENCRYPTION_KEY_PREVIOUS_HEX = process.env.NUDGEBEE_ENCRYPTION_KEY_PREVIOUS || '';
+let ENCRYPTION_KEY_PREVIOUS: Buffer | null = null;
+if (NUDGEBEE_ENCRYPTION_KEY_PREVIOUS_HEX) {
+  if (!/^[0-9a-fA-F]{64}$/.test(NUDGEBEE_ENCRYPTION_KEY_PREVIOUS_HEX)) {
+    throw new Error('Invalid NUDGEBEE_ENCRYPTION_KEY_PREVIOUS provided. Please ensure it is a 64-character hex string.');
+  }
+  ENCRYPTION_KEY_PREVIOUS = Buffer.from(NUDGEBEE_ENCRYPTION_KEY_PREVIOUS_HEX, 'hex');
+}
+
+// First 8 hex chars of sha256 over the key bytes: identifies a key in logs without revealing it.
+const keyFingerprint = (key: Buffer) => crypto.createHash('sha256').update(key).digest('hex').slice(0, 8);
+console.info(
+  `encryption keys loaded encryption_key_fp=${keyFingerprint(ENCRYPTION_KEY)}` +
+    (ENCRYPTION_KEY_PREVIOUS ? ` encryption_key_previous_fp=${keyFingerprint(ENCRYPTION_KEY_PREVIOUS)}` : '')
+);
+
 const ENCRYPTION_ALGO = 'aes-256-gcm';
 
 // Session JWT signing key. HMAC-SHA256 with NEXTAUTH_SECRET — the same
@@ -123,18 +140,37 @@ export async function encrypt(message: string): Promise<string> {
   return fullCiphertext.toString('hex');
 }
 
+// Tries NUDGEBEE_ENCRYPTION_KEY, then NUDGEBEE_ENCRYPTION_KEY_PREVIOUS when set, so
+// values stay readable while the key is rotated. GCM authenticates, so a wrong key
+// fails cleanly; on failure the primary key's error is thrown.
 export async function decrypt(encryptedHex: string): Promise<string> {
   const fullCiphertext = Buffer.from(encryptedHex, 'hex');
+  // 12-byte IV + 16-byte tag. Shorter input would slice a short auth tag,
+  // which Node's GCM accepts.
+  if (fullCiphertext.length < 28) {
+    throw new Error('Invalid encrypted value: too short');
+  }
 
   const iv = fullCiphertext.subarray(0, 12);
   const ciphertext = fullCiphertext.subarray(12, fullCiphertext.length - 16);
   const authTag = fullCiphertext.subarray(fullCiphertext.length - 16);
 
-  const decipher = crypto.createDecipheriv(ENCRYPTION_ALGO, ENCRYPTION_KEY, iv);
-  decipher.setAuthTag(authTag);
+  const open = (key: Buffer) => {
+    const decipher = crypto.createDecipheriv(ENCRYPTION_ALGO, key, iv);
+    decipher.setAuthTag(authTag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  };
 
-  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-  return decrypted.toString('utf8');
+  try {
+    return open(ENCRYPTION_KEY);
+  } catch (e) {
+    if (!ENCRYPTION_KEY_PREVIOUS) throw e;
+    try {
+      return open(ENCRYPTION_KEY_PREVIOUS);
+    } catch {
+      throw e;
+    }
+  }
 }
 
 // uses sha256 for hashing

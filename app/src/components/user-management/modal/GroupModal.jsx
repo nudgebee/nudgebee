@@ -4,7 +4,8 @@ import Typography from '@mui/material/Typography';
 import { Input } from '@ui/Input';
 import { useForm } from 'react-hook-form';
 import apiUserManagement from '@api1/user';
-import { listCustomRoles, updateRoleGroupAssignments, updateRoleGroupAccountAssignments } from '@api1/roles';
+import { listCustomRoles, updateRoleGroupAssignments, updateRoleGroupAccountAssignments, updateRoleGroupIntegrationAssignments } from '@api1/roles';
+import apiIntegrations from '@api1/integrations';
 import CustomTable from '@shared/tables/CustomTable';
 import { Select } from '@ui/Select';
 import Tabs from '@shared/navigation/Tabs';
@@ -22,24 +23,70 @@ import { Label } from '@ui/Label';
 import { Card } from '@ui/Card';
 import { sameIdSet } from '@utils/common';
 import CloudProviderIcon, { getCloudProviderIcon } from '@shared/icons/CloudIcon';
+import { builtInRoleLabel } from '@lib/systemRoleGrants';
 
 const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
+
+// The integration types (module suffixes) a role actually grants a permission
+// for, e.g. a role with only `integrations.github:Execute` covers {'github'}.
+// Scoping a role to an entry of a type it carries no permission for would be a
+// dead binding (see canManageIntegrationProvider/MayUseIntegration — neither
+// checks a module the role doesn't have), so the Integrations tab uses this to
+// keep the role picker to roles that cover at least one type, and the entry
+// picker to entries of the types the selected role actually covers.
+function integrationTypesForRole(role) {
+  const types = new Set();
+  for (const p of role?.permissions ?? []) {
+    if (p?.module?.startsWith('integrations.')) {
+      types.add(p.module.slice('integrations.'.length));
+    }
+  }
+  return types;
+}
+
+// Resolves each role's write independently (rather than Promise.all, which
+// surfaces only the first rejection and hides whether the rest succeeded) so a
+// role deleted mid-edit — the write then fails with "Custom role not found" —
+// doesn't mask the other roles' writes, which the backend already committed
+// (each is its own tenant/role-scoped transaction, not a shared one).
+async function settleRoleWrites(writes) {
+  const settled = await Promise.allSettled(writes.map((w) => w.promise));
+  const succeeded = [];
+  const failed = [];
+  settled.forEach((result, i) => {
+    if (result.status === 'fulfilled') succeeded.push(writes[i]);
+    else failed.push({ ...writes[i], reason: result.reason });
+  });
+  return { succeeded, failed };
+}
+
+// Names exactly which role(s) failed (the backend's own error, e.g. "Custom
+// role not found", doesn't say which) and notes when other roles still saved.
+function throwRoleWriteError(failed, succeededCount) {
+  const names = failed.map((f) => f.roleName ?? f.roleId).join(', ');
+  const suffix = succeededCount ? ' (other role changes were saved)' : '';
+  throw new Error(`Failed to update role${failed.length > 1 ? 's' : ''} ${names}: ${failed[0].reason?.message ?? 'unknown error'}${suffix}`);
+}
 
 const RBAC_TABS = {
   tabOptions: [
     { value: 'tenant', text: 'Tenant' },
     { value: 'account', text: 'Account' },
+    { value: 'integration', text: 'Integrations' },
   ],
 };
 
+// Labels come from SYSTEM_ROLE_LABELS (#43867) so these dropdowns read the
+// same name the Roles page and Users/Groups listings show for the same role
+// — "ReadOnly Admin" meant two different roles depending which tab you were on.
 const TENANT_ROLE_OPTIONS = [
-  { label: 'Admin', value: 'tenant_admin' },
-  { label: 'ReadOnly Admin', value: 'tenant_admin_readonly' },
+  { label: builtInRoleLabel('tenant_admin', 'Admin'), value: 'tenant_admin' },
+  { label: builtInRoleLabel('tenant_admin_readonly', 'ReadOnly Admin'), value: 'tenant_admin_readonly' },
 ];
 
 const ACCOUNT_ROLE_OPTIONS = [
-  { label: 'Admin', value: 'account_admin' },
-  { label: 'ReadOnly Admin', value: 'account_admin_readonly' },
+  { label: builtInRoleLabel('account_admin', 'Admin'), value: 'account_admin' },
+  { label: builtInRoleLabel('account_admin_readonly', 'ReadOnly Admin'), value: 'account_admin_readonly' },
 ];
 
 // The two built-in account roles. Anything else picked in the Account tab's role
@@ -258,6 +305,16 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
   // can be rendered (handleAccountSelection needs the account to resolve).
   const [pendingScopedRoleRows, setPendingScopedRoleRows] = useState([]);
 
+  // Integrations tab — mirrors the account-scoped state above, but every row
+  // is a custom role (there is no built-in integration role).
+  const [integrationOptions, setIntegrationOptions] = useState([]);
+  const [integrations, setIntegrations] = useState([]);
+  const [showSelectedIntegrations, setShowSelectedIntegrations] = useState([]);
+  const [selectedIntegrations, setSelectedIntegrations] = useState([]);
+  const [selectedIntegrationRole, setSelectedIntegrationRole] = useState('');
+  const [integrationsLoaded, setIntegrationsLoaded] = useState(false);
+  const [pendingScopedIntegrationRows, setPendingScopedIntegrationRows] = useState([]);
+
   // Which section is mid-save ('info' | 'tenant' | 'account' | 'namespace' | 'members'),
   // so only that section's button spins.
   const [savingSection, setSavingSection] = useState(null);
@@ -305,6 +362,13 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
     setCustomRolesList([]);
     setPendingScopedRoleRows([]);
     setSelectedCustomRoles([]);
+    setIntegrationOptions([]);
+    setIntegrations([]);
+    setShowSelectedIntegrations([]);
+    setSelectedIntegrations([]);
+    setSelectedIntegrationRole('');
+    setIntegrationsLoaded(false);
+    setPendingScopedIntegrationRows([]);
     setLoading(false);
     setIsSubmitting(false);
     setSavingSection(null);
@@ -375,12 +439,20 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
         if (ga.principal_id === groupData?.id) accountKeys.push(`${ga.entity_id}|${r.id}`);
       }
     }
+    // No built-in half: every integration-scoped binding is a custom role.
+    const integrationKeys = [];
+    for (const r of customRolesList) {
+      for (const gi of r.group_integration_assignments ?? []) {
+        if (gi.principal_id === groupData?.id) integrationKeys.push(`${gi.entity_id}|${r.id}`);
+      }
+    }
     return {
       name: groupData?.name ?? '',
       description: groupData?.description ?? '',
       tenantRole: groupRoles.find((gr) => gr.entity_type === 'tenant')?.role ?? '',
       customRoleIds: customRolesList.filter((r) => (r.group_ids ?? []).includes(groupData?.id)).map((r) => r.id),
       accountKeys,
+      integrationKeys,
       ...savedBaseline,
     };
   }, [groupData, customRolesList, savedBaseline]);
@@ -407,14 +479,61 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
   );
   const unresolvedAccountKeys = baseline.accountKeys.filter((k) => !knownAccountIds.has(accountIdOfKey(k)));
 
+  // Integrations tab — mirrors the account-tab block above exactly.
+  const currentIntegrationKeys = showSelectedIntegrations.map((a) => `${a[0].drilldownQuery.id}|${a[1].roleValue}`);
+  const knownIntegrationIds = useMemo(() => new Set((integrations ?? []).map((i) => i.id)), [integrations]);
+  const integrationIdOfKey = (key) => key.slice(0, key.lastIndexOf('|'));
+  // Excludes a role with no integrations.* permission at all — there is
+  // nothing for scoping it to an entry to ever activate.
+  const integrationScopableRoles = useMemo(
+    () => customRolesList.filter((r) => !selectedCustomRoles.includes(r.id) && integrationTypesForRole(r).size > 0),
+    [customRolesList, selectedCustomRoles]
+  );
+  // The selected role's covered types narrow the entry picker to entries of a
+  // type the role can actually gate — null (no role picked yet) means no
+  // narrowing, so the picker still works pick-entries-first.
+  const selectedIntegrationRoleTypes = useMemo(() => {
+    const role = customRolesList.find((r) => r.id === selectedIntegrationRole);
+    return role ? integrationTypesForRole(role) : null;
+  }, [customRolesList, selectedIntegrationRole]);
+  const filteredIntegrationOptions = selectedIntegrationRoleTypes
+    ? integrationOptions.filter((o) => selectedIntegrationRoleTypes.has(o.group))
+    : integrationOptions;
+  // The reverse direction: entries picked before a role narrow the Role
+  // dropdown to roles covering every type among the current selection — a
+  // role missing even one would still be refused server-side
+  // (roleGrantsIntegrationType checks each entry individually), so offering
+  // it here would let the Add path build a combination Save then rejects.
+  const selectedIntegrationEntryTypes = useMemo(() => {
+    const types = new Set();
+    for (const id of selectedIntegrations) {
+      const type = integrations.find((i) => i.id === id)?.type?.toLowerCase();
+      if (type) types.add(type);
+    }
+    return types;
+  }, [selectedIntegrations, integrations]);
+  const filteredIntegrationScopableRoles =
+    selectedIntegrationEntryTypes.size > 0
+      ? integrationScopableRoles.filter((r) => {
+          const roleTypes = integrationTypesForRole(r);
+          return [...selectedIntegrationEntryTypes].every((t) => roleTypes.has(t));
+        })
+      : integrationScopableRoles;
+  const unresolvedIntegrationKeys = baseline.integrationKeys.filter((k) => !knownIntegrationIds.has(integrationIdOfKey(k)));
+
   const infoDirty = (groupNameValue ?? '') !== baseline.name || (groupDescValue ?? '') !== baseline.description;
   const tenantDirty = (groupRole ?? '') !== baseline.tenantRole || !sameIdSet(selectedCustomRoles, baseline.customRoleIds);
   const accountDirty = !sameIdSet([...currentAccountKeys, ...unresolvedAccountKeys], baseline.accountKeys);
+  const integrationDirty = !sameIdSet([...currentIntegrationKeys, ...unresolvedIntegrationKeys], baseline.integrationKeys);
   const membersDirty = userAdded.size > 0 || userRemoved.size > 0;
 
-  const dirtySections = [infoDirty && 'Group Info', tenantDirty && 'Tenant roles', accountDirty && 'Account roles', membersDirty && 'Members'].filter(
-    Boolean
-  );
+  const dirtySections = [
+    infoDirty && 'Group Info',
+    tenantDirty && 'Tenant roles',
+    accountDirty && 'Account roles',
+    integrationDirty && 'Integration roles',
+    membersDirty && 'Members',
+  ].filter(Boolean);
 
   // Runs one section's write, reporting success/failure for that section alone.
   // Returns true on success so callers (notably Save & Exit) can chain saves and
@@ -473,15 +592,29 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
         const roleWrites = changedRoles.map((r) => {
           const current = r.group_ids ?? [];
           const nextIds = desired.has(r.id) ? Array.from(new Set([...current, groupData.id])) : current.filter((id) => id !== groupData.id);
-          return updateRoleGroupAssignments(r.id, nextIds).then(() => ({ roleId: r.id, nextIds }));
+          return { roleId: r.id, roleName: r.name, nextIds, promise: updateRoleGroupAssignments(r.id, nextIds) };
         });
-        const [, roleResults] = await Promise.all([Promise.all(tenantWrites), Promise.all(roleWrites)]);
+        // Settled independently of the role writes below (not joined under one
+        // Promise.all) — a tenant-role write failure must not hide whether the
+        // role writes, awaited next, succeeded.
+        let tenantError = null;
+        const tenantPromise = Promise.all(tenantWrites).catch((err) => {
+          tenantError = err;
+        });
+        const { succeeded, failed } = await settleRoleWrites(roleWrites);
+        await tenantPromise;
         // Keep the local snapshot in step with what was just written, so a second
         // save in the same session diffs against reality rather than replaying.
-        if (roleResults.length) {
-          const written = new Map(roleResults.map((res) => [res.roleId, res.nextIds]));
+        if (succeeded.length) {
+          const written = new Map(succeeded.map((w) => [w.roleId, w.nextIds]));
           setCustomRolesList((prev) => prev.map((r) => (written.has(r.id) ? { ...r, group_ids: written.get(r.id) } : r)));
+          // A role write here already committed even though the section as a
+          // whole is about to throw below — flag it now so Close still tells
+          // the parent table to refetch instead of leaving it stale.
+          setAnySaved(true);
         }
+        if (tenantError) throw tenantError;
+        if (failed.length) throwRoleWriteError(failed, succeeded.length);
       },
       'Tenant permissions updated',
       () => ({ tenantRole: savedTenantRole, customRoleIds: savedCustomRoleIds })
@@ -535,25 +668,108 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
     return runSectionSave(
       'account',
       async () => {
-        await Promise.all([
-          apiUserManagement.upsertGroupAccountRoles({ group_id: groupData.id, account_roles: builtinRows }),
-          ...roleIds.map((roleId) => updateRoleGroupAccountAssignments(roleId, groupData.id, desiredRoleAccounts.get(roleId) ?? [])),
-        ]);
-        setCustomRolesList((prev) =>
-          prev.map((r) => {
-            if (!roleIds.includes(r.id)) return r;
-            const others = (r.group_account_assignments ?? []).filter((ga) => ga.principal_id !== groupData.id);
-            const mine = (desiredRoleAccounts.get(r.id) ?? []).map((accountId) => ({
-              principal_id: groupData.id,
-              entity_type: 'account',
-              entity_id: accountId,
-            }));
-            return { ...r, group_account_assignments: [...others, ...mine] };
-          })
-        );
+        const roleWrites = roleIds.map((roleId) => ({
+          roleId,
+          roleName: customRolesList.find((r) => r.id === roleId)?.name,
+          promise: updateRoleGroupAccountAssignments(roleId, groupData.id, desiredRoleAccounts.get(roleId) ?? []),
+        }));
+        // Settled independently of the role writes below (not joined under one
+        // Promise.all) — a built-in-role write failure must not hide whether
+        // the role writes, awaited next, succeeded.
+        let builtinError = null;
+        const builtinPromise = apiUserManagement.upsertGroupAccountRoles({ group_id: groupData.id, account_roles: builtinRows }).catch((err) => {
+          builtinError = err;
+        });
+        const { succeeded, failed } = await settleRoleWrites(roleWrites);
+        await builtinPromise;
+        if (succeeded.length) {
+          const succeededIds = new Set(succeeded.map((w) => w.roleId));
+          setCustomRolesList((prev) =>
+            prev.map((r) => {
+              if (!succeededIds.has(r.id)) return r;
+              const others = (r.group_account_assignments ?? []).filter((ga) => ga.principal_id !== groupData.id);
+              const mine = (desiredRoleAccounts.get(r.id) ?? []).map((accountId) => ({
+                principal_id: groupData.id,
+                entity_type: 'account',
+                entity_id: accountId,
+              }));
+              return { ...r, group_account_assignments: [...others, ...mine] };
+            })
+          );
+          // A role write here already committed even though the section as a
+          // whole is about to throw below — flag it now so Close still tells
+          // the parent table to refetch instead of leaving it stale.
+          setAnySaved(true);
+        }
+        if (builtinError) throw builtinError;
+        if (failed.length) throwRoleWriteError(failed, succeeded.length);
       },
       'Account permissions updated',
       () => ({ accountKeys: writtenAccountKeys })
+    );
+  }
+
+  // Mirrors handleSaveAccount, without the built-in half — every row here is
+  // a custom role.
+  async function handleSaveIntegration() {
+    const desiredRoleIntegrations = new Map();
+    for (const a of showSelectedIntegrations) {
+      const list = desiredRoleIntegrations.get(a[1].roleValue) ?? [];
+      list.push(a[0].drilldownQuery.id);
+      desiredRoleIntegrations.set(a[1].roleValue, list);
+    }
+
+    // Re-attach bindings on integrations absent from the fetched list so the
+    // replace-all writes below don't silently drop them (see unresolvedIntegrationKeys).
+    for (const key of unresolvedIntegrationKeys) {
+      const integrationId = integrationIdOfKey(key);
+      const roleId = key.slice(key.lastIndexOf('|') + 1);
+      const list = desiredRoleIntegrations.get(roleId) ?? [];
+      list.push(integrationId);
+      desiredRoleIntegrations.set(roleId, list);
+    }
+
+    // Roles whose integrations were cleared entirely still need an (empty)
+    // write, or the removal never persists.
+    const initiallyScoped = new Set(
+      customRolesList.filter((r) => (r.group_integration_assignments ?? []).some((gi) => gi.principal_id === groupData.id)).map((r) => r.id)
+    );
+    const roleIds = [...new Set([...desiredRoleIntegrations.keys(), ...initiallyScoped])];
+
+    const writtenIntegrationKeys = roleIds.flatMap((roleId) => (desiredRoleIntegrations.get(roleId) ?? []).map((id) => `${id}|${roleId}`));
+
+    return runSectionSave(
+      'integration',
+      async () => {
+        const roleWrites = roleIds.map((roleId) => ({
+          roleId,
+          roleName: customRolesList.find((r) => r.id === roleId)?.name,
+          promise: updateRoleGroupIntegrationAssignments(roleId, groupData.id, desiredRoleIntegrations.get(roleId) ?? []),
+        }));
+        const { succeeded, failed } = await settleRoleWrites(roleWrites);
+        if (succeeded.length) {
+          const succeededIds = new Set(succeeded.map((w) => w.roleId));
+          setCustomRolesList((prev) =>
+            prev.map((r) => {
+              if (!succeededIds.has(r.id)) return r;
+              const others = (r.group_integration_assignments ?? []).filter((gi) => gi.principal_id !== groupData.id);
+              const mine = (desiredRoleIntegrations.get(r.id) ?? []).map((integrationId) => ({
+                principal_id: groupData.id,
+                entity_type: 'integration',
+                entity_id: integrationId,
+              }));
+              return { ...r, group_integration_assignments: [...others, ...mine] };
+            })
+          );
+          // A role write here already committed even though the section as a
+          // whole is about to throw below — flag it now so Close still tells
+          // the parent table to refetch instead of leaving it stale.
+          setAnySaved(true);
+        }
+        if (failed.length) throwRoleWriteError(failed, succeeded.length);
+      },
+      'Integration permissions updated',
+      () => ({ integrationKeys: writtenIntegrationKeys })
     );
   }
 
@@ -598,6 +814,7 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
     if (infoDirty && !(await handleSaveInfo())) return;
     if (tenantDirty && !(await handleSaveTenant())) return;
     if (accountDirty && !(await handleSaveAccount())) return;
+    if (integrationDirty && !(await handleSaveIntegration())) return;
     if (membersDirty && !(await handleSaveMembers())) return;
     adjustCloseAction(true);
   }
@@ -692,6 +909,24 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
           setAccountsLoaded(true);
         });
       }
+      // Fetch integrations once per modal session, on open — same reasoning as
+      // the accounts fetch above (unfetched + unopened tab would wipe every
+      // existing integration-scoped role on a replace-all save).
+      if (isEdit && integrations.length === 0) {
+        apiIntegrations.listIntegrations({ limit: 1000 }).then((res) => {
+          const rows = res?.data?.data?.integrations_list?.rows;
+          if (!Array.isArray(rows)) return;
+          setIntegrations(rows);
+          const allSelectedIntegrationIds = showSelectedIntegrations.map((item) => item[0].drilldownQuery.id);
+          // Lower-cased: integrationTypesForRole's types are lower-cased too.
+          setIntegrationOptions(
+            rows
+              .filter((i) => !allSelectedIntegrationIds.includes(i.id))
+              .map((i) => ({ label: `${i.name} (${i.type})`, value: i.id, group: i.type?.toLowerCase() }))
+          );
+          setIntegrationsLoaded(true);
+        });
+      }
     }
   }, [open, rbacType, isEdit]);
 
@@ -770,6 +1005,16 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
                 .map((ga) => ({ roleId: r.id, accountId: ga.entity_id }))
             );
           if (scoped.length) setPendingScopedRoleRows(scoped);
+          // Integration-entry-scoped bindings — same reasoning, deferred until
+          // `integrations` is populated (handleIntegrationSelection needs it).
+          const scopedIntegrations = list
+            .filter((r) => !tenantWideRoleIds.has(r.id))
+            .flatMap((r) =>
+              (r.group_integration_assignments ?? [])
+                .filter((gi) => gi.principal_id === groupData.id)
+                .map((gi) => ({ roleId: r.id, integrationId: gi.entity_id }))
+            );
+          if (scopedIntegrations.length) setPendingScopedIntegrationRows(scopedIntegrations);
         })
         .catch(() => setCustomRolesList([]))
         .finally(() => setCustomRolesLoaded(true));
@@ -784,14 +1029,36 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
     setPendingScopedRoleRows([]);
   }, [pendingScopedRoleRows, accounts, customRolesList]);
 
-  // If a custom role becomes tenant-wide (picked on the Tenant tab) while the
-  // Account tab already has a pending scoped row for it — whether from
-  // hydration above or an edit made earlier in this session — drop that row
-  // rather than let it sit there and get silently dropped (or, worse, resaved
-  // over the backend's own cleanup) with no visible explanation.
+  // Mirrors the account effect above, for the Integrations tab.
   useEffect(() => {
-    setShowSelectedAccounts((prev) => prev.filter((row) => !selectedCustomRoles.includes(row[1].roleValue)));
-  }, [selectedCustomRoles]);
+    if (!pendingScopedIntegrationRows.length || integrations.length === 0 || customRolesList.length === 0) return;
+    pendingScopedIntegrationRows.forEach(({ integrationId, roleId }) => handleIntegrationSelection(integrationId, roleId));
+    setPendingScopedIntegrationRows([]);
+  }, [pendingScopedIntegrationRows, integrations, customRolesList]);
+
+  // If a custom role becomes tenant-wide (actually SAVED, not just picked in
+  // the Tenant tab's still-unsaved multi-select) while the Account tab already
+  // has a pending scoped row for it — whether from hydration above or an edit
+  // made earlier in this session — drop that row rather than let it sit there
+  // and get silently dropped (or, worse, resaved over the backend's own
+  // cleanup) with no visible explanation.
+  //
+  // Keyed off baseline.customRoleIds (saved state), never the live
+  // selectedCustomRoles: each tab has its own independent Save button, so an
+  // admin can tick a role tenant-wide here, switch tabs, and click the
+  // Account/Integration tab's OWN Save without ever saving this one. Reacting
+  // to the unsaved pick would drop that tab's row from state before its save
+  // runs, and the save would then write an empty account/integration list for
+  // a role that was never actually made tenant-wide — wiping a real, still-
+  // scoped binding over a change the admin never submitted.
+  useEffect(() => {
+    setShowSelectedAccounts((prev) => prev.filter((row) => !baseline.customRoleIds.includes(row[1].roleValue)));
+  }, [baseline.customRoleIds]);
+
+  // Same reasoning as the Account tab's equivalent effect above.
+  useEffect(() => {
+    setShowSelectedIntegrations((prev) => prev.filter((row) => !baseline.customRoleIds.includes(row[1].roleValue)));
+  }, [baseline.customRoleIds]);
 
   function buildMemberRow(user) {
     return [
@@ -886,7 +1153,7 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
     const builtin = isBuiltinAccountRole(accountRole);
     // Custom roles are additive, so they stack alongside the built-in role and
     // alongside each other; only the single built-in role per account overrides.
-    const roleLabel = builtin ? accountRole : customRolesList.find((r) => r.id === accountRole)?.name ?? accountRole;
+    const roleLabel = builtin ? builtInRoleLabel(accountRole) : customRolesList.find((r) => r.id === accountRole)?.name ?? accountRole;
     setShowSelectedAccounts((prev) => {
       // One BUILT-IN role per account: assigning one for an account that already has one REPLACES it
       // (override), rather than stacking a second row. Custom roles match on the exact role so several
@@ -935,6 +1202,44 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
 
   function handleAccountDelete(id, role) {
     setShowSelectedAccounts((prev) => prev.filter((account) => !(account[0].drilldownQuery.id === id && account[1].roleValue === role)));
+  }
+
+  // Mirrors handleAccountSelection, without the built-in half — every role is
+  // custom, so rows always stack rather than ever replacing one another.
+  function handleIntegrationSelection(integration, roleId) {
+    if (!integration || !roleId) return;
+    const filterIntegration = integrations.find((i) => i.id === integration);
+    if (!filterIntegration) return;
+    const roleLabel = customRolesList.find((r) => r.id === roleId)?.name ?? roleId;
+    setShowSelectedIntegrations((prev) => {
+      const existingIdx = prev.findIndex((a) => a[0].drilldownQuery.id === integration && a[1].roleValue === roleId);
+      if (existingIdx !== -1) return prev; // same role already set — no-op
+      const newIntegration = [
+        {
+          text: `${filterIntegration.name} (${filterIntegration.type})`,
+          drilldownQuery: { id: filterIntegration.id },
+        },
+        { text: roleLabel, roleValue: roleId },
+        {
+          component: (
+            <Button
+              tone='ghost'
+              size='md'
+              composition='icon-only'
+              aria-label='Remove integration role'
+              icon={<SafeIcon alt='delete icon' src={DeleteIcon} height='20' width='20' />}
+              onClick={() => handleIntegrationDelete(filterIntegration.id, roleId)}
+            />
+          ),
+        },
+      ];
+      return [...prev, newIntegration];
+    });
+    setSelectedIntegrationRole('');
+  }
+
+  function handleIntegrationDelete(id, role) {
+    setShowSelectedIntegrations((prev) => prev.filter((i) => !(i[0].drilldownQuery.id === id && i[1].roleValue === role)));
   }
 
   // Users already added to the group are listed in the members table below (with a
@@ -1096,8 +1401,8 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
                 <CardHeader
                   title='Assign Roles'
                   action={
-                    /* One save per tab: tenant and account grants are two disjoint
-                     RPCs, so the button acts on the open tab only. */
+                    /* One save per tab: tenant, account and integration grants are
+                     three disjoint RPCs, so the button acts on the open tab only. */
                     rbacType === 'tenant' ? (
                       <SectionSave
                         dirty={tenantDirty}
@@ -1106,13 +1411,21 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
                         onSave={handleSaveTenant}
                         testId='save-tenant-roles'
                       />
-                    ) : (
+                    ) : rbacType === 'account' ? (
                       <SectionSave
                         dirty={accountDirty}
                         saving={savingSection === 'account'}
                         disabled={!!savingSection || !accountsLoaded || !customRolesLoaded}
                         onSave={handleSaveAccount}
                         testId='save-account-roles'
+                      />
+                    ) : (
+                      <SectionSave
+                        dirty={integrationDirty}
+                        saving={savingSection === 'integration'}
+                        disabled={!!savingSection || !integrationsLoaded || !customRolesLoaded}
+                        onSave={handleSaveIntegration}
+                        testId='save-integration-roles'
                       />
                     )
                   }
@@ -1154,7 +1467,7 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
                       minWidth='100%'
                     />
                     <Box sx={{ font: "400 11.5px/1.4 'Roboto'", color: ds.gray[400] }}>
-                      Tenant role grants access to every account; custom roles add extra action permissions.
+                      Tenant role grants access to every account; a tenant-wide custom role can read some modules’ data across every account too.
                     </Box>
                   </Box>
                 )}
@@ -1254,6 +1567,116 @@ function GroupModal({ open, handleClose, groupData, handleSnackBarData }) {
                         />
                       </Box>
                     )}
+                  </Box>
+                )}
+
+                {rbacType === 'integration' && (
+                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-3)' }}>
+                    <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: 'var(--ds-space-2)' }}>
+                      <Box sx={{ flex: 1, minWidth: 0 }}>
+                        {fieldLabel('Integrations')}
+                        <Select
+                          id='group-integration'
+                          multiple
+                          value={selectedIntegrations}
+                          options={filteredIntegrationOptions}
+                          grouped
+                          onChange={(next) => {
+                            setSelectedIntegrations(next);
+                            // Drop the picked role if it no longer covers every
+                            // selected entry's type — the other direction of the
+                            // Role picker's own onChange below.
+                            if (selectedIntegrationRole) {
+                              const role = customRolesList.find((r) => r.id === selectedIntegrationRole);
+                              const roleTypes = role ? integrationTypesForRole(role) : null;
+                              const stillCovers =
+                                roleTypes && next.every((id) => roleTypes.has(integrations.find((i) => i.id === id)?.type?.toLowerCase()));
+                              if (!stillCovers) setSelectedIntegrationRole('');
+                            }
+                          }}
+                          placeholder='Select integrations'
+                          minWidth='100%'
+                          maxChips={2}
+                        />
+                      </Box>
+                      <Box sx={{ flex: 1, minWidth: 0 }}>
+                        {fieldLabel('Role')}
+                        <Select
+                          id='group-integration-role'
+                          value={selectedIntegrationRole || ''}
+                          options={filteredIntegrationScopableRoles.map((r) => ({ value: r.id, label: r.name }))}
+                          onChange={(next) => {
+                            setSelectedIntegrationRole(next);
+                            // Drop any already-picked entries of a type the newly
+                            // picked role doesn't cover — they'd be a dead binding.
+                            const role = customRolesList.find((r) => r.id === next);
+                            const types = role ? integrationTypesForRole(role) : null;
+                            if (types) {
+                              setSelectedIntegrations((prev) =>
+                                prev.filter((id) => types.has(integrations.find((i) => i.id === id)?.type?.toLowerCase()))
+                              );
+                            }
+                          }}
+                          placeholder='Select role'
+                          disabled={!canAssignGroupRoles}
+                          instructionText={canAssignGroupRoles ? undefined : 'Only a tenant admin can assign roles to a group.'}
+                          minWidth='100%'
+                        />
+                      </Box>
+                      <Box sx={{ flexShrink: 0 }}>
+                        <Button
+                          type='button'
+                          size='md'
+                          onClick={() => {
+                            const toAdd = selectedIntegrations.filter(
+                              (integrationId) =>
+                                !showSelectedIntegrations.some(
+                                  (a) => a[0].drilldownQuery.id === integrationId && a[1].roleValue === selectedIntegrationRole
+                                )
+                            );
+                            if (toAdd.length === 0) {
+                              handleSnackBarData({
+                                message: 'Selected integration(s) already have this role assigned.',
+                                severity: 'warning',
+                              });
+                              return;
+                            }
+                            toAdd.forEach((integrationId) => handleIntegrationSelection(integrationId, selectedIntegrationRole));
+                            if (toAdd.length < selectedIntegrations.length) {
+                              handleSnackBarData({
+                                message: 'Some integrations already had this role and were skipped.',
+                                severity: 'warning',
+                              });
+                            }
+                            setSelectedIntegrations([]);
+                            setSelectedIntegrationRole('');
+                          }}
+                          disabled={!canAssignGroupRoles || selectedIntegrations.length === 0 || !selectedIntegrationRole}
+                        >
+                          Add
+                        </Button>
+                      </Box>
+                    </Box>
+                    {showSelectedIntegrations.length > 0 && (
+                      <Box sx={tableWrapperSx}>
+                        <CustomTable
+                          tableData={showSelectedIntegrations}
+                          headers={[
+                            { name: 'Integration', width: '50%' },
+                            { name: 'Role', width: '42%' },
+                            { name: '', width: '8%' },
+                          ]}
+                          id='selected-integrations'
+                          showExpandable={false}
+                          loading={loading}
+                          showEmptyStateText={true}
+                        />
+                      </Box>
+                    )}
+                    <Box sx={{ font: "400 11.5px/1.4 'Roboto'", color: ds.gray[400] }}>
+                      Custom roles add extra action permissions, scoped to the selected integration entries only. A tenant-wide or account-scoped
+                      grant of the same module elsewhere still applies on top of this.
+                    </Box>
                   </Box>
                 )}
               </Box>

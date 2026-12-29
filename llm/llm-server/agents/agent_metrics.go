@@ -56,6 +56,12 @@ func newMetricsAgent(ctx *security.RequestContext, accountId string, provider se
 		} else {
 			slog.Warn("metrics: sciencelogic metrics agent not found, falling back to prometheus", "accountId", accountId)
 		}
+	case "site24x7":
+		if s247Agent, ok := core.GetNBAgent(ctx, Site24x7MetricsAgentName, accountId, ""); ok {
+			primaryAgent = s247Agent
+		} else {
+			slog.Warn("metrics: site24x7 metrics agent not found, falling back to prometheus", "accountId", accountId)
+		}
 	case "solarwinds":
 		// SolarWinds Observability has no PromQL; the Prometheus agent's queries come
 		// back as errors or as an unfiltered account-wide value.
@@ -199,6 +205,9 @@ func newMetricsQueryAgent(ctx *security.RequestContext, accountId, requestedInde
 		// SL1's selector names one device's presentation, which only discovery
 		// against that device can supply; there is nothing to generate.
 		return nil, fmt.Errorf("AI query generation is not supported for ScienceLogic SL1 — write an sl1{device=\"…\", presentation=\"…\"} selector")
+	case "site24x7":
+		// Five fixed names on one monitor: there is nothing for a writer to generate.
+		return nil, fmt.Errorf("AI query generation is not supported for Site24x7 — write <METRIC>{monitor=\"…\"}, e.g. CPUUSEDPERCENT{ip=\"10.0.0.4\"}")
 	case "solarwinds":
 		// The query is a metric name plus parameters whose attribute values only
 		// discovery against that metric can supply; the PromQL writer would hand the

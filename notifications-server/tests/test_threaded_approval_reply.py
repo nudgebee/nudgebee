@@ -44,6 +44,12 @@ class _Session:
     """Async session that dispatches execute() on the queried entity so the real
     get_installed_platforms runs against scripted rows without a live DB."""
 
+    new = dirty = deleted = ()
+    info = {}
+
+    def in_transaction(self):
+        return False
+
     def __init__(self, rows_by_entity):
         self._rows_by_entity = rows_by_entity
 

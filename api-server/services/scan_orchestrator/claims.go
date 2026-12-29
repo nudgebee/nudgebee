@@ -81,7 +81,7 @@ var (
 	claimScanFn         = claimScan
 	stampScanFailureFn  = UpsertScheduleJobFailure
 	stampImageFailureFn = func(ctx *security.RequestContext, account ScanAccount, cause error) {
-		if err := upsertImageScanSummary(ctx, account, imageScanStatusFailed, nil, cause); err != nil {
+		if err := upsertImageScanSummary(ctx, account, imageScanStatusFailed, nil, cause, summaryDetail{}); err != nil {
 			ctx.GetLogger().Error("scan_orchestrator: image scan summary persist error", "image", account.TargetImage, "error", err)
 		}
 	}
@@ -206,7 +206,7 @@ func withScanClaim(ctx *security.RequestContext, account ScanAccount, scanner st
 	if attempts := claim.attemptCount(); attempts > maxClaimAttempts {
 		ctx.GetLogger().Error("scan_orchestrator: scanner keeps dying mid-run, giving up until its next cron tick",
 			"scanner", scanner, "account_id", account.AccountID, "attempts", attempts)
-		abandoned := fmt.Errorf("%w: %s abandoned after %d unfinished runs", errScanNotStarted, scanner, attempts-1)
+		abandoned := withReason(reasonAbandoned, fmt.Errorf("%w: %s abandoned after %d unfinished runs", errScanNotStarted, scanner, attempts-1))
 		// Record the failure where the scanner's next run is decided, so it waits
 		// instead of being picked straight back up. The release below then resets
 		// the count, and that run starts fresh. An image backs off through its
@@ -214,7 +214,7 @@ func withScanClaim(ctx *security.RequestContext, account ScanAccount, scanner st
 		if strings.HasPrefix(scanner, imageClaimPrefix) {
 			stampImageFailureFn(ctx, account, abandoned)
 		} else {
-			stampScanFailureFn(ctx, account, scanner)
+			stampScanFailureFn(ctx, account, scanner, abandoned)
 		}
 		return abandoned
 	}

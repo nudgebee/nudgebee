@@ -1,8 +1,11 @@
 package integrations
 
 import (
+	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"sort"
+	"strconv"
 	"testing"
 
 	"nudgebee/services/integrations/core"
@@ -46,6 +49,7 @@ var webhookFiringIdentity = map[string]firingIdentity{
 	IntegrationSigNozWebhook:                 {firingKeyMode, "startsAt"},
 	IntegrationOrionWebhook:                  {firingKeyMode, "alert_active_id (${N=Alerting;M=AlertActiveID}), the same on a trigger and its reset (verified on Orion 2026.4.0); empty under Orion's Test"},
 	IntegrationScienceLogicWebhook:           {firingKeyMode, "event_id (%e): the same on every repeat and on its clear; a firing after a clear gets a new id (verified through the SL1 12.3.14 REST API)"},
+	IntegrationSite24x7Webhook:               {firingKeyMode, "OUTAGE_TIME_UNIX_FORMAT: the same on a firing and its UP, for TROUBLE→UP and DOWN→UP (verified on a live Site24x7 account); a resolve of the other class implied by a firing post carries none"},
 
 	IntegrationZendutyWebhook:       {perFiringEventId, "incident unique_id"},
 	IntegrationPagerdutyWebhook:     {perFiringEventId, "incident id"},
@@ -151,6 +155,28 @@ var firingKeyParsers = map[string]firingKeySequence{
 type firingIdSequence func(status, firingId string) (core.EventIncomingWebhook, error)
 
 var firingIdParsers = map[string]firingIdSequence{
+	IntegrationSite24x7Webhook: func(status, firingId string) (core.EventIncomingWebhook, error) {
+		// A TROUBLE post fires the threshold alert (and resolves down); UP resolves both.
+		s247Status := map[string]string{"firing": "TROUBLE", "resolved": "UP"}[status]
+		body := map[string]any{"STATUS": s247Status, "MONITOR_ID_IN_TEXT": "91234000000007007", "MONITORNAME": "web-portal-01",
+			"MONITORTYPE": "SERVER", "ALERT_TIME": "1795349470075"}
+		if firingId != "" {
+			// The firing key is the outage start in epoch ms; derive a distinct one per id.
+			body["OUTAGE_TIME_UNIX_FORMAT"] = strconv.FormatInt(1795349470075+int64(crc32.ChecksumIEEE([]byte(firingId))%1000000), 10)
+		}
+		b, _ := json.Marshal(body)
+		events, err := Site24x7Webhook{}.ProcessEventWebook(security.NewRequestContextForSuperAdmin(nil, nil, nil),
+			[]core.IntegrationConfigValue{{Name: core.SyntheticIntegrationIdKey, Value: "integration-1"}}, "acct-1", string(b))
+		if err != nil {
+			return core.EventIncomingWebhook{}, err
+		}
+		for _, e := range events {
+			if e.Investigation.Labels["s247_class"] == site24x7ClassThreshold {
+				return e, nil
+			}
+		}
+		return core.EventIncomingWebhook{}, fmt.Errorf("no threshold delivery")
+	},
 	IntegrationScienceLogicWebhook: func(status, firingId string) (core.EventIncomingWebhook, error) {
 		return singleEvent(processSL1(sl1Settings(), sl1Body(map[string]string{"status": status, "event_id": firingId})))
 	},

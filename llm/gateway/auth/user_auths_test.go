@@ -274,3 +274,10 @@ func TestTokenLookupQuery_AccessJoinOnlyWhenAsked(t *testing.T) {
 	assert.Contains(t, tokenLookupQuery(true), "llm_gateway_user_access")
 	assert.NotContains(t, tokenLookupQuery(false), "llm_gateway_user_access")
 }
+
+// Both lookups refuse a key whose owner's account is not active (#48897).
+func TestTokenLookupQuery_RequiresActiveOwner(t *testing.T) {
+	for _, withAccess := range []bool{true, false} {
+		assert.Contains(t, tokenLookupQuery(withAccess), `JOIN users u ON u.id = ua."user" AND u.status = 'active'`)
+	}
+}

@@ -105,3 +105,20 @@ func TestVMOrchestrator_SL1Gate(t *testing.T) {
 	assert.Equal(t, 2, *calls, "a failed lookup is not cached")
 	assert.False(t, vmMetricsFromSL1(""))
 }
+
+// A Kubernetes node device carries both Kubernetes and Linux apps, which disagree
+// (QA #44411 item 8: 90% vs 73% CPU). The prompt points node questions at the
+// Kubernetes app the cluster's pages read, and asks for the app in the answer.
+func TestScienceLogicMetricsPrompt_KubernetesNodesUseTheKubernetesApp(t *testing.T) {
+	p := scienceLogicMetricsPrompt()
+	all := strings.Join(p.Instructions, "\n")
+	assert.Contains(t, all, "`Kubernetes: Node Performance`")
+	assert.Contains(t, all, "Always name the app each number came from")
+	var example string
+	for _, e := range p.Examples {
+		if strings.Contains(e.Question, "Kubernetes node") {
+			example = e.AnswerSteps[len(e.AnswerSteps)-1].Input
+		}
+	}
+	assert.Contains(t, example, `app=\"Kubernetes: Node Performance\"`)
+}

@@ -119,7 +119,7 @@ func TestSkillFetching_ManualCandidateUsesIDNotConflictingName(t *testing.T) {
 	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: t.Name(), ConversationId: "conv", MessageId: "msg"}
 	require.NoError(t, common.CacheSet(knowledge.CacheNamespaceLlmSkillContent, "skill:"+ctx.AccountId+":runbook", []byte(`{"id":"other","kb_type":"manual","data":"WRONG-NAME-CACHE"}`)))
 	id := "knowledge:manual-canonical"
-	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, knowledge.KnowledgeCandidate{ID: id, KBID: "selected", Title: "Runbook", Content: "old snapshot"}))
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, knowledge.KnowledgeCandidate{ID: id, KBID: "selected", Title: "Runbook", Content: "old snapshot"}))
 	mock.ExpectQuery(`SELECT id, name, .*LEFT.* FROM llm_knowledgebases`).WithArgs(ctx.AccountId, sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "note_category"}).AddRow("selected", "Runbook", "RIGHT-CONTENT", "sop"))
 	resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": id}})
 	require.NoError(t, err)

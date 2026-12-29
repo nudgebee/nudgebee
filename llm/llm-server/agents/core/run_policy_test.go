@@ -95,9 +95,12 @@ func (f *fakeRunPolicy) AnswerInstructions(_ *security.RequestContext, agent NBA
 	}
 	return ""
 }
-func (f *fakeRunPolicy) FinishAnswer(_ *security.RequestContext, _ NBAgent, answer string, used, limit int64, cutShort, budgetStopped bool) string {
+func (f *fakeRunPolicy) FinishAnswer(_ *security.RequestContext, _ NBAgent, answer string, used, limit int64, cutShort, budgetStopped bool, stopReason string) string {
 	if !cutShort {
 		return fmt.Sprintf("%s [final %d/%d]", answer, used, limit)
+	}
+	if stopReason != "" {
+		return fmt.Sprintf("%s [cut budget=%v %d/%d stop=%s]", answer, budgetStopped, used, limit, stopReason)
 	}
 	return fmt.Sprintf("%s [cut budget=%v %d/%d]", answer, budgetStopped, used, limit)
 }
@@ -171,8 +174,8 @@ func TestOrdinaryRunIsNeverGoverned(t *testing.T) {
 	custom := customAgentWith(map[string]any{"max_turns": 3})
 	configured := []toolcore.NBTool{&MockContextCapturingTool{NameVal: "t"}}
 	assert.Equal(t, configured, policy.AgentTools(ctx, custom, configured))
-	assert.Equal(t, "answer", policy.FinishAnswer(ctx, custom, "answer", 1, 1, true, true))
-	assert.Equal(t, "answer", policy.FinishAnswer(ctx, custom, "answer", 1, 1, false, false))
+	assert.Equal(t, "answer", policy.FinishAnswer(ctx, custom, "answer", 1, 1, true, true, ""))
+	assert.Equal(t, "answer", policy.FinishAnswer(ctx, custom, "answer", 1, 1, false, false, ""))
 	assert.Empty(t, policy.AnswerInstructions(ctx, custom))
 	assert.Zero(t, policy.MaxTurns(ctx, custom))
 	_, _, spent := policy.BudgetSpent(ctx)
@@ -626,8 +629,9 @@ func TestNoRunPolicyAnswerUnchanged(t *testing.T) {
 	assert.Equal(t, "Partial findings.", answer)
 
 	for _, a := range []string{"", "plain", "x\n```json\n{\"verdict\":\"leak\"}\n```\n", "  spaced\r\n"} {
-		assert.Equal(t, a, NoRunPolicy{}.FinishAnswer(nil, nil, a, 5, 10, false, false))
-		assert.Equal(t, a, NoRunPolicy{}.FinishAnswer(nil, nil, a, 15, 10, true, true))
+		assert.Equal(t, a, NoRunPolicy{}.FinishAnswer(nil, nil, a, 5, 10, false, false, ""))
+		assert.Equal(t, a, NoRunPolicy{}.FinishAnswer(nil, nil, a, 15, 10, true, true, ""))
+		assert.Equal(t, a, NoRunPolicy{}.FinishAnswer(nil, nil, a, 5, 10, true, false, stopReasonDuplicateActions))
 	}
 }
 
@@ -708,6 +712,7 @@ func TestGovernedRunSkipsTheAgentToolCache(t *testing.T) {
 
 // A loop brake ends the run before its turns are up; the summary is told it
 // stopped early and why, while a run that used its turns gets no such note (#40199).
+// Its answer goes through FinishAnswer as cut short, with the brake's reason.
 func TestLoopBrakeStopReasonReachesSummary(t *testing.T) {
 	summaryPrompt := func(llm *fakeLLMModel) string {
 		sent := llm.lastSent()
@@ -734,6 +739,12 @@ func TestLoopBrakeStopReasonReachesSummary(t *testing.T) {
 			_, llm := runLoop(t, false, agent, planner, 10, 0)
 			assert.Equal(t, tc.calls, planner.calls, "the run stops well before its 10 turns")
 			assert.Contains(t, summaryPrompt(llm), "stopped early, before it finished, because "+tc.reason)
+
+			withFakeRunPolicy(t, &fakeRunPolicy{})
+			agent, planner = loopFixture(false)
+			planner.after = tc.after
+			answer, _ := runLoop(t, true, agent, planner, 10, 0)
+			assert.Equal(t, "Partial findings. [cut budget=false 12/10 stop="+tc.reason+"]", answer)
 		})
 	}
 

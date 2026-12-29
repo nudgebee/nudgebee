@@ -547,7 +547,10 @@ func singleLearnedService(serviceLists []string) string {
 // (every name the agent gave is another region's copy, see dropRegionConflicts).
 // They are diagnostic — nothing parses them; the sole reader is the presence
 // check in enrichEventsWithSubjectResolution.
-func ResolveSubjectNameViaAgent(sc *security.RequestContext, accountId, title, description, sourceURL string, labels map[string]string) string {
+//
+// alertID is the source's id for the alert; the call runs in its subject session (subjectSessionID). Empty for a
+// call that is not about one alert, which then runs in a fresh session as before.
+func ResolveSubjectNameViaAgent(sc *security.RequestContext, accountId, alertID, title, description, sourceURL string, labels map[string]string) string {
 	if labels == nil {
 		labels = map[string]string{}
 	}
@@ -600,6 +603,7 @@ func ResolveSubjectNameViaAgent(sc *security.RequestContext, accountId, title, d
 		Query:     webhookSubjectAgentMention + "\n" + string(payload),
 		AccountId: accountId,
 		UserId:    sc.GetSecurityContext().GetUserId(),
+		SessionId: subjectSessionID(alertID),
 		Async:     false,
 		Source:    webhookSubjectAgentSource,
 	}
@@ -809,13 +813,22 @@ func ResolveSubjectViaLLM(sc *security.RequestContext, e *EventIncomingWebhook, 
 		e.Investigation.Labels = map[string]string{}
 	}
 
-	name := ResolveSubjectNameViaAgent(sc, accountId, e.EventTitle, e.EventDescription, e.Investigation.SourceUrl, e.Investigation.Labels)
+	name := ResolveSubjectNameViaAgent(sc, accountId, e.EventId, e.EventTitle, e.EventDescription, e.Investigation.SourceUrl, e.Investigation.Labels)
 	if name == "" {
 		return
 	}
 
 	e.EventSubjectName = name
 	MatchWorkloadAndEnrich(sc, e, accountId)
+}
+
+// subjectSessionID is the session a subject lookup for alertID runs in. Its event-subject- prefix charges the call
+// to the investigation budget's cost, without counting it as an investigation (llm-server budget.CostOnlySession).
+func subjectSessionID(alertID string) string {
+	if alertID == "" {
+		return ""
+	}
+	return "event-subject-" + alertID
 }
 
 // titleWordSplitter isolates hyphen-containing tokens from free text (a pod

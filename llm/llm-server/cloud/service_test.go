@@ -2,11 +2,14 @@ package cloud
 
 import (
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"nudgebee/llm/config"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,6 +21,7 @@ func TestExecuteV2PreservesProcessResult(t *testing.T) {
 		assert.Equal(t, "tenant", r.Header.Get("x-tenant-id"))
 		assert.Equal(t, "user", r.Header.Get("x-user-id"))
 		assert.Equal(t, "service-token", r.Header.Get("X-ACTION-TOKEN"))
+		assert.Equal(t, "llm-server", r.Header.Get("x-nb-source"))
 		var body map[string]any
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		assert.Equal(t, "account", body["account_id"])
@@ -94,4 +98,42 @@ func TestExecuteV2DiscardsOversizedReply(t *testing.T) {
 	result, err := ExecuteV2(CloudExecuteCliCommandRequest{AccountID: "account", Command: "aws s3 ls"})
 	require.NoError(t, err)
 	assert.Len(t, result.Stdout, 500)
+}
+
+func TestExecuteV2StopsWaitingForHungCollector(t *testing.T) {
+	stall := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-user-id") == "body" { // answer, then stall mid-body
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"data":`))
+			w.(http.Flusher).Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-stall:
+		}
+	}))
+	defer server.Close()
+	defer close(stall)
+	originalURL, originalTimeout := config.Config.CloudCollectorServerUrl, config.Config.CloudCollectorRequestTimeoutSeconds
+	config.Config.CloudCollectorServerUrl = server.URL
+	config.Config.CloudCollectorRequestTimeoutSeconds = 1
+	t.Cleanup(func() {
+		config.Config.CloudCollectorServerUrl = originalURL
+		config.Config.CloudCollectorRequestTimeoutSeconds = originalTimeout
+	})
+
+	for _, stage := range []string{"headers", "body"} {
+		t.Run(stage, func(t *testing.T) {
+			start := time.Now()
+			_, err := ExecuteV2(CloudExecuteCliCommandRequest{AccountID: "account", UserID: stage, Command: "aws logs filter-log-events"})
+			require.Error(t, err)
+			assert.Less(t, time.Since(start), 5*time.Second)
+			assert.Contains(t, err.Error(), "no answer within 1s")
+			assert.Contains(t, err.Error(), "run a narrower command")
+			assert.NotContains(t, err.Error(), server.URL)
+			var netErr net.Error
+			assert.True(t, errors.As(err, &netErr) && netErr.Timeout(), "transport error stays reachable")
+		})
+	}
 }

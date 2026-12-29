@@ -29,14 +29,10 @@ func (a *jobEventsAction) Execute(ctx PlaybookActionContext, rawParams map[strin
 		return nil, errors.New("job_events_enricher: job_name + namespace required")
 	}
 
-	data, _, err := getResourceViaRelay(ctx, map[string]any{
-		"resource_type":  "events",
-		"group":          "",
-		"version":        "v1",
-		"namespace":      []string{namespace},
-		"all_namespaces": false,
-		"name":           []string{},
-	})
+	// Only the Job's own Events: the API server selects them by name, and the
+	// filter below still drops other kinds sharing the name (and covers agents
+	// older than 0.1.26, which ignore field_selector).
+	data, _, err := getResourceViaRelay(ctx, objectEventsParams(jobName, namespace))
 	if err != nil {
 		return nil, fmt.Errorf("job_events_enricher: %w", err)
 	}

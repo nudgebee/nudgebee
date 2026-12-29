@@ -19,7 +19,6 @@ import {
   UNSAVED_GROUP_NAMES,
   GROUP_ERRORS,
   GROUP_TOASTS,
-  ACCOUNT_ROLE_VALUES,
   errorSummary,
 } from "./groupLocatorsConstants";
 
@@ -227,17 +226,16 @@ test.describe("Groups - CRUD & edge cases", () => {
   );
 
   test(
-    "User Groups - open a group, assign the ReadOnly Admin tenant role, save the section, verify the role appears in the listing",
+    "User Groups - open a group, assign the Tenant Admin (Read-only) role, save the section, verify the role appears in the listing",
     { tag: ["@oss", "@dev", "@test", "@regression", "@functional", "@rbac", "@snackbar"] },
     async ({ page }) => {
       const locators = await setup(page);
 
       await ensureGroupExists(locators, FIXTURE_GROUPS.roles);
 
-      // ReadOnly Admin for least privilege, in case a crashed run leaves the role assigned on a shared tenant.
-      const roleLabel = "ReadOnly Admin";
-      // The list humanizes the stored role, so it differs from both the picker label and the raw value.
-      const roleInList = "Tenant Admin Readonly";
+      // The read-only role for least privilege, in case a crashed run leaves the role assigned on a shared tenant.
+      // The listing shows the same label as the picker.
+      const roleLabel = "Tenant Admin (Read-only)";
 
       try {
         await locators.openEditFor(FIXTURE_GROUPS.roles);
@@ -262,8 +260,8 @@ test.describe("Groups - CRUD & edge cases", () => {
         await locators.expectSectionToast(GROUP_TOASTS.tenantUpdated);
         await locators.closeModal();
 
-        await locators.searchGroup(FIXTURE_GROUPS.roles);
-        await expect(locators.getGroupRow(FIXTURE_GROUPS.roles)).toContainText(roleInList);
+        await locators.expectGroupListed(FIXTURE_GROUPS.roles);
+        await expect(locators.getGroupRow(FIXTURE_GROUPS.roles)).toContainText(roleLabel);
       } finally {
         // Clear the role again so the fixture goes back to having none.
         try {
@@ -292,7 +290,7 @@ test.describe("Groups - CRUD & edge cases", () => {
       const locators = await setup(page);
 
       await ensureGroupExists(locators, FIXTURE_GROUPS.roles);
-      const roleLabel = "ReadOnly Admin";
+      const roleLabel = "Account Admin (Read-only)";
 
       try {
         await locators.openEditFor(FIXTURE_GROUPS.roles);
@@ -333,7 +331,7 @@ test.describe("Groups - CRUD & edge cases", () => {
         await locators.openEditFor(FIXTURE_GROUPS.info);
         await locators.accountRbacTab.click();
 
-        const accountName = await locators.addAccountRole("ReadOnly Admin", requireAccountName("CLUSTER"));
+        const accountName = await locators.addAccountRole("Account Admin (Read-only)", requireAccountName("CLUSTER"));
         await locators.saveAccountRolesBtn.click();
         await locators.expectSectionToast(GROUP_TOASTS.accountUpdated);
         await locators.closeModal();
@@ -383,7 +381,7 @@ test.describe("Groups - CRUD & edge cases", () => {
       try {
         await locators.openEditFor(FIXTURE_GROUPS.roles);
         await locators.accountRbacTab.click();
-        accountName = await locators.addAccountRole("ReadOnly Admin", requireAccountName("CLUSTER"));
+        accountName = await locators.addAccountRole("Account Admin (Read-only)", requireAccountName("CLUSTER"));
         await locators.saveAccountRolesBtn.click();
         await settle();
         await locators.closeModal();
@@ -392,16 +390,16 @@ test.describe("Groups - CRUD & edge cases", () => {
         await locators.accountRbacTab.click();
         // Assert the saved role before changing it: the table fills in only once the modal's account fetch
         // lands, and adding to an empty table would be a fresh add, not the override this test is about.
-        await expect(locators.getAccountRoleCell(accountName)).toHaveText(ACCOUNT_ROLE_VALUES["ReadOnly Admin"]);
+        await expect(locators.getAccountRoleCell(accountName)).toHaveText("Account Admin (Read-only)");
 
-        await locators.addAccountRole("Admin", accountName);
+        await locators.addAccountRole("Account Admin", accountName);
         // The app also raises an info snackbar here ("Replaced the existing role for 1 account."), and asserting
         // it was a mistake: whether it fires depends on the modal classifying the picked role as built-in, which
         // is internal state this test cannot see. When that went wrong the failure read "no toast" while the real
         // question is whether the role was replaced - and the two assertions below answer exactly that.
         // Only one built-in role per account, so the new one must take the old row's place rather than stack beside it.
         await expect(locators.getAccountRoleRow(accountName)).toHaveCount(1);
-        await expect(locators.getAccountRoleCell(accountName)).toHaveText(ACCOUNT_ROLE_VALUES.Admin);
+        await expect(locators.getAccountRoleCell(accountName)).toHaveText("Account Admin");
 
         await locators.saveAccountRolesBtn.click();
         await settle();
@@ -409,7 +407,7 @@ test.describe("Groups - CRUD & edge cases", () => {
 
         await locators.openEditFor(FIXTURE_GROUPS.roles);
         await locators.accountRbacTab.click();
-        await expect(locators.getAccountRoleCell(accountName)).toHaveText(ACCOUNT_ROLE_VALUES.Admin);
+        await expect(locators.getAccountRoleCell(accountName)).toHaveText("Account Admin");
 
         // The account save is replace-all, and clearing the last row is its own write path - an emptied role
         // still needs an explicit empty write or the removal never reaches the server.
@@ -430,14 +428,14 @@ test.describe("Groups - CRUD & edge cases", () => {
   );
 
   test(
-    "User Groups - change the tenant role from ReadOnly Admin to Admin and then clear it, verify the listing shows the new role alone and then none",
+    "User Groups - change the tenant role from Tenant Admin (Read-only) to Tenant Admin and then clear it, verify the listing shows the new role alone and then none",
     { tag: ["@oss", "@dev", "@test", "@regression", "@functional", "@rbac", "@snackbar"] },
     async ({ page }) => {
       const locators = await setup(page);
 
       await ensureGroupExists(locators, FIXTURE_GROUPS.roles);
-      // The listing humanizes the stored role, so both differ from the picker labels.
-      const readonlyInList = "Tenant Admin Readonly";
+      // The listing shows the same labels as the picker.
+      const readonlyInList = "Tenant Admin (Read-only)";
       const adminInList = "Tenant Admin";
 
       // The picker toggles, so a role left behind by an earlier run would be switched off by the first select.
@@ -458,20 +456,19 @@ test.describe("Groups - CRUD & edge cases", () => {
         }
 
         await locators.armAndClickSave(locators.saveTenantRolesBtn, async () => {
-          await locators.selectTenantRole("ReadOnly Admin");
+          await locators.selectTenantRole("Tenant Admin (Read-only)");
         });
         await settle();
 
         // One picker holds the built-in role and the custom roles together and allows a single built-in, so
         // choosing the other one has to replace it rather than leave both assigned.
         await locators.armAndClickSave(locators.saveTenantRolesBtn, async () => {
-          await locators.selectTenantRole("Admin");
+          await locators.selectTenantRole("Tenant Admin");
         });
         await settle();
         await locators.closeModal();
 
-        await locators.searchGroup(FIXTURE_GROUPS.roles);
-        await expect(locators.getGroupRow(FIXTURE_GROUPS.roles)).toBeVisible();
+        await locators.expectGroupListed(FIXTURE_GROUPS.roles);
         await expect(locators.getGroupRow(FIXTURE_GROUPS.roles)).toContainText(adminInList);
         await expect(locators.getGroupRow(FIXTURE_GROUPS.roles)).not.toContainText(readonlyInList);
 
@@ -483,8 +480,7 @@ test.describe("Groups - CRUD & edge cases", () => {
         await locators.expectSectionToast(GROUP_TOASTS.tenantUpdated);
         await locators.closeModal();
 
-        await locators.searchGroup(FIXTURE_GROUPS.roles);
-        await expect(locators.getGroupRow(FIXTURE_GROUPS.roles)).toBeVisible();
+        await locators.expectGroupListed(FIXTURE_GROUPS.roles);
         await expect(locators.getGroupRow(FIXTURE_GROUPS.roles)).not.toContainText(adminInList);
       } finally {
         try {

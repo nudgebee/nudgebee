@@ -100,7 +100,7 @@ func newForwardProxyFixture(t *testing.T) *forwardProxyFixture {
 			return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
 		},
 	}
-	scm := &scmProxy{transport: transport, resolve: func(*security.RequestContext, string, string, *workspace.ScmBinding) (*scmUpstream, error) {
+	scm := &scmProxy{transport: transport, resolve: func(*security.RequestContext, *workspace.WorkspaceTokenClaims, string, *workspace.ScmBinding) (*scmUpstream, error) {
 		return fx.up, fx.upErr
 	}}
 	getCert, pool := testProxyCA(t)

@@ -63,6 +63,8 @@ func TestGenericCliRecoveryHint_FiresOnCliSignal(t *testing.T) {
 		{"json fatal key with opaque payload", `{"fatal":"tls handshake"}`},
 		{"json usage key inside object", `{"usage":"quota exceeded"}`},
 		{"nested json error key", `response: {"data":null,"error":"pipe closed"}`},
+		{"unavailable substring in workspace agent disconnected reply", "agent not connected: the Nudgebee agent that serves this target is not connected, so no command can run on it. Report that this target is unavailable for inspection."},
+		{"not available phrase", "service is not available right now"},
 	}
 	for _, c := range shouldNotFire {
 		t.Run(c.name, func(t *testing.T) {

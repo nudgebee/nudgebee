@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import apiTrace from '@api1/kubernetes/trace';
 import PropTypes from 'prop-types';
 import { formatDurationInTrace } from 'src/utils/common';
+import { parseTraceTimestamp } from '@components/k8s/dashboards/traceQuery';
 import { Label } from '@ui/Label';
 import { Card } from '@ui/Card';
 import { Box, Typography } from '@mui/material';
@@ -126,7 +127,7 @@ export const KubernetesTraceServiceOperation = ({ accountId, query, traceData, e
                 paddingTop: 'var(--ds-space-1)',
               }}
             >
-              {new Date(query.timestamp).toLocaleString()}
+              {parseTraceTimestamp(query.timestamp).toLocaleString()}
             </div>
           </div>
           <div

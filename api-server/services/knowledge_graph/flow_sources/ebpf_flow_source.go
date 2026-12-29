@@ -1017,8 +1017,9 @@ func (s *EbpfFlowSource) matchApplicationToNode(
 	if app.Id.Namespace == "" && workloadName != "" {
 		for _, nt := range nodeTypesToTry {
 			result, err := matcher.FindNode(MatchCriteria{
-				AccountID: K8sAccountId,
-				NodeType:  nt,
+				NamespaceAgnostic: true, // strategy runs only when the observation has no namespace
+				AccountID:         K8sAccountId,
+				NodeType:          nt,
 				PropertyMatches: []PropertyMatch{
 					{PropertyPath: "name", Value: workloadName, MatchType: core.MatchTypeExact, CaseSensitive: false},
 				},
@@ -1053,7 +1054,8 @@ func (s *EbpfFlowSource) matchApplicationToNode(
 	// guard as strategy 2 — see rationale there.
 	if app.Id.Namespace == "" && workloadName != "" {
 		result, err := matcher.FindNode(MatchCriteria{
-			NodeType: inferredType,
+			NamespaceAgnostic: true, // strategy runs only when the observation has no namespace
+			NodeType:          inferredType,
 			PropertyMatches: []PropertyMatch{
 				{PropertyPath: "name", Value: workloadName, MatchType: core.MatchTypeExact, CaseSensitive: false},
 			},
@@ -1066,9 +1068,13 @@ func (s *EbpfFlowSource) matchApplicationToNode(
 		}
 	}
 
-	// Strategy 5: Match by service name in labels
+	// Strategy 5: Match by service name in labels. The label has no
+	// namespace of its own, so the observed one keeps it from binding to a
+	// same-labelled workload in another known namespace.
 	if serviceName, ok := app.Labels["service"]; ok && serviceName != "" {
 		result, err := matcher.FindNode(MatchCriteria{
+			ObservedNamespace:  app.Id.Namespace,
+			ObservingAccountID: K8sAccountId,
 			PropertyMatches: []PropertyMatch{
 				{
 					PropertyPath:  "service_name",
@@ -1370,8 +1376,9 @@ func (s *EbpfFlowSource) matchByApplicationID(
 	if id.Namespace == "" {
 		for _, nt := range nodeTypesToTry {
 			result, err := matcher.FindNode(MatchCriteria{
-				AccountID: K8sAccountID,
-				NodeType:  nt,
+				NamespaceAgnostic: true, // strategy runs only when the application ID has no namespace
+				AccountID:         K8sAccountID,
+				NodeType:          nt,
 				PropertyMatches: []PropertyMatch{
 					{PropertyPath: "name", Value: name, MatchType: core.MatchTypeExact, CaseSensitive: false},
 				},
@@ -1400,7 +1407,8 @@ func (s *EbpfFlowSource) matchByApplicationID(
 	// guard as strategy 2.
 	if id.Namespace == "" {
 		result, err := matcher.FindNode(MatchCriteria{
-			NodeType: inferredType,
+			NamespaceAgnostic: true, // strategy runs only when the application ID has no namespace
+			NodeType:          inferredType,
 			PropertyMatches: []PropertyMatch{
 				{PropertyPath: "name", Value: name, MatchType: core.MatchTypeExact, CaseSensitive: false},
 			},

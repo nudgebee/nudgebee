@@ -197,3 +197,62 @@ func TestBuildAuthoredEvidenceRejectsAnUnknownSeverity(t *testing.T) {
 	_, err := BuildAuthoredEvidence(AuthoredEvidence{Type: EvidenceTypeMarkdown, Content: "x", Severity: "Urgent"})
 	require.ErrorContains(t, err, "severity must be one of: Info, High, Critical")
 }
+
+func TestBuildAuthoredEvidenceGroupAndVariant(t *testing.T) {
+	// Two views of one alert email: the page shows them as one card with a switch.
+	summary, err := BuildAuthoredEvidence(AuthoredEvidence{
+		Type: EvidenceTypeMarkdown, Title: "Alert email", Content: "body",
+		Group: "  alert-email-msg-1  ", Variant: " Summary ",
+	})
+	require.NoError(t, err)
+	info := summary["additional_info"].(map[string]any)
+	require.Equal(t, "alert-email-msg-1", info["group"])
+	require.Equal(t, "Summary", info["variant"])
+
+	// The html card keeps its own dispatch key and the group.
+	original, err := BuildAuthoredEvidence(AuthoredEvidence{
+		Type: EvidenceTypeHtml, Title: "Original alert email", Content: "<p>hi</p>",
+		Group: "alert-email-msg-1", Variant: "Original",
+	})
+	require.NoError(t, err)
+	info = original["additional_info"].(map[string]any)
+	require.Equal(t, authoredHtmlEvidenceRenderer, info["actual_action_name"])
+	require.Equal(t, "alert-email-msg-1", info["group"])
+	require.Equal(t, "Original", info["variant"])
+}
+
+func TestBuildAuthoredEvidenceVariantDefaultsToTheTitle(t *testing.T) {
+	evidence, err := BuildAuthoredEvidence(AuthoredEvidence{
+		Type: EvidenceTypeMarkdown, Title: "Alert email", Content: "body", Group: "g",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "Alert email", evidence["additional_info"].(map[string]any)["variant"])
+
+	// A long title is shortened to a label's length rather than overflowing the switch.
+	long, err := BuildAuthoredEvidence(AuthoredEvidence{
+		Type: EvidenceTypeMarkdown, Title: strings.Repeat("é", 100), Content: "body", Group: "g",
+	})
+	require.NoError(t, err)
+	label := long["additional_info"].(map[string]any)["variant"].(string)
+	require.Equal(t, MaxEvidenceVariantLength, len([]rune(label)))
+	require.True(t, strings.HasSuffix(label, "…"))
+}
+
+func TestBuildAuthoredEvidenceWithoutGroupIsUnchanged(t *testing.T) {
+	evidence, err := BuildAuthoredEvidence(AuthoredEvidence{Type: EvidenceTypeMarkdown, Title: "t", Content: "body"})
+	require.NoError(t, err)
+	info := evidence["additional_info"].(map[string]any)
+	require.NotContains(t, info, "group")
+	require.NotContains(t, info, "variant")
+}
+
+func TestBuildAuthoredEvidenceGroupingFieldsAreChecked(t *testing.T) {
+	_, err := BuildAuthoredEvidence(AuthoredEvidence{Type: EvidenceTypeMarkdown, Content: "body", Variant: "Summary"})
+	require.ErrorContains(t, err, "needs a group")
+
+	_, err = BuildAuthoredEvidence(AuthoredEvidence{Type: EvidenceTypeMarkdown, Content: "body", Group: strings.Repeat("g", MaxEvidenceGroupLength+1)})
+	require.ErrorContains(t, err, "group is")
+
+	_, err = BuildAuthoredEvidence(AuthoredEvidence{Type: EvidenceTypeMarkdown, Content: "body", Group: "g", Variant: strings.Repeat("v", MaxEvidenceVariantLength+1)})
+	require.ErrorContains(t, err, "variant is")
+}

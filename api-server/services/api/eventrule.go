@@ -1,8 +1,10 @@
 package api
 
 import (
+	"errors"
 	"log/slog"
 	"nudgebee/services/common"
+	"nudgebee/services/eventrule"
 	"nudgebee/services/eventrule/playbooks"
 
 	"github.com/gin-gonic/gin"
@@ -16,6 +18,9 @@ type executePlaybookActionRequest struct {
 	ActionName string         `json:"action_name"`
 	ActionArgs map[string]any `json:"action_args"`
 }
+
+// checkManualActionScope is a variable so tests can run the handler without a database.
+var checkManualActionScope = eventrule.CheckManualActionScope
 
 func handleEventRuleApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, logger *slog.Logger) {
 	groupV2 := r.Group("/v1/eventrule")
@@ -42,6 +47,19 @@ func handleEventRuleApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Mete
 		if !ok {
 			logger.Error("eventrule: action not found", "actionName", playload.ActionName)
 			c.JSON(400, common.ErrorActionBadRequest("action not found"))
+			return
+		}
+		// The action runs as this tenant and account, which come from the body:
+		// the account must be the tenant's, and the args may not move the action
+		// to another account.
+		if err := checkManualActionScope(playload.TenantId, playload.AccountId, playload.ActionArgs); err != nil {
+			common.MetricsApiRequestsFailedTotal(c.Request.Context(), "execute_action", "out_of_scope")
+			logger.Warn("eventrule: action refused", "accountId", playload.AccountId, "actionName", playload.ActionName, "error", err)
+			if errors.Is(err, eventrule.ErrActionScopeUnverified) {
+				c.JSON(500, common.ErrorActionInternal(eventrule.ErrActionScopeUnverified.Error()))
+				return
+			}
+			c.JSON(403, common.ErrorActionForbidden(err.Error()))
 			return
 		}
 		result, err := action.Execute(playbooks.NewPlaybookActionContext(playload.TenantId, playload.AccountId, logger, playbooks.PlaybookEvent{}), playload.ActionArgs)

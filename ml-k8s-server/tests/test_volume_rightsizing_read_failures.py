@@ -14,6 +14,7 @@ listing are faked.
 """
 
 import asyncio
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -102,3 +103,71 @@ def test_all_three_readings_answering_gives_the_claim():
 
     assert len(volumes) == 1
     assert volumes[0].usage_7_days_gb == pytest.approx(96)
+
+
+def _listing(agent_reply: dict):
+    """The scan's claim listing, with the relay answering HTTP 200 and `agent_reply` as the body."""
+    response = MagicMock(status_code=200)
+    response.json.return_value = agent_reply
+    session = MagicMock()
+    session.request.return_value = response
+    with patch("server.recommendation.volume_rightsizing.DatabaseEngine.get_engine", return_value=MagicMock()):
+        svc = VolumeRightsizingService(account_id="acct", tenant_id="tenant")
+    try:
+        with patch("server.utils.utils.get_http_session_with_retry", return_value=session):
+            return asyncio.run(svc._get_pvc_metadata()), svc._pvc_listing_error
+    finally:
+        svc.close()
+
+
+@pytest.mark.parametrize(
+    "agent_reply, says",
+    [
+        (
+            {"status_code": 413, "action": "error", "data": "agent reply was 20.0 MiB, over the relay's limit"},
+            "20.0 MiB",
+        ),
+        ({"status_code": 500, "action": "response", "data": {"error": "forbidden: cannot list pvcs"}}, "forbidden"),
+    ],
+)
+def test_an_agent_failure_inside_a_200_is_a_failed_listing_not_zero_claims(agent_reply, says):
+    # The relay answers 200 and carries the agent's own status in the body. Read as data,
+    # the body has no findings and the scan used to report "no claims" with no failure.
+    claims, listing_error = _listing(agent_reply)
+
+    assert claims == {}
+    assert listing_error is not None and says in listing_error
+
+
+def test_a_successful_listing_still_returns_its_claims():
+    pvc = {"metadata": {"name": "data-0", "namespace": "db"}, "spec": {"volume_name": "pv-1"}, "status": {}}
+    evidence = json.dumps([{"type": "json", "data": json.dumps([pvc])}])
+    claims, listing_error = _listing({"status_code": 200, "data": {"findings": [{"evidence": [{"data": evidence}]}]}})
+
+    assert listing_error is None
+    assert list(claims) == ["data-0_db"]
+
+
+def test_the_claim_listing_names_the_scan_tenant_to_the_relay():
+    # The relay refuses a tenant that does not own the account, so the listing must say
+    # which tenant the scan runs for.
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"status_code": 200, "data": {"findings": []}}
+    session = MagicMock()
+    session.request.return_value = response
+    with patch("server.recommendation.volume_rightsizing.DatabaseEngine.get_engine", return_value=MagicMock()):
+        svc = VolumeRightsizingService(account_id="acct", tenant_id="tenant")
+    try:
+        with patch("server.utils.utils.get_http_session_with_retry", return_value=session):
+            asyncio.run(svc._get_pvc_metadata())
+    finally:
+        svc.close()
+
+    assert session.request.call_args.kwargs["headers"]["X-TENANT-ID"] == "tenant"
+
+
+def test_relay_headers_refuse_an_empty_tenant():
+    from server.utils.utils import relay_request_headers
+
+    with pytest.raises(ValueError, match="missing caller scope"):
+        relay_request_headers("  ")

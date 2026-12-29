@@ -95,12 +95,12 @@ func (s *NewRelicAPMFlowSource) BuildFlowRelationships(
 		return nil, nil, nil
 	}
 
-	apiKey, nrAccountID, region, err := s.getNewRelicConfig(req.TenantID, cloudAccountID)
+	nrCfg, err := s.getNewRelicConfig(req.TenantID, cloudAccountID)
 	if err != nil {
 		s.IncrementErrorCount()
 		return nil, nil, fmt.Errorf("failed to get New Relic configuration: %w", err)
 	}
-	if apiKey == "" || nrAccountID == "" {
+	if nrCfg.APIKey == "" || nrCfg.AccountID == "" {
 		s.logger.Warn("New Relic credentials not configured; skipping flow source",
 			"cloud_account_id", cloudAccountID)
 		return nil, nil, nil
@@ -120,7 +120,7 @@ func (s *NewRelicAPMFlowSource) BuildFlowRelationships(
 		// caller-side matcher and node set are identical for both paths, so source
 		// mismatches are equivalently unmatched on NRQL. Coverage gaps surface in
 		// the buildEdgesViaNerdGraph log line instead.
-		rels, err := fetchNerdGraphRelationships(apiKey, nrAccountID, region, req.TenantID, s.logger)
+		rels, err := fetchNerdGraphRelationships(nrCfg, req.TenantID, s.logger)
 		if err != nil {
 			// Differentiate transient (5xx/429) from permanent (4xx/parse) for ops
 			// observability. Both fall back to NRQL identically; only the log
@@ -133,17 +133,17 @@ func (s *NewRelicAPMFlowSource) BuildFlowRelationships(
 			s.logger.Warn("NerdGraph fetch failed; falling back to NRQL",
 				"tenant_id", req.TenantID, "err_class", errClass, "err", err)
 			s.IncrementErrorCount()
-			return s.buildEdgesViaNRQL(apiKey, nrAccountID, region, req, ipResolver, cloudAccountID, nrStrategyNerdGraphFallbackNRQL)
+			return s.buildEdgesViaNRQL(nrCfg, req, ipResolver, cloudAccountID, nrStrategyNerdGraphFallbackNRQL)
 		}
 		if len(rels) == 0 {
 			s.logger.Info("NerdGraph returned no relationships; falling back to NRQL",
-				"tenant_id", req.TenantID, "nr_account_id", nrAccountID)
-			return s.buildEdgesViaNRQL(apiKey, nrAccountID, region, req, ipResolver, cloudAccountID, nrStrategyNerdGraphFallbackNRQL)
+				"tenant_id", req.TenantID, "nr_account_id", nrCfg.AccountID)
+			return s.buildEdgesViaNRQL(nrCfg, req, ipResolver, cloudAccountID, nrStrategyNerdGraphFallbackNRQL)
 		}
-		return s.buildEdgesViaNerdGraph(rels, req, ipResolver, cloudAccountID, nrAccountID)
+		return s.buildEdgesViaNerdGraph(rels, req, ipResolver, cloudAccountID, nrCfg.AccountID)
 	}
 
-	return s.buildEdgesViaNRQL(apiKey, nrAccountID, region, req, ipResolver, cloudAccountID, nrStrategyNRQL)
+	return s.buildEdgesViaNRQL(nrCfg, req, ipResolver, cloudAccountID, nrStrategyNRQL)
 }
 
 // getKGSourceMode reads the per-tenant kg_source integration config. Defaults
@@ -179,14 +179,14 @@ func isTransientNerdGraphError(err error) bool {
 // to stamp on emitted edges. Used both for default mode ("nrql") and as the
 // NerdGraph-mode fallback ("nerdgraph_fallback_nrql").
 func (s *NewRelicAPMFlowSource) buildEdgesViaNRQL(
-	apiKey, nrAccountID, region string,
+	nrCfg integrations.NewRelicConfig,
 	req *core.FlowSourceBuildRequest,
 	ipResolver *K8sServiceIPResolver,
 	cloudAccountID, strategy string,
 ) ([]*core.DbEdge, []*core.DbNode, error) {
 	edges := make([]*core.DbEdge, 0)
 
-	results, err := s.fetchSpanFacets(apiKey, nrAccountID, region, req)
+	results, err := s.fetchSpanFacets(nrCfg, req)
 	if err != nil {
 		s.IncrementErrorCount()
 		return nil, nil, fmt.Errorf("failed to fetch New Relic span facets: %w", err)
@@ -194,7 +194,7 @@ func (s *NewRelicAPMFlowSource) buildEdgesViaNRQL(
 
 	s.logger.Info("fetched NRQL Span data from New Relic",
 		"row_count", len(results),
-		"nr_account_id", nrAccountID,
+		"nr_account_id", nrCfg.AccountID,
 		"strategy", strategy)
 
 	if len(results) >= nrqlFacetLimit {
@@ -212,11 +212,13 @@ func (s *NewRelicAPMFlowSource) buildEdgesViaNRQL(
 			continue
 		}
 
-		callerNode, err := matchServiceToNode(
+		// New Relic service names carry no namespace: a name found in two
+		// or more namespaces is refused rather than guessed (nb-40076).
+		callerNode, err := matchServiceToNodeWith(
 			s.GetNodeMatcher(),
 			callerName,
 			"Service",
-			"", nil, cloudAccountID, s.logger,
+			"", nil, cloudAccountID, true, s.logger,
 		)
 		if err != nil || callerNode == nil {
 			unmatchedCallers++
@@ -230,7 +232,7 @@ func (s *NewRelicAPMFlowSource) buildEdgesViaNRQL(
 			continue
 		}
 
-		props := s.buildNRQLEdgeProperties(callerName, targetVal, targetKind, dbSystem, nrAccountID, count, strategy)
+		props := s.buildNRQLEdgeProperties(callerName, targetVal, targetKind, dbSystem, nrCfg.AccountID, count, strategy)
 		edge := s.CreateEdge(
 			callerNode, targetNode, core.RelationshipCalls, props,
 			req.TenantID, callerNode.CloudAccountID,
@@ -265,11 +267,11 @@ func (s *NewRelicAPMFlowSource) buildEdgesViaNerdGraph(
 	unmatchedTgt := 0
 
 	for _, rel := range rels {
-		callerNode, err := matchServiceToNode(
+		callerNode, err := matchServiceToNodeWith(
 			s.GetNodeMatcher(),
 			rel.CallerName,
 			"Service",
-			"", nil, cloudAccountID, s.logger,
+			"", nil, cloudAccountID, true, s.logger,
 		)
 		if err != nil || callerNode == nil {
 			unmatchedSrc++
@@ -328,18 +330,18 @@ func resolveCloudAccountID(req *core.FlowSourceBuildRequest) string {
 // the build runs once per cloud account — the missing-link case must not
 // escalate to error_count > 0 / ERROR-level log noise. Real failures
 // (DB unreachable, decryption failure, etc.) still propagate.
-func (s *NewRelicAPMFlowSource) getNewRelicConfig(tenantID, cloudAccountID string) (apiKey, nrAccountID, region string, err error) {
+func (s *NewRelicAPMFlowSource) getNewRelicConfig(tenantID, cloudAccountID string) (integrations.NewRelicConfig, error) {
 	secCtx := security.NewRequestContextForTenantAdmin(tenantID, s.logger, nil, nil)
-	apiKey, nrAccountID, region, err = integrations.GetNewRelicConfigs(secCtx, cloudAccountID)
+	cfg, err := integrations.GetNewRelicConfigs(secCtx, cloudAccountID)
 	if err != nil {
 		if isIntegrationNotConfigured(err) {
 			s.logger.Info("New Relic integration not linked to this cloud account; skipping",
 				"cloud_account_id", cloudAccountID, "tenant_id", tenantID)
-			return "", "", "", nil
+			return integrations.NewRelicConfig{}, nil
 		}
-		return "", "", "", err
+		return integrations.NewRelicConfig{}, err
 	}
-	return apiKey, nrAccountID, region, nil
+	return cfg, nil
 }
 
 // isIntegrationNotConfigured detects the "integration not found for account"
@@ -357,7 +359,7 @@ func isIntegrationNotConfigured(err error) bool {
 
 // fetchSpanFacets runs the aggregation NRQL and returns the raw rows.
 func (s *NewRelicAPMFlowSource) fetchSpanFacets(
-	apiKey, nrAccountID, region string,
+	nrCfg integrations.NewRelicConfig,
 	req *core.FlowSourceBuildRequest,
 ) ([]map[string]any, error) {
 	now := time.Now().Unix()
@@ -377,7 +379,7 @@ func (s *NewRelicAPMFlowSource) fetchSpanFacets(
 			"SINCE %d UNTIL %d LIMIT %d",
 		fromTs, toTs, nrqlFacetLimit,
 	)
-	return integrations.ExecuteNRQL(apiKey, nrAccountID, region, nrql)
+	return integrations.ExecuteNRQL(nrCfg, nrql)
 }
 
 // parseSpanFacetRow extracts (callerName, targetVal, targetKind, dbSystem, count) from
@@ -421,7 +423,7 @@ func (s *NewRelicAPMFlowSource) resolveTarget(
 	matcher := s.GetNodeMatcher()
 	switch targetKind {
 	case "peer_service":
-		n, err := matchServiceToNode(matcher, targetVal, "Service", "", nil, cloudAccountID, s.logger)
+		n, err := matchServiceToNodeWith(matcher, targetVal, "Service", "", nil, cloudAccountID, true, s.logger)
 		if err != nil {
 			return nil
 		}
@@ -435,7 +437,7 @@ func (s *NewRelicAPMFlowSource) resolveTarget(
 		}
 		return n
 	case "hostname":
-		n, err := matchServiceToNode(matcher, targetVal, "Service", "", nil, cloudAccountID, s.logger)
+		n, err := matchServiceToNodeWith(matcher, targetVal, "Service", "", nil, cloudAccountID, true, s.logger)
 		if err != nil {
 			return nil
 		}
@@ -456,8 +458,9 @@ func (s *NewRelicAPMFlowSource) findDatabaseNode(dbName, dbSystem, cloudAccountI
 		return nil
 	}
 	result, err := matcher.FindNode(MatchCriteria{
-		AccountID: cloudAccountID,
-		NodeType:  core.NodeTypeDatabase,
+		NamespaceAgnostic: true, // a db.name/peer.service carries no namespace
+		AccountID:         cloudAccountID,
+		NodeType:          core.NodeTypeDatabase,
 		PropertyMatches: []PropertyMatch{
 			{
 				PropertyPath:  "engine",
@@ -477,7 +480,8 @@ func (s *NewRelicAPMFlowSource) findDatabaseNode(dbName, dbSystem, cloudAccountI
 		// Try cross-account as a fallback: a database referenced by service.name
 		// can live in a different cloud account in real deployments.
 		result, err = matcher.FindNode(MatchCriteria{
-			NodeType: core.NodeTypeDatabase,
+			NamespaceAgnostic: true, // a db.name/peer.service carries no namespace
+			NodeType:          core.NodeTypeDatabase,
 			PropertyMatches: []PropertyMatch{
 				{
 					PropertyPath:  "engine",
@@ -575,7 +579,7 @@ func (s *NewRelicAPMFlowSource) resolveNerdGraphTarget(
 	matcher := s.GetNodeMatcher()
 	switch rel.TargetType {
 	case "THIRD_PARTY_SERVICE_ENTITY":
-		n, _ := matchServiceToNode(matcher, rel.TargetName, "Service", "", nil, cloudAccountID, s.logger)
+		n, _ := matchServiceToNodeWith(matcher, rel.TargetName, "Service", "", nil, cloudAccountID, true, s.logger)
 		return n, ""
 	case "EBPFSERVER":
 		t, ok := parseEBPFServerName(rel.TargetName)
@@ -592,7 +596,7 @@ func (s *NewRelicAPMFlowSource) resolveNerdGraphTarget(
 		}
 		return nil, ""
 	case "KUBERNETES_POD", "KUBERNETES_DEPLOYMENT":
-		n, _ := matchServiceToNode(matcher, rel.TargetName, "Deployment", "", nil, cloudAccountID, s.logger)
+		n, _ := matchServiceToNodeWith(matcher, rel.TargetName, "Deployment", "", nil, cloudAccountID, true, s.logger)
 		return n, ""
 	default:
 		s.logger.Debug("unknown NerdGraph target entityType; skipping",
@@ -618,17 +622,18 @@ func (s *NewRelicAPMFlowSource) matchK8sInternalDNS(fqdn, cloudAccountID string)
 	for _, nodeType := range tries {
 		// Strategy 1: same-account, namespace + name
 		if parsed.Namespace != "" {
-			if n := s.findByNameAndNamespace(matcher, parsed.ServiceName, parsed.Namespace, cloudAccountID, nodeType, true); n != nil {
+			if n := s.findByNameAndNamespace(matcher, parsed.ServiceName, parsed.Namespace, parsed.Namespace, cloudAccountID, nodeType, true); n != nil {
 				return n
 			}
 		}
-		// Strategy 2: same-account, name only
-		if n := s.findByNameAndNamespace(matcher, parsed.ServiceName, "", cloudAccountID, nodeType, true); n != nil {
+		// Strategy 2: same-account, name only. The parsed namespace still
+		// refuses a same-named service in another known namespace.
+		if n := s.findByNameAndNamespace(matcher, parsed.ServiceName, "", parsed.Namespace, cloudAccountID, nodeType, true); n != nil {
 			return n
 		}
 		// Strategy 3: any-account, namespace + name (cross-account fallback)
 		if parsed.Namespace != "" {
-			if n := s.findByNameAndNamespace(matcher, parsed.ServiceName, parsed.Namespace, "", nodeType, false); n != nil {
+			if n := s.findByNameAndNamespace(matcher, parsed.ServiceName, parsed.Namespace, parsed.Namespace, "", nodeType, false); n != nil {
 				return n
 			}
 		}
@@ -638,12 +643,13 @@ func (s *NewRelicAPMFlowSource) matchK8sInternalDNS(fqdn, cloudAccountID string)
 
 func (s *NewRelicAPMFlowSource) findByNameAndNamespace(
 	matcher *NodeMatcher,
-	name, namespace, accountID string,
+	name, namespace, observedNamespace, accountID string,
 	nodeType core.NodeType,
 	filterByAccount bool,
 ) *core.DbNode {
 	criteria := MatchCriteria{
-		NodeType: nodeType,
+		NodeType:          nodeType,
+		ObservedNamespace: observedNamespace,
 		PropertyMatches: []PropertyMatch{
 			{PropertyPath: "name", Value: name, MatchType: core.MatchTypeExact, CaseSensitive: false},
 		},

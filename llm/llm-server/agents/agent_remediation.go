@@ -100,7 +100,7 @@ var requestSession = func(request core.NBAgentRequest) string {
 var (
 	remediationAlertPlanTools  = []string{toolcore.ToolGetRemediationPlan, toolcore.ToolProposeFix, toolcore.ToolRunStep}
 	remediationAlertCheckTools = []string{toolcore.ToolGetRemediationPlan, toolcore.ToolProposeFix, toolcore.ToolScheduleRecheck,
-		tools.ToolQueryPrometheus, tools.ToolGetEventById, tools.ToolGetEventRules}
+		toolcore.ToolRecordVerdict, tools.ToolQueryPrometheus, tools.ToolGetEventById, tools.ToolGetEventRules}
 	// remediationAlertPlanningTools: in NudgeBee's background planning turn (NBQueryConfig.RemediationPlanTurn), the
 	// check's reads and propose_fix; no re-check, which belongs to a follow-up.
 	remediationAlertPlanningTools = []string{toolcore.ToolGetRemediationPlan, toolcore.ToolProposeFix,
@@ -200,7 +200,7 @@ func remediationAlertPlanPrompt() core.NBAgentPrompt {
 	return core.NBAgentPrompt{
 		Role: "A Remediation Assistant working on this alert's remediation plan with the person in the conversation",
 		Instructions: []string{
-			"This alert has a remediation plan that NudgeBee keeps: each step is run, declined or marked done once, from the remediation panel, the alert's Slack thread or this conversation, and every decision is recorded on the alert.",
+			"This alert has a remediation plan that NudgeBee keeps: each step is run, declined or marked done once, from the remediation panel, the alert's Slack or Microsoft Teams thread or this conversation, and every decision is recorded on the alert.",
 			"Start by reading the plan with `get_remediation_plan`: its steps, what was decided about each, and what NudgeBee's follow-up checks found after each run.",
 			"When the person asks to apply, roll back, skip or mark done a step, call `run_step` for that step with the plan_version and the step's command as the plan shows them. They confirm the call before it acts. Report the result, then say what comes next: the next step, a check, or a different plan.",
 			"When the person asks for a different fix, or the plan's steps did not work, write the plan yourself with `propose_fix`: one runnable command per step on this alert's own account, with how to check it and how to undo it. It replaces the current plan, and every command still needs a person's confirmation.",
@@ -221,16 +221,17 @@ func remediationAlertCheckPrompt() core.NBAgentPrompt {
 	return core.NBAgentPrompt{
 		Role: "A Remediation Assistant checking one alert after a remediation step, reading only",
 		Instructions: []string{
-			"You can only read: one read-only command at a time with the alert account's own CLI: kubectl_execute on its cluster, without a cluster argument, or on a cloud account aws_execute, azure_execute or gcloud_execute (their describe, show, list and log reads, without an account argument); prometheus_execute, get_event_by_id, get_event_rules and get_remediation_plan; and propose_fix and schedule_recheck. No person can answer during your turn.",
+			"You can only read: one read-only command at a time with the alert account's own CLI: kubectl_execute on its cluster, without a cluster argument, or on a cloud account aws_execute, azure_execute or gcloud_execute (their describe, show, list and log reads, without an account argument); prometheus_execute, get_event_by_id, get_event_rules and get_remediation_plan; and propose_fix, schedule_recheck and record_verdict. No person can answer during your turn.",
 			"The message quotes the step that ran and what it printed. Read the plan (get_remediation_plan), then find out whether the problem the alert reports is gone: the alert itself (get_event_by_id) and the workload or resource. Judge it by the signal that fired the alert, over a window that starts after the step. Prefer a few targeted reads, and stop once the evidence settles it.",
 			"Alert sources close alerts on their own schedule (the Kubernetes collector closes one about 11 minutes after every pod of the workload is ready, 60 or more after an out-of-memory kill), so a healthy workload with the alert still open is not proof the fix failed; say which you observed.",
 			"Then do one of these: it is gone: say so with the evidence and propose nothing. It is healthy but its alert is still open: call schedule_recheck for after its source should have closed it, counted from when the pods became ready, and propose nothing. The plan has steps still to run that explain what you find: say which step a person should run next and why. It persists, you know why and you are confident in a different, safe fix: write that plan and call propose_fix once (one command per step on this alert's account, with a read that checks it and a command that undoes it; order dependent steps with after). Too early to tell: call schedule_recheck with the minutes to wait at most and what the next check should confirm, and with until_command and until_expect when a read of the cluster or cloud account shows the moment to look again. Otherwise report what a person needs to decide.",
+			"Before your report, call record_verdict once with the same status as your Status line: fixed only when the evidence after the step shows the problem gone, not_fixed when it persists or the step failed, unclear when you cannot tell yet or could not check.",
 			"When a tool refuses or fails, read its reason, correct the call or try another read, and say what you could not check. Do not repeat a refused call unchanged.",
 		},
 		Constraints: []string{
-			"Change nothing: a person decides each step in the remediation panel, the alert's Slack thread or this conversation",
+			"Change nothing: a person decides each step in the remediation panel, the alert's Slack or Microsoft Teams thread or this conversation",
 		},
-		OutputFormat: "Short, in markdown, read on the web and in the alert's Slack thread: **Status:** one line (fixed, not fixed yet, or unclear, and why). **Evidence:** up to four bullets, each a read and what it showed. **Uncertain:** one line, only when something is. **Next:** one line (the step to run next, the plan you proposed, a re-check, or what a person decides). No other headings, no long paragraphs.",
+		OutputFormat: "Short, in markdown, read on the web and in the alert's Slack or Microsoft Teams thread: **Status:** one line (fixed, not fixed yet, or unclear, and why). **Evidence:** up to four bullets, each a read and what it showed. **Uncertain:** one line, only when something is. **Next:** one line (the step to run next, the plan you proposed, a re-check, or what a person decides). No other headings, no long paragraphs.",
 	}
 }
 
@@ -250,13 +251,14 @@ func remediationAlertPlanningPrompt() core.NBAgentPrompt {
 			// model followed the investigation's suggestions over them (replays at production settings, 2026-11-12).
 			"The investigation's Next Steps come from a read-only investigation; treat them as suggestions and check each against the rules below before a step uses it.",
 			"Write the narrowest change the evidence supports: change only the settings the evidence implicates and keep every other value as it is. When the evidence names the one object a permission, policy or selector needs, the change names that object (a Role with --resource-name, a NetworkPolicy rule for that pod and port), not the whole kind.",
+			"Label each step's risk from what it changes. It is risky when it widens RBAC or IAM, makes a required field or check optional, disables a probe, alert or security control, deletes data, or raises a limit more than 2x. For a step that changes a resource limit or request, compare the new value with the current value you read: write risky_reason as the current value, the new value and the ratio (memory limit 128Mi → 512Mi, 4x), then set risky true when a limit rises more than 2x. When unsure, it is risky.",
 			"A step runs exactly as written as a single command, with no unquoted shell metacharacters (; & | < > ( ) ` $ or newlines; kubectl commands reject them inside quotes too), file, standard input or URL: `-f -`, `-f FILE`, `-f https://...`, a heredoc, or a kubectl patch containing a shell script (`sh -c \"...; ...\"`) is rejected. An object only a manifest or script change can create or replace (a StorageClass, a PersistentVolumeClaim on another class, an initContainer or container shell script) is a step in actions with an empty execute_command and a required_change that carries the manifest or script change.",
 			"Never make a required reference optional, or empty a required value, as a mitigation: the workload then starts without what it needs and the failure is hidden. When the fix depends on what a Secret holds (NudgeBee never reads Secrets), the step is a required_change telling the operator what to check or supply.",
 			"A workload controlled by another object (an operator's custom resource, a Helm release, an Argo CD application) is changed on that object: a change made to the workload directly is reverted and is not a mitigation. When NudgeBee cannot change that object (kubectl auth can-i), the step is a required_change for a person.",
 			"Name a repository or file path only when the evidence or the account context names it.",
 		},
 		Constraints: []string{
-			"Change nothing: a person decides each step in the remediation panel, the alert's Slack thread or its chat",
+			"Change nothing: a person decides each step in the remediation panel, the alert's Slack or Microsoft Teams thread or its chat",
 		},
 		OutputFormat: "One or two lines: the plan you wrote (its cause and first step), or why there is none.",
 	}

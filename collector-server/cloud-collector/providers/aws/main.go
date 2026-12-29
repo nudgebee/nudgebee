@@ -11,6 +11,7 @@ import (
 	"nudgebee/collector/cloud/providers"
 	"nudgebee/collector/cloud/providers/aws/servicemap"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -207,6 +208,23 @@ func scopeQueryToStreamPrefix(queryString, prefix string) string {
 	return fmt.Sprintf("filter @logStream like /^%s/\n| %s", prefix, queryString)
 }
 
+// limitCommandSegment matches a pipeline segment that is nothing but an Insights
+// limit command. Anchoring the whole segment keeps "limit <n>" inside a regex or
+// string literal — filter @message like /error|limit 5/ — from counting as one.
+var limitCommandSegment = regexp.MustCompile(`(?i)^limit\s+\d+$`)
+
+// hasLimitCommand reports whether the query caps its own row count. StartQueryInput.Limit
+// supersedes a limit command in the query string, so a query that already carries one must
+// be sent without that parameter or the caller's limit silently wins over the user's.
+func hasLimitCommand(queryString string) bool {
+	for _, segment := range strings.Split(queryString, "|") {
+		if limitCommandSegment.MatchString(strings.TrimSpace(segment)) {
+			return true
+		}
+	}
+	return false
+}
+
 var servicesWithoutDirectLogs = map[string]struct{}{
 	"dynamodb":      {},
 	"rds":           {},
@@ -346,7 +364,12 @@ func (a *awsProvider) QueryLogs(ctx providers.CloudProviderContext, account prov
 		QueryString:  ptr.String(query.QueryString),
 		StartTime:    ptr.Int64(query.StartTime.UTC().UnixMilli()),
 		EndTime:      ptr.Int64(query.EndTime.UTC().UnixMilli()),
-		Limit:        ptr.Int32(int32(*query.Limit)),
+	}
+	// A limit the user wrote into the query is the more specific instruction, and the
+	// API-level Limit would override it. Leave Limit unset in that case and let the
+	// query's own limit stand; without one it remains the caller's row cap.
+	if !hasLimitCommand(query.QueryString) {
+		startQueryInput.Limit = ptr.Int32(int32(*query.Limit))
 	}
 
 	startQueryOutput, err := logsSvc.StartQuery(context.TODO(), startQueryInput)

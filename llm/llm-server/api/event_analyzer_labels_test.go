@@ -3,8 +3,10 @@ package api
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"nudgebee/llm/common"
+	"nudgebee/llm/events"
 	"nudgebee/llm/security"
 
 	"github.com/stretchr/testify/assert"
@@ -126,9 +128,27 @@ func TestCapInvestigationPrompt(t *testing.T) {
 	})
 }
 
-// TestSaveOverflowToWorkspace_Disabled verifies the run-branch writer no-ops
-// (rather than panicking on a nil DB) when there is no session.
-func TestSaveOverflowToWorkspace_Disabled(t *testing.T) {
-	ctx := security.NewRequestContextForSuperAdmin()
-	assert.Equal(t, "", saveOverflowToWorkspace(ctx, "acct", "", "f.txt", "data"))
+func TestEvidenceLogsForWorkspaceQueuesLargeLogs(t *testing.T) {
+	start := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
+	end := start.Add(15 * time.Minute)
+	logBody := strings.Repeat("ERROR connection refused\n", 1000)
+
+	fn, content, note, ok := evidenceLogsForWorkspace(
+		events.Event{Evidences: events.InvestigateData{LogData: logBody}},
+		"evt-9",
+		investigationWindow{Start: start, End: &end},
+		true,
+	)
+	assert.True(t, ok)
+	assert.Equal(t, "evidence_logs_evt-9.txt", fn)
+	assert.Equal(t, strings.TrimSpace(logBody), content)
+	assert.Contains(t, note, "`evidence_logs_evt-9.txt`")
+
+	_, _, _, smallOK := evidenceLogsForWorkspace(
+		events.Event{Evidences: events.InvestigateData{LogData: "short log"}},
+		"evt-9",
+		investigationWindow{},
+		false,
+	)
+	assert.False(t, smallOK)
 }

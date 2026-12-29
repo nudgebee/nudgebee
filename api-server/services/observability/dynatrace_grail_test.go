@@ -3,6 +3,7 @@ package observability
 import (
 	"net/http"
 	"net/http/httptest"
+	"nudgebee/services/integrations"
 	"sync/atomic"
 	"testing"
 
@@ -57,7 +58,7 @@ func TestExecuteDQLQuery_ImmediateSuccess(t *testing.T) {
 	srv := newGrailMockServer(t, http.StatusOK, body, nil)
 	defer srv.Close()
 
-	result, err := executeDQLQuery(srv.URL, "test-token", "fetch spans | limit 1")
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "test-token"}, "fetch spans | limit 1")
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Len(t, result.Records, 1)
@@ -72,7 +73,7 @@ func TestExecuteDQLQuery_PollOnce(t *testing.T) {
 	srv := newGrailMockServer(t, http.StatusOK, executeBody, []string{pollBody})
 	defer srv.Close()
 
-	result, err := executeDQLQuery(srv.URL, "test-token", "fetch spans | limit 1")
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "test-token"}, "fetch spans | limit 1")
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Len(t, result.Records, 1)
@@ -88,7 +89,7 @@ func TestExecuteDQLQuery_PollTwice(t *testing.T) {
 	srv := newGrailMockServer(t, http.StatusOK, executeBody, []string{running, success})
 	defer srv.Close()
 
-	result, err := executeDQLQuery(srv.URL, "test-token", "fetch spans | limit 1")
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "test-token"}, "fetch spans | limit 1")
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Len(t, result.Records, 1)
@@ -99,7 +100,7 @@ func TestExecuteDQLQuery_FailedStateImmediate(t *testing.T) {
 	srv := newGrailMockServer(t, http.StatusOK, body, nil)
 	defer srv.Close()
 
-	_, err := executeDQLQuery(srv.URL, "test-token", "INVALID DQL")
+	_, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "test-token"}, "INVALID DQL")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "400")
 	assert.Contains(t, err.Error(), "bad query syntax")
@@ -111,7 +112,7 @@ func TestExecuteDQLQuery_FailedStateAfterPoll(t *testing.T) {
 	srv := newGrailMockServer(t, http.StatusOK, executeBody, []string{pollBody})
 	defer srv.Close()
 
-	_, err := executeDQLQuery(srv.URL, "test-token", "fetch spans")
+	_, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "test-token"}, "fetch spans")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "422")
 }
@@ -120,7 +121,7 @@ func TestExecuteDQLQuery_HTTP401(t *testing.T) {
 	srv := newGrailMockServer(t, http.StatusUnauthorized, `Unauthorized`, nil)
 	defer srv.Close()
 
-	_, err := executeDQLQuery(srv.URL, "bad-token", "fetch logs")
+	_, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "bad-token"}, "fetch logs")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "401")
 }
@@ -129,7 +130,7 @@ func TestExecuteDQLQuery_HTTP403(t *testing.T) {
 	srv := newGrailMockServer(t, http.StatusForbidden, `Forbidden`, nil)
 	defer srv.Close()
 
-	_, err := executeDQLQuery(srv.URL, "limited-token", "fetch logs")
+	_, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "limited-token"}, "fetch logs")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "403")
 }
@@ -138,7 +139,7 @@ func TestExecuteDQLQuery_HTTP500(t *testing.T) {
 	srv := newGrailMockServer(t, http.StatusInternalServerError, `Server Error`, nil)
 	defer srv.Close()
 
-	_, err := executeDQLQuery(srv.URL, "test-token", "fetch logs")
+	_, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "test-token"}, "fetch logs")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "500")
 }
@@ -147,7 +148,7 @@ func TestExecuteDQLQuery_MalformedJSON(t *testing.T) {
 	srv := newGrailMockServer(t, http.StatusOK, `{invalid json`, nil)
 	defer srv.Close()
 
-	_, err := executeDQLQuery(srv.URL, "test-token", "fetch logs")
+	_, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "test-token"}, "fetch logs")
 	require.Error(t, err)
 }
 
@@ -157,7 +158,7 @@ func TestExecuteDQLQuery_NilResult(t *testing.T) {
 	srv := newGrailMockServer(t, http.StatusOK, body, nil)
 	defer srv.Close()
 
-	result, err := executeDQLQuery(srv.URL, "test-token", "fetch logs")
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "test-token"}, "fetch logs")
 	require.NoError(t, err)
 	require.NotNil(t, result, "should return empty grailResult instead of nil")
 	assert.Empty(t, result.Records)
@@ -168,14 +169,14 @@ func TestExecuteDQLQuery_EmptyRecords(t *testing.T) {
 	srv := newGrailMockServer(t, http.StatusOK, body, nil)
 	defer srv.Close()
 
-	result, err := executeDQLQuery(srv.URL, "test-token", "fetch logs")
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "test-token"}, "fetch logs")
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Empty(t, result.Records)
 }
 
 func TestExecuteDQLQuery_NetworkError(t *testing.T) {
-	_, err := executeDQLQuery("http://127.0.0.1:1", "test-token", "fetch logs")
+	_, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: "http://127.0.0.1:1", APIToken: "test-token"}, "fetch logs")
 	require.Error(t, err)
 }
 
@@ -195,7 +196,7 @@ func TestExecuteDQLQuery_WithMetadata(t *testing.T) {
 	srv := newGrailMockServer(t, http.StatusOK, body, nil)
 	defer srv.Close()
 
-	result, err := executeDQLQuery(srv.URL, "test-token", "timeseries val = avg(x)")
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "test-token"}, "timeseries val = avg(x)")
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.NotNil(t, result.Metadata)
@@ -263,7 +264,7 @@ func TestExecuteDQLQuery_NotificationsBecomeNote(t *testing.T) {
 	srv := newGrailMockServer(t, http.StatusOK, body, nil)
 	defer srv.Close()
 
-	result, err := executeDQLQuery(srv.URL, "test-token", "timeseries val = avg(x)")
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "test-token"}, "timeseries val = avg(x)")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"The result has been limited to 1000 records.", "SCAN_LIMIT_REACHED"}, result.Warnings())
 	assert.Equal(t,
@@ -275,7 +276,7 @@ func TestExecuteDQLQuery_NoNotificationsNoNote(t *testing.T) {
 	srv := newGrailMockServer(t, http.StatusOK, `{"state":"SUCCEEDED","result":{"records":[],"metadata":{"grail":{}}}}`, nil)
 	defer srv.Close()
 
-	result, err := executeDQLQuery(srv.URL, "test-token", "fetch logs")
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: srv.URL, APIToken: "test-token"}, "fetch logs")
 	require.NoError(t, err)
 	assert.Empty(t, result.Warnings())
 	assert.Empty(t, dynatraceNotificationNote(result.Warnings()))

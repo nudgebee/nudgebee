@@ -7,6 +7,7 @@ import (
 	"nudgebee/services/eventrule/playbooks"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
+	"nudgebee/services/tenant"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -99,9 +100,13 @@ func (a *knowledgeGraphServiceMapAction) Execute(ctx playbooks.PlaybookActionCon
 
 	kgService := NewService(reqCtx, logger, dbManager)
 
+	// With Cross-account access off, an event's evidence stays in its own
+	// account and the organisation-level nodes.
+	crossAllowed := ctx.GetAccountId() == "" || tenant.CrossAccountAllowedOrLog(reqCtx, ctx.GetTenantId())
+
 	// Find service nodes matching name + namespace, scoped to account first
 	nodeIDs, err := findServiceNodes(dbManager, ctx.GetTenantId(), ctx.GetAccountId(), serviceName, namespace)
-	if err != nil || len(nodeIDs) == 0 {
+	if (err != nil || len(nodeIDs) == 0) && crossAllowed {
 		// Fall back to tenant-wide search
 		nodeIDs, err = findServiceNodes(dbManager, ctx.GetTenantId(), "", serviceName, namespace)
 	}
@@ -238,6 +243,10 @@ func (a *knowledgeGraphServiceMapAction) Execute(ctx playbooks.PlaybookActionCon
 			logger.Warn("knowledge_graph_service_map: failed to get neighbors", "error", err)
 			return nil, nil
 		}
+	}
+
+	if !crossAllowed {
+		graph = keepAccountGraph(graph, ctx.GetTenantId(), ctx.GetAccountId(), reqCtx.GetSecurityContext().IsTenantAccount)
 	}
 
 	if len(graph.Nodes) == 0 {
@@ -540,6 +549,29 @@ func queryNodesByProviderIdentifier(dbManager *database.DatabaseManager, table, 
 		nodeIDs = append(nodeIDs, id)
 	}
 	return nodeIDs, rows.Err()
+}
+
+// keepAccountGraph keeps the nodes in accountID or at the organisation level
+// (no account, the tenant id, or an id that is not one of the tenant's
+// accounts) and the edges between kept nodes.
+func keepAccountGraph(g KnowledgeGraph, tenantID, accountID string, isAccount func(string) bool) KnowledgeGraph {
+	kept := make(map[string]bool, len(g.Nodes))
+	nodes := make([]KgNode, 0, len(g.Nodes))
+	for _, n := range g.Nodes {
+		acc := n.CloudAccountID
+		if acc == "" || acc == tenantID || acc == accountID || !isAccount(acc) {
+			kept[n.ID] = true
+			nodes = append(nodes, n)
+		}
+	}
+	edges := make([]KgEdge, 0, len(g.Edges))
+	for _, e := range g.Edges {
+		if kept[e.SourceNodeID] && kept[e.DestinationNodeID] {
+			edges = append(edges, e)
+		}
+	}
+	g.Nodes, g.Edges = nodes, edges
+	return g
 }
 
 func findServiceNodes(dbManager *database.DatabaseManager, tenantID, accountID, name, namespace string) ([]string, error) {

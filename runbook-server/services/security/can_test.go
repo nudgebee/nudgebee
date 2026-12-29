@@ -40,12 +40,13 @@ func TestMayUseIntegrationCases(t *testing.T) {
 	require.NoError(t, err)
 	var table struct {
 		UseCases []struct {
-			Name    string         `json:"name"`
-			Context map[string]any `json:"context"`
-			Account string         `json:"account"`
-			Type    string         `json:"type"`
-			Write   bool           `json:"write"`
-			Want    bool           `json:"want"`
+			Name          string         `json:"name"`
+			Context       map[string]any `json:"context"`
+			Account       string         `json:"account"`
+			Type          string         `json:"type"`
+			IntegrationId string         `json:"integration_id"`
+			Write         bool           `json:"write"`
+			Want          bool           `json:"want"`
 		} `json:"use_cases"`
 	}
 	require.NoError(t, json.Unmarshal(body, &table))
@@ -53,7 +54,7 @@ func TestMayUseIntegrationCases(t *testing.T) {
 
 	for _, c := range table.UseCases {
 		sc := caseContext(t, c.Context)
-		assert.Equal(t, c.Want, sc.MayUseIntegration(c.Account, c.Type, c.Write), c.Name)
+		assert.Equal(t, c.Want, sc.MayUseIntegration(c.Account, c.Type, c.IntegrationId, c.Write), c.Name)
 	}
 }
 
@@ -73,5 +74,5 @@ func caseContext(t *testing.T, fields map[string]any) *SecurityContext {
 func TestGrantChecksRefuseANilContext(t *testing.T) {
 	var sc *SecurityContext
 	assert.False(t, sc.Can("acct-a", "k8s", "Read"))
-	assert.False(t, sc.MayUseIntegration("acct-a", "jira", false))
+	assert.False(t, sc.MayUseIntegration("acct-a", "jira", "", false))
 }

@@ -200,7 +200,7 @@ func BenchmarkKGReadPathScaling(b *testing.B) {
 				var g core.KnowledgeGraph
 				for i := 0; i < b.N; i++ {
 					var err error
-					g, err = svc.GetCompleteGraphFromDatabase(reqCtx, kgBenchTenant)
+					g, err = svc.GetCompleteGraphFromDatabase(reqCtx, kgBenchTenant, 0) // 0: no node limit, the read path itself is measured
 					if err != nil {
 						b.Fatalf("GetCompleteGraphFromDatabase: %v", err)
 					}
@@ -214,7 +214,7 @@ func BenchmarkKGReadPathScaling(b *testing.B) {
 				var g core.KnowledgeGraph
 				for i := 0; i < b.N; i++ {
 					var err error
-					g, err = svc.GetCompleteGraphFromDatabaseWithFilters(reqCtx, kgBenchTenant, filters)
+					g, err = svc.GetCompleteGraphFromDatabaseWithFilters(reqCtx, kgBenchTenant, filters, 0)
 					if err != nil {
 						b.Fatalf("GetCompleteGraphFromDatabaseWithFilters: %v", err)
 					}

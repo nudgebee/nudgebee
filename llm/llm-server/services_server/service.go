@@ -234,7 +234,7 @@ func GetServiceDependencyGraph(ctx security.RequestContext, accountId, namespace
 		},
 	}
 
-	response, err := relay.Execute(ctx.GetContext(), relay.ActionExecuteBody{
+	response, err := relay.Execute(ctx.GetContext(), relay.FromRequestContext(&ctx), relay.ActionExecuteBody{
 		AccountID:    accountId,
 		ActionName:   "service_map",
 		ActionParams: actionParams,
@@ -441,6 +441,10 @@ func QueryLogs(ctx security.RequestContext, request LogQueryRequest) (core.Obser
 		SeriesNote string                                 `json:"series_note"`
 		Truncated  bool                                   `json:"truncated"`
 		Count      *core.ObservabilityLogCountDetails     `json:"count"`
+		// EmptyReason / EmptyIsAuthoritative: why an empty line read is empty, and
+		// whether the source holds every workload's logs. Absent from older servers.
+		EmptyReason          string `json:"empty_reason"`
+		EmptyIsAuthoritative bool   `json:"empty_is_authoritative"`
 	}
 	if err = common.UnmarshalJson(jsonBody, &body); err != nil {
 		return observabilityResp, err
@@ -448,6 +452,8 @@ func QueryLogs(ctx security.RequestContext, request LogQueryRequest) (core.Obser
 
 	observabilityResp.Logs = body.Logs
 	observabilityResp.Suggestion = body.Suggestion
+	observabilityResp.EmptyReason = body.EmptyReason
+	observabilityResp.EmptyIsAuthoritative = body.EmptyIsAuthoritative
 	if body.Query != "" {
 		observabilityResp.Metadata.Query = body.Query
 	}
@@ -917,6 +923,12 @@ type ObservabilityProvider struct {
 	// Wire key must be snake_case to match api-server's DefaultProviderResponse.
 	IntegrationSource string `json:"integration_source"`
 	Provider          string `json:"provider"`
+	// IntegrationId is the integrations.id behind Provider+IntegrationSource,
+	// empty only for a provider with no integration row behind it (the
+	// cluster agent's own backend, a cloud provider's monitoring). Lets a
+	// caller check an integration-scoped grant against the exact entry
+	// instead of only its type.
+	IntegrationId string `json:"integration_id"`
 	// DefaultIndex is the backend's account-default log index/pattern as
 	// returned by the get_default_provider action (empty for backends that
 	// have no index concept, e.g. Loki). Surfaced into the query-generator
@@ -933,15 +945,68 @@ type ObservabilityProvider struct {
 // DefaultProvider.Provider on the api-server side (used by the logs tab's
 // provider switcher). Empty keeps the existing default-provider behavior.
 func GetObservabilityProvider(ctx security.RequestContext, accountId, provider, requestedProvider string) (ObservabilityProvider, error) {
+	return getObservabilityProviderForSource(ctx, accountId, provider, requestedProvider, "")
+}
+
+// getObservabilityProviderForSource is GetObservabilityProvider, plus source
+// to pin resolution to one exact row (mirrors DefaultProvider.ProviderSource
+// on the api-server side) instead of the account's unpinned default — used by
+// checkObservabilityUse, which already knows the source and needs the id of
+// the one row it names rather than whichever row would otherwise win as
+// default. Kept unexported and separate from GetObservabilityProvider so its
+// nine existing, unrelated callers (none of which have a source to pin) keep
+// their exact current behavior untouched.
+func getObservabilityProviderForSource(ctx security.RequestContext, accountId, provider, requestedProvider, source string) (ObservabilityProvider, error) {
+	status, jsonBody, err := requestObservabilityProvider(ctx, accountId, provider, requestedProvider, source)
+	if err != nil {
+		return ObservabilityProvider{}, err
+	}
+	if status == 401 {
+		return ObservabilityProvider{}, fmt.Errorf("GetObservabilityProvider unauthorized: %v", string(jsonBody))
+	}
+	if status == 500 {
+		return ObservabilityProvider{}, fmt.Errorf("GetObservabilityProvider internal Server Error from Services Server, %v", string(jsonBody))
+	}
+	var response ObservabilityProvider
+	if err := common.UnmarshalJson(jsonBody, &response); err != nil {
+		return ObservabilityProvider{}, err
+	}
+
+	return response, nil
+}
+
+// AccountHasObservabilityProvider reports whether services-server resolves a
+// provider of providerType ("metrics", "logs" or "traces") for the account.
+// Unlike GetObservabilityProvider, any answer but 200 is an error, so a refused
+// or failed lookup never reads as "no provider".
+func AccountHasObservabilityProvider(ctx security.RequestContext, accountId, providerType string) (bool, error) {
+	status, jsonBody, err := requestObservabilityProvider(ctx, accountId, providerType, "", "")
+	if err != nil {
+		return false, err
+	}
+	if status != http.StatusOK {
+		return false, fmt.Errorf("services: get_default_provider returned status %d", status)
+	}
+	var response ObservabilityProvider
+	if err := common.UnmarshalJson(jsonBody, &response); err != nil {
+		return false, fmt.Errorf("services: failed to parse get_default_provider: %w", err)
+	}
+	return response.Provider != "", nil
+}
+
+// requestObservabilityProvider calls services-server's get_default_provider and
+// returns its status and body.
+func requestObservabilityProvider(ctx security.RequestContext, accountId, provider, requestedProvider, source string) (int, []byte, error) {
 	queryPayload := map[string]any{
 		"action": map[string]any{
 			"name": "get_default_provider",
 		},
 		"input": map[string]any{
 			"request": map[string]any{
-				"account_id":    accountId,
-				"provider_type": provider,
-				"provider":      requestedProvider,
+				"account_id":      accountId,
+				"provider_type":   provider,
+				"provider":        requestedProvider,
+				"provider_source": source,
 			},
 		},
 	}
@@ -950,13 +1015,13 @@ func GetObservabilityProvider(ctx security.RequestContext, accountId, provider, 
 	if tenant == "" {
 		tenant1, err := security.GetTenantIdFromAccountId(accountId)
 		if err != nil {
-			return ObservabilityProvider{}, err
+			return 0, nil, err
 		}
 		tenant = tenant1
 	}
 
 	if tenant == "" {
-		return ObservabilityProvider{}, errors.New("tenant id is empty")
+		return 0, nil, errors.New("tenant id is empty")
 	}
 
 	resp, err := common.HttpPost(fmt.Sprintf("%s/rpc/provider", config.Config.ServiceEndpoint), common.HttpWithHeaders(map[string]string{
@@ -966,7 +1031,7 @@ func GetObservabilityProvider(ctx security.RequestContext, accountId, provider, 
 		"x-tenant-id":    tenant,
 	}), common.HttpWithJsonBody(queryPayload))
 	if err != nil {
-		return ObservabilityProvider{}, fmt.Errorf("services: GetObservabilityProvider unable to process request: %v", err)
+		return 0, nil, fmt.Errorf("services: GetObservabilityProvider unable to process request: %v", err)
 	}
 	defer func() {
 		if resp.Body != nil {
@@ -978,21 +1043,9 @@ func GetObservabilityProvider(ctx security.RequestContext, accountId, provider, 
 
 	jsonBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return ObservabilityProvider{}, err
+		return 0, nil, err
 	}
-
-	if resp.StatusCode == 401 {
-		return ObservabilityProvider{}, fmt.Errorf("GetObservabilityProvider unauthorized: %v", string(jsonBody))
-	}
-	if resp.StatusCode == 500 {
-		return ObservabilityProvider{}, fmt.Errorf("GetObservabilityProvider internal Server Error from Services Server, %v", string(jsonBody))
-	}
-	var response ObservabilityProvider
-	if err := common.UnmarshalJson(jsonBody, &response); err != nil {
-		return ObservabilityProvider{}, err
-	}
-
-	return response, nil
+	return resp.StatusCode, jsonBody, nil
 }
 
 func CreateIntegrationConfig(ctx security.RequestContext, serviceRequest IntegrationCreateConfig) (map[string]any, error) {

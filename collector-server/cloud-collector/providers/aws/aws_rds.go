@@ -2379,90 +2379,24 @@ func (a *amazonRds) GetRecommendations(ctx providers.CloudProviderContext, accou
 		// RDS Reserved DB Instance Lease Expiration In The Next 7 Days
 		// Enable AWS RDS Transport Encryption
 
-		// Check for missing CloudWatch alarms
-		rdsAlarmTemplates, err := LoadAlarmTemplates("rds")
-		if err != nil {
-			ctx.GetLogger().Warn("Failed to load RDS alarm templates", "error", err, "resourceId", resource.Id)
-		} else {
-			for _, template := range rdsAlarmTemplates {
-				// Check if we should recommend this alarm based on metric type
-				if !ShouldRecommendAlarm(resource, template) {
-					continue
-				}
-
-				// Check if alarm is missing
-				isMissing, err := IsAlarmMissing(resource, template, resource.Id)
-				if errors.Is(err, ErrAlarmDetailsUnknown) {
-					recommendations = append(recommendations, providers.UnevaluatedRecommendation(template.Name, providers.RecommendationCategoryConfiguration, resource))
-					continue
-				}
-				if err != nil {
-					ctx.GetLogger().Warn("Error checking alarm", "error", err, "template", template.Name, "resourceId", resource.Id)
-					continue
-				}
-
-				if !isMissing {
-					// Alarm already exists, skip
-					continue
-				}
-
-				// Calculate threshold based on instance class
-				threshold, err := CalculateThreshold(resource, template)
-				if err != nil {
-					ctx.GetLogger().Warn("Error calculating threshold", "error", err, "template", template.Name, "resourceId", resource.Id)
-					continue
-				}
-
-				// Build alarm configuration for the recommendation data
-				alarmConfig := providers.AlarmCreationConfig{
-					AlarmName:          fmt.Sprintf("%s-%s", template.Name, resource.Id),
-					MetricName:         template.Configuration.MetricName,
-					Namespace:          template.Configuration.Namespace,
-					Statistic:          template.Configuration.Statistic,
-					Period:             template.Configuration.Period,
-					EvaluationPeriods:  template.Configuration.EvaluationPeriods,
-					DatapointsToAlarm:  template.Configuration.DatapointsToAlarm,
-					Threshold:          threshold,
-					ComparisonOperator: template.Configuration.ComparisonOperator,
-					TreatMissingData:   template.Configuration.TreatMissingData,
-					Dimensions: []providers.AlarmDimension{
-						{
-							Name:  "DBInstanceIdentifier",
-							Value: resource.Id,
-						},
-					},
-				}
-
-				// Create recommendation
-				recommendation := providers.Recommendation{
-					CategoryName: providers.RecommendationCategoryConfiguration,
-					RuleName:     template.Name,
-					Severity:     providers.RecommendationSeverityFromString(template.Severity),
-					Savings:      0,
-					Data: map[string]any{
-						"db_instance_id":     resource.Id,
-						"db_instance_arn":    resource.Arn,
-						"db_instance_class":  resource.Meta["DBInstanceClass"],
-						"db_instance_region": resource.Region,
-						"db_instance_engine": resource.Meta["Engine"],
-						"metric_name":        template.Configuration.MetricName,
-						"threshold":          threshold,
-						"alarm_config":       alarmConfig,
-						"alarm_type":         template.AlarmType,
-						"reason":             template.Description,
-					},
-					Action:              providers.RecommendationActionModify,
-					ResourceServiceName: resource.ServiceName,
-					ResourceId:          resource.Id,
-					ResourceType:        resource.Type,
-					ResourceRegion:      resource.Region,
-				}
-				recommendations = append(recommendations, recommendation)
-			}
-		}
+		recommendations = append(recommendations, rdsAlarmRecommendations(ctx, resource)...)
 	}
 
 	return recommendations, nil
+}
+
+// rdsAlarmRecommendations recommends the CloudWatch alarms in alarm_templates/rds.yaml
+// that the instance lacks, keyed by its DBInstanceIdentifier.
+func rdsAlarmRecommendations(ctx providers.CloudProviderContext, resource providers.Resource) []providers.Recommendation {
+	return alarmMissingRecommendations(ctx, "rds", resource,
+		providers.AlarmDimension{Name: "DBInstanceIdentifier", Value: resource.Id},
+		map[string]any{
+			"db_instance_id":     resource.Id,
+			"db_instance_arn":    resource.Arn,
+			"db_instance_class":  resource.Meta["DBInstanceClass"],
+			"db_instance_region": resource.Region,
+			"db_instance_engine": resource.Meta["Engine"],
+		})
 }
 
 func (a *amazonRds) GetLogGroupName(ctx providers.CloudProviderContext, account providers.Account, region, resourceId string) (string, error) {

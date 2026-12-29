@@ -160,3 +160,12 @@ func TestRunAfterAnswerSaved(t *testing.T) {
 	AfterAnswerSaved = func(*security.RequestContext, NBAgentRequest) { panic("hook bug") }
 	assert.NotPanics(t, func() { runAfterAnswerSaved(ctx, request, ConversationStatusCompleted) })
 }
+
+// Slack, Teams and Google Chat draw only the question, so a write card's review is appended to it;
+// any other follow-up goes out unchanged.
+func TestChatFollowupQuestion(t *testing.T) {
+	q := "Allow this change?\nCommand - kubectl scale deploy/checkout --replicas=5 -n shop"
+	assert.Equal(t, q, chatFollowupQuestion(q, FollowupRequest{}))
+	got := chatFollowupQuestion(q, FollowupRequest{Review: &WriteCardReview{Undo: "kubectl scale deploy/checkout --replicas=3 -n shop", Reversible: ReviewReversibleYes, PriorStateSeen: true}})
+	assert.Equal(t, q+"\n\n_Assistant's assessment — may be wrong_\nUndo: kubectl scale deploy/checkout --replicas=3 -n shop", got)
+}

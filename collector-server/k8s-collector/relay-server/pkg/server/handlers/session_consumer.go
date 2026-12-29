@@ -21,6 +21,11 @@ import (
 // cancelled opens a fresh channel and consumes again, and a Consume the broker
 // refuses re-declares the queue before retrying. Only ctx ending, or the
 // connection manager giving up on a channel, returns.
+//
+// reattached, when set, runs each time the queue is consumed again after the
+// first time. Messages published while it was not consumed may be gone — an
+// auto-delete queue is deleted with its last consumer — so the caller can
+// replay what it must not miss.
 func consumeSessionQueue(
 	ctx context.Context,
 	connMgr *mq.ConnectionManager,
@@ -30,8 +35,10 @@ func consumeSessionQueue(
 	queue, consumerTag string,
 	prefetch int,
 	logger *slog.Logger,
+	reattached func(),
 	handle func(*amqp.Channel, amqp.Delivery),
 ) error {
+	attachedBefore := false
 	for {
 		// 1) open a fresh channel
 		sessCh, err := connMgr.GetChannel(ctx)
@@ -89,6 +96,10 @@ func consumeSessionQueue(
 		}
 
 		healthTracker.ConsumerAttached(queue)
+		if attachedBefore && reattached != nil {
+			reattached()
+		}
+		attachedBefore = true
 
 	ConsumeLoop:
 		for {

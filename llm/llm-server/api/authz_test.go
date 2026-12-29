@@ -293,6 +293,8 @@ var handlerBoundGrantCases = map[string]handlerBoundGrantCase{
 		map[string]any{"account_id": authzAcctB, "kb_id": "kb-1", "content_hash": "h-1"}},
 	"ai_get_kb_document_plan": {"/v1/knowledgebases", moduleAiKbs, "Read",
 		map[string]any{"account_id": authzAcctB, "kb_id": "kb-1", "document_id": "d-1"}},
+	"ai_list_sop_reviews": {"/v1/knowledgebases", moduleAiKbs, "Read",
+		map[string]any{"account_id": authzAcctB}},
 	"ai_delete_conversation_queued_message": {"/v1/completions/queued_message_delete", moduleAiConversations, "Write",
 		map[string]any{"account_id": authzAcctB, "message_id": boundMessage.String()}},
 	"ai_update_conversation_queued_message": {"/v1/completions/queued_message_update", moduleAiConversations, "Write",

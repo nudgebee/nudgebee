@@ -25,7 +25,8 @@ make run
 `routeStage` → `policyStage` → `ratelimitStage` → `resolverStage` → `filterStage` → passthrough → metering.
 
 - **Auth** resolves the token via `user_auths` (`auth/user_auths.go`). Only keys with
-  `kind IN ('gateway','all')`, `status='active'` and an unexpired `expires_at` authenticate.
+  `kind IN ('gateway','all')`, `status='active'`, an unexpired `expires_at` and an active owner
+  (`users.status='active'`) authenticate.
 - **Route** may rewrite the model (alias / tier / substitution / failover targets).
 - **Policy** enforces per-key model/provider/endpoint restrictions and re-checks tenant block
   rules on the routed target ([`docs/key-restrictions.md`](docs/key-restrictions.md)).

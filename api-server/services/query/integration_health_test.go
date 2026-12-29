@@ -32,9 +32,10 @@ func TestIntegrationHealthSourceFor(t *testing.T) {
 		{"agent's own prometheus", integrationHealthInputs{Type: "prometheus", Source: "agent", Name: "prometheus"}, healthFromAgentFlag},
 		{"agent's own loki", integrationHealthInputs{Type: "loki", Source: "agent", Name: "loki"}, healthFromAgentFlag},
 		{"agent's own type without a flag", integrationHealthInputs{Type: "jaeger", Source: "agent", Name: "jaeger"}, healthNotTracked},
-		{"forager datasource", integrationHealthInputs{Type: "postgresql", Source: "agent", Name: "orders-db"}, healthNotTracked},
-		{"forager prometheus under its own name", integrationHealthInputs{Type: "prometheus", Source: "agent", Name: "team-prom"}, healthNotTracked},
-		{"vm_agent user integration", integrationHealthInputs{Type: "loki", Source: "user", Name: "loki", ConnectionMode: "vm_agent"}, healthNotTracked},
+		{"forager datasource", integrationHealthInputs{Type: "postgresql", Source: "agent", Name: "orders-db"}, healthFromDatasourceVerdict},
+		{"forager prometheus under its own name", integrationHealthInputs{Type: "prometheus", Source: "agent", Name: "team-prom"}, healthFromDatasourceVerdict},
+		{"forager prometheus under the type's name", integrationHealthInputs{Type: "prometheus", Source: "agent", Name: "prometheus", ConnectionMode: "vm_agent"}, healthFromDatasourceVerdict},
+		{"vm_agent user integration", integrationHealthInputs{Type: "loki", Source: "user", Name: "loki", ConnectionMode: "vm_agent"}, healthFromDatasourceVerdict},
 		{"user datadog", integrationHealthInputs{Type: "datadog", Source: "user", Name: "Datadog"}, healthFromProviderStatus},
 	}
 	for _, tc := range cases {
@@ -128,6 +129,80 @@ func TestParseIntegrationHealthInputs_PicksTheVerdictByType(t *testing.T) {
 
 	_, err = parseIntegrationHealthInputs(`{"type":"mcp","health":"not an object"}`)
 	assert.Error(t, err)
+
+	forager, err := parseIntegrationHealthInputs(`{"type":"prometheus","source":"user","connection_mode":"vm_agent","health":{
+		"acc-1":{"status":"connected","source":"datasource","last_checked_at":"2026-10-30T09:50:00Z"},
+		"acc-2":{"status":42}}}`)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]datasourceStoredVerdict{"acc-1": {Status: "connected", Source: "datasource", LastCheckedAt: "2026-10-30T09:50:00Z"}},
+		forager.Datasource, "an entry that does not decode is left out, not fatal")
+	assert.Nil(t, other.Datasource, "a direct integration's entries are not read as forager verdicts")
+
+	notAnObject, err := parseIntegrationHealthInputs(`{"type":"loki","source":"agent","name":"x","health":[1]}`)
+	require.NoError(t, err, "a forager row whose column is not an object reads as not checked, not as unreadable")
+	assert.Empty(t, notAnObject.Datasource)
+}
+
+func TestComputeIntegrationHealth_ForagerDatasource(t *testing.T) {
+	forager := func(integrationType string, entries map[string]datasourceStoredVerdict) integrationHealthInputs {
+		return integrationHealthInputs{Type: integrationType, Source: "user", Status: "enabled", ConnectionMode: "vm_agent",
+			AccountIds: []string{"acc-1"}, Datasource: entries}
+	}
+	entry := func(status string) map[string]datasourceStoredVerdict {
+		return map[string]datasourceStoredVerdict{"acc-1": {Status: status, Source: "datasource",
+			LastCheckedAt: "2026-10-30T09:50:00Z", FailingSince: "2026-10-30T09:40:00Z"}}
+	}
+	scope := func(in integrationHealthInputs) IntegrationHealthScope {
+		return computeIntegrationHealth(in, nil, allVisible, testNow).Scopes["acc-1"]
+	}
+
+	t.Run("a verified check reads healthy", func(t *testing.T) {
+		for _, typ := range []string{"prometheus", "postgresql", "redis"} {
+			assert.Equal(t, IntegrationHealthScope{Status: IntegrationHealthHealthy, LastCheckedAt: "2026-10-30T09:50:00Z"},
+				scope(forager(typ, entry("connected"))), typ)
+		}
+	})
+	t.Run("a failed check reads unhealthy for any type", func(t *testing.T) {
+		for _, typ := range []string{"prometheus", "loki"} {
+			assert.Equal(t, IntegrationHealthScope{Status: IntegrationHealthUnhealthy, Reason: reasonDatasourceBad,
+				LastCheckedAt: "2026-10-30T09:50:00Z", FailingSince: "2026-10-30T09:40:00Z"}, scope(forager(typ, entry("error"))), typ)
+		}
+	})
+	t.Run("a check that does not prove the login never reads healthy", func(t *testing.T) {
+		// The forager's generic HTTP check passes on a 401, so a Loki with a
+		// rejected token is reported healthy by the forager.
+		for _, typ := range []string{"loki", "signoz", "ssh", "a_type_added_later"} {
+			got := scope(forager(typ, entry("connected")))
+			assert.Equal(t, IntegrationHealthUnknown, got.Status, typ)
+			assert.Equal(t, reasonForagerUnverified, got.Reason, typ)
+		}
+	})
+	t.Run("a forager that is not connected reads unknown, not unhealthy", func(t *testing.T) {
+		got := scope(forager("prometheus", entry("unknown")))
+		assert.Equal(t, IntegrationHealthUnknown, got.Status)
+		assert.Equal(t, reasonForagerDown, got.Reason)
+	})
+	t.Run("no entry, or another writer's entry, reads not checked", func(t *testing.T) {
+		assert.Equal(t, IntegrationHealthScope{Status: IntegrationHealthUnknown, Reason: reasonNotChecked}, scope(forager("prometheus", nil)))
+		other := map[string]datasourceStoredVerdict{"acc-1": {Status: "connected", Source: "provider_check"}}
+		assert.Equal(t, IntegrationHealthScope{Status: IntegrationHealthUnknown, Reason: reasonNotChecked}, scope(forager("prometheus", other)))
+	})
+	t.Run("a disabled integration ignores its entry", func(t *testing.T) {
+		in := forager("prometheus", entry("error"))
+		in.Status = "disabled"
+		assert.Equal(t, IntegrationHealthScope{Status: IntegrationHealthUnknown, Reason: reasonDisabled}, scope(in))
+	})
+	t.Run("each account reads its own entry", func(t *testing.T) {
+		in := forager("prometheus", map[string]datasourceStoredVerdict{
+			"acc-1": {Status: "connected", Source: "datasource"},
+			"acc-2": {Status: "error", Source: "datasource"},
+		})
+		in.AccountIds = []string{"acc-1", "acc-2"}
+		h := computeIntegrationHealth(in, nil, allVisible, testNow)
+		assert.Equal(t, IntegrationHealthHealthy, h.Scopes["acc-1"].Status)
+		assert.Equal(t, IntegrationHealthUnhealthy, h.Scopes["acc-2"].Status)
+		assert.Equal(t, "1 of 2 accounts: "+reasonDatasourceBad, h.Overall.Reason)
+	})
 }
 
 func TestComputeIntegrationHealth_AgentFlag(t *testing.T) {

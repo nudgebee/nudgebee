@@ -8,13 +8,18 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"nudgebee/services/common"
 	"nudgebee/services/eventrule/playbooks"
 	"nudgebee/services/relay"
 )
+
+// presentationTimeRE matches one common.PresentationTime, for a notice stamped with the wall clock.
+const presentationTimeRE = `[A-Z][a-z]{2} \d{2}, \d{4} \d{2}:\d{2}:\d{2} UTC`
 
 // The SSH-target rules are copied from llm-server's vm_execute. Both test
 // suites run this one fixture, so neither copy can change alone.
@@ -179,7 +184,7 @@ func TestParseAndRenderVMSnapshot(t *testing.T) {
 	snap.lookbackMin = 30
 	md := renderVMSnapshot(snap, "ad-vm-01", "10.0.0.4", captured, vmSnapshotAlert{start: &alertStart})
 	for _, want := range []string{
-		"Captured **2026-10-27 04:49:40 UTC**, 1 min after the alert started, on **ad-vm-01** (10.0.0.4).",
+		"Captured **Oct 27, 2026 04:49:40 UTC**, 1 min after the alert started, on **ad-vm-01** (10.0.0.4).",
 		"Memory 89% used · CPU 50% busy · Fullest disk / at 7% · Load 1.20 on 2 cores",
 		"#### Top processes by memory",
 		"stress-ng-vm",
@@ -432,6 +437,9 @@ func TestVMSnapshotAgentReportedFailureHoldsTheVMOnly(t *testing.T) {
 		strings.Contains(md, "proxy agent error") || !strings.Contains(md, "This VM is not tried again until") {
 		t.Fatalf("agent-reported failure card:\n%s", md)
 	}
+	if !regexp.MustCompile(`failed at ` + presentationTimeRE + `: .*This VM is not tried again until ` + presentationTimeRE + `\.`).MatchString(md) {
+		t.Fatalf("the failure card's times must be full presentation times (#44561):\n%s", md)
+	}
 	// A later alert on the held VM, past the cooldown: the same reason, no login.
 	*sent = map[string]any{}
 	oldNow := vmSnapshotNow
@@ -604,7 +612,7 @@ func TestVMSnapshotAlertAlreadyEnded(t *testing.T) {
 		t.Fatal("an alert that has ended must still be eligible")
 	}
 	md := vmSnapshotCardText(t, ctx, false)
-	if !strings.Contains(md, "The alert had already ended (at "+end.Format("15:04:05")+" UTC) when this was captured") {
+	if !strings.Contains(md, "The alert had already ended (at "+common.PresentationTime(end)+") when this was captured") {
 		t.Fatalf("ended card:\n%s", md)
 	}
 	firing := playbooks.NewPlaybookActionContext("tenant-1", "account-1", slog.Default(), playbooks.PlaybookEvent{

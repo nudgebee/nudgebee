@@ -10,7 +10,7 @@ import { configKeyForSource, isWholeConfigSource } from '@utils/llmConfigSource'
 import { getUpstreamStatus, mapUpstreamError } from '@lib/errorMessages';
 import { collectAutoApprovals } from '@components/llm/utils/followupRecord';
 import { buildMessagePlan } from '@components/llm/plan/planState';
-import { systemNoteOf } from '@components/llm/utils/systemNote';
+import { previousConversationOf, systemNoteOf } from '@components/llm/utils/systemNote';
 import { withStepRowIds } from '@components/llm/utils/stepReferences';
 
 // metadata arrives as a JSON string or an already-parsed object.
@@ -386,6 +386,7 @@ const parseConversationMessages = (conversationMessages, accountId) => {
           plan: messagePlan || undefined,
           // The platform's own turn: shown as a one-line note, not as a person's message.
           systemNote: systemNoteOf(conversationMessage.message_config) || undefined,
+          previousConversationId: previousConversationOf(conversationMessage.message_config) || undefined,
         };
 
         if (conversationMessage.ack_message?.trim()) {
@@ -700,6 +701,48 @@ function pruneSelectionsForModels(state, models) {
   return Object.keys(next).length > 0 ? { ...state, ...next } : state;
 }
 
+// SET_MESSAGES updater: the parsed server messages, plus the optimistic question
+// placeholders the server has not confirmed yet.
+//
+// Retire optimistic question placeholders by COUNT per text, not by
+// comparing timestamps. An optimistic message's created_at is stamped
+// on the client, while the confirmed question's created_at comes from
+// the server. The old `confirmed.time >= optimistic.time` guard left a
+// duplicate question rendered at the bottom of the thread whenever the
+// browser clock ran ahead of the server by more than the request
+// latency (commonly seen after clicking a suggested follow-up). Counting
+// confirmed occurrences per question text is immune to clock skew and
+// still lets a re-asked (same-text) question keep its placeholder until
+// its own confirmation arrives.
+const withPendingQuestions = (allMessages) => (prev) => {
+  const norm = (t) => (t || '').trim();
+  const countConfirmed = (list) =>
+    list.reduce((acc, m) => {
+      if (m.type !== 'question' || m.isOptimistic) return acc;
+      const k = norm(m.text);
+      acc.set(k, (acc.get(k) || 0) + 1);
+      return acc;
+    }, new Map());
+  // confirmedNew - confirmedPrev = questions the server confirmed since the
+  // last render; each such confirmation retires one matching placeholder.
+  const confirmedNew = countConfirmed(allMessages);
+  const confirmedPrev = countConfirmed(prev);
+  const droppedSoFar = new Map();
+
+  const optimistic = prev.filter((m) => {
+    if (!m.isOptimistic) return false;
+    const k = norm(m.text);
+    const newlyConfirmed = Math.max(0, (confirmedNew.get(k) || 0) - (confirmedPrev.get(k) || 0));
+    const dropped = droppedSoFar.get(k) || 0;
+    if (dropped < newlyConfirmed) {
+      droppedSoFar.set(k, dropped + 1);
+      return false; // a fresh server confirmation now covers this placeholder
+    }
+    return true; // still awaiting its own confirmation
+  });
+  return [...allMessages, ...optimistic];
+};
+
 // --- Reducer ---
 
 const initialState = {
@@ -712,6 +755,10 @@ const initialState = {
   conversationTitle: '',
   conversationIdAtDb: '',
   isLoading: false,
+  // The server left out older runs of this conversation (it caps a load), and
+  // whether the next page of them is being read.
+  hasEarlierRuns: false,
+  isLoadingEarlierRuns: false,
   needsConversationRefresh: false,
   availableCredentials: [],
   // Flat (config, model) rows straight from the server. Unlike
@@ -1400,6 +1447,7 @@ export const useLLMInvestigationControl = (accountId, eventId) => {
                 conversationTitle: conversationResponses[0].title,
                 conversationIdAtDb: conversationResponses[0].id,
                 conversationStatus: effectiveStatus,
+                hasEarlierRuns: Boolean(res?.data?.data?.older_runs_before),
                 needsConversationRefresh: false,
               },
             });
@@ -1474,47 +1522,7 @@ export const useLLMInvestigationControl = (accountId, eventId) => {
           const { allMessages, queuedMessages } = parseConversationMessages(response.llm_conversation_messages, accountId);
           if (!isNewChat && !isStale()) {
             dispatch({ type: 'SET_QUEUED_MESSAGES', payload: queuedMessages });
-            dispatch({
-              type: 'SET_MESSAGES',
-              payload: (prev) => {
-                // Retire optimistic question placeholders by COUNT per text, not by
-                // comparing timestamps. An optimistic message's created_at is stamped
-                // on the client, while the confirmed question's created_at comes from
-                // the server. The old `confirmed.time >= optimistic.time` guard left a
-                // duplicate question rendered at the bottom of the thread whenever the
-                // browser clock ran ahead of the server by more than the request
-                // latency (commonly seen after clicking a suggested follow-up). Counting
-                // confirmed occurrences per question text is immune to clock skew and
-                // still lets a re-asked (same-text) question keep its placeholder until
-                // its own confirmation arrives.
-                const norm = (t) => (t || '').trim();
-                const countConfirmed = (list) =>
-                  list.reduce((acc, m) => {
-                    if (m.type !== 'question' || m.isOptimistic) return acc;
-                    const k = norm(m.text);
-                    acc.set(k, (acc.get(k) || 0) + 1);
-                    return acc;
-                  }, new Map());
-                // confirmedNew - confirmedPrev = questions the server confirmed since the
-                // last render; each such confirmation retires one matching placeholder.
-                const confirmedNew = countConfirmed(allMessages);
-                const confirmedPrev = countConfirmed(prev);
-                const droppedSoFar = new Map();
-
-                const optimistic = prev.filter((m) => {
-                  if (!m.isOptimistic) return false;
-                  const k = norm(m.text);
-                  const newlyConfirmed = Math.max(0, (confirmedNew.get(k) || 0) - (confirmedPrev.get(k) || 0));
-                  const dropped = droppedSoFar.get(k) || 0;
-                  if (dropped < newlyConfirmed) {
-                    droppedSoFar.set(k, dropped + 1);
-                    return false; // a fresh server confirmation now covers this placeholder
-                  }
-                  return true; // still awaiting its own confirmation
-                });
-                return [...allMessages, ...optimistic];
-              },
-            });
+            dispatch({ type: 'SET_MESSAGES', payload: withPendingQuestions(allMessages) });
             // Clear currentlyProcessingQuestion when we reach a terminal or waiting status.
             // WAITING means the agent is paused for user input (followup question) — the UI
             // should stop showing the loading indicator and let the user interact.
@@ -1543,6 +1551,28 @@ export const useLLMInvestigationControl = (accountId, eventId) => {
     },
     [accountId]
   );
+
+  // Reads the next page of older runs into the conversation shown. It leaves the
+  // conversation's status alone: older runs are history. The fetcher returns null
+  // when the conversation was reset or switched while the page was read.
+  const loadEarlierRuns = useCallback(async () => {
+    dispatch({ type: 'UPDATE_CONVERSATION_META', fields: { isLoadingEarlierRuns: true } });
+    try {
+      const res = await conversationFetcherRef.current.loadOlder();
+      const response = res?.data?.data?.llm_conversations?.[0];
+      if (!isMountedRef.current || !response) return;
+      rawConversationRef.current = res.data;
+      const { allMessages, queuedMessages } = parseConversationMessages(response.llm_conversation_messages, accountId);
+      dispatch({ type: 'SET_QUEUED_MESSAGES', payload: queuedMessages });
+      dispatch({ type: 'SET_MESSAGES', payload: withPendingQuestions(allMessages) });
+      dispatch({ type: 'UPDATE_CONVERSATION_META', fields: { hasEarlierRuns: Boolean(res.data.data.older_runs_before) } });
+    } catch (error) {
+      console.error('Failed to load earlier runs:', error);
+      if (isMountedRef.current) snackbar.error('Could not load earlier runs. Try again.');
+    } finally {
+      if (isMountedRef.current) dispatch({ type: 'UPDATE_CONVERSATION_META', fields: { isLoadingEarlierRuns: false } });
+    }
+  }, [accountId]);
 
   const checkConversationExists = useCallback(
     async (sessionId) => {
@@ -1667,6 +1697,9 @@ export const useLLMInvestigationControl = (accountId, eventId) => {
     currentlyProcessingQuestion,
     setCurrentlyProcessingQuestion,
     fetchConversation,
+    hasEarlierRuns: state.hasEarlierRuns,
+    isLoadingEarlierRuns: state.isLoadingEarlierRuns,
+    loadEarlierRuns,
     resetInvestigationState,
     checkConversationExists,
     availableCredentials,

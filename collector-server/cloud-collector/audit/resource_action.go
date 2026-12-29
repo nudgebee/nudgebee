@@ -197,6 +197,7 @@ func LogCliBatchCommand(
 	resolutionId string,
 	results []CommandExecutionResult,
 	status EventStatus,
+	access CloudAccess,
 ) error {
 	var userID string
 	var tenantID string
@@ -206,9 +207,11 @@ func LogCliBatchCommand(
 		tenantID = sc.GetTenantId()
 	}
 
-	eventAttr := map[string]interface{}{
-		"commands": results,
-	}
+	// Who asked and for which run, as on every other cloud access record.
+	// Commands are left out of it: the results below carry them with output.
+	access.Commands = nil
+	eventAttr := cloudAccessAttr(access, userID)
+	eventAttr["commands"] = results
 	if recommendationId != "" {
 		eventAttr["recommendation_id"] = recommendationId
 	}
@@ -251,7 +254,7 @@ func LogCliBatchCommand(
 
 	_, err = dbm.Exec(
 		query,
-		valueOrNil(userID),
+		uuidOrNil(userID),
 		tenantID,
 		accountId,
 		time.Now().UTC(),

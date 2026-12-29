@@ -155,6 +155,19 @@ var accountsBoundGrantCases = []miscGrantCase{
 		input: map[string]any{"account_id": miscGrantAccount}, readers: true},
 	{action: "upgradeplans_upsert_task", key: "upgradeplans:Write", handler: acctHandler(handleUpgradePlanAction),
 		input: map[string]any{"account_id": miscGrantAccount}},
+
+	// #44286: dashboardWriteAllowed's per-account loop now checks HasScopedPermission
+	// alongside the built-in HasAccountAccess, so a dashboards:Write grant bound to
+	// one account authors dashboards same as a tenant-wide grant. Empty panels keep
+	// these cases isolated to that gate; dashboardPanelAccountsAllowed's per-panel
+	// CanReadAccountData check already has its own bound-grant coverage above
+	// (dashboards_execute_query / dashboards_execute_entity_query).
+	{action: "dashboards_create", key: "dashboards:Write", handler: acctHandler(handleDashboardAction),
+		input: map[string]any{"title": "t", "definition": map[string]any{"panels": []any{}}}},
+	{action: "dashboards_update", key: "dashboards:Write", handler: acctHandler(handleDashboardAction),
+		input: map[string]any{"id": acctResource, "title": "t", "definition": map[string]any{"panels": []any{}}}},
+	{action: "dashboards_delete", key: "dashboards:Write", handler: acctHandler(handleDashboardAction),
+		input: map[string]any{"id": acctResource}},
 }
 
 // #43860: actions of the same handlers that read or write no account's data,

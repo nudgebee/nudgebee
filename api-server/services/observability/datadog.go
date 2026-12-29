@@ -45,12 +45,13 @@ const (
 // exactly the pinned connection the budget exists to prevent. Sharing one deadline also
 // survives the keys being fetched concurrently, where decrementing a remaining budget
 // would not.
-func fetchDatadogAPI(ctx *security.RequestContext, requestURL string, headers map[string]string, deadline time.Time) ([]byte, error) {
+func fetchDatadogAPI(ctx *security.RequestContext, requestURL string, headers map[string]string, deadline time.Time, clientOpts ...common.HttpOption) ([]byte, error) {
 	var lastErr error
 	var lastStatus int
 
+	opts := append([]common.HttpOption{common.HttpWithHeaders(headers)}, clientOpts...)
 	for attempt := 0; attempt <= datadogTraceMaxRetries; attempt++ {
-		resp, err := common.HttpGet(requestURL, common.HttpWithHeaders(headers))
+		resp, err := common.HttpGet(requestURL, opts...)
 		if err != nil {
 			lastErr = err
 			lastStatus = 0
@@ -216,20 +217,19 @@ type DatadogTraceSource struct{}
 type DatadogMetricSource struct{}
 
 func (s *DatadogMetricSource) FetchMetricsLabels(ctx *security.RequestContext, fetchMetricsRequest FetchMetricLabelsRequest) ([]OutputMetricLabels, error) {
-	apiKey, appKey, site, err := integrations.GetDatadogConfigs(ctx, fetchMetricsRequest.AccountId)
+	dd, err := integrations.GetDatadogConfigs(ctx, fetchMetricsRequest.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("FetchMetricList: failed to get datadog configs", "error", err)
 		return nil, err
 	}
-	url := fmt.Sprintf("https://%s/api/v2/metrics/%s/tag-cardinalities", site, url.PathEscape(fetchMetricsRequest.MetricName))
+	url := fmt.Sprintf("%s/api/v2/metrics/%s/tag-cardinalities", dd.BaseURL(), url.PathEscape(fetchMetricsRequest.MetricName))
 
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+	opts, err := dd.RequestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, err
 	}
 
-	body, err := common.HttpGet(url, common.HttpWithHeaders(headers))
+	body, err := common.HttpGet(url, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to make request to datadog metrics label api: %w", err)
 	}
@@ -273,7 +273,7 @@ func (s *DatadogMetricSource) FetchMetricsLabels(ctx *security.RequestContext, f
 }
 
 func (s *DatadogMetricSource) FetchMetricLabelValues(ctx *security.RequestContext, fetchMetricsLabelRequest FetchMetricsLabelValueRequest) ([]OutputMetricsLabelValues, error) {
-	apiKey, appKey, site, err := integrations.GetDatadogConfigs(ctx, fetchMetricsLabelRequest.AccountId)
+	dd, err := integrations.GetDatadogConfigs(ctx, fetchMetricsLabelRequest.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("FetchMetricList: failed to get datadog configs", "error", err)
 		return nil, err
@@ -283,15 +283,14 @@ func (s *DatadogMetricSource) FetchMetricLabelValues(ctx *security.RequestContex
 		return nil, fmt.Errorf("metric_name not found in request or is not a string")
 	}
 	escapedMetricName := url.PathEscape(metricName)
-	url := fmt.Sprintf("https://%s/api/v2/metrics/%s/all-tags", site, escapedMetricName)
+	url := fmt.Sprintf("%s/api/v2/metrics/%s/all-tags", dd.BaseURL(), escapedMetricName)
 
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+	opts, err := dd.RequestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, err
 	}
 
-	body, err := common.HttpGet(url, common.HttpWithHeaders(headers))
+	body, err := common.HttpGet(url, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to make request to datadog metrics label values api: %w", err)
 	}
@@ -334,20 +333,19 @@ func (s *DatadogMetricSource) FetchMetricLabelValues(ctx *security.RequestContex
 }
 
 func (s *DatadogMetricSource) FetchMetricList(ctx *security.RequestContext, fetchMetricsListRequest FetchMetricsListRequest) ([]OutputMetrics, error) {
-	apiKey, appKey, site, err := integrations.GetDatadogConfigs(ctx, fetchMetricsListRequest.AccountId)
+	dd, err := integrations.GetDatadogConfigs(ctx, fetchMetricsListRequest.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("FetchMetricList: failed to get datadog configs", "error", err)
 		return nil, err
 	}
-	url := fmt.Sprintf("https://%s/api/v2/metrics", site)
+	url := fmt.Sprintf("%s/api/v2/metrics", dd.BaseURL())
 
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+	opts, err := dd.RequestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, err
 	}
 
-	body, err := common.HttpGet(url, common.HttpWithHeaders(headers))
+	body, err := common.HttpGet(url, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to make request to datadog metrics list: %w", err)
 	}
@@ -399,9 +397,11 @@ func (s *DatadogSource) GetQuery(sc *security.RequestContext, fetchLogRequest Fe
 }
 
 func (s *DatadogSource) QueryLogs(ctx *security.RequestContext, fetchLogRequest FetchLogRequest) ([]OutputLog, error) {
-	apiKey, appKey, site, err := integrations.GetDatadogConfigs(ctx, fetchLogRequest.AccountId)
+	dd, err := integrations.GetDatadogConfigs(ctx, fetchLogRequest.AccountId)
 	if err != nil {
-		ctx.GetLogger().Error("QueryLogs: failed to get datadog configs", "error", err)
+		// A zero config would otherwise query "https:///…" as if direct, and
+		// hide a proxy-agent refusal behind a dial error.
+		return nil, fmt.Errorf("datadog: %w", err)
 	}
 	if fetchLogRequest.Query == "" {
 		fetchLogRequest.Query, err = ConvertToDatadogLogQuery(fetchLogRequest.QueryRequest)
@@ -419,15 +419,14 @@ func (s *DatadogSource) QueryLogs(ctx *security.RequestContext, fetchLogRequest 
 		"filter[to]":    fmt.Sprintf("%v", fetchLogRequest.EndTime), "page[limit]": fmt.Sprintf("%v", limit)}
 	ctx.GetLogger().Info("Datadog Log Query", "query", fetchLogRequest.Query)
 	url := fmt.Sprintf(
-		"https://%s/api/v2/logs/events", site)
+		"%s/api/v2/logs/events", dd.BaseURL())
 
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+	opts, err := dd.RequestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, err
 	}
 
-	body, err := common.HttpGet(url, common.HttpWithHeaders(headers), common.HttpWithQueryParams(params))
+	body, err := common.HttpGet(url, append(opts, common.HttpWithQueryParams(params))...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to make request to datadog logs api: %w", err)
 	}
@@ -553,7 +552,7 @@ func (s *DatadogSource) ConvertDatadogToOutputLogs(datalogs []integrations.Datad
 }
 
 func (s *DatadogTraceSource) QueryTracesHeatmap(ctx *security.RequestContext, fetchHeatMapRequest TracesHeatMapRequest) ([]common.OpenTelemetryTraceHeatMap, error) {
-	apiKey, appKey, site, err := integrations.GetDatadogConfigs(ctx, fetchHeatMapRequest.AccountId)
+	dd, err := integrations.GetDatadogConfigs(ctx, fetchHeatMapRequest.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("QueryTracesHeatmap: failed to get datadog configs", "error", err)
 		return nil, err
@@ -566,17 +565,18 @@ func (s *DatadogTraceSource) QueryTracesHeatmap(ctx *security.RequestContext, fe
 	startTime := endTime - (30 * 24 * 60 * 60 * 1000) // 30 days ago
 
 	url := fmt.Sprintf(
-		"https://%s/api/v2/spans/events?filter[query]=%s&filter[from]=%d&filter[to]=%d",
-		site, embededQuery, startTime, endTime,
+		"%s/api/v2/spans/events?filter[query]=%s&filter[from]=%d&filter[to]=%d",
+		dd.BaseURL(), embededQuery, startTime, endTime,
 	)
 
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+	headers := dd.AuthHeaders()
+	headers["Content-Type"] = "application/json"
+	clientOpts, err := dd.HTTPOptions()
+	if err != nil {
+		return nil, err
 	}
 
-	bodyBytes, err := fetchDatadogAPI(ctx, url, headers, time.Now().Add(datadogRetryBudgetDefault))
+	bodyBytes, err := fetchDatadogAPI(ctx, url, headers, time.Now().Add(datadogRetryBudgetDefault), clientOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -988,7 +988,7 @@ func (s *DatadogTraceSource) QueryTraces(sc *security.RequestContext, tracesRequ
 		delete(tracesRequest.QueryRequest.Where.Binary, "spanattributes")
 	}
 	tracesRequest.QueryRequest.Where = convertWhereClauseWithMApping(tracesRequest.QueryRequest.Where, s.GetLabelMapping())
-	apiKey, appKey, site, err := integrations.GetDatadogConfigs(sc, tracesRequest.AccountId)
+	dd, err := integrations.GetDatadogConfigs(sc, tracesRequest.AccountId)
 	if err != nil {
 		sc.GetLogger().Error("QueryTraces: failed to get datadog configs", "error", err)
 		return nil, err
@@ -1010,17 +1010,18 @@ func (s *DatadogTraceSource) QueryTraces(sc *security.RequestContext, tracesRequ
 		limit = 1000
 	}
 	url := fmt.Sprintf(
-		"https://%s/api/v2/spans/events?filter[query]=%s&filter[from]=%d&filter[to]=%d&page[limit]=%d",
-		site, embededQuery, startTime, endTime, limit,
+		"%s/api/v2/spans/events?filter[query]=%s&filter[from]=%d&filter[to]=%d&page[limit]=%d",
+		dd.BaseURL(), embededQuery, startTime, endTime, limit,
 	)
 
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+	headers := dd.AuthHeaders()
+	headers["Content-Type"] = "application/json"
+	clientOpts, err := dd.HTTPOptions()
+	if err != nil {
+		return nil, err
 	}
 
-	bodyBytes, err := fetchDatadogAPI(sc, url, headers, time.Now().Add(datadogRetryBudgetDefault))
+	bodyBytes, err := fetchDatadogAPI(sc, url, headers, time.Now().Add(datadogRetryBudgetDefault), clientOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1072,9 +1073,13 @@ func (s *DatadogMetricSource) FetchMetricsQuery(
 	ctx *security.RequestContext,
 	fetchMetricsRequest FetchMetricsRequest,
 ) (OutputMetricQuery, error) {
-	apiKey, appKey, site, err := integrations.GetDatadogConfigs(ctx, fetchMetricsRequest.AccountId)
+	dd, err := integrations.GetDatadogConfigs(ctx, fetchMetricsRequest.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("FetchMetricList: failed to get datadog configs", "error", err)
+		return OutputMetricQuery{}, err
+	}
+	clientOpts, err := dd.HTTPOptions()
+	if err != nil {
 		return OutputMetricQuery{}, err
 	}
 
@@ -1129,7 +1134,7 @@ func (s *DatadogMetricSource) FetchMetricsQuery(
 			queryKey := keys[i]
 			rawQuery := fetchMetricsRequest.Queries[queryKey]
 			perKey[i] = datadogFetchOneKey(ctx, queryKey, rawQuery, fetchMetricsRequest,
-				site, apiKey, appKey, from, to, retryDeadline, failKey)
+				dd, clientOpts, from, to, retryDeadline, failKey)
 			return nil
 		})
 	}
@@ -1151,7 +1156,8 @@ func datadogFetchOneKey(
 	ctx *security.RequestContext,
 	queryKey, rawQuery string,
 	fetchMetricsRequest FetchMetricsRequest,
-	site, apiKey, appKey string,
+	dd integrations.DatadogConfig,
+	clientOpts []common.HttpOption,
 	from, to int64,
 	// One instant shared by every key in this request, so the bound is on the request
 	// as a whole. Under this concurrent loop a remaining-budget counter would have to
@@ -1165,15 +1171,12 @@ func datadogFetchOneKey(
 			return failKey(queryKey, "query build failed", injErr)
 		}
 		encodedQuery := url.QueryEscape(injected)
-		url := fmt.Sprintf("https://%s/api/v1/query?from=%d&to=%d&query=%s", site, from, to, encodedQuery)
+		url := fmt.Sprintf("%s/api/v1/query?from=%d&to=%d&query=%s", dd.BaseURL(), from, to, encodedQuery)
 
-		headers := map[string]string{
-			"Content-Type":       "application/json",
-			"DD-API-KEY":         apiKey,
-			"DD-APPLICATION-KEY": appKey,
-		}
+		headers := dd.AuthHeaders()
+		headers["Content-Type"] = "application/json"
 
-		bodyBytes, err := fetchDatadogAPI(ctx, url, headers, retryDeadline)
+		bodyBytes, err := fetchDatadogAPI(ctx, url, headers, retryDeadline, clientOpts...)
 		if err != nil {
 			return failKey(queryKey, "request failed", err)
 		}
@@ -1298,7 +1301,7 @@ func datadogMapToOutputMetricWithKey(bodyBytes []byte, queryKey string) (OutputM
 // QueryLogGroup implements LogGroupSource for Datadog.
 // Uses the Datadog Log Analytics Aggregate API to group error/critical logs.
 func (s *DatadogSource) QueryLogGroup(ctx *security.RequestContext, req FetchLogGroupRequest) (LogGroupOutput, error) {
-	apiKey, appKey, site, err := integrations.GetDatadogConfigs(ctx, req.AccountId)
+	dd, err := integrations.GetDatadogConfigs(ctx, req.AccountId)
 	if err != nil {
 		return LogGroupOutput{}, fmt.Errorf("datadog.QueryLogGroup: failed to get configs: %w", err)
 	}
@@ -1344,14 +1347,13 @@ func (s *DatadogSource) QueryLogGroup(ctx *security.RequestContext, req FetchLog
 		},
 	}
 
-	apiURL := fmt.Sprintf("https://%s/api/v2/logs/analytics/aggregate", site)
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+	apiURL := fmt.Sprintf("%s/api/v2/logs/analytics/aggregate", dd.BaseURL())
+	opts, err := dd.RequestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return LogGroupOutput{}, fmt.Errorf("datadog.QueryLogGroup: %w", err)
 	}
 
-	resp, err := common.HttpPost(apiURL, common.HttpWithJsonBody(aggregateBody), common.HttpWithHeaders(headers))
+	resp, err := common.HttpPost(apiURL, append(opts, common.HttpWithJsonBody(aggregateBody))...)
 	if err != nil {
 		return LogGroupOutput{}, fmt.Errorf("datadog.QueryLogGroup: request failed: %w", err)
 	}

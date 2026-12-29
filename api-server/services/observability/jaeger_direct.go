@@ -39,15 +39,17 @@ func jaegerDirectGet(cfg integrations.JaegerConfig, body relay.ActionExecuteBody
 		return nil, err
 	}
 
-	headers := map[string]string{"Accept": "application/json"}
-	if cfg.Token != "" {
-		headers["Authorization"] = "Bearer " + cfg.Token
+	clientOpts, err := cfg.HTTPOptions()
+	if err != nil {
+		return nil, fmt.Errorf("jaeger: %w", err)
 	}
 	target := cfg.URL + path
 	if len(params) > 0 {
 		target += "?" + params.Encode()
 	}
-	resp, err := common.HttpGet(target, common.HttpWithHeaders(headers), common.HttpWithTimeout(jaegerDirectTimeout))
+	resp, err := common.HttpGet(target, append([]common.HttpOption{
+		common.HttpWithHeaders(cfg.Headers()), common.HttpWithTimeout(jaegerDirectTimeout),
+	}, clientOpts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("jaeger: %s request failed: %w", body.ActionName, err)
 	}

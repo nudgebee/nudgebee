@@ -17,6 +17,7 @@ array - see _render_nb_pie.
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -118,6 +119,36 @@ def _truncate_label(label: str, max_chars: int = _SLACK_CATEGORY_LABEL_MAX_CHARS
     return label if len(label) <= max_chars else label[: max_chars - 1] + "…"
 
 
+def _dedupe_names(names: List[str], max_chars: int = _SLACK_CATEGORY_LABEL_MAX_CHARS) -> List[str]:
+    """Slack requires series names to be unique within a chart. Long,
+    same-prefixed identifiers (e.g. two pod replicas of the same deployment,
+    differing only in their trailing hash) can truncate to the same string -
+    disambiguate with a "…(n)" suffix, trying successive n until the result
+    doesn't collide with any name already assigned (including one that was
+    unique on its own but happens to match an "…(n)" generated for an
+    earlier duplicate). `max_chars - len(suffix)` is clamped to 0 so a
+    pathologically small max_chars can't go negative and silently slice from
+    the end of the string instead of truncating it."""
+    counts = Counter(names)
+    next_n: Dict[str, int] = {}
+    used: set = set()
+    deduped = []
+    for name in names:
+        candidate = name
+        if counts[name] > 1 or candidate in used:
+            n = next_n.get(name, 0)
+            while True:
+                n += 1
+                suffix = f"…({n})"
+                candidate = name[: max(0, max_chars - len(suffix))] + suffix
+                if candidate not in used:
+                    break
+            next_n[name] = n
+        used.add(candidate)
+        deduped.append(candidate)
+    return deduped
+
+
 def _truncation_note(view_url: Optional[str], *parts: str) -> List[BaseBlock]:
     """A note (and optional link) to append after a chart that dropped data to
     fit Slack's chart limits, so the loss is visible rather than silent -
@@ -199,7 +230,7 @@ def _render_nb_series_chart(
     indices = _point_indices(len(raw_labels), slack_type)
     labels = [_truncate_label(str(raw_labels[i])) for i in indices]
 
-    chart_series = []
+    chart_series: List[Dict[str, Any]] = []
     for entry in series[:_SLACK_MAX_SERIES]:
         if not isinstance(entry, dict):
             continue
@@ -221,6 +252,10 @@ def _render_nb_series_chart(
             continue
     if not chart_series:
         return []
+
+    chart_series = [
+        {**entry, "name": name} for entry, name in zip(chart_series, _dedupe_names([s["name"] for s in chart_series]))
+    ]
 
     axis_config: Dict[str, Any] = {"categories": labels}
     fmt = str(data.get("format") or "").lower()

@@ -338,6 +338,10 @@ def _create_embeddings_batch(
             )
 
 
+class EmbeddingBatchError(Exception):
+    """A batch could not be embedded; raised so its ids are never reported as stored."""
+
+
 async def generate_embeddings_batch(
     documents: List[Document],
     embeddings,
@@ -456,10 +460,11 @@ async def generate_embeddings_batch(
                     f"\n2. Or change the embeddings model to match collection dimensions"
                     f"\n3. Collection: {collection_name}"
                 )
-                # Cleanup and return early (matches existing error handling pattern)
                 del docs_to_process
                 gc.collect()
-                return  # Let caller handle failure
+                raise EmbeddingBatchError(
+                    f"Non-retriable embedding error for collection '{collection_name}': {error_msg}"
+                )
 
             # For retriable errors, log and continue retry loop
             logger.warning(f"Error while generating embeddings for batch: {error_msg}. Retrying...")
@@ -472,6 +477,9 @@ async def generate_embeddings_batch(
     # Cleanup on failure
     del docs_to_process
     gc.collect()
+    raise EmbeddingBatchError(
+        f"Embedding batch for collection '{collection_name}' timed out after {max_retry_duration}s"
+    )
 
 
 async def process_batch(

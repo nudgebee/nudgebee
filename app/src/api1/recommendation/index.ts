@@ -487,7 +487,7 @@ query get_security_severity_groupings {
 
 export const K8S_OPTIMIZE_SUMMARY_INFOGRAPHICS = `
 query K8sOptimizeSummaryInfographics($accountId: String) {
-  workload_rightsize: recommendation_groupings_v2(where: {account_id: {_eq: $accountId}, rule_name: {_in: ["pod_right_sizing"]}, status: {_in: ["Open", "InProgress"]}}) {
+  workload_rightsize: recommendation_groupings_v2(where: {account_id: {_eq: $accountId}, category: {_in: ["RightSizing"]}, rule_name: {_in: ["pod_right_sizing"]}, status: {_in: ["Open", "InProgress"]}}) {
     rows {
       count
       sum_estimated_savings

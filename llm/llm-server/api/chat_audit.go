@@ -65,6 +65,13 @@ func followupAuditState(info *core.PendingFollowupInfo, answer string) map[strin
 		state["tool_name"] = info.ToolName
 		state["command"] = auditPreview(info.Command, redactAuditCommand)
 		state["decision"] = toolConfirmationDecision(answer)
+		if r := info.Review; r != nil {
+			// What the card told the approver, model-written: kept apart from the command.
+			state["shown_impact"] = auditPreview(r.Impact, redactAuditCommand)
+			state["shown_undo"] = auditPreview(r.Undo, redactAuditCommand)
+			state["shown_reversible"] = r.Reversible
+			state["shown_prior_state_seen"] = r.PriorStateSeen
+		}
 	}
 	return state
 }

@@ -1,0 +1,36 @@
+{
+ "code": 0,
+ "message": "success",
+ "data": [
+  {
+   "display_name": "NB Syslog",
+   "logtype": "nbsyslog",
+   "log_pattern": "[{\"pattern\": \"$DateTime:date$ $Host$ $Process$: $Message$\", \"label\": \"defaultPattern\"}]",
+   "logtype_id": "91234000000098004",
+   "log_usage": "1293147"
+  },
+  {
+   "display_name": "App JSON",
+   "logtype": "appjson",
+   "log_pattern": [
+    {
+     "pattern": "$DateTime:date$ $Level$ $Message$ $Host$",
+     "label": "p1"
+    },
+    {
+     "pattern": "$DateTime:date$ $Message$",
+     "label": "p2"
+    }
+   ]
+  },
+  {
+   "display_name": "",
+   "logtype": "broken"
+  },
+  {
+   "display_name": "bad \" name",
+   "logtype": "bad",
+   "log_pattern": "[]"
+  }
+ ]
+}

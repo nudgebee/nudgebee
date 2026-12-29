@@ -145,14 +145,17 @@ func (s *TracesFlowSource) BuildFlowRelationships(
 	ipResolver := NewK8sServiceIPResolver(req.ExistingNodes)
 	nodeIPResolver := NewK8sNodeIPResolver(req.ExistingNodes)
 
-	k8sAccounts, err := core.GetK8sAccountsForTenant(req.TenantID, req.CloudAccountIDs)
+	// Agent-agnostic: traces come from the customer's trace provider, not the
+	// agent, and this source matches services by name through the node matcher —
+	// so nodes a user declared by hand resolve as well as collected ones.
+	k8sAccounts, err := core.GetActiveK8sAccountsForTenant(req.TenantID, req.CloudAccountIDs)
 	if err != nil {
 		s.IncrementErrorCount()
 		return nil, nil, fmt.Errorf("failed to get K8s accounts: %w", err)
 	}
 
 	if len(k8sAccounts) == 0 {
-		s.logger.Info("no K8s accounts with connected agents found", "tenant_id", req.TenantID)
+		s.logger.Info("no active K8s accounts found", "tenant_id", req.TenantID)
 		return edges, nodes, nil
 	}
 
@@ -1199,7 +1202,8 @@ func (s *TracesFlowSource) matchAWSHostnameToNode(name, k8sAccountID string) *co
 
 	// Strategy 2: Match by name property containing the hostname
 	result, err = matcher.FindNode(MatchCriteria{
-		NodeType: nodeType,
+		NamespaceAgnostic: true, // an AWS hostname names a cloud resource, which has no namespace
+		NodeType:          nodeType,
 		PropertyMatches: []PropertyMatch{
 			{
 				PropertyPath:  "name",
@@ -1369,11 +1373,16 @@ func (s *TracesFlowSource) tryMatchExternalService(
 // This source reaches the Workload half of that gate through its own kind map
 // (Deployment / StatefulSet / DaemonSet / Pod / Runner all infer
 // NodeTypeWorkload). It only ever runs per K8s account
-// (GetK8sAccountsForTenant), so every Workload it would create is already
-// attributed to an account whose inventory is authoritative — there is no
-// trace-only tenant in which these nodes could come from traces alone. An
-// OTel service that matches no K8s object still becomes a NodeTypeService,
-// which is not gated.
+// (GetActiveK8sAccountsForTenant), so every Workload it would create is already
+// attributed to a K8s account — there is no trace-only tenant in which these
+// nodes could come from traces alone. An OTel service that matches no K8s
+// object still becomes a NodeTypeService, which is not gated.
+//
+// That account's agent need not be connected: the gate is the account's kind,
+// not the agent's current state. The nodes this source matches against are
+// whatever the graph holds — inventory written while the agent was up, or nodes
+// a user declared by hand — and the k8s-authoritative return above is what keeps
+// traces from minting a Workload the K8s source should own.
 func (s *TracesFlowSource) createNodeForServiceApplication(
 	app *traces.ServiceApplication,
 	tenantID string,

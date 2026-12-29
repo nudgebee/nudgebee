@@ -55,8 +55,11 @@ ENV AZURE_EXTENSION_DIR=/opt/azure-cli-extensions
 RUN /usr/bin/python3.12 -m venv /opt/azure-cli-venv \
     && /opt/azure-cli-venv/bin/pip install --no-cache-dir --upgrade pip \
     && /opt/azure-cli-venv/bin/pip install --no-cache-dir azure-cli "cryptography>=50.0.0" \
-        "PyJWT>=2.14.0" "urllib3>=2.8.0" "oauthlib>=4.0.0" "certifi>=2026.10.18" "semver>=3.1.3" \
-    && /opt/azure-cli-venv/bin/az extension add --name costmanagement
+        "PyJWT>=2.14.0" "urllib3>=2.8.0" "oauthlib>=4.0.0" "certifi>=2026.10.18" "semver>=3.1.3,<4" \
+    && /opt/azure-cli-venv/bin/az extension add --name costmanagement \
+    && /opt/azure-cli-venv/bin/az extension add --name log-analytics --allow-preview true \
+    && /opt/azure-cli-venv/bin/az extension add --name resource-graph \
+    && /opt/azure-cli-venv/bin/az extension add --name scheduled-query
 
 # Google Cloud SDK. Run gcloud on a small venv holding only cryptography>=48 instead of the SDK's
 # bundled Python: the bundle ships a frozen cryptography + pip that Google patches on its own

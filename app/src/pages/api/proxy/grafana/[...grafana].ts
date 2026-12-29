@@ -4,7 +4,7 @@ import { getServerSession } from 'next-auth/next';
 import type { NextApiRequest, NextApiResponse } from 'next';
 
 import { authOptions } from '@pages/api/auth/[...nextauth]';
-import { hasAccountAccess } from '@lib/accountAccess';
+import { hasAccountAccess, type AccountPermission } from '@lib/accountAccess';
 import crypto from 'crypto';
 
 /*
@@ -15,7 +15,9 @@ import crypto from 'crypto';
  * only the first segment (the account) is access-checked here.
  */
 function isPlainSegment(segment: string): boolean {
-  if (segment.includes('/') || segment.includes('\\')) {
+  // A decoded `?` or `#` would end the path early, so the forwarded path would
+  // differ from the one the access check below looked at.
+  if (/[/\\?#]/.test(segment)) {
     return false;
   }
   const dots = segment.replace(/%2e/gi, '.');
@@ -31,6 +33,50 @@ function isUnderGrafana(relayEndpoint: string, endpoint: string): boolean {
   } catch {
     return false;
   }
+}
+
+/*
+ * Client headers forwarded to the relay. Only Grafana's own request headers: the
+ * relay and agent act on others (X-NB-Agent-Type picks the agent, X-NB-Datasource-ID
+ * makes the relay sign a request for that datasource), and our UI sets none of them.
+ */
+const FORWARDED_CLIENT_HEADERS = new Set([
+  'x-grafana-org-id',
+  'x-grafana-nocache',
+  'x-grafana-device-id',
+  'x-grafana-from-expr',
+  'x-grafana-action',
+  'x-dashboard-uid',
+  'x-dashboard-id',
+  'x-panel-id',
+  'x-panel-plugin-id',
+  'x-plugin-id',
+  'x-datasource-uid',
+  'x-query-group-id',
+  'x-cache-skip',
+  'x-requested-with',
+]);
+
+// POSTs Grafana makes to read data: panel queries, Prometheus/Loki label and
+// series lookups (Prometheus sends these as POST by default), browser metrics.
+// Every other non-GET/HEAD request can change the cluster's Grafana or what it
+// points at (other datasource resources, e.g. Alertmanager silences), so it
+// needs write access.
+const READ_ONLY_POSTS = [
+  /^api\/ds\/query$/,
+  /^api\/datasources\/uid\/[^/]+\/resources\/(loki\/)?api\/v1\/(series|labels|label\/[^/]+\/values|query_exemplars)$/,
+  /^api\/frontend-metrics$/,
+];
+
+function requiredPermission(method: string | undefined, grafanaPath: string): AccountPermission {
+  const m = (method ?? 'GET').toUpperCase();
+  if (m === 'GET' || m === 'HEAD') {
+    return 'read';
+  }
+  if (m === 'POST' && READ_ONLY_POSTS.some((re) => re.test(grafanaPath))) {
+    return 'read';
+  }
+  return 'update';
 }
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -107,15 +153,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       'X-NB-REQUEST-ID': crypto.randomUUID(),
     };
 
-    // Forward client x-* headers to the relay, but never let a client-supplied
-    // header overwrite the server-set identity/auth headers above.  Node.js
-    // lowercases req.headers keys; the Headers spec is case-insensitive, so a
-    // client sending "x-tenant-id" would collide with "X-TENANT-ID" at the
-    // HTTP layer and could spoof the authenticated identity on the relay.
-    const protectedHeaders = new Set(['x-secret-key', 'x-user-id', 'x-tenant-id', 'x-nb-request-id', 'x-nb-account-id']);
+    // Node.js lowercases req.headers keys, so none of these can collide with the
+    // server-set identity/auth headers above.
     for (const k of Object.keys(req.headers)) {
-      if (k.toLowerCase().startsWith('x-') && !protectedHeaders.has(k.toLowerCase())) {
-        headers[k] = req.headers[k] as string;
+      const v = req.headers[k];
+      if (FORWARDED_CLIENT_HEADERS.has(k.toLowerCase()) && typeof v === 'string') {
+        headers[k] = v;
       }
     }
 
@@ -125,6 +168,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         try {
           let endpoint = 'grafana/';
           let accountId = '';
+          let grafanaPath = '';
 
           if (grafana) {
             if (Array.isArray(grafana)) {
@@ -133,6 +177,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
                 return;
               }
               accountId = grafana[0].replace('gr-', '');
+              grafanaPath = grafana.slice(1).join('/');
               endpoint += grafana.join('/').replace(accountId + '/', '');
             } else {
               endpoint = grafana;
@@ -143,8 +188,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           // routes by X-NB-ACCOUNT-ID without re-checking the calling user's
           // access; without this gate, a tenant-A user could request
           // `/api/proxy/grafana/gr-<tenant-B-account>/...` and receive
-          // tenant B's grafana data. Mirrors the check in [relay].ts.
-          if (!accountId || !(await hasAccountAccess(userDetails.userId, userDetails.tenantId, accountId, traceParent))) {
+          // tenant B's grafana data. Mirrors the check in [relay].ts. Requests
+          // that can change Grafana (datasources, dashboards) need write access.
+          const permission = requiredPermission(req.method, grafanaPath);
+          if (!accountId || !(await hasAccountAccess(userDetails.userId, userDetails.tenantId, accountId, traceParent, permission))) {
             res.status(403).json({ error: 'forbidden', description: 'Access denied' });
             return;
           }

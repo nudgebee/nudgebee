@@ -57,6 +57,21 @@ var (
 	// MCPSessionCloseFailures counts upstream MCP sessions the relay could not
 	// end (no credentials, request error, or rejected), labelled by reason.
 	MCPSessionCloseFailures metric.Int64Counter
+
+	// AgentReplyBytes is the size of each agent reply handed to a /request
+	// caller, by action — which actions come close to the transport limits.
+	AgentReplyBytes metric.Int64Histogram
+	// AgentRepliesTooLarge counts /request calls answered with the "too large"
+	// reply instead of the agent's, by action.
+	AgentRepliesTooLarge metric.Int64Counter
+	// RequestsTooLarge counts /request bodies refused for size, by action.
+	RequestsTooLarge metric.Int64Counter
+
+	// ClientRequestsByScope counts client requests by the caller scope they
+	// carry (scope = tenant | platform | missing), route, and for platform
+	// calls the named caller. Missing must reach zero before
+	// RELAY_REQUIRE_CALLER_SCOPE is turned on.
+	ClientRequestsByScope metric.Int64Counter
 )
 
 // requestBuckets are the explicit bucket boundaries for every per-request
@@ -71,6 +86,12 @@ var (
 // the 180s RELAY_HTTP_WRITE_TIMEOUT ceiling.
 var requestBuckets = []float64{
 	0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 180,
+}
+
+// replyBytesBuckets bracket the limits that matter for a reply: the broker's
+// (16 MiB by default) and the agent WebSocket's (32 MiB).
+var replyBytesBuckets = []float64{
+	1 << 10, 16 << 10, 256 << 10, 1 << 20, 4 << 20, 8 << 20, 12 << 20, 16 << 20, 24 << 20, 32 << 20,
 }
 
 // sessionBuckets are the boundaries for WebSocket session lifetimes, in
@@ -211,6 +232,14 @@ func Init(meter metric.Meter) error {
 		return err
 	}
 
+	ClientRequestsByScope, err = meter.Int64Counter(
+		"nb_relay_client_requests_by_scope_total",
+		metric.WithDescription("Client requests by caller scope (tenant, platform, missing), route and platform caller"),
+	)
+	if err != nil {
+		return err
+	}
+
 	// Initialize per-request WebSocket metrics
 	WS_InFlightRequests, err = meter.Int64UpDownCounter(
 		"nb_relay_ws_requests_in_flight",
@@ -245,7 +274,41 @@ func Init(meter metric.Meter) error {
 		return err
 	}
 
+	AgentReplyBytes, err = meter.Int64Histogram(
+		"nb_relay_agent_reply_bytes",
+		metric.WithDescription("Size of agent replies returned to /request callers, by action"),
+		metric.WithUnit("By"),
+		metric.WithExplicitBucketBoundaries(replyBytesBuckets...),
+	)
+	if err != nil {
+		return err
+	}
+
+	AgentRepliesTooLarge, err = meter.Int64Counter(
+		"nb_relay_agent_replies_too_large_total",
+		metric.WithDescription("/request calls answered with a too-large reply instead of the agent's, by action"),
+	)
+	if err != nil {
+		return err
+	}
+
+	RequestsTooLarge, err = meter.Int64Counter(
+		"nb_relay_requests_too_large_total",
+		metric.WithDescription("/request bodies refused because they are larger than the relay can forward, by action"),
+	)
+	if err != nil {
+		return err
+	}
+
 	return nil
+}
+
+// AttrAction returns a KeyValue for tagging by action name.
+func AttrAction(action string) attribute.KeyValue {
+	if action == "" {
+		action = "unknown"
+	}
+	return attribute.String("action", action)
 }
 
 // AttrAccount returns a KeyValue for tagging by account ID.

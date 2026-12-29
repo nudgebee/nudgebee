@@ -361,7 +361,8 @@ GrafanaIframe.propTypes = {
 // SUBTAB_MODULE_OVERRIDES re-homes it. Grounded in each surface's primary api1
 // action (the "gate a tab on its primary action" method): Summary/Apps & Infra
 // read the k8s_* tables (k8s), Optimize reads recommendations, Troubleshoot
-// reads events, Monitoring's log surfaces read logs, Security reads the scans.
+// reads events, Monitoring's log surfaces read logs. `security` below only
+// gates the scan trigger actions, not any sub-tab's read — see the overrides.
 const TAB_REQUIRED_MODULE = {
   0: 'k8s',
   1: 'recommendations',
@@ -381,6 +382,10 @@ const TAB_REQUIRED_MODULE = {
 // metrics_list→metrics, alertmanager_list_actions→alertmanager,
 // traces_*→traces, slo_report_observation_v2→slo. (Grafana is gated separately
 // on write access in the init effect below.)
+//
+// value 5 (Security & Tools): none of its sub-tabs read `security` — scan/cert
+// views read recommendation_* (recommendations), Sensitive Logs reads metrics,
+// Cluster Upgrade reads k8s, Upgrade Planner reads upgrade.
 const SUBTAB_MODULE_OVERRIDES = {
   '2:anomaly': 'anomalies',
   '2:service-criticality': 'workload',
@@ -391,6 +396,13 @@ const SUBTAB_MODULE_OVERRIDES = {
   '4:trace-grouping': 'traces',
   '4:trace-cross-zon': 'traces',
   '4:slo': 'slo',
+  '5:image-scan': 'recommendations',
+  '5:cis-scan': 'recommendations',
+  '5:sensitive-log': 'metrics',
+  '5:cluster-upgrade': 'k8s',
+  '5:Upgrade Planner': 'upgrade',
+  '5:ssl-certificate-issues': 'recommendations',
+  '5:helm-upgrade': 'recommendations',
 };
 
 const ANOMALY_FLAG_DISABLED_MESSAGE = 'The ANOMALY_DETECTION feature flag is not enabled for this tenant';
@@ -505,7 +517,7 @@ const KubernetesDetails = () => {
         { id: 'pv', text: 'PV', value: 6, fragment: 'pv', icon: PVIcon },
         { id: 'dbms', text: 'Databases', value: 7, fragment: 'dbms', icon: DataBaseBlueIcon, betaIcon: true },
         { id: 'queue', text: 'Queues', value: 8, fragment: 'queue', icon: QueueBlueIcon, betaIcon: true },
-        { id: 'crds', text: 'CRDs', value: 9, fragment: 'crds', icon: AppNodesPodsIcon, betaIcon: true },
+        { id: 'crds', text: 'CRDs', value: 9, fragment: 'crds', icon: AppNodesPodsIcon },
       ],
     },
     {
@@ -1028,14 +1040,22 @@ const KubernetesDetails = () => {
         shallow: true,
       });
     }
+    // Re-runs on every navigation (Link click or hash edit), not just mount --
+    // onChangeFilter below relies on this to steer a bare top-level click away
+    // from a gated default sub-tab; an explicit sub-fragment in the new hash
+    // still wins via `requested` above, so this never overrides a deliberate
+    // click on a specific (even gated) sub-tab, only a defaulted landing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [router.asPath]);
 
   // The active tab/sub-tab's disabled entry (if any), so the content area can
-  // render a permission-denied placeholder instead of the real section.
+  // render a permission-denied placeholder instead of the real section. The
+  // sub-tab wins when both are disabled (always true if the parent is, per
+  // canAccessTab) -- its own module tooltip is specific, where the parent's is
+  // the tab's single default module and may not be what this sub-tab needs.
   const blockedParent = anchorFilterOptions.find((option) => option.value === selectedTab);
   const blockedSub = blockedParent?.tabOptions?.find((subTab) => subTab.value === selectedSubTab);
-  const blockedOption = blockedParent?.disabled ? blockedParent : blockedSub?.disabled ? blockedSub : null;
+  const blockedOption = blockedSub?.disabled ? blockedSub : blockedParent?.disabled ? blockedParent : null;
 
   return (
     <>
@@ -1047,23 +1067,12 @@ const KubernetesDetails = () => {
         filterOptions={anchorFilterOptions}
         showGroupedTabs={true}
         onChangeFilter={(val, subTabVal) => {
+          // Honors whatever was clicked, gated or not -- same as the hash-sync
+          // effect above. A plain top-level tab click still lands on sub-tab 0
+          // and gets steered away from a gated default by that effect once the
+          // Link navigation it fires updates the URL (no subfragment there), so
+          // steering here too raced it and could land on the wrong sub-tab.
           setSelectedTab(val);
-          // Selecting a tab lands on its sub-tab 0; if that sub-tab is gated for
-          // the current user (e.g. a traces-only user opening Monitoring, whose
-          // Query Log sub-tab is gated), redirect to the first reachable sub-tab
-          // via the URL so both the sub-tab bar and the body stay in sync.
-          const option = tabOptions.find((o) => o.value === val);
-          const target = (option?.tabOptions || []).find((s) => s.value === subTabVal);
-          if (option && target && !canAccessSubTab(val, target)) {
-            const allowed = firstAllowedSubTab(option);
-            if (allowed) {
-              setSelectedSubTab(allowed.value);
-              router.replace({ pathname: router.pathname, query: router.query, hash: `${option.fragment}/${allowed.fragment}` }, undefined, {
-                shallow: true,
-              });
-              return;
-            }
-          }
           setSelectedSubTab(subTabVal);
         }}
         showCustomRounded={(selectedSubTab === 8 && selectedTab === 1) || (selectedSubTab === 4 && selectedTab === 2)}

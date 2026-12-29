@@ -63,6 +63,7 @@ const (
 	ToolGetRemediationPlan = "get_remediation_plan"
 	ToolProposeFix         = "propose_fix"
 	ToolScheduleRecheck    = "schedule_recheck"
+	ToolRecordVerdict      = "record_verdict"
 	ToolRunStep            = "run_step"
 )
 

@@ -215,3 +215,44 @@ func TestCloudResourceSearchCoversReadableAccountsOnly(t *testing.T) {
 		})
 	}
 }
+
+// With cross-account access off the search covers only the chat's account,
+// and the caller still needs cloud:Read there: a k8s:Read grant is not enough.
+func TestCloudResourceSearchOwnAccountNeedsCloudRead(t *testing.T) {
+	const tenant, a = "c1000000-0000-0000-0000-000000000000", "c1000000-0000-0000-0000-00000000000a"
+	restore := common.StubCrossAccountReader(func(string) (bool, error) { return false, nil })
+	t.Cleanup(restore)
+	caller := func(perms map[string]map[string]bool) *security.RequestContext {
+		sc := &security.SecurityContext{}
+		raw, err := json.Marshal(map[string]any{"TenantId": tenant, "UserId": "u1", "AccountIds": []string{a}, "ScopedCustomPermissions": perms})
+		require.NoError(t, err)
+		require.NoError(t, sc.UnmarshalJSON(raw))
+		return security.NewRequestContext(context.Background(), sc, nil, nil, nil)
+	}
+	search := core.NBToolCallRequest{Command: `{"resource_name":"orders"}`}
+
+	t.Run("k8s:Read only is refused", func(t *testing.T) {
+		_, mock := mockMetastore(t)
+		t.Cleanup(func() { common.RegisterDatabaseManagerHook(common.Metastore, nil) })
+		mock.ExpectQuery(`SELECT tenant FROM cloud_accounts`).WithArgs(a).
+			WillReturnRows(sqlmock.NewRows([]string{"tenant"}).AddRow(tenant))
+		resp, err := CloudResourceSearchTool{}.Call(core.NbToolContext{Ctx: caller(map[string]map[string]bool{a: {"k8s:Read": true}}), AccountId: a}, search)
+		require.ErrorContains(t, err, "no access to this account's cloud resources")
+		assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
+		assert.NoError(t, mock.ExpectationsWereMet(), "nothing is searched")
+	})
+
+	t.Run("cloud:Read searches the account", func(t *testing.T) {
+		_, mock := mockMetastore(t)
+		t.Cleanup(func() { common.RegisterDatabaseManagerHook(common.Metastore, nil) })
+		mock.ExpectQuery(`SELECT tenant FROM cloud_accounts`).WithArgs(a).
+			WillReturnRows(sqlmock.NewRows([]string{"tenant"}).AddRow(tenant))
+		mock.ExpectQuery(`FROM cloud_resourses cr`).WithArgs(a, sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnRows(sqlmock.NewRows([]string{"name", "resource_id", "type", "service", "region", "account_id", "account_name", "total", "account_counts"}).
+				AddRow("orders-db", "db-1", "instance", "RDS", "us-east-1", a, "prod", 1, "{}"))
+		resp, err := CloudResourceSearchTool{}.Call(core.NbToolContext{Ctx: caller(map[string]map[string]bool{a: {"cloud:Read": true}}), AccountId: a}, search)
+		require.NoError(t, err)
+		assert.Contains(t, resp.Data, "orders-db")
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+}

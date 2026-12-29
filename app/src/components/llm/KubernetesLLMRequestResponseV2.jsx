@@ -18,7 +18,7 @@ import KubernetesSecurityDetails from '@components/recommendations/security/Kube
 import { Box, Grid, Typography } from '@mui/material';
 import SafeIcon from '@shared/icons/SafeIcon';
 import PropTypes from 'prop-types';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ds } from '@utils/colors';
 import { unwrapTypedValueString } from '@utils/common';
 import { convertToReadableFormat } from 'src/utils/common';
@@ -36,7 +36,12 @@ import { toast } from '@ui/Toast';
 import { useRouter } from 'next/router';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import { useOptionalNubiGlobalChat } from '@context/NubiGlobalChatContext';
-import { DASHBOARD_BUILDER_SOURCE, NUBI_DRAFT_PARAM, stashGeneratedDashboard } from '@components/k8s/dashboards/generatedDashboard';
+import {
+  DASHBOARD_BUILDER_SOURCE,
+  NUBI_DRAFT_PARAM,
+  extractGeneratedDashboard,
+  stashGeneratedDashboard,
+} from '@components/k8s/dashboards/generatedDashboard';
 
 const KubernetesLLMRequestResponse = (props) => {
   const [sentFeedback, setSentFeedback] = useState({});
@@ -51,8 +56,16 @@ const KubernetesLLMRequestResponse = (props) => {
   // Each answer opens its own turn: after a follow-up the latest turn may not be
   // a dashboard, and the one shown above this button still is.
   const conversationRow = props.conversationJson?.data?.llm_conversations?.[0];
-  const thisMessage = conversationRow?.llm_conversation_messages?.find((m) => m?.id === props.toolCall?.id);
-  const canOpenAsDashboard = conversationRow?.source === DASHBOARD_BUILDER_SOURCE && thisMessage?.status === 'COMPLETED';
+  // The source marks the whole conversation, not this turn: a follow-up asked in
+  // it is answered as plain chat. So the button is offered only where this turn's
+  // own answer reads as a dashboard (which also requires the turn to have completed).
+  const canOpenAsDashboard = useMemo(
+    () =>
+      conversationRow?.source === DASHBOARD_BUILDER_SOURCE &&
+      Boolean(props.toolCall?.id) &&
+      'model' in extractGeneratedDashboard(conversationRow, props.toolCall.id),
+    [conversationRow, props.toolCall?.id]
+  );
   const handleOpenAsDashboard = () => {
     const error = stashGeneratedDashboard(conversationRow, props.toolCall?.id);
     if (error) {
@@ -103,14 +116,25 @@ const KubernetesLLMRequestResponse = (props) => {
 
   // Download the full conversation JSON. props.conversationJson is the raw
   // createConversationFetcher() response body the parent already fetched, threaded
-  // down here — so this dumps the entire API response with no extra network call.
-  const handleDownloadConversation = () => {
+  // down here. Critiques are fetched only here: nothing on screen shows them, and on a
+  // long alert conversation they run to megabytes.
+  const handleDownloadConversation = async () => {
     if (!props.conversationJson) {
       toast.error('No conversation data to download');
       return;
     }
     const downloadId = props.sessionId || props.conversationId || props.toolCall?.id || 'conversation';
-    const blob = new Blob([JSON.stringify(props.conversationJson, null, 2)], { type: 'application/json' });
+    const critiques = conversationRow?.id
+      ? await apiAskNudgebee.listConversationCritiques({ accountId: conversationRow.account_id, conversationId: conversationRow.id })
+      : null;
+    // listConversationCritiques never throws; it logs and returns its errors.
+    if (critiques?.errors?.length) toast.error('Could not load critiques; the file is downloaded without them.');
+    const json = { ...props.conversationJson, data: { ...props.conversationJson.data, critiques: critiques?.data ?? [] } };
+    // The first load returns only the newest runs; say so in the file rather than let it pass as complete.
+    const body = json.data.older_runs_omitted
+      ? { note: 'Only the newest runs of this conversation are included; older runs were not loaded.', ...json }
+      : json;
+    const blob = new Blob([JSON.stringify(body, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;

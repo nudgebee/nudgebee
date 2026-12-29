@@ -1,6 +1,7 @@
 import { Page, Locator, expect } from "@playwright/test";
 import { LoginPage } from "../../pages/LoginPage";
 import { VmLocators } from "./vmLocators";
+import { CommonLocators } from "../GlobalLocators";
 
 // Precondition for every test in this area: the target environment has at least one
 // cloud account with cloud_provider = 'SelfHosted'. app/src/pages/vm/index.tsx renders
@@ -27,7 +28,8 @@ export async function openVmTab(page: Page, fragment: VmTab = "summary"): Promis
   const locators = new VmLocators(page);
   await new LoginPage(page).doFullLogin();
 
-  await page.goto("/vm");
+  // Lands with the VM account id in the URL, so the header's saved K8s account can't bounce /vm to /kubernetes.
+  await new CommonLocators(page).openCloudAccount("SelfHosted", process.env.VM_ACCOUNT_NAME);
   // The page shows a spinner until the self-hosted account list resolves, then either
   // the tab strip or the empty state. Waiting on the strip covers both the spinner and
   // the account-adoption effect that follows it.

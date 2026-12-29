@@ -13,32 +13,21 @@ import (
 	toolcore "nudgebee/llm/tools/core"
 )
 
-// readOnlyRunKey marks a run that no person is watching, such as the automatic
-// investigation of an alert. Such a run cannot get an approval answered, so a
-// write it decides to make is refused on the spot instead of waiting on a
-// prompt nobody sees. The mark lives on the context of this run; the run's
-// message also saves it (NBQueryConfig.ReadOnlyRun) so a recovered run stays
-// read-only. A person's later turn on the same conversation does not inherit
-// it and keeps its approval prompts.
-type readOnlyRunKey struct{}
-
 // WithReadOnlyRun returns a copy of ctx for a run that runs read-only: every
 // action classified as a write is refused as a failed step. Use it for runs
-// with no person to approve changes.
+// with no person to approve changes, such as the automatic investigation of an
+// alert, which cannot get an approval answered. The mark lives on the context
+// of this run (security.WithReadOnlyRun, so its workspace commands carry it to
+// the proxy); the run's message also saves it (NBQueryConfig.ReadOnlyRun) so a
+// recovered run stays read-only. A person's later turn on the same
+// conversation does not inherit it and keeps its approval prompts.
 func WithReadOnlyRun(ctx *security.RequestContext) *security.RequestContext {
-	if ctx == nil {
-		return nil
-	}
-	return ctx.WithContext(context.WithValue(ctx.GetContext(), readOnlyRunKey{}, true))
+	return security.WithReadOnlyRun(ctx)
 }
 
 // IsReadOnlyRun reports whether ctx belongs to a read-only run.
 func IsReadOnlyRun(ctx *security.RequestContext) bool {
-	if ctx == nil {
-		return false
-	}
-	readOnly, _ := ctx.GetContext().Value(readOnlyRunKey{}).(bool)
-	return readOnly
+	return security.IsReadOnlyRun(ctx)
 }
 
 // unattendedRunKey marks a run nobody is waiting on, such as an automation's AI
@@ -406,4 +395,18 @@ func messageRanReadOnly(message ConversationMessage) bool {
 		return false
 	}
 	return cfg.ReadOnlyRun
+}
+
+// isOwnRunWorkspaceSource reports whether a turn from this source gets its own
+// workspace directory. These are the sources whose conversation is reused for
+// every firing or run of the same thing, so one run's saved files would
+// otherwise be in the directory the next run lists (#43290). A person's chat is
+// not here on purpose: a later turn there should still find what an earlier turn
+// saved.
+func isOwnRunWorkspaceSource(source ConversationSource) bool {
+	switch source {
+	case ConversationSourceInvestigation, ConversationSourceAutomation, ConversationSourceInstantNotification:
+		return true
+	}
+	return false
 }

@@ -5,14 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"go.opentelemetry.io/otel/attribute"
@@ -44,9 +45,22 @@ func NewRequestHandler(
 		start := time.Now()
 		ctx := c.Request.Context()
 
-		// Zero-copy: read raw body
-		rawBody, err := io.ReadAll(c.Request.Body)
+		// Zero-copy: read raw body. Nothing larger than an agent WebSocket message
+		// can be delivered anywhere, so a bigger body is refused while it is read
+		// rather than held whole.
+		body := io.Reader(c.Request.Body)
+		if limit := cfg.WS.MaxMessageBytes; limit > 0 {
+			body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		}
+		rawBody, err := io.ReadAll(body)
 		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				recordRequestTooLarge(ctx, "")
+				c.JSON(http.StatusRequestEntityTooLarge, utils.BuildError(http.StatusRequestEntityTooLarge,
+					fmt.Sprintf("request body is over the relay's %.1f MiB limit; send less data", float64(tooLarge.Limit)/(1<<20))))
+				return
+			}
 			c.JSON(400, utils.BuildError(400, "failed to read request body"))
 			return
 		}
@@ -85,7 +99,7 @@ func NewRequestHandler(
 
 		logger, _, _ := utils.BuildContextFromPayload(c, roottracer, rootmeter, rootLogger)
 
-		if !requireTenantOwnsAccount(c, store, logger, accountID, agentType) {
+		if !requireCallerScope(c, store, logger, cfg, accountID, agentType) {
 			return
 		}
 
@@ -122,7 +136,7 @@ func NewRequestHandler(
 		// Add timestamp and request_id if missing (modify raw JSON in-place as []byte)
 		modifiedBody := rawBody
 		if requestID == "" {
-			requestID = strconv.FormatInt(time.Now().UnixNano(), 10)
+			requestID = uuid.NewString()
 			modifiedBody, _ = sjson.SetBytes(modifiedBody, "request_id", requestID)
 		}
 
@@ -196,9 +210,25 @@ func NewRequestHandler(
 		// Extract once for error logging
 		actionParams := gjson.GetBytes(rawBody, "body.action_params")
 
+		// The broker refuses a message over its max_message_size by closing the
+		// channel it came on, which is shared by every request this replica
+		// publishes. Refuse it here instead, with a reason the caller can act on.
+		if limit := cfg.RabbitMQ.MaxMessageBytes; limit > 0 && int64(len(payload)) > limit {
+			logger.Warn("request over the broker's message limit, refusing it", "corr", requestID, "action_name", actionName,
+				"bytes", len(payload), "limit", limit)
+			recordRequestTooLarge(ctx, actionName)
+			c.JSON(http.StatusRequestEntityTooLarge, utils.BuildError(http.StatusRequestEntityTooLarge,
+				fmt.Sprintf("request is %.1f MiB, over the message broker's %.1f MiB limit; send less data",
+					float64(len(payload))/(1<<20), float64(limit)/(1<<20))))
+			return
+		}
+
 		logger.Info("publishing RPC", "corr", requestID, "rk", rk)
 		resp, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, rk, payload, requestID)
 		if err != nil {
+			if refuseDuplicateRequestID(c, logger, err, requestID) {
+				return
+			}
 			if errors.Is(err, mq.ErrUnroutable) {
 				logger.Info("agent not connected", "account", accountID, "corr", requestID, "err", err)
 				c.JSON(http.StatusServiceUnavailable, utils.BuildError(http.StatusServiceUnavailable, "agent not connected"))
@@ -226,6 +256,8 @@ func NewRequestHandler(
 			}
 			return
 		}
+
+		recordAgentReply(ctx, actionName, resp)
 
 		if _, err := c.Writer.Write(resp); err != nil {
 			logger.Error("error writing response", "corr", requestID, "action_name", actionName, "action_params", loggableActionParams(actionName, actionParams), "err", err)
@@ -321,4 +353,31 @@ func requestTimeout(rawBody []byte, limit time.Duration) time.Duration {
 		return limit
 	}
 	return time.Duration(secs * float64(time.Second))
+}
+
+// recordAgentReply records the size of a successful agent reply returned to a
+// /request caller, or counts it as too large when the relay answered with its
+// "too large" reply (413) instead of the agent's. Other failures (an agent error,
+// the relay's own 502/504) are small and say nothing about reply sizes.
+func recordAgentReply(ctx context.Context, action string, reply []byte) {
+	attrs := metric.WithAttributes(metrics.AttrAction(action))
+	status := gjson.GetBytes(reply, "status_code").Int()
+	if status == http.StatusRequestEntityTooLarge {
+		if metrics.AgentRepliesTooLarge != nil {
+			metrics.AgentRepliesTooLarge.Add(ctx, 1, attrs)
+		}
+		return
+	}
+	if status >= 400 {
+		return
+	}
+	if metrics.AgentReplyBytes != nil {
+		metrics.AgentReplyBytes.Record(ctx, int64(len(reply)), attrs)
+	}
+}
+
+func recordRequestTooLarge(ctx context.Context, action string) {
+	if metrics.RequestsTooLarge != nil {
+		metrics.RequestsTooLarge.Add(ctx, 1, metric.WithAttributes(metrics.AttrAction(action)))
+	}
 }

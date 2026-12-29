@@ -3,6 +3,7 @@ package observability
 import (
 	"errors"
 	"net/http"
+	"nudgebee/services/integrations"
 	"nudgebee/services/query"
 	"nudgebee/services/security"
 	"sort"
@@ -733,12 +734,12 @@ func TestSolarWindsSource_QueryLabels(t *testing.T) {
 func TestQuerySWEntityNames_Success(t *testing.T) {
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		body := `{"entities":[{"name":"pod-a"},{"name":"pod-b"},{"name":"pod-a"}]}`
 		return []byte(body), http.StatusOK, nil
 	}
 
-	names, err := querySWEntityNames("token", swTestBaseURL, "KubernetesPod")
+	names, err := querySWEntityNames(integrations.SolarWindsAuth{Token: "token"}, swTestBaseURL, "KubernetesPod")
 	assert.NoError(t, err)
 	assert.Len(t, names, 2) // pod-a deduplicated
 	sort.Strings(names)
@@ -748,11 +749,11 @@ func TestQuerySWEntityNames_Success(t *testing.T) {
 func TestQuerySWEntityNames_EmptyEntities(t *testing.T) {
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		return []byte(`{"entities":[]}`), http.StatusOK, nil
 	}
 
-	names, err := querySWEntityNames("token", swTestBaseURL, "KubernetesPod")
+	names, err := querySWEntityNames(integrations.SolarWindsAuth{Token: "token"}, swTestBaseURL, "KubernetesPod")
 	assert.NoError(t, err)
 	assert.Nil(t, names)
 }
@@ -760,11 +761,11 @@ func TestQuerySWEntityNames_EmptyEntities(t *testing.T) {
 func TestQuerySWEntityNames_EmptyNameSkipped(t *testing.T) {
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		return []byte(`{"entities":[{"name":""},{"name":"pod-a"}]}`), http.StatusOK, nil
 	}
 
-	names, err := querySWEntityNames("token", swTestBaseURL, "KubernetesPod")
+	names, err := querySWEntityNames(integrations.SolarWindsAuth{Token: "token"}, swTestBaseURL, "KubernetesPod")
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"pod-a"}, names)
 }
@@ -772,11 +773,11 @@ func TestQuerySWEntityNames_EmptyNameSkipped(t *testing.T) {
 func TestQuerySWEntityNames_Non200Status(t *testing.T) {
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		return []byte(`{"code":"Unauthorized"}`), http.StatusUnauthorized, nil
 	}
 
-	_, err := querySWEntityNames("bad-token", swTestBaseURL, "KubernetesPod")
+	_, err := querySWEntityNames(integrations.SolarWindsAuth{Token: "bad-token"}, swTestBaseURL, "KubernetesPod")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "401")
 }
@@ -784,11 +785,11 @@ func TestQuerySWEntityNames_Non200Status(t *testing.T) {
 func TestQuerySWEntityNames_NetworkError(t *testing.T) {
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		return nil, 0, errors.New("connection refused")
 	}
 
-	_, err := querySWEntityNames("token", swTestBaseURL, "KubernetesPod")
+	_, err := querySWEntityNames(integrations.SolarWindsAuth{Token: "token"}, swTestBaseURL, "KubernetesPod")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "connection refused")
 }
@@ -801,8 +802,8 @@ func TestQuerySWEntityNames_NetworkError(t *testing.T) {
 // Returns a restore function; call it with defer.
 func stubSWConfigs() func() {
 	orig := solarWindsGetConfigs
-	solarWindsGetConfigs = func(ctx *security.RequestContext, accountId string) (string, string, error) {
-		return "fake-token", "ap-01", nil
+	solarWindsGetConfigs = func(ctx *security.RequestContext, accountId string) (integrations.SolarWindsAuth, string, error) {
+		return integrations.SolarWindsAuth{Token: "fake-token"}, "ap-01", nil
 	}
 	return func() { solarWindsGetConfigs = orig }
 }
@@ -813,7 +814,7 @@ func TestSolarWindsSource_QueryLabelValues_Severity(t *testing.T) {
 	callCount := 0
 	origGET := solarWindsDoGET
 	defer func() { solarWindsDoGET = origGET }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		callCount++
 		return nil, 0, errors.New("should not be called")
 	}
@@ -846,7 +847,7 @@ func TestSolarWindsSource_QueryLabelValues_HostnameFromEntities(t *testing.T) {
 	defer stubSWConfigs()()
 	origGET := solarWindsDoGET
 	defer func() { solarWindsDoGET = origGET }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		assert.Equal(t, swTestEntitiesP, path)
 		assert.Equal(t, "KubernetesPod", params["type"])
 		body := `{"entities":[{"name":"pod-a"},{"name":"pod-b"}]}`
@@ -867,7 +868,7 @@ func TestSolarWindsSource_QueryLabelValues_HostnameViaCanonicalAlias(t *testing.
 	defer stubSWConfigs()()
 	origGET := solarWindsDoGET
 	defer func() { solarWindsDoGET = origGET }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		body := `{"entities":[{"name":"pod-x"}]}`
 		return []byte(body), http.StatusOK, nil
 	}
@@ -887,7 +888,7 @@ func TestSolarWindsSource_QueryLabelValues_HostnameFallsBackWhenEntitiesEmpty(t 
 	defer func() { solarWindsDoGET = origGET }()
 
 	callPaths := []string{}
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		callPaths = append(callPaths, path)
 		if path == swTestEntitiesP {
 			return []byte(`{"entities":[]}`), http.StatusOK, nil
@@ -910,7 +911,7 @@ func TestSolarWindsSource_QueryLabelValues_HostnameFallsBackOnEntitiesError(t *t
 	defer stubSWConfigs()()
 	origGET := solarWindsDoGET
 	defer func() { solarWindsDoGET = origGET }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		if path == swTestEntitiesP {
 			return nil, 0, errors.New("API unavailable")
 		}
@@ -929,7 +930,7 @@ func TestSolarWindsSource_QueryLabelValues_ProgramFromEntitiesDeduped(t *testing
 	defer stubSWConfigs()()
 	origGET := solarWindsDoGET
 	defer func() { solarWindsDoGET = origGET }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		assert.Equal(t, "KubernetesContainer", params["type"])
 		// "nginx" appears twice — should be deduplicated
 		body := `{"entities":[{"name":"nginx"},{"name":"envoy"},{"name":"nginx"}]}`
@@ -947,7 +948,7 @@ func TestSolarWindsSource_QueryLabelValues_ProgramViaCanonicalAlias(t *testing.T
 	defer stubSWConfigs()()
 	origGET := solarWindsDoGET
 	defer func() { solarWindsDoGET = origGET }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		body := `{"entities":[{"name":"nginx"}]}`
 		return []byte(body), http.StatusOK, nil
 	}
@@ -964,7 +965,7 @@ func TestSolarWindsSource_QueryLabelValues_NamespaceFromEntities(t *testing.T) {
 	defer stubSWConfigs()()
 	origGET := solarWindsDoGET
 	defer func() { solarWindsDoGET = origGET }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		assert.Equal(t, swTestEntitiesP, path)
 		assert.Equal(t, "KubernetesNamespace", params["type"])
 		return []byte(`{"entities":[{"name":"demo"},{"name":"kube-system"}]}`), http.StatusOK, nil
@@ -983,7 +984,7 @@ func TestSolarWindsSource_QueryLabelValues_WorkloadFromEntities(t *testing.T) {
 	defer stubSWConfigs()()
 	origGET := solarWindsDoGET
 	defer func() { solarWindsDoGET = origGET }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		assert.Equal(t, swTestEntitiesP, path)
 		switch params["type"] {
 		case "KubernetesDeployment":
@@ -1013,7 +1014,7 @@ func TestSolarWindsSource_QueryLabelValues_NodeAndClusterFromEntities(t *testing
 	defer stubSWConfigs()()
 	origGET := solarWindsDoGET
 	defer func() { solarWindsDoGET = origGET }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		assert.Equal(t, swTestEntitiesP, path)
 		return []byte(`{"entities":[{"name":"` + params["type"] + `-1"}]}`), http.StatusOK, nil
 	}
@@ -1032,7 +1033,7 @@ func TestSolarWindsSource_QueryLabelValues_UnknownFieldUsesLogSampling(t *testin
 	defer stubSWConfigs()()
 	origGET := solarWindsDoGET
 	defer func() { solarWindsDoGET = origGET }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		assert.Equal(t, "/v1/logs", path)
 		assert.NotContains(t, params, "filter")
 		return []byte(`{"logs":[{"custom_field":"val1"},{"custom_field":"val2"}]}`), http.StatusOK, nil
@@ -1051,7 +1052,7 @@ func TestSolarWindsSource_QueryLabelValues_FallbackAppliesTimeRange(t *testing.T
 	defer func() { solarWindsDoGET = origGET }()
 
 	var capturedParams map[string]string
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		capturedParams = params
 		return []byte(`{"logs":[]}`), http.StatusOK, nil
 	}
@@ -1199,7 +1200,7 @@ func TestQueryLogGroup_WorkloadFilterUsesPrefix(t *testing.T) {
 	defer func() { solarWindsDoGET = origGET }()
 
 	var capturedFilter string
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		if path == "/v1/logs" {
 			capturedFilter = params["filter"]
 			return []byte(`{"logs":[]}`), http.StatusOK, nil

@@ -104,7 +104,7 @@ func (e *SpotRecommendationsExporter) FetchData(
 
 	query += " ORDER BY r.updated_at DESC"
 
-	rows, err := dbms.Db.Queryx(query, args...)
+	rows, err := queryExportRows(dbms, query, args...)
 	if err != nil {
 		ctx.GetLogger().Error("Failed to query recommendations", "error", err)
 		return nil, "", err

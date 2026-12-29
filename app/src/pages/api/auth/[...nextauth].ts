@@ -12,6 +12,7 @@ import Auth0Provider from 'next-auth/providers/auth0';
 import { Client } from 'ldapts';
 import axios from 'axios';
 import { isSessionRevoked, logRevokeFailed, revokeAllUserSessions } from '@lib/sessionRevocation';
+import { MAX_EMAIL_LENGTH, requireSignInEmail, throttleEmailSignIn } from '@lib/signInThrottle';
 
 import {
   updateUserAccountAccessed,
@@ -98,6 +99,11 @@ export interface NudgebeeSession extends Session {
   // @lib/sessionContext like the rest of the grant set. Never stored in the
   // token. Read by hasGrantOnAccount().
   boundGrants?: Record<string, string[]>;
+  // Integration-entry-bound grants per integration ({integrations id:
+  // ["<module>:<class>"]}), same shape as boundGrants but keyed by integration
+  // entry instead of account. Never stored in the token. Read by
+  // hasIntegrationScopedPermission().
+  integrationBoundGrants?: Record<string, string[]>;
   // License tier from services-server. Used by EE-bundle components to
   // self-gate at render time — needed when the EE bundle is present in
   // the monorepo build but the deployment is configured as a non-saas tier.
@@ -595,6 +601,7 @@ if (process.env.EMAIL_SERVER_HOST && (process.env.NEXTAUTH_MAGICLINK_CREDS_ENABL
   providers.push(
     EmailProvider({
       maxAge: 10 * 60,
+      normalizeIdentifier: requireSignInEmail,
       server: {
         host: process.env.EMAIL_SERVER_HOST,
         port: parseInt(process.env.EMAIL_SERVER_PORT ?? '465'),
@@ -846,6 +853,10 @@ if (process.env.NEXTAUTH_DUMMY_CREDS_ENABLED == 'true') {
         const emailPattern = new RegExp('[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+.[a-zA-Z]{2,4}$');
         if (!credentials?.username) {
           throw Error('Invalid Username');
+        }
+        // Checked first: the pattern is quadratic, and a JSON body can hold any type.
+        if (typeof credentials.username !== 'string' || credentials.username.length > MAX_EMAIL_LENGTH) {
+          throw Error('Invalid Email format');
         }
         if (!emailPattern.test(credentials?.username as string)) {
           throw Error('Invalid Email format');
@@ -1341,6 +1352,7 @@ async function applySessionAuthorization(nudgeBeeSession: NudgebeeSession, token
     nudgeBeeSession.permissions = [];
     nudgeBeeSession.customRolesEnabled = false;
     nudgeBeeSession.boundGrants = {};
+    nudgeBeeSession.integrationBoundGrants = {};
     if (userId && tenantId) {
       nudgeBeeSession.error = 'AuthorizationUnavailable';
     }
@@ -1361,6 +1373,7 @@ async function applySessionAuthorization(nudgeBeeSession: NudgebeeSession, token
   nudgeBeeSession.permissions = ctx.permissions;
   nudgeBeeSession.customRolesEnabled = ctx.customRolesEnabled;
   nudgeBeeSession.boundGrants = ctx.boundGrants;
+  nudgeBeeSession.integrationBoundGrants = ctx.integrationBoundGrants;
 }
 
 // Grant-set claims older sessions carry in the token. The grant set is resolved
@@ -1762,7 +1775,7 @@ export const authOptions: NextAuthOptions = {
   },
 };
 
-export default (req: NextApiRequest, res: NextApiResponse) => {
+export default async (req: NextApiRequest, res: NextApiResponse) => {
   // Protect magic link tokens from email security scanners (SafeLinks, Proofpoint, etc.)
   // Scanners first send HEAD, then follow up with GET using a spoofed browser user-agent.
   // The HEAD guard alone is insufficient — scanners consume the one-time token via GET
@@ -1807,6 +1820,12 @@ export default (req: NextApiRequest, res: NextApiResponse) => {
       return;
     }
   }
+  // Bound magic-link emails per client and per address before NextAuth writes
+  // a verification token or sends anything.
+  if (await throttleEmailSignIn(req, res)) {
+    return;
+  }
+
   // Audit events raised in the NextAuth callbacks read the client address from here.
   return runWithAuthRequest(req, () => NextAuth(req, res, authOptions));
 };

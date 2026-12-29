@@ -11,12 +11,14 @@ import (
 
 // fakeRelay records what the shim forwarded, standing in for relay-server.
 type relayCapture struct {
-	path   string
-	method string
-	secret string
-	acct   string
-	scope  string
-	body   string
+	path     string
+	method   string
+	secret   string
+	acct     string
+	scope    string
+	platform string
+	tenant   string
+	body     string
 }
 
 func fakeRelay(t *testing.T, cap *relayCapture) *httptest.Server {
@@ -31,6 +33,8 @@ func fakeRelay(t *testing.T, cap *relayCapture) *httptest.Server {
 		cap.secret = r.Header.Get("X-SECRET-KEY")
 		cap.acct = r.Header.Get("X-NB-ACCOUNT-ID")
 		cap.scope = r.Header.Get("X-Scope-OrgID")
+		cap.platform = r.Header.Get("X-NB-PLATFORM-CALLER")
+		cap.tenant = r.Header.Get("X-TENANT-ID")
 		cap.body = string(b)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[]}}`))
@@ -79,6 +83,9 @@ func TestShimPassthroughRoutesAllPathsToV2(t *testing.T) {
 			}
 			if cap.scope != "acct-1" {
 				t.Errorf("X-Scope-OrgID = %q; should be carried across, not dropped", cap.scope)
+			}
+			if cap.platform != "cost-server/opencost" || cap.tenant != "" {
+				t.Errorf("caller scope = platform %q tenant %q; want platform cost-server/opencost, no tenant", cap.platform, cap.tenant)
 			}
 		})
 	}

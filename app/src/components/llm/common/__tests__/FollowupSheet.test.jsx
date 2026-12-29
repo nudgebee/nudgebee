@@ -139,3 +139,88 @@ describe('FollowupSheet long question preview', () => {
     expect(screen.queryByText(/\*\*iteration-test\*\*/)).not.toBeInTheDocument();
   });
 });
+
+describe('FollowupSheet write review (#44555)', () => {
+  const approvalFollowup = (extra) => ({
+    response: {
+      ...baseFollowup.response,
+      message_config: JSON.stringify({
+        question: 'Tool(kubectl_execute) is trying to update cluster resources.\nCommand - kubectl scale deploy web --replicas=3',
+        followupType: 'tool_confirmation',
+        followupOptions: ['yes', 'no'],
+        toolName: 'kubectl_execute',
+        ...extra,
+      }),
+    },
+  });
+  const approveButton = () => screen.getByRole('button', { name: /^yes/i });
+
+  it('renders the card unchanged when the config carries no review', () => {
+    render(<FollowupSheet followup={approvalFollowup()} accountId='acct-1' conversationId='conv-1' />);
+
+    expect(screen.queryByTestId('followup-review')).not.toBeInTheDocument();
+    expect(screen.queryByText(/may be wrong/)).not.toBeInTheDocument();
+    expect(approveButton()).toHaveTextContent(/^yes$/);
+  });
+
+  it('shows the labelled assessment with what it affects and how to undo it', () => {
+    const review = {
+      impact: 'Scales web from 2 to 3 replicas.',
+      undo: 'kubectl scale deploy web --replicas=2',
+      reversible: 'yes',
+      prior_state_seen: true,
+    };
+    render(<FollowupSheet followup={approvalFollowup({ review })} accountId='acct-1' conversationId='conv-1' />);
+
+    const block = screen.getByTestId('followup-review');
+    expect(block).toHaveTextContent("Assistant's assessment — may be wrong");
+    expect(block).toHaveTextContent('Affects: Scales web from 2 to 3 replicas.');
+    expect(block).toHaveTextContent('Undo: kubectl scale deploy web --replicas=2');
+    expect(block).not.toHaveTextContent("Can't be undone");
+    expect(screen.queryByTestId('followup-review-prior-state')).not.toBeInTheDocument();
+  });
+
+  it('says the change cannot be undone when reversible is "no"', () => {
+    const review = { impact: 'Drops the orders table.', undo: '', reversible: 'no', prior_state_seen: true };
+    render(<FollowupSheet followup={approvalFollowup({ review })} accountId='acct-1' conversationId='conv-1' />);
+
+    expect(screen.getByTestId('followup-review-irreversible')).toHaveTextContent(/^Can't be undone$/);
+    expect(screen.getByTestId('followup-review')).not.toHaveTextContent('Undo:');
+  });
+
+  it('shows why a change cannot be undone as prose, not as a command', () => {
+    const review = {
+      impact: 'Drops the orders table.',
+      undo: 'The table and its rows are gone; no backup was seen.',
+      reversible: 'no',
+      prior_state_seen: true,
+    };
+    render(<FollowupSheet followup={approvalFollowup({ review })} accountId='acct-1' conversationId='conv-1' />);
+
+    const line = screen.getByTestId('followup-review-irreversible');
+    expect(line).toHaveTextContent("Can't be undone: The table and its rows are gone; no backup was seen.");
+    expect(line.querySelector('code')).toBeNull();
+  });
+
+  it('warns when the previous value was not checked', () => {
+    const review = { impact: 'Sets max_connections to 500.', undo: 'Set max_connections back.', reversible: 'unknown', prior_state_seen: false };
+    render(<FollowupSheet followup={approvalFollowup({ review })} accountId='acct-1' conversationId='conv-1' />);
+
+    const warning = screen.getByTestId('followup-review-prior-state');
+    expect(warning).toHaveTextContent('The previous value was not checked — confirm it before approving.');
+    expect(warning).toHaveAttribute('role', 'alert');
+  });
+
+  it('keeps the approve button out of danger styling when only the review mentions a delete', () => {
+    const review = {
+      impact: 'Will delete and recreate the pod; may terminate open connections.',
+      undo: 'kubectl delete pod web-1',
+      reversible: 'no',
+      prior_state_seen: true,
+    };
+    render(<FollowupSheet followup={approvalFollowup({ review })} accountId='acct-1' conversationId='conv-1' />);
+
+    expect(approveButton()).toHaveTextContent(/^yes$/);
+    expect(approveButton()).not.toHaveTextContent('continue');
+  });
+});

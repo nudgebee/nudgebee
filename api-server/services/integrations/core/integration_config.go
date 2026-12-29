@@ -152,7 +152,8 @@ func CreateIntegrationConfig(
 		return IntegrationDto{}, errors.New("integrations: integrationName is required")
 	}
 
-	if integrationConfigName == "" {
+	// A name of only spaces saves as a blank name nothing can reference (#42404).
+	if strings.TrimSpace(integrationConfigName) == "" {
 		return IntegrationDto{}, errors.New("integrations: integrationConfig.name is required")
 	}
 
@@ -291,6 +292,11 @@ func CreateIntegrationConfig(
 	}
 
 	integrationConfigValues = applySchemaDefaults(integration, integrationConfigValues, storedNames)
+
+	// The sealed forager datasource is rebuilt from the stored credentials on
+	// every save; a client cannot set it, and a UI that round-trips it must not
+	// fail the schema check below.
+	integrationConfigValues = dropServerOwnedConfig(integrationConfigValues)
 
 	// validate config field names against schema
 	// (index-based loop so the TrimSpace persists to the slice — downstream code
@@ -506,10 +512,43 @@ func CreateIntegrationConfig(
 		}
 	}
 
+	// A forager-auth integration in vm_agent mode is saved only when every
+	// linked account has the one forager its sealed credentials go to — even
+	// when the client asked to skip validation, since without it nothing can
+	// be sealed. The sealing view is the sent values over the stored ones, so
+	// an update that omits a secret it is not changing still seals it.
+	// v1 serves HTTP datasources through one forager per account (replicas of
+	// that forager are fine): a second proxy agent is refused while the account
+	// has any, so their credentials never split across two agents.
+	if intgerationType == "vm_agent" && integrationId == "" {
+		for _, accId := range accountIds {
+			if blockErr := refuseSecondForager(accId); blockErr != nil {
+				return IntegrationDto{}, blockErr
+			}
+		}
+	}
+
+	if refErr := refuseUnrestrictedSecretRef(intgerationType, integrationId, isUpdate, storedValues, integrationConfigValues, accountIds); refErr != nil {
+		return IntegrationDto{}, refErr
+	}
+
+	foragerSealed := IsForagerAuthType(intgerationType) && IsProxyIntegration(intgerationType, integrationConfigValues)
+	foragerSealValues := integrationConfigValues
+	if foragerSealed {
+		if isUpdate {
+			foragerSealValues = overlayOnStored(storedValues, integrationConfigValues)
+		}
+		for _, accId := range accountIds {
+			if _, gateErr := foragerForAccount(accId); gateErr != nil {
+				return IntegrationDto{}, gateErr
+			}
+		}
+	}
+
 	// For proxy integrations, test actual connectivity via the proxy agent before saving
 	if !skipValidation && IsProxyIntegration(intgerationType, integrationConfigValues) {
 		for _, accId := range accountIds {
-			dsConfig, buildErr := BuildSingleDatasourceConfig(intgerationType, integrationConfigValues)
+			dsConfig, buildErr := BuildTestDatasourceConfig(intgerationType, accId, foragerSealValues)
 			if buildErr != nil {
 				return IntegrationDto{}, fmt.Errorf("failed to build datasource config for testing: %w", buildErr)
 			}
@@ -622,6 +661,10 @@ func CreateIntegrationConfig(
 		if excludeId == "" {
 			excludeId = "00000000-0000-0000-0000-000000000000"
 		}
+		// Siblings in vm_agent mode are separate forager datasources, not the
+		// account's provider, so a non-proxy save of the same type must not
+		// take them over: without the account link the relay stops pushing
+		// them and the forager drops the datasource.
 		deleteQuery, deleteArgs, buildErr := sqlx.In(`
 			DELETE FROM integrations_cloud_accounts
 			WHERE integration_id IN (
@@ -630,6 +673,12 @@ func CreateIntegrationConfig(
 				  AND i.tenant_id = ?
 				  AND i.source = ?
 				  AND i.id::text != ?
+				  AND NOT EXISTS (
+					SELECT 1 FROM integration_config_values v
+					WHERE v.integration_id = i.id
+					  AND v.name = 'connection_mode'
+					  AND v.value = 'vm_agent'
+				  )
 			)
 			AND cloud_account_id IN (?)
 		`, intgerationType, ctx.GetSecurityContext().GetTenantId(), effectiveSource,
@@ -744,6 +793,22 @@ func CreateIntegrationConfig(
 	parameters := []string{DefaultLogProvider, DefaultMetricsProvider, DefaultTraceProvider, DefaultLLMProvider}
 	if !isUpdate && intgerationType == "mcp" {
 		integrationConfigValues = withMCPWriteByDefault(integrationConfigValues)
+	}
+
+	// Seal the forager datasource now that the integration id is known; the
+	// loop below stores it with the other values. Leaving vm_agent mode drops
+	// it, so nothing sealed outlives the mode it was made for.
+	if foragerSealed {
+		sealed, sealErr := sealForagerDatasource(intgerationType, configId, foragerSealValues, accountIds)
+		if sealErr != nil {
+			return IntegrationDto{}, sealErr
+		}
+		integrationConfigValues = append(integrationConfigValues, IntegrationConfigValue{Name: ForagerDatasourceConfigName, Value: sealed})
+	} else if isUpdate && IsForagerAuthType(intgerationType) {
+		if _, delErr := tx.Exec(`DELETE FROM integration_config_values WHERE integration_id = $1 AND name = $2`,
+			configId, ForagerDatasourceConfigName); delErr != nil {
+			return IntegrationDto{}, fmt.Errorf("failed to drop sealed forager datasource: %w", delErr)
+		}
 	}
 	// insert config values
 	for i, v := range integrationConfigValues {
@@ -931,6 +996,10 @@ func CreateIntegrationConfig(
 				}
 			}
 
+			if err = restrictDefaultAccounts(tx, integration.Name(), column, perAccountValues); err != nil {
+				return IntegrationDto{}, err
+			}
+
 			// Sorted, not map order: these row locks are held until COMMIT, so
 			// concurrent saves over overlapping accounts must take them in the
 			// same order or Postgres deadlocks one of them.
@@ -1085,8 +1154,15 @@ func CreateIntegrationConfig(
 		}
 	}
 
-	// Trigger proxy config push if this is, or just stopped being, a proxy integration
-	if wasProxy || IsProxyIntegration(intgerationType, integrationConfigValues) {
+	// Trigger proxy config push if this is, or just stopped being, a proxy integration.
+	// A forager-auth integration in vm_agent mode waits for the forager's ack
+	// and fails the save when the forager could not apply it, rather than
+	// reporting success for a datasource that is not serving.
+	if IsForagerAuthType(intgerationType) && IsProxyIntegration(intgerationType, integrationConfigValues) {
+		if applyErr := pushAndConfirm(configId, accountIds); applyErr != nil {
+			return IntegrationDto{}, applyErr
+		}
+	} else if wasProxy || IsProxyIntegration(intgerationType, integrationConfigValues) {
 		for _, accId := range accountIds {
 			TriggerProxyConfigPush(accId)
 		}
@@ -1095,7 +1171,7 @@ func CreateIntegrationConfig(
 	// The slice now holds plaintext secrets (typed ones, and kept ones resolved
 	// above) — never send those back.
 	return IntegrationDto{
-		Configs: redactSecretConfigValues(intgerationType, integrationConfigSchema, integrationConfigValues),
+		Configs: redactSecretConfigValues(intgerationType, integrationConfigSchema, dropServerOwnedConfig(integrationConfigValues)),
 		Name:    integrationConfigName,
 		Tags:    tags,
 		Schema:  integrationConfigSchema,
@@ -1601,6 +1677,11 @@ func DeleteGoogleChatSpaceBinding(spaceID string) (bool, error) {
 	if _, err = tx.Exec(`DELETE FROM integration_config_values WHERE integration_id = $1`, id); err != nil {
 		return false, err
 	}
+	// Same cleanup DeleteIntegrationConfig does — see its comment.
+	if _, err = tx.Exec(`DELETE FROM custom_role_assignments WHERE entity_type = $1 AND entity_id = $2`,
+		security.RBAC_ENTITY_TYPE_INTEGRATION, id); err != nil {
+		return false, err
+	}
 	if _, err = tx.Exec(`DELETE FROM integrations WHERE id = $1`, id); err != nil {
 		return false, err
 	}
@@ -1766,6 +1847,20 @@ func DeleteIntegrationConfig(
 		return err
 	}
 
+	// A custom-role binding scoped to this integration (entity_type='integration',
+	// entity_id=this row's id) outlives the row with no FK to catch it — entity_id
+	// is polymorphic (account id, now also integration id), so it can't carry one.
+	// Mirrors the cleanup account/service.go's accountRowDeletePlan does for a
+	// deleted cloud account's own entity_type='account' rows.
+	_, err = tx.Exec(`
+        DELETE FROM custom_role_assignments
+        WHERE entity_type = $1 AND entity_id = $2
+    `, security.RBAC_ENTITY_TYPE_INTEGRATION, integrationId)
+	if err != nil {
+		slog.Error("integrations: failed to delete scoped custom-role assignments", "error", err)
+		return err
+	}
+
 	// Delete proxy agent if this is the last vm_agent integration using it
 	if integrationType == "vm_agent" {
 		var accessKey string
@@ -1839,6 +1934,15 @@ func DeleteIntegrationConfig(
 					return execErr
 				}
 				if execErr := deleteToolApprovalRulesForIntegration(ctx, tx, tenantId, intID); execErr != nil {
+					return execErr
+				}
+				// Same reasoning as the main integration's cleanup below — this
+				// linked datasource is its own row with its own id, so a scoped
+				// grant could name it independently of the vm_agent integration.
+				if _, execErr := tx.Exec(`DELETE FROM custom_role_assignments WHERE entity_type = $1 AND entity_id = $2`,
+					security.RBAC_ENTITY_TYPE_INTEGRATION, intID); execErr != nil {
+					slog.Error("integrations: failed to delete scoped custom-role assignments for linked datasource",
+						"integration_id", intID, "error", execErr)
 					return execErr
 				}
 				if _, execErr := tx.Exec(`DELETE FROM integrations WHERE id = $1`, intID); execErr != nil {
@@ -1967,7 +2071,13 @@ func UpdateIntegrationConfigStatus(
 
 	// Find integration id. A name is unique per (tenant, source, type), so the
 	// agent's own row and a hand-added one can share type and name; the source
-	// says which of the two the caller means.
+	// says which of the two the caller means. Defaults to "user", as
+	// DeleteIntegrationConfig does, so this agrees with the authz check
+	// (GetIntegrationIdByConfig) that ran before this handler instead of
+	// independently picking an arbitrary row when source is empty.
+	if source == "" {
+		source = "user"
+	}
 	var integrationId, integrationSource string
 	err = tx.QueryRowx(`
         SELECT id, source
@@ -1975,7 +2085,7 @@ func UpdateIntegrationConfigStatus(
         WHERE tenant_id = $1
           AND lower(type) = lower($2)
           AND lower(name) = lower($3)
-          AND ($4 = '' OR source = $4)
+          AND lower(source) = lower($4)
     `, tenantId, integrationType, integrationConfigName, source).Scan(&integrationId, &integrationSource)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -2177,7 +2287,12 @@ func storedConfigValues(ctx *security.RequestContext, integrationId string) ([]I
 		return nil, fmt.Errorf("integrations: failed to load stored config values: %w", err)
 	}
 	for i := range stored {
-		stored[i].Value = storedValuePlaintext(stored[i].Value)
+		// These values are only compared and validated, never saved. An
+		// unreadable one keeps its raw value, so its row still counts as stored
+		// and no schema default is injected over it.
+		if plaintext, err := storedValuePlaintext(stored[i].Value, stored[i].IsEncrypted); err == nil {
+			stored[i].Value = plaintext
+		}
 		stored[i].IsEncrypted = false
 	}
 	return stored, nil
@@ -2388,7 +2503,7 @@ func TestIntegrationConnectionByConfig(
 
 	// For proxy integrations, test via relay proxy agent
 	if IsProxyIntegration(integrationType, configValues) {
-		dsConfig, buildErr := BuildSingleDatasourceConfig(integrationType, configValues)
+		dsConfig, buildErr := BuildTestDatasourceConfig(integrationType, accountID, configValues)
 		if buildErr != nil {
 			return nil, fmt.Errorf("failed to build datasource config: %w", buildErr)
 		}
@@ -2407,6 +2522,16 @@ func TestIntegrationConnectionByConfig(
 	}
 	if integrationID != "" {
 		configValues = append(configValues, IntegrationConfigValue{Name: IntegrationID, Value: integrationID})
+		// Like the save path, give ValidateConfig the edited row's name so it can exclude itself.
+		if !slices.ContainsFunc(configValues, func(v IntegrationConfigValue) bool { return v.Name == IntegrationConfigName }) {
+			name, err := integrationNameByID(ctx, integrationID)
+			if err != nil {
+				return nil, err
+			}
+			if name != "" {
+				configValues = append(configValues, IntegrationConfigValue{Name: IntegrationConfigName, Value: name})
+			}
+		}
 	}
 	validationErrors := integration.ValidateConfig(ctx.GetSecurityContext(), configValues, accountID)
 	if len(validationErrors) > 0 {
@@ -2599,7 +2724,7 @@ func testIntegrationConnection(ctx *security.RequestContext, integrationID, requ
 
 	// For proxy integrations, test via relay proxy agent
 	if IsProxyIntegration(integrationType, configValues) {
-		dsConfig, buildErr := BuildSingleDatasourceConfig(integrationType, configValues)
+		dsConfig, buildErr := BuildTestDatasourceConfig(integrationType, testAccountID, configValues)
 		if buildErr != nil {
 			return fmt.Errorf("failed to build datasource config: %w", buildErr)
 		}

@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -9,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -303,9 +305,27 @@ func TestEventFilterClauses(t *testing.T) {
 		"nb_status IN ('OPEN')",
 		"(source ILIKE '%datadog%' OR source ILIKE '%PagerDuty%')",
 		"fingerprint = 'abc'",
-		"(title ILIKE '%it''s a timeout%' OR description ILIKE '%it''s a timeout%')",
+		"(title ILIKE '%it''s a timeout%' OR description ILIKE '%it''s a timeout%' OR " +
+			"aggregation_key ILIKE '%it''s a timeout%' OR fingerprint ILIKE '%it''s a timeout%')",
 		"starts_at >= '2026-09-08T12:00:00Z'",
 	}, where)
+}
+
+// #44687: an empty list_events read reached the model as a bare [], which it
+// reported as "this alert never fired". It must keep the no-results message.
+func TestListEventsKeepsTheNoResultsMessage(t *testing.T) {
+	db, mock := mockMetastore(t)
+	defer func() { _ = db.Close() }()
+	expectToolQuery(mock, "SELECT").WillReturnRows(sqlmock.NewRows([]string{"id", "title"}))
+
+	resp, err := (ListEventsTool{}).Call(core.NbToolContext{
+		AccountId: "550e8400-e29b-41d4-a716-446655440000",
+		Ctx:       security.NewRequestContext(context.Background(), nil, nil, nil, nil),
+	}, core.NBToolCallRequest{Arguments: map[string]any{"text": "QA44040LinkDown"}})
+
+	require.NoError(t, err)
+	assert.Contains(t, resp.Data, "No results found")
+	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestEventFilterClausesRejectsLongText(t *testing.T) {

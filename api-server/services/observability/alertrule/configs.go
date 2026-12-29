@@ -141,6 +141,7 @@ func getDatadogConfigs(sc *security.RequestContext, accountId string) (string, s
 	}
 
 	var apiKey, appKey, site string
+	viaForager := false
 	for _, c := range configs {
 		value, err := decryptConfigValue(c)
 		if err != nil {
@@ -153,7 +154,13 @@ func getDatadogConfigs(sc *security.RequestContext, accountId string) (string, s
 			appKey = value
 		case "site":
 			site = value
+		case "connection_mode":
+			viaForager = strings.TrimSpace(value) == "vm_agent"
 		}
+	}
+	if viaForager {
+		// Monitor reads and writes would dial Datadog from this process.
+		return "", "", "", fmt.Errorf("datadog alert rules are not available through the proxy agent yet")
 	}
 
 	if site == "" {
@@ -171,6 +178,7 @@ func getNewRelicConfigs(sc *security.RequestContext, accountId string) (string, 
 	}
 
 	var apiKey, nrAccountId, region string
+	viaForager := false
 	for _, c := range configs {
 		value, err := decryptConfigValue(c)
 		if err != nil {
@@ -183,7 +191,13 @@ func getNewRelicConfigs(sc *security.RequestContext, accountId string) (string, 
 			nrAccountId = value
 		case "region":
 			region = value
+		case "connection_mode":
+			viaForager = strings.TrimSpace(value) == "vm_agent"
 		}
+	}
+	if viaForager {
+		// Alert-policy calls would dial NerdGraph from this process.
+		return "", "", "", fmt.Errorf("new relic alert rules are not available through the proxy agent yet")
 	}
 
 	return apiKey, nrAccountId, region, nil
@@ -205,6 +219,7 @@ func getDynatraceConfigs(sc *security.RequestContext, accountId string) (string,
 	}
 
 	var apiToken, baseURL string
+	viaForager := false
 	for _, c := range configs {
 		value, err := decryptConfigValue(c)
 		if err != nil {
@@ -215,7 +230,13 @@ func getDynatraceConfigs(sc *security.RequestContext, accountId string) (string,
 			apiToken = value
 		case "base_url":
 			baseURL = value
+		case "connection_mode":
+			viaForager = strings.TrimSpace(value) == "vm_agent"
 		}
+	}
+	if viaForager {
+		// Settings API calls would dial Dynatrace from this process.
+		return "", "", fmt.Errorf("dynatrace alert rules are not available through the proxy agent yet")
 	}
 
 	return apiToken, baseURL, nil
@@ -235,6 +256,7 @@ func getSplunkO11yConfigs(sc *security.RequestContext, accountId string) (splunk
 	}
 
 	var realm, accessToken string
+	viaForager := false
 	for _, c := range configs {
 		value, err := decryptConfigValue(c)
 		if err != nil {
@@ -245,7 +267,13 @@ func getSplunkO11yConfigs(sc *security.RequestContext, accountId string) (splunk
 			realm = value
 		case "access_token":
 			accessToken = value
+		case "connection_mode":
+			viaForager = strings.TrimSpace(value) == "vm_agent"
 		}
+	}
+	if viaForager {
+		// Detector API calls would dial Splunk Observability Cloud from this process.
+		return splunkO11yConfig{}, fmt.Errorf("splunk observability cloud alert rules are not available through the proxy agent yet")
 	}
 
 	return splunkO11yConfig{Realm: realm, AccessToken: accessToken}, nil
@@ -365,6 +393,7 @@ func getElasticsearchConfigs(sc *security.RequestContext, accountId string) (*el
 	}
 
 	cfg := &elasticsearchConfig{AuthType: "basic"}
+	viaForager := false
 	for _, c := range configs {
 		value, err := decryptConfigValue(c)
 		if err != nil {
@@ -392,7 +421,13 @@ func getElasticsearchConfigs(sc *security.RequestContext, accountId string) (*el
 			cfg.KibanaUrl = value
 		case "es_tls_skip_verify":
 			cfg.TlsSkipVerify = strings.EqualFold(strings.TrimSpace(value), "true")
+		case "connection_mode":
+			viaForager = strings.TrimSpace(value) == "vm_agent"
 		}
+	}
+	if viaForager {
+		// Watcher and Kibana calls would dial the cluster from this process.
+		return nil, fmt.Errorf("elasticsearch alert rules are not available through the proxy agent yet")
 	}
 
 	// An API key is a complete credential on its own, so username/password are
@@ -458,11 +493,12 @@ func getSignozCredentials(sc *security.RequestContext, accountId string) (signoz
 	return creds, nil
 }
 
-// listSignozWebhookTokens returns the tokens of the account's enabled SigNoz
-// webhook integrations. A SigNoz notification channel belongs to this account
-// only when its URL carries one of them: the token, not the path, is what the
-// webhook receiver resolves the account from.
-func listSignozWebhookTokens(sc *security.RequestContext, accountId string) ([]string, error) {
+// listWebhookTokens returns the tokens of the account's enabled webhook
+// integrations of integrationType (signoz_webhook, splunk_observability_webhook).
+// A provider-side notification channel belongs to this account only when its URL
+// carries one of them: the token, not the path, is what the webhook receiver
+// resolves the account from.
+func listWebhookTokens(sc *security.RequestContext, accountId, integrationType string) ([]string, error) {
 	dbms, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get database manager: %w", err)
@@ -473,11 +509,11 @@ func listSignozWebhookTokens(sc *security.RequestContext, accountId string) ([]s
 		FROM integrations i
 		JOIN integrations_cloud_accounts ica ON ica.integration_id = i.id
 		JOIN integration_config_values icv ON icv.integration_id = i.id AND icv.name = 'token'
-		WHERE i.type = 'signoz_webhook' AND i.status = 'enabled'
+		WHERE i.type = $3 AND i.status = 'enabled'
 		  AND i.tenant_id = $1 AND ica.cloud_account_id = $2 AND icv.value <> ''`,
-		sc.GetSecurityContext().GetTenantId(), accountId)
+		sc.GetSecurityContext().GetTenantId(), accountId, integrationType)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list signoz webhook integrations: %w", err)
+		return nil, fmt.Errorf("failed to list %s integrations: %w", integrationType, err)
 	}
 	return tokens, nil
 }
@@ -524,6 +560,11 @@ func getChronosphereConfigs(sc *security.RequestContext, accountId string) (stri
 			return "", "", fmt.Errorf("failed to decrypt chronosphere config %s: %w", c.Name, err)
 		}
 		switch c.Name {
+		case "connection_mode":
+			if strings.TrimSpace(value) == "vm_agent" {
+				// Monitors are written from this process, not through the proxy agent.
+				return "", "", fmt.Errorf("chronosphere alert rules are not available through the proxy agent yet")
+			}
 		case "chronosphere_url":
 			chronoUrl = value
 		case "chronosphere_token":
@@ -630,6 +671,11 @@ func getCubeAPMConfigs(sc *security.RequestContext, accountId string) (cubeAPMCo
 			return cubeAPMConn{}, fmt.Errorf("failed to decrypt cubeapm config %s: %w", c.Name, err)
 		}
 		switch c.Name {
+		case "connection_mode":
+			if strings.TrimSpace(value) == "vm_agent" {
+				// The admin API is a second host the proxy agent does not reach.
+				return cubeAPMConn{}, fmt.Errorf("cubeapm alert rules are not available through the proxy agent yet")
+			}
 		case "cubeapm_url":
 			conn.QueryURL = normalizeCubeAPMBaseURL(value, cubeAPMQueryPort)
 		case "cubeapm_admin_url":
@@ -741,6 +787,11 @@ func getSolarWindsConfigs(sc *security.RequestContext, accountId string) (solarW
 			return solarWindsConn{}, fmt.Errorf("failed to decrypt solarwinds config %s: %w", c.Name, err)
 		}
 		switch c.Name {
+		case "connection_mode":
+			if strings.TrimSpace(value) == "vm_agent" {
+				// The GraphQL alert API is called from this process, not through the proxy agent.
+				return solarWindsConn{}, fmt.Errorf("solarwinds alert rules are not available through the proxy agent yet")
+			}
 		case "api_token":
 			conn.APIToken = strings.TrimSpace(value)
 		case "data_center":

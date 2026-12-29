@@ -27,7 +27,7 @@ func TestRemediationAlertPlanMode(t *testing.T) {
 	read := tools.ToolExecuteKubectlCommand
 	base := []string{"remediation_generate", "remediation_execute"}
 	planTools := []string{read, "get_remediation_plan", "propose_fix", "run_step"}
-	checkTools := []string{read, "get_remediation_plan", "propose_fix", "schedule_recheck", "prometheus_execute", "get_event_by_id", "get_event_rules"}
+	checkTools := []string{read, "get_remediation_plan", "propose_fix", "schedule_recheck", "record_verdict", "prometheus_execute", "get_event_by_id", "get_event_rules"}
 
 	assert.ElementsMatch(t, append(base, planTools...), toolNames(agent.GetSupportedTools(ctx)), "listed explicitly")
 	assert.ElementsMatch(t, append(base, checkTools...), toolNames(agent.GetSupportedTools(check)), "the check's in a read-only run")
@@ -152,7 +152,7 @@ func (alertToolStandIn) Call(toolcore.NbToolContext, toolcore.NBToolCallRequest)
 }
 
 func init() {
-	for _, name := range []string{toolcore.ToolGetRemediationPlan, toolcore.ToolProposeFix, toolcore.ToolRunStep, toolcore.ToolScheduleRecheck} {
+	for _, name := range []string{toolcore.ToolGetRemediationPlan, toolcore.ToolProposeFix, toolcore.ToolRunStep, toolcore.ToolScheduleRecheck, toolcore.ToolRecordVerdict} {
 		toolcore.RegisterNBToolFactory(name, func(string) (toolcore.NBTool, error) { return alertToolStandIn{name: name}, nil })
 	}
 }

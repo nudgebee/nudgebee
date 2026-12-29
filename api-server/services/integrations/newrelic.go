@@ -31,6 +31,75 @@ const (
 
 func init() {
 	core.RegisterIntegration(NewRelic{})
+	// NerdGraph's API-Key header is a fixed custom header the proxy agent can
+	// apply. The agent's probe is a GET and NerdGraph is POST, so the probe is
+	// REST API v2 on the same host: it takes the same User API key in the same
+	// header and answers 401 to a bad one.
+	core.RegisterForagerAuthType(IntegrationNewRelic, core.ForagerAuthEntry{
+		BaseURL: func(values map[string]string) (string, error) {
+			return newRelicBaseURL(values[NewRelicConfigRegion]), nil
+		},
+		BaseURLKeys: []string{NewRelicConfigRegion},
+		AuthTypes: map[string]core.ForagerAuth{
+			"": {Type: "custom_header", Header: newRelicAPIKeyHeader, TokenKey: NewRelicConfigApiKey},
+		},
+		Probe: &core.ForagerProbe{Path: "/v2/applications.json"},
+	})
+}
+
+// newRelicAPIKeyHeader carries the User API key on every NerdGraph call.
+const newRelicAPIKeyHeader = "API-Key"
+
+// newRelicBaseURL is the NerdGraph base URL of a region; runtime requests and
+// the proxy agent's datasource are both built from it.
+func newRelicBaseURL(region string) string {
+	return "https://" + GetNewRelicEndpoint(region)
+}
+
+// NewRelicConfig is an account's New Relic connection.
+type NewRelicConfig struct {
+	APIKey    string
+	AccountID string
+	Region    string
+
+	// ViaForager records connection_mode=vm_agent: NerdGraph is reached
+	// through the account's proxy agent, which applies the API key. Transport
+	// is that path; without one the config refuses to connect.
+	ViaForager bool
+	Transport  http.RoundTripper
+}
+
+// GraphQLURL is the NerdGraph endpoint of the config's region.
+func (c NewRelicConfig) GraphQLURL() string {
+	return newRelicBaseURL(c.Region) + "/graphql"
+}
+
+// HTTPOptions are the client options every NerdGraph request uses.
+func (c NewRelicConfig) HTTPOptions() ([]common.HttpOption, error) {
+	return foragerHTTPOptions(c.ViaForager, c.Transport, false)
+}
+
+// Headers are the headers every NerdGraph request sends. Through the proxy
+// agent no API key is added: the agent applies its own.
+func (c NewRelicConfig) Headers() map[string]string {
+	h := map[string]string{"Content-Type": "application/json"}
+	if !c.ViaForager {
+		h[newRelicAPIKeyHeader] = c.APIKey
+	}
+	return h
+}
+
+// newRelicGraphQLPost posts one NerdGraph query and returns the response,
+// which the caller closes.
+func newRelicGraphQLPost(cfg NewRelicConfig, query string) (*http.Response, error) {
+	clientOpts, err := cfg.HTTPOptions()
+	if err != nil {
+		return nil, err
+	}
+	return common.HttpPost(cfg.GraphQLURL(), append([]common.HttpOption{
+		common.HttpWithHeaders(cfg.Headers()),
+		common.HttpWithJsonBody(map[string]string{"query": query}),
+	}, clientOpts...)...)
 }
 
 type NewRelic struct{}
@@ -91,6 +160,7 @@ func (m NewRelic) ConfigSchema() core.IntegrationSchema {
 				Default:     NewRelicKGSourceNRQL,
 				Priority:    25,
 			},
+			ConnectionModeKey: connectionModeProperty("New Relic"),
 			core.DefaultLogProvider: {
 				Type:             core.ToolSchemaTypeBoolean,
 				Description:      "Make New Relic default Log Provider",
@@ -132,7 +202,7 @@ func (m *NewRelic) ValidateNewRelicConfig(apiKey, nrAccountId, region string) er
 
 	// Test the API key by executing a simple NRQL query
 	testQuery := "SELECT count(*) FROM Transaction SINCE 1 minute ago"
-	_, err := ExecuteNRQL(apiKey, nrAccountId, region, testQuery)
+	_, err := ExecuteNRQL(NewRelicConfig{APIKey: apiKey, AccountID: nrAccountId, Region: region}, testQuery)
 	if err != nil {
 		return fmt.Errorf("failed to validate New Relic credentials: %w", err)
 	}
@@ -163,45 +233,77 @@ func (m NewRelic) ValidateConfig(securityContext *security.SecurityContext, inte
 		}
 	}
 
+	if IsViaForager(integrationConfig) {
+		// Through the proxy agent the save path's agent-side test checks
+		// NerdGraph; this process must not dial it. Shape checks only.
+		return validateNewRelicShape(apiKey, nrAccountId, region)
+	}
+
 	if err := m.ValidateNewRelicConfig(apiKey, nrAccountId, region); err != nil {
 		validationErrors = []error{fmt.Errorf("new relic config validation failed: %w", err)}
 	}
 	return validationErrors
 }
 
-// GetNewRelicConfigs retrieves and decrypts New Relic configuration for an account
-func GetNewRelicConfigs(sc *security.RequestContext, accountId string) (string, string, string, error) {
-	apiKey := ""
-	nrAccountId := ""
-	region := NewRelicRegionUS
+// validateNewRelicShape checks the values the proxy agent's datasource is
+// built from, without dialling New Relic.
+func validateNewRelicShape(apiKey, nrAccountId, region string) []error {
+	var errs []error
+	if apiKey == "" {
+		errs = append(errs, errors.New("new relic config validation failed: api key must not be empty"))
+	}
+	if _, err := strconv.ParseInt(nrAccountId, 10, 64); err != nil {
+		errs = append(errs, errors.New("new relic config validation failed: account ID must be numeric"))
+	}
+	if region != "" && region != NewRelicRegionUS && region != NewRelicRegionEU {
+		errs = append(errs, fmt.Errorf("new relic config validation failed: invalid region: %s, must be 'us' or 'eu'", region))
+	}
+	return errs
+}
+
+// GetNewRelicConfigs retrieves and decrypts New Relic configuration for an
+// account. Through the proxy agent the config carries the agent's transport.
+func GetNewRelicConfigs(sc *security.RequestContext, accountId string) (NewRelicConfig, error) {
+	cfg := NewRelicConfig{Region: NewRelicRegionUS}
 
 	newRelicIntegrations, err := core.ListIntegrationConfigs(sc, accountId, IntegrationNewRelic)
 	if err != nil {
-		return apiKey, nrAccountId, region, fmt.Errorf("failed to list New Relic integration configs: %w", err)
+		return cfg, fmt.Errorf("failed to list New Relic integration configs: %w", err)
 	}
 	if len(newRelicIntegrations) == 0 {
-		return apiKey, nrAccountId, region, fmt.Errorf("new Relic integration not found for account: %s", accountId)
+		return cfg, fmt.Errorf("new Relic integration not found for account: %s", accountId)
 	}
 	newRelicIntegration := newRelicIntegrations[0]
-	for _, config := range newRelicIntegration.Configs {
+	cfg, err = newRelicConfigFromValues(newRelicIntegration.Configs)
+	if err != nil || !cfg.ViaForager {
+		return cfg, err
+	}
+	if cfg.Transport, err = ForagerTransportFor("newrelic", newRelicIntegration.Id, newRelicIntegration.Configs, accountId, newRelicBaseURL(cfg.Region)); err != nil {
+		return NewRelicConfig{Region: NewRelicRegionUS}, err
+	}
+	return cfg, nil
+}
+
+func newRelicConfigFromValues(values []core.IntegrationConfigValue) (NewRelicConfig, error) {
+	cfg := NewRelicConfig{Region: NewRelicRegionUS, ViaForager: IsViaForager(values)}
+	for _, config := range values {
 		switch config.Name {
 		case NewRelicConfigApiKey:
-			apiKey = config.Value
+			cfg.APIKey = config.Value
 			if config.IsEncrypted {
 				var err error
-				apiKey, err = common.Decrypt(config.Value)
+				cfg.APIKey, err = common.Decrypt(config.Value)
 				if err != nil {
-					return apiKey, nrAccountId, region, fmt.Errorf("failed to decrypt New Relic API key: %w", err)
+					return NewRelicConfig{Region: NewRelicRegionUS}, fmt.Errorf("failed to decrypt New Relic API key: %w", err)
 				}
 			}
 		case NewRelicConfigAccountId:
-			nrAccountId = config.Value
+			cfg.AccountID = config.Value
 		case NewRelicConfigRegion:
-			region = config.Value
+			cfg.Region = config.Value
 		}
 	}
-
-	return apiKey, nrAccountId, region, nil
+	return cfg, nil
 }
 
 // GetNewRelicKGSource returns the configured kg_source ("nrql" | "nerdgraph"),
@@ -303,23 +405,11 @@ type NerdGraphIssueResponse struct {
 }
 
 // ExecuteNRQL executes an NRQL query against New Relic's GraphQL API
-func ExecuteNRQL(apiKey, nrAccountId, region, query string) ([]map[string]any, error) {
-	endpoint := GetNewRelicEndpoint(region)
-	url := fmt.Sprintf("https://%s/graphql", endpoint)
-
+func ExecuteNRQL(cfg NewRelicConfig, query string) ([]map[string]any, error) {
 	// Build GraphQL query
-	graphqlQuery := buildNRQLGraphQL(nrAccountId, query)
+	graphqlQuery := buildNRQLGraphQL(cfg.AccountID, query)
 
-	requestBody := map[string]string{
-		"query": graphqlQuery,
-	}
-
-	headers := map[string]string{
-		"Content-Type": "application/json",
-		"API-Key":      apiKey,
-	}
-
-	resp, err := common.HttpPost(url, common.HttpWithHeaders(headers), common.HttpWithJsonBody(requestBody))
+	resp, err := newRelicGraphQLPost(cfg, graphqlQuery)
 	if err != nil {
 		return nil, fmt.Errorf("failed to make request to New Relic GraphQL API: %w", err)
 	}
@@ -376,7 +466,7 @@ type NewRelicMetricPoint struct {
 }
 
 // getNewRelicMetrics fetches APM metrics (throughput, response time, error rate) from New Relic
-func getNewRelicMetrics(sc *security.RequestContext, apiKey, nrAccountId, region, serviceName string, fromTs, toTs int64) ([]NewRelicMetricPoint, event.EventEvidence, error) {
+func getNewRelicMetrics(sc *security.RequestContext, cfg NewRelicConfig, serviceName string, fromTs, toTs int64) ([]NewRelicMetricPoint, event.EventEvidence, error) {
 	escapedName := strings.ReplaceAll(serviceName, "'", "''")
 	nrqlQuery := fmt.Sprintf(
 		"SELECT rate(count(apm.service.transaction.duration), 1 minute) AS throughput,"+
@@ -386,7 +476,7 @@ func getNewRelicMetrics(sc *security.RequestContext, apiKey, nrAccountId, region
 		escapedName, fromTs, toTs,
 	)
 
-	results, err := ExecuteNRQL(apiKey, nrAccountId, region, nrqlQuery)
+	results, err := ExecuteNRQL(cfg, nrqlQuery)
 	if err != nil {
 		return nil, event.EventEvidence{}, fmt.Errorf("failed to fetch New Relic metrics: %w", err)
 	}
@@ -479,7 +569,7 @@ type NewRelicIncident struct {
 }
 
 // getNewRelicLogs fetches logs from New Relic using NRQL
-func getNewRelicLogs(sc *security.RequestContext, apiKey, nrAccountId, region, query string, fromTs, toTs int64) ([]NewRelicLog, event.EventEvidence, error) {
+func getNewRelicLogs(sc *security.RequestContext, cfg NewRelicConfig, query string, fromTs, toTs int64) ([]NewRelicLog, event.EventEvidence, error) {
 	// Build NRQL query for logs.
 	// Exclude eBPF entity-metadata records (recordType = 'eBPF-Entity-Metadata') which are
 	// infrastructure metadata with no message/severity content, and filter to rows that
@@ -492,7 +582,7 @@ func getNewRelicLogs(sc *security.RequestContext, apiKey, nrAccountId, region, q
 		)
 	}
 
-	results, err := ExecuteNRQL(apiKey, nrAccountId, region, nrqlQuery)
+	results, err := ExecuteNRQL(cfg, nrqlQuery)
 	if err != nil {
 		return nil, event.EventEvidence{}, fmt.Errorf("failed to fetch New Relic logs: %w", err)
 	}
@@ -589,14 +679,14 @@ func getNewRelicLogs(sc *security.RequestContext, apiKey, nrAccountId, region, q
 }
 
 // getNewRelicTraces fetches traces/spans from New Relic using NRQL
-func getNewRelicTraces(sc *security.RequestContext, apiKey, nrAccountId, region, query string, fromTs, toTs int64) ([]NewRelicSpan, event.EventEvidence, error) {
+func getNewRelicTraces(sc *security.RequestContext, cfg NewRelicConfig, query string, fromTs, toTs int64) ([]NewRelicSpan, event.EventEvidence, error) {
 	// Build NRQL query for spans
 	nrqlQuery := query
 	if !strings.Contains(strings.ToUpper(query), "FROM SPAN") {
 		nrqlQuery = fmt.Sprintf("SELECT * FROM Span WHERE %s SINCE %d UNTIL %d LIMIT 1000", query, fromTs, toTs)
 	}
 
-	results, err := ExecuteNRQL(apiKey, nrAccountId, region, nrqlQuery)
+	results, err := ExecuteNRQL(cfg, nrqlQuery)
 	if err != nil {
 		return nil, event.EventEvidence{}, fmt.Errorf("failed to fetch New Relic traces: %w", err)
 	}
@@ -667,11 +757,11 @@ func getNewRelicTraces(sc *security.RequestContext, apiKey, nrAccountId, region,
 // getNewRelicIncidents fetches incidents/alerts from New Relic using NRQL
 //
 //nolint:unused
-func getNewRelicIncidents(sc *security.RequestContext, apiKey, nrAccountId, region string, fromTs, toTs int64) ([]NewRelicIncident, event.EventEvidence, error) {
+func getNewRelicIncidents(sc *security.RequestContext, cfg NewRelicConfig, fromTs, toTs int64) ([]NewRelicIncident, event.EventEvidence, error) {
 	// Query NrAiIncident for incidents
 	nrqlQuery := fmt.Sprintf("SELECT * FROM NrAiIncident SINCE %d UNTIL %d LIMIT 100", fromTs, toTs)
 
-	results, err := ExecuteNRQL(apiKey, nrAccountId, region, nrqlQuery)
+	results, err := ExecuteNRQL(cfg, nrqlQuery)
 	if err != nil {
 		return nil, event.EventEvidence{}, fmt.Errorf("failed to fetch New Relic incidents: %w", err)
 	}
@@ -745,7 +835,7 @@ func getNewRelicIncidents(sc *security.RequestContext, apiKey, nrAccountId, regi
 }
 
 // getNewRelicEntityDetails fetches entity details using entity GUID
-func getNewRelicEntityDetails(apiKey, nrAccountId, region, entityGuid string) (map[string]any, error) {
+func getNewRelicEntityDetails(cfg NewRelicConfig, entityGuid string) (map[string]any, error) {
 	graphqlQuery := fmt.Sprintf(`{
 		actor {
 			entity(guid: "%s") {
@@ -775,19 +865,7 @@ func getNewRelicEntityDetails(apiKey, nrAccountId, region, entityGuid string) (m
 		}
 	}`, entityGuid)
 
-	endpoint := GetNewRelicEndpoint(region)
-	url := fmt.Sprintf("https://%s/graphql", endpoint)
-
-	requestBody := map[string]string{
-		"query": graphqlQuery,
-	}
-
-	headers := map[string]string{
-		"Content-Type": "application/json",
-		"API-Key":      apiKey,
-	}
-
-	resp, err := common.HttpPost(url, common.HttpWithHeaders(headers), common.HttpWithJsonBody(requestBody))
+	resp, err := newRelicGraphQLPost(cfg, graphqlQuery)
 	if err != nil {
 		return nil, fmt.Errorf("failed to make request to New Relic GraphQL API: %w", err)
 	}
@@ -813,14 +891,12 @@ func getNewRelicEntityDetails(apiKey, nrAccountId, region, entityGuid string) (m
 // getNewRelicIssueDetails fetches issue details from NewRelic NerdGraph API.
 // If createdAt (epoch ms) is provided, the time window starts from that timestamp;
 // otherwise it defaults to 7 days ago.
-func getNewRelicIssueDetails(apiKey, nrAccountId, region, issueId string, createdAt *int64) (*NewRelicNrAiIssue, error) {
+func getNewRelicIssueDetails(cfg NewRelicConfig, issueId string, createdAt *int64) (*NewRelicNrAiIssue, error) {
+	nrAccountId := cfg.AccountID
 	// Validate nrAccountId is numeric to prevent GraphQL injection
 	if _, err := strconv.ParseInt(nrAccountId, 10, 64); err != nil {
 		return nil, fmt.Errorf("invalid New Relic account ID: %s", nrAccountId)
 	}
-
-	endpoint := GetNewRelicEndpoint(region)
-	url := fmt.Sprintf("https://%s/graphql", endpoint)
 
 	// Build GraphQL query for aiIssues.issues
 	// Use filter.ids to query directly and a timeWindow (required by the API —
@@ -866,16 +942,7 @@ func getNewRelicIssueDetails(apiKey, nrAccountId, region, issueId string, create
 		}
 	}`, nrAccountId, issueId, startTime, endTime)
 
-	requestBody := map[string]string{
-		"query": graphqlQuery,
-	}
-
-	headers := map[string]string{
-		"Content-Type": "application/json",
-		"API-Key":      apiKey,
-	}
-
-	resp, err := common.HttpPost(url, common.HttpWithHeaders(headers), common.HttpWithJsonBody(requestBody))
+	resp, err := newRelicGraphQLPost(cfg, graphqlQuery)
 	if err != nil {
 		return nil, fmt.Errorf("failed to make request to New Relic NerdGraph API: %w", err)
 	}

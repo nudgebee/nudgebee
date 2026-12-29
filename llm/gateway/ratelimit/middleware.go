@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"nudgebee/llm-gateway/auth"
+	"nudgebee/llm-gateway/common"
 
 	"github.com/gin-gonic/gin"
 )
@@ -36,8 +37,8 @@ func Middleware(l *Limiter) gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 				"error": gin.H{
 					"type": "rate_limit_exceeded",
-					"message": fmt.Sprintf("%s limit exceeded for %s (%s window); resets at %s UTC",
-						ex.Metric, ex.Scope, ex.Period, reset.Format("2006-01-02 15:04")),
+					"message": fmt.Sprintf("%s limit exceeded for %s (%s window); resets at %s",
+						ex.Metric, ex.Scope, ex.Period, common.PresentationTime(reset)),
 				},
 			})
 			return

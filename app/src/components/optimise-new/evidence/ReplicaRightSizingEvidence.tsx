@@ -6,6 +6,7 @@ import BarChartIcon from '@mui/icons-material/BarChart';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import BoltIcon from '@mui/icons-material/Bolt';
 import { safeParseJSON } from '@components/optimise-new/utils';
+import { parseDateValue } from '@shared/format/Datetime';
 
 interface ReplicaRightSizingEvidenceProps {
   recommendation: any;
@@ -127,7 +128,7 @@ const ReplicaRightSizingEvidence = ({ recommendation, estimatedSavings }: Replic
               {allocatedSeries.slice(-10).map((item: any, idx: number) => {
                 const recItem = recommendedSeries[recommendedSeries.length - Math.min(10, allocatedSeries.length) + idx];
                 const time = item.timestamp
-                  ? new Date(item.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+                  ? parseDateValue(item.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
                   : `—`;
                 return (
                   <Box key={item.timestamp || `ts-${idx}`} sx={{ display: 'contents' }}>

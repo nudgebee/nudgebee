@@ -86,9 +86,9 @@ func TestSplitSkillFileName(t *testing.T) {
 // folder resolve through the candidate to the skill's name.
 func TestResolveSkillCandidatePath(t *testing.T) {
 	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: "acct-cand", ConversationId: "conv-cand", MessageId: "msg-cand"}
-	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId,
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId,
 		knowledge.KnowledgeCandidate{ID: "knowledge:abc123", Title: "adaptive-metrics", KBID: "kb-1"}))
-	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId,
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId,
 		knowledge.KnowledgeCandidate{ID: "knowledge:doc999", Title: "Confluence page"}))
 
 	assert.Equal(t, "adaptive-metrics/references/api.md", resolveSkillCandidatePath(ctx, "knowledge:abc123/references/api.md"))

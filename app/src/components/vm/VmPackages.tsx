@@ -6,8 +6,10 @@ import SearchInput from '@ui/SearchInput';
 import FilterDropdown from '@ui/FilterDropdown';
 import Datetime from '@shared/format/Datetime';
 import DownloadButton from '@shared/buttons/DownloadButton';
+import Link from '@ui/Link';
 import { usePagination } from '@hooks/usePagination';
 import apiVm, { VmPackage } from '@api1/vm';
+import { vulnerablePackageName } from '@api1/vm/packageName';
 import { CellText, joinVmNames, useLatestRequest } from './common';
 import { ds } from '@utils/colors';
 
@@ -121,11 +123,30 @@ const VmPackages = ({ accountId, cloudResourceId, embedded = false, vmNames = NO
     setPage(0);
   };
 
+  // The package name opens the Vulnerabilities tab filtered to it — "is this
+  // package vulnerable?" in one click. Scoped to one VM (an expanded inventory
+  // row, or the VM filter) the link keeps that VM; otherwise it asks across the
+  // fleet, which is what one row here spans.
+  const vulnerabilitiesHref = useCallback(
+    (pkg: VmPackage) => {
+      const query = new URLSearchParams({ accountId, packageName: vulnerablePackageName(pkg) });
+      if (resourceId) query.set('vmId', resourceId);
+      return `/vm?${query.toString()}#vulnerabilities`;
+    },
+    [accountId, resourceId]
+  );
+
   const tableData = useMemo(
     () =>
       rows.map((pkg) => {
         const cells: any[] = [
-          { component: <CellText text={pkg.name} /> },
+          {
+            component: (
+              <Link href={vulnerabilitiesHref(pkg)} style={{ fontSize: ds.text.small, wordBreak: 'break-word' }}>
+                {pkg.name}
+              </Link>
+            ),
+          },
           // Epoch is part of the identity for rpm, and absent (not zero) for most
           // packages — show it only when the package manager actually reported one.
           { component: <CellText text={pkg.version} subtext={pkg.epoch != null ? `epoch ${pkg.epoch}` : undefined} mono /> },
@@ -142,7 +163,7 @@ const VmPackages = ({ accountId, cloudResourceId, embedded = false, vmNames = NO
         cells.push({ component: <Datetime value={pkg.last_seen_at} /> });
         return cells;
       }),
-    [rows, embedded, vmNames]
+    [rows, embedded, vmNames, vulnerabilitiesHref]
   );
 
   // Empty means "never scanned" only when nothing narrowed the query. With a

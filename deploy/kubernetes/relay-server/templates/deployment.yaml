@@ -52,6 +52,7 @@ spec:
             - secretRef:
                 name: {{ include "nudgebee.secretName" . | quote }}
           env:
+            {{- include "nudgebee.encryptionKeyEnv" . | nindent 12 }}
             - name: SERVICE_ACCOUNT_NAME
               valueFrom:
                 fieldRef:

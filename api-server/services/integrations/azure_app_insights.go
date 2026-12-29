@@ -2,6 +2,8 @@ package integrations
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,7 +13,9 @@ import (
 	"nudgebee/services/common"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/security"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -33,6 +37,26 @@ const (
 
 func init() {
 	core.RegisterIntegration(AzureAppInsights{})
+	// The login-flow hybrid: Azure AD is a public IdP, so the server fetches
+	// the OAuth token directly and sends it on each query through the proxy
+	// agent, whose datasource holds no credentials. One host per datasource,
+	// so only the Log Analytics workspace API is reachable this way.
+	core.RegisterForagerAuthType(IntegrationAzureAppInsights, core.ForagerAuthEntry{
+		BaseURL:     appInsightsForagerBaseURL,
+		BaseURLKeys: []string{AzureAppInsightsAppID},
+		AuthTypes:   map[string]core.ForagerAuth{"": {ClientAuth: true}},
+	})
+}
+
+// errAppInsightsAppIDViaForager refuses the App Insights API (a second host)
+// through the proxy agent.
+var errAppInsightsAppIDViaForager = fmt.Errorf("%s is set; set no App ID: through the proxy agent only the Log Analytics workspace API is supported yet", AzureAppInsightsAppID)
+
+func appInsightsForagerBaseURL(values map[string]string) (string, error) {
+	if strings.TrimSpace(values[AzureAppInsightsAppID]) != "" {
+		return "", errAppInsightsAppIDViaForager
+	}
+	return AzureAnalyticsURL, nil
 }
 
 type AzureTokenResponse struct {
@@ -71,6 +95,18 @@ type AzureAppInsightsConfig struct {
 	LogsTableName             string `json:"logs_table_name" default:"ContainerLogV2"`
 	EnableLogsIngestion       bool   `json:"enable_logs_ingestion" default:"false"`
 	EnableTracesIngestion     bool   `json:"enable_traces_ingestion" default:"false"`
+
+	// ViaForager records connection_mode=vm_agent: queries reach the Log
+	// Analytics workspace API through the account's proxy agent, carrying
+	// the Azure AD token fetched directly. Transport is that path; without
+	// one the config refuses to connect.
+	ViaForager bool              `json:"-"`
+	Transport  http.RoundTripper `json:"-"`
+}
+
+// HTTPOptions are the client options every query uses.
+func (c AzureAppInsightsConfig) HTTPOptions() ([]common.HttpOption, error) {
+	return foragerHTTPOptions(c.ViaForager, c.Transport, false)
 }
 
 type AzureAppInsights struct {
@@ -102,6 +138,9 @@ func (c AzureAppInsightsConfig) UsesAppInsightsAPI() bool {
 // workspace.
 func AppInsightsQueryURL(cfg AzureAppInsightsConfig) (string, error) {
 	if cfg.UsesAppInsightsAPI() {
+		if cfg.ViaForager {
+			return "", errAppInsightsAppIDViaForager
+		}
 		return "https://api.applicationinsights.io/v1/apps/" + cfg.AzureAppInsightsAppID + "/query", nil
 	}
 	if cfg.LogsWorkbookID == "" {
@@ -202,6 +241,7 @@ func (m AzureAppInsights) ConfigSchema() core.IntegrationSchema {
 				IsEncrypted: false,
 				Priority:    51,
 			},
+			ConnectionModeKey: connectionModeProperty("Azure Application Insights"),
 			LogsWorkbookID: {
 				Type:        core.ToolSchemaTypeString,
 				Description: "Log Analytics workspace ID (logs, traces and metrics are read from it)",
@@ -294,7 +334,7 @@ func (m AzureAppInsights) GetAzureToken(azureConfig AzureAppInsightsConfig, reso
 	defer mu.Unlock()
 
 	// Check cache
-	cacheKey := resource + "-" + azureConfig.AppClientID
+	cacheKey := azureTokenCacheKey(azureConfig, resource)
 	if entry, ok := tokenCache[cacheKey]; ok && time.Now().Before(entry.Expiry) {
 		return entry.Token, nil
 	}
@@ -334,6 +374,58 @@ func (m *AzureAppInsights) GetHeader(cnf AzureAppInsightsConfig, header map[stri
 	}
 	header["Authorization"] = "Bearer " + tokenResponse.AccessToken
 	return header, nil
+}
+
+// PostQuery posts a KQL request body to queryURL with a token for resource.
+// Through the proxy agent the request goes through it, carrying the Azure AD
+// token (fetched directly: Azure AD is public) — never the client secret.
+// On a 401 the cached token is dropped and the request retried once with a
+// fresh one.
+func (m AzureAppInsights) PostQuery(cfg AzureAppInsightsConfig, resource, queryURL string, body any) (*http.Response, error) {
+	opts, err := cfg.HTTPOptions()
+	if err != nil {
+		return nil, err
+	}
+	send := func() (*http.Response, string, error) {
+		headers, err := m.GetHeader(cfg, map[string]string{"Content-Type": "application/json"}, resource)
+		if err != nil {
+			return nil, "", fmt.Errorf("failed to get azure auth header: %w", err)
+		}
+		resp, err := common.HttpPost(queryURL, append(slices.Clone(opts), common.HttpWithHeaders(headers), common.HttpWithJsonBody(body))...)
+		return resp, headers["Authorization"], err
+	}
+	resp, authorization, err := send()
+	if err != nil || resp.StatusCode != http.StatusUnauthorized || authorization == "" {
+		return resp, err
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	invalidateAzureToken(cfg, resource, strings.TrimPrefix(authorization, "Bearer "))
+	resp, _, err = send()
+	return resp, err
+}
+
+// azureTokenCacheKey identifies a cached Azure AD token by everything that
+// decides which token Azure issues: the resource, the tenant, the app and its
+// secret. A multi-tenant app shares one client ID across customer tenants, so
+// a key of resource and client ID alone handed one tenant's token to another
+// — and in vm_agent mode that token then travels through the other
+// customer's own agent. The secret is hashed so a rotated secret gets a new
+// token and the key never holds it.
+func azureTokenCacheKey(cfg AzureAppInsightsConfig, resource string) string {
+	secret := sha256.Sum256([]byte(cfg.AppSecret))
+	return strings.Join([]string{resource, cfg.AppTenantID, cfg.AppClientID, hex.EncodeToString(secret[:8])}, "|")
+}
+
+// invalidateAzureToken drops a rejected cached token, unless another request
+// has already replaced it.
+func invalidateAzureToken(cfg AzureAppInsightsConfig, resource, rejected string) {
+	mu.Lock()
+	defer mu.Unlock()
+	key := azureTokenCacheKey(cfg, resource)
+	if entry, ok := tokenCache[key]; ok && entry.Token != nil && entry.Token.AccessToken == rejected {
+		delete(tokenCache, key)
+	}
 }
 
 // probeKQL runs a KQL `<table> | take 1` against the given query URL using a
@@ -493,6 +585,18 @@ func GetAzureAppInsightConfigs(sc *security.RequestContext, accountId string) (A
 			cfg.LogsWorkbookID = config.Value
 		}
 	}
+	if IsViaForager(appInsightsIntegration.Configs) {
+		cfg.ViaForager = true
+		if cfg.UsesAppInsightsAPI() {
+			return AzureAppInsightsConfig{}, errAppInsightsAppIDViaForager
+		}
+		// The Azure AD token is the only credential on these requests, so
+		// the Authorization header must reach the agent.
+		cfg.Transport, err = ForagerTransportFor(IntegrationAzureAppInsights, appInsightsIntegration.Id, appInsightsIntegration.Configs, accountId, AzureAnalyticsURL)
+		if err != nil {
+			return AzureAppInsightsConfig{}, err
+		}
+	}
 
 	return cfg, nil
 }
@@ -564,8 +668,21 @@ func (m AzureAppInsights) ValidateConfig(sc *security.SecurityContext, config []
 			errs = append(errs, fmt.Errorf("%s is required when default_trace_provider is enabled", TracesTableName))
 		}
 	}
+	if IsViaForager(config) && cfg.UsesAppInsightsAPI() {
+		errs = append(errs, errAppInsightsAppIDViaForager)
+	}
 	if len(errs) > 0 {
 		return errs
+	}
+
+	if IsViaForager(config) {
+		// Azure AD is public, so the token request still proves the
+		// credentials; the workspace is only reachable through the agent,
+		// which this process must not bypass, so no query probe runs.
+		if _, err := m.FetchAzureToken(cfg, AzureAnalyticsURL); err != nil {
+			return []error{fmt.Errorf("OAuth token request failed (check app_tenant_id, app_client_id, app_secret): %w", err)}
+		}
+		return nil
 	}
 
 	if err := m.ValidateAzureAppInsightsConfig(cfg); err != nil {

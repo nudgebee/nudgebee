@@ -184,7 +184,7 @@ func CheckMessageTerminationStatus(messageId, accountId, conversationId string) 
 		return false, err
 	}
 
-	isTerminated := status == ConversationStatusTerminated
+	isTerminated := status == ConversationStatusTerminated || status == ConversationStatusKilled
 
 	// Cache the result.
 	// If terminated, we can cache it for longer as it's a final state.
@@ -432,6 +432,8 @@ type plannerExecutor struct {
 	steps               []NBAgentPlannerToolActionStep
 	currentAction       []NBAgentPlannerToolAction
 	stepKeys            map[string]bool
+	batchSteps          []NBAgentPlannerToolActionStep // what the current sequential batch ran, until accumulateSteps folds it into steps
+	retriedInPlaceAt    int                            // len(steps) when a failed step was last retried in place: that call ran after every step before this index
 	summaryToolName     string
 	toolCallCache       turnToolCallCache // Normalized cache for tool results, persists across plan regeneration within a turn
 	// pausedOn holds, per paused tool call, the followup it paused on. Unmarshal
@@ -446,6 +448,9 @@ type plannerExecutor struct {
 	// actions refuse concurrently, hence the lock.
 	readOnlyMu       sync.Mutex
 	readOnlyRefusals int
+	// replicaLimitRefusals counts scales refused by the account's replica
+	// limit in this turn; guarded by readOnlyMu.
+	replicaLimitRefusals int
 	// stopReason says why a loop brake ended the run before it finished, for
 	// the summary to tell the reader; empty when no brake fired (#40199).
 	stopReason string
@@ -491,6 +496,7 @@ func (e *plannerExecutor) completeResumedPlan() {
 // the caller can treat the iteration as progress rather than a duplicate-loop spin.
 func (e *plannerExecutor) accumulateSteps(steps []NBAgentPlannerToolActionStep) bool {
 	upgraded := false
+	e.batchSteps = nil
 	for _, step := range steps {
 		if _, ok := e.stepKeys[step.Action.ToolID]; !ok {
 			e.stepKeys[step.Action.ToolID] = true
@@ -506,6 +512,7 @@ func (e *plannerExecutor) accumulateSteps(steps []NBAgentPlannerToolActionStep) 
 				e.ctx.GetLogger().Info("plannerexecutor: replacing prior failed step with successful retry of identical command",
 					"agent", e.agent.GetName(), "tool", step.Action.Tool, "toolId", step.Action.ToolID)
 				e.steps[idx] = step
+				e.retriedInPlaceAt = len(e.steps)
 				upgraded = true
 				break
 			}
@@ -581,7 +588,7 @@ func (e *plannerExecutor) Call(ctx context.Context, inputValues map[string]any, 
 		// summarizeConversation. Observed with redis SLOWLOG GET: agent
 		// keeps proposing same command despite having the result — wastes
 		// 10 iterations × 10s otherwise (#28141).
-		if finish == nil && len(steps) > 0 && len(e.steps) == prevStepCount && !upgradedFailedStep {
+		if finish == nil && len(steps) > 0 && !upgradedFailedStep && (len(e.steps) == prevStepCount || onlyRepeatedShellChanges(steps)) {
 			consecutiveDuplicateIters++
 			if consecutiveDuplicateIters >= 2 {
 				e.ctx.GetLogger().Warn("plannerexecutor: breaking after 2 consecutive duplicate-action iterations (LLM looping on completed work)", "agent", e.agent.GetName(), "iteration", i)
@@ -598,7 +605,7 @@ func (e *plannerExecutor) Call(ctx context.Context, inputValues map[string]any, 
 			// A run paused on a question has not answered yet.
 			if finish.Status != ConversationStatusWaiting && finish.Status != ConversationStatusWaitingForClientTool {
 				used, limit, _ := policyFor(e.ctx).BudgetSpent(e.ctx)
-				output = policyFor(e.ctx).FinishAnswer(e.ctx, e.agent, output, used, limit, false, false)
+				output = policyFor(e.ctx).FinishAnswer(e.ctx, e.agent, output, used, limit, false, false, "")
 			}
 			return map[string]any{
 				"output": output,
@@ -667,13 +674,14 @@ func (e *plannerExecutor) Call(ctx context.Context, inputValues map[string]any, 
 	result, err := e.summarizeConversation()
 	if err == nil && result != nil && len(result) > 0 {
 		e.recordUncritiquedSummary(inputs["input"], result)
-		// The run policy sees every final answer, and may mark one a cap cut short.
+		// The run policy sees every final answer, and may mark one a cap or a
+		// loop brake cut short.
 		if output, ok := result["output"].(string); ok {
-			cutShort := budgetStopped || ranOutOfTurns
+			cutShort := budgetStopped || ranOutOfTurns || e.stopReason != ""
 			if !budgetStopped {
 				budgetUsed, budgetLimit, _ = policyFor(e.ctx).BudgetSpent(e.ctx)
 			}
-			result["output"] = policyFor(e.ctx).FinishAnswer(e.ctx, e.agent, output, budgetUsed, budgetLimit, cutShort, budgetStopped)
+			result["output"] = policyFor(e.ctx).FinishAnswer(e.ctx, e.agent, output, budgetUsed, budgetLimit, cutShort, budgetStopped, e.stopReason)
 		}
 		return result, err
 	} else if err != nil {
@@ -1427,10 +1435,13 @@ func (e *plannerExecutor) doIterationSequential(
 			// Do not abort the iteration: record the failure as an observation
 			// so the planner can reflect ([TOOL-FAILED]) instead of the raw
 			// error surfacing as the final chat response.
-			newStepsThisIteration = append(newStepsThisIteration, e.recordFailedActionStep(action, "action execution failed", errAct))
+			failed := e.recordFailedActionStep(action, "action execution failed", errAct)
+			newStepsThisIteration = append(newStepsThisIteration, failed)
+			e.batchSteps = append(e.batchSteps, failed)
 			continue
 		}
 		newStepsThisIteration = append(newStepsThisIteration, stepResponse)
+		e.batchSteps = append(e.batchSteps, stepResponse)
 
 		if stepResponse.IsTerminal {
 			e.ctx.GetLogger().Info("plannerexecutor: detected terminal response, returning early", "tool", action.Tool)
@@ -2357,6 +2368,91 @@ func confirmationRejected(confirmations map[string]string, key string) bool {
 	return found && !isToolConfirmationApproved(confirmations, key)
 }
 
+// subAgentApprovalDenied reports whether a resumed call paused on its
+// sub-agent's approval card and the user declined it. The sub-agent records the
+// denial on its own step; this marks the parent's step too, so the parent's
+// answer is reviewed against the decision (#43894).
+func (executor *plannerExecutor) subAgentApprovalDenied(pausedOn FollowupRequest, paused bool, confirmations map[string]string) bool {
+	if !paused || pausedOn.FollowupType != FollowupTypeToolConfirmation || pausedOn.AgentId == uuid.Nil {
+		return false
+	}
+	if own, err := uuid.Parse(executor.agentRequest.AgentId); err != nil || own == pausedOn.AgentId {
+		return false
+	}
+	key := pausedOn.ConfirmationKey
+	if key == "" {
+		key = pausedOn.ToolName
+	}
+	return key != "" && confirmationRejected(confirmations, key)
+}
+
+// shellChangeAlreadyRan returns, for a repeat of the shell command that was the last thing to run and succeeded, a step
+// that says so instead of running it again. Once anything else ran, a read included (`echo x > f` is classified as
+// one), the change may no longer be in place, so the repeat runs, under an approval of its own (approvalKey).
+func (e *plannerExecutor) shellChangeAlreadyRan(action NBAgentPlannerToolAction) (NBAgentPlannerToolActionStep, bool) {
+	none := NBAgentPlannerToolActionStep{}
+	if !strings.EqualFold(action.Tool, toolcore.ToolExecuteShellCommand) {
+		return none, false
+	}
+	ran := slices.Concat(e.steps, e.batchSteps)
+	for i, step := range slices.Backward(ran) {
+		if step.Action.SourceToolID != "" {
+			continue // reused an earlier result, ran nothing
+		}
+		if i < e.retriedInPlaceAt || !succeededShellStep(step) || !sameToolInput(step.Action.ToolInput, action.ToolInput) {
+			return none, false
+		}
+		reuseCachedStep(&step, action)
+		step.IsDuplicateCacheHit = !step.IsTerminal
+		step.Observation = shellChangeRepeatedNote + step.Observation
+		return step, true
+	}
+	return none, false
+}
+
+const shellChangeRepeatedNote = "Not run again: this exact command succeeded earlier in this answer and nothing else has run since. " +
+	"Do not repeat it; go on with the next step or answer. Its result was:\n"
+
+// shellChangeRuns counts how often this run's steps already ran a shell command successfully.
+func (e *plannerExecutor) shellChangeRuns(action NBAgentPlannerToolAction) int {
+	if !strings.EqualFold(action.Tool, toolcore.ToolExecuteShellCommand) {
+		return 0
+	}
+	// The command alone: a step's input can carry the target picked for it, which the planned call does not.
+	command := func(input string) string {
+		return strings.TrimSpace(toolcore.ParseNBToolCallRequestFromInput(input).Command)
+	}
+	wanted := command(resolveToolInputMacros(action.ToolInput))
+	return lo.CountBy(slices.Concat(e.steps, e.batchSteps), func(step NBAgentPlannerToolActionStep) bool {
+		return step.Action.SourceToolID == "" && succeededShellStep(step) && command(step.Action.ToolInput) == wanted
+	})
+}
+
+func succeededShellStep(step NBAgentPlannerToolActionStep) bool {
+	return strings.EqualFold(step.Action.Tool, toolcore.ToolExecuteShellCommand) &&
+		(step.Status == ToolStatusSuccess || step.Status == ToolStatusEmptyResult)
+}
+
+// sameToolInput compares two inputs exactly, except for the key order and layout of JSON.
+func sameToolInput(a, b string) bool {
+	if strings.TrimSpace(a) == strings.TrimSpace(b) {
+		return true
+	}
+	jsonA, okA := tryNormalizeJSON(a)
+	jsonB, okB := tryNormalizeJSON(b)
+	return okA && okB && jsonA == jsonB
+}
+
+// onlyRepeatedShellChanges reports whether every step is a repeat shellChangeAlreadyRan held back.
+func onlyRepeatedShellChanges(steps []NBAgentPlannerToolActionStep) bool {
+	for _, step := range steps {
+		if !step.IsDuplicateCacheHit || !strings.EqualFold(step.Action.Tool, toolcore.ToolExecuteShellCommand) {
+			return false
+		}
+	}
+	return len(steps) > 0
+}
+
 // isWriteRequest reports whether requestType changes something.
 func isWriteRequest(requestType *toolcore.ToolRequestType) bool {
 	if requestType == nil || *requestType == "" {
@@ -2397,11 +2493,18 @@ func writeConfirmationRequired(tool toolcore.NBTool, requestType *toolcore.ToolR
 func unresolvedTargetMessage(ctx *security.RequestContext, tool toolcore.NBTool, accountId string, toolContext toolcore.NbToolContext) string {
 	generic := fmt.Sprintf("Tool %s requires configuration but none was found", tool.Name())
 	subject := subjectOfRequest(toolContext)
-	if subject == "" {
+	if subject == "" && !security.IsGrantScopedRun(ctx) {
 		return generic
 	}
 	configs, err := toolcore.ListToolConfigs(ctx, accountId, tool)
 	if err != nil || len(configs) == 0 {
+		return generic
+	}
+	// A bee's run is told when it may use none of them, else shown only those it may use.
+	if denied := toolcore.NoUsableIntegrationMessage(ctx, toolContext.DataAccountID(), tool, configs); denied != "" {
+		return denied
+	}
+	if configs, err = toolcore.UsableToolConfigs(ctx, toolContext.DataAccountID(), tool, configs); err != nil || subject == "" {
 		return generic
 	}
 	names := make([]string, 0, len(configs))
@@ -2506,7 +2609,7 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 	// Uses normalized keys (collapsed whitespace, sorted JSON keys) to catch duplicates
 	// across plan regeneration and critique cycles within the same conversation turn.
 	// Skipped for tools whose result can change between calls (MCP: a page re-read
-	// after a click must show the new page, #39635).
+	// after a click must show the new page, #39635; shell: a file rewritten since, #48602).
 	resultCanChange := toolcore.ResultCanChange(nameToTool[strings.ToUpper(action.Tool)])
 	if resultCanChange {
 		e.ctx.GetLogger().Debug("plannerexecutor: tool result can change, not using the turn cache",
@@ -2774,6 +2877,15 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 		return step, nil, nil
 	}
 
+	// Repeated shell reads run again (ResultCanChange), but not a change that was the last thing to run: its approval
+	// was for one run.
+	if isWriteRequest(requestType) {
+		if ran, found := e.shellChangeAlreadyRan(action); found {
+			e.ctx.GetLogger().Info("plannerexecutor: shell change already ran, not running it again", "tool", action.Tool, "toolId", action.ToolID)
+			return ran, nil, nil
+		}
+	}
+
 	// Shell targets resolve before execution/confirmation; preserve action identity for resume.
 	if strings.EqualFold(tool.Name(), toolcore.ToolExecuteShellCommand) {
 		owner := configOwnerForAction(tool, e.agentRequest.AccountId, action.ToolInput)
@@ -2895,6 +3007,15 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 			Status:      ToolStatusFailure,
 		}, nil, nil
 	}
+	// The account's replica limit holds before any approval is asked, used or
+	// waived, so neither a card nor a rule nor a policy can carry a scale past it.
+	if refusal := e.replicaLimitRefusal(tool, action); refusal != "" {
+		e.ctx.GetLogger().Info("plannerexecutor: scale refused by the account's replica limit", "tool", action.Tool, "toolId", action.ToolID)
+		common.MetricsToolOperationsTotal(toolcore.ImplTypeFor(tool), tool.Name(), "replica_limit_refused", e.agentRequest.AccountId)
+		step := NBAgentPlannerToolActionStep{Action: action, Observation: refusal, Status: ToolStatusFailure}
+		e.recordRefusedCall(step)
+		return step, nil, nil
+	}
 	// Set when a person's recorded approval lets this write run: the call is
 	// recorded under that approval before it runs (ApprovedWriteRecorder), and
 	// reask asks the person again when that approval cannot be used for it.
@@ -2938,13 +3059,13 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 			// recorded under once they did.
 			write := e.approvedWriteFor(tool, action, confirmationKey, target, destination)
 			cardWrite := write
-			cardQuestion := func() string {
+			cardQuestion := func() approvalCard {
 				if ApprovalCardQuestion != nil {
-					if q := ApprovalCardQuestion(e.ctx, cardWrite); q != "" {
-						return q
+					if q, fromPlan := ApprovalCardQuestion(e.ctx, cardWrite); q != "" {
+						return approvalCard{question: q, fromPlan: fromPlan}
 					}
 				}
-				return confirmationQuestion
+				return approvalCard{question: confirmationQuestion}
 			}
 			isFollowupFound := false
 			if e.agentRequest.QueryConfig.ToolConfirmations != nil {
@@ -2953,9 +3074,10 @@ func (e *plannerExecutor) doAction(nameToTool map[string]toolcore.NBTool, action
 					previousData = strings.TrimSpace(previousData)
 					if !slices.Contains([]string{"ok", "yes", "true"}, strings.ToLower(previousData)) {
 						return NBAgentPlannerToolActionStep{
-							Action:      action,
-							Observation: "User rejected approval for this action. It was not executed. Continue with other work or summarize.",
-							Status:      ToolStatusFailure,
+							Action:         action,
+							Observation:    "User rejected approval for this action. It was not executed. Continue with other work or summarize.",
+							Status:         ToolStatusFailure,
+							ApprovalDenied: true,
 						}, nil, nil
 					}
 					// An approval counts only from a signed-in person: a request
@@ -3494,15 +3616,17 @@ func (e *plannerExecutor) countConsecutiveNoProgressForTool(action NBAgentPlanne
 
 // matchesAnyPriorSameToolObservation is the byte-identical guard: returns
 // true when `obs` (non-trivial) matches ANY prior same-tool step's
-// observation under a DIFFERENT input. Preserves the OG DBInstanceIdentifier
+// observation under a DIFFERENT input, or for shell under any input: its
+// repeats run again instead of coming from the turn cache. Preserves the OG DBInstanceIdentifier
 // detection: status=success + non-trivial observation + repeats across
 // rewritten commands = model is stuck on the same argument-level mistake.
 func (e *plannerExecutor) matchesAnyPriorSameToolObservation(action NBAgentPlannerToolAction, obs string) bool {
 	if isTrivialObservation(obs) {
 		return false
 	}
+	shell := strings.EqualFold(action.Tool, toolcore.ToolExecuteShellCommand)
 	for _, s := range e.steps {
-		if s.Action.Tool == action.Tool && s.Action.ToolInput != action.ToolInput && s.Observation == obs {
+		if s.Action.Tool == action.Tool && (s.Action.ToolInput != action.ToolInput || shell) && s.Observation == obs {
 			return true
 		}
 	}
@@ -3519,13 +3643,23 @@ func (e *plannerExecutor) matchesAnyPriorSameToolObservation(action NBAgentPlann
 // shouldn't fire).
 const noProgressLoopThreshold = 3
 
-func (e *plannerExecutor) followupForToolOperationConfirmation(action NBAgentPlannerToolAction, toolRequestType toolcore.ToolRequestType, confirmationKey string, questionOverride string, target *FollowupTarget, crossAccount bool) ([]NBAgentPlannerToolActionStep, *NBAgentPlannerFinishAction, error) {
-	followupRequest, err := FollowupRequestForToolOperationConfirmation(e.ctx, e.agentRequest, e.agent, action, toolRequestType, confirmationKey, questionOverride)
+// approvalCard is a write's approval card text, and whether the write is an option or step of a
+// remediation plan (see ApprovalCardQuestion).
+type approvalCard struct {
+	question string
+	fromPlan bool
+}
+
+func (e *plannerExecutor) followupForToolOperationConfirmation(action NBAgentPlannerToolAction, toolRequestType toolcore.ToolRequestType, confirmationKey string, card approvalCard, target *FollowupTarget, crossAccount bool) ([]NBAgentPlannerToolActionStep, *NBAgentPlannerFinishAction, error) {
+	followupRequest, err := FollowupRequestForToolOperationConfirmation(e.ctx, e.agentRequest, e.agent, action, toolRequestType, confirmationKey, card.question)
 	if err != nil {
 		e.ctx.GetLogger().Error(logErrUnableToGenerateFup, "error", err)
 		return nil, nil, err
 	}
 	followupRequest.Target, followupRequest.CrossAccount = target, crossAccount && target != nil
+	if !card.fromPlan {
+		followupRequest.Review = e.writeCardReview(action, followupRequest, confirmationKey)
+	}
 	followupId, err := GenerateFollowup(e.ctx, e.agentRequest, followupRequest)
 	if err != nil {
 		e.ctx.GetLogger().Error(logErrUnableToGenerateFup, "error", err)
@@ -3844,7 +3978,16 @@ func (e *plannerExecutor) followupForMultipleToolConfigs(tool toolcore.NBTool, a
 		return nil, nil, nil
 	}
 	// Get available configs for the tool
-	configs, err := toolcore.ListToolConfigs(e.ctx, e.agentRequest.AccountId, tool)
+	allConfigs, err := toolcore.ListToolConfigs(e.ctx, e.agentRequest.AccountId, tool)
+	useAccount := e.agentRequest.AccountId
+	if target := e.agentRequest.QueryConfig.DelegatedTarget; target != nil && target.AccountID != "" {
+		useAccount = target.AccountID
+	}
+	configs := allConfigs
+	if err == nil {
+		// A bee's run chooses only among the entries it may use.
+		configs, err = toolcore.UsableToolConfigs(e.ctx, useAccount, tool, allConfigs)
+	}
 	shellTarget := strings.EqualFold(action.Tool, toolcore.ToolExecuteShellCommand)
 	if shellTarget {
 		configs, err = tools.ShellTargetConfigs(e.ctx, e.agentRequest.AccountId, tool)
@@ -3906,6 +4049,9 @@ func (e *plannerExecutor) followupForMultipleToolConfigs(tool toolcore.NBTool, a
 			}
 		}
 		errMsg := fmt.Sprintf("Tool %s requires configuration (e.g., an integration) but none has been set up for this account. Please configure the integration first.", tool.Name())
+		if denied := toolcore.NoUsableIntegrationMessage(e.ctx, useAccount, tool, allConfigs); !shellTarget && denied != "" {
+			errMsg = denied
+		}
 		return []NBAgentPlannerToolActionStep{
 			{
 				Action:      action,
@@ -4080,6 +4226,7 @@ func (e *plannerExecutor) followupForMultipleToolConfigs(tool toolcore.NBTool, a
 		// carry more specific info (e.g. explicit "instance" field in JSON args).
 		toolContext := toolcore.NewNbToolContext(e.ctx, tool, e.agentRequest.AccountId, e.agentRequest.UserId, e.agentRequest.ConversationId, e.agentRequest.MessageId, e.agentRequest.AgentId, originalUserQuery, nil, e.agentRequest.QueryContext, e.agentRequest.QueryConfig, action.ToolID, string(e.agentRequest.ConversationSource))
 		toolContext.SessionId = e.agentRequest.SessionId
+		toolContext.OriginalQueryFromUser = e.agentRequest.OriginalQueryFromUser
 
 		request := toolcore.NBToolCallRequest{Command: action.ToolInput}
 
@@ -4253,6 +4400,9 @@ func (e *plannerExecutor) followupForTargetIntegration(tool toolcore.NBTool, act
 		return nil, nil, nil
 	}
 	configs, err := toolcore.ListToolConfigs(e.ctx, account, tool)
+	if err == nil {
+		configs, err = toolcore.UsableToolConfigs(e.ctx, account, tool, configs)
+	}
 	if err != nil {
 		return nil, nil, nil
 	}
@@ -4494,6 +4644,7 @@ func (e *plannerExecutor) Marshal() ([]byte, error) {
 		"maxIterations":    e.maxIterations,
 		"currentIteration": e.currentIteration,
 		"stepKeys":         e.stepKeys,
+		"retriedInPlaceAt": e.retriedInPlaceAt,
 		"currentAction":    e.currentAction,
 		"plannerState":     plannerState,
 	}
@@ -4806,6 +4957,9 @@ func (e *plannerExecutor) Unmarshal(previousState []byte) error {
 
 	if v, ok := parseIntFromMap(dataMap, "maxIterations"); ok {
 		e.maxIterations = v
+	}
+	if v, ok := parseIntFromMap(dataMap, "retriedInPlaceAt"); ok {
+		e.retriedInPlaceAt = v
 	}
 	if v, ok := parseIntFromMap(dataMap, "currentIteration"); ok {
 		e.currentIteration = v
@@ -5179,7 +5333,7 @@ func callNbTool(nbRequestContext *security.RequestContext, agentRequest NBAgentR
 		if hinter, ok := tool.(toolcore.MCPReadOnlyHinter); ok && requestType == "" && hinter.MCPReadOnlyHint() {
 			write = false
 		}
-		if useErr := security.CheckIntegrationUse(nbRequestContext, account, toolcore.BoundIntegrationType(tool, toolContext.ToolConfig), write); useErr != nil {
+		if useErr := security.CheckIntegrationUse(nbRequestContext, account, toolcore.BoundIntegrationType(tool, toolContext.ToolConfig), toolContext.ToolConfig.Id, write); useErr != nil {
 			nbRequestContext.GetLogger().Info("plannerexecutor: integration use refused", "tool", tool.Name(), "account_id", account, "error", useErr)
 			return toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusError, Data: useErr.Error() + ". Do not retry this call; answer with what you have, or list what you could not check."}, nil
 		}
@@ -5224,7 +5378,7 @@ func callNbTool(nbRequestContext *security.RequestContext, agentRequest NBAgentR
 			account = toolContext.TargetAccountId
 		}
 		pending.call.BoundIntegrationType = toolcore.BoundIntegrationType(tool, toolContext.ToolConfig)
-		pending.call.BoundIntegrationID = toolContext.ToolConfig.Id
+		pending.call.BoundIntegrationId = toolContext.ToolConfig.Id
 		if start := policyFor(nbRequestContext).StartToolCall(nbRequestContext, pending.call, account); !start.Run {
 			nbRequestContext.GetLogger().Info("plannerexecutor: run policy did not run the call", "tool", tool.Name(), "account_id", account)
 			return toolcore.NBToolResponse{Status: toolcore.NBToolResponseStatusError, Data: start.Observation}, nil
@@ -5394,9 +5548,10 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 				if confirmationRejected(request.QueryConfig.ToolConfirmations, executor.confirmationKeyOf(resumeNameToTool, action)) {
 					ctx.GetLogger().Info("plannerexecutor: user rejected tool confirmation", "tool", action.Tool, "toolId", action.ToolID)
 					executor.steps = append(executor.steps, NBAgentPlannerToolActionStep{
-						Action:      action,
-						Observation: "User rejected approval for this action. It was not executed. Continue with other work or summarize.",
-						Status:      ToolStatusFailure,
+						Action:         action,
+						Observation:    "User rejected approval for this action. It was not executed. Continue with other work or summarize.",
+						Status:         ToolStatusFailure,
+						ApprovalDenied: true,
 					})
 					executor.stepKeys[action.ToolID] = true
 					continue
@@ -5404,6 +5559,7 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 				toolId := action.ToolID
 				// No pausedOn entry -> never started (an earlier call in its batch paused); it runs now.
 				pausedOn, paused := executor.pausedOn[toolId]
+				subAgentDenied := executor.subAgentApprovalDenied(pausedOn, paused, request.QueryConfig.ToolConfirmations)
 				response, status, err := GetConversationDao().GetConversationToolResponse(toolId, request.MessageId, request.ConversationId, request.AccountId)
 				ctx.GetLogger().Info("plannerexecutor: resumption check", "toolId", toolId, "status", status, "err", err)
 				if stepStatus, terminal := terminalClientToolStepStatus(status, err); terminal {
@@ -5457,9 +5613,10 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 						toolCallStatus = toolcore.NBToolResponseStatusError
 					}
 					step := NBAgentPlannerToolActionStep{
-						Action:      action,
-						Observation: childOut.response,
-						Status:      stepStatus,
+						Action:         action,
+						Observation:    childOut.response,
+						Status:         stepStatus,
+						ApprovalDenied: subAgentDenied,
 					}
 					executor.steps = append(executor.steps, step)
 					executor.stepKeys[action.ToolID] = true
@@ -5527,9 +5684,10 @@ func executeAgentPlanner(ctx *security.RequestContext, nbAgentPlanner NBAgentPla
 					// Build query context (for resumption, we use the request's query context).
 					stepResponse, finishAct, errAct := executor.doAction(resumeNameToTool, action, request.QueryContext)
 					if errAct == nil && finishAct == nil {
+						stepResponse.ApprovalDenied = subAgentDenied
 						executor.steps = append(executor.steps, stepResponse)
 						executor.stepKeys[action.ToolID] = true
-						ctx.GetLogger().Info("plannerexecutor: successfully resumed waiting tool", "toolId", toolId)
+						ctx.GetLogger().Info("plannerexecutor: successfully resumed waiting tool", "toolId", toolId, "subAgentApprovalDenied", subAgentDenied)
 
 						// CRITICAL: If the tool returned a terminal response,
 						// we should return it IMMEDIATELY as the final answer. This prevents the parent agent

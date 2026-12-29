@@ -25,7 +25,7 @@ const (
 // The package mock registers as driver "postgresql", which sqlx does not map to
 // $n placeholders, so these statements reach it with sqlx.In's "?" markers.
 const (
-	mockGroupAddLookup    = `SELECT u.id, u.username FROM users u JOIN tenant_users tu ON tu."user" = u.id AND tu.tenant = ? WHERE u.username IN (?)`
+	mockGroupAddLookup    = `SELECT u.id, u.username, u.kind FROM users u JOIN tenant_users tu ON tu."user" = u.id AND tu.tenant = ? WHERE u.username IN (?)`
 	mockGroupRemoveLookup = `SELECT u.id, u.username FROM users u JOIN usergroup_users ugu ON ugu."user" = u.id AND ugu."group" = ? WHERE u.username IN (?)`
 )
 
@@ -41,7 +41,7 @@ func TestManageGroupUsers_AddRefusesSomeoneOutsideTheTenant(t *testing.T) {
 	// another tenant comes back as no row, exactly like an unknown email.
 	ffMockDB.ExpectQuery(mockGroupAddLookup).
 		WithArgs(mguTenant, "someone@othercompany.com").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "username"}))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "username", "kind"}))
 
 	_, err := ManageGroupUsers(tenantAdminCtx(t, mguTenant, mguAdmin), ManageGroupUsersRequest{
 		GroupId:      mguGroup,
@@ -59,7 +59,7 @@ func TestManageGroupUsers_AddResolvesATenantMemberAndInsertsThem(t *testing.T) {
 	expectGroupInTenant()
 	ffMockDB.ExpectQuery(mockGroupAddLookup).
 		WithArgs(mguTenant, "member@example.com").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "username"}).AddRow(memberId, "member@example.com"))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "username", "kind"}).AddRow(memberId, "member@example.com", "person"))
 	// Fail the insert so the call stops before the async audit write, which
 	// would otherwise race the next test for this shared mock.
 	ffMockDB.ExpectExec(`INSERT INTO usergroup_users ("group", "user", "created_by", "updated_by") VALUES (?, ?, ?, ?) ON CONFLICT ("user", "group") DO NOTHING`).
@@ -72,6 +72,23 @@ func TestManageGroupUsers_AddResolvesATenantMemberAndInsertsThem(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Error adding users to group")
+	require.NoError(t, ffMockDB.ExpectationsWereMet())
+}
+
+func TestManageGroupUsers_AddRefusesABeeAccount(t *testing.T) {
+	const beeId = "00000000-0000-0000-0000-0000000043b2"
+	expectGroupInTenant()
+	ffMockDB.ExpectQuery(mockGroupAddLookup).
+		WithArgs(mguTenant, "bee:cost-watcher.abc12345").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "username", "kind"}).AddRow(beeId, "bee:cost-watcher.abc12345", "bee"))
+
+	_, err := ManageGroupUsers(tenantAdminCtx(t, mguTenant, mguAdmin), ManageGroupUsersRequest{
+		GroupId:      mguGroup,
+		AddUsernames: []string{"bee:cost-watcher.abc12345"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "A bee account cannot be added to a group")
+	// No INSERT was expected, so reaching one would have failed with a different error.
 	require.NoError(t, ffMockDB.ExpectationsWereMet())
 }
 
@@ -123,7 +140,7 @@ func TestManageGroupUsersLookups_DB(t *testing.T) {
 	t.Cleanup(drop)
 	mustExec(`CREATE SCHEMA ` + schema)
 	mustExec(`SET search_path TO ` + schema)
-	mustExec(`CREATE TABLE users (id uuid PRIMARY KEY, username text UNIQUE NOT NULL)`)
+	mustExec(`CREATE TABLE users (id uuid PRIMARY KEY, username text UNIQUE NOT NULL, kind text NOT NULL DEFAULT 'person')`)
 	mustExec(`CREATE TABLE tenant_users (tenant uuid NOT NULL, "user" uuid NOT NULL, UNIQUE (tenant, "user"))`)
 	mustExec(`CREATE TABLE usergroup_users ("group" uuid NOT NULL, "user" uuid NOT NULL, UNIQUE ("user", "group"))`)
 
@@ -137,7 +154,7 @@ func TestManageGroupUsersLookups_DB(t *testing.T) {
 		outsider = "00000000-0000-0000-0000-000000000002"
 		planted  = "00000000-0000-0000-0000-000000000003"
 	)
-	mustExec(`INSERT INTO users VALUES ($1, 'member@a.com'), ($2, 'outsider@b.com'), ($3, 'planted@b.com')`, member, outsider, planted)
+	mustExec(`INSERT INTO users VALUES ($1, 'member@a.com', 'person'), ($2, 'outsider@b.com', 'person'), ($3, 'planted@b.com', 'person')`, member, outsider, planted)
 	mustExec(`INSERT INTO tenant_users VALUES ($1, $2), ($3, $4), ($3, $5)`, tenantA, member, tenantB, outsider, planted)
 	mustExec(`INSERT INTO usergroup_users VALUES ($1, $2)`, groupA, planted)
 
@@ -147,6 +164,7 @@ func TestManageGroupUsersLookups_DB(t *testing.T) {
 		var rows []struct {
 			Id       string `db:"id"`
 			Username string `db:"username"`
+			Kind     string `db:"kind"`
 		}
 		require.NoError(t, db.Select(&rows, db.Rebind(q), args...))
 		out := []string{}

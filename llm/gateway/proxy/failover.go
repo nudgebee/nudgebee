@@ -71,7 +71,7 @@ func (h *handler) tryFailoverUnary(c *gin.Context, bctx *schemas.BifrostContext,
 			continue
 		}
 		served, ok := h.bindFallbackCredential(c, bctx, rm, target, model)
-		if !ok {
+		if !ok || h.fallbackOverQuota(c, rm, target, model) {
 			continue
 		}
 		if h.attemptTranslatedUnary(c, bctx, rm, client, target, served, primaryStatus) {
@@ -79,6 +79,11 @@ func (h *handler) tryFailoverUnary(c *gin.Context, bctx *schemas.BifrostContext,
 		}
 	}
 	return false
+}
+
+// fallbackOverQuota reports whether the fallback model's own quota is spent, so it is skipped.
+func (h *handler) fallbackOverQuota(c *gin.Context, rm *reqMeta, target schemas.ModelProvider, model string) bool {
+	return h.limiter.Enabled() && h.limiter.CheckModel(c.Request.Context(), quotaScope(rm.identity, rm.decision, string(target), model)) != nil
 }
 
 // bindFallbackCredential binds the credential for one fallback target in place of the one
@@ -161,7 +166,7 @@ func (h *handler) tryFailoverStream(c *gin.Context, bctx *schemas.BifrostContext
 			continue
 		}
 		served, ok := h.bindFallbackCredential(c, bctx, rm, target, model)
-		if !ok {
+		if !ok || h.fallbackOverQuota(c, rm, target, model) {
 			continue
 		}
 		rc := &RequestContext{Gin: c, Ctx: c.Request.Context(), Bctx: bctx, Provider: client, Body: rm.body, Streaming: true}

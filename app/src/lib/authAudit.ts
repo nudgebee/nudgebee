@@ -3,6 +3,7 @@ import { getUserByAccountIdAndAccountProvider, getUserByUsername, getUserSuperAd
 import { pickDefaultTenant } from '@lib/defaultTenant';
 import { findTenantByDomain } from '@lib/tenantLookup';
 import { getLicenseDetails } from '@lib/license';
+import { cloudflareClientAddress } from '@lib/cloudflareClient';
 
 // Sign-in, tenant-switch and refused-access entries for the Audit Log (#43412).
 //
@@ -121,7 +122,9 @@ export function requestMetaFrom(req: RequestLike | undefined): RequestMeta {
   const headers = req.headers ?? {};
   const forwardedFor = firstHeader(headers['x-forwarded-for']);
   return {
-    ip: resolveClientIp(forwardedFor, req.socket?.remoteAddress, trustedProxyHops()),
+    // Behind Cloudflare the hop count lands on Cloudflare's edge, not the user
+    // (#44724), so take the client Cloudflare reports when it is in the path.
+    ip: cloudflareClientAddress(req) ?? resolveClientIp(forwardedFor, req.socket?.remoteAddress, trustedProxyHops()),
     forwardedFor: forwardedFor || undefined,
     userAgent: firstHeader(headers['user-agent']) || undefined,
   };

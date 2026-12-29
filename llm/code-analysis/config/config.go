@@ -36,9 +36,14 @@ type ExecutionConfig struct {
 type AnalysisConfig struct {
 	MaxProcessingTime time.Duration `mapstructure:"max_processing_time"`
 	CheckInTimeout    time.Duration `mapstructure:"check_in_timeout"`
-	WorkspaceDir      string        `mapstructure:"workspace_dir"`
-	FuzzyThreshold    float64       `mapstructure:"fuzzy_threshold"`
-	MaxResults        int           `mapstructure:"max_results"`
+	// MaxConcurrentRuns and MaxConcurrentFixRuns cap the analyses running at
+	// once in this workspace pod, all of them and those that may change code; a
+	// run over the cap waits for a slot. Zero or less means no cap.
+	MaxConcurrentRuns    int     `mapstructure:"max_concurrent_runs"`
+	MaxConcurrentFixRuns int     `mapstructure:"max_concurrent_fix_runs"`
+	WorkspaceDir         string  `mapstructure:"workspace_dir"`
+	FuzzyThreshold       float64 `mapstructure:"fuzzy_threshold"`
+	MaxResults           int     `mapstructure:"max_results"`
 }
 
 type GitConfig struct {
@@ -171,6 +176,8 @@ func LoadConfig() (*Config, error) {
 
 	viper.SetDefault("analysis.max_processing_time", "30m")
 	viper.SetDefault("analysis.check_in_timeout", "2m")
+	viper.SetDefault("analysis.max_concurrent_runs", 3)
+	viper.SetDefault("analysis.max_concurrent_fix_runs", 1)
 	viper.SetDefault("analysis.workspace_dir", "/tmp/code-analysis")
 	viper.SetDefault("analysis.fuzzy_threshold", 0.8)
 	viper.SetDefault("analysis.max_results", 100)
@@ -255,6 +262,9 @@ func LoadConfig() (*Config, error) {
 
 	// Bind NudgeBee environment variables
 	_ = viper.BindEnv("nudgebee.base_url", "BASE_URL")
+
+	_ = viper.BindEnv("analysis.max_concurrent_runs", "ANALYSIS_MAX_CONCURRENT_RUNS")
+	_ = viper.BindEnv("analysis.max_concurrent_fix_runs", "ANALYSIS_MAX_CONCURRENT_FIX_RUNS")
 
 	// Bind server environment variables
 	_ = viper.BindEnv("server.port", "SERVER_PORT")

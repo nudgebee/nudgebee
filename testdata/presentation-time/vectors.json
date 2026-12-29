@@ -1,0 +1,49 @@
+{
+  "_about": "The one way a time shown to a person is written (Part of #44561). Every service's PresentationTime formatter must produce `text` for `instant`; the page (app/src/utils/localTime.ts) and notifications-server (utils/local_time.py) must read `text` back as `instant`. `not_times` are look-alikes both renderers must leave alone. Change the shape here and every language's test fails until it follows.",
+  "layout": {
+    "go": "Jan 02, 2006 15:04:05 UTC",
+    "range_separator": " – "
+  },
+  "times": [
+    {
+      "instant": "2026-11-18T06:10:39Z",
+      "text": "Nov 18, 2026 06:10:39 UTC"
+    },
+    {
+      "instant": "2026-01-05T00:00:00Z",
+      "text": "Jan 05, 2026 00:00:00 UTC"
+    },
+    {
+      "instant": "2026-12-31T23:59:59Z",
+      "text": "Dec 31, 2026 23:59:59 UTC"
+    },
+    {
+      "instant": "2027-02-28T12:00:01Z",
+      "text": "Feb 28, 2027 12:00:01 UTC"
+    },
+    {
+      "instant": "2026-03-09T09:56:14Z",
+      "text": "Mar 09, 2026 09:56:14 UTC"
+    }
+  ],
+  "ranges": [
+    {
+      "from": "2026-11-18T06:09:00Z",
+      "to": "2026-11-18T06:10:00Z",
+      "text": "Nov 18, 2026 06:09:00 UTC – Nov 18, 2026 06:10:00 UTC"
+    },
+    {
+      "from": "2026-11-17T23:50:00Z",
+      "to": "2026-11-18T00:10:00Z",
+      "text": "Nov 17, 2026 23:50:00 UTC – Nov 18, 2026 00:10:00 UTC"
+    }
+  ],
+  "not_times": [
+    "06:10 UTC+5",
+    "at 06:10 UTC-08:00",
+    "v1:30 UTC",
+    "25:10 UTC",
+    "Feb 30, 2026 06:10:00 UTC",
+    "Nov 18, 2026"
+  ]
+}

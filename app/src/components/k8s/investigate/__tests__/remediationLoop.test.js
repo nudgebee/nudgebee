@@ -84,11 +84,19 @@ describe('loop read (C7)', () => {
       pending_approvals: [
         { message_id: 'm1', agent_id: 'a1', tool: 'kubectl', command: 'kubectl delete pod x', created_at: '2026-10-22T20:00:00Z', origin: 'web' },
         { message_id: 'm2', agent_id: 'a2', tool: 'gh', command: 'gh workflow run ci', created_at: '2026-10-22T20:01:00Z', origin: 'slack' },
+        {
+          message_id: 'm3',
+          agent_id: 'a3',
+          tool: 'kubectl',
+          command: 'kubectl rollout undo deploy/x',
+          created_at: '2026-10-22T20:02:00Z',
+          origin: 'ms_teams',
+        },
       ],
     };
-    const { web, slack } = pendingFor(loop);
+    const { web, thread } = pendingFor(loop);
     expect(web.map((p) => p.message_id)).toEqual(['m1']);
-    expect(slack.map((p) => p.message_id)).toEqual(['m2']);
+    expect(thread.map((p) => p.message_id)).toEqual(['m2', 'm3']);
   });
 });
 
@@ -326,6 +334,7 @@ describe('answerText', () => {
     expect(answerText('slack', ' after the freeze ')).toBe(' in Slack: “after the freeze”');
     expect(answerText('web', 'ok')).toBe(': “ok”');
     expect(answerText('slack', '')).toBe(' in Slack');
+    expect(answerText('ms_teams', 'ok')).toBe(' in Microsoft Teams: “ok”');
     expect(answerText(undefined, undefined)).toBe('');
   });
 });

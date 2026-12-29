@@ -978,7 +978,7 @@ func createRecommendationJob(ctx *security.RequestContext, query RecommendationJ
 				return RecommendationJobCreateResponse{}, refuseErr
 			}
 			if mp == "datadog" {
-				if _, _, _, ddErr := integrations.GetDatadogConfigs(ctx, query.AccountId); ddErr != nil {
+				if _, ddErr := integrations.GetDatadogConfigs(ctx, query.AccountId); ddErr != nil {
 					ctx.GetLogger().Error("volume_analyzer: error getting datadog configs", "error", ddErr, "account_id", query.AccountId)
 					return RecommendationJobCreateResponse{}, ddErr
 				}

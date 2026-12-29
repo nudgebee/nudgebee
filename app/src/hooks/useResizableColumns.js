@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { swallowClickAfterDrag } from '@utils/swallowClickAfterDrag';
 
 const DEFAULT_MIN_COL_WIDTH = 60;
 const DEFAULT_MAX_COL_WIDTH = 600;
@@ -34,7 +35,10 @@ function getColBounds(header) {
 function computePixelWidths(headers, containerWidth) {
   return headers.map((h) => {
     const pct = parsePercent(typeof h === 'string' ? null : h?.width);
-    const px = Math.round((pct / 100) * containerWidth);
+    // Down, not to nearest: the widths are summed into the table's minWidth, and
+    // shares that add up to 100% must not round to a pixel or two past the
+    // container — that shows a horizontal scrollbar before anyone has dragged.
+    const px = Math.floor((pct / 100) * containerWidth);
     const { min, max } = getColBounds(h);
     return Math.max(min, Math.min(max, px));
   });
@@ -168,6 +172,9 @@ export default function useResizableColumns({ headers, containerRef, enabled }) 
         document.removeEventListener('mousemove', onMouseMove);
         document.removeEventListener('mouseup', onMouseUp);
         document.body.style.cursor = prevCursor || '';
+        // A table inside a clickable container (a dashboard panel in edit mode opens its
+        // editor on click) must not take the end of a column drag as a click.
+        swallowClickAfterDrag();
 
         hasManualResizeRef.current = true;
         dragStateRef.current = null;

@@ -5,7 +5,7 @@ import PermissionDeniedContent from '@components/common/navigation/PermissionDen
 import { withAccountGuard } from '@shared/AccountGuard';
 import ErrorBoundary from '@shared/ErrorBoundary';
 import { useRouter } from 'next/router';
-import { getUserSession, hasPermission, isGrantsOnlyUser, missingPermissionMessage } from '@lib/auth';
+import { getUserSession, hasPermission, hasAnyAccountScopedGrant, isGrantsOnlyUser, missingPermissionMessage } from '@lib/auth';
 import { AutomateBlue, PlayCircleIcon, dashboardIcon1 } from '@assets';
 import WorkflowListing from '@components/workflow/WorkflowListing';
 import TaskRunner from '@components/workflow/TaskRunner';
@@ -15,9 +15,22 @@ const Automation = () => {
   const router = useRouter();
   const session = getUserSession();
   const isAdmin = session?.roles?.includes('tenant_admin') || session?.roles?.includes('account_admin');
+  // This page is tenant-level -- it lists workflows across every account the
+  // caller can read, via its own Account filter, and isn't guaranteed an
+  // `?accountId=` (that's only the legacy single-account deep-link form some
+  // callers still pass). So the gate is "is there any account this could show
+  // something for", not "does this one incidental URL account match" -- the
+  // backend (ResolveReadableAccounts) already restricts the actual listing to
+  // the accounts the caller can read, same as Troubleshoot's account-scoped gate.
   // Task Runner executes workflow tasks. Reachable by built-in admins, or by a
-  // dynamic-RBAC holder of workflows:Execute (or workflows:Write, which covers it).
-  const canRunTasks = isAdmin || hasPermission('workflows', 'Execute') || hasPermission('workflows', 'Write');
+  // dynamic-RBAC holder of workflows:Execute (or workflows:Write, which covers it) --
+  // tenant-wide, or bound to any account.
+  const canRunTasks =
+    isAdmin ||
+    hasPermission('workflows', 'Execute') ||
+    hasPermission('workflows', 'Write') ||
+    hasAnyAccountScopedGrant('workflows', 'Execute') ||
+    hasAnyAccountScopedGrant('workflows', 'Write');
   // Automations/Executions are read-only listings. Matches the sidebar's own
   // gate on this nav item (module: 'workflows', layout/index.jsx) -- without
   // this, a user the sidebar hides Automations from could still reach these
@@ -25,7 +38,12 @@ const Automation = () => {
   // Like the sidebar, only a grants-only user is gated on the module: any
   // built-in role, read-only ones included, reads these listings (#44157).
   const canReadWorkflows =
-    !isGrantsOnlyUser() || hasPermission('workflows', 'Read') || hasPermission('workflows', 'Execute') || hasPermission('workflows', 'Write');
+    !isGrantsOnlyUser() ||
+    hasPermission('workflows', 'Read') ||
+    hasPermission('workflows', 'Execute') ||
+    hasPermission('workflows', 'Write') ||
+    hasAnyAccountScopedGrant('workflows', 'Read') ||
+    hasAnyAccountScopedGrant('workflows', 'Execute');
 
   const [selectedFilter, setSelectedFilter] = React.useState(0);
 

@@ -219,6 +219,47 @@ func TestE2E_EventGroupings_ComplexWhere(t *testing.T) {
 	t.Logf("Generated SQL:\n%s", sql)
 }
 
+// The "active in range" filter the app's event lists send (#44760, app/src/lib/eventRange.ts):
+// created in the range, or still firing and re-sent since it began. The FIRING arm must
+// reach the SQL as a plain status = 'FIRING' next to last_seen_at, or Postgres cannot
+// use the partial index events_firing_last_seen_idx and scans the account's history.
+func TestE2E_EventGroupings_ActiveInRange(t *testing.T) {
+	payload := parsePostmanJSON(t, `{
+		"action": { "name": "event_groupings_v2" },
+		"input": {
+			"where": {
+				"account_id": { "_eq": "a1" },
+				"_and": [
+					{ "_or": [
+						{ "_and": [
+							{ "created_at": { "_gte": "2026-11-18T00:00:00.000Z" } },
+							{ "created_at": { "_lte": "2026-11-19T00:00:00.000Z" } }
+						] },
+						{
+							"status": { "_eq": "FIRING" },
+							"created_at": { "_lt": "2026-11-18T00:00:00.000Z" },
+							"last_seen_at": { "_gte": "2026-11-18T00:00:00.000Z" }
+						}
+					] }
+				]
+			},
+			"group_by": ["fingerprint"],
+			"limit": 20
+		},
+		"request_query": "query Q { event_groupings_v2 { rows { fingerprint event_count } } }"
+	}`)
+
+	req, sql := simulateQueryPipeline(t, payload)
+
+	require.Len(t, req.Where.And, 1)
+	require.Len(t, req.Where.And[0].Or, 2)
+	assert.Contains(t, sql, "status = 'FIRING'")
+	assert.Contains(t, sql, "events.last_seen_at >= '2026-11-18T00:00:00.000Z'")
+	assert.Contains(t, sql, " OR ")
+
+	t.Logf("Generated SQL:\n%s", sql)
+}
+
 func TestE2E_TicketGroupings_SimpleCount(t *testing.T) {
 	payload := parsePostmanJSON(t, `{
 		"action": {

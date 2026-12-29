@@ -21,7 +21,7 @@ import K8sAccountModal from '@components/integrations/modal/K8sAccountModal';
 import { Button as DsButton } from '@ui/Button';
 import { TourLauncher } from '@components/common/tour';
 import { useData } from '@context/DataContext';
-import { hasWriteAccess } from '@lib/auth';
+import { canManage, isGrantsOnlyUser } from '@lib/auth';
 import { ds } from '@utils/colors';
 import { CLOUD_PROVIDERS, isCloudProvider, isSelfHostedProvider } from './providers';
 
@@ -318,6 +318,15 @@ const AccountOverview = ({ onSectionsChange }) => {
   // a tenant that has only an AWS account must see its card, not an onboarding
   // panel telling it to install a cluster agent.
   const hasNoAccounts = !loading && !loadingAccountList && !hasK8sClusters && !hasCloudAccounts && !hasVmAccounts;
+  // accounts_create (module 'accounts', class 'Write') is tenant-wide, not
+  // account-scoped — a custom-role holder with this grant can add the first
+  // account themselves even with zero *existing* account access, same as a
+  // tenant/super admin. Mirrors CustomDashboards.tsx's identical gate.
+  const canCreateAccount = canManage('accounts', 'Write');
+  // A custom-role user with no built-in role on any account, and no grant to
+  // create one either, sees this same empty data — but connecting an account
+  // isn't theirs to do; they need an admin to grant them account access.
+  const hasNoAccountAccess = hasNoAccounts && isGrantsOnlyUser() && !canCreateAccount;
 
   useEffect(() => {
     onSectionsChange?.({ k8s: hasK8sClusters, cloud: hasCloudAccounts, vm: hasVmAccounts });
@@ -370,7 +379,7 @@ const AccountOverview = ({ onSectionsChange }) => {
                 fontFamily: ds.font.display,
               }}
             >
-              Get started with infrastructure monitoring
+              {hasNoAccountAccess ? 'You have no account access yet' : 'Get started with infrastructure monitoring'}
             </Typography>
             <Typography
               sx={{
@@ -382,87 +391,93 @@ const AccountOverview = ({ onSectionsChange }) => {
                 lineHeight: 1.6,
               }}
             >
-              Connect a Kubernetes cluster, a cloud account ({CLOUD_PROVIDERS.join(', ')}) or a self-hosted VM fleet to gain full visibility into your
-              workloads and resource usage - with actionable insights and cost optimization.
+              {hasNoAccountAccess
+                ? 'Ask your admin for account access to see your infrastructure here.'
+                : `Connect a Kubernetes cluster, a cloud account (${CLOUD_PROVIDERS.join(
+                    ', '
+                  )}) or a self-hosted VM fleet to gain full visibility into your workloads and resource usage - with actionable insights and cost optimization.`}
             </Typography>
 
-            <Stack direction='row' spacing={4} sx={{ mb: ds.space[6] }}>
-              {[
-                {
-                  label: 'Real-time monitoring',
-                  icon: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z',
-                },
-                {
-                  label: 'Issue detection',
-                  icon: 'M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z',
-                },
-                {
-                  label: 'Cost optimization',
-                  icon: 'M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
-                },
-              ].map((item) => (
-                <Box key={item.label} sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)' }}>
-                  <Box
-                    sx={{
-                      width: ds.space[6],
-                      height: ds.space[6],
-                      borderRadius: 'var(--ds-radius-lg)',
-                      background: 'var(--ds-blue-100)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      flexShrink: 0,
-                    }}
-                  >
-                    <svg
-                      width='16'
-                      height='16'
-                      viewBox='0 0 24 24'
-                      fill='none'
-                      stroke='var(--ds-blue-600)'
-                      strokeWidth='1.5'
-                      strokeLinecap='round'
-                      strokeLinejoin='round'
+            {!hasNoAccountAccess && (
+              <Stack direction='row' spacing={4} sx={{ mb: ds.space[6] }}>
+                {[
+                  {
+                    label: 'Real-time monitoring',
+                    icon: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z',
+                  },
+                  {
+                    label: 'Issue detection',
+                    icon: 'M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z',
+                  },
+                  {
+                    label: 'Cost optimization',
+                    icon: 'M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
+                  },
+                ].map((item) => (
+                  <Box key={item.label} sx={{ display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)' }}>
+                    <Box
+                      sx={{
+                        width: ds.space[6],
+                        height: ds.space[6],
+                        borderRadius: 'var(--ds-radius-lg)',
+                        background: 'var(--ds-blue-100)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
                     >
-                      <path d={item.icon} />
-                    </svg>
+                      <svg
+                        width='16'
+                        height='16'
+                        viewBox='0 0 24 24'
+                        fill='none'
+                        stroke='var(--ds-blue-600)'
+                        strokeWidth='1.5'
+                        strokeLinecap='round'
+                        strokeLinejoin='round'
+                      >
+                        <path d={item.icon} />
+                      </svg>
+                    </Box>
+                    <Typography
+                      sx={{
+                        fontSize: 'var(--ds-text-body)',
+                        fontWeight: 'var(--ds-font-weight-medium)',
+                        color: 'var(--ds-brand-500)',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {item.label}
+                    </Typography>
                   </Box>
-                  <Typography
-                    sx={{
-                      fontSize: 'var(--ds-text-body)',
-                      fontWeight: 'var(--ds-font-weight-medium)',
-                      color: 'var(--ds-brand-500)',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {item.label}
-                  </Typography>
-                </Box>
-              ))}
-            </Stack>
-
-            {hasWriteAccess() ? (
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                <TourLauncher tourId='connect-cluster' label='Show me how' size='lg' />
-                {/* id='add-k8s-account' anchors the connect-cluster tour's first step (same id the
-                    Accounts-page button uses; only one route renders at a time, so no duplicate). */}
-                <DsButton id='add-k8s-account' tone='primary' size='lg' onClick={() => setShowAddClusterModal(true)}>
-                  Add Cluster
-                </DsButton>
-                <DsButton
-                  id='connect-cloud-account'
-                  tone='secondary'
-                  size='lg'
-                  onClick={() => router.push('/user-management?integration=account#integrations')}
-                >
-                  Connect Cloud Account
-                </DsButton>
-              </Box>
-            ) : (
-              <Typography sx={{ fontSize: 'var(--ds-text-body)', color: 'var(--ds-gray-600)', fontStyle: 'italic' }}>
-                Need admin permission to connect an account
-              </Typography>
+                ))}
+              </Stack>
             )}
+
+            {!hasNoAccountAccess &&
+              (canCreateAccount ? (
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                  <TourLauncher tourId='connect-cluster' label='Show me how' size='lg' />
+                  {/* id='add-k8s-account' anchors the connect-cluster tour's first step (same id the
+                    Accounts-page button uses; only one route renders at a time, so no duplicate). */}
+                  <DsButton id='add-k8s-account' tone='primary' size='lg' onClick={() => setShowAddClusterModal(true)}>
+                    Add Cluster
+                  </DsButton>
+                  <DsButton
+                    id='connect-cloud-account'
+                    tone='secondary'
+                    size='lg'
+                    onClick={() => router.push('/user-management?integration=account#integrations')}
+                  >
+                    Connect Cloud Account
+                  </DsButton>
+                </Box>
+              ) : (
+                <Typography sx={{ fontSize: 'var(--ds-text-body)', color: 'var(--ds-gray-600)', fontStyle: 'italic' }}>
+                  Need admin permission to connect an account
+                </Typography>
+              ))}
           </Box>
         </>
       ) : (

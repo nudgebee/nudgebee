@@ -81,12 +81,19 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
+      # Depth 2: the PR merge commit and its parents, enough for the lint step's
+      # diff against the base branch. The reference branches are only read at
+      # their tips (git ls-tree), so depth 1 is enough for them.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
+          fetch-depth: 2
 
       - name: Fetch reference branches the DBs track
-        run: git fetch --no-tags --quiet origin main test prod || true
+        run: |
+          # One fetch per branch: a missing one (OSS has only main) fails the whole command.
+          for b in main test prod; do
+            git fetch --no-tags --quiet --depth=1 origin "+refs/heads/${b}:refs/remotes/origin/${b}" || true
+          done
 
       - name: Validate migration versions (filename / Vlabel / ordering)
         run: |

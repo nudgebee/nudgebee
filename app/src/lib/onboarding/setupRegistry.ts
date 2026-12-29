@@ -59,6 +59,7 @@ export const METRICS_PROVIDERS: OnboardingProviderDef[] = [
   { route: 'CHRONOSPHERE', label: 'Chronosphere', types: ['chronosphere'], cloudCapable: true },
   { route: 'ORION', label: 'SolarWinds Platform (Orion)', types: ['orion'] },
   { route: 'SCIENCELOGIC', label: 'ScienceLogic SL1', types: ['sciencelogic'] },
+  { route: 'SITE24X7', label: 'Site24x7', types: ['site24x7'] },
   { route: 'ES', label: 'Elasticsearch', types: ['es'], cloudCapable: true },
   { route: 'SOLARWINDS', label: 'SolarWinds', types: ['solarwinds'], cloudCapable: true },
   { route: 'CUBEAPM', label: 'CubeAPM', types: ['cubeapm'] },
@@ -81,6 +82,7 @@ export const LOGS_PROVIDERS: OnboardingProviderDef[] = [
   { route: 'SPLUNK_ENTERPRISE', label: 'Splunk Enterprise', types: ['splunk_enterprise'] },
   { route: 'CUBEAPM', label: 'CubeAPM', types: ['cubeapm'] },
   { route: 'ORION', label: 'SolarWinds Platform (Orion)', types: ['orion'] },
+  { route: 'SITE24X7', label: 'Site24x7', types: ['site24x7'] },
 ];
 
 export const TRACES_PROVIDERS: OnboardingProviderDef[] = [
@@ -133,6 +135,7 @@ export const ALERT_PROVIDERS: OnboardingProviderDef[] = [
   { route: 'SOLARWINDS_WEBHOOK', label: 'SolarWinds', types: ['solarwinds_webhook'] },
   { route: 'ORION_WEBHOOK', label: 'SolarWinds Platform (Orion)', types: ['orion_webhook'] },
   { route: 'SCIENCELOGIC_WEBHOOK', label: 'ScienceLogic SL1', types: ['sciencelogic_webhook'] },
+  { route: 'SITE24X7_WEBHOOK', label: 'Site24x7', types: ['site24x7_webhook'] },
   { route: 'ELASTICSEARCH_WEBHOOK', label: 'Elasticsearch', types: ['elasticsearch_webhook'] },
   { route: 'EVENT_WEBHOOK', label: 'Event webhook', types: ['event_webhook'] },
 ];

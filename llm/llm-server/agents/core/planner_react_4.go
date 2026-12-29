@@ -166,6 +166,8 @@ type refinementRecord struct {
 	// critiquer: its Feedback is shown verbatim and it does not use up the
 	// critique budget (see critiqueAttempts / planGateRejections).
 	PlanGate bool `json:",omitempty"`
+	// ApprovalDenied: the turn had a declined approval when this was recorded.
+	ApprovalDenied bool `json:",omitempty"`
 }
 
 // NewReActAgent4 initializes the ReAct4 planner. It resolves the agent's tool
@@ -698,13 +700,14 @@ func (o *NBReActPlanner4) planTurn(
 			}
 		}
 
-		if !o.shouldCritique() || o.critiqueAttempts() >= o.maxRefinementAttempts {
-			if o.shouldCritique() && o.maxRefinementAttempts > 0 && o.critiqueAttempts() >= o.maxRefinementAttempts {
+		critiqueAllowed := o.shouldCritique(intermediateSteps)
+		if !critiqueAllowed || o.critiqueAttempts() >= o.maxRefinementAttempts {
+			if critiqueAllowed && o.maxRefinementAttempts > 0 && o.critiqueAttempts() >= o.maxRefinementAttempts {
 				captureClaimBudgetStop(o.ctx, o.request, "react4", o.agentName(), plannerInput, finish.Data, o.Notebook, intermediateSteps)
 			}
 			// Quick depth: count the skipped critique instead of dropping the run
 			// from the critique numbers.
-			if o.shouldCritique() && o.maxRefinementAttempts == 0 {
+			if critiqueAllowed && o.maxRefinementAttempts == 0 {
 				MetricsCritiqueDecision(o.agentName(), "skipped_depth", 0)
 			}
 			// Log the gate inputs on the skip path, exactly as react_3 does
@@ -717,6 +720,7 @@ func (o *NBReActPlanner4) planTurn(
 				"enableCritique", o.enableCritique,
 				"isTopLevel", o.isTopLevel(),
 				"isInvestigation", IsInvestigationRequestTask(o.request.Query),
+				"approvalDenied", hasApprovalDenied(intermediateSteps),
 				"refinementsUsed", o.critiqueAttempts(),
 				"maxRefinements", o.maxRefinementAttempts,
 				"agent", o.agentName())
@@ -750,16 +754,18 @@ func (o *NBReActPlanner4) planTurn(
 		// triggers next. Also append it to this call's local messages so an
 		// in-loop retry that stays in final-answer territory sees the redirect
 		// immediately.
+		approvalDenied := hasApprovalDenied(intermediateSteps)
 		o.refinementData = append(o.refinementData, refinementRecord{
-			Answer:    finish.Data,
-			Feedback:  feedback,
-			StepIndex: len(intermediateSteps),
+			Answer:         finish.Data,
+			Feedback:       feedback,
+			StepIndex:      len(intermediateSteps),
+			ApprovalDenied: approvalDenied,
 		})
 		o.ctx.GetLogger().Info("react4: critique requested refinement", "attempt", o.critiqueAttempts())
 		if err := saveCritiqueCard(o.request, feedback); err != nil {
 			o.ctx.GetLogger().Error("react4: failed to save critique card", "error", err)
 		}
-		messages = append(messages, o.refinementMessages(finish.Data, feedback)...)
+		messages = append(messages, o.refinementMessages(finish.Data, feedback, approvalDenied)...)
 	}
 }
 
@@ -849,10 +855,10 @@ func clarificationContinuationMessages(rejectedAnswer string) []llms.MessageCont
 
 // refinementMessages renders one rejected-answer / feedback pair as the
 // assistant(answer) + human(feedback) turns that carry the critique redirect.
-func (o *NBReActPlanner4) refinementMessages(answer, feedback string) []llms.MessageContent {
+func (o *NBReActPlanner4) refinementMessages(answer, feedback string, approvalDenied bool) []llms.MessageContent {
 	return []llms.MessageContent{
 		{Role: llms.ChatMessageTypeAI, Parts: []llms.ContentPart{llms.TextContent{Text: answer}}},
-		{Role: llms.ChatMessageTypeHuman, Parts: []llms.ContentPart{llms.TextContent{Text: react4RefinementMessage(feedback)}}},
+		{Role: llms.ChatMessageTypeHuman, Parts: []llms.ContentPart{llms.TextContent{Text: react4RefinementMessage(feedback, approvalDenied)}}},
 	}
 }
 
@@ -860,7 +866,7 @@ func (o *NBReActPlanner4) refinementMessages(answer, feedback string) []llms.Mes
 // critique feedback through react4RefinementMessage.
 func (o *NBReActPlanner4) redirectMessages(rd refinementRecord) []llms.MessageContent {
 	if !rd.PlanGate {
-		return o.refinementMessages(rd.Answer, rd.Feedback)
+		return o.refinementMessages(rd.Answer, rd.Feedback, rd.ApprovalDenied)
 	}
 	return []llms.MessageContent{
 		{Role: llms.ChatMessageTypeAI, Parts: []llms.ContentPart{llms.TextContent{Text: rd.Answer}}},
@@ -1429,10 +1435,16 @@ func stripXMLBlocks(text, tag string) string {
 	}
 }
 
-func react4RefinementMessage(feedback string) string {
-	return "Your previous answer was reviewed and needs improvement before it can be returned to the user. " +
-		"Feedback:\n" + feedback + "\n\n" +
-		"Revise your answer to address this feedback. If you need more evidence, call the appropriate tool(s); " +
+func react4RefinementMessage(feedback string, approvalDenied bool) string {
+	msg := "Your previous answer was reviewed and needs improvement before it can be returned to the user. " +
+		"Feedback:\n" + feedback + "\n\n"
+	if approvalDenied {
+		// A send-back after a decline must not read as "find another way":
+		// live, one tried to run the automation the user had declined to resume (#43894).
+		msg += "The user declined an approval in this turn. That decision is final: do not retry the declined action, " +
+			"and do not try another change to reach the same goal. Say that it was declined and not done. "
+	}
+	return msg + "Revise your answer to address this feedback. If you need more evidence, call the appropriate tool(s); " +
 		"otherwise reply with the improved final answer as plain text. " + refinedAnswerStandsAlone
 }
 
@@ -2281,15 +2293,18 @@ func (o *NBReActPlanner4) orchestratorDeepThinking(firstPlanCallOfTurn bool) boo
 		o.isTopLevel() && (firstPlanCallOfTurn || len(o.refinementData) > 0)
 }
 
-// shouldCritique mirrors react_3's gate: allowed when explicitly enabled for the
-// request, or for a top-level investigation task; a
-// CritiqueSupport agent can further veto it.
-func (o *NBReActPlanner4) shouldCritique() bool {
-	allowed := o.enableCritique || (o.isTopLevel() && IsInvestigationRequestTask(o.request.Query))
+// shouldCritique mirrors react_3's gate and also reviews answers after an explicit
+// approval denial. A CritiqueSupport agent can still veto critique for its agent.
+func (o *NBReActPlanner4) shouldCritique(steps []NBAgentPlannerToolActionStep) bool {
+	allowed := o.enableCritique || (o.isTopLevel() && IsInvestigationRequestTask(o.request.Query)) || hasApprovalDenied(steps)
 	if agent, ok := o.nbAgent.(NBAgentReActPlannerCritiqueSupport); ok {
 		allowed = allowed && agent.CritiqueEnabled()
 	}
 	return allowed
+}
+
+func hasApprovalDenied(steps []NBAgentPlannerToolActionStep) bool {
+	return slices.ContainsFunc(steps, func(step NBAgentPlannerToolActionStep) bool { return step.ApprovalDenied })
 }
 
 // flattenTranscript renders the native step history into the plain-text

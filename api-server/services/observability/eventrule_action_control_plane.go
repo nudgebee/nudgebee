@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"nudgebee/services/common"
 	"nudgebee/services/eventrule/playbooks"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/security"
@@ -647,7 +648,7 @@ func (r *controlPlaneReport) add(check, result string) {
 
 func (r *controlPlaneReport) addEvents(events []controlPlaneEvent) {
 	for _, e := range events {
-		r.add("Event "+clock(e.at), fmt.Sprintf("%s on %s: %s", e.reason, e.object, e.text))
+		r.add("Event "+common.PresentationTime(e.at), fmt.Sprintf("%s on %s: %s", e.reason, e.object, e.text))
 	}
 }
 
@@ -671,7 +672,7 @@ func buildControlPlaneReport(component controlPlaneComponent, selector string, w
 	case m.err != nil:
 		r.add("Scrape targets", "could not be read: "+m.err.Error())
 	case storeEmpty:
-		r.add("Scrape targets", fmt.Sprintf("the metrics store returned no data for any job between %s and %s", clock(window.start), clock(window.end)))
+		r.add("Scrape targets", fmt.Sprintf("the metrics store returned no data for any job between %s and %s", common.PresentationTime(window.start), common.PresentationTime(window.end)))
 	default:
 		identify := func(labels map[string]string) string {
 			return controlPlaneTargetName(labels, component, nodes, ipToNode)
@@ -710,7 +711,7 @@ func buildControlPlaneReport(component controlPlaneComponent, selector string, w
 		case total == 0 && m.seenInDay != nil && !*m.seenInDay:
 			r.add("Scrape targets", "none in the last 24 hours")
 		case total == 0:
-			r.add("Scrape targets", fmt.Sprintf("none between %s and %s", clock(window.start), clock(window.end)))
+			r.add("Scrape targets", fmt.Sprintf("none between %s and %s", common.PresentationTime(window.start), common.PresentationTime(window.end)))
 		default:
 			r.add("Scrape targets", fmt.Sprintf("%d of %d up", up, total))
 		}
@@ -734,7 +735,7 @@ func buildControlPlaneReport(component controlPlaneComponent, selector string, w
 			r.add("Targets of removed nodes", fmt.Sprintf("%d (stopped reporting when their node left the cluster)", len(removed)))
 		}
 		for _, g := range gaps {
-			r.add("Metrics store gap", fmt.Sprintf("no samples for any job from %s to %s", clock(g.from), clock(g.to)))
+			r.add("Metrics store gap", fmt.Sprintf("no samples for any job from %s to %s", common.PresentationTime(g.from), common.PresentationTime(g.to)))
 		}
 	}
 
@@ -749,7 +750,7 @@ func buildControlPlaneReport(component controlPlaneComponent, selector string, w
 				notReady = append(notReady, n)
 			}
 		}
-		r.add("Nodes Ready at "+clock(api.readAt), fmt.Sprintf("%d of %d", len(api.nodes)-len(notReady), len(api.nodes)))
+		r.add("Nodes Ready at "+common.PresentationTime(api.readAt), fmt.Sprintf("%d of %d", len(api.nodes)-len(notReady), len(api.nodes)))
 		for i, n := range notReady {
 			if i == controlPlaneProblemRows {
 				r.add("…", fmt.Sprintf("%d more nodes not Ready", len(notReady)-i))
@@ -805,7 +806,7 @@ func controlPlaneTargetName(labels map[string]string, component controlPlaneComp
 
 func controlPlanePodRows(r *controlPlaneReport, component controlPlaneComponent, api controlPlaneAPI, window controlPlaneWindow) []controlPlanePod {
 	if len(api.pods) == 0 {
-		r.add("Pods at "+clock(api.readAt), fmt.Sprintf("no %s pod in namespace %s", component.title, api.namespace))
+		r.add("Pods at "+common.PresentationTime(api.readAt), fmt.Sprintf("no %s pod in namespace %s", component.title, api.namespace))
 		return nil
 	}
 	unhealthy := []controlPlanePod{}
@@ -816,7 +817,7 @@ func controlPlanePodRows(r *controlPlaneReport, component controlPlaneComponent,
 		}
 		unhealthy = append(unhealthy, p)
 	}
-	r.add("Pods at "+clock(api.readAt), fmt.Sprintf("%d of %d running and ready in %s", countReady(api.pods), len(api.pods), api.namespace))
+	r.add("Pods at "+common.PresentationTime(api.readAt), fmt.Sprintf("%d of %d running and ready in %s", countReady(api.pods), len(api.pods), api.namespace))
 	for i, p := range unhealthy {
 		if i == controlPlaneProblemRows {
 			r.add("…", fmt.Sprintf("%d more pods", len(unhealthy)-i))
@@ -841,20 +842,20 @@ func countReady(pods []controlPlanePod) int {
 func targetStateText(t targetHealth) string {
 	switch {
 	case t.recovered:
-		return fmt.Sprintf("was down from %s to %s, up since", clock(t.downFrom), clock(t.downTo))
+		return fmt.Sprintf("was down from %s to %s, up since", common.PresentationTime(t.downFrom), common.PresentationTime(t.downTo))
 	case t.stale:
-		return "not reporting since " + clock(t.since)
+		return "not reporting since " + common.PresentationTime(t.since)
 	case t.sinceBeforeWindow:
-		return "down since before " + clock(t.since)
+		return "down since before " + common.PresentationTime(t.since)
 	default:
-		return "down since " + clock(t.since)
+		return "down since " + common.PresentationTime(t.since)
 	}
 }
 
 func nodeStateText(n controlPlaneNode) string {
 	text := "NotReady"
 	if !n.transitionAt.IsZero() {
-		text += " since " + clock(n.transitionAt)
+		text += " since " + common.PresentationTime(n.transitionAt)
 	}
 	if n.reason != "" {
 		text += " (" + n.reason + ")"
@@ -873,7 +874,7 @@ func podStateText(p controlPlanePod) string {
 	if p.restarts > 0 {
 		restart := fmt.Sprintf("%d restarts", p.restarts)
 		if !p.lastRestartAt.IsZero() {
-			restart += ", last at " + clock(p.lastRestartAt)
+			restart += ", last at " + common.PresentationTime(p.lastRestartAt)
 			if p.lastRestartReason != "" {
 				restart += " (" + p.lastRestartReason + ")"
 			}
@@ -894,9 +895,9 @@ func controlPlaneVerdict(component controlPlaneComponent, window controlPlaneWin
 	if api.err == nil {
 		switch {
 		case component.nodeScoped && len(api.nodes) > 0 && len(notReady) == 0:
-			apiHealthy = fmt.Sprintf("At %s the Kubernetes API reports all %d nodes Ready; a node stays Ready only while its kubelet reports in, so the kubelets are running.", clock(api.readAt), len(api.nodes))
+			apiHealthy = fmt.Sprintf("At %s the Kubernetes API reports all %d nodes Ready; a node stays Ready only while its kubelet reports in, so the kubelets are running.", common.PresentationTime(api.readAt), len(api.nodes))
 		case !component.nodeScoped && len(api.pods) > 0 && len(unhealthyPods) == 0:
-			apiHealthy = fmt.Sprintf("At %s all %d %s pods are running and ready.", clock(api.readAt), len(api.pods), component.title)
+			apiHealthy = fmt.Sprintf("At %s all %d %s pods are running and ready.", common.PresentationTime(api.readAt), len(api.pods), component.title)
 		}
 	}
 	insight := func(severity string, parts ...string) []playbooks.PlaybookActionResponseInsight {
@@ -944,7 +945,7 @@ func controlPlaneVerdict(component controlPlaneComponent, window controlPlaneWin
 			"The component is not scraped on this cluster (a managed control plane, or no scrape config for it), so this alert will keep firing until the rule or the scrape config is changed.")
 
 	case total == 0:
-		return insight("critical", fmt.Sprintf("No %s target reported between %s and %s, while other targets did.", component.title, clock(window.start), clock(window.end)), apiHealthy)
+		return insight("critical", fmt.Sprintf("No %s target reported between %s and %s, while other targets did.", component.title, common.PresentationTime(window.start), common.PresentationTime(window.end)), apiHealthy)
 
 	case len(recovered) > 0:
 		names := make([]string, 0, 3)
@@ -953,7 +954,7 @@ func controlPlaneVerdict(component controlPlaneComponent, window controlPlaneWin
 				names = append(names, fmt.Sprintf("and %d more", len(recovered)-3))
 				break
 			}
-			names = append(names, fmt.Sprintf("%s (%s to %s)", t.name, clock(t.downFrom), clock(t.downTo)))
+			names = append(names, fmt.Sprintf("%s (%s to %s)", t.name, common.PresentationTime(t.downFrom), common.PresentationTime(t.downTo)))
 		}
 		return insight("warning", fmt.Sprintf("%d of %d %s targets were down during the alert and have since recovered: %s.", len(recovered), total, component.title, strings.Join(names, ", ")),
 			"The outage was real; the events below may say why.")
@@ -964,7 +965,7 @@ func controlPlaneVerdict(component controlPlaneComponent, window controlPlaneWin
 	default:
 		gap := ""
 		if len(gaps) > 0 {
-			gap = fmt.Sprintf("The metrics store had no samples for any job from %s to %s.", clock(gaps[0].from), clock(gaps[0].to))
+			gap = fmt.Sprintf("The metrics store had no samples for any job from %s to %s.", common.PresentationTime(gaps[0].from), common.PresentationTime(gaps[0].to))
 		}
 		return insight("warning", fmt.Sprintf("All %d %s targets were up throughout the alert window.", up, component.title), apiHealthy, gap,
 			"The alert most likely fired on missing or delayed metrics, not on a "+component.title+" outage: check the metrics pipeline.")
@@ -985,10 +986,6 @@ func downLongerThan(down []targetHealth, at time.Time, d time.Duration) bool {
 }
 
 // ---- small helpers -------------------------------------------------------------
-
-func clock(t time.Time) string {
-	return t.UTC().Format("15:04 UTC")
-}
 
 func anySlice(v any) []any {
 	s, _ := v.([]any)

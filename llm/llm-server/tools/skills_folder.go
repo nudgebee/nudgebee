@@ -46,7 +46,7 @@ func splitSkillFolderName(name string) (string, bool) {
 // the conversation's workspace at skills/<name>/, so its scripts can run
 // there with shell_execute. From then on any code run in the conversation
 // asks for approval (see authorizeToolRequest).
-func (m LoadSkillsTool) callSkillFolder(ctx core.NbToolContext, skill string) (core.NBToolResponse, error) {
+func (m LoadSkillsTool) callSkillFolder(ctx core.NbToolContext, input core.NBToolCallRequest, skill string) (core.NBToolResponse, error) {
 	if !config.Config.LlmServerKnowledgeWorkspaceEnabled {
 		return knowledgeFailure(fmt.Errorf("running a skill's scripts needs the workspace, which is turned off on this server"))
 	}
@@ -58,7 +58,8 @@ func (m LoadSkillsTool) callSkillFolder(ctx core.NbToolContext, skill string) (c
 		return knowledgeFailure(err)
 	}
 	if folder == nil {
-		return knowledgeFailure(fmt.Errorf("no skill synced from a repository is named %q; only those have a folder to copy", skill))
+		// Only synced skills have a folder; any other "<name>/" means the skill itself.
+		return m.callWorkspaceKnowledge(ctx, input, skill)
 	}
 	name := skillDirName(folder.SkillName)
 	if !skillDirNameRe.MatchString(name) {
@@ -128,7 +129,7 @@ func writeSkillFolder(ctx core.NbToolContext, wm workspace.WorkspaceManager, dir
 			return ctx.Ctx.GetContext().Err()
 		}
 		_, err := wm.CallAPIOrLazyCreate(ctx.Ctx, ctx.AccountId, "POST", "/api/v1/files/save", nil, map[string]string{
-			"path": p, "conversation_id": ctx.ConversationId, "content": content,
+			"path": workspace.ScopedPath(ctx.Ctx.GetContext(), p), "conversation_id": ctx.ConversationId, "content": content,
 		})
 		return err
 	}

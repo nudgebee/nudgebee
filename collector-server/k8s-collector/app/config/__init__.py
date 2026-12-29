@@ -7,7 +7,8 @@ load_dotenv()
 
 class Settings(BaseSettings):
     COLLECTOR_DB_URL: str
-    NUDGEBEE_ENCRYPTION_KEY: str
+    # Unused here. Optional so the chart can stop mounting the key into this service.
+    NUDGEBEE_ENCRYPTION_KEY: str | None = None
 
     RABBIT_MQ_HOST: str
     RABBIT_MQ_PORT: str

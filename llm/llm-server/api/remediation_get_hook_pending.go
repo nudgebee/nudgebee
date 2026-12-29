@@ -36,7 +36,7 @@ const pendingApprovalMaxAge = 12 * time.Hour
 // tool confirmations of the alert's conversation still WAITING, asked during the incident the read is
 // for (incidentWindow) and less than 12 h ago, newest first. The conversation spans every incident of
 // the alert, so one asked during an earlier incident stays on that incident's page. Each says where it
-// was asked: an approval asked in a Slack thread is answered there, because answering it elsewhere
+// was asked: an approval asked in a chat thread (Slack or Microsoft Teams) is answered there, because answering it elsewhere
 // would not post the outcome back to the thread. read is false when they could not be read, which the
 // tab must not take for "none are waiting".
 var pendingApprovals = func(ctx *security.RequestContext, in remediationGetInput) (approvals []pendingApproval, read bool) {
@@ -210,9 +210,25 @@ func questionCommand(question string) string {
 	return command
 }
 
-// approvalOrigin is where the request that raised an approval was made: a Slack thread when it
-// carries the notification's reply reference (<channel>-<thread ts>), else the web. For Slack, the
-// thread's link when the workspace is known from a permalink the request carries; "" otherwise.
+// teamsReplyRefPrefix starts the reply reference of a Microsoft Teams thread: ms_teams:<thread conversation id>.
+const teamsReplyRefPrefix = "ms_teams:"
+
+// threadSurfaceOf is the surface a reply reference names: a Microsoft Teams thread (ms_teams:<conversation id>), a
+// Slack thread (any other reference, <channel>-<thread ts>), or the web when there is none.
+func threadSurfaceOf(replyRef string) string {
+	replyRef = strings.TrimSpace(replyRef)
+	switch {
+	case replyRef == "":
+		return ApprovalOriginWeb
+	case strings.HasPrefix(replyRef, teamsReplyRefPrefix):
+		return ApprovalOriginTeams
+	}
+	return ApprovalOriginSlack
+}
+
+// approvalOrigin is where the request that raised an approval was made: the chat thread its reply reference names
+// (threadSurfaceOf), else the web. For Slack, the thread's link when the workspace is known from a permalink the
+// request carries; "" otherwise, and always for Microsoft Teams.
 func approvalOrigin(messageContext string) (origin, threadUrl string) {
 	var request struct {
 		ReplyRef           string `json:"reply_ref"`
@@ -222,8 +238,11 @@ func approvalOrigin(messageContext string) (origin, threadUrl string) {
 			} `json:"messages"`
 		} `json:"channel_context_refs"`
 	}
-	if json.Unmarshal([]byte(messageContext), &request) != nil || strings.TrimSpace(request.ReplyRef) == "" {
+	if json.Unmarshal([]byte(messageContext), &request) != nil {
 		return ApprovalOriginWeb, ""
+	}
+	if origin := threadSurfaceOf(request.ReplyRef); origin != ApprovalOriginSlack {
+		return origin, ""
 	}
 	for _, m := range request.ChannelContextRefs.Messages {
 		if m.Permalink == nil {

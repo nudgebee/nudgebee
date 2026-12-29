@@ -1,13 +1,14 @@
-// Rate-limiting extension point for the GraphQL gateway.
+// Rate-limiting extension point for the API gateways (/api/graphql, /api/rpc)
+// and magic-link sign-in.
 //
 // The limiter itself is an EE feature: the implementation, its budgets and
 // its shared-counter backend live in `@ee/ratelimit` and are removed from OSS
 // snapshots along with the rest of `app/src/ee/`. This file is the seam that
-// lets `graphqlGatewayHandler` call it without importing it, which is what
-// keeps the OSS/EE boundary check (scripts/check-oss-boundary.sh) satisfied.
+// lets OSS routes call it without importing it, which is what keeps the
+// OSS/EE boundary check (scripts/check-oss-boundary.sh) satisfied.
 //
 // **With nothing registered every request is admitted.** An OSS build has no
-// throttle on /api/graphql; the deployment is expected to bound request rates
+// throttle on these routes; the deployment is expected to bound request rates
 // at its ingress. That is a deliberate product decision, not an oversight --
 // state it plainly here so a reader of the OSS tree is not left believing a
 // limiter is present.
@@ -29,17 +30,27 @@ export interface RateLimitOutcome {
   deniedBy?: string;
 }
 
+/**
+ * Which route's budgets apply. Each scope has its own counters, so traffic on
+ * one route never spends another's budget: an API-key script on /api/rpc
+ * cannot use up the headroom a user's browser needs on /api/graphql (#43084
+ * showed that headroom is already tight). Required at every call site so a
+ * new route cannot fall onto another route's budget by default.
+ */
+export type RateLimitScope = 'graphql' | 'rpc' | 'signin_email';
+
 /** Budgets that apply before the request is authenticated. */
-export type PreAuthRateLimitCheck = (req: NextApiRequest) => Promise<RateLimitOutcome>;
+export type PreAuthRateLimitCheck = (req: NextApiRequest, scope: RateLimitScope) => Promise<RateLimitOutcome>;
 
 /**
- * The per-caller budget, applied once the request is authenticated.
+ * The per-caller budget, applied once the caller is known.
  *
- * `subject` is the authenticated principal, or an empty string when the
- * request produced none — the implementation decides what to fall back to, so
- * that deriving an identity from the request stays on the EE side.
+ * `subject` is the authenticated principal (for `signin_email`, the address a
+ * link is requested for), or an empty string when the request produced none —
+ * the implementation decides what to fall back to, so that deriving an
+ * identity from the request stays on the EE side.
  */
-export type IdentityRateLimitCheck = (req: NextApiRequest, subject: string) => Promise<RateLimitOutcome>;
+export type IdentityRateLimitCheck = (req: NextApiRequest, subject: string, scope: RateLimitScope) => Promise<RateLimitOutcome>;
 
 interface GatewayRateLimiter {
   preAuth: PreAuthRateLimitCheck;
@@ -68,12 +79,12 @@ export function registerGatewayRateLimiter(limiter: Partial<GatewayRateLimiter>)
   }
 }
 
-export function checkPreAuthRateLimit(req: NextApiRequest): Promise<RateLimitOutcome> {
-  return _registry.preAuth(req);
+export function checkPreAuthRateLimit(req: NextApiRequest, scope: RateLimitScope): Promise<RateLimitOutcome> {
+  return _registry.preAuth(req, scope);
 }
 
-export function checkIdentityRateLimit(req: NextApiRequest, subject: string): Promise<RateLimitOutcome> {
-  return _registry.identity(req, subject);
+export function checkIdentityRateLimit(req: NextApiRequest, subject: string, scope: RateLimitScope): Promise<RateLimitOutcome> {
+  return _registry.identity(req, subject, scope);
 }
 
 /** Test-only: drop any registered limiter and go back to admitting everything. */

@@ -205,6 +205,8 @@ const KubernetesApplicationGrouping = () => {
             subject_owner: uniqueWorkloads,
             start_date: new Date(getSpecificTime(60)),
             end_date: new Date(),
+            // Firing now includes an alert that started before the window (#44760).
+            active_in_range: true,
             status: 'FIRING',
           },
           ['tenant_id', 'account_id', 'subject_namespace', 'subject_owner'],

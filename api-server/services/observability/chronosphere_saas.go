@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net/http"
 	"net/url"
 	"nudgebee/services/common"
+	"nudgebee/services/integrations"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/query"
 	"nudgebee/services/security"
@@ -55,11 +58,11 @@ func (s *ChronosphereTraceSaasSource) QueryTracesHeatmap(ctx *security.RequestCo
 }
 
 func (s *ChronosphereMetricSaasSource) FetchMetricsLabels(ctx *security.RequestContext, req FetchMetricLabelsRequest) ([]OutputMetricLabels, error) {
-	chronosphereUrl, chronosphereToken, err := GetChronosphereAuth(ctx, req.AccountId)
+	cfg, err := GetChronosphereConfig(ctx, req.AccountId)
 	if err != nil {
 		return nil, err
 	}
-	u, err := url.Parse(fmt.Sprintf("%s/api/v1/labels", chronosphereMetricsBase(chronosphereUrl)))
+	u, err := url.Parse(fmt.Sprintf("%s/api/v1/labels", chronosphereMetricsBase(cfg.URL)))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse url: %w", err)
 	}
@@ -82,10 +85,11 @@ func (s *ChronosphereMetricSaasSource) FetchMetricsLabels(ctx *security.RequestC
 	}
 
 	u.RawQuery = q.Encode()
-	resp, err := common.HttpGet(u.String(), common.HttpWithHeaders(map[string]string{
-		"Authorization": fmt.Sprintf("Bearer %s", chronosphereToken),
-		"Content-Type":  "application/json",
-	}))
+	opts, err := cfg.requestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := common.HttpGet(u.String(), opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to call metric API: %w", err)
 	}
@@ -125,13 +129,43 @@ const (
 	ChronosphereToken = "chronosphere_token"
 )
 
-func GetChronosphereAuth(ctx *security.RequestContext, accountId string) (string, string, error) {
+// ChronosphereConfig is an account's Chronosphere connection.
+type ChronosphereConfig struct {
+	URL   string
+	Token string
+
+	// ViaForager records connection_mode=vm_agent: Chronosphere is reached
+	// through the account's proxy agent, which applies the token. Transport
+	// is that path; without one requestOptions refuses to connect.
+	ViaForager bool
+	Transport  http.RoundTripper
+}
+
+// requestOptions are the options of a Chronosphere request: headers plus the
+// bearer token (none through the proxy agent, which applies its own), and the
+// proxy agent's transport when the integration is reached through it.
+func (c ChronosphereConfig) requestOptions(headers map[string]string) ([]common.HttpOption, error) {
+	// A copy, so the token never lands in a map the caller keeps, and a nil map works.
+	h := make(map[string]string, len(headers)+1)
+	maps.Copy(h, headers)
+	if !c.ViaForager {
+		h["Authorization"] = fmt.Sprintf("Bearer %s", c.Token)
+		return []common.HttpOption{common.HttpWithHeaders(h)}, nil
+	}
+	if c.Transport == nil {
+		return nil, integrations.ErrForagerTransportMissing
+	}
+	return []common.HttpOption{common.HttpWithHeaders(h), common.HttpWithClient(&http.Client{Transport: c.Transport})}, nil
+}
+
+// GetChronosphereConfig reads the account's Chronosphere integration.
+func GetChronosphereConfig(ctx *security.RequestContext, accountId string) (ChronosphereConfig, error) {
 	integrationDto, err := core.ListIntegrationConfigs(ctx, accountId, "chronosphere")
 	if err != nil {
-		return "", "", fmt.Errorf("failed to get chronosphere integration: %w", err)
+		return ChronosphereConfig{}, fmt.Errorf("failed to get chronosphere integration: %w", err)
 	}
 	if len(integrationDto) == 0 {
-		return "", "", errors.New("no chronosphere integrations found")
+		return ChronosphereConfig{}, errors.New("no chronosphere integrations found")
 	}
 
 	integration := integrationDto[0]
@@ -146,10 +180,18 @@ func GetChronosphereAuth(ctx *security.RequestContext, accountId string) (string
 		}
 	}
 	if chronosphereUrl == "" || chronosphereToken == "" {
-		return "", "", fmt.Errorf("missing required chronosphere configuration values")
+		return ChronosphereConfig{}, fmt.Errorf("missing required chronosphere configuration values")
 	}
 
-	return chronosphereUrl, chronosphereToken, nil
+	cfg := ChronosphereConfig{URL: chronosphereUrl, Token: chronosphereToken, ViaForager: integrations.IsViaForager(integration.Configs)}
+	if cfg.ViaForager {
+		// The proxy agent's datasource is the tenant root, scheme://host.
+		base := integrations.NormalizeChronosphereURL(chronosphereUrl)
+		if cfg.Transport, err = integrations.ForagerTransportFor("chronosphere", integration.Id, integration.Configs, accountId, base); err != nil {
+			return ChronosphereConfig{}, err
+		}
+	}
+	return cfg, nil
 }
 
 // chronosphereMetricsBase returns the base URL for Chronosphere's
@@ -171,11 +213,11 @@ func chronosphereMetricsBase(raw string) string {
 }
 
 func (s *ChronosphereMetricSaasSource) FetchMetricLabelValues(ctx *security.RequestContext, req FetchMetricsLabelValueRequest) ([]OutputMetricsLabelValues, error) {
-	chronosphereUrl, chronosphereToken, err := GetChronosphereAuth(ctx, req.AccountId)
+	cfg, err := GetChronosphereConfig(ctx, req.AccountId)
 	if err != nil {
 		return nil, err
 	}
-	u, err := url.Parse(fmt.Sprintf("%s/api/v1/label/%s/values", chronosphereMetricsBase(chronosphereUrl), req.Label))
+	u, err := url.Parse(fmt.Sprintf("%s/api/v1/label/%s/values", chronosphereMetricsBase(cfg.URL), req.Label))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse url: %w", err)
 	}
@@ -197,10 +239,11 @@ func (s *ChronosphereMetricSaasSource) FetchMetricLabelValues(ctx *security.Requ
 	}
 
 	u.RawQuery = q.Encode()
-	resp, err := common.HttpGet(u.String(), common.HttpWithHeaders(map[string]string{
-		"Authorization": fmt.Sprintf("Bearer %s", chronosphereToken),
-		"Content-Type":  "application/json",
-	}))
+	opts, err := cfg.requestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := common.HttpGet(u.String(), opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to call label values API: %w", err)
 	}
@@ -236,15 +279,16 @@ func (s *ChronosphereMetricSaasSource) FetchMetricLabelValues(ctx *security.Requ
 }
 
 func (s *ChronosphereMetricSaasSource) FetchMetricList(ctx *security.RequestContext, req FetchMetricsListRequest) ([]OutputMetrics, error) {
-	chronosphereUrl, chronosphereToken, err := GetChronosphereAuth(ctx, req.AccountId)
+	cfg, err := GetChronosphereConfig(ctx, req.AccountId)
+	if err != nil {
+		return nil, err
+	}
+	opts, err := cfg.requestOptions(map[string]string{"Content-Type": "application/json"})
 	if err != nil {
 		return nil, err
 	}
 
-	resp, err := common.HttpGet(fmt.Sprintf("%s/api/v1/label/__name__/values", chronosphereMetricsBase(chronosphereUrl)), common.HttpWithHeaders(map[string]string{
-		"Authorization": fmt.Sprintf("Bearer %s", chronosphereToken),
-		"Content-Type":  "application/json",
-	}))
+	resp, err := common.HttpGet(fmt.Sprintf("%s/api/v1/label/__name__/values", chronosphereMetricsBase(cfg.URL)), opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute chronosphere metrics list: %w", err)
 	}
@@ -283,7 +327,7 @@ func (s *ChronosphereMetricSaasSource) FetchMetricsQuery(
 	ctx *security.RequestContext,
 	req FetchMetricsRequest,
 ) (OutputMetricQuery, error) {
-	chronosphereUrl, chronosphereToken, err := GetChronosphereAuth(ctx, req.AccountId)
+	cfg, err := GetChronosphereConfig(ctx, req.AccountId)
 	if err != nil {
 		return OutputMetricQuery{}, err
 	}
@@ -298,7 +342,7 @@ func (s *ChronosphereMetricSaasSource) FetchMetricsQuery(
 		if err != nil {
 			return OutputMetricQuery{}, err
 		}
-		u, err := url.Parse(chronosphereMetricsBase(chronosphereUrl))
+		u, err := url.Parse(chronosphereMetricsBase(cfg.URL))
 		if err != nil {
 			return OutputMetricQuery{}, fmt.Errorf("invalid chronosphere base URL: %w", err)
 		}
@@ -322,10 +366,11 @@ func (s *ChronosphereMetricSaasSource) FetchMetricsQuery(
 		u.RawQuery = q.Encode()
 		urlStr := u.String()
 
-		resp, err := common.HttpGet(urlStr, common.HttpWithHeaders(map[string]string{
-			"Authorization": fmt.Sprintf("Bearer %s", chronosphereToken),
-			"Content-Type":  "application/json",
-		}))
+		opts, err := cfg.requestOptions(map[string]string{"Content-Type": "application/json"})
+		if err != nil {
+			return OutputMetricQuery{}, err
+		}
+		resp, err := common.HttpGet(urlStr, opts...)
 		if err != nil {
 			return OutputMetricQuery{}, fmt.Errorf("failed to execute chronosphere query %q: %w", queryExpr, err)
 		}
@@ -1202,19 +1247,19 @@ func (c *ChronosphereTraceSaasSource) mapToChronosphereAPI(params map[string]any
 
 func (c *ChronosphereTraceSaasSource) executeChronosphereChunk(sc *security.RequestContext, chunkParams map[string]any, accountID string) (map[string]any, error) {
 	// Create request data for this chunk
-	chronosphereUrl, chronosphereToken, err := GetChronosphereAuth(sc, accountID)
+	cfg, err := GetChronosphereConfig(sc, accountID)
 	if err != nil {
 		sc.GetLogger().Error("executeChronosphereChunk: failed to get chronophere auth", "error", err)
 		return map[string]any{}, err
 	}
 	mappedParams := c.mapToChronosphereAPI(chunkParams)
 	param := common.HttpWithJsonBody(mappedParams)
+	opts, err := cfg.requestOptions(map[string]string{"Content-Type": "application/json", "Accept": "application/json"})
+	if err != nil {
+		return map[string]any{}, err
+	}
 
-	resp, err := common.HttpPost(fmt.Sprintf("%s/api/v1/data/traces", chronosphereUrl), common.HttpWithHeaders(map[string]string{
-		"Content-Type":  "application/json",
-		"Accept":        "application/json",
-		"Authorization": fmt.Sprintf("Bearer %s", chronosphereToken),
-	}), param)
+	resp, err := common.HttpPost(fmt.Sprintf("%s/api/v1/data/traces", cfg.URL), append(opts, param)...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to call label values API: %w", err)
 	}

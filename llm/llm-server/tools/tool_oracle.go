@@ -92,39 +92,15 @@ func (m OracleExecuteTool) Call(nbRequestContext core.NbToolContext, input core.
 		return core.NBToolResponse{}, fmt.Errorf("no tool configs found for - %s, please configure", m.Name())
 	}
 
-	query := input.Command
-	database := ""
-	if input.Arguments != nil && input.Arguments["database"] != nil {
-		database = input.Arguments["database"].(string)
-	}
-
-	// json
-	if strings.HasPrefix(query, "{") {
-		jsonCommand := map[string]any{}
-		err := common.UnmarshalJson([]byte(query), &jsonCommand)
-		if err != nil {
-			nbRequestContext.Ctx.GetLogger().Error("oracle: unable to parse oracle query", "error", err)
-			return core.NBToolResponse{}, fmt.Errorf("unable to parse oracle query")
-		}
-		if command, ok := jsonCommand["command"]; ok {
-			if command1, ok := command.(string); ok {
-				query = command1
-			}
-		} else if command, ok := jsonCommand["query"]; ok {
-			if command1, ok := command.(string); ok {
-				query = command1
-			}
-		}
-		if database1, ok := jsonCommand["database"]; ok {
-			if database1str, ok := database1.(string); ok {
-				database = database1str
-			}
-		}
+	query, database, err := extractSqlCallArgs(input)
+	if err != nil {
+		nbRequestContext.Ctx.GetLogger().Error("oracle: unable to parse oracle query", "error", err)
+		return core.NBToolResponse{}, fmt.Errorf("unable to parse oracle query")
 	}
 
 	query = strings.TrimSuffix(query, ";")
 
-	err := sqlValidateReadOnly(query, "")
+	err = sqlValidateReadOnly(query, "")
 	if err != nil {
 		return core.NBToolResponse{}, err
 	}
@@ -161,7 +137,7 @@ func oracleToolResponse(nbRequestContext core.NbToolContext, response string, er
 		}
 		// sqlplus uses `-H` (uppercase H), NOT `--help`.
 		return core.NBToolResponse{
-			Data:   cliRecoveryEnvelope(response, "", "sqlplus", "sqlplus -H"),
+			Data:   wrapDbError(response, ToolExecuteOracleQuery),
 			Status: core.NBToolResponseStatusError,
 		}, err
 	}

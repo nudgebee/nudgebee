@@ -72,12 +72,7 @@ func (s *AzureAppInsightsMetricSource) exec(ctx *security.RequestContext, conf i
 	if err != nil {
 		return AzureResponse{}, err
 	}
-	headers, err := azureInsightsObj.GetHeader(conf, map[string]string{"Content-Type": "application/json"}, integrations.AppInsightsTokenResource(conf))
-	if err != nil {
-		return AzureResponse{}, fmt.Errorf("failed to get azure headers: %w", err)
-	}
-
-	resp, err := common.HttpPost(url, common.HttpWithHeaders(headers), common.HttpWithJsonBody(map[string]string{"query": kql}))
+	resp, err := azureInsightsObj.PostQuery(conf, integrations.AppInsightsTokenResource(conf), url, map[string]string{"query": kql})
 	if err != nil {
 		return AzureResponse{}, fmt.Errorf("failed to call azure metrics api: %w", err)
 	}
@@ -450,8 +445,11 @@ func injectAzureKqlAfterTable(query, clause string) string {
 }
 
 // escapeKqlValue makes a value safe inside a single-quoted KQL string literal.
+// A backslash is KQL's escape character, so it is escaped first; otherwise a
+// trailing \ would escape the closing quote.
 func escapeKqlValue(s string) string {
-	s = strings.ReplaceAll(s, "'", "''")
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, "'", `\'`)
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "\r", " ")
 	return s

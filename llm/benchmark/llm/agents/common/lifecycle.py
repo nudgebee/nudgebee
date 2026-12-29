@@ -17,6 +17,7 @@ test_case.yaml lifecycle fields:
 """
 
 import logging
+import shutil
 import subprocess
 import time
 from dataclasses import dataclass
@@ -153,6 +154,9 @@ def run_commands(
         result = subprocess.run(
             script,
             shell=True,
+            # /bin/sh is dash in the server image: fixtures use bash syntax
+            # ({1..60}, $RANDOM) that dash silently mis-runs.
+            executable=shutil.which("bash") or "/bin/bash",
             cwd=cwd,
             capture_output=True,
             text=True,

@@ -57,7 +57,7 @@ func TestMissedScanners_StaleWeeklyScannerOnly(t *testing.T) {
 
 func TestUpsertScheduleJobsArray_NewEntry(t *testing.T) {
 	now := time.Unix(1700000000, 0)
-	out, prev := upsertScheduleJobsArray(nil, "popeye_scan", "0 12 * * 1", scheduleJobStatusDone, now)
+	out, prev := upsertScheduleJobsArray(nil, "popeye_scan", "0 12 * * 1", scheduleJobStatusDone, "", now)
 	if prev != 0 {
 		t.Fatalf("prevExec = %d; want 0 (no prior entry)", prev)
 	}
@@ -93,7 +93,7 @@ func TestUpsertScheduleJobsArray_FailedStatusStillStampsLastExec(t *testing.T) {
 	// missed-scan detector waits for the next cron tick instead of re-firing
 	// every heartbeat. Only job_status differs from a successful run.
 	now := time.Unix(1700000000, 0)
-	out, _ := upsertScheduleJobsArray(nil, "popeye_scan", "0 12 * * 1", scheduleJobStatusFailed, now)
+	out, _ := upsertScheduleJobsArray(nil, "popeye_scan", "0 12 * * 1", scheduleJobStatusFailed, "", now)
 	state := out[0].(map[string]any)["state"].(map[string]any)
 	if state["job_status"].(int) != scheduleJobStatusFailed {
 		t.Errorf("job_status = %v; want %d (FAILED)", state["job_status"], scheduleJobStatusFailed)
@@ -103,13 +103,40 @@ func TestUpsertScheduleJobsArray_FailedStatusStillStampsLastExec(t *testing.T) {
 	}
 }
 
+// Agent Details reads state.failure_reason to say why a job is Failed.
+func TestUpsertScheduleJobsArray_FailedRecordsReason(t *testing.T) {
+	out, _ := upsertScheduleJobsArray(nil, "popeye_scan", "0 12 * * 1", scheduleJobStatusFailed, reasonTimedOut, time.Unix(1700000000, 0))
+	state := out[0].(map[string]any)["state"].(map[string]any)
+	if state["failure_reason"] != reasonTimedOut {
+		t.Errorf("failure_reason = %v; want %q", state["failure_reason"], reasonTimedOut)
+	}
+}
+
+// A successful run after a failed one must not keep showing the old reason.
+func TestUpsertScheduleJobsArray_DoneDropsPreviousReason(t *testing.T) {
+	existing := []any{
+		map[string]any{
+			"runnable_params": map[string]any{"action_func_name": "popeye_scan"},
+			"state": map[string]any{
+				"exec_count": float64(2), "job_status": float64(scheduleJobStatusFailed),
+				"last_exec_time_sec": float64(100), "failure_reason": reasonTimedOut,
+			},
+		},
+	}
+	out, _ := upsertScheduleJobsArray(existing, "popeye_scan", "0 12 * * 1", scheduleJobStatusDone, "", time.Unix(200, 0))
+	state := out[0].(map[string]any)["state"].(map[string]any)
+	if reason, ok := state["failure_reason"]; ok {
+		t.Errorf("failure_reason = %v after a DONE run; want it absent", reason)
+	}
+}
+
 func TestMissedScanners_AfterFailure_NotReDispatchedNextHeartbeat(t *testing.T) {
 	// Regression: before the fix a failed scan left last_exec at 0, so the
 	// scanner was "missed" on every heartbeat (~1min) and re-dispatched forever.
 	// Now a failure stamps last_exec (with FAILED status), so it is not missed
 	// again until its next cron tick.
 	failAt := time.Now()
-	entries, _ := upsertScheduleJobsArray(nil, "popeye_scan", "0 12 * * 1", scheduleJobStatusFailed, failAt)
+	entries, _ := upsertScheduleJobsArray(nil, "popeye_scan", "0 12 * * 1", scheduleJobStatusFailed, "", failAt)
 	// Fresh state for the other scanners so only popeye's back-off is exercised.
 	for _, name := range scheduledScanners() {
 		if name == "popeye_scan" {
@@ -130,7 +157,7 @@ func TestUpsertScheduleJobsArray_ReplaceIncrementsExecCount(t *testing.T) {
 		},
 	}
 	now := time.Unix(200, 0)
-	out, prev := upsertScheduleJobsArray(existing, "popeye_scan", "0 12 * * 1", scheduleJobStatusDone, now)
+	out, prev := upsertScheduleJobsArray(existing, "popeye_scan", "0 12 * * 1", scheduleJobStatusDone, "", now)
 	if prev != 5 {
 		t.Errorf("prevExec = %d; want 5", prev)
 	}
@@ -150,7 +177,7 @@ func TestUpsertScheduleJobsArray_PreservesOtherScanners(t *testing.T) {
 			"state":           map[string]any{"exec_count": float64(3), "last_exec_time_sec": float64(50)},
 		},
 	}
-	out, prev := upsertScheduleJobsArray(existing, "popeye_scan", "0 12 * * 1", scheduleJobStatusDone, time.Unix(200, 0))
+	out, prev := upsertScheduleJobsArray(existing, "popeye_scan", "0 12 * * 1", scheduleJobStatusDone, "", time.Unix(200, 0))
 	if prev != 0 {
 		t.Errorf("prevExec = %d; want 0 (popeye is new)", prev)
 	}

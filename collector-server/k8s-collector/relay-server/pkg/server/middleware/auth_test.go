@@ -87,3 +87,52 @@ func TestAgentAuthMiddleware(t *testing.T) {
 		})
 	}
 }
+
+// TestClientAuthRefusesInsecureKey: with an unset or public key every client
+// request is refused, including one that sends that same key (#44807).
+func TestClientAuthRefusesInsecureKey(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		name, configured, sent string
+		want                   int
+	}{
+		{"empty key, no header", "", "", http.StatusUnauthorized},
+		{"default key, default header", "default", "default", http.StatusUnauthorized},
+		{"DEFAULT key, DEFAULT header", "DEFAULT", "DEFAULT", http.StatusUnauthorized},
+		{"blank key, blank header", "  ", "  ", http.StatusUnauthorized},
+		{"strong key, right header", "s3cret-value", "s3cret-value", http.StatusOK},
+		{"strong key, wrong header", "s3cret-value", "nope", http.StatusUnauthorized},
+		{"strong key, no header", "s3cret-value", "", http.StatusUnauthorized},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := gin.New()
+			r.GET("/x", ClientAuthMiddleware(tc.configured), func(c *gin.Context) { c.Status(http.StatusOK) })
+			req := httptest.NewRequest(http.MethodGet, "/x", nil)
+			if tc.sent != "" {
+				req.Header.Set("X-SECRET-KEY", tc.sent)
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != tc.want {
+				t.Fatalf("status = %d, want %d", w.Code, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrometheusAuthRefusesInsecureKey(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, configured := range []string{"", "default"} {
+		r := gin.New()
+		r.GET("/q", PrometheusAuthMiddleware(configured), func(c *gin.Context) { c.Status(http.StatusOK) })
+		req := httptest.NewRequest(http.MethodGet, "/q", nil)
+		req.Header.Set("Authorization", "Bearer "+configured)
+		req.Header.Set("X-Scope-OrgID", "acct")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("key %q: status = %d, want 401", configured, w.Code)
+		}
+	}
+}

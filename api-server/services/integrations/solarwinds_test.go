@@ -37,7 +37,7 @@ func TestDoSolarWindsGETWithContext_Cancellation(t *testing.T) {
 	defer srv.Close()
 
 	// Back-compat wrapper (context.Background) still works.
-	body, status, err := DoSolarWindsGET("tok", srv.URL, "/v1/metrics", nil)
+	body, status, err := DoSolarWindsGET(SolarWindsAuth{Token: "tok"}, srv.URL, "/v1/metrics", nil)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, status)
 	assert.Equal(t, `{"ok":true}`, string(body))
@@ -45,7 +45,7 @@ func TestDoSolarWindsGETWithContext_Cancellation(t *testing.T) {
 	// A cancelled context aborts the request rather than running to completion.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _, err = DoSolarWindsGETWithContext(ctx, "tok", srv.URL, "/v1/metrics", nil)
+	_, _, err = DoSolarWindsGETWithContext(ctx, SolarWindsAuth{Token: "tok"}, srv.URL, "/v1/metrics", nil)
 	require.Error(t, err, "a cancelled context must abort the SolarWinds GET")
 	assert.Contains(t, err.Error(), "context canceled")
 }

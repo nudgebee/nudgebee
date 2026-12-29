@@ -101,6 +101,7 @@ mutation EventCreateTriageRule(
   $name: String
   $description: String
   $apply_to_existing: Boolean
+  $schedule: jsonb
 ) {
   event_create_triage_rule(
     cloud_account_id: $cloud_account_id
@@ -120,6 +121,7 @@ mutation EventCreateTriageRule(
     name: $name
     description: $description
     apply_to_existing: $apply_to_existing
+    schedule: $schedule
   ) {
     success
     rule {
@@ -148,6 +150,7 @@ mutation EventCreateTriageRule(
       is_overridden
       match_count
       apply_to_existing
+      schedule
       created_at
       updated_at
     }
@@ -180,6 +183,7 @@ mutation EventUpdateTriageRule(
   $name: String
   $description: String
   $apply_to_existing: Boolean
+  $schedule: jsonb
   $enabled: Boolean
 ) {
   event_update_triage_rule(
@@ -201,6 +205,7 @@ mutation EventUpdateTriageRule(
     name: $name
     description: $description
     apply_to_existing: $apply_to_existing
+    schedule: $schedule
     enabled: $enabled
   ) {
     success
@@ -230,6 +235,7 @@ mutation EventUpdateTriageRule(
       is_overridden
       match_count
       apply_to_existing
+      schedule
       created_at
       updated_at
     }
@@ -316,6 +322,8 @@ export interface IncidentAnalysis {
   confidence: 'proven' | 'likely' | 'unknown';
   members: IncidentAnalysisMember[];
   other_problems: string[];
+  /** other_problems with the alerts each is about; absent on analyses stored before it existed. */
+  other_problem_alerts?: { title: string; member_keys: string[] }[];
   conflicts: string[];
 }
 
@@ -348,6 +356,8 @@ export interface IncidentSummary {
 
 export interface IncidentListParams {
   cloud_account_ids?: string[];
+  // Only these incidents (the Triage Inbox opening one incident row).
+  incident_ids?: string[];
   start_time?: number;
   end_time?: number;
   status?: '' | 'open' | 'closed';
@@ -368,6 +378,7 @@ export interface IncidentList {
 const INCIDENTS_LIST = `
 mutation IncidentsList(
   $cloud_account_ids: [String]
+  $incident_ids: [String]
   $start_time: Float
   $end_time: Float
   $status: String
@@ -379,6 +390,7 @@ mutation IncidentsList(
 ) {
   incidents_list(
     cloud_account_ids: $cloud_account_ids
+    incident_ids: $incident_ids
     start_time: $start_time
     end_time: $end_time
     status: $status
@@ -476,6 +488,7 @@ mutation EventGetTriageRules(
       match_count
       last_matched_at
       apply_to_existing
+      schedule
       created_by
       updated_by
       created_at
@@ -841,9 +854,36 @@ export interface ClassifyPreviewInput {
   apply_until_hours?: number;
 }
 
+export type TriageRuleType = 'suppression' | 'scoring' | 'classification' | 'priority_pin' | 'maintenance_window';
+
+export type MaintenanceDay = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+/** One weekly window; an end at or before the start runs into the next day. Times are HH:MM. */
+export interface MaintenanceWindow {
+  days: MaintenanceDay[];
+  start: string;
+  end: string;
+}
+
+/** One-time window: local wall-clock times in the schedule's time zone, "YYYY-MM-DDTHH:MM" (no offset). */
+export interface MaintenanceOnce {
+  start: string;
+  end: string;
+}
+
+/**
+ * Schedule of a maintenance_window triage rule (#44131): an IANA time zone plus exactly one of
+ * `windows` (repeats weekly, up to 14) or `once` (a single window of at most 14 days).
+ */
+export interface MaintenanceSchedule {
+  timezone: string;
+  windows?: MaintenanceWindow[];
+  once?: MaintenanceOnce;
+}
+
 export interface CreateTriageRuleInput {
   cloud_account_id: string;
-  rule_type: 'suppression' | 'scoring' | 'classification';
+  rule_type: TriageRuleType;
   action: string;
   match_alertname?: string;
   match_namespace?: string;
@@ -859,6 +899,8 @@ export interface CreateTriageRuleInput {
   name?: string;
   description?: string;
   apply_to_existing?: boolean;
+  /** Required for (and only allowed on) maintenance_window rules. */
+  schedule?: MaintenanceSchedule;
 }
 
 export interface RulePreviewInput {
@@ -902,7 +944,7 @@ export interface DeleteTriageRuleInput {
 export interface UpdateTriageRuleInput {
   cloud_account_id: string;
   rule_id: string;
-  rule_type: 'suppression' | 'scoring' | 'classification';
+  rule_type: TriageRuleType;
   action: string;
   match_alertname?: string;
   match_namespace?: string;
@@ -919,6 +961,8 @@ export interface UpdateTriageRuleInput {
   description?: string;
   apply_to_existing?: boolean;
   enabled?: boolean;
+  /** Required for (and only allowed on) maintenance_window rules. */
+  schedule?: MaintenanceSchedule;
 }
 
 export interface UpdateNBStatusInput {
@@ -957,6 +1001,8 @@ export interface TriageRule {
   match_count: number;
   last_matched_at?: string;
   apply_to_existing?: boolean;
+  /** Schedule of a maintenance_window rule (weekly or one-time); null on every other type. */
+  schedule?: MaintenanceSchedule | null;
   created_by?: string;
   updated_by?: string;
   created_at: string;
@@ -1078,6 +1124,9 @@ export const TRIAGE_SCORE_INFO =
 export const SOURCE_SEVERITY_INFO =
   "The original urgency level assigned by the source monitoring/alerting system, based on that tool's built-in rules or your configured thresholds";
 
+export const TRIAGE_STATUS_INFO =
+  'Where your team is with this event: not reviewed yet, needs action, snoozed, or resolved. It is separate from State, so an alert that has stopped firing can still be Open here until someone reviews it.';
+
 export const TRIAGE_STATUS_TOOLTIPS: Record<string, string> = {
   OPEN: 'No triage done yet. Awaiting review.',
   ACTION_REQUIRED: 'Triaged. Waiting on action from your team.',
@@ -1085,7 +1134,7 @@ export const TRIAGE_STATUS_TOOLTIPS: Record<string, string> = {
   SUPPRESSED: 'Events from this issue will not trigger alerts.',
   DROPPED: 'Issue dismissed and excluded from triage.',
   DUPLICATE: 'Automatically identified as a duplicate.',
-  RESOLVED: 'Issue has been resolved.',
+  RESOLVED: 'Marked as fixed, or as needing no further action.',
 };
 
 export function getTriageStatusTooltip(status: string, snoozedUntil?: string): string {
@@ -1262,6 +1311,7 @@ const apiTriage = {
         name: data.name,
         description: data.description,
         apply_to_existing: data.apply_to_existing,
+        schedule: data.schedule,
       });
       return unwrapGraphQL(response, 'Failed to create triage rule')?.event_create_triage_rule;
     } catch (error) {
@@ -1375,6 +1425,7 @@ const apiTriage = {
         name: data.name,
         description: data.description,
         apply_to_existing: data.apply_to_existing,
+        schedule: data.schedule,
         enabled: data.enabled,
       });
       return unwrapGraphQL(response, 'Failed to update triage rule')?.event_update_triage_rule;

@@ -20,6 +20,7 @@ import FollowupHistory from './common/FollowupHistory';
 import PlanCard from './plan/PlanCard';
 import { filterDrawerTasksForStep } from './plan/planState';
 import { noteTime } from './utils/systemNote';
+import { Link } from '@ui/Link';
 import { ds } from '@utils/colors';
 
 const taskKey = (task) => task?.id ?? task?.tool_id ?? task?.originalIndex ?? null;
@@ -460,6 +461,9 @@ const MessageStream = ({ messages, isProcessing = false, isBusy, collapsedObj, s
     }
   }, [groupedMessages, openTasksDrawer]);
 
+  // After an alert's conversation was archived, the first turn of the fresh one links the archived conversation.
+  const earlierConversationGroup = groupedMessages.findIndex((group) => group.question.systemNote && group.question.previousConversationId);
+
   return (
     <Box>
       {groupedMessages.map((group, groupIndex) => {
@@ -533,7 +537,25 @@ const MessageStream = ({ messages, isProcessing = false, isBusy, collapsedObj, s
                   fontFamily: ds.font.sans,
                 }}
               >
-                {[group.question.systemNote, noteTime(group.question.created_at)].filter(Boolean).join(' · ')}
+                <span>
+                  {[group.question.systemNote, noteTime(group.question.created_at)].filter(Boolean).join(' · ')}
+                  {groupIndex === earlierConversationGroup && itemProps.accountId ? (
+                    <>
+                      {' · '}
+                      <span data-testid='conversation-earlier-investigations'>
+                        <Link
+                          href={`/ask-nudgebee?accountId=${encodeURIComponent(itemProps.accountId)}&conversation_id=${encodeURIComponent(
+                            group.question.previousConversationId
+                          )}`}
+                          openInNew
+                          secondaryText
+                        >
+                          Earlier investigations
+                        </Link>
+                      </span>
+                    </>
+                  ) : null}
+                </span>
               </Box>
             ) : (
               <MessageItem

@@ -5,6 +5,7 @@ on:
     paths:
       - 'deploy/kubernetes/relay-server/**'
       - 'deploy/kubernetes/k8s-collector/**'
+      - 'deploy/kubernetes/cloud-collector-server/**'
       - 'deploy/kubernetes/test-prometheus-rules.sh'
       - '.github/workflows/prometheus-rules-test.yaml'
 
@@ -36,4 +37,4 @@ jobs:
           echo "$RUNNER_TEMP/$dir" >> "$GITHUB_PATH"
 
       - name: Test rules
-        run: deploy/kubernetes/test-prometheus-rules.sh relay-server k8s-collector
+        run: deploy/kubernetes/test-prometheus-rules.sh relay-server k8s-collector cloud-collector-server

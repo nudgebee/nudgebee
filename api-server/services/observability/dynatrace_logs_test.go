@@ -1,6 +1,7 @@
 package observability
 
 import (
+	"nudgebee/services/integrations"
 	"os"
 	"strings"
 	"testing"
@@ -254,7 +255,7 @@ func TestFetchDynatraceLogLabelsViaAutocompleteIntegration(t *testing.T) {
 		t.Skip("DT_BASE_URL and DT_TOKEN env vars required for Dynatrace integration tests")
 	}
 
-	labels, err := fetchDynatraceLogLabelsViaAutocomplete(baseURL, apiToken)
+	labels, err := fetchDynatraceLogLabelsViaAutocomplete(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: apiToken})
 	require.NoError(t, err)
 	assert.Greater(t, len(labels), 7, "autocomplete should return more than the 7 static labels")
 

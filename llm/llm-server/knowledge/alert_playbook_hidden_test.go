@@ -136,7 +136,7 @@ func TestByIDReadersLeaveOutAlertPlaybooks(t *testing.T) {
 		mock.ExpectQuery(`INNER JOIN llm_knowledgebases kb ON m.kb_id = kb.id AND kb.kb_type <> 'alert_playbook'`).
 			WithArgs("account-a").
 			WillReturnError(stop)
-		_, err := ListKBAgentMappings(sc, "account-a")
+		_, err := ListKBAgentMappings(sc, "account-a", kbModule)
 		require.ErrorIs(t, err, stop)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})

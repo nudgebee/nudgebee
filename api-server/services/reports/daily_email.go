@@ -56,10 +56,12 @@ const (
 	outcomeSkipped = "skipped"
 	outcomeFailed  = "failed"
 
-	skipNoConnectedClusters = "no connected clusters"
-	skipNoActiveUsers       = "no active users"
-	skipNoOpenInsights      = "no open insights"
-	skipNoEvents            = "no events in the last 24 hours"
+	skipNoConnectedClusters   = "no connected clusters"
+	skipNoActiveUsers         = "no active users"
+	skipNoOpenInsights        = "no open insights"
+	skipNoAccounts            = "no active accounts"
+	skipNothingNeedsAttention = "nothing needs attention"
+	skipTooManyIssues         = "too many issues to summarise"
 )
 
 // DailyEmailOutcome is what happened to one daily email for one tenant.
@@ -110,11 +112,17 @@ type dailyEmailOptions struct {
 	onlyMeEmail   string
 }
 
+// prefixed puts the tenant's subject prefix in front of a subject.
+func (o dailyEmailOptions) prefixed(subject string) string {
+	if o.subjectPrefix == "" {
+		return subject
+	}
+	return o.subjectPrefix + " " + subject
+}
+
 func (o dailyEmailOptions) apply(message map[string]interface{}) {
-	if o.subjectPrefix != "" {
-		if subject, ok := message["subject"].(string); ok {
-			message["subject"] = o.subjectPrefix + " " + subject
-		}
+	if subject, ok := message["subject"].(string); ok {
+		message["subject"] = o.prefixed(subject)
 	}
 	if o.manual {
 		message["manual"] = true

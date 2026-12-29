@@ -240,7 +240,7 @@ StoredHtml.propTypes = {
   hasSourceLink: PropTypes.bool,
 };
 
-const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, knowledgeBase }) => {
+const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, knowledgeBase, focusDocument }) => {
   const [documents, setDocuments] = useState([]);
   const [nextOffset, setNextOffset] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -299,10 +299,20 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
       .then((response) => {
         if (key !== requestKey.current) return;
         if (response.data) {
-          setDocuments(response.data.items);
-          setCategories(seedCategories({}, response.data.items));
+          // Opened from the SOP list: that document's plan opens once the listing is in. A document past the first
+          // page is put at the top, with the mark the list read for it.
+          const items =
+            focusDocument && !response.data.items.some((item) => item.id === focusDocument.id)
+              ? [focusDocument, ...response.data.items]
+              : response.data.items;
+          setDocuments(items);
+          setCategories(seedCategories({}, items));
           setNextOffset(response.data.nextOffset);
           setIndexed(response.data.indexed);
+          if (focusDocument) {
+            setOpenDetails({ [focusDocument.id]: 'plan' });
+            followPlan(focusDocument.id, apiKnowledgeBase.getKBDocumentPlan(accountId, kbId, focusDocument.id), true);
+          }
         } else {
           setError(errorMessage(response, 'Failed to load documents'));
         }
@@ -316,7 +326,8 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
       polls.forEach(clearTimeout);
       polls.clear();
     };
-  }, [open, accountId, kbId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- focusDocument by its id: the SOP list builds a new object each render
+  }, [open, accountId, kbId, focusDocument?.id]);
 
   const loadMore = () => {
     const key = requestKey.current;
@@ -391,9 +402,17 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
     const plan = plans[documentId]?.plan;
     if (!plan) return;
     if (!openAutomationBuilder(accountId, plan)) {
-      setPlans((prev) => ({ ...prev, [documentId]: { plan, error: 'Could not hand the plan to the automation builder in this browser.' } }));
+      setPlans((prev) => ({
+        ...prev,
+        [documentId]: { ...prev[documentId], error: 'Could not hand the plan to the automation builder in this browser.' },
+      }));
     }
   };
+
+  // A stored plan, with who reviewed the document, when, and the version of it the plan was made from. A review
+  // that failed carries the document's last stored plan, so a reviewed document always shows one.
+  const reviewedPlan = (review) =>
+    review?.plan ? { plan: review.plan, reviewedBy: review.reviewed_by, reviewedAt: review.reviewed_at, version: review.version } : {};
 
   // Follows a document's review until it ends. The review runs in the background (it can take minutes), so
   // `first` is the request that starts the wait: starting a review, or, when the plan tab opens, reading one
@@ -405,6 +424,8 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
     let polling = false;
     let pollErrors = 0;
     const settle = (value) => setPlans((prev) => ({ ...prev, [documentId]: value }));
+    // An error keeps the plan already shown: it is the document's last stored one, not this review's result.
+    const settleError = (error) => setPlans((prev) => ({ ...prev, [documentId]: { ...prev[documentId], loading: false, error } }));
     const poll = () => {
       const timer = setTimeout(() => {
         planPolls.current.delete(timer);
@@ -416,24 +437,30 @@ const KBDocumentsModal = ({ open, onClose, accountId, kbId, kbName, canEdit, kno
       if (key !== requestKey.current) return;
       const review = response.data;
       if (!review && polling && ++pollErrors < PLAN_POLL_ERRORS_ALLOWED) return poll();
+      if (resume && !polling && review?.status === 'failed' && review.plan) return settle(reviewedPlan(review));
       if (resume && !polling && review?.status !== 'running' && review?.status !== 'done') return settle(undefined);
-      if (!review) return settle({ error: errorMessage(response, 'Failed to review the document') });
+      if (!review) return settleError(errorMessage(response, 'Failed to review the document'));
       pollErrors = 0;
-      if (review.status === 'done' && review.plan) return settle({ plan: review.plan });
-      if (review.status === 'failed') return settle({ error: review.error || 'Failed to review the document' });
-      if (review.status !== 'running') return settle({ error: 'The review stopped before it finished. Try again.' });
-      if (Date.now() > giveUpAt) return settle({ error: 'The review is taking longer than expected. Try again later.' });
-      if (!polling) settle({ loading: true });
+      if (review.status === 'done' && review.plan) return settle(reviewedPlan(review));
+      if (review.status === 'failed') {
+        return review.plan
+          ? settle({ ...reviewedPlan(review), error: review.error || 'Failed to review the document' })
+          : settleError(review.error || 'Failed to review the document');
+      }
+      if (review.status !== 'running') return settleError('The review stopped before it finished. Try again.');
+      if (Date.now() > giveUpAt) return settleError('The review is taking longer than expected. Try again later.');
+      if (!polling) setPlans((prev) => ({ ...prev, [documentId]: { ...prev[documentId], loading: true } }));
       polling = true;
       poll();
     };
     first.then(follow);
   };
 
-  // A failed re-review drops the earlier plan: it would otherwise sit under the error looking current.
+  // The earlier plan stays in view while the document is reviewed again: it is labelled with who reviewed it and
+  // which version, so it does not read as the new review's result.
   const generatePlan = (documentId) => {
     if (plans[documentId]?.loading) return;
-    setPlans((prev) => ({ ...prev, [documentId]: { loading: true } }));
+    setPlans((prev) => ({ ...prev, [documentId]: { ...prev[documentId], loading: true, error: undefined } }));
     followPlan(documentId, apiKnowledgeBase.generateKBDocumentPlan(accountId, kbId, documentId), false);
   };
 
@@ -725,6 +752,15 @@ KBDocumentsModal.propTypes = {
     shapes: PropTypes.arrayOf(PropTypes.string),
     capabilities: PropTypes.arrayOf(PropTypes.string),
     capability_details: PropTypes.arrayOf(PropTypes.object),
+  }),
+  // A document to open on its automation plan once the listing loads (the SOP list's row). Its mark is seeded from
+  // note_category when the document is not on the first page.
+  focusDocument: PropTypes.shape({
+    id: PropTypes.string.isRequired,
+    title: PropTypes.string,
+    url: PropTypes.string,
+    document_key: PropTypes.string,
+    note_category: PropTypes.string,
   }),
 };
 

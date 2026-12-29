@@ -58,9 +58,13 @@ const (
 
 // Test seams.
 var (
-	fetchElasticAPMDeps    = observability.FetchElasticAPMDependencies
-	getElasticAPMESConfig  = observability.GetElasticsearchConfig
-	getElasticAPMAccounts  = core.GetK8sAccountsForTenant
+	fetchElasticAPMDeps   = observability.FetchElasticAPMDependencies
+	getElasticAPMESConfig = observability.GetElasticsearchConfig
+	// Deliberately the agent-agnostic lookup: this source reads the customer's
+	// Elasticsearch, so a disconnected agent is no reason to skip an account. The
+	// real filter is the elastic_apm declaration below, which costs one DB read
+	// and runs before any Elasticsearch query.
+	getElasticAPMAccounts  = core.GetActiveK8sAccountsForTenant
 	newElasticAPMPodLookup = func(reqCtx *security.RequestContext, accountID string, nodes []*core.DbNode, logger *slog.Logger) *PodIPResolver {
 		return NewPodIPResolver(reqCtx, accountID, nodes, logger)
 	}
@@ -130,6 +134,11 @@ func (s *ElasticAPMFlowSource) BuildFlowRelationships(
 	// datadog_apm_flow_source.go getDatadogConfig).
 	secCtx := security.NewRequestContextForTenantAdmin(req.TenantID, s.logger, nil, nil)
 	groups := map[string]*elasticAPMGroup{}
+	// Counted so the "nothing to build" exit below can say which condition it was.
+	// It used to return with no line at all, which reads the same as "this tenant
+	// has no Elasticsearch" and as "the one account that declares elastic_apm was
+	// dropped upstream" — the second took hours to tell apart from the first.
+	var declaresOther int
 	for _, acct := range accounts {
 		cfg, cfgErr := getElasticAPMESConfig(secCtx, acct.CloudAccountID)
 		if cfgErr != nil {
@@ -141,6 +150,7 @@ func (s *ElasticAPMFlowSource) BuildFlowRelationships(
 			continue
 		}
 		if cfg.TraceSchema != observability.ESTraceSchemaElasticAPM {
+			declaresOther++
 			continue
 		}
 		key := cfg.IntegrationID + "|" + cfg.TraceIndex
@@ -152,6 +162,12 @@ func (s *ElasticAPMFlowSource) BuildFlowRelationships(
 		g.accounts = append(g.accounts, acct.CloudAccountID)
 	}
 	if len(groups) == 0 {
+		// Debug, not Info: on a tenant with no Elasticsearch this is the normal
+		// outcome of every hourly build, so logging it at Info would be one line
+		// per tenant per hour saying nothing happened.
+		s.logger.Debug("elastic-apm: no account declares the elastic_apm trace schema; nothing to build",
+			"tenant_id", req.TenantID, "accounts_examined", len(accounts),
+			"declares_other_schema", declaresOther)
 		return []*core.DbEdge{}, []*core.DbNode{}, nil
 	}
 

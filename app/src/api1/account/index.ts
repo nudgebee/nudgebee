@@ -1,5 +1,5 @@
 import { gqlStringify, queryGraphQL } from '@lib/HttpService';
-import { isAccessDenied } from '@lib/accessDenied';
+import { isAccessDenied, isOnlyAccessDenied } from '@lib/accessDenied';
 import { snackbar } from '@shared/snackbarService';
 import apiIntegrations from '@api1/integrations';
 
@@ -570,6 +570,7 @@ const apiAccount = {
         'chronosphere',
         'orion',
         'sciencelogic',
+        'site24x7',
         'ssh',
         'observe',
         'jaeger',
@@ -602,6 +603,7 @@ const apiAccount = {
         'event_webhook',
         'orion_webhook',
         'sciencelogic_webhook',
+        'site24x7_webhook',
         'google_chat_space',
         'slack',
         'ms_teams',
@@ -620,20 +622,31 @@ const apiAccount = {
         }),
       ]);
 
-      // Fail closed on the fetch so every caller can fail open on the decision.
-      // The envelope below is built unconditionally, so without this an errored
-      // query returns `all_accounts: []` — indistinguishable from a tenant that
-      // genuinely has none. The setup gate reads exactly that count, and locking
-      // an established tenant out of its own product because one query blipped is
+      const data = accountsResponse?.data?.data;
+
+      // Fail closed only when NEITHER field came back — the envelope below is
+      // built unconditionally, so without this a totally errored query returns
+      // `all_accounts: []` indistinguishable from a tenant that genuinely has
+      // none. The setup gate reads exactly that count, and locking an
+      // established tenant out of its own product because one query blipped is
       // the worst outcome available. Same shape `getCloudAccounts` already uses
       // in `api1/home`. The catch below *returns* the error rather than
       // rethrowing, so callers see an Error value and must treat it as
       // "unknown", never as "empty".
-      if (!accountsResponse?.data?.data || accountsResponse?.data?.errors?.length) {
+      //
+      // A caller permitted to read one field but not the other (e.g. an
+      // integration-scoped-only grant, no account access at all) gets a real,
+      // partial result instead: `accounts_list` and `integrations_list` are two
+      // independent GraphQL aliases in one request, and one being
+      // Access-Denied must not discard the other's data that fetched fine.
+      // But an error that ISN'T access-denied (a timeout, say) must still fail
+      // closed even if the sibling alias came back fine — isOnlyAccessDenied
+      // (unlike isAccessDenied) requires every error present to be a denial.
+      const hasErrors = (accountsResponse?.data?.errors?.length ?? 0) > 0;
+      if (!data || (!data.all_accounts && !data.integrations) || (hasErrors && !isOnlyAccessDenied(accountsResponse))) {
         throw new Error(accountsResponse?.data?.errors?.[0]?.message || 'Failed to fetch cloud accounts');
       }
 
-      const data = accountsResponse?.data?.data;
       const messagingData = messagingResponse?.data?.data?.messagingplatforms_list?.data || [];
 
       // Filter messaging platforms to only include the requested types

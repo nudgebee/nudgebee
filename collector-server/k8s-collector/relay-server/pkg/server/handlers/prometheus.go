@@ -77,6 +77,10 @@ func handlePrometheusRequest(c *gin.Context, requestType string, logger *slog.Lo
 	}
 
 	logger = logger.With("account_id", accountID)
+	acct, _ := accountID.(string)
+	if !requireCallerScope(c, store, logger, cfg, acct, "k8s") {
+		return
+	}
 
 	// Combine URL query parameters and form parameters. Form parameters take precedence for duplicate keys.
 	requestParams := c.Request.URL.Query()
@@ -99,8 +103,8 @@ func handlePrometheusRequest(c *gin.Context, requestType string, logger *slog.Lo
 		endTime = tm
 	}
 
-	formattedStartTime := startTime.Format(backendFormat)
-	formattedEndTime := endTime.Format(backendFormat)
+	formattedStartTime := startTime.Format(backendFormat) // nosemgrep: nb-time-utc-layout -- the backend parses it (api-server relay/service.go layout)
+	formattedEndTime := endTime.Format(backendFormat)     // nosemgrep: nb-time-utc-layout -- the backend parses it (api-server relay/service.go layout)
 
 	actionName := ""
 	var actionParams map[string]any
@@ -209,7 +213,7 @@ func processRequest(c *gin.Context, accountID string, logger *slog.Logger, store
 	// Add timestamp and request_id if missing (modify raw JSON)
 	modifiedBodyStr := string(rawBody)
 	if requestID == "" {
-		requestID = strconv.FormatInt(time.Now().UnixNano(), 10)
+		requestID = uuid.NewString()
 		modifiedBodyStr, _ = sjson.Set(modifiedBodyStr, "request_id", requestID)
 	}
 
@@ -255,6 +259,9 @@ func processRequest(c *gin.Context, accountID string, logger *slog.Logger, store
 	logger.Info("publishing RPC", "corr", requestID, "rk", rk)
 	resp, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, rk, payload, requestID)
 	if err != nil {
+		if refuseDuplicateRequestID(c, logger, err, requestID) {
+			return
+		}
 		if errors.Is(err, mq.ErrUnroutable) {
 			logger.Info("agent not connected", "account", accountID, "corr", requestID, "err", err)
 			c.JSON(http.StatusServiceUnavailable, utils.BuildError(http.StatusServiceUnavailable, "agent not connected"))

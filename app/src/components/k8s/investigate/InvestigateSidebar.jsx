@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Typography } from '@mui/material';
-import Tooltip from '@ui/Tooltip';
+import Tooltip, { OverflowTooltip } from '@ui/Tooltip';
 import KeyboardDoubleArrowLeftIcon from '@mui/icons-material/KeyboardDoubleArrowLeft';
 import KeyboardDoubleArrowRightIcon from '@mui/icons-material/KeyboardDoubleArrowRight';
 import { useRouter } from 'next/router';
@@ -20,12 +20,14 @@ import { CodeBlock } from '@ui/CodeBlock';
 import { Link } from '@ui/Link';
 import NBStatusBadge from '@shared/widgets/NBStatusBadge';
 import TriageScore from '@shared/widgets/TriageScore';
+import NotificationsPausedBadge from '@shared/widgets/NotificationsPausedBadge';
 import InvestigateDropdown from '@components/k8s/investigate/InvestigateDropdown';
 import { EventOccurrenceRows, EventStateRows, useEventOccurrence } from '@components/k8s/investigate/EventStateRows';
 import { AlertNotifications, useAlertDeliveries } from '@components/k8s/investigate/AlertNotifications';
 import { eventWhen } from '@components/k8s/investigate/eventState';
 import k8sApi from '@api1/kubernetes';
-import { SOURCE_SEVERITY_INFO } from '@api1/triage';
+import AlertPlaybookDrawer, { OPEN_ALERT_PLAYBOOK, useAlertPlaybookSummary } from '@components/k8s/investigate/AlertPlaybookDrawer';
+import { SOURCE_SEVERITY_INFO, TRIAGE_STATUS_INFO, getTriageStatusTooltip } from '@api1/triage';
 import { describeContainerMemory } from '@components/k8s/investigate/podFacts';
 import { hasWriteAccess, getUserSession, isTenantAdmin } from '@lib/auth';
 import { snackbar } from '@shared/snackbarService';
@@ -91,7 +93,11 @@ export function assignableOwnerRung(levels) {
 
 const Row = ({ label, children, testId, info }) => (
   <Box sx={rowSx} data-testid={testId}>
-    <Text value={label} secondaryText />
+    {/* The label column is a fixed track, and a one-word type like
+        "Persistentvolumeclaim" is wider than it. `anywhere` (not `break-word`)
+        is what lowers the min-content size, so the word breaks instead of
+        painting over the value. Labels that already fit are untouched. */}
+    <Text value={label} secondaryText sx={{ overflowWrap: 'anywhere' }} />
     <Box sx={{ minWidth: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: ds.space[1] }}>
       {children}
       {info && (
@@ -173,6 +179,16 @@ function InvestigateSidebar({
   const [showInternal, setShowInternal] = useState(false);
   const [showTags, setShowTags] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
+  // The alert's learned playbook (#44035): the row shows only when there is one; `?playbook=1` (the link from an
+  // investigation's Additional Contexts) and the investigation header's button open it.
+  const [playbookOpen, setPlaybookOpen] = useState(router.query.playbook === '1');
+  const playbookAccountId = row?.cloud_account_id || router.query.accountId;
+  const hasPlaybook = !!useAlertPlaybookSummary(playbookAccountId, row?.id);
+  useEffect(() => {
+    const open = (e) => (!e?.detail?.eventId || e.detail.eventId === row?.id) && setPlaybookOpen(true);
+    window.addEventListener(OPEN_ALERT_PLAYBOOK, open);
+    return () => window.removeEventListener(OPEN_ALERT_PLAYBOOK, open);
+  }, [row?.id]);
   const [showLabels, setShowLabels] = useState(false);
   const [showEmail, setShowEmail] = useState(false);
   // The email-ingest automation stamps its events with the mail they came from;
@@ -298,19 +314,23 @@ function InvestigateSidebar({
   const detailsPathPrefix = isCloud ? '/cloud-account/details' : '/kubernetes/details';
   const when = eventWhen(row);
 
+  // Label hardcodes `flexShrink: 0`, so without this override the pill keeps its
+  // full width inside the Link and pushes the open-in-new icon past the panel.
   const fitCustomLabelStyles = useMemo(
     () => ({
       width: 'auto',
       maxWidth: '100%',
       minWidth: 0,
+      flexShrink: 1,
       justifySelf: 'start',
-      whiteSpace: 'normal',
-      overflowWrap: 'anywhere',
       padding: 'var(--ds-space-1) var(--ds-space-2)',
       boxSizing: 'border-box',
     }),
     []
   );
+
+  const ruleName = (row?.aggregation_key?.includes('_') ? snakeToTitleCase(row?.aggregation_key) : row?.aggregation_key) || '-';
+  const automationName = row?.labels?.automation_name || row?.aggregation_key || '-';
 
   const investigateDescription = useMemo(() => {
     let logText = row?.description;
@@ -565,15 +585,19 @@ function InvestigateSidebar({
                 }}
                 align='end'
               />
+              {/* A maintenance window (#44131) paused this alert's notifications; priority is unchanged. */}
+              <NotificationsPausedBadge scoreFactors={row?.score_factors} />
             </Row>
           )}
           {/* The triage-status dropdown is its own field, not part of the score — split
               out of the Triage row per the triage-score design handoff. */}
-          <Row label='Status'>
+          <Row label='Status' info={TRIAGE_STATUS_INFO}>
             <NBStatusBadge
               eventId={row?.id}
               currentStatus={row?.nb_status || 'OPEN'}
               snoozedUntil={row?.snoozed_until}
+              disableSnoozeTooltip
+              tooltipTitle={getTriageStatusTooltip(row?.nb_status || 'OPEN', row?.snoozed_until)}
               onStatusChange={(newStatus, snoozedUntil) => {
                 onRowChange((prev) => ({ ...prev, nb_status: newStatus, snoozed_until: snoozedUntil ?? null }));
               }}
@@ -762,9 +786,13 @@ function InvestigateSidebar({
 
         <Section title='Related' testId='sidebar-related'>
           <Row label='Rule'>
+            {/* A rule name is one long word with no break opportunity, so it is shown on one
+                line and shortened to whatever the column allows. `text` still carries the raw
+                name — Label reads it for the tone — while `children` is what gets rendered:
+                OverflowTooltip hands back the full name on hover, and only when it truncated. */}
             {row?.source === 'automation' && row?.labels?.automation_id ? (
               <Link
-                style={{ textDecoration: 'none', display: 'inline-flex', margin: '0' }}
+                style={{ textDecoration: 'none', display: 'inline-flex', margin: '0', maxWidth: '100%', minWidth: 0 }}
                 href={`/automation/${row.labels.automation_id}?executionId=${row.labels.automation_execution_id || ''}&accountId=${
                   row?.cloud_account_id || ''
                 }#executions`}
@@ -775,44 +803,38 @@ function InvestigateSidebar({
                     searched for. The aggregation_key fallback is an identifier and keeps Label's
                     default capitalisation, like the rule names below. */}
                 <Label
-                  text={row.labels.automation_name || row?.aggregation_key || '-'}
+                  text={automationName}
                   textTransform={row.labels.automation_name ? 'none' : undefined}
                   margin='0'
                   height='auto'
-                  wordBreak='break-word'
                   customLabelStyle={fitCustomLabelStyles}
-                  displayTooltip={isCloud}
-                  tooltipCharLimit={isCloud ? 25 : undefined}
-                />
+                >
+                  <OverflowTooltip text={automationName} />
+                </Label>
               </Link>
             ) : row.aggregation_key && alertRules?.includes(row.aggregation_key) ? (
               <Link
-                style={{ textDecoration: 'none', display: 'inline-flex', margin: '0' }}
+                style={{ textDecoration: 'none', display: 'inline-flex', margin: '0', maxWidth: '100%', minWidth: 0 }}
                 href={`${detailsPathPrefix}/${row?.cloud_account_id}?name=${row?.aggregation_key}#monitoring/alert-manager`}
                 openInNew={true}
               >
-                <Label
-                  text={(row?.aggregation_key?.includes('_') ? snakeToTitleCase(row?.aggregation_key) : row?.aggregation_key) || '-'}
-                  margin='0'
-                  height='auto'
-                  wordBreak='break-word'
-                  customLabelStyle={fitCustomLabelStyles}
-                  displayTooltip={isCloud}
-                  tooltipCharLimit={isCloud ? 25 : undefined}
-                />
+                <Label text={ruleName} margin='0' height='auto' customLabelStyle={fitCustomLabelStyles}>
+                  <OverflowTooltip text={ruleName} />
+                </Label>
               </Link>
             ) : (
-              <Label
-                text={(row?.aggregation_key?.includes('_') ? snakeToTitleCase(row?.aggregation_key) : row?.aggregation_key) || '-'}
-                margin='0'
-                height='auto'
-                wordBreak='break-word'
-                customLabelStyle={fitCustomLabelStyles}
-                displayTooltip={isCloud}
-                tooltipCharLimit={isCloud ? 25 : undefined}
-              />
+              <Label text={ruleName} margin='0' height='auto' customLabelStyle={fitCustomLabelStyles}>
+                <OverflowTooltip text={ruleName} />
+              </Label>
             )}
           </Row>
+          {hasPlaybook && (
+            <Row label='Playbook' testId='sidebar-playbook'>
+              <Button tone='link' size='xs' onClick={() => setPlaybookOpen(true)} data-testid='open-alert-playbook'>
+                What earlier investigations learned
+              </Button>
+            </Row>
+          )}
           {row?.incident_leader_id && (
             <Row label='Grouped under'>
               <Link
@@ -1057,6 +1079,9 @@ function InvestigateSidebar({
           resourceLabel={assignTarget.label}
           onChange={() => setOwnerReload((n) => n + 1)}
         />
+      )}
+      {(hasPlaybook || playbookOpen) && (
+        <AlertPlaybookDrawer open={playbookOpen} onClose={() => setPlaybookOpen(false)} accountId={playbookAccountId} eventId={row?.id} />
       )}
     </Box>
   );

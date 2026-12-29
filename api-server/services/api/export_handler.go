@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"log/slog"
 	"nudgebee/services/common"
 	"nudgebee/services/recommendation"
@@ -92,6 +93,11 @@ func handleExportRecommendations(c *gin.Context, tracer *trace.Tracer, meter *me
 
 	// Generate export
 	result, err := recommendation.GenerateRecommendationExport(ctx, filters, request.Format)
+	if errors.Is(err, recommendation.ErrExportTooManyRows) {
+		logger.Info("Export refused: too many rows", "max_rows", recommendation.MaxExportRows, "filters", filters)
+		respondRefusedTooBroad(c, refusalExportTooManyRows, err.Error(), gin.H{"max_rows": recommendation.MaxExportRows})
+		return
+	}
 	if err != nil {
 		logger.Error("Failed to generate export", "error", err, "filters", filters)
 		RespondError(c, err)

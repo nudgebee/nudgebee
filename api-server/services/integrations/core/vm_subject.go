@@ -65,7 +65,7 @@ func ResolveVMSubject(sc *security.RequestContext, accountId string, in VMSubjec
 		  AND cr.account = $2
 		  AND ca.account_type = 'vm'
 		  AND cr.is_active IS TRUE
-		  AND cr.type IN ('VM', 'compute-instance')
+		  AND cr.type IN ('VM', 'compute-instance', 'Microsoft.Compute/virtualMachines', 'compute.googleapis.com/Instance')
 		  AND (CASE WHEN $3 <> ''
 		            THEN cr.resourse_id = $3
 		            ELSE cr.resourse_id = $4
@@ -126,7 +126,7 @@ func resolveVMByMachineID(sc *security.RequestContext, dbms *database.DatabaseMa
 		  AND cr.account = $2
 		  AND ca.account_type = 'vm'
 		  AND cr.is_active IS TRUE
-		  AND cr.type IN ('VM', 'compute-instance')
+		  AND cr.type IN ('VM', 'compute-instance', 'Microsoft.Compute/virtualMachines', 'compute.googleapis.com/Instance')
 		  AND cr.meta->>$3 = $4
 		ORDER BY cr.last_seen DESC NULLS LAST
 		LIMIT 2`, tenantId, accountId, common.VMMachineIDMetaKey, machineID)

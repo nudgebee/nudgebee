@@ -1331,24 +1331,35 @@ func runPRFollowupAgent(ctx *security.RequestContext, tenantID string, chatReque
 
 		runToken, err := startFollowupRunInTable(spec.dbms, prFollowupTable, spec.followupID)
 		if err != nil {
+			// A row that is no longer 'addressing' gets no token. If that is because
+			// the PR was closed or merged since the claim, an unguarded run could not
+			// be stopped later, so it does not start at all.
+			if errors.Is(err, sql.ErrNoRows) && prDoneInTable(spec.dbms, prFollowupTable, spec.followupID) {
+				tenantCtx.GetLogger().Info("pr_lifecycle: PR closed or merged before the run started, not starting it", spec.logKey, spec.logID)
+				onDone(tenantCtx, "", nil, errors.New("pr_lifecycle: PR closed or merged before the run started"))
+				return
+			}
 			// The run proceeds unguarded, as it did before tokens existed: it still
 			// finalizes, but cannot be recovered or fenced if its pod dies.
 			tenantCtx.GetLogger().Warn("pr_lifecycle: could not start run liveness tracking", spec.logKey, spec.logID, "error", err)
 			runToken = ""
 		}
-		startFollowupHeartbeat(bgCtx, tenantCtx, spec.dbms, spec.followupID, runToken)
+		stopper := &followupRunStopper{tenantCtx: tenantCtx, accountID: chatRequest.AccountId, logKey: spec.logKey, logID: spec.logID}
+		startFollowupHeartbeat(bgCtx, spec.dbms, spec.followupID, runToken, stopper)
 
-		var opts []llm.ChatOption
-		if spec.reattachable && runToken != "" {
-			opts = append(opts, llm.WithOnSubmitted(func(conversationID string) {
+		response, err := llm.ChatCompletion(boundedCtx, chatRequest, llm.WithOnSubmitted(func(conversationID string) {
+			if spec.reattachable && runToken != "" {
 				if serr := saveRunConversationInTable(spec.dbms, prFollowupTable, spec.followupID, runToken, conversationID); serr != nil {
 					tenantCtx.GetLogger().Warn("pr_lifecycle: could not save run conversation; a pod restart cannot re-attach to it",
 						spec.logKey, spec.logID, "conversation_id", conversationID, "error", serr)
 				}
-			}))
-		}
-
-		response, err := llm.ChatCompletion(boundedCtx, chatRequest, opts...)
+			}
+			stopper.setConversation(conversationID)
+			// The PR may have been closed between the dispatch check and now — the
+			// close lands a second after the comment that started this run.
+			checkPRDone(spec.dbms, spec.followupID, runToken, stopper)
+		}))
+		stopper.finish()
 		onDone(tenantCtx, runToken, response, err)
 	}()
 }

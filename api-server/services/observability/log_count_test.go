@@ -469,11 +469,11 @@ func translatorRefusal(t *testing.T) error {
 func TestDiagnoseEmptyLogQuery_TranslatorRefusal(t *testing.T) {
 	ctx := newLogLabelCtx()
 	refused := fmt.Errorf("otel_clickhouse: %w", translatorRefusal(t))
-	got := diagnoseEmptyLogQuery(ctx, &stubLogSource{}, FetchLogRequest{}, nil, nil, nil, refused, true)
+	got, _ := diagnoseEmptyLogQuery(ctx, &stubLogSource{}, FetchLogRequest{}, nil, nil, nil, refused, true)
 	if !strings.Contains(got, `level "err" is not one of critical, error, warning, info, debug, unknown`) || strings.Contains(got, "otel_clickhouse:") {
 		t.Errorf("diagnosis = %q, want the translator's own message", got)
 	}
-	if got := diagnoseEmptyLogQuery(ctx, &stubLogSource{}, FetchLogRequest{}, nil, nil, nil, errors.New("dial tcp: connection refused"), true); got != "" {
+	if got, _ := diagnoseEmptyLogQuery(ctx, &stubLogSource{}, FetchLogRequest{}, nil, nil, nil, errors.New("dial tcp: connection refused"), true); got != "" {
 		t.Errorf("an outage is not a diagnosis, got %q", got)
 	}
 	// Any other refusal is a defect in our query, not a value to correct: it stays an
@@ -483,7 +483,7 @@ func TestDiagnoseEmptyLogQuery_TranslatorRefusal(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s: translated, want a refusal", q)
 		}
-		if got := diagnoseEmptyLogQuery(ctx, &stubLogSource{}, FetchLogRequest{}, nil, nil, nil, fmt.Errorf("otel_clickhouse: %w", err), true); got != "" {
+		if got, _ := diagnoseEmptyLogQuery(ctx, &stubLogSource{}, FetchLogRequest{}, nil, nil, nil, fmt.Errorf("otel_clickhouse: %w", err), true); got != "" {
 			t.Errorf("%s: refusal %q became the diagnosis %q", q, err, got)
 		}
 	}

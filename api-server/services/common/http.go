@@ -213,7 +213,13 @@ func httpExecuteRequest(method string, url string, options ...HttpOption) (resp 
 			client.Timeout = 30 * time.Second
 		}
 	}
-	if httpConfig.InsecureSkipVerify {
+	// A caller-supplied client whose transport is not an *http.Transport (a
+	// forager relay transport, say) does its own dialling: replacing it with a
+	// TLS-tweaked default would silently send the request straight to the
+	// target instead. Its TLS settings are its own concern.
+	_, plainTransport := client.Transport.(*http.Transport)
+	keepCallerTransport := httpConfig.Client != nil && client.Transport != nil && !plainTransport
+	if httpConfig.InsecureSkipVerify && !keepCallerTransport {
 		t := defaultTransport.Clone()
 		if client.Transport != nil {
 			if tr, ok := client.Transport.(*http.Transport); ok {

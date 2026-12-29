@@ -32,8 +32,10 @@ const (
 	incidentReasonMaxWords = 30
 
 	// incidentClosedReach is how long a closed incident can still take a merge. The
-	// report that connects two incidents often lands after both have gone quiet.
-	incidentClosedReach = 6 * time.Hour
+	// report that connects two incidents often lands after both have gone quiet, and an
+	// outage that pauses often comes back as a new incident: on real incidents, 8 of 11
+	// that came back 6-12h after the close (both analysed) were the same problem.
+	incidentClosedReach = 12 * time.Hour
 )
 
 // incidentNow is the clock the time windows read, so a replay can run on event time.
@@ -87,7 +89,9 @@ func memberWorkload(key string) string {
 
 // loadIncidentCandidates lists the incidents and lone alerts one run may pick: open
 // incidents, however long they have run, and those that closed recently. The list is
-// ordered and capped by activity, so a busy account can leave an incident out of a run.
+// capped. Incidents that hold one of this incident's alerts come first, because an outage
+// that paused comes back with the same alerts and its earlier incident, closed and quiet,
+// would otherwise sort last on a busy account and be cut; the rest are ordered by activity.
 func loadIncidentCandidates(ctx context.Context, db sqlx.ExtContext, c incidentClaim, input []incidentInputMember) (incidentCandidates, error) {
 	var out incidentCandidates
 	if err := sqlx.SelectContext(ctx, db, &out.Incidents, `
@@ -95,7 +99,9 @@ func loadIncidentCandidates(ctx context.Context, db sqlx.ExtContext, c incidentC
 		FROM incidents i
 		WHERE i.cloud_account_id = $1 AND i.id <> $2 AND i.status <> 'merged'
 		  AND (i.status <> 'closed' OR i.closed_at >= $4)
-		ORDER BY (SELECT max(m.last_seen_at) FROM incident_members m WHERE m.incident_id = i.id) DESC NULLS LAST, i.id
+		ORDER BY EXISTS (SELECT 1 FROM incident_members m JOIN incident_members own ON own.member_key = m.member_key
+		                 WHERE m.incident_id = i.id AND own.incident_id = $2) DESC,
+		         (SELECT max(m.last_seen_at) FROM incident_members m WHERE m.incident_id = i.id) DESC NULLS LAST, i.id
 		LIMIT $3`, c.AccountID, c.ID, incidentMergeMaxCandidates, incidentNow().UTC().Add(-incidentClosedReach)); err != nil {
 		return out, fmt.Errorf("failed to load candidate incidents: %w", err)
 	}

@@ -159,6 +159,7 @@ func (m Elasticsearch) ConfigSchema() core.IntegrationSchema {
 				AutoGenerateFunc: "",
 				Priority:         100,
 			},
+			ConnectionModeKey: connectionModeProperty("Elasticsearch"),
 			core.AccountId: {
 				Type:             core.ToolSchemaTypeArray,
 				Description:      "Select Account",
@@ -343,6 +344,16 @@ func (m Elasticsearch) ValidateConfig(sc *security.SecurityContext, config []cor
 
 	if len(errs) > 0 {
 		return errs
+	}
+
+	if IsViaForager(config) {
+		// Through the proxy agent the save path's agent-side test probes the
+		// cluster; this process must not dial it. Cognito signs each request
+		// on our side, which the agent cannot do.
+		if authType == "cognito" {
+			return []error{fmt.Errorf("cognito auth cannot be used through the proxy agent; use basic, api_key or bearer_token")}
+		}
+		return nil
 	}
 
 	// Cognito auth requires AWS SDK flow; skip connection test here

@@ -251,12 +251,16 @@ func TestWorkspaceNbctlProxy(t *testing.T) {
 		calls := nbctlProxySetup(t)
 		config.Config.LlmServerWorkspaceNbctlMaxRequests = 2
 		tok := admin()
+		workspace.TakeNbctlReport(security.NewRequestContextForSuperAdmin(), tok) // earlier subtests can mint the same token
 		for i := 0; i < 2; i++ {
 			require.Equal(t, http.StatusOK, nbctlProxyCall(t, tok, "metrics_list_names", ws).Code)
 		}
 		w := nbctlProxyCall(t, tok, "metrics_list_names", ws)
 		assert.Equal(t, http.StatusTooManyRequests, w.Code)
 		assert.Len(t, *calls, 2)
+		report := workspace.TakeNbctlReport(security.NewRequestContextForSuperAdmin(), tok)
+		assert.Contains(t, report, "1 of the 3 nbctl requests in this command returned no data", "the command's output names the refused request (#44718)")
+		assert.Contains(t, report, "limit of 2 nbctl requests")
 		nbctlInFlight.Lock()
 		assert.Zero(t, nbctlInFlight.counts[ws], "every path releases its slot, including a budget refusal")
 		nbctlInFlight.Unlock()
@@ -266,9 +270,13 @@ func TestWorkspaceNbctlProxy(t *testing.T) {
 		calls := nbctlProxySetup(t)
 		config.Config.LlmServerWorkspaceNbctlMaxRequests = 1
 		tok := admin()
+		workspace.TakeNbctlReport(security.NewRequestContextForSuperAdmin(), tok) // earlier subtests can mint the same token
 		assert.Equal(t, http.StatusForbidden, nbctlProxyCall(t, tok, "metrics_list_names", "nbctl-other").Code)
 		assert.Equal(t, http.StatusTooManyRequests, nbctlProxyCall(t, tok, "metrics_list_names", ws).Code)
 		assert.Empty(t, *calls)
+		report := workspace.TakeNbctlReport(security.NewRequestContextForSuperAdmin(), tok)
+		assert.Contains(t, report, "2 of the 2 nbctl requests")
+		assert.Contains(t, report, "1 refused as not allowed in the workspace")
 	})
 
 	t.Run("no token, a bad token or the feature off is refused", func(t *testing.T) {

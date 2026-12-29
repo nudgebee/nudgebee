@@ -13,6 +13,10 @@ import (
 // /optimize/unused-volume → app/src/api1/recommendation/index.ts).
 const UnusedPVCRuleName = "unused_pvc"
 
+// unusedPVCPodFields is what IdentifyUnusedPVs reads from a pod. Keep the two in
+// step (TestUnusedPVCPodFieldsCoverWhatIsRead).
+var unusedPVCPodFields = []string{"spec.volumes.persistentVolumeClaim"}
+
 // IdentifyUnusedPVs mirrors Robusta's list_unclaimed_persistent_volumes
 // (robusta/playbooks/nudgebee_playbooks/unused_pv.py:23-47): a PV is unused
 // when it is in Released/Available phase, OR when it is Bound to a PVC that

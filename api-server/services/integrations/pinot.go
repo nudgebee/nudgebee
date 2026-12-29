@@ -163,6 +163,7 @@ func (p Pinot) ConfigSchema() core.IntegrationSchema {
 				Default:     false,
 				Priority:    9,
 			},
+			ConnectionModeKey: connectionModeProperty("Pinot"),
 		},
 	}
 }
@@ -225,6 +226,15 @@ func (p Pinot) ValidateConfig(sc *security.SecurityContext, config []core.Integr
 	}
 	if len(errs) > 0 {
 		return errs
+	}
+	if IsViaForager(config) {
+		// Through the proxy agent the save path's agent-side test fetches the
+		// table schema; this process must not dial Pinot, so the columns are
+		// not checked here.
+		if !strings.HasPrefix(pinotURL, "http://") && !strings.HasPrefix(pinotURL, "https://") {
+			return []error{fmt.Errorf("pinot_url must start with http:// or https://")}
+		}
+		return nil
 	}
 
 	// Build auth header
@@ -402,6 +412,11 @@ func listPinotColumns(_ *security.RequestContext, formValues map[string]any) (co
 	table := stringFromForm(formValues, "pinot_table")
 	if pinotURL == "" || table == "" {
 		return core.AutoGenResult{Message: "Fill pinot_url and pinot_table to load column suggestions."}, nil
+	}
+	if stringFromForm(formValues, ConnectionModeKey) == ConnectionModeVMAgent {
+		// Listing would dial Pinot from this process; through the proxy agent
+		// only a saved integration's datasource exists.
+		return core.AutoGenResult{Message: "Column suggestions are not available through the proxy agent; type the column names."}, nil
 	}
 
 	authType := strings.ToLower(stringFromForm(formValues, "auth_type"))

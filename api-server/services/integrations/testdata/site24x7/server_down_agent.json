@@ -1,0 +1,63 @@
+{
+ "PARENT_MONITORS_NAME": "",
+ "OUTAGE_DURATION": "0 Mins 0 Secs",
+ "INCIDENT_TIME_ISO": "2026-11-22T17:48:52+0530",
+ "OS_TYPE": "LINUX",
+ "IPv6": [],
+ "INCIDENT_TIME": "22 November 2026, 5:48 pm IST",
+ "IPv4": [
+  "10.0.0.4"
+ ],
+ "STATUS": "DOWN",
+ "ct": "1795349932036",
+ "ALERT_TIME": "1795349932036",
+ "TIMEZONE": "Asia/Kolkata",
+ "MONITOR_ID": "91234000000007007",
+ "INCIDENT_REASON": "Agent service for host is stopped since 22 November 2026, 5:48 pm IST.",
+ "FAILED_ATTRIBUTES": [
+  {
+   "attributeid": "1",
+   "alertType": "0",
+   "attributeName": "AVAILABILITY",
+   "reason": "Agent service for host is stopped since 22 November 2026, 5:48 pm IST."
+  }
+ ],
+ "ALERT_TIME_ISO": "2026-11-22T17:48:52+0530",
+ "MONITORNAME": "web-portal-01",
+ "ALERT_TIME_IN_TEXT": "22 November 2026, 5:48 pm IST",
+ "MONITOR_DASHBOARD_LINK": "https://www.site24x7.in/app/client#/home/monitors/91234000000007007/Summary",
+ "MONITORTYPE": "SERVER",
+ "STATUS_ID": 0,
+ "POLLFREQUENCY": 1,
+ "RCA_LINK": "https://www.site24x7.in/rca.do?id=EXAMPLE",
+ "MONITORURL": "web-portal-01",
+ "MONITOR_ID_IN_TEXT": "91234000000007007",
+ "JSON_TAGS": [
+  {
+   "name": "owner:platform-team"
+  },
+  {
+   "name": "sr_role:Web Server"
+  },
+  {
+   "name": "sr_category:mid-tier-server"
+  }
+ ],
+ "TAGS": [
+  "owner:platform-team",
+  "sr_role:Web Server",
+  "sr_category:mid-tier-server"
+ ],
+ "OUTAGE_TIME_UNIX_FORMAT": "1795349932036",
+ "STATUS_CHANGE_ATTRIBUTES": [
+  {
+   "attributeid": "1",
+   "alertType": "0",
+   "attributeName": "AVAILABILITY",
+   "reason": "Agent service for host is stopped since 22 November 2026, 5:48 pm IST.",
+   "status": "failed"
+  }
+ ],
+ "ALARM_CATEGORY": "",
+ "ATTRIBUTE_NAMES": "AVAILABILITY"
+}

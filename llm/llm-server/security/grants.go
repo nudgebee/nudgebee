@@ -126,7 +126,14 @@ func IntegrationModule(integrationType string) string {
 // right to manage the integration and does not let the holder use it. A bee
 // holds no built-in role, so for a bee only its grants count. runbook-server's helper of the same name
 // answers the same.
-func (sc *SecurityContext) MayUseIntegration(accountId string, integrationType string, write bool) bool {
+//
+// integrationId narrows the grant to one entry (integrations.id) when the
+// caller has already resolved which row the call uses; "" when it hasn't (a
+// tool-list filter run before any specific integration is picked) or can't (no
+// row-level identity available for this integration type yet, e.g.
+// observability providers) — in that case only the account-scoped and
+// tenant-wide grants are checked, exactly as before this parameter existed.
+func (sc *SecurityContext) MayUseIntegration(accountId string, integrationType string, integrationId string, write bool) bool {
 	if sc == nil {
 		return false
 	}
@@ -141,7 +148,16 @@ func (sc *SecurityContext) MayUseIntegration(accountId string, integrationType s
 	if sc.HasScopedPermission(accountId, module, "Execute") {
 		return true
 	}
-	return !write && sc.HasScopedPermission(accountId, module, "Read")
+	if !write && sc.HasScopedPermission(accountId, module, "Read") {
+		return true
+	}
+	if integrationId == "" {
+		return false
+	}
+	if sc.HasIntegrationScopedPermission(integrationId, module, "Execute") {
+		return true
+	}
+	return !write && sc.HasIntegrationScopedPermission(integrationId, module, "Read")
 }
 
 type grantScopedRunKey struct{}
@@ -165,6 +181,27 @@ func IsGrantScopedRun(ctx *RequestContext) bool {
 	}
 	scoped, _ := ctx.GetContext().Value(grantScopedRunKey{}).(bool)
 	return scoped
+}
+
+type readOnlyRunKey struct{}
+
+// WithReadOnlyRun marks ctx as a run no person is watching, so every write it
+// tries is refused (agents/core.WithReadOnlyRun). The mark lives here so the
+// workspace execution token can carry it to the proxy.
+func WithReadOnlyRun(ctx *RequestContext) *RequestContext {
+	if ctx == nil || IsReadOnlyRun(ctx) {
+		return ctx
+	}
+	return ctx.WithContext(context.WithValue(ctx.GetContext(), readOnlyRunKey{}, true))
+}
+
+// IsReadOnlyRun reports whether ctx is a read-only run (WithReadOnlyRun).
+func IsReadOnlyRun(ctx *RequestContext) bool {
+	if ctx == nil || ctx.GetContext() == nil {
+		return false
+	}
+	readOnly, _ := ctx.GetContext().Value(readOnlyRunKey{}).(bool)
+	return readOnly
 }
 
 // IsGrantCheckedRun reports whether this run's use of tools on accountId is
@@ -225,8 +262,10 @@ func ToolPathTargetReadable(ctx *RequestContext, accountId string) bool {
 // integration of integrationType on accountId that the principal holds no use
 // grant for; the error names the grant. An empty type means the integration
 // could not be told and is refused. A person with a built-in role on the account
-// is allowed, as before.
-func CheckIntegrationUse(ctx *RequestContext, accountId string, integrationType string, write bool) error {
+// is allowed, as before. integrationId is passed through to
+// MayUseIntegration — "" when the caller hasn't resolved (or can't yet
+// resolve) a specific entry.
+func CheckIntegrationUse(ctx *RequestContext, accountId string, integrationType string, integrationId string, write bool) error {
 	if !IsGrantCheckedRun(ctx, accountId) {
 		return nil
 	}
@@ -237,7 +276,7 @@ func CheckIntegrationUse(ctx *RequestContext, accountId string, integrationType 
 	if strings.TrimSpace(integrationType) == "" {
 		return fmt.Errorf("permission denied: this run may use an integration only with a grant for its type, and this call's integration type is unknown")
 	}
-	if ctx == nil || ctx.GetSecurityContext() == nil || !ctx.GetSecurityContext().MayUseIntegration(accountId, integrationType, write) {
+	if ctx == nil || ctx.GetSecurityContext() == nil || !ctx.GetSecurityContext().MayUseIntegration(accountId, integrationType, integrationId, write) {
 		return fmt.Errorf("permission denied: this run needs %s:%s on account %s to use this %s integration",
 			IntegrationModule(integrationType), class, accountId, integrationType)
 	}

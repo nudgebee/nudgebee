@@ -55,3 +55,10 @@ export const listenAccountPickerOptions = (
     accountOptions.find((o) => o.value === ownId) ?? (ownId ? { label: OWN_ACCOUNT_LABEL, value: ownId, cloud_provider: '', group: '' } : undefined);
   return [...(own && !accessible.includes(own) ? [own] : []), ...accessible, ...unreachable];
 };
+
+// Value a task's account_id should take when the page account moves prev -> next, or undefined to keep it.
+// A value equal to the old page account was prefilled from it, so it follows; any other pick is the user's.
+export const followPageAccount = (current: unknown, prevPageAccount: string | undefined, pageAccount: string | undefined) => {
+  if (!pageAccount || current === pageAccount) return undefined;
+  return !current || current === prevPageAccount ? pageAccount : undefined;
+};

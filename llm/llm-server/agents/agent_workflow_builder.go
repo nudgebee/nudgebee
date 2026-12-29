@@ -2781,6 +2781,17 @@ Return ONLY the JSON object.`, taskTypeNames, envContext)
 	return safeChoiceContent(completion)
 }
 
+// defaultLogProviderContext is the ACCOUNT ENVIRONMENT line for the account's default
+// log provider. It names the query language when that is LogQL (Loki, and Nudgebee's
+// ClickHouse logs, whose LogQL services-server translates): "otel_clickhouse" alone
+// reads like a SQL backend, and the planner could write the log step in SQL.
+func defaultLogProviderContext(provider string) string {
+	if tools.IsLogQLProvider(provider) {
+		return "Default log provider: " + provider + " (use observability.logs — write the query in LogQL, never SQL)"
+	}
+	return "Default log provider: " + provider + " (use observability.logs — query syntax depends on provider)"
+}
+
 // buildEnvironmentContext fetches the account's configured integrations, cloud accounts,
 // and observability providers to give the LLM awareness of what is actually available.
 // Uses cached APIs (ListAllToolConfigs: 30min, GetAccountConfigSummary: 30min).
@@ -2841,7 +2852,7 @@ func (a *WorkflowBuilderAgent) buildEnvironmentContext(ctx *security.RequestCont
 
 	// 3. Default observability providers (log + metrics)
 	if logProvider, err := services_server.GetObservabilityProvider(*ctx, a.accountId, "logs", ""); err == nil && logProvider.Provider != "" {
-		parts = append(parts, "Default log provider: "+logProvider.Provider+" (use observability.logs — query syntax depends on provider)")
+		parts = append(parts, defaultLogProviderContext(logProvider.Provider))
 	}
 	if metricProvider, err := services_server.GetObservabilityProvider(*ctx, a.accountId, "metrics", ""); err == nil && metricProvider.Provider != "" {
 		parts = append(parts, "Default metrics provider: "+metricProvider.Provider+" (use observability.metrics)")
@@ -3288,7 +3299,7 @@ RULES:
 
 PREREQUISITES:
 - If a task requires an integration NOT listed in ACCOUNT ENVIRONMENT, warn: "⚠️ Requires <integration type> — not currently configured on this account."
-- Match the customer's actual stack — if their log provider is loki, write LogQL queries. If datadog, use Datadog query syntax. Etc.
+- Match the customer's actual stack — if their log provider is loki or otel_clickhouse (Nudgebee's ClickHouse logs), write LogQL queries, never SQL. If datadog, use Datadog query syntax. Etc.
 - When the user references an integration by name, match it to the configured integrations and use that integration's exact name as integration_id.
 
 APPROVAL GATES (proactive — suggest even if the user didn't ask):

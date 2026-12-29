@@ -29,10 +29,12 @@ const mockCanManage = jest.fn(() => true);
 const mockHasConnectedAccount = jest.fn(() => true);
 const mockGateRefresh = jest.fn();
 const mockMarkSetupCompleted = jest.fn();
+// False by default — only the account-reason tests (#41126) flip it.
+const mockLocked = jest.fn(() => false);
 jest.mock('@context/SetupGateContext', () => ({
   useSetupGate: () => ({
     loading: false,
-    locked: false,
+    locked: mockLocked(),
     canManageSetup: mockCanManage(),
     hasConnectedAccount: mockHasConnectedAccount(),
     refresh: mockGateRefresh,
@@ -846,6 +848,23 @@ describe('SetupCenter', () => {
     open.mockRestore();
   });
 
+  // #41895: OpenTelemetry is agent-only, so its schema form held nothing but the
+  // two default-provider checkboxes. Setup shows how to turn it on instead.
+  it('shows how to turn on the agent OpenTelemetry collector instead of the empty form', async () => {
+    mockGetAllAccount.mockResolvedValue(payload([k8s]));
+    render(<SetupCenter />);
+
+    fireEvent.click(await screen.findByText('Telemetry'));
+    fireEvent.click(await screen.findByTestId('setup-provider-otel'));
+
+    expect(await screen.findByTestId('ds-modal-stub-title')).toHaveTextContent('Connect OpenTelemetry');
+    expect(screen.getByText(/--set opentelemetry-collector.enabled=true/)).toBeInTheDocument();
+    expect(screen.queryByTestId('integration-modal')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Close'));
+    await waitFor(() => expect(screen.queryByTestId('ds-modal-stub')).not.toBeInTheDocument());
+  });
+
   it('refreshes readiness once the Slack/Teams popup closes', async () => {
     mockGetAllAccount.mockResolvedValue(payload([k8s]));
     render(<SetupCenter />);
@@ -1429,6 +1448,51 @@ describe('per-account chips on the Accounts item', () => {
     const accountItem = await screen.findByTestId('setup-item-account');
     const chip = chipFor(accountItem, 'prod-aws');
     expect(chip).toHaveAttribute('data-tone', 'critical');
+  });
+
+  // #41126: an unfinished account says why — the same reason its health page shows.
+  it('shows a failed account its sync error with a link to its health page', async () => {
+    const aws = { id: 'aws-1', cloud_provider: 'AWS', account_name: 'prod-aws', status: 'active' };
+    mockGetAllAccount.mockResolvedValue(payload([aws]));
+    mockListCloudAccountFirstSync.mockResolvedValue([
+      {
+        cloud_account_id: 'aws-1',
+        status: 'NOT_CONNECTED',
+        status_message: 'Access denied',
+        connection_status: { spends: { updated_at: new Date().toISOString() } },
+      },
+    ]);
+    render(<SetupCenter />);
+
+    const reason = await screen.findByTestId('setup-account-reason-aws-1');
+    expect(reason).toHaveTextContent('prod-aws: Access denied');
+    expect(within(screen.getByTestId('setup-account-health-link-aws-1')).getByRole('link')).toHaveAttribute(
+      'href',
+      '/agentHealth?accountId=aws-1#agent'
+    );
+  });
+
+  it('shows the reason but no health link while the tenant is locked to /setup', async () => {
+    mockLocked.mockReturnValue(true);
+    try {
+      mockGetAllAccount.mockResolvedValue(payload([k8s]));
+      mockListK8sAccAgentHealth.mockResolvedValue({ data: { data: { agent: [] } } });
+      render(<SetupCenter />);
+
+      expect(await screen.findByTestId(`setup-account-reason-${k8s.id}`)).toHaveTextContent('prod: No agent has connected yet');
+      expect(screen.queryByTestId(`setup-account-health-link-${k8s.id}`)).toBeNull();
+    } finally {
+      mockLocked.mockReturnValue(false);
+    }
+  });
+
+  it('shows no reason for a connected account', async () => {
+    mockGetAllAccount.mockResolvedValue(payload([k8s]));
+    mockListK8sAccAgentHealth.mockResolvedValue(agentHealth([k8s.id]));
+    render(<SetupCenter />);
+
+    await screen.findByTestId('setup-item-account');
+    expect(screen.queryByTestId(`setup-account-reason-${k8s.id}`)).toBeNull();
   });
 
   // A locked-to-/setup first-time user has no other way back to the install

@@ -33,7 +33,7 @@ export const RECOMMENDATION_COLUMNS = ["Severity", "Category", "Rule Name", "Ins
 // Zero-based positions within a service row's data cells. CustomTable appends the
 // expand-toggle cell AFTER the data cells (CustomTable.jsx:462-490), so these indices
 // are unaffected by the row being expandable.
-export const COLUMN = { serviceName: 0, resources: 1, recommendations: 2, totalCost: 3 } as const;
+export const COLUMN = { serviceName: 0, resources: 1, recommendations: 2, totalCost: 3, estimatedSavings: 5 } as const;
 
 // The `id` each toolbar FilterDropdown is given. FilterDropdown builds its trigger id
 // as `auto-complete-${toKebabCase(id)}` (FilterDropdown.jsx:1074-1081); toKebabCase
@@ -65,12 +65,6 @@ export const RESOURCE_FILTER_LABEL: Record<keyof typeof RESOURCE_FILTER, string>
 // The tabs CustomTable builds from the listing's `expandable.tabs`, in order.
 export const DRILLDOWN_TABS = ["Resources", "Cost Trend", "Recommendations"];
 
-// Header name → the order_by column the listing sends (CloudAccountServices.tsx:250-255).
-export const SORT_FIELD: Record<string, string> = {
-  "Total Cost": "sum_spend_amount",
-  Recommendations: "count_recommendation",
-  "Estimated Savings": "sum_recommendation_estimated_savings",
-};
 
 // Every listing on this surface — services, resources, the filter-option lookups —
 // goes through the same operation (api1/resources/index.ts:255-258); the helper tells

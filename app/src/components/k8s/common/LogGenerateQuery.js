@@ -74,6 +74,7 @@ export const generateQuery = (
     (logProvider === 'openobserve' && providerType === 'logs') ||
     (logProvider === 'cubeapm' && providerType === 'logs') ||
     (logProvider === 'orion' && providerType === 'logs') ||
+    (logProvider === 'site24x7' && providerType === 'logs') ||
     (logProvider === 'otel_clickhouse' && providerType === 'logs');
 
   const hasValidOperations = isLogsProvider && operations?.some((op) => op.value && op.value.trim() !== '');
@@ -304,6 +305,7 @@ export const generateQuery = (
     (logProvider === 'openobserve' && providerType == 'logs') ||
     (logProvider === 'cubeapm' && providerType == 'logs') ||
     (logProvider === 'orion' && providerType == 'logs') ||
+    (logProvider === 'site24x7' && providerType == 'logs') ||
     (logProvider === 'otel_clickhouse' && providerType === 'logs')
   ) {
     const operatorMap = {

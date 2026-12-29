@@ -48,6 +48,19 @@ func TestApplyUsageLink(t *testing.T) {
 			want: TokenUsageRecord{ConversationID: "conv-link", MessageID: "msg-link", AgentID: strPtr("agent-link"),
 				ModelTier: strPtr("reasoning"), TaskType: strPtr("investigation")},
 		},
+		{
+			// A call with no conversation (playbook writer, digest) is charged to a budget through the link.
+			name:   "link carries the budget tenant and session",
+			ctx:    WithUsageLink(llmOverrideContext(), UsageLink{TenantID: "tenant-1", SessionID: "event-playbook-k"}),
+			record: TokenUsageRecord{},
+			want:   TokenUsageRecord{TenantID: "tenant-1", SessionID: "event-playbook-k"},
+		},
+		{
+			name:   "caller's tenant and session win",
+			ctx:    WithUsageLink(llmOverrideContext(), UsageLink{TenantID: "tenant-1", SessionID: "event-playbook-k"}),
+			record: TokenUsageRecord{TenantID: "tenant-2"},
+			want:   TokenUsageRecord{TenantID: "tenant-2"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

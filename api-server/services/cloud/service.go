@@ -69,6 +69,7 @@ func ExecuteCliWithRetry(ctx *security.RequestContext, cloudCliRequest CloudExec
 	}
 	headersMap["x-tenant-id"] = ctx.GetSecurityContext().GetTenantId()
 	headersMap["x-user-id"] = ctx.GetSecurityContext().GetUserId()
+	headersMap["x-nb-source"] = "api-server"
 
 	var lastErr error
 	var lastStatusCode int
@@ -1068,6 +1069,7 @@ func ExecuteCloudCommand(ctx *security.RequestContext, req ExecuteCloudCommandRe
 	headers := map[string]string{
 		config.Config.CloudCollectorServerTokenHeader: config.Config.CloudCollectorServerToken,
 		"x-tenant-id": sc.GetTenantId(),
+		"x-nb-source": "api-server",
 	}
 	if sc.GetUserId() != "" {
 		headers["x-user-id"] = sc.GetUserId()

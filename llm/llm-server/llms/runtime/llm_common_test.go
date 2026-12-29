@@ -207,6 +207,7 @@ func TestClassifyUserFacingLLMError(t *testing.T) {
 		{"genuine context overflow", errors.New("input is too long for the requested model"), ErrLLMRequestTooLarge},
 		{"transient timeout", errors.New("request timed out"), ErrLLMServiceUnavailable},
 		{"transient 503", errors.New("upstream returned 503"), ErrLLMServiceUnavailable},
+		{"gemini prepayment credits depleted", errors.New("error in stream mode: Error 402, Message: Your prepayment credits are depleted. Please go to AI Studio at https://ai.studio/projects to manage your project and billing., Status: RESOURCE_EXHAUSTED, Details: []"), ErrLLMOutOfCredit},
 		{"unknown error", errors.New("some unexpected parse failure"), nil},
 	}
 	for _, tt := range tests {

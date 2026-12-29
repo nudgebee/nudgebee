@@ -39,7 +39,7 @@ func TestSecurityContextWire_GoldenFieldNames(t *testing.T) {
 	for _, field := range []string{
 		"TenantId", "UserId", "AccountIds", "Roles",
 		"ScopedEntityIds", "K8sUser", "K8sGroup", "K8sNamespaces",
-		"CustomPermissions", "IsServerInternal",
+		"CustomPermissions", "ScopedIntegrationPermissions", "IsServerInternal",
 	} {
 		if !strings.Contains(emitted, `"`+field+`"`) {
 			t.Errorf("emitted wire JSON missing field %q (downstream drift): %s", field, emitted)
@@ -166,6 +166,61 @@ func TestSecurityContextWire_ScopedCustomPermissions(t *testing.T) {
 	}
 	if sc2.HasScopedPermission("acct-B", "workflows", "Write") {
 		t.Errorf("round-trip must not widen scope to acct-B")
+	}
+}
+
+// TestSecurityContextWire_ScopedIntegrationPermissions guards the
+// integration-scoped grant field (ScopedIntegrationPermissions: integrations.id
+// -> "<module>:<class>" -> bool) that carries per-integration-entry custom-role
+// grants across the cross-service wire. Mirrors
+// TestSecurityContextWire_ScopedCustomPermissions, but keyed by integration
+// entry id rather than account id, and on a separate map so the two scopes
+// can never be confused with each other even though both ids are uuids.
+func TestSecurityContextWire_ScopedIntegrationPermissions(t *testing.T) {
+	wire := []byte(`{
+		"TenantId": "t1",
+		"UserId": "u1",
+		"Roles": [],
+		"AccountIds": ["acct-A"],
+		"CustomPermissions": { "notifications:Write": true },
+		"ScopedIntegrationPermissions": { "pg-1": { "integrations.postgresql:Execute": true } }
+	}`)
+
+	var sc SecurityContext
+	if err := common.UnmarshalJson(wire, &sc); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if !sc.HasIntegrationScopedPermission("pg-1", "integrations.postgresql", "Execute") {
+		t.Errorf("expected integrations.postgresql:Execute scoped to pg-1")
+	}
+	if sc.HasIntegrationScopedPermission("pg-2", "integrations.postgresql", "Execute") {
+		t.Errorf("integrations.postgresql:Execute must NOT apply to a sibling entry pg-2")
+	}
+	if !sc.HasIntegrationScopedPermission("pg-2", "notifications", "Write") {
+		t.Errorf("tenant-global notifications:Write should apply to any integration entry")
+	}
+	if sc.HasPermission("integrations.postgresql", "Execute") {
+		t.Errorf("integration-scoped grant must not register as tenant-global HasPermission")
+	}
+	// The two scope maps must stay independent even though an account id and an
+	// integration id share the uuid type.
+	if sc.HasScopedPermission("pg-1", "integrations.postgresql", "Execute") {
+		t.Errorf("an integration-scoped grant must NOT be visible through the account-scoped check")
+	}
+
+	out, err := sc.MarshalJSON()
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	var sc2 SecurityContext
+	if err := common.UnmarshalJson(out, &sc2); err != nil {
+		t.Fatalf("re-unmarshal failed: %v", err)
+	}
+	if !sc2.HasIntegrationScopedPermission("pg-1", "integrations.postgresql", "Execute") {
+		t.Errorf("round-trip lost ScopedIntegrationPermissions")
+	}
+	if sc2.HasIntegrationScopedPermission("pg-2", "integrations.postgresql", "Execute") {
+		t.Errorf("round-trip must not widen scope to pg-2")
 	}
 }
 
@@ -324,5 +379,61 @@ func TestGetScopedPermissionKeys(t *testing.T) {
 	var nilSc *SecurityContext
 	if got := nilSc.GetScopedPermissionsByAccount(); len(got) != 0 {
 		t.Errorf("nil context: scoped keys by account = %v, want empty", got)
+	}
+}
+
+// TestGetScopedIntegrationPermissionKeys mirrors TestGetScopedPermissionKeys
+// for the integration-scoped map — the deduped union baked into the session
+// (same ScopedPermissionPrefix) so the gateway's provider-grant admit check
+// doesn't reject an integration-scoped-only holder before the handler's
+// entry-specific decision.
+func TestGetScopedIntegrationPermissionKeys(t *testing.T) {
+	wire := []byte(`{
+		"TenantId": "t1",
+		"UserId": "u1",
+		"Roles": [],
+		"CustomPermissions": { "notifications:Write": true },
+		"ScopedIntegrationPermissions": {
+			"pg-1": { "integrations.postgresql:Execute": true },
+			"pg-2": { "integrations.postgresql:Execute": true, "integrations.postgresql:Write": true }
+		}
+	}`)
+
+	var sc SecurityContext
+	if err := common.UnmarshalJson(wire, &sc); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+
+	keys := sc.GetScopedIntegrationPermissionKeys()
+	got := map[string]bool{}
+	for _, k := range keys {
+		if got[k] {
+			t.Errorf("duplicate scoped key %q (union must dedupe across entries)", k)
+		}
+		got[k] = true
+	}
+	want := map[string]bool{"integrations.postgresql:Execute": true, "integrations.postgresql:Write": true}
+	if len(got) != len(want) {
+		t.Fatalf("scoped integration keys = %v, want %v", keys, want)
+	}
+	for k := range want {
+		if !got[k] {
+			t.Errorf("missing scoped integration key %q", k)
+		}
+	}
+	if got["notifications:Write"] {
+		t.Errorf("tenant-global grant must not appear in scoped integration keys")
+	}
+
+	// Per integration entry, as the session serves it to the UI (ListIntegrations.jsx's
+	// per-row Edit/Delete menu).
+	byIntegration := sc.GetScopedPermissionsByIntegration()
+	if len(byIntegration) != 2 || strings.Join(byIntegration["pg-1"], ",") != "integrations.postgresql:Execute" ||
+		strings.Join(byIntegration["pg-2"], ",") != "integrations.postgresql:Execute,integrations.postgresql:Write" {
+		t.Errorf("scoped keys by integration = %v", byIntegration)
+	}
+	var nilSc *SecurityContext
+	if got := nilSc.GetScopedPermissionsByIntegration(); len(got) != 0 {
+		t.Errorf("nil context: scoped keys by integration = %v, want empty", got)
 	}
 }

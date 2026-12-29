@@ -22,6 +22,9 @@ type localReplyRPC struct {
 func (f *localReplyRPC) Call(ctx context.Context, exchange, routingKey string, payload []byte, corrID string) ([]byte, error) {
 	return nil, nil
 }
+func (f *localReplyRPC) CallFanout(ctx context.Context, exchange, routingKey string, payload []byte, corrID string, _ int) ([]byte, error) {
+	return nil, nil
+}
 func (f *localReplyRPC) InstanceID() string { return f.instanceID }
 func (f *localReplyRPC) DeliverLocal(corrID string, body []byte) bool {
 	f.attempted = true

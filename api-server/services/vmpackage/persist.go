@@ -368,6 +368,10 @@ func formatVMPackageObjectID(pkg Package, vulnID string) string {
 // canonicalVulnerablePackage returns the package the advisory is actually
 // about. Binary packages such as kernel-core and kernel-modules share one
 // source package and must therefore share one recommendation identity.
+//
+// The UI mirrors the resulting name (app/src/api1/vm/packageName.ts) to link a
+// Packages row to its findings. Both sides are tested against
+// testdata/vulnerable_package_names.json, so add a case there with any change.
 func canonicalVulnerablePackage(pkg Package) Package {
 	if pkg.SourceName == "" || pkg.SourceVersion == "" {
 		return pkg

@@ -36,6 +36,7 @@ import { ANNOTATIONS } from '@lib/annotationKeys';
 import { toAssistantLabel } from '@hooks/useTenantBranding';
 import { formatClockCompact } from '@shared/format/Datetime';
 import { truncateText } from '@utils/common';
+import { localizeUtcTimes } from '@utils/localTime';
 import { useLiveStatusText } from '@components/llm/common/liveStatus';
 import { OptionalHardening, StepSource } from './RemediationPanel';
 import { readData } from '../resolutionStatus';
@@ -80,6 +81,7 @@ import {
   stepNote,
   triedOptions,
   pickableStep,
+  threadSurface,
 } from '../remediationLoop';
 
 // The Remediation tab while the tenant's remediation loop is on (#40734). It only reads: the assistant writes the
@@ -479,12 +481,13 @@ OptionRow.propTypes = {
 // ClampText is a labelled paragraph kept to two lines, with "more" when it is longer.
 function ClampText({ label, text, testId }) {
   const [open, setOpen] = useState(false);
-  const long = text.length > 140;
+  const shown = localizeUtcTimes(text);
+  const long = shown.length > 140;
   return (
     <Box sx={textSx} data-testid={testId}>
       <Box sx={long && !open ? { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : undefined}>
         <Box component='span' sx={{ fontWeight: 'var(--ds-font-weight-medium)' }}>{`${label} `}</Box>
-        {text}
+        {shown}
       </Box>
       {long ? (
         <Button tone='link' size='xs' onClick={() => setOpen((v) => !v)}>
@@ -500,7 +503,7 @@ ClampText.propTypes = { label: PropTypes.string.isRequired, text: PropTypes.stri
 // FirstSentence shows a text's first sentence, with "more" for the rest (a server reason can be a long answer excerpt).
 function FirstSentence({ text, testId }) {
   const [open, setOpen] = useState(false);
-  const full = text.replace(/\s+/g, ' ').trim();
+  const full = localizeUtcTimes(text.replace(/\s+/g, ' ').trim());
   const m = /^(.+?[.!?])(\s|$)/.exec(full);
   const first = m ? m[1] : full;
   const more = first.length < full.length;
@@ -1261,7 +1264,7 @@ const RemediationLoopPanel = ({
   const [answeredIds, setAnsweredIds] = useState([]);
   const pendingNow = pendingFor(loop);
   const web = pendingNow.web.filter((p) => !answeredIds.includes(p.message_id));
-  const slack = pendingNow.slack;
+  const thread = pendingNow.thread;
   // "Go with N" sent from here: {option, planVersion, sending, at, sawBusy}. The pick is pending while the alert's
   // conversation is busy, or until an approval or a run appears; when the conversation goes idle with neither, the
   // assistant's turn ended without running it, and the card says so until the person's next action. A failed send
@@ -1289,14 +1292,14 @@ const RemediationLoopPanel = ({
       if (!picked.sawBusy) setPicked((p) => (p ? { ...p, sawBusy: true } : p));
       return;
     }
-    if (web.length || slack.length) return;
+    if (web.length || thread.length) return;
     if (picked.sawBusy || Date.now() - picked.at > PICK_GRACE_MS) {
       setPickError({ option: picked.option, message: '', notRun: true, at: picked.at });
       setPicked(null);
     }
     // Re-evaluated on every read of the remediation.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remediation, busy, web.length, slack.length, recordedForPick, picked]);
+  }, [remediation, busy, web.length, thread.length, recordedForPick, picked]);
   const resolved = String(nbStatus || '').toUpperCase() === 'RESOLVED';
   const stale = Boolean(loop?.relevance?.stale);
   const duplicate = trimmed(loop?.primary_event_id);
@@ -1549,7 +1552,7 @@ const RemediationLoopPanel = ({
   // Without a pick on this tab (another person, a reload), the approval's own command names its option.
   const approvalWhat =
     titleOfOption(pickedOptionNumber) ||
-    titleOfOption(optionOfCommand(remediation, (web[0] || slack[0])?.command)) ||
+    titleOfOption(optionOfCommand(remediation, (web[0] || thread[0])?.command)) ||
     currentTitle ||
     (options.length === 1 ? optionTitle(options[0]) : '');
   const approvalHeadline = `Approve: ${assistantLabel} wants to ${approvalWhat ? phrase(approvalWhat) : 'run this'}${
@@ -1557,7 +1560,7 @@ const RemediationLoopPanel = ({
   }`;
   // While a pick waits for its approval or an approved change waits for its run, the page keeps reading: it owns the
   // reads (one at a time), the panel only says it is waiting.
-  const waitingForApproval = (Boolean(pickedHere) && !web.length && !slack.length) || approvedPending || recheckWaiting;
+  const waitingForApproval = (Boolean(pickedHere) && !web.length && !thread.length) || approvedPending || recheckWaiting;
   useEffect(() => {
     onWaitingChange?.(waitingForApproval);
   }, [waitingForApproval, onWaitingChange]);
@@ -1585,7 +1588,7 @@ const RemediationLoopPanel = ({
     !recheckWaiting &&
     !preparingView &&
     !web.length &&
-    !slack.length &&
+    !thread.length &&
     !currentRun &&
     String(nbStatus || '').toUpperCase() !== 'RESOLVED';
   // No plan yet: why (the server's reason, or that nobody has asked), and what fired, in one line each.
@@ -1654,13 +1657,16 @@ const RemediationLoopPanel = ({
         </>
       ),
     };
-  } else if (slack.length) {
+  } else if (thread.length) {
+    const surface = threadSurface(thread[0].origin);
     where = {
       key: 'approval-slack',
       tone: 'info',
-      headline: `Approve in Slack: ${assistantLabel} wants to ${approvalWhat ? phrase(approvalWhat) : 'run this'}${account ? ` on ${account}` : ''}`,
-      lines: ['This was asked from the alert’s Slack thread, so it is answered there; the result is posted back to that thread.'],
-      body: slack.map((p) => (
+      headline: `Approve in ${surface}: ${assistantLabel} wants to ${approvalWhat ? phrase(approvalWhat) : 'run this'}${
+        account ? ` on ${account}` : ''
+      }`,
+      lines: [`This was asked from the alert’s ${surface} thread, so it is answered there; the result is posted back to that thread.`],
+      body: thread.map((p) => (
         <Box
           key={p.message_id}
           sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-1)' }}
@@ -2137,7 +2143,7 @@ const RemediationLoopPanel = ({
       pick: pickedHere
         ? { option: pickedHere.option, title: titleOfOption(pickedHere.option), at: picked?.at ? new Date(picked.at).toISOString() : '' }
         : null,
-      approvals: approvedPending ? [] : [...web, ...slack],
+      approvals: approvedPending ? [] : [...web, ...thread],
       approvedAt: approvedPending ? new Date(approved.at).toISOString() : '',
     },
   });
@@ -2147,7 +2153,7 @@ const RemediationLoopPanel = ({
 
   // ── The plan, inside the same card: open while picking; one line once an option is chosen, the event is resolved,
   // or the state above needs the whole card (an approval). ──
-  const picking = hasPlan && options.length > 0 && !chosen && !resolved && !preparingView && !stale && !cameBack && !web.length && !slack.length;
+  const picking = hasPlan && options.length > 0 && !chosen && !resolved && !preparingView && !stale && !cameBack && !web.length && !thread.length;
   // "Being re-checked" only while a re-check is queued, running or parked.
   const planTag =
     preparingView && (recheckAsked || recheckActive || lastAsk?.mode === 'recheck')
@@ -2360,12 +2366,12 @@ const RemediationLoopPanel = ({
         {where.detail ? (
           <Box sx={{ ...hintSx, display: 'flex', alignItems: 'center', gap: 'var(--ds-space-2)' }} data-testid='remediation-loop-where-detail'>
             {where.spinner ? <CircularProgress size={12} thickness={5} data-testid='remediation-loop-spinner' /> : null}
-            <Box component='span'>{where.detail}</Box>
+            <Box component='span'>{typeof where.detail === 'string' ? localizeUtcTimes(where.detail) : where.detail}</Box>
           </Box>
         ) : null}
         {(where.lines || []).map((line, i) => (
           <Box key={i} sx={textSx} data-testid='remediation-loop-where-line'>
-            {line}
+            {typeof line === 'string' ? localizeUtcTimes(line) : line}
           </Box>
         ))}
         {where.body}

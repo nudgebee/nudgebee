@@ -17,7 +17,7 @@ func TestProposalTextAsksForAOneSentenceReply(t *testing.T) {
 		}}
 	out := proposalText(plan)
 	assert.Equal(t, "Stored version 3 of the alert's fixes, with 2 fix options. A person must confirm each command before it runs."+
-		" The person already sees the fix options, each with its own button, on the event's Remediation tab and in the alert's Slack thread, and the investigation is there too."+
+		" The person already sees the fix options, each with its own button, on the event's Remediation tab and in the alert's Slack or Microsoft Teams thread, and the investigation is there too."+
 		" Your final answer is one sentence that the fixes were updated (version 3, 2 fix options) and can be picked there."+
 		" Do not restate, list or summarise the fixes, their commands, the root cause or the investigation, and use no headings or sections.", out)
 	assert.NotContains(t, out, "kubectl", "no command to copy into the answer")

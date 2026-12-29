@@ -5,12 +5,14 @@ from typing import List, Any
 from urllib.parse import unquote_plus, urlsplit
 
 import httpx
+from qdrant_client.http import models
 from qdrant_client.http.exceptions import ResponseHandlingException
 
 from rag.qdrant.client import get_qdrant_client
 from rag.qdrant.client import list_collections_optimized
 from rag.core import replica_broadcast
 from rag.core.documents import source_store
+from rag.exceptions import is_not_found_error
 from rag.core.log_fields import describe_query
 
 logger = logging.getLogger(__name__)
@@ -629,6 +631,34 @@ def list_collection_documents(collection_name: str, limit: int = 50, offset: str
     return {"items": items, "next_offset": str(cursor) if cursor is not None else None}
 
 
+def list_memory_row_ids(collection_name: str, limit: int = 500, offset: str | None = None) -> dict:
+    """
+    One page of a memory collection's points as point id and memory row id.
+
+    llm-server compares the row ids with Postgres and deletes the points of rows that
+    are gone. A row can have more than one point, so each point is listed. A collection
+    that does not exist holds nothing.
+    """
+    client = get_qdrant_client()
+    try:
+        points, next_page = client.scroll(
+            collection_name=collection_name,
+            limit=limit,
+            offset=_parse_point_id(offset) if offset else None,
+            with_payload=models.PayloadSelectorInclude(include=["metadata._id"]),
+            with_vectors=False,
+        )
+    except Exception as e:
+        if is_not_found_error(e):
+            return {"items": [], "next_offset": None}
+        raise
+    items = []
+    for point in points:
+        row_id = _point_metadata(point.payload or {}).get("_id")
+        items.append({"point_id": str(point.id), "id": str(row_id) if row_id is not None else None})
+    return {"items": items, "next_offset": str(next_page) if next_page is not None else None}
+
+
 # The metadata key each scrape stamps its document id on. Source storage keys every
 # document on that same id, so this is the join between an indexed point and its stored
 # source. A new scrape adds its key here. Public because search results must carry the
@@ -636,6 +666,75 @@ def list_collection_documents(collection_name: str, limit: int = 50, offset: str
 # mark on them. kb_number comes before sys_id because ServiceNow gives every new article
 # version a new sys_id.
 SOURCE_ID_KEYS = ("source_id", "page_id", "kb_number", "sys_id")
+
+
+# Points read per scroll call of a lookup, and the most one lookup reads per collection.
+# Every chunk of a page carries the same id, link and title, so a lookup reads a few
+# chunks per page asked for; past the limit it reports itself incomplete rather than
+# letting a page it did not reach read as absent.
+_DOCUMENT_LOOKUP_BATCH = 256
+_DOCUMENT_LOOKUP_LIMIT = 2000
+
+
+def find_collection_documents(
+    collection_name: str, source_ids: list[str], urls: list[str], titles: list[str]
+) -> tuple[list[dict], bool]:
+    """The documents of a collection whose scraper id, link or title is one of the values
+    given, as title/link entries without content, and whether every matching chunk was read.
+
+    A filtered scroll that reads only the fields it returns, so a caller can check whether
+    a collection holds a page without listing the collection.
+    """
+    conditions: list[Any] = []
+    # A Confluence page_id is stored as a number, which a string never matches.
+    numbers = [int(value) for value in source_ids if value.isdigit()]
+    for key in SOURCE_ID_KEYS:
+        if source_ids:
+            conditions.append(models.FieldCondition(key=f"metadata.{key}", match=models.MatchAny(any=list(source_ids))))
+        if numbers:
+            conditions.append(models.FieldCondition(key=f"metadata.{key}", match=models.MatchAny(any=numbers)))
+    if urls:
+        conditions.append(models.FieldCondition(key="metadata.url", match=models.MatchAny(any=list(urls))))
+    if titles:
+        conditions.append(models.FieldCondition(key="metadata.title", match=models.MatchAny(any=list(titles))))
+    if not conditions:
+        return [], True
+    fields = ["title", "url", "parent_id", "chunk_index", *SOURCE_ID_KEYS]
+    client = get_qdrant_client()
+    points: list[Any] = []
+    cursor: Any = None
+    while True:
+        page, cursor = client.scroll(
+            collection_name=collection_name,
+            scroll_filter=models.Filter(should=conditions),
+            limit=_DOCUMENT_LOOKUP_BATCH,
+            offset=cursor,
+            with_payload=models.PayloadSelectorInclude(include=[f"metadata.{field}" for field in fields]),
+            with_vectors=False,
+        )
+        points += page
+        if cursor is None or not page or len(points) >= _DOCUMENT_LOOKUP_LIMIT:
+            break
+    # One entry per document: a chunked document through its first chunk when that chunk
+    # was read, else through the first of its chunks that was.
+    by_document: dict[str, Any] = {}
+    for point in points:
+        metadata = _point_metadata(point.payload or {})
+        document = str(metadata.get("parent_id") or point.id)
+        if document not in by_document or metadata.get("chunk_index") == 0:
+            by_document[document] = point
+    items = []
+    for point in by_document.values():
+        metadata = _point_metadata(point.payload or {})
+        items.append(
+            {
+                "id": str(point.id),
+                "title": _document_title(metadata, ""),
+                "url": _document_url(metadata),
+                "source_id": _source_identifier(metadata),
+            }
+        )
+    return items, cursor is None
 
 
 def _source_identifier(metadata: dict) -> str | None:

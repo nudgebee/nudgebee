@@ -625,16 +625,17 @@ Group of sibling collapsibles. **Use** for 3+ rows; **not** for < 3 (those are j
 <Accordion selection='single' items={[{ id: 'cpu', label: 'CPU', body: <Metrics /> }]} />
 ```
 
-**Variants:** `selection` `single`·`multi` · `density` `sm`·`md`.
+**Variants:** `selection` `single`·`multi` · `density` `sm`·`md` · `variant` `default`·`quiet` (no dividers — rows separated by space, semibold headings, chevron light blue when closed and brand navy when open, no grey hover fill — for long reading surfaces such as the investigation report).
 
-| Prop                 | Type                       | Default | Req |
-| -------------------- | -------------------------- | ------- | --- |
-| `items`              | `AccordionItem[]`          | —       | ✓   |
-| `selection`          | `'single' \| 'multi'`      | —       | —   |
-| `density`            | `'sm' \| 'md'`             | —       | —   |
-| `defaultExpandedIds` | `string[]` (uncontrolled)  | —       | —   |
-| `expandedIds`        | `string[]` (controlled)    | —       | —   |
-| `onExpandedChange`   | `(next: string[]) => void` | —       | —   |
+| Prop                 | Type                       | Default     | Req |
+| -------------------- | -------------------------- | ----------- | --- |
+| `items`              | `AccordionItem[]`          | —           | ✓   |
+| `selection`          | `'single' \| 'multi'`      | —           | —   |
+| `density`            | `'sm' \| 'md'`             | —           | —   |
+| `variant`            | `'default' \| 'quiet'`     | `'default'` | —   |
+| `defaultExpandedIds` | `string[]` (uncontrolled)  | —           | —   |
+| `expandedIds`        | `string[]` (controlled)    | —           | —   |
+| `onExpandedChange`   | `(next: string[]) => void` | —           | —   |
 
 `AccordionItem`: `{ id, label, body, description?, meta?, icon?, disabled? }`.
 

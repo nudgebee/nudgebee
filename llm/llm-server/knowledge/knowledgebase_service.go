@@ -1943,8 +1943,8 @@ func deleteRAGCollection(collectionName string) error {
 
 // ListAgentKBs returns all knowledge bases mapped to a specific agent. The
 // caller needs read on the account: a built-in role, or a Read or Write grant
-// on module there (ai_agents for the agent's list, ai_kbs for a retrieval
-// probe). An empty module admits built-in readers only, as on the run path.
+// on module there (ai_agents for the agent's list, ai_kbs for an agent run or
+// a retrieval probe, since both read the KB content).
 func ListAgentKBs(sc *security.RequestContext, accountId, agentId, module string) ([]Knowledgebase, error) {
 	if accountId == "" {
 		return nil, errors.New("account ID is required")
@@ -1955,8 +1955,7 @@ func ListAgentKBs(sc *security.RequestContext, accountId, agentId, module string
 	}
 
 	// Validate user has read access to account
-	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) &&
-		(module == "" || !sc.GetSecurityContext().CanReadAccountData(accountId, module)) {
+	if !sc.GetSecurityContext().CanReadAccountData(accountId, module) {
 		slog.Error("kb: user does not have read access to account", "account_id", accountId)
 		return nil, errors.New("you don't have permission to access this resource")
 	}
@@ -2018,12 +2017,15 @@ func ListAgentKBs(sc *security.RequestContext, accountId, agentId, module string
 // ListActiveAgentSkillCandidates returns lightweight (id, name, description) rows
 // for every active KB mapped to any of the supplied agent names. The caller uses
 // these for question-aware skill selection (see SelectRelevantSkills) without
-// paying the cost of fetching the full skill bodies.
-func ListActiveAgentSkillCandidates(sc *security.RequestContext, accountId string, agentNames []string) ([]SkillCandidate, error) {
+// paying the cost of fetching the full skill bodies. The caller needs read on
+// the account: a built-in role, or a Read or Write grant on module there
+// (ai_kbs for a retrieval probe). An empty module admits built-in readers only.
+func ListActiveAgentSkillCandidates(sc *security.RequestContext, accountId string, agentNames []string, module string) ([]SkillCandidate, error) {
 	if accountId == "" || len(agentNames) == 0 {
 		return nil, nil
 	}
-	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) {
+	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) &&
+		(module == "" || !sc.GetSecurityContext().CanReadAccountData(accountId, module)) {
 		return nil, errors.New("you don't have permission to access this resource")
 	}
 	dbms, err := common.GetDatabaseManager(common.Metastore)
@@ -2158,12 +2160,16 @@ func renderSkillsBlock(rows []agentSkillRow) (string, []toolcore.NBToolResponseR
 // and receives skill bodies up front over HTTP, so (unlike the in-process ReAct
 // planners, which can lazily load_skills mid-loop) the forwarded set must be
 // pre-narrowed to exactly the query-relevant skills. An empty id set returns
-// "" / nil — "nothing relevant to the question" forwards no skills.
-func LoadAgentSkillContentsByIDs(sc *security.RequestContext, accountId string, ids []string) (string, []toolcore.NBToolResponseReference, error) {
+// "" / nil — "nothing relevant to the question" forwards no skills. The caller
+// needs read on the account: a built-in role, or a Read or Write grant on
+// module there (ai_kbs for a retrieval probe). An empty module admits
+// built-in readers only.
+func LoadAgentSkillContentsByIDs(sc *security.RequestContext, accountId string, ids []string, module string) (string, []toolcore.NBToolResponseReference, error) {
 	if accountId == "" || len(ids) == 0 {
 		return "", nil, nil
 	}
-	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) {
+	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) &&
+		(module == "" || !sc.GetSecurityContext().CanReadAccountData(accountId, module)) {
 		return "", nil, errors.New("you don't have permission to access this resource")
 	}
 	dbms, err := common.GetDatabaseManager(common.Metastore)
@@ -2588,14 +2594,17 @@ type KBAgentMappingDetail struct {
 	UpdatedAt  time.Time `json:"updated_at" db:"updated_at"`
 }
 
-// ListKBAgentMappings returns all KB-agent mappings for an account
-func ListKBAgentMappings(sc *security.RequestContext, accountId string) ([]KBAgentMappingDetail, error) {
+// ListKBAgentMappings returns all KB-agent mappings for an account. The caller
+// needs read on the account: a built-in role, or a Read/Write grant on module
+// (same fallback as ListAgentKBs). An empty module admits built-in readers only.
+func ListKBAgentMappings(sc *security.RequestContext, accountId, module string) ([]KBAgentMappingDetail, error) {
 	if accountId == "" {
 		return nil, errors.New("account ID is required")
 	}
 
 	// Validate user has read access to account
-	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) {
+	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeRead) &&
+		(module == "" || !sc.GetSecurityContext().CanReadAccountData(accountId, module)) {
 		slog.Error("kb: user does not have read access to account", "account_id", accountId)
 		return nil, errors.New("you don't have permission to access this resource")
 	}

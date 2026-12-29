@@ -1346,6 +1346,23 @@ func loadNoisyAlerts(ctx context.Context, db sqlx.ExtContext, event *models.Even
 	for s := range subjects {
 		list = append(list, s)
 	}
+	firings, err := loadFiringRates(ctx, db, *event.Tenant, *event.CloudAccountId, list, start)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range all {
+		if firings[pair(m)] >= ChronicWeeklyThreshold {
+			noisy[m.Fingerprint] = true
+		}
+	}
+	return noisy, nil
+}
+
+// loadFiringRates counts, per namespace|subject|alert type, the distinct firings in
+// the week before start, for the given subjects (owner, else name, lowered). It is
+// the one definition of a chronic alert in grouping: loadNoisyAlerts and the incident
+// record both read it.
+func loadFiringRates(ctx context.Context, db sqlx.ExtContext, tenantID, accountID string, subjects []string, start time.Time) (map[string]int, error) {
 	type rate struct {
 		Namespace      string `db:"ns"`
 		Subject        string `db:"subj"`
@@ -1365,7 +1382,7 @@ func loadNoisyAlerts(ctx context.Context, db sqlx.ExtContext, event *models.Even
 		  AND starts_at >= $4 AND starts_at < $5
 		  AND aggregation_key IS NOT NULL
 		GROUP BY 1, 2, 3`,
-		*event.Tenant, *event.CloudAccountId, pq.Array(list),
+		tenantID, accountID, pq.Array(subjects),
 		start.Add(-ChronicLookback), start); err != nil {
 		return nil, fmt.Errorf("failed to load firing rates: %w", err)
 	}
@@ -1373,12 +1390,7 @@ func loadNoisyAlerts(ctx context.Context, db sqlx.ExtContext, event *models.Even
 	for _, r := range rates {
 		firings[r.Namespace+"|"+r.Subject+"|"+r.AggregationKey] = r.Firings
 	}
-	for _, m := range all {
-		if firings[pair(m)] >= ChronicWeeklyThreshold {
-			noisy[m.Fingerprint] = true
-		}
-	}
-	return noisy, nil
+	return firings, nil
 }
 
 // moveGroup makes the seed the head of the group headed by oldHead: every child

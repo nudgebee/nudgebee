@@ -20,6 +20,7 @@ import (
 func init() {
 	core.RegisterIntegration(Confluence{})
 	core.RegisterAutoGenHandler(confluenceListPagesAutogenFunc, listConfluencePages)
+	core.RegisterAutoGenHandler(confluenceListRCAPagesAutogenFunc, listConfluenceRCAPages)
 }
 
 const IntegrationConfluence = "confluence"
@@ -84,7 +85,7 @@ func confluenceAuthLabel(mode string) string {
 	}
 }
 
-// confluenceAPIBase returns the REST API root for a host. Cloud serves it under
+// confluenceAPIBase returns the REST API root for a host. Cloud serves v2 under
 // /wiki; Data Center serves it directly beneath whatever context path the
 // instance is deployed at (commonly /confluence), so the host is used verbatim.
 func confluenceAPIBase(host, mode string) string {
@@ -94,7 +95,7 @@ func confluenceAPIBase(host, mode string) string {
 	}
 	// Tolerate a Cloud host pasted with the /wiki suffix already on it.
 	base = strings.TrimSuffix(base, "/wiki")
-	return base + "/wiki/rest/api"
+	return base + confluenceCloudAPIPath
 }
 
 // confluenceAuthHeader builds the Authorization header value. Data Center
@@ -173,6 +174,18 @@ func (m Confluence) ConfigSchema() core.IntegrationSchema {
 				Advanced:          true,
 				Priority:          40,
 			},
+			confluenceRCATreesField: {
+				Type:              core.ToolSchemaTypeArray,
+				DisplayName:       "Incident RCA pages",
+				Description:       "Pages holding incident RCAs (root cause and fix of past incidents). Similar past incidents compares new incidents with these pages and everything beneath them. They must lie inside what this integration indexes. A change takes effect at the next sync, or after Re-sync on the knowledge base.",
+				SearchPlaceholder: "Search top-level pages, or paste a page URL…",
+				Default:           "",
+				AutoGenerateFunc:  confluenceListRCAPagesAutogenFunc,
+				DependsOn:         confluenceRCATreesDeps,
+				IsTestable:        true,
+				Advanced:          true,
+				Priority:          39,
+			},
 			"integration_config_name": {
 				Type:             core.ToolSchemaTypeString,
 				Description:      "Name of Confluence Integration",
@@ -209,7 +222,7 @@ func (m Confluence) ValidateConfig(securityContext *security.SecurityContext, in
 	authHeader := confluenceAuthHeader(mode, username, token)
 	apiBase := confluenceAPIBase(host, mode)
 
-	result, err := confluenceProbeSpaces(apiBase, authHeader, map[string]string{"limit": "1"})
+	result, err := confluenceProbeSpaces(apiBase, authHeader, "")
 	if err != nil {
 		return []error{confluenceDiagnoseTransport(host, err)}
 	}
@@ -230,8 +243,29 @@ func (m Confluence) ValidateConfig(securityContext *security.SecurityContext, in
 
 	// Every page tree must resolve for the same reason: a tree that cannot be
 	// read would otherwise pass the test and produce an empty knowledge base.
+	var treeRoots []string
 	if trees := strings.TrimSpace(configMap[confluencePageTreesField]); trees != "" {
-		if _, err := confluenceResolvePageTrees(apiBase, authHeader, host, namespace, trees); err != nil {
+		pages, err := confluenceResolvePageTrees(apiBase, authHeader, host, namespace, trees)
+		if err != nil {
+			return []error{err}
+		}
+		for _, page := range pages {
+			treeRoots = append(treeRoots, page.ID)
+		}
+	}
+
+	// Incident RCA trees must resolve, and lie inside what is indexed: rag-server only labels pages it synced.
+	if rca := strings.TrimSpace(configMap[confluenceRCATreesField]); rca != "" {
+		pages, err := confluenceResolvePageTrees(apiBase, authHeader, host, namespace, rca)
+		if err != nil {
+			return []error{fmt.Errorf("incident RCA pages: %w", err)}
+		}
+		if len(treeRoots) > 0 {
+			if err := confluenceLoadAncestors(apiBase, authHeader, pages); err != nil {
+				return []error{fmt.Errorf("incident RCA pages: %w", err)}
+			}
+		}
+		if err := confluenceRCATreesInScope(pages, treeRoots); err != nil {
 			return []error{err}
 		}
 	}
@@ -268,8 +302,24 @@ type confluenceProbeResult struct {
 	body        []byte
 }
 
-func confluenceProbeSpaces(apiBase, authHeader string, params map[string]string) (*confluenceProbeResult, error) {
-	return confluenceGet(apiBase+"/space", authHeader, params)
+func confluenceSpacesURL(apiBase string) string {
+	if confluenceIsCloudAPI(apiBase) {
+		return apiBase + "/spaces"
+	}
+	return apiBase + "/space"
+}
+
+// confluenceProbeSpaces lists one space: the one with this key, or any when spaceKey is empty.
+func confluenceProbeSpaces(apiBase, authHeader, spaceKey string) (*confluenceProbeResult, error) {
+	params := map[string]string{"limit": "1"}
+	if spaceKey != "" {
+		if confluenceIsCloudAPI(apiBase) {
+			params["keys"] = spaceKey
+		} else {
+			params["spaceKey"] = spaceKey
+		}
+	}
+	return confluenceGet(confluenceSpacesURL(apiBase), authHeader, params)
 }
 
 func confluenceGet(fullURL, authHeader string, params map[string]string) (*confluenceProbeResult, error) {
@@ -349,9 +399,12 @@ func confluenceInterpretProbe(result *confluenceProbeResult, host, mode, authHea
 	case http.StatusForbidden:
 		return fmt.Errorf("the credentials are valid but lack permission to list spaces (HTTP 403). Grant the account read access to at least one space")
 	case http.StatusNotFound:
+		if confluenceIsCloud(mode) && confluenceCloudLoginRefused(result) {
+			return errConfluenceCloudLogin
+		}
 		return confluenceNotFoundError(host, mode, authHeader)
 	default:
-		return fmt.Errorf("Confluence at %q returned HTTP %d for %s", host, result.statusCode, confluenceAPIBase(host, mode)+"/space")
+		return fmt.Errorf("Confluence at %q returned HTTP %d for %s", host, result.statusCode, confluenceSpacesURL(confluenceAPIBase(host, mode)))
 	}
 }
 
@@ -378,7 +431,7 @@ func confluenceNotFoundError(host, mode, authHeader string) error {
 		suggestion = "Confluence Cloud"
 	}
 
-	if result, err := confluenceProbeSpaces(confluenceAPIBase(host, alternate), authHeader, map[string]string{"limit": "1"}); err == nil && result.statusCode != http.StatusNotFound {
+	if result, err := confluenceProbeSpaces(confluenceAPIBase(host, alternate), authHeader, ""); err == nil && (result.statusCode != http.StatusNotFound || confluenceCloudLoginRefused(result)) {
 		return fmt.Errorf("the REST API was not found at %s, but it does respond at %s. This host looks like %s — change the authentication method to match", confluenceAPIBase(host, mode), confluenceAPIBase(host, alternate), suggestion)
 	}
 
@@ -399,10 +452,7 @@ func confluenceLooksJSON(contentType string, body []byte) bool {
 // list for an unknown or inaccessible key rather than a 404, so the response
 // body must be inspected to decide presence.
 func confluenceValidateNamespace(apiBase, authHeader, namespace string) []error {
-	result, err := confluenceProbeSpaces(apiBase, authHeader, map[string]string{
-		"spaceKey": namespace,
-		"limit":    "1",
-	})
+	result, err := confluenceProbeSpaces(apiBase, authHeader, namespace)
 	if err != nil {
 		return []error{fmt.Errorf("failed to verify Confluence space %q: %w", namespace, err)}
 	}

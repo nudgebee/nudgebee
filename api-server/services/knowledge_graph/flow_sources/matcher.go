@@ -6,6 +6,7 @@ import (
 	"nudgebee/services/knowledge_graph/core"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +35,11 @@ type NodeMatcher struct {
 	guardRejections atomic.Int64
 	sampleMu        sync.Mutex
 	rejectionSample []string
+
+	// ambiguityRejections counts RejectAmbiguous lookups FindNode refused,
+	// with the first few "name in [ns ...]" samples, for the same summary.
+	ambiguityRejections atomic.Int64
+	ambiguitySample     []string
 }
 
 // maxRejectionSamples caps the observed->candidate pairs kept for the summary.
@@ -89,6 +95,21 @@ type MatchCriteria struct {
 	// namespace guard know ObservedNamespace from the observing cluster even
 	// when the candidate lives in another one. Ignored when AccountID is set.
 	ObservingAccountID string
+
+	// RejectAmbiguous is for callers that have no namespace to offer (Datadog
+	// APM). When set, FindNode returns no match if its top-confidence
+	// candidates are spread over two or more distinct namespaces: picking one
+	// would be a guess. A name found in one namespace only still matches.
+	// Honours the same kill switch as the namespace guard.
+	RejectAmbiguous bool
+
+	// NamespaceAgnostic marks a name-based lookup whose caller has no
+	// namespace to offer, or only runs when the observation has none; a
+	// name-only match is intentional. It has no effect on matching — it
+	// exists so the AST tripwire in matcher_namespace_ast_test.go can tell a
+	// deliberate name-only lookup from one that forgot to pass
+	// ObservedNamespace.
+	NamespaceAgnostic bool
 }
 
 // PropertyMatch defines a single property matching rule
@@ -126,6 +147,31 @@ func (m *NodeMatcher) FindNode(criteria MatchCriteria) (*MatchResult, error) {
 	for _, result := range results {
 		if result.Confidence > bestMatch.Confidence {
 			bestMatch = result
+		}
+	}
+
+	if criteria.RejectAmbiguous && m.namespaceGuard {
+		namespaces, knownPick := m.tiedKnownNamespaces(results, bestMatch.Confidence)
+		if len(namespaces) >= 2 {
+			name := criteriaValue(criteria)
+			m.recordAmbiguityRejection(name, namespaces)
+			slog.Debug("node match rejected: name is ambiguous across namespaces",
+				"value", name,
+				"candidate_namespaces", namespaces,
+				"node_type", criteria.NodeType,
+				"account_scope", criteria.AccountID,
+				"strategy", bestMatch.MatchStrategy)
+			return &MatchResult{
+				Node:       nil,
+				Matched:    false,
+				Confidence: 0.0,
+			}, fmt.Errorf("ambiguous match: %q found in namespaces %v", name, namespaces)
+		}
+		// One real namespace among the tied candidates: answer with the
+		// cluster's own copy rather than a tied flow-source node whose
+		// namespace is logical.
+		if knownPick != nil {
+			bestMatch = knownPick
 		}
 	}
 
@@ -293,6 +339,71 @@ func (m *NodeMatcher) GuardRejectionSummary() (int64, []string) {
 	m.sampleMu.Lock()
 	defer m.sampleMu.Unlock()
 	return m.guardRejections.Load(), append([]string(nil), m.rejectionSample...)
+}
+
+// tiedKnownNamespaces returns the distinct namespaces (sorted, lower-cased)
+// of the results that share the top confidence, counting a namespace only
+// when it is known — the Kubernetes source put a node in it in the
+// candidate's account (isKnownNamespace). A logical namespace no cluster has,
+// such as one a flow source minted from an OTel service.namespace, never
+// makes a name ambiguous. It also returns the first tied result whose
+// namespace is known, or nil when there is none.
+func (m *NodeMatcher) tiedKnownNamespaces(results []*MatchResult, top float64) ([]string, *MatchResult) {
+	seen := make(map[string]struct{})
+	var firstKnown *MatchResult
+	for _, r := range results {
+		if r.Confidence != top {
+			continue
+		}
+		ns, _ := r.Node.Properties["namespace"].(string)
+		if ns == "" || !m.isKnownNamespace(r.Node.CloudAccountID, ns) {
+			continue
+		}
+		seen[strings.ToLower(ns)] = struct{}{}
+		if firstKnown == nil {
+			firstKnown = r
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for ns := range seen {
+		out = append(out, ns)
+	}
+	sort.Strings(out)
+	return out, firstKnown
+}
+
+// criteriaValue is the value a lookup searched for, for logs and samples.
+func criteriaValue(criteria MatchCriteria) string {
+	if len(criteria.PropertyMatches) > 0 {
+		return criteria.PropertyMatches[0].Value
+	}
+	return criteria.UniqueKeyPattern
+}
+
+// recordAmbiguityRejection counts a refused RejectAmbiguous lookup and keeps
+// the first few distinct "name in [ns ...]" samples.
+func (m *NodeMatcher) recordAmbiguityRejection(name string, namespaces []string) {
+	m.ambiguityRejections.Add(1)
+	sample := name + " in " + strings.Join(namespaces, ",")
+	m.sampleMu.Lock()
+	defer m.sampleMu.Unlock()
+	if len(m.ambiguitySample) >= maxRejectionSamples {
+		return
+	}
+	for _, existing := range m.ambiguitySample {
+		if existing == sample {
+			return
+		}
+	}
+	m.ambiguitySample = append(m.ambiguitySample, sample)
+}
+
+// AmbiguityRejectionSummary returns how many RejectAmbiguous lookups were
+// refused and up to maxRejectionSamples distinct "name in ns,ns" samples.
+func (m *NodeMatcher) AmbiguityRejectionSummary() (int64, []string) {
+	m.sampleMu.Lock()
+	defer m.sampleMu.Unlock()
+	return m.ambiguityRejections.Load(), append([]string(nil), m.ambiguitySample...)
 }
 
 // namespaceGuardRejects reports whether a candidate that otherwise matched
@@ -485,7 +596,8 @@ func (m *NodeMatcher) FindServiceByName(serviceName string) (*core.DbNode, error
 	strategies := []MatchCriteria{
 		// Strategy 1: Exact match on name property
 		{
-			NodeType: core.NodeTypeService,
+			NamespaceAgnostic: true,
+			NodeType:          core.NodeTypeService,
 			PropertyMatches: []PropertyMatch{
 				{
 					PropertyPath:  "name",
@@ -497,7 +609,8 @@ func (m *NodeMatcher) FindServiceByName(serviceName string) (*core.DbNode, error
 		},
 		// Strategy 2: Match on service_name property
 		{
-			NodeType: core.NodeTypeService,
+			NamespaceAgnostic: true,
+			NodeType:          core.NodeTypeService,
 			PropertyMatches: []PropertyMatch{
 				{
 					PropertyPath:  "properties.service_name",
@@ -509,7 +622,8 @@ func (m *NodeMatcher) FindServiceByName(serviceName string) (*core.DbNode, error
 		},
 		// Strategy 3: Contains match on name
 		{
-			NodeType: core.NodeTypeService,
+			NamespaceAgnostic: true,
+			NodeType:          core.NodeTypeService,
 			PropertyMatches: []PropertyMatch{
 				{
 					PropertyPath:  "name",

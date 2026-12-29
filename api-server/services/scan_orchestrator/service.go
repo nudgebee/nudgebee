@@ -38,7 +38,7 @@ func RunScan(ctx *security.RequestContext, account ScanAccount, scannerName stri
 	}
 	recs, err := ScannerCatalog[scannerName].Parse(stdout, account)
 	if err != nil {
-		return nil, fmt.Errorf("parse: %w", err)
+		return nil, withReason(reasonOutputUnreadable, fmt.Errorf("parse: %w", err))
 	}
 	ctx.GetLogger().Info("scan_orchestrator: completed", "scanner", scannerName, "account_id", account.AccountID, "recommendations", len(recs))
 	return recs, nil
@@ -67,7 +67,7 @@ func runScanJob(ctx *security.RequestContext, account ScanAccount, scannerName s
 	// Schedule (with bounded retry on concurrent_job_limit).
 	jobName, jobUUID, err := scheduleWithBackoff(account.AccountID, spec, deadline, logger)
 	if err != nil {
-		return "", fmt.Errorf("schedule: %w", err)
+		return "", withReason(reasonNotStarted, fmt.Errorf("schedule: %w", err))
 	}
 	logger = logger.With("job_name", jobName, "job_uuid", jobUUID)
 	logger.Info("scan_orchestrator: scheduled")
@@ -75,7 +75,7 @@ func runScanJob(ctx *security.RequestContext, account ScanAccount, scannerName s
 	// Poll.
 	final, err := pollUntilDone(account.AccountID, jobName, deadline, logger)
 	if err != nil {
-		return "", fmt.Errorf("wait: %w", err)
+		return "", withReason(reasonAgentLost, fmt.Errorf("wait: %w", err))
 	}
 	if final.Status != "Complete" {
 		// Terminal but not successful — typically Failed, which now includes a pod
@@ -90,13 +90,13 @@ func runScanJob(ctx *security.RequestContext, account ScanAccount, scannerName s
 				logger.Warn("scan_orchestrator: failed-job delete failed; relying on agent reaper/TTL", "error", delErr)
 			}
 		}
-		return "", fmt.Errorf("scan_orchestrator: job %s ended in %s: %s", jobName, final.Status, final.FailureReason)
+		return "", withReason(jobFailureReason(final), fmt.Errorf("scan_orchestrator: job %s ended in %s: %s", jobName, final.Status, final.FailureReason))
 	}
 
 	// Fetch + parse.
 	logs, err := getJobLogs(account.AccountID, jobName)
 	if err != nil {
-		return "", fmt.Errorf("logs: %w", err)
+		return "", withReason(reasonOutputNotFetched, fmt.Errorf("logs: %w", err))
 	}
 	// Logs are in hand — the Job has served its purpose. Delete it now (cascades
 	// to its pods) so cleanup doesn't depend on the cluster's TTLAfterFinished
@@ -109,17 +109,21 @@ func runScanJob(ctx *security.RequestContext, account ScanAccount, scannerName s
 	if logs.Truncated {
 		logger.Warn("scan_orchestrator: stdout truncated", "bytes_dropped", logs.StdoutBytesDropped)
 	}
-	if strings.TrimSpace(logs.Stdout) == "" {
-		return "", fmt.Errorf("scan_orchestrator: job %s produced no output", jobName)
+	stdout, err := unwrapReportEnvelope(logs.Stdout)
+	if err != nil {
+		return "", withReason(reasonOutputUnreadable, fmt.Errorf("scan_orchestrator: job %s: %w", jobName, err))
+	}
+	if strings.TrimSpace(stdout) == "" {
+		return "", withReason(reasonNoOutput, fmt.Errorf("scan_orchestrator: job %s produced no output", jobName))
 	}
 
-	return logs.Stdout, nil
+	return stdout, nil
 }
 
 func scheduleWithBackoff(accountID string, spec JobSpec, deadline time.Time, logger *slog.Logger) (jobName, jobUUID string, err error) {
 	for attempt := 0; attempt < MaxScheduleRetries; attempt++ {
 		if time.Now().After(deadline) {
-			return "", "", errors.New("schedule deadline exceeded before agent accepted the Job")
+			return "", "", withReason(reasonAgentAtCap, errors.New("schedule deadline exceeded before agent accepted the Job"))
 		}
 		jobName, jobUUID, scheduled, err := scheduleJob(accountID, spec)
 		if err != nil {
@@ -132,14 +136,14 @@ func scheduleWithBackoff(accountID string, spec JobSpec, deadline time.Time, log
 		logger.Info("scan_orchestrator: agent at concurrency cap, backing off", "attempt", attempt+1)
 		time.Sleep(ScheduleRetryWait)
 	}
-	return "", "", ErrAgentAtCap
+	return "", "", withReason(reasonAgentAtCap, ErrAgentAtCap)
 }
 
 func pollUntilDone(accountID, jobName string, deadline time.Time, logger *slog.Logger) (jobStatus, error) {
 	interval := InitialPollInterval
 	for {
 		if time.Now().After(deadline) {
-			return jobStatus{}, fmt.Errorf("scan_orchestrator: deadline %s exceeded for job %s", OverallTimeout, jobName)
+			return jobStatus{}, withReason(reasonTimedOut, fmt.Errorf("scan_orchestrator: deadline %s exceeded for job %s", OverallTimeout, jobName))
 		}
 		s, err := waitForJob(accountID, jobName)
 		if err != nil {

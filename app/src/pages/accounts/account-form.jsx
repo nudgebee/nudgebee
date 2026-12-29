@@ -1,7 +1,7 @@
 import { Typography } from '@mui/material';
 import { useRouter } from 'next/router';
 import PermissionDeniedContent from '@components/common/navigation/PermissionDeniedContent';
-import { hasPermission, isGrantsOnlyUser, missingPermissionMessage } from '@lib/auth';
+import { hasAnyIntegrationGrant, hasPermission, isGrantsOnlyUser, missingPermissionMessage } from '@lib/auth';
 import ServiceNowAccountModal from '@components/integrations/modal/ServiceNowAccountModal';
 import ZenDutyAccountModal from '@components/integrations/modal/ZenDutyAccountModal';
 import FreshdeskAccountModal from '@components/integrations/modal/FreshdeskAccountModal';
@@ -29,8 +29,12 @@ export default function AddAccountForm() {
   // Matches user-management's own gate on the "Integrations" tab (module:
   // 'integrations', pages/user-management/index.jsx) -- without this, a
   // grants-only user the tab hides Integrations from could still reach this
-  // form (and connect/configure any integration) by typing the URL.
-  const canReadIntegrations = !isGrantsOnlyUser() || hasPermission('integrations', 'Read');
+  // form (and connect/configure any integration) by typing the URL. A
+  // type-level or entry-level integrations.<type> grant counts too, same as
+  // on that tab (see hasAnyIntegrationGrant) — the backend's own
+  // canManageIntegrationProvider check still decides which provider/entry
+  // this form may actually write.
+  const canReadIntegrations = !isGrantsOnlyUser() || hasPermission('integrations', 'Read') || hasAnyIntegrationGrant();
   if (!canReadIntegrations) {
     return <PermissionDeniedContent message={missingPermissionMessage('integrations:Read')} />;
   }
@@ -212,6 +216,8 @@ export default function AddAccountForm() {
             return <ListIntegrations integrationName={'orion'} />;
           case 'sciencelogic':
             return <ListIntegrations integrationName={'sciencelogic'} />;
+          case 'site24x7':
+            return <ListIntegrations integrationName={'site24x7'} />;
           case 'otel':
             return <ListIntegrations integrationName={'otel_clickhouse'} />;
           case 'signoz':
@@ -272,6 +278,8 @@ export default function AddAccountForm() {
             return <ListIntegrations integrationName={'orion_webhook'} />;
           case 'sciencelogic_webhook':
             return <ListIntegrations integrationName={'sciencelogic_webhook'} />;
+          case 'site24x7_webhook':
+            return <ListIntegrations integrationName={'site24x7_webhook'} />;
           case 'vm_agent':
             return <ListIntegrations integrationName={'vm_agent'} />;
           case 'mssql':

@@ -2,6 +2,7 @@ package forecast
 
 import (
 	"log/slog"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -173,7 +174,7 @@ func TestThrottlingTrend_StandingAndBurstWording(t *testing.T) {
 		ThresholdPct: 25, CurrentPct: 32, PerPodLimit: 0.25, LimitUnit: UnitCores, Daily: days(31, 33, 30)}
 	msg := throttlingTrend.card(standing, verdictStanding, testEnd).Insight[0].Message
 	assert.Equal(t, "A standing CPU shortage, not a one-off: throttling was above 25% on every full day of data. "+
-		"CPU throttling of container app by day (daily mean): 2026-10-07 (partial, from 01:00 UTC) 31%, 2026-10-08 33%, 2026-10-09 30%; now 32% (last 6h), flat. "+
+		"CPU throttling of container app by day (daily mean): 2026-10-07 (partial, from Oct 07, 2026 01:00:00 UTC) 31%, 2026-10-08 33%, 2026-10-09 30%; now 32% (last 6h), flat. "+
 		"The CPU limit (250m per pod) is too low for the normal load.", msg)
 
 	burst := Result{Status: StatusNotProjected, Condition: ConditionThrottling, Container: "app", HoursOfData: 72, SlopePctPerDay: -0.4,
@@ -181,9 +182,10 @@ func TestThrottlingTrend_StandingAndBurstWording(t *testing.T) {
 	card := throttlingTrend.card(burst, verdictBurst, testEnd)
 	assert.Equal(t, "info", card.Insight[0].Severity)
 	assert.Equal(t, "No multi-day climb behind this alert: the daily mean stayed under 25%. "+
-		"CPU throttling of container app by day (daily mean): 2026-10-07 (partial, from 01:00 UTC) 4%, 2026-10-08 6%, 2026-10-09 5%; now 6% (last 6h), falling 0.4 pp/day. "+
+		"CPU throttling of container app by day (daily mean): 2026-10-07 (partial, from Oct 07, 2026 01:00:00 UTC) 4%, 2026-10-08 6%, 2026-10-09 5%; now 6% (last 6h), falling 0.4 pp/day. "+
 		"This firing is a short burst, not a growing CPU shortage.", card.Insight[0].Message)
-	assert.Equal(t, []any{"2026-10-07 (partial, from 01:00 UTC)", "4%", "", ""}, card.Rows[0], "missing usage and limit stay blank, not 0m")
+	assert.Equal(t, []any{"2026-10-07 (partial, from Oct 07, 2026 01:00:00 UTC)", "4%", "", ""}, card.Rows[0], "missing usage and limit stay blank, not 0m")
+	assert.Equal(t, "now (last 6h)", card.Rows[len(card.Rows)-1][0], "throttling buckets are hourly means: no peak row")
 }
 
 // The figures are nudgebee/k8s-collector's on the dev cluster, the alert of 2026-10-26.
@@ -246,7 +248,7 @@ func TestThrottlingTrend_ShortHistoryStandingHasNoUnmeasuredSlope(t *testing.T) 
 	short := Result{Status: StatusBreached, Condition: ConditionThrottling, Container: "app", HoursOfData: 30,
 		ThresholdPct: 25, CurrentPct: 41, PerPodLimit: 0.064, LimitUnit: UnitCores, Daily: dated("2026-10-08", 40, 45)}
 	msg := throttlingTrend.card(short, verdictStanding, testEnd).Insight[0].Message
-	assert.Contains(t, msg, "2026-10-08 (partial, from 19:00 UTC) 40%, 2026-10-09 45%; now 41% (last 6h). The CPU limit (64m per pod)",
+	assert.Contains(t, msg, "2026-10-08 (partial, from Oct 08, 2026 19:00:00 UTC) 40%, 2026-10-09 45%; now 41% (last 6h). The CPU limit (64m per pod)",
 		"30h is too short to fit a slope, so none is stated: a zero slope there was never measured")
 	assert.NotContains(t, msg, "flat")
 }
@@ -365,6 +367,8 @@ func TestMemoryTrend_ClimbFromTheRealFit(t *testing.T) {
 	assert.Equal(t, "climbing", card.AdditionalInfo["trend"])
 	assert.Equal(t, "api", card.AdditionalInfo["container"])
 	assert.Equal(t, "512 MiB", card.Rows[len(card.Rows)-1][3])
+	assert.Equal(t, "peak (2h before the alert)", card.Rows[len(card.Rows)-1][0], "memory buckets are hourly peaks: the peak gets a row")
+	assert.Equal(t, "now (last 6h)", card.Rows[len(card.Rows)-2][0])
 
 	msg := card.Insight[0].Message
 	assert.Equal(t, "warning", card.Insight[0].Severity)
@@ -378,7 +382,8 @@ func TestMemoryTrend_ClimbFromTheRealFit(t *testing.T) {
 func TestMemoryTrend_BurstWording(t *testing.T) {
 	flat := func(daily ...float64) Result {
 		return Result{Status: StatusNotProjected, Condition: ConditionMemorySaturation, Container: "api", HoursOfData: 72,
-			ThresholdPct: 90, CurrentPct: daily[len(daily)-1], PerPodLimit: 512, LimitUnit: UnitMiB, Daily: days(daily...)}
+			ThresholdPct: 90, CurrentPct: daily[len(daily)-1], RecentPeakPct: daily[len(daily)-1] + 3, PerPodLimit: 512,
+			LimitUnit: UnitMiB, Daily: days(daily...)}
 	}
 	p := Params{MinHours: 48, MinRisePct: 10}
 
@@ -389,11 +394,38 @@ func TestMemoryTrend_BurstWording(t *testing.T) {
 		require.Equal(t, verdictBurst, v)
 		in := memoryTrend.card(res, v, testEnd).Insight[0]
 		assert.Equal(t, "info", in.Severity)
-		assert.Equal(t, "RSS stayed under 80% of the limit, the alert's own bar, on every day of the window. "+
-			"Memory RSS of container api by day (daily mean of hourly peaks, % of its limit): 2026-10-07 (partial, from 01:00 UTC) 40%, 2026-10-08 42%, 2026-10-09 41%; now 41% (last 6h), flat. "+
+		assert.Equal(t, "RSS stayed under 80% of the limit, the alert's own bar, on every day of the window, and its peak (2h before the alert) was 44%. "+
+			"Memory RSS of container api by day (daily mean of hourly peaks, % of its limit): 2026-10-07 (partial, from Oct 07, 2026 01:00:00 UTC) 40%, 2026-10-08 42%, 2026-10-09 41%; now 41% (last 6h), flat. "+
 			"The alert measures working set, which also counts page cache; the kernel reclaims most of that before it OOM-kills, "+
 			"but not memory-backed emptyDir (tmpfs). So the working set over the bar is likely cache: check the pod's tmpfs use before raising the limit.", in.Message)
 		assert.NotContains(t, in.Message, "not mean an OOM kill", "flat RSS cannot rule out a tmpfs-driven kill")
+	})
+	t.Run("RSS peak over the bar with daily means under it: a spike in RSS, not cache", func(t *testing.T) {
+		// A measured case: daily means of 21-42% and a 6h mean of 67.4%, while RSS
+		// peaked at 82% the hour the alert fired, with ~14 MiB of cache.
+		res := flat(22, 37, 36, 42)
+		res.CurrentPct, res.RecentPeakPct = 67.4, 82
+		v, ok := classifyTrend(res, p, testEnd)
+		require.True(t, ok)
+		require.Equal(t, verdictBurst, v)
+		card := memoryTrend.card(res, v, testEnd)
+		in := card.Insight[0]
+		assert.Equal(t, "info", in.Severity)
+		assert.True(t, strings.HasPrefix(in.Message, "RSS itself crossed the alert's 80% bar: its peak (2h before the alert) was 82%, "+
+			"while its daily means stayed under the bar. "), in.Message)
+		assert.True(t, strings.HasSuffix(in.Message, "This firing is a spike in RSS with no multi-day climb, not page cache; "+
+			"a larger spike can push it into an OOM kill."), in.Message)
+		assert.NotContains(t, in.Message, "likely cache")
+		assert.Equal(t, []any{"peak (2h before the alert)", "82%", "", "512 MiB"}, card.Rows[len(card.Rows)-1])
+		assert.Equal(t, "now (last 6h)", card.Rows[len(card.Rows)-2][0])
+	})
+	t.Run("no sample in the last hour: neither cache nor a spike is claimed", func(t *testing.T) {
+		res := flat(40, 42, 41)
+		res.RecentPeakPct = 0
+		card := memoryTrend.card(res, verdictBurst, testEnd)
+		assert.True(t, strings.HasPrefix(card.Insight[0].Message, "No multi-day climb in RSS behind this alert. "), card.Insight[0].Message)
+		assert.NotContains(t, card.Insight[0].Message, "cache")
+		assert.Equal(t, "now (last 6h)", card.Rows[len(card.Rows)-1][0], "an unknown peak gets no row")
 	})
 	t.Run("RSS between 80% and 90% is close to the limit, not cache", func(t *testing.T) {
 		res := flat(85, 86, 85)
@@ -412,6 +444,46 @@ func TestMemoryTrend_BurstWording(t *testing.T) {
 		assert.True(t, strings.HasSuffix(in.Message, "check the pod's tmpfs use before raising the limit. "+
 			"The container restarted 1 time in the last 6h with its last exit OOMKilled."), in.Message)
 	})
+}
+
+// A measured alert: RSS sat at ~70% of the limit and rose to 81.6% for one 5-minute
+// sample just before the alert. The hourly bucket averages that sample away (75%), so
+// the peak is read from the raw samples.
+func TestMemoryTrend_ShortSpikeBeforeTheAlertIsNotCache(t *testing.T) {
+	trendSeams(t, "")
+	end := testEnd
+	step := int64(sampleStep.Seconds())
+	series := func(v func(ts int64) float64) observability.QueryResult {
+		var ts []int64
+		var vs []float64
+		for at := end.Add(-historyWindow).Unix(); at <= end.Unix(); at += step {
+			ts = append(ts, at)
+			vs = append(vs, v(at))
+		}
+		return observability.QueryResult{Payload: []observability.Result{{Timestamps: ts, Values: vs}}}
+	}
+	ratio := func(ts int64) float64 {
+		if ts == end.Add(-sampleStep).Unix() {
+			return 0.816
+		}
+		return 0.70
+	}
+	fakes(t, "prometheus", []string{"order-a"}, func(observability.GetUtilisationTrendRequest) (observability.OutputMetricQuery, error) {
+		r, l, u := series(ratio), series(func(int64) float64 { return 3072 }), series(func(ts int64) float64 { return ratio(ts) * 3072 })
+		r.QueryKey, l.QueryKey, u.QueryKey = string(observability.KeyContainerMemoryRSSLimitRatio),
+			string(observability.KeyContainerMemoryLimitPerPodMiB), string(observability.KeyContainerMemoryRSSMiB)
+		return observability.OutputMetricQuery{Results: []observability.QueryResult{r, l, u}}, nil
+	})
+
+	resp, err := memoryTrend.AutoExecute(trendCtx{memoryAlert("api")})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	card := resp.(playbooks.PlaybookActionResponseTable)
+	assert.Equal(t, "burst", card.AdditionalInfo["trend"])
+	assert.Equal(t, []any{"peak (2h before the alert)", "81.6%", "", "3072 MiB"}, card.Rows[len(card.Rows)-1])
+	assert.Contains(t, card.Insight[0].Message, "RSS itself crossed the alert's 80% bar: its peak (2h before the alert) was 81.6%, "+
+		"while its daily means stayed under the bar.", "the hourly buckets average the spike away; the raw samples keep it")
+	assert.NotContains(t, card.Insight[0].Message, "likely cache")
 }
 
 func TestMemoryTrend_ContainerFallbackAndSkip(t *testing.T) {
@@ -456,10 +528,27 @@ func TestMemoryTrend_ContainerFallbackAndSkip(t *testing.T) {
 func TestDayLabel_MarksPartialDays(t *testing.T) {
 	start := time.Date(2026, 10, 31, 1, 0, 0, 0, time.UTC)
 	end := time.Date(2026, 11, 3, 0, 48, 0, 0, time.UTC)
-	assert.Equal(t, "2026-10-31 (partial, from 01:00 UTC)", dayLabel("2026-10-31", start, end))
+	assert.Equal(t, "2026-10-31 (partial, from Oct 31, 2026 01:00:00 UTC)", dayLabel("2026-10-31", start, end))
 	assert.Equal(t, "2026-11-01", dayLabel("2026-11-01", start, end))
-	assert.Equal(t, "2026-11-03 (partial, to 00:48 UTC)", dayLabel("2026-11-03", start, end))
+	assert.Equal(t, "2026-11-03 (partial, to Nov 03, 2026 00:48:00 UTC)", dayLabel("2026-11-03", start, end))
 	assert.Equal(t, "not-a-date", dayLabel("not-a-date", start, end))
 	sameDay := time.Date(2026, 10, 31, 5, 0, 0, 0, time.UTC)
-	assert.Equal(t, "2026-10-31 (partial, 01:00 to 05:00 UTC)", dayLabel("2026-10-31", start, sameDay))
+	assert.Equal(t, "2026-10-31 (partial, Oct 31, 2026 01:00:00 UTC – Oct 31, 2026 05:00:00 UTC)", dayLabel("2026-10-31", start, sameDay))
+}
+
+func TestMaxBetween(t *testing.T) {
+	end := testEnd
+	r := observability.QueryResult{Payload: []observability.Result{{
+		Timestamps: []int64{end.Add(-2 * time.Hour).Unix(), end.Add(-time.Hour).Unix(), end.Add(-time.Minute).Unix(), end.Unix(), end.Add(5 * time.Minute).Unix()},
+		Values:     []float64{0.99, 0.70, math.NaN(), 0.80, 0.95},
+	}}}
+	assert.Equal(t, 0.80, maxBetween(r, end.Add(-time.Hour), end), "older and later samples are out; NaN is skipped; both ends count")
+	assert.Zero(t, maxBetween(observability.QueryResult{}, end.Add(-time.Hour), end))
+}
+
+func TestMemoryTrend_PeakAtTheBarCountsAsCrossed(t *testing.T) {
+	res := Result{Status: StatusNotProjected, Condition: ConditionMemorySaturation, Container: "api", HoursOfData: 72,
+		ThresholdPct: 90, CurrentPct: 60, RecentPeakPct: 80, PerPodLimit: 512, LimitUnit: UnitMiB, Daily: days(60, 61, 60)}
+	msg := memoryTrend.card(res, verdictBurst, testEnd).Insight[0].Message
+	assert.True(t, strings.HasPrefix(msg, "RSS itself crossed the alert's 80% bar"), msg)
 }

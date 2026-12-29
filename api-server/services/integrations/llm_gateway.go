@@ -454,11 +454,19 @@ func isRedactionMask(s string) bool {
 // time rather than at request time.
 func validateServiceAccountJSON(raw string) error {
 	var sa struct {
+		Type        string `json:"type"`
 		ClientEmail string `json:"client_email"`
 		PrivateKey  string `json:"private_key"`
 	}
 	if err := json.Unmarshal([]byte(raw), &sa); err != nil {
 		return fmt.Errorf("must be valid JSON (paste the full service-account key)")
+	}
+	// Other Google credential types can point the gateway at local files or arbitrary URLs (SR-127).
+	if sa.Type != "service_account" {
+		if sa.Type == "" {
+			return fmt.Errorf(`does not look like a service-account key (missing "type": "service_account")`)
+		}
+		return fmt.Errorf("unsupported credential type %q: only a service_account key is accepted", sa.Type)
 	}
 	if sa.ClientEmail == "" || sa.PrivateKey == "" {
 		return fmt.Errorf("does not look like a service-account key (missing client_email/private_key)")

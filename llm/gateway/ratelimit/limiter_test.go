@@ -194,3 +194,21 @@ func TestLimiter_DisabledAllowsAll(t *testing.T) {
 	l2 := New(nil, nil) // no store
 	assert.Nil(t, l2.Check(context.Background(), Scope{TenantID: "t"}))
 }
+
+// #43913: a failover target is checked against its own model's limits only. Tenant-wide
+// limits and the requested (primary) model's limits were already counted for the primary.
+func TestLimiter_CheckModelOnlyCountsTheServedModelsLimits(t *testing.T) {
+	l := New(NewMemStore(), fakeSource{[]Limit{
+		{TenantID: "t", Metric: MetricRequests, Period: PeriodMinute, Value: 1, Enabled: true},
+		{TenantID: "t", Model: "model-a", Metric: MetricRequests, Period: PeriodMinute, Value: 1, Enabled: true},
+		{TenantID: "t", Model: "model-b", Metric: MetricRequests, Period: PeriodMinute, Value: 1, Enabled: true},
+	}})
+	fixedNow(l, time.Date(2026, 7, 10, 14, 30, 0, 0, time.UTC))
+	ctx := context.Background()
+	toB := Scope{TenantID: "t", Model: "model-b", RequestedModel: "model-a"}
+
+	assert.Nil(t, l.CheckModel(ctx, toB), "first request to B is within B's cap")
+	assert.NotNil(t, l.CheckModel(ctx, toB), "second request to B trips B's own cap")
+	// Neither the tenant-wide cap nor model-a's cap was counted by CheckModel.
+	assert.Nil(t, l.Check(ctx, Scope{TenantID: "t", Model: "model-a"}))
+}

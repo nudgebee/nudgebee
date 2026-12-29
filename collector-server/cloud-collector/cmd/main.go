@@ -115,6 +115,10 @@ func newEngine() *gin.Engine {
 
 func main() {
 	slog.SetDefault(logger)
+	if err := common.CheckEncryptionKeys(); err != nil {
+		slog.Error("main: invalid encryption key configuration", "error", err)
+		os.Exit(1)
+	}
 	tp, mp, err := initOtel()
 	if err != nil {
 		slog.Error(err.Error())

@@ -13,6 +13,7 @@ import (
 	"nudgebee/runbook/internal/tasks/tickets"
 	"nudgebee/runbook/services/security"
 
+	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
 )
 
@@ -704,9 +705,30 @@ func (a StepAuthorizer) authorizeUse(ctx context.Context, sc *security.SecurityC
 	case err != nil:
 		return fmt.Errorf("authorization unavailable: could not read integration %q: %w", n.use.ref, err)
 	}
+	// The step names its integration by id or by name (integrationTypes uses
+	// the same discriminator). The id case resolves to one unambiguous
+	// integrations.id directly — ref IS that id. A name can match more than
+	// one row across the types grants covers, so it is narrowed per type
+	// below, via integrationIdForNamedType, instead of guessing which row.
+	byId := ""
+	if parsed, err := uuid.Parse(n.use.ref); err == nil {
+		// Canonicalized (lower, hyphenated): MayUseIntegration looks this up in
+		// a map keyed by what the DB returned, which a differently-cased but
+		// equal id wouldn't match.
+		byId = parsed.String()
+	}
 	for _, g := range grants {
 		typ := strings.TrimPrefix(g.Module, "integrations.")
-		if !sc.MayUseIntegration(in.StepAccountID, typ, n.class != classRead) {
+		integrationId := byId
+		if integrationId == "" {
+			// ref is a name: see if narrowing to this one type resolves it to a
+			// single row. "" on no match or ambiguity falls back to the
+			// type-level-only check MayUseIntegration already does on "".
+			if resolved, err := integrationIdForNamedType(ctx, in.TenantID, n.use.ref, typ); err == nil {
+				integrationId = resolved
+			}
+		}
+		if !sc.MayUseIntegration(in.StepAccountID, typ, integrationId, n.class != classRead) {
 			named := ""
 			if n.use.ref != "" {
 				named = fmt.Sprintf(" %q", n.use.ref)

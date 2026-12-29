@@ -31,6 +31,7 @@ jest.mock('@api1/triage', () => ({
     getTriageRules: jest.fn(),
     deleteTriageRule: jest.fn(),
     toggleSystemRuleOverride: jest.fn(),
+    updateTriageRule: jest.fn(),
   },
 }));
 
@@ -559,5 +560,51 @@ describe('TriageRulesManager (integration)', () => {
     fireEvent.click(screen.getByTestId('multi-Account'));
 
     await waitFor(() => expect(applyFiltersOnRouter).toHaveBeenCalledWith(expect.anything(), { accountId: 'acc-1' }));
+  });
+
+  describe('maintenance window rules', () => {
+    const schedule = { timezone: 'Asia/Dubai', windows: [{ days: ['sun'], start: '02:00', end: '06:00' }] };
+    const maintenanceRule = {
+      id: 'mw-1',
+      name: 'Site X patching',
+      rule_type: 'maintenance_window',
+      action: 'pause_notifications',
+      priority: 50,
+      enabled: false,
+      match_count: 0,
+      created_at: '2026-11-16T10:00:00Z',
+      account_id: 'acc-1',
+      is_editable: true,
+      is_system_rule: false,
+      is_overridden: false,
+      match_labels: '{"group":"Site X"}',
+      schedule,
+    };
+
+    it('shows the schedule summary in the list', async () => {
+      apiTriage.getTriageRules.mockResolvedValue({ rules: [maintenanceRule] });
+      render(<TriageRulesManager accountId='acc-1' />);
+      await waitFor(() => expect(screen.getByText('Sun 02:00–06:00 Asia/Dubai')).toBeInTheDocument());
+      expect(screen.getAllByText('Maintenance window').length).toBeGreaterThan(0);
+      expect(screen.getByText('Pause notifications')).toBeInTheDocument();
+    });
+
+    it('keeps the schedule when the rule is enabled', async () => {
+      apiTriage.getTriageRules.mockResolvedValue({ rules: [maintenanceRule] });
+      apiTriage.updateTriageRule.mockResolvedValue({ success: true });
+      render(<TriageRulesManager accountId='acc-1' />);
+      await waitFor(() => expect(screen.getByTestId('menu-Enable-mw-1')).toBeInTheDocument());
+
+      fireEvent.click(screen.getByTestId('menu-Enable-mw-1'));
+
+      await waitFor(() => expect(apiTriage.updateTriageRule).toHaveBeenCalled());
+      expect(apiTriage.updateTriageRule.mock.calls[0][0]).toMatchObject({
+        rule_id: 'mw-1',
+        rule_type: 'maintenance_window',
+        enabled: true,
+        apply_to_existing: false,
+        schedule,
+      });
+    });
   });
 });

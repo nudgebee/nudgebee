@@ -39,6 +39,8 @@ type appConfig struct {
 	BaseUrl string `mapstructure:"base_url"`
 
 	NudgebeeEncryptionKey string `mapstructure:"nudgebee_encryption_key"`
+	// Optional second key Decrypt tries during key rotation; Encrypt never uses it.
+	NudgebeeEncryptionKeyPrevious string `mapstructure:"nudgebee_encryption_key_previous"`
 
 	OtelServiceName          string `mapstructure:"otel_service_name"`
 	OtelExporterOtlpEndpoint string `mapstructure:"otel_exporter_otlp_endpoint"`
@@ -95,6 +97,11 @@ type appConfig struct {
 	CloudCollectorServerEventCloudWatchAlarmEnabled bool   `mapstructure:"cloud_collector_server_event_cloudwatchalarm_enabled"`
 	CloudCollectorAwsEventbridgeSqs                 string `mapstructure:"cloud_collector_aws_eventbridge_sqs"`
 	CloudCollectorNotificationSlackChannel          string `mapstructure:"cloud_collector_notifications_slack_channel"`
+
+	// CloudCollectorSkipMutedAlarms drops a firing of a CloudWatch alarm whose
+	// actions the customer has disabled (ActionsEnabled=false), on the poll and
+	// on the EventBridge push. Off stores them as every other alarm.
+	CloudCollectorSkipMutedAlarms bool `mapstructure:"cloud_collector_skip_muted_alarms"`
 
 	// Azure Pricing API Configuration
 	AzurePricingEnabled bool `mapstructure:"azure_pricing_enabled"`
@@ -214,6 +221,7 @@ func init() {
 
 	viper.SetDefault("cloud_collector_server_token", "")
 	viper.SetDefault("nudgebee_encryption_key", "")
+	viper.SetDefault("nudgebee_encryption_key_previous", "")
 
 	viper.SetDefault("cloud_collector_server_db_url", "postgresql://postgres:postgres@localhost:5432/nudgebee?sslmode=disable")
 	// Per pod. Counts against Postgres max_connections with every other pool
@@ -308,6 +316,7 @@ func init() {
 
 	viper.SetDefault("cloud_collector_server_event_cloudtrail_enabled", false)
 	viper.SetDefault("cloud_collector_server_event_cloudwatchalarm_enabled", true)
+	viper.SetDefault("cloud_collector_skip_muted_alarms", true)
 
 	viper.SetDefault("cloud_collector_request_timeout_seconds", 130)
 

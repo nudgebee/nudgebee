@@ -21,6 +21,11 @@ def answer_card(markdown: str, actions: List[dict]) -> dict:
     }
 
 
+def markdown_blocks(markdown: str) -> List[dict]:
+    """Markdown as card body elements: TextBlocks, tables and monospace code."""
+    return _blocks(markdown or "")
+
+
 def _blocks(markdown: str) -> List[dict]:
     lines = markdown.replace("\r\n", "\n").split("\n")
     blocks, paragraph = [], []

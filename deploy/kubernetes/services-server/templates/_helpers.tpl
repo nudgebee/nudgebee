@@ -198,3 +198,36 @@ override that sets a full ref keeps working.
 {{- printf "%s/%s" $registry $ref -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Secret that holds NUDGEBEE_ENCRYPTION_KEY (and the optional
+NUDGEBEE_ENCRYPTION_KEY_PREVIOUS used during a key rotation). Only the services
+that read or write encrypted values get the key, through
+"nudgebee.encryptionKeyEnv"; it is no longer in the shared Secret every pod
+envFrom's. First set wins:
+  1. global.existingEncryptionSecretName: a Secret you manage that holds only the key.
+  2. global.existingNudgebeeSecretName: your own shared Secret, which still holds the key.
+  3. global.encryptionSecretName: the Secret the umbrella chart renders (nudgebee-encryption).
+  4. secretName: a standalone install of this chart reads the key from the
+     shared Secret, as it did before the key had its own Secret.
+This definition is identical in every chart that uses it; keep it that way,
+because the umbrella render keeps only one of them.
+*/}}
+{{- define "nudgebee.encryptionSecretName" -}}
+{{- $g := .Values.global | default dict -}}
+{{- coalesce $g.existingEncryptionSecretName $g.existingNudgebeeSecretName $g.encryptionSecretName .Values.secretName "nudgebee" -}}
+{{- end -}}
+
+{{- define "nudgebee.encryptionKeyEnv" -}}
+- name: NUDGEBEE_ENCRYPTION_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "nudgebee.encryptionSecretName" . | quote }}
+      key: NUDGEBEE_ENCRYPTION_KEY
+- name: NUDGEBEE_ENCRYPTION_KEY_PREVIOUS
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "nudgebee.encryptionSecretName" . | quote }}
+      key: NUDGEBEE_ENCRYPTION_KEY_PREVIOUS
+      optional: true
+{{- end -}}

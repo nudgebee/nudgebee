@@ -1133,7 +1133,10 @@ const apiKnowledgeBase = {
 
   /**
    * Read the state of a document's latest review, which runs in the background after
-   * generateKBDocumentPlan starts it: { status: 'running' | 'done' | 'failed' | 'none', plan?, error? }.
+   * generateKBDocumentPlan starts it: { status: 'running' | 'done' | 'failed' | 'none', plan?, error?,
+   * reviewed_by?, reviewed_at?, version? }. A finished review is stored, so a reviewed document reads
+   * as done with who reviewed it, when, and the version of the document the plan was made from; a
+   * failed one carries the last stored plan.
    */
   getKBDocumentPlan: async (accountId: string, kbId: string, documentId: string) => {
     const GET_KB_DOCUMENT_PLAN = `
@@ -1161,6 +1164,39 @@ const apiKnowledgeBase = {
     } catch (error) {
       console.error('Error checking KB document review:', error);
       return { data: null, errors: [{ message: 'An error occurred while checking the review' }] };
+    }
+  },
+
+  /**
+   * List every SOP in the account's knowledge bases with its coverage from the latest stored review:
+   * { summary: { sops, reviewed, average_coverage, no_capability_steps }, items: [...], truncated }.
+   * The summary is counted from stored reviews alone; an item's document_id is empty when the search
+   * index could not say what the page's current id is.
+   */
+  listSOPReviews: async (accountId: string) => {
+    const LIST_SOP_REVIEWS = `
+      query ListSOPReviews($request: ListKBRequest!) {
+        ai_list_sop_reviews(request: $request) {
+          data
+          errors {
+            message
+          }
+        }
+      }
+    `;
+    try {
+      const response = await queryGraphQL(LIST_SOP_REVIEWS, 'ListSOPReviews', { request: { account_id: accountId } });
+      const result = response?.data?.data?.ai_list_sop_reviews;
+      if (result?.errors?.length) {
+        return { data: null, errors: result.errors };
+      }
+      if (result?.data) {
+        return { data: result.data, errors: [] };
+      }
+      return { data: null, errors: [{ message: extractErrorMessage(response, 'Failed to list the SOPs') }] };
+    } catch (error) {
+      console.error('Error listing SOP reviews:', error);
+      return { data: null, errors: [{ message: 'An error occurred while listing the SOPs' }] };
     }
   },
 

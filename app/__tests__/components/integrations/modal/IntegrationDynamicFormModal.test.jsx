@@ -513,6 +513,8 @@ describe('IntegrationDynamicFormModal', () => {
     ['openobserve_webhook', 'openobserve', 'Bearer tok-1', 'Headers'],
     ['servicenow_webhook', 'servicenow', 'Bearer tok-1', 'HTTP header'],
     ['datadog_webhook', 'datadog', '{"Authorization":"Bearer tok-1"}', 'Custom Headers'],
+    ['workflow_webhook', 'workflow', 'Bearer tok-1', 'Authorization header'],
+    ['event_webhook', 'event', 'Bearer tok-1', 'Authorization header'],
   ])('offers header auth when reopening %s', async (integrationName, endpoint, value, field) => {
     const editData = {
       id: 'wh-1',

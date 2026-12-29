@@ -264,6 +264,10 @@ const Label: React.FC<LabelProps> = ({
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap' as const,
+    // Without this the text keeps its automatic minimum size (`min-width: auto`
+    // on a flex item), so a width-capped pill clips it mid-letter and the
+    // `textOverflow` above never fires. Only matters when the pill is capped.
+    minWidth: 0,
   };
 
   const shouldShowTooltip = !!(displayTooltip && text && tooltipCharLimit && text.length > tooltipCharLimit);

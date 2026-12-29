@@ -3,6 +3,7 @@ package recommendation
 import (
 	"encoding/base64"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -101,8 +102,17 @@ func GenerateRecommendationExport(
 
 	// Fetch data using the exporter
 	rows, accountName, err := exporter.FetchData(ctx, dbms, filters)
+	if errors.Is(err, ErrExportTooManyRows) {
+		return nil, ErrExportTooManyRows
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch recommendations: %w", err)
+	}
+	// An exporter can write several rows for one database row (pod right
+	// sizing writes one per container), so the rows are counted again here,
+	// before any file is built.
+	if len(rows) > MaxExportRows {
+		return nil, ErrExportTooManyRows
 	}
 
 	if len(rows) == 0 {
@@ -183,9 +193,13 @@ func generateGenericCSV(rows []ExportRow, columns []ColumnDefinition) ([]byte, e
 	return []byte(buf.String()), nil
 }
 
-// generateGenericExcel creates an Excel file from generic export rows
+// generateGenericExcel creates an Excel file from generic export rows. It
+// streams the rows: setting cells one by one keeps the whole sheet in memory
+// as cell objects, which took 770 MB of heap for 50,000 rows of 15 columns,
+// against about 100 MB streamed.
 func generateGenericExcel(rows []ExportRow, columns []ColumnDefinition) ([]byte, error) {
 	f := excelize.NewFile()
+	defer func() { _ = f.Close() }()
 	sheet := "Recommendations"
 	index, err := f.NewSheet(sheet)
 	if err != nil {
@@ -201,36 +215,40 @@ func generateGenericExcel(rows []ExportRow, columns []ColumnDefinition) ([]byte,
 		return nil, err
 	}
 
-	// Set headers and column widths
+	sw, err := f.NewStreamWriter(sheet)
+	if err != nil {
+		return nil, err
+	}
+
+	// Column widths have to be set before the first row is written.
+	header := make([]interface{}, len(columns))
 	for i, col := range columns {
-		colLetter := string(rune('A' + i))
-		cell := fmt.Sprintf("%s1", colLetter)
-
-		if err := f.SetCellValue(sheet, cell, col.Name); err != nil {
+		if err := sw.SetColWidth(i+1, i+1, float64(col.Width)); err != nil {
 			return nil, err
 		}
-		if err := f.SetCellStyle(sheet, cell, cell, headerStyle); err != nil {
+		header[i] = excelize.Cell{StyleID: headerStyle, Value: col.Name}
+	}
+	if err := sw.SetRow("A1", header); err != nil {
+		return nil, err
+	}
+
+	// Write data rows, starting from row 2 (row 1 is headers)
+	for rowIdx, row := range rows {
+		values := row.ToStringSlice()
+		cells := make([]interface{}, len(values))
+		for i, value := range values {
+			cells[i] = value
+		}
+		cell, err := excelize.CoordinatesToCellName(1, rowIdx+2)
+		if err != nil {
 			return nil, err
 		}
-
-		// Set column width
-		if err := f.SetColWidth(sheet, colLetter, colLetter, float64(col.Width)); err != nil {
+		if err := sw.SetRow(cell, cells); err != nil {
 			return nil, err
 		}
 	}
-
-	// Write data rows
-	for rowIdx, row := range rows {
-		rowNum := rowIdx + 2 // Start from row 2 (row 1 is headers)
-		values := row.ToStringSlice()
-
-		for colIdx, value := range values {
-			colLetter := string(rune('A' + colIdx))
-			cell := fmt.Sprintf("%s%d", colLetter, rowNum)
-			if err := f.SetCellValue(sheet, cell, value); err != nil {
-				return nil, err
-			}
-		}
+	if err := sw.Flush(); err != nil {
+		return nil, err
 	}
 
 	// Write to buffer

@@ -77,7 +77,11 @@ func githubAuthValues(stored, incoming []IntegrationConfigValue) githubAuth {
 		for _, v := range values {
 			value := v.Value
 			if decrypt {
-				value = storedValuePlaintext(value)
+				// An unreadable stored value stays as it is: the guard only
+				// compares values, it never saves them.
+				if plaintext, err := storedValuePlaintext(value, v.IsEncrypted); err == nil {
+					value = plaintext
+				}
 			}
 			value = strings.TrimSpace(value)
 			switch strings.TrimSpace(v.Name) {

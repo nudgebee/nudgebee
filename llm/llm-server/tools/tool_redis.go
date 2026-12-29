@@ -128,7 +128,7 @@ func (m RedisExecuteTool) Call(nbRequestContext core.NbToolContext, input core.N
 		// redis-cli --help lists CLI flags; interactive mode uses HELP <cmd>
 		// to list valid Redis commands.
 		return core.NBToolResponse{
-			Data:   cliRecoveryEnvelope(response, "", "redis-cli", "redis-cli --help (or HELP <command> in interactive mode)"),
+			Data:   wrapDbError(response, m.Name()),
 			Status: core.NBToolResponseStatusError,
 		}, err
 	}

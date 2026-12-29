@@ -69,6 +69,7 @@ import { Link } from '@ui/Link';
 import SetupSummary from './SetupSummary';
 import { toast as snackbar } from '@ui/Toast';
 import { snakeToTitleCase } from '@utils/common';
+import { accountHealthHref } from '@utils/accountHealthReason';
 import { Card } from '@ui/Card';
 import Tooltip, { OverflowTooltip } from '@ui/Tooltip';
 import { Callout } from '@ui/Callout';
@@ -78,10 +79,12 @@ import { Chip } from '@ui/Chip';
 import { Label } from '@ui/Label';
 import { Select } from '@ui/Select';
 import { Modal } from '@ui/Modal';
+import { CodeBlock } from '@ui/CodeBlock';
 import { ProgressBar } from '@ui/ProgressBar';
 import { Skeleton } from '@ui/Skeleton';
 import { EmptyState } from '@ui/EmptyState';
 import { fillBrandTokens, useBrandingConfig } from '@hooks/useTenantBranding';
+import { resolveInstallSources } from '@lib/agentInstallSources';
 import { useSetupGate } from '@context/SetupGateContext';
 import { useOnboardingReadiness } from '@hooks/useOnboardingReadiness';
 import {
@@ -258,6 +261,20 @@ const DEDICATED_ACCOUNT_MODALS: Record<string, React.ComponentType<any>> = {
 const CHAT_OAUTH_INSTALL_URLS: Record<string, string> = {
   SLACK: '/api/integrations/slack/install',
 };
+
+/**
+ * OpenTelemetry (`otel_clickhouse`) is agent-only: its schema holds just the
+ * two default-provider flags, which is why the Integrations page offers no Add
+ * for it (`ListIntegrations.jsx`'s `canAddAccount`). The agent creates the row
+ * itself once it reports traces, so Setup shows how to turn that on (#41895).
+ * The install commands (`K8sAccountModal`, `K8sAgentInstallDialog`) set both
+ * values to false in their minimal install; this turns them back on. `agentChart`
+ * is the install's OCI agent chart (@lib/agentInstallSources), pulled directly.
+ */
+const otelAgentEnableCommand = (agentChart: string): string => `helm upgrade nudgebee-agent ${agentChart} \\
+  --namespace nudgebee-agent --reuse-values \\
+  --set opentelemetry-collector.enabled=true \\
+  --set clickhouse.enabled=true`;
 
 /**
  * A knowledge base row, as `apiKnowledgeBase.getKnowledgeBases('')` (the same
@@ -732,6 +749,7 @@ const ItemRow = ({
   selectedModules,
   onReopenAgentInstall,
   onSetDefaultChannel,
+  canOpenAccountHealth = false,
 }: {
   item: OnboardingItemStatus;
   first: boolean;
@@ -777,6 +795,9 @@ const ItemRow = ({
   /** Opens where a chat app's default channel is picked — see
    *  `openDefaultChannelSetup`. Takes the provider's registry `route`. */
   onSetDefaultChannel?: (route: string) => void;
+  /** Whether a not-done account's reason links to its health page. False while
+   *  the tenant is locked to /setup — the gate would bounce the link straight back. */
+  canOpenAccountHealth?: boolean;
 }) => {
   const connected = item.connectedBy.length > 0;
   // A row with no alternatives to choose between opens its form directly — the
@@ -1018,6 +1039,47 @@ const ItemRow = ({
                 +{enrichedChips.length - CONNECTED_CHIP_CAP} more
               </Chip>
             )}
+          </Box>
+        )}
+
+        {/* Why each unfinished account isn't done — the same reason its health page
+            and Admin → Connections show (#41126) — so an amber or red chip is never
+            a bare color to guess at. */}
+        {item.accounts?.some((a) => a.reason) && (
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-1)', mt: 'var(--ds-space-2)' }}>
+            {item.accounts
+              .filter((a) => a.reason)
+              .map((a) => (
+                <Box
+                  key={`${a.id}-reason`}
+                  data-testid={`setup-account-reason-${a.id}`}
+                  sx={{ display: 'flex', alignItems: 'baseline', gap: 'var(--ds-space-2)', minWidth: 0 }}
+                >
+                  <Typography
+                    title={a.reason}
+                    sx={{
+                      fontSize: 'var(--ds-text-small)',
+                      color: 'var(--ds-gray-600)',
+                      minWidth: 0,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    <Box component='span' sx={{ fontWeight: 'var(--ds-font-weight-medium)', color: 'var(--ds-gray-700)' }}>
+                      {a.label}:
+                    </Box>{' '}
+                    {a.reason}
+                  </Typography>
+                  {canOpenAccountHealth && (
+                    <Box component='span' data-testid={`setup-account-health-link-${a.id}`} sx={{ flexShrink: 0 }}>
+                      <Link href={accountHealthHref(a.id, a.cloudProvider)} secondaryText>
+                        View health
+                      </Link>
+                    </Box>
+                  )}
+                </Box>
+              ))}
           </Box>
         )}
 
@@ -1290,6 +1352,7 @@ const PanelBody = ({
   selectedModules,
   onReopenAgentInstall,
   onSetDefaultChannel,
+  canOpenAccountHealth = false,
 }: {
   panel: OnboardingPanelStatus;
   /** Single-open accordion: only the expanded panel renders its items. */
@@ -1319,6 +1382,8 @@ const PanelBody = ({
   onReopenAgentInstall?: (account: ItemAccountRow) => void;
   /** Passed straight through to `ItemRow` — see its own doc comment. */
   onSetDefaultChannel?: (route: string) => void;
+  /** Passed straight through to `ItemRow` — see its own doc comment. */
+  canOpenAccountHealth?: boolean;
 }) => {
   // Accounts is the one panel where the item *is* the panel — its own name
   // would just repeat "Accounts and clusters" a second time. An explicit
@@ -1505,6 +1570,7 @@ const PanelBody = ({
                 selectedModules={selectedModules}
                 onReopenAgentInstall={onReopenAgentInstall}
                 onSetDefaultChannel={item.id === 'chat' ? onSetDefaultChannel : undefined}
+                canOpenAccountHealth={canOpenAccountHealth}
               />
             ))}
           </Box>
@@ -1587,7 +1653,7 @@ const SetupCenter = () => {
   // neither `/setup` nor `/home` — so on this page it answered "not an admin"
   // for everyone, real admins included, and the card rendered with nothing the
   // user could act on and no way out.
-  const { canManageSetup: canWrite, hasConnectedAccount, refresh: refreshGate, markSetupCompleted } = useSetupGate();
+  const { canManageSetup: canWrite, hasConnectedAccount, refresh: refreshGate, markSetupCompleted, locked } = useSetupGate();
 
   // Persists setup_completed='true' (SetupGateContext's own new "locked
   // until this is true" signal — see its doc comment) before leaving
@@ -1627,7 +1693,9 @@ const SetupCenter = () => {
 
   // Read the brand where it renders: /api/public/app_config is a real round trip,
   // so a value snapshotted into state would keep the house name on a partner tenant.
-  const { title: brandTitle } = useBrandingConfig();
+  const brandingConfig = useBrandingConfig();
+  const { title: brandTitle } = brandingConfig;
+  const { agentChart } = resolveInstallSources(brandingConfig);
   // Shared with `SetupProgressBanner` (see the hook's own doc comment) so the
   // two can never disagree on "X of N connected" for the same tenant.
   const { readiness, loading, refresh: refreshReadinessInputs, accounts } = useOnboardingReadiness(selectedModules);
@@ -2338,6 +2406,7 @@ const SetupCenter = () => {
                   connectedProviders={connectedProviders}
                   selectedModules={selectedModules}
                   onReopenAgentInstall={reopenAgentInstall}
+                  canOpenAccountHealth={!locked}
                 />
 
                 {followUps.length > 0 && (
@@ -2517,6 +2586,32 @@ const SetupCenter = () => {
               Add {brandTitle ? `the ${brandTitle} app` : 'the app'} to a team in Microsoft Teams, then open the link it posts (or @mention it) to
               connect that team. Come back to this tab afterwards - it picks up the new team on its own.
             </Typography>
+          </Modal>
+        ) : integrationModal.type === 'otel_clickhouse' && !integrationModal.editData ? (
+          <Modal
+            open
+            handleClose={() => closeIntegrationModal(false)}
+            title='Connect OpenTelemetry'
+            subtitle='Traces come in through the agent on your cluster - nothing to fill in here.'
+            actionButtons={
+              <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--ds-space-3)', p: `var(--ds-space-3) var(--ds-space-5)` }}>
+                <Button id='close-otel-connect-btn' tone='secondary' size='md' onClick={() => closeIntegrationModal(false)}>
+                  Close
+                </Button>
+              </Box>
+            }
+          >
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-3)', p: 'var(--ds-space-5)', pt: 0 }}>
+              <Typography sx={{ fontSize: 'var(--ds-text-body)', color: 'var(--ds-gray-700)', lineHeight: 1.5 }}>
+                The agent&apos;s OpenTelemetry collector receives your services&apos; traces and stores them in ClickHouse on the cluster. The agent
+                install command turns both off, so turn them on:
+              </Typography>
+              <CodeBlock code={otelAgentEnableCommand(agentChart)} language='bash' />
+              <Typography sx={{ fontSize: 'var(--ds-text-body)', color: 'var(--ds-gray-700)', lineHeight: 1.5 }}>
+                Then send your services&apos; traces to the collector over OTLP. Traces is marked done here once the agent reports them, which can
+                take a few minutes.
+              </Typography>
+            </Box>
           </Modal>
         ) : DedicatedAccountModal ? (
           <DedicatedAccountModal

@@ -24,6 +24,7 @@ import ThreeDotsMenu from '@ui/ThreeDotsMenu';
 import AlertStatusBadge from '@shared/widgets/AlertStatusBadge';
 import { toast as snackbar } from '@ui/Toast';
 import TriageScore from '@shared/widgets/TriageScore';
+import NotificationsPausedBadge from '@shared/widgets/NotificationsPausedBadge';
 import Chip from '@ui/Chip';
 import RecordOnlyChip from '@components/events/RecordOnlyChip';
 import CustomDateTimeRangePicker from '@shared/widgets/CustomDateTimeRangePicker';
@@ -46,7 +47,8 @@ import { Link } from '@ui/Link';
 import SafeIcon from '@shared/icons/SafeIcon';
 import Tooltip from '@ui/Tooltip';
 import EventClassifyModal from './EventClassifyModal';
-import ResourceTagFilter from './ResourceTagFilter';
+import LabelFilter from './LabelFilter';
+import { asJsonArray, uniqueEventSubject, uniqueEventSubjectLabels } from './uniqueEventSubject';
 
 // API & Utils
 import k8sApi from '@api1/kubernetes';
@@ -64,7 +66,6 @@ import {
   deriveGroupAlertStatus,
 } from 'src/utils/common';
 import { applyFiltersOnRouter } from '@lib/router';
-import { parseLabelFilter } from '@lib/eventSearch';
 import { action } from 'src/utils/actionStyles';
 import { ds } from 'src/utils/colors';
 
@@ -261,6 +262,7 @@ const UNIQUE_COLS = [
   'distinct_status',
   'distinct_subject_name',
   'distinct_subject_namespace',
+  'distinct_subject_owner',
   'count_subject_name',
   'max_created_at',
   'fingerprint_first_seen_at',
@@ -268,20 +270,13 @@ const UNIQUE_COLS = [
 ];
 const UNIQUE_SORT_MAP = { computed_score: 'latest_computed_score', created_at: 'max_created_at', starts_at: 'max_created_at' };
 
-const asJsonArray = (value) => {
-  if (Array.isArray(value)) {
-    return value;
-  }
-  const parsed = safeJSONParse(value);
-  return Array.isArray(parsed) ? parsed : [];
-};
 const firstOfJson = (value) => asJsonArray(value)[0];
 
 // One fingerprint-grouped row -> the flat event shape buildRowData expects.
-// Fields that vary within a fingerprint show the latest occurrence, or a
-// "N workloads" summary when the fingerprint spans several subjects.
+// Fields that vary within a fingerprint show the latest occurrence; the subject
+// is the workload, with its pod/resource count (uniqueEventSubject).
 const mapUniqueRowToEvent = (g) => {
-  const multiSubject = (g.count_subject_name || 0) > 1;
+  const subject = uniqueEventSubject(g);
   const statusArr = asJsonArray(g.distinct_status);
   return {
     id: g.latest_event_id,
@@ -299,8 +294,9 @@ const mapUniqueRowToEvent = (g) => {
     status: deriveGroupAlertStatus(statusArr),
     created_at: g.max_created_at,
     starts_at: g.max_created_at,
-    subject_name: multiSubject ? `${g.count_subject_name} workloads` : firstOfJson(g.distinct_subject_name),
-    subject_namespace: multiSubject ? undefined : firstOfJson(g.distinct_subject_namespace),
+    subject_name: subject.name,
+    subject_namespace: subject.namespace,
+    unique_subject: subject,
     is_new_issue: g.is_new_issue,
     fingerprint_first_seen_at: g.fingerprint_first_seen_at,
     incident_member_count: 0,
@@ -547,11 +543,9 @@ const KubernetesEventsTable = ({
   const [selectedSource, setSelectedSource] = useState([]);
   const [selectedServiceName, setSelectedServiceName] = useState(() => persisted?.serviceName ?? '');
   const [selectedEventName, setSelectedEventName] = useState(() => persisted?.eventName ?? '');
-  const [searchByLabel, setSearchByLabel] = useState('');
   const [appliedSearchByLabel, setAppliedSearchByLabel] = useState('');
   // Free-text message search. Raw input vs the applied value that actually drives
-  // the refetch (mirrors the searchByLabel / appliedSearchByLabel pattern), seeded
-  // from the URL so the filter survives reload / share.
+  // the refetch, seeded from the URL so the filter survives reload / share.
   // getValidParam can return an array when the URL carries duplicate keys
   // (?messageSearch=a&messageSearch=b); normalize to the first string so a
   // later `.trim()` can't throw.
@@ -815,6 +809,10 @@ const KubernetesEventsTable = ({
 
   const isK8sFilterVisible = resolvedAccountType === 'K8s' && (!isTroubleshootPage || selectedAccountId.length > 0);
   const isCloudFilterVisible = ['AWS', 'GCP', 'Azure'].includes(resolvedAccountType) && (!isTroubleshootPage || selectedAccountId.length > 0);
+  // Event type (aggregation_key) applies to every account type, so on the
+  // all-accounts Troubleshoot view it stays available even though the
+  // K8s-only filters (namespace, workload, subject type) are hidden.
+  const isEventTypeFilterVisible = isK8sFilterVisible || (isTroubleshootPage && selectedAccountId.length === 0);
 
   const onPageChange = (page, limit) => {
     setCurrentPage(page - 1);
@@ -1094,12 +1092,6 @@ const KubernetesEventsTable = ({
     });
   };
 
-  const handleClearFilters = () => {
-    setSearchByLabel('');
-    setAppliedSearchByLabel('');
-    setCurrentPage(0);
-  };
-
   // --- Data Fetching ---
 
   const listEvents = () => {
@@ -1137,15 +1129,17 @@ const KubernetesEventsTable = ({
       } else if (!scopedByCaller('subject_namespace')) {
         delete query.subject_namespace;
       }
-      if (selectedAggregationKey?.length > 0) {
-        query.aggregation_key = selectedAggregationKey.map((f) => f.value || f);
-      } else {
-        delete query.aggregation_key;
-      }
       if (selectedWorkload) {
         query.subject_name = selectedWorkload;
       } else if (!scopedByCaller('subject_name')) {
         delete query.subject_name;
+      }
+    }
+    if (isEventTypeFilterVisible) {
+      if (selectedAggregationKey?.length > 0) {
+        query.aggregation_key = selectedAggregationKey.map((f) => f.value || f);
+      } else {
+        delete query.aggregation_key;
       }
     }
     if (selectedSubjectType && isK8sFilterVisible) {
@@ -1180,6 +1174,9 @@ const KubernetesEventsTable = ({
     } else if (effectiveRange.endDate) {
       query.endDate = new Date(effectiveRange.endDate);
     }
+    // The list shows what was going on in the range, so an alert firing since
+    // before it is listed too (#44760). Its count and the unique view follow.
+    query.active_in_range = true;
     if (resource_ids.length) {
       query.resource_ids = resource_ids;
     }
@@ -1255,16 +1252,19 @@ const KubernetesEventsTable = ({
         if (headersSet.has('Triage Score')) {
           row.push({
             component: (
-              <TriageScore
-                score={item.computed_score}
-                priority={item.computed_priority}
-                scoreFactors={item.score_factors}
-                confidence={item.score_confidence}
-                eventId={item.id}
-                accountId={item.account_id}
-                canWrite={hasWriteAccess(item.account_id)}
-                onChanged={(newPriority, newScore, newFactors) => handlePriorityChange(item.id, newPriority, newScore, newFactors)}
-              />
+              <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: ds.space[1] }}>
+                <TriageScore
+                  score={item.computed_score}
+                  priority={item.computed_priority}
+                  scoreFactors={item.score_factors}
+                  confidence={item.score_confidence}
+                  eventId={item.id}
+                  accountId={item.account_id}
+                  canWrite={hasWriteAccess(item.account_id)}
+                  onChanged={(newPriority, newScore, newFactors) => handlePriorityChange(item.id, newPriority, newScore, newFactors)}
+                />
+                <NotificationsPausedBadge scoreFactors={item.score_factors} size='compact' />
+              </Box>
             ),
           });
         }
@@ -1296,6 +1296,7 @@ const KubernetesEventsTable = ({
           const account = accountById?.get(item.account_id) ?? null;
           const cloudProvider = account?.cloud_provider || resolvedAccountType;
           const namespaceLabel = cloudProvider && cloudProvider !== 'K8s' ? 'svc' : 'ns';
+          const uniqueLabels = item.unique_subject ? uniqueEventSubjectLabels(item.unique_subject, namespaceLabel === 'ns') : null;
           row.push({
             component: (
               <Box
@@ -1308,7 +1309,7 @@ const KubernetesEventsTable = ({
                 }}
               >
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2] }}>
-                  <Text showAutoEllipsis value={item.subject_name} />
+                  <Text showAutoEllipsis value={uniqueLabels ? uniqueLabels.title : item.subject_name} />
                   {item.is_new_issue && (
                     <Tooltip
                       title={`First seen: ${
@@ -1357,6 +1358,9 @@ const KubernetesEventsTable = ({
                 )}
                 {item.subject_owner && <Text value={`workload: ${item.subject_owner}`} secondaryText showAutoEllipsis />}
                 {item.subject_namespace && <Text value={`${namespaceLabel}: ${item.subject_namespace}`} secondaryText showAutoEllipsis />}
+                {uniqueLabels?.affected && (
+                  <Text value={uniqueLabels.affected} secondaryText showAutoEllipsis data-testid='unique-subject-affected' />
+                )}
               </Box>
             ),
           });
@@ -1543,6 +1547,7 @@ const KubernetesEventsTable = ({
         account_id: query.account_id,
         start_date: query.startDate,
         end_date: query.endDate,
+        active_in_range: query.active_in_range,
         aggregation_key: query.aggregation_key,
         aggregation_key_nin: query.aggregation_key_nin,
         subject_namespace: query.subject_namespace,
@@ -1695,8 +1700,11 @@ const KubernetesEventsTable = ({
     if (isK8sFilterVisible) {
       if (selectedNamespace) query.subject_namespace = selectedNamespace;
       if (selectedSubjectType) query.subject_type = selectedSubjectType;
-      if (selectedAggregationKey?.length > 0) query.aggregation_key = selectedAggregationKey.map((f) => f.value || f);
       if (selectedWorkload) query.subject_name = selectedWorkload;
+    }
+
+    if (isEventTypeFilterVisible && selectedAggregationKey?.length > 0) {
+      query.aggregation_key = selectedAggregationKey.map((f) => f.value || f);
     }
 
     if (isCloudFilterVisible) {
@@ -1784,6 +1792,7 @@ const KubernetesEventsTable = ({
     showTrendChart,
     isTroubleshootPage,
     isK8sFilterVisible,
+    isEventTypeFilterVisible,
     isCloudFilterVisible,
     selectedServiceName,
     selectedEventName,
@@ -1955,42 +1964,13 @@ const KubernetesEventsTable = ({
               {!disabledFilters.includes('search_labels') && (
                 // Cloud alerts carry their resource's tags as labels, so this
                 // filter is for every account, not only Kubernetes (#41158).
-                <SearchInput
-                  id='filter-search-labels'
-                  label='Filter by label or tag (key=value)'
-                  value={searchByLabel}
-                  onChange={(next) => {
-                    setSearchByLabel((prev) => {
-                      if (prev.trim() !== '' && next.trim() === '') {
-                        setAppliedSearchByLabel('');
-                        setCurrentPage(0);
-                      }
-                      return next;
-                    });
-                  }}
-                  onEnterPress={() => {
-                    const { invalid } = parseLabelFilter(searchByLabel);
-                    if (invalid.length) {
-                      snackbar.error(`Use key=value, e.g. application-name=Citrix. Could not read: ${invalid.join(', ')}`);
-                    }
-                    setAppliedSearchByLabel(searchByLabel);
-                    setCurrentPage(0);
-                  }}
-                  onClear={() => {
-                    handleClearFilters();
-                  }}
-                />
-              )}
-              {!disabledFilters.includes('search_labels') && (
-                <ResourceTagFilter
+                <LabelFilter
                   idPrefix='filter-events'
                   accountIds={selectedAccountId}
-                  accounts={accounts}
                   startDate={selectedDateRange.startDate}
                   endDate={selectedDateRange.endDate}
                   labelFilter={appliedSearchByLabel}
                   onChange={(text) => {
-                    setSearchByLabel(text);
                     setAppliedSearchByLabel(text);
                     setCurrentPage(0);
                   }}
@@ -2031,19 +2011,19 @@ const KubernetesEventsTable = ({
                       isOptionsLoading={isOptionsLoading.subjectType}
                     />
                   )}
-                  {!disabledFilters.includes('aggregationKey') && (
-                    <FilterDropdown
-                      id='filter-event-type'
-                      label='Event Type'
-                      multiple
-                      options={ensureSelectedInOptions(aggregationKeyFilter, selectedAggregationKey)}
-                      value={selectedAggregationKey}
-                      onSelect={onAggregationKeyFilterChange}
-                      isOptionsLoading={isOptionsLoading.aggregationKey}
-                    />
-                  )}
                 </>
               ) : null}
+              {isEventTypeFilterVisible && !disabledFilters.includes('aggregationKey') && (
+                <FilterDropdown
+                  id='filter-event-type'
+                  label='Event Type'
+                  multiple
+                  options={ensureSelectedInOptions(aggregationKeyFilter, selectedAggregationKey)}
+                  value={selectedAggregationKey}
+                  onSelect={onAggregationKeyFilterChange}
+                  isOptionsLoading={isOptionsLoading.aggregationKey}
+                />
+              )}
 
               {isCloudFilterVisible ? (
                 <>

@@ -74,6 +74,9 @@ type WorkspaceTokenClaims struct {
 	// Grants is set only on execution tokens (audience AudienceWorkspaceExecute):
 	// the authority of the user whose command is running.
 	Grants *security.WorkspaceGrants `json:"grants,omitempty"`
+	// ReadOnly is set on execution tokens of read-only runs
+	// (security.IsReadOnlyRun): the proxy then sends only reads.
+	ReadOnly bool `json:"read_only,omitempty"`
 	// Scm binds the token to one GitHub/GitLab integration for llm-server's
 	// SCM proxy; set only for gh/glab commands.
 	Scm *ScmClaims `json:"scm,omitempty"`
@@ -595,8 +598,10 @@ func (w *workspaceManager) CreateWorkspace(ctx *security.RequestContext, account
 	// Operator-configured extra env (comma-separated KEY=VALUE) — the rollout
 	// knob for code-analysis feature flags. Existing pods keep their env until
 	// replaced; delete workspace pods after changing this to apply it.
-	if config.Config.LlmServerCodeAgentExtraEnv != "" {
-		pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, ParseExtraEnv(config.Config.LlmServerCodeAgentExtraEnv)...)
+	extraEnv := ParseExtraEnv(config.Config.LlmServerCodeAgentExtraEnv)
+	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, extraEnv...)
+	if env, ok := goMemLimitEnv(config.Config.LlmServerWorkspaceResourceLimitMemory, extraEnv); ok {
+		pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, env)
 	}
 
 	if config.Config.LlmServerCodeAgentImagePullSecret != "" {
@@ -770,6 +775,26 @@ func workspaceStorageSizeLimit() (*resource.Quantity, error) {
 		return nil, err
 	}
 	return &limit, nil
+}
+
+// goMemLimitEnv returns GOMEMLIMIT at 90% of the workspace memory limit. Go does
+// not read the cgroup cap, so without it the agent's heap grows until the pod is
+// OOMKilled instead of collecting harder near the limit. A GOMEMLIMIT in the
+// operator's extra env wins, and no memory limit means none is set.
+func goMemLimitEnv(memoryLimit string, extraEnv []corev1.EnvVar) (corev1.EnvVar, bool) {
+	for _, e := range extraEnv {
+		if e.Name == "GOMEMLIMIT" {
+			return corev1.EnvVar{}, false
+		}
+	}
+	if memoryLimit == "" {
+		return corev1.EnvVar{}, false
+	}
+	limit, err := resource.ParseQuantity(memoryLimit)
+	if err != nil || limit.Value() <= 0 {
+		return corev1.EnvVar{}, false
+	}
+	return corev1.EnvVar{Name: "GOMEMLIMIT", Value: strconv.FormatInt(limit.Value()/10*9, 10)}, true
 }
 
 func buildWorkspaceResources() corev1.ResourceRequirements {
@@ -1176,12 +1201,18 @@ func (w *workspaceManager) ExecuteCommand(ctx *security.RequestContext, accountI
 	}
 	logger.Info("workspace: executing command", "command_preview", cmdLog, "account_id", accountId, "conversation_id", conversationId)
 
+	command = scopedCommand(ctx.GetContext(), command)
+
+	reportNbctl := config.Config.LlmServerWorkspaceNbctlEnabled && env[ENV_NB_NBCTL_REPORT] != ""
 	env, err = w.commandEnv(ctx, accountId, conversationId, env)
 	if err != nil {
 		return "", err
 	}
 	token := env[ENV_NB_WORKSPACE_TOKEN]
 	defer func() {
+		if reportNbctl && token != "" {
+			out = appendNbctlReport(ctx, out, token)
+		}
 		out = scrubToken(out, token)
 		if err != nil && token != "" && strings.Contains(err.Error(), token) {
 			err = fmt.Errorf("%s", scrubToken(err.Error(), token))
@@ -1860,6 +1891,7 @@ func (w *workspaceManager) ListFiles(ctx *security.RequestContext, accountId str
 }
 
 func (w *workspaceManager) ReadFile(ctx *security.RequestContext, accountId string, conversationId string, path string) ([]byte, error) {
+	path = scopedPath(ctx.GetContext(), path)
 	ctx.GetLogger().Info("workspace: reading file", "path", path, "account_id", accountId, "conversation_id", conversationId)
 	queryParams := map[string]string{
 		"path": path,
@@ -1872,6 +1904,7 @@ func (w *workspaceManager) ReadFile(ctx *security.RequestContext, accountId stri
 }
 
 func (w *workspaceManager) ReadFileStream(ctx *security.RequestContext, accountId string, conversationId string, path string) (io.ReadCloser, error) {
+	path = scopedPath(ctx.GetContext(), path)
 	ctx.GetLogger().Info("workspace: reading file stream", "path", path, "account_id", accountId, "conversation_id", conversationId)
 	queryParams := map[string]string{
 		"path": path,
@@ -1884,6 +1917,11 @@ func (w *workspaceManager) ReadFileStream(ctx *security.RequestContext, accountI
 }
 
 func (w *workspaceManager) BatchReadFile(ctx *security.RequestContext, accountId string, conversationId string, paths []string) (any, error) {
+	scoped := make([]string, 0, len(paths))
+	for _, p := range paths {
+		scoped = append(scoped, scopedPath(ctx.GetContext(), p))
+	}
+	paths = scoped
 	ctx.GetLogger().Info("workspace: batch reading files", "paths", paths, "account_id", accountId, "conversation_id", conversationId)
 	body := map[string]any{
 		"paths": paths,
@@ -1905,6 +1943,7 @@ func (w *workspaceManager) BatchReadFile(ctx *security.RequestContext, accountId
 }
 
 func (w *workspaceManager) SaveFile(ctx *security.RequestContext, accountId string, conversationId string, path string, content string) error {
+	path = scopedPath(ctx.GetContext(), path)
 	ctx.GetLogger().Info("workspace: saving file", "path", path, "account_id", accountId, "conversation_id", conversationId, "size", len(content))
 	body := map[string]string{
 		"path":    path,

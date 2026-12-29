@@ -243,6 +243,8 @@ class Config:
 
     # Encryption
     nudgebee_encryption_key = os.environ.get("NUDGEBEE_ENCRYPTION_KEY", "")
+    # Optional second key decrypt_value tries during key rotation.
+    nudgebee_encryption_key_previous = os.environ.get("NUDGEBEE_ENCRYPTION_KEY_PREVIOUS", "")
 
     # Embeddings
     embeddings_provider = os.environ.get("EMBEDDINGS_PROVIDER", "ondevice")

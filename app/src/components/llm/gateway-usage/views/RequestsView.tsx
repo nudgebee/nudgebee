@@ -83,7 +83,7 @@ const toValues = (sel: FDOption[] | undefined): string[] => (sel ?? []).map((o) 
 const numCell = { fontSize: 'var(--ds-text-body)', color: 'var(--ds-gray-700)', fontVariantNumeric: 'tabular-nums' } as const;
 
 const H = {
-  time: <HeaderLabel label='Time' info='When the gateway received the request (UTC).' />,
+  time: <HeaderLabel label='Time' info='When the gateway received the request, in your time zone.' />,
   user: <HeaderLabel label='User' info='The user whose request was forwarded through the gateway, and below it the API key it was sent with.' />,
   model: (
     <HeaderLabel

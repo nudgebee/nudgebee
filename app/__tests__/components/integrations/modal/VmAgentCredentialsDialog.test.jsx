@@ -90,6 +90,56 @@ describe('VmAgentCredentialsDialog', () => {
     });
   });
 
+  describe('install sources (#44151: installs that pull from their own registry)', () => {
+    const { useBrandingConfig } = jest.requireMock('@hooks/useTenantBranding');
+    const copiedFor = (label) => {
+      fireEvent.click(screen.getByText(label));
+      return screen.getAllByTestId('copy-btn').at(-1).getAttribute('data-text');
+    };
+
+    afterEach(() => {
+      useBrandingConfig.mockReturnValue({ relayUrl: 'https://relay.example.com', signingPublicKey: '' });
+    });
+
+    it('keeps the public sources when the install sets none', () => {
+      render(<VmAgentCredentialsDialog {...baseProps} />);
+      const script = copiedFor('Linux');
+      expect(script).toContain('curl -fsSL https://registry.nudgebee.com/downloads/forager/latest/install.sh |');
+      expect(script).not.toContain('NB_DOWNLOAD_URL');
+      expect(copiedFor('Docker')).toContain('registry.nudgebee.com/nudgebee-forager:latest');
+      const helm = copiedFor('Helm');
+      expect(helm).toContain('oci://registry.nudgebee.com/nudgebee-forager-chart');
+      expect(helm).not.toContain('image.repository');
+    });
+
+    it('points every command at the configured mirror', () => {
+      useBrandingConfig.mockReturnValue({
+        relayUrl: 'https://relay.example.com',
+        signingPublicKey: '',
+        foragerDownloadUrl: 'https://files.example.com/forager/',
+        foragerImage: 'registry.example.com:5000/nb/forager:0.1.5',
+        foragerChart: 'oci://registry.example.com:5000/nb/charts/forager',
+      });
+      render(<VmAgentCredentialsDialog {...baseProps} />);
+
+      const linux = copiedFor('Linux');
+      expect(linux).toContain('curl -fsSL https://files.example.com/forager/latest/download/install.sh |');
+      expect(linux).toContain('NB_DOWNLOAD_URL=https://files.example.com/forager \\\n  bash');
+      expect(copiedFor('macOS')).toContain("NB_DOWNLOAD_URL='https://files.example.com/forager'");
+      const windows = copiedFor('Windows');
+      expect(windows).toContain("$env:NB_DOWNLOAD_URL='https://files.example.com/forager'");
+      expect(windows).toContain('iwr -useb https://files.example.com/forager/latest/download/install.ps1 | iex');
+      expect(copiedFor('Docker')).toMatch(/registry\.example\.com:5000\/nb\/forager:0\.1\.5$/);
+      expect(copiedFor('Docker Compose')).toContain('image: registry.example.com:5000/nb/forager:0.1.5');
+      const helm = copiedFor('Helm');
+      expect(helm).toContain('oci://registry.example.com:5000/nb/charts/forager');
+      expect(helm).toContain('--set image.repository=registry.example.com:5000/nb/forager');
+      expect(helm).not.toContain('registry.nudgebee.com');
+      // The command shown matches the one copied.
+      expect(screen.getByText('registry.example.com:5000/nb/forager')).toBeInTheDocument();
+    });
+  });
+
   describe('close', () => {
     it('calls onClose when dialog is closed', () => {
       const onClose = jest.fn();

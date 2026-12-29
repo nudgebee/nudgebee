@@ -33,3 +33,20 @@ func TestParseExtraEnv(t *testing.T) {
 		t.Errorf("empty input must yield no envs, got %+v", got)
 	}
 }
+
+func TestGoMemLimitEnv(t *testing.T) {
+	// 90% of the limit, in bytes: 4Gi -> 3865470561.
+	env, ok := goMemLimitEnv("4Gi", nil)
+	if !ok || env.Name != "GOMEMLIMIT" || env.Value != "3865470561" {
+		t.Errorf("4Gi limit: got %+v ok=%v", env, ok)
+	}
+	if _, ok := goMemLimitEnv("", nil); ok {
+		t.Error("no memory limit must set no GOMEMLIMIT")
+	}
+	if _, ok := goMemLimitEnv("not-a-quantity", nil); ok {
+		t.Error("an unparseable limit must set no GOMEMLIMIT")
+	}
+	if _, ok := goMemLimitEnv("4Gi", ParseExtraEnv("FOO=1,GOMEMLIMIT=3000MiB")); ok {
+		t.Error("an operator GOMEMLIMIT in extra env must win")
+	}
+}

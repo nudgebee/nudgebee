@@ -124,6 +124,11 @@ const (
 	SessionIdPrefixEvent    = "event-"
 	SessionIdPrefixIncident = "incident-"
 	SessionIdPrefixEventRCA = "event-rca-"
+	// Alert triage and the alert subject lookup run in the event pipeline before any investigation. Their event-
+	// prefix charges their cost to the investigation budget; they are not investigations, so they are left out of
+	// its conversation count (budget.CostOnlySession).
+	SessionIdPrefixEventTriage  = "event-triage-"
+	SessionIdPrefixEventSubject = "event-subject-"
 	// An alert's conversation past its size is renamed event-archived-<fingerprint>-<unix ms> and the next run
 	// starts a fresh event-<fingerprint> (#44529). The event- prefix keeps its cost under the investigation budget;
 	// it is no longer the alert's conversation (AlertFingerprintOfSession).
@@ -1411,11 +1416,18 @@ func (r *EventAnalysisRepository) SetAccountRCAFormat(ctx *security.RequestConte
 	return err
 }
 
+// IsPipelineSession reports whether session is a triage or subject-lookup call (event-triage-, event-subject-):
+// charged to the investigation budget by its event- prefix, but neither an alert's conversation nor an
+// investigation.
+func IsPipelineSession(session string) bool {
+	return strings.HasPrefix(session, SessionIdPrefixEventTriage) || strings.HasPrefix(session, SessionIdPrefixEventSubject)
+}
+
 // AlertFingerprintOfSession is the alert fingerprint of an alert's conversation, event-<fingerprint>, and
-// whether session is one. An RCA session (event-rca-<fingerprint>) is not, nor is an archived conversation
-// (SessionIdPrefixEventArchived).
+// whether session is one. An RCA session (event-rca-<fingerprint>) is not, nor is a pipeline call
+// (IsPipelineSession) or an archived conversation (SessionIdPrefixEventArchived).
 func AlertFingerprintOfSession(session string) (string, bool) {
-	if strings.HasPrefix(session, SessionIdPrefixEventRCA) || strings.HasPrefix(session, SessionIdPrefixEventArchived) {
+	if strings.HasPrefix(session, SessionIdPrefixEventRCA) || IsPipelineSession(session) || strings.HasPrefix(session, SessionIdPrefixEventArchived) {
 		return "", false
 	}
 	fingerprint, ok := strings.CutPrefix(session, SessionIdPrefixEvent)

@@ -278,8 +278,9 @@ var (
 		"finish_reason: safety",
 		"finishreason: safety",
 	}
-	modelRetiredRe       = regexp.MustCompile(`model\S* \S+ is no longer available`)
-	statusUnauthorizedRe = regexp.MustCompile(`(^|status code: |error |\()401\b`)
+	modelRetiredRe          = regexp.MustCompile(`model\S* \S+ is no longer available`)
+	statusUnauthorizedRe    = regexp.MustCompile(`(^|status code: |error |\()401\b`)
+	statusPaymentRequiredRe = regexp.MustCompile(`(^|status code: |error |\()402\b`)
 )
 
 func containsAny(text string, markers []string) bool {
@@ -309,7 +310,7 @@ func classifyLLMFailure(err error) LLMFailureKind {
 		return LLMFailureContentBlocked
 	case containsAny(text, transientCreditMarkers):
 		return LLMFailureRateLimited
-	case containsAny(text, outOfCreditsMarkers):
+	case containsAny(text, outOfCreditsMarkers) || statusPaymentRequiredRe.MatchString(text):
 		return LLMFailureOutOfCredits
 	case containsAny(text, invalidKeyMarkers) || statusUnauthorizedRe.MatchString(text):
 		return LLMFailureInvalidKey

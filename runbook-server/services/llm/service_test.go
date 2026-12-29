@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"nudgebee/runbook/config"
 	"nudgebee/runbook/services/security"
 	"os"
@@ -293,6 +294,7 @@ func TestProcessRequest_OmitsConfigWhenNoModelOverride(t *testing.T) {
 
 func TestProcessRequest_ForwardsWorkflowTrace(t *testing.T) {
 	var capturedInitialBody map[string]any
+	var capturedHeaders http.Header
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -300,6 +302,7 @@ func TestProcessRequest_ForwardsWorkflowTrace(t *testing.T) {
 		if r.URL.Path == "/v1/completions/chat" {
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &capturedInitialBody)
+			capturedHeaders = r.Header.Clone()
 			_ = json.NewEncoder(w).Encode(llmChatResponse{
 				Data: llmAgentResponse{ConversationId: "c1", SessionId: "wf__wfid__runid", Status: "IN_PROGRESS"},
 			})
@@ -330,12 +333,15 @@ func TestProcessRequest_ForwardsWorkflowTrace(t *testing.T) {
 	reqCtx := security.NewRequestContext(context.Background(), sc, nil, nil, nil)
 
 	req := LLMRequest{
-		Message:     "hi",
-		AccountId:   "acc-1",
-		SessionId:   "wf__wfid__runid",
-		WorkflowId:  "wfid",
-		ExecutionId: "runid",
-		Labels:      map[string]any{"workflow_name": "my_wf", "task_id": "step-1"},
+		Message:        "hi",
+		AccountId:      "acc-1",
+		SessionId:      "wf__wfid__runid",
+		WorkflowId:     "wfid",
+		ExecutionId:    "runid",
+		Bee:            "image_cve_fix",
+		BeeDisplayName: "Image CVE Fix Bee [prod]\n#x",
+		BeeRunId:       "bee-run-1",
+		Labels:         map[string]any{"workflow_name": "my_wf", "task_id": "step-1"},
 	}
 
 	_, err := ProcessRequest(reqCtx, req)
@@ -348,6 +354,15 @@ func TestProcessRequest_ForwardsWorkflowTrace(t *testing.T) {
 	cfg, _ := request["config"].(map[string]any)
 	assert.Equal(t, "wfid", cfg["workflow_id"])
 	assert.Equal(t, "runid", cfg["execution_id"])
+	// The bee goes in headers only, never in the body config a client could also send.
+	assert.NotContains(t, cfg, "bee")
+	assert.NotContains(t, cfg, "bee_display_name")
+	assert.NotContains(t, cfg, "bee_run_id")
+	assert.Equal(t, "image_cve_fix", capturedHeaders.Get(beeHeader))
+	assert.Equal(t, "bee-run-1", capturedHeaders.Get(beeRunIdHeader))
+	name, err := url.QueryUnescape(capturedHeaders.Get(beeDisplayNameHeader))
+	assert.NoError(t, err)
+	assert.Equal(t, "Image CVE Fix Bee [prod]\n#x", name)
 	labels, _ := cfg["labels"].(map[string]any)
 	assert.Equal(t, "my_wf", labels["workflow_name"])
 	assert.Equal(t, "step-1", labels["task_id"])

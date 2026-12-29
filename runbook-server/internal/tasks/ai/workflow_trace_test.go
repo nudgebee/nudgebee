@@ -1,6 +1,9 @@
 package ai
 
 import (
+	"context"
+	"errors"
+	"log/slog"
 	"nudgebee/runbook/internal/tasks/testutils"
 	"nudgebee/runbook/internal/tasks/types"
 	"nudgebee/runbook/services/llm"
@@ -127,6 +130,60 @@ func TestApplyWorkflowTrace_SessionScope(t *testing.T) {
 	t.Run("caller-supplied session id is preserved", func(t *testing.T) {
 		req := applyWorkflowTrace(taskCtx, sessionScopeWorkflow, llm.LLMRequest{SessionId: "custom"})
 		assert.Equal(t, "custom", req.SessionId)
+	})
+}
+
+func TestApplyWorkflowTrace_BeeOrigin(t *testing.T) {
+	prev := beeOrigin
+	t.Cleanup(func() { beeOrigin = prev })
+	taskCtx := &testutils.MockTaskContext{Ctx: context.Background(), Tenant: "t", WfID: "wfid", WorkflowRunId: "runid"}
+
+	t.Run("a run a bee asked for names the bee and its run", func(t *testing.T) {
+		var got [3]string
+		RegisterBeeOrigin(func(_ context.Context, tenantID, workflowID, executionID string) (BeeOrigin, error) {
+			got = [3]string{tenantID, workflowID, executionID}
+			return BeeOrigin{Bee: "image_cve_fix", DisplayName: "Image CVE Fix Bee", RunID: "bee-run-1"}, nil
+		})
+		req := applyWorkflowTrace(taskCtx, sessionScopeExecution, llm.LLMRequest{})
+		assert.Equal(t, [3]string{"t", "wfid", "runid"}, got)
+		assert.Equal(t, "image_cve_fix", req.Bee)
+		assert.Equal(t, "Image CVE Fix Bee", req.BeeDisplayName)
+		assert.Equal(t, "bee-run-1", req.BeeRunId)
+	})
+
+	t.Run("a run no bee asked for names none", func(t *testing.T) {
+		RegisterBeeOrigin(func(context.Context, string, string, string) (BeeOrigin, error) { return BeeOrigin{}, nil })
+		req := applyWorkflowTrace(taskCtx, sessionScopeExecution, llm.LLMRequest{})
+		assert.Empty(t, req.Bee)
+		assert.Empty(t, req.BeeRunId)
+	})
+
+	t.Run("a caller that names the bee keeps it", func(t *testing.T) {
+		RegisterBeeOrigin(func(context.Context, string, string, string) (BeeOrigin, error) {
+			t.Fatal("not asked when the caller named the bee run")
+			return BeeOrigin{}, nil
+		})
+		req := applyWorkflowTrace(taskCtx, sessionScopeExecution, llm.LLMRequest{Bee: "b", BeeRunId: "own"})
+		assert.Equal(t, "own", req.BeeRunId)
+	})
+
+	t.Run("a failed lookup leaves the request without a bee", func(t *testing.T) {
+		RegisterBeeOrigin(func(context.Context, string, string, string) (BeeOrigin, error) {
+			return BeeOrigin{}, errors.New("db down")
+		})
+		ctx := &testutils.MockTaskContext{Ctx: context.Background(), Tenant: "t", WfID: "wfid", WorkflowRunId: "runid", Logger: slog.Default()}
+		req := applyWorkflowTrace(ctx, sessionScopeExecution, llm.LLMRequest{})
+		assert.Empty(t, req.BeeRunId)
+		assert.Equal(t, "wfid", req.WorkflowId)
+	})
+
+	t.Run("a run outside a workflow is not looked up", func(t *testing.T) {
+		RegisterBeeOrigin(func(context.Context, string, string, string) (BeeOrigin, error) {
+			t.Fatal("not asked without a workflow run")
+			return BeeOrigin{}, nil
+		})
+		req := applyWorkflowTrace(&testutils.MockTaskContext{}, sessionScopeExecution, llm.LLMRequest{})
+		assert.Empty(t, req.BeeRunId)
 	})
 }
 

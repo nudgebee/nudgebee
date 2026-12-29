@@ -70,6 +70,8 @@ if (typeof window !== 'undefined') {
 global.fetch = jest.fn(() =>
   Promise.resolve({
     json: () => Promise.resolve({}),
+    text: () => Promise.resolve('{}'),
+    headers: { get: () => null },
     ok: true,
     status: 200,
   })

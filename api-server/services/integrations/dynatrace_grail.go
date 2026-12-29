@@ -149,19 +149,22 @@ func grailBaseURL(baseURL string) string {
 // ExecuteDQLQuery executes a Dynatrace Grail DQL query using the async
 // execute → poll pattern and returns the full result (Records + Metadata).
 // Metadata is populated for timeseries queries and nil otherwise.
-func ExecuteDQLQuery(baseURL, bearerToken, query string) (*GrailResult, error) {
-	headers := map[string]string{
-		"Authorization": "Bearer " + bearerToken,
-		"Content-Type":  "application/json",
-		"Accept":        "application/json",
+func ExecuteDQLQuery(cfg DynatraceConfig, query string) (*GrailResult, error) {
+	clientOpts, err := cfg.HTTPOptions()
+	if err != nil {
+		return nil, fmt.Errorf("DQL execute request failed: %w", err)
 	}
+	headers := cfg.Headers(map[string]string{
+		"Content-Type": "application/json",
+		"Accept":       "application/json",
+	})
 
-	base := grailBaseURL(baseURL)
+	base := grailBaseURL(cfg.BaseURL)
 	executeURL := strings.TrimRight(base, "/") + "/platform/storage/query/v1/query:execute"
-	res, err := common.HttpPost(executeURL,
+	res, err := common.HttpPost(executeURL, append([]common.HttpOption{
 		common.HttpWithHeaders(headers),
 		common.HttpWithJsonBody(grailExecuteRequest{Query: query}),
-	)
+	}, clientOpts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("DQL execute request failed: %w", err)
 	}
@@ -190,17 +193,14 @@ func ExecuteDQLQuery(baseURL, bearerToken, query string) (*GrailResult, error) {
 	}
 
 	// RUNNING — poll until complete.
-	pollHeaders := map[string]string{
-		"Authorization": "Bearer " + bearerToken,
-		"Accept":        "application/json",
-	}
+	pollHeaders := cfg.Headers(map[string]string{"Accept": "application/json"})
 	pollBase := strings.TrimRight(base, "/") + "/platform/storage/query/v1/query:poll"
 
 	for attempt := 0; attempt < grailMaxPollAttempts; attempt++ {
 		time.Sleep(grailPollInterval)
 
 		pollURL := pollBase + "?request-token=" + url.QueryEscape(execResp.RequestToken)
-		res, err := common.HttpGet(pollURL, common.HttpWithHeaders(pollHeaders))
+		res, err := common.HttpGet(pollURL, append([]common.HttpOption{common.HttpWithHeaders(pollHeaders)}, clientOpts...)...)
 		if err != nil {
 			return nil, fmt.Errorf("DQL poll request failed: %w", err)
 		}

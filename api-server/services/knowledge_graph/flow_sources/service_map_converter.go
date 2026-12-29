@@ -570,6 +570,21 @@ func matchServiceToNode(
 	cloudAccountID string,
 	logger *slog.Logger,
 ) (*core.DbNode, error) {
+	return matchServiceToNodeWith(nodeMatcher, name, kind, namespace, labels, cloudAccountID, false, logger)
+}
+
+// matchServiceToNodeWith is matchServiceToNode with rejectAmbiguous set on
+// its name-only strategies (2, 4, 5), for callers with no namespace to offer
+// (Datadog APM, New Relic service names): a name found in two or more known
+// namespaces matches none of them.
+func matchServiceToNodeWith(
+	nodeMatcher *NodeMatcher,
+	name, kind, namespace string,
+	labels map[string]string,
+	cloudAccountID string,
+	rejectAmbiguous bool,
+	logger *slog.Logger,
+) (*core.DbNode, error) {
 	if nodeMatcher == nil {
 		return nil, fmt.Errorf("node matcher not initialized")
 	}
@@ -609,11 +624,14 @@ func matchServiceToNode(
 		}
 	}
 
-	// Strategy 2: Exact match by name and kind (same account)
+	// Strategy 2: Exact match by name and kind (same account). The observed
+	// namespace keeps a same-named node in another namespace from answering.
 	if name != "" {
 		result, err := nodeMatcher.FindNode(MatchCriteria{
-			AccountID: cloudAccountID,
-			NodeType:  nodeType,
+			AccountID:         cloudAccountID,
+			NodeType:          nodeType,
+			ObservedNamespace: namespace,
+			RejectAmbiguous:   rejectAmbiguous,
 			PropertyMatches: []PropertyMatch{
 				{
 					PropertyPath:  "name",
@@ -668,7 +686,10 @@ func matchServiceToNode(
 	// Strategy 4: Exact match by name (any account)
 	if name != "" {
 		result, err := nodeMatcher.FindNode(MatchCriteria{
-			NodeType: nodeType,
+			NodeType:           nodeType,
+			ObservedNamespace:  namespace,
+			ObservingAccountID: cloudAccountID,
+			RejectAmbiguous:    rejectAmbiguous,
 			PropertyMatches: []PropertyMatch{
 				{
 					PropertyPath:  "name",
@@ -693,6 +714,9 @@ func matchServiceToNode(
 	if labels != nil {
 		if serviceName, ok := labels["service"]; ok && serviceName != "" {
 			result, err := nodeMatcher.FindNode(MatchCriteria{
+				ObservedNamespace:  namespace,
+				ObservingAccountID: cloudAccountID,
+				RejectAmbiguous:    rejectAmbiguous,
 				PropertyMatches: []PropertyMatch{
 					{
 						PropertyPath:  "service_name",

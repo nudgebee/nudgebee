@@ -708,11 +708,11 @@ func insertTriageRule(ctx context.Context, db *sqlx.DB, r *TriageRule) error {
 			enabled, effective_from, effective_until,
 			name, description, reason,
 			created_by, created_at, updated_at,
-			apply_to_existing
+			apply_to_existing, schedule
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
 			$13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-			$27
+			$27, $28::jsonb
 		)
 	`
 
@@ -724,7 +724,7 @@ func insertTriageRule(ctx context.Context, db *sqlx.DB, r *TriageRule) error {
 		r.Enabled, r.EffectiveFrom, r.EffectiveUntil,
 		r.Name, r.Description, r.Reason,
 		r.CreatedBy, r.CreatedAt, r.UpdatedAt,
-		r.ApplyToExisting,
+		r.ApplyToExisting, r.Schedule,
 	)
 
 	return err

@@ -51,6 +51,11 @@ type NBQueryConfig struct {
 	WorkflowId         string         `json:"workflow_id,omitempty"`
 	ExecutionId        string         `json:"execution_id,omitempty"`
 	WorkflowDefinition map[string]any `json:"workflow_definition,omitempty"`
+	// The Worker Bee whose run asked (its agent, or one of its automations), sent by runbook-server. A pull
+	// request the code agent opens names the bee and links to that run.
+	Bee            string `json:"bee,omitempty"`
+	BeeDisplayName string `json:"bee_display_name,omitempty"`
+	BeeRunId       string `json:"bee_run_id,omitempty"`
 
 	// Cluster the user is viewing when opening an automation-builder chat -> builder defaults to it (#30162).
 	CurrentCluster   string `json:"current_cluster,omitempty"`    // display name
@@ -118,6 +123,10 @@ type NBQueryConfig struct {
 	// -> stage recovery stays in one run, history skips it. Never inherited by the next turn.
 	InvestigationRunId string `json:"investigation_run_id,omitempty"`
 
+	// PreviousConversationId: the alert's conversation this run archived before it started in a fresh one (#44529),
+	// on the run's stage turns so the app links the earlier investigations from the note. Never inherited.
+	PreviousConversationId string `json:"previous_conversation_id,omitempty"`
+
 	// Memory overrides the server-wide memory settings for this request.
 	Memory *MemoryOverrides `json:"memory,omitempty"`
 
@@ -150,11 +159,11 @@ type ToolConfirmationRef struct {
 func (q NBQueryConfig) IsEmpty() bool {
 	return q.EventId == "" && q.RecommendationId == "" && len(q.KnowledgeHints) == 0 && q.Namespace == "" &&
 		q.Workload == "" && q.GitRepo == "" && q.AccountId == "" &&
-		q.WorkflowId == "" && q.ExecutionId == "" && len(q.WorkflowDefinition) == 0 && len(q.Labels) == 0 &&
+		q.WorkflowId == "" && q.ExecutionId == "" && len(q.WorkflowDefinition) == 0 && q.Bee == "" && q.BeeDisplayName == "" && q.BeeRunId == "" && len(q.Labels) == 0 &&
 		q.CurrentCluster == "" && q.CurrentClusterId == "" && q.K8sOrchestratorMode == "" && q.InvestigationDepth == "" &&
 		q.LlmProvider == "" && q.LlmModelName == "" && len(q.LlmTierModels) == 0 && q.LlmConfigSource == "" && !q.LlmConfigReset && len(q.ToolConfigs) == 0 && q.DelegatedTarget == nil &&
 		len(q.ClientTools) == 0 && q.Capabilities.IsEmpty() && len(q.ToolConfirmations) == 0 && len(q.ToolConfirmationRefs) == 0 &&
-		len(q.ToolConfigMetadata) == 0 && q.LogProviderOverride == "" && !q.SkipConversationHistory && !q.ReadOnlyRun && !q.StrictReadOnly && q.RemediationPlanTurn == "" && q.SystemNote == "" && q.InvestigationRunId == "" &&
+		len(q.ToolConfigMetadata) == 0 && q.LogProviderOverride == "" && !q.SkipConversationHistory && !q.ReadOnlyRun && !q.StrictReadOnly && q.RemediationPlanTurn == "" && q.SystemNote == "" && q.InvestigationRunId == "" && q.PreviousConversationId == "" &&
 		len(q.DiscoveredTools) == 0 && q.Memory.IsEmpty()
 }
 
@@ -256,6 +265,10 @@ func (q *NBQueryConfig) MergeFrom(src NBQueryConfig) {
 	}
 	if q.WorkflowDefinition == nil {
 		q.WorkflowDefinition = src.WorkflowDefinition
+	}
+	// The bee is carried as one: a request that names its own bee run keeps its own bee.
+	if q.Bee == "" && q.BeeDisplayName == "" && q.BeeRunId == "" {
+		q.Bee, q.BeeDisplayName, q.BeeRunId = src.Bee, src.BeeDisplayName, src.BeeRunId
 	}
 	if q.CurrentCluster == "" {
 		q.CurrentCluster = src.CurrentCluster
@@ -416,9 +429,10 @@ var userConversationSources = map[string]struct{}{
 }
 
 // HasLiveUser reports whether someone waits on this call; false for event analysis, automations, etc.
+// A sub-agent's request carries no source, so there the flag recorded with the original question decides.
 func (c NbToolContext) HasLiveUser() bool {
 	_, ok := userConversationSources[c.Source]
-	return ok
+	return ok || (c.Source == "" && c.OriginalQueryFromUser)
 }
 
 func NewNbToolContext(ctx *security.RequestContext, tool NBTool, accountId string, userId string, conversationId string, messageId string, agenId string, query string, history []llms.MessageContent, queryContext string, queryConfig NBQueryConfig, toolCallId string, source ...string) NbToolContext {
@@ -435,11 +449,21 @@ func NewNbToolContext(ctx *security.RequestContext, tool NBTool, accountId strin
 		}
 	}
 
+	targetAccountID := accountId
+	if target := queryConfig.DelegatedTarget; target != nil && target.AccountID != "" {
+		targetAccountID = target.AccountID
+	}
+
 	var toolConfig ToolConfig
 	if tool != nil {
 		configs, err := ListToolConfigs(ctx, accountId, tool)
 		if err != nil {
 			ctx.GetLogger().Error("tools: unable to build context", "erorr", err)
+		}
+		// A bee's run uses only an entry it may use; with none, the call is
+		// left without a config and refused.
+		if configs, err = UsableToolConfigs(ctx, targetAccountID, tool, configs); err != nil {
+			ctx.GetLogger().Error("tools: unable to build context", "error", err)
 		}
 		if len(configs) == 1 && toolConfigs[tool.Name()] == "" {
 			toolConfig = configs[0]
@@ -452,11 +476,6 @@ func NewNbToolContext(ctx *security.RequestContext, tool NBTool, accountId strin
 				}
 			}
 		}
-	}
-
-	targetAccountID := accountId
-	if target := queryConfig.DelegatedTarget; target != nil && target.AccountID != "" {
-		targetAccountID = target.AccountID
 	}
 
 	toolContext := NbToolContext{

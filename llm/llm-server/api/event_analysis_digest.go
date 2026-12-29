@@ -165,6 +165,10 @@ var errClassHasNoText = errors.New("class has no analysis text")
 // reuse would need the stored findings to be revalidated against the week's
 // current analyses, which is not worth the complexity at ~$0.02 a run.
 func generateDigestForPeriod(ctx *security.RequestContext, p events.DigestPeriod, source string) error {
+	// The digest's calls have no conversation; this charges them to the tenant's incident budget. They are not
+	// held back when that budget is reached: a weekly digest costs cents and should still go out.
+	ctx = llmruntime.WithUsageLink(ctx, llmruntime.UsageLink{TenantID: p.TenantID,
+		SessionID: events.SessionIdPrefixIncident + "digest-" + p.TenantID + "-" + p.PeriodStart.UTC().Format("2006-01-02")})
 	metrics, err := events.GetDigestMetrics(ctx, p)
 	if err != nil {
 		return storeDigestFailure(ctx, p, fmt.Errorf("metrics: %w", err), source)

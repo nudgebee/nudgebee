@@ -22,6 +22,11 @@ const FeatureAIWorkflowTools = "AI_WORKFLOW_TOOLS"
 // tenant-wide row counts. Registered by the V1079 migration.
 const FeatureAIWorkflowDryRun = "AI_WORKFLOW_DRY_RUN"
 
+// FeatureApprovalSkip lets an account admin mark an approval step to run
+// without asking (#44556), and lets a marked step answer itself. Per account;
+// off means every approval step asks. Registered by the V1146 migration.
+const FeatureApprovalSkip = "AUTOMATION_STEP_RUNS_WITHOUT_APPROVAL"
+
 // IsFeatureEnabledForAccount reports whether `feature` is enabled for an
 // account, falling back to its tenant.
 //

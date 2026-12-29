@@ -67,7 +67,7 @@ describe('a threshold about an account', () => {
   it('says whose number crossed which line, on hover', async () => {
     mount([{ value: 5, color: 'red', op: 'lte', applies_to: 'every' }]);
     fireEvent.mouseOver(screen.getByTestId('panel-threshold-p1'));
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('prod-us is at 0.00, at or below the 5 threshold.');
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('prod-us is at 0, at or below the 5 threshold.');
   });
 
   it('fires a step naming one account only on that account', () => {
@@ -98,6 +98,6 @@ describe('a threshold about an account', () => {
     expect(screen.getByTestId('panel-threshold-p1')).toHaveTextContent('prod-us < 5');
     fireEvent.mouseOver(screen.getByTestId('panel-threshold-p1'));
     const tip = await screen.findByRole('tooltip');
-    expect(tip.textContent).toMatch(/prod-us is at 0\.00, below the 5 threshold\..*100 is at or above the 90 threshold\./);
+    expect(tip.textContent).toMatch(/prod-us is at 0, below the 5 threshold\..*100 is at or above the 90 threshold\./);
   });
 });

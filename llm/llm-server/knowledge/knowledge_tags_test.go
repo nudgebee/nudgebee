@@ -156,7 +156,7 @@ func TestKnowledgeMappedCandidatesIncludeTagsWithoutFilteringUntagged(t *testing
 	common.ResetDatabaseManager(common.Metastore)
 	t.Cleanup(func() { common.ResetDatabaseManager(common.Metastore) })
 	mock.ExpectQuery(`SELECT DISTINCT ON.*array_to_string\(kb.context_tags, ' '\).*kb.status = 'active'.*kb.enabled`).WithArgs("account", sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "description"}).AddRow("tagged", "runbook", "memory investigation payments").AddRow("untagged", "database", "database recovery"))
-	candidates, err := ListActiveAgentSkillCandidates(security.NewRequestContextForSuperAdmin(), "account", []string{"logs"})
+	candidates, err := ListActiveAgentSkillCandidates(security.NewRequestContextForSuperAdmin(), "account", []string{"logs"}, "ai_kbs")
 	require.NoError(t, err)
 	require.Len(t, candidates, 2)
 	require.Equal(t, []string{"tagged"}, SelectRelevantSkills("payments", candidates, 1))

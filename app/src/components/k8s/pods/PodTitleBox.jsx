@@ -8,6 +8,7 @@ import KubernetesPodDebugger from '@components/k8s/details/KubernetesPodDebugger
 import PropTypes from 'prop-types';
 import TerminalIcon from '@assets/terminal.svg';
 import SafeIcon from '@shared/icons/SafeIcon';
+import { parseDateValue } from '@shared/format/Datetime';
 
 const PodTitleBox = ({ rightComponent, marginBottom = ds.space[4], pod = {} }) => {
   const _navigate = useRouter();
@@ -98,7 +99,7 @@ const PodTitleBox = ({ rightComponent, marginBottom = ds.space[4], pod = {} }) =
             </Box>
             <Box component='span' sx={{ color: ds.brand[500] }}>
               {podData?.last_seen
-                ? new Date(podData.last_seen).toLocaleString('en-GB', {
+                ? parseDateValue(podData.last_seen).toLocaleString('en-GB', {
                     hour: '2-digit',
                     minute: '2-digit',
                     second: '2-digit',

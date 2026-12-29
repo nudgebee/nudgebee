@@ -3443,18 +3443,13 @@ func isQuotaError(err error) bool {
 		strings.Contains(errMsg, "resource exhausted")
 }
 
-// isOutOfCreditError matches provider billing exhaustion (Anthropic, OpenAI, OpenRouter wording).
+// isOutOfCreditError matches provider billing exhaustion, including OpenRouter's in-flight credit reservation.
 func isOutOfCreditError(err error) bool {
 	if err == nil {
 		return false
 	}
-	errMsg := strings.ToLower(safeError(err))
-	for _, p := range []string{"credit balance is too low", "no credits remaining", "more credits", "available credits", "insufficient_quota"} {
-		if strings.Contains(errMsg, p) {
-			return true
-		}
-	}
-	return false
+	return classifyLLMFailure(err) == LLMFailureOutOfCredits ||
+		containsAny(strings.ToLower(safeError(err)), transientCreditMarkers)
 }
 
 // isTransientError checks if the error is temporary and might succeed on retry
@@ -4289,6 +4284,7 @@ func queryLLMIntegrations(ctx *security.RequestContext, dbManager *common.Databa
 		if isEncrypted.Valid && isEncrypted.Bool && plain != "" {
 			decrypted, decErr := common.Decrypt(plain)
 			if decErr != nil {
+				common.MetricsDecryptFailed("integration_config_values")
 				slog.Warn("LLM integration config: failed to decrypt encrypted field; skipping row",
 					"error", decErr, "scope", logId, "integrationId", id, "key", key.String)
 				continue
@@ -4470,6 +4466,7 @@ func execLLMIntegrationConfigQuery(ctx *security.RequestContext, dbManager *comm
 		if isEncrypted.Valid && isEncrypted.Bool && plain != "" {
 			decrypted, decErr := common.Decrypt(plain)
 			if decErr != nil {
+				common.MetricsDecryptFailed("integration_config_values")
 				slog.Warn("LLM integration config: failed to decrypt encrypted field; skipping row",
 					"error", decErr, "id", logId, "integrationId", id, "key", name.String)
 				continue

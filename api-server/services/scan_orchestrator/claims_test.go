@@ -2,6 +2,7 @@ package scan_orchestrator
 
 import (
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"testing"
@@ -27,7 +28,7 @@ func stubClaims(t *testing.T, claim func(scanner string) (heldClaim, error)) (st
 	var mu sync.Mutex
 	out := []string{}
 	claimScanFn = func(_ ScanAccount, scanner string) (heldClaim, error) { return claim(scanner) }
-	stampScanFailureFn = func(_ *security.RequestContext, _ ScanAccount, scanner string) {
+	stampScanFailureFn = func(_ *security.RequestContext, _ ScanAccount, scanner string, _ error) {
 		mu.Lock()
 		out = append(out, scanner)
 		mu.Unlock()
@@ -89,6 +90,53 @@ func TestWithScanClaimGivesUpAfterRepeatedUnfinishedRuns(t *testing.T) {
 	}
 	if c.released != 1 {
 		t.Fatalf("released %d times, want 1 so the next run starts with a fresh count", c.released)
+	}
+}
+
+// A scanner given up on after repeated unfinished runs says so on Agent Details.
+func TestWithScanClaimAbandonedStampsItsReason(t *testing.T) {
+	c := &fakeClaim{attempts: maxClaimAttempts + 1, held: true}
+	stubClaims(t, func(string) (heldClaim, error) { return c, nil })
+	var reasons []string
+	stampScanFailureFn = func(_ *security.RequestContext, _ ScanAccount, _ string, cause error) {
+		reasons = append(reasons, failureReason(cause))
+	}
+	_ = withScanClaim(persistTestCtx(), claimTestAccount, "popeye_scan", func(heldClaim) error { return nil })
+	if len(reasons) != 1 || reasons[0] != reasonAbandoned {
+		t.Fatalf("stamped reasons %v, want [%q]", reasons, reasonAbandoned)
+	}
+}
+
+// Both direct-API routes (heartbeat and the recommendation cron) stamp a failed
+// scan FAILED with its reason, and leave alone a scan that never ran or that
+// withScanClaim already stamped.
+func TestRecordDirectAPIScanResult(t *testing.T) {
+	fetchErr := withReason(reasonResourcesNotRead, fmt.Errorf("certificate_scanner: fetch: %w", errors.New("relay: agent not connected")))
+	abandoned := withReason(reasonAbandoned, fmt.Errorf("%w: certificate_scanner abandoned after 3 unfinished runs", errScanNotStarted))
+	cases := []struct {
+		name string
+		err  error
+		want []string // reasons stamped
+	}{
+		{"succeeded", nil, nil},
+		{"running elsewhere", ErrScanInProgress, nil},
+		{"claim failed", fmt.Errorf("%w: db down", errScanNotStarted), nil},
+		{"abandoned, already stamped", abandoned, nil},
+		{"fetch failed", fetchErr, []string{reasonResourcesNotRead}},
+		{"untagged failure", errors.New("certificate_scanner: upsert: connection refused"), []string{reasonUnclassified}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stubClaims(t, func(string) (heldClaim, error) { return nil, nil })
+			var reasons []string
+			stampScanFailureFn = func(_ *security.RequestContext, _ ScanAccount, _ string, cause error) {
+				reasons = append(reasons, failureReason(cause))
+			}
+			recordDirectAPIScanResult(persistTestCtx(), claimTestAccount, "certificate_scanner", tc.err, persistTestCtx().GetLogger())
+			if fmt.Sprint(reasons) != fmt.Sprint(tc.want) {
+				t.Fatalf("stamped %v, want %v", reasons, tc.want)
+			}
+		})
 	}
 }
 

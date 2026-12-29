@@ -32,6 +32,11 @@ func TestThinkingCapabilityFor_ProductionModels(t *testing.T) {
 		// gemini-3-pro documents ONLY low and high. A "medium is a safe middle"
 		// assumption 400s here.
 		{"gemini-3-pro-preview", thinkingGeminiLevel, levelsLowHigh},
+		// Gemini 4: low/medium/high on every model, "minimal" rejected.
+		{"gemini-4-carbon", thinkingGeminiLevel, levelsNoMinimal},
+		{"gemini-4-argon", thinkingGeminiLevel, levelsNoMinimal},
+		{"gemini-4-neon", thinkingGeminiLevel, levelsNoMinimal},
+		{"gemini-4-hydrogen", thinkingGeminiLevel, levelsNoMinimal},
 		// gemini < 3: deliberately uncontrolled.
 		{"gemini-2.5-flash", thinkingUnsupported, nil},
 		{"gemini-2.5-flash-lite", thinkingUnsupported, nil},

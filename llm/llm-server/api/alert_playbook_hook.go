@@ -35,6 +35,7 @@ var goPlaybookChatFold = func(work func()) { go work() }
 func queueChatPlaybookFold(ctx *security.RequestContext, request core.NBAgentRequest) {
 	session := request.SessionId
 	if !strings.HasPrefix(session, events.SessionIdPrefixEvent) || strings.HasPrefix(session, events.SessionIdPrefixEventRCA) ||
+		events.IsPipelineSession(session) ||
 		request.MessageId == "" || request.AccountId == "" {
 		return
 	}
@@ -88,9 +89,6 @@ func enqueueChatPlaybookFold(ctx *security.RequestContext, request core.NBAgentR
 	}
 	namespace, workload := resolveEventWorkload(ctx, eventData, eventParsedLabels(eventData))
 	workloadKey := playbookWorkloadKey(eventData, namespace, workload)
-	if playbookWorkloadExcluded(workloadKey) {
-		return
-	}
 	dbManager, err := common.GetDatabaseManager(common.Metastore)
 	if err != nil {
 		return

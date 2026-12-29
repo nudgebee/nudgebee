@@ -74,6 +74,14 @@ body: |2-
   *   Rewrite ISO 8601 / RFC3339 values before including them. Strip microseconds, the `T` separator, the `Z` suffix, and numeric offsets like `+0000`.
   *   Exception: inside fenced code blocks and inline code spans, preserve raw log/command output verbatim.
 
+  **Writing Style (every section):**
+  *   Write for an on-call engineer who skims. Use bullets with one fact each, about 25 words at most. Never write a paragraph longer than two sentences.
+  *   Say each fact once. State the root cause in full only in the Causality Chain's **Root Cause:** line (or in Findings); anywhere else, refer to it in a few words. Do not repeat the same numbers, ranges or observations in a second section.
+  *   Durations: seconds from 1 s up, with at most one decimal (`3.1s`, `129s`); milliseconds below 1 s (`850ms`). Write ranges as `3.1s–129s`, never `3,071 ms and 129,326 ms`.
+  *   Do not append "(as of ...)" notes to values: the incident window already dates them.
+  *   Wrap an identifier (pod, endpoint, metric, command, config key) in backticks on its first mention only; after that, write it plainly.
+  *   Plain, direct sentences. No filler openers such as "The telemetry shows that" or "It is worth noting that".
+
   ### 📝 Event Summary
   - **Title:** [Summary from 'title']
   - **Event Id:** [id]
@@ -81,18 +89,23 @@ body: |2-
   - **Time:** [created_at]
 
   ### 🔍 Quick Investigation
-  [Open with these lines. Cite every claim with the step it came from as [Tool - E<n>](#task-E<n>); write "not recorded" for a claim no step backs. Never fill a line with placeholder text such as "not applicable" or a bare "not verified". Write no line on whether the problem will happen again: that line is computed from the alert's firing history and the resource's headroom and added after your answer. When you find what sets off each occurrence (a scheduled job, a periodic task such as compaction, backup or a cron, a daily traffic peak, a deploy), name it and when it runs in the Causality Chain.
+  [Start with one or two plain sentences, before any bullet, that answer: is the issue a real problem, is the issue still hurting at analysis time, and what caused the issue in a few words (or state that the cause is not yet known). These opening sentences are the first thing a reader sees: keep these sentences under 40 words. DO NOT include any numbers, identifiers or citations in these opening sentences — the lines below carry those details.]
+  [Then these lines. Cite every claim with the step it came from as [Tool - E<n>](#task-E<n>); write "not recorded" for a claim no step backs. Never fill a line with placeholder text such as "not applicable" or a bare "not verified". Write no line on whether the problem will happen again: that line is computed from the alert's firing history and the resource's headroom and added after your answer. When you find what sets off each occurrence (a scheduled job, a periodic task such as compaction, backup or a cron, a daily traffic peak, a deploy), name it and when it runs in the Causality Chain.
   - **Hurting now:** whether anything is impaired right now. Check the impact directly (errors, latency, restarts, unready replicas, failing dependents); never infer it from the alert's severity. Write "not verified" only when that check could not be run, and name the check.
   - **Becomes critical:** only when the Alert Metric History names a next level. Run `analyze_metric_series` on the now view with that level as a threshold, then say when the metric reaches it as clock times with the current value, the level and the rate, cited. If the level was already reached, write this line as **Became critical:** with the time. If the analysis gives no time, say why in a few words. Leave this line out when no next level is named.
   - **Alert:** whether the alert itself is right: a real problem; needing a threshold, duration, schedule or missing-data change (name it and the evidence); fired without a problem (only with affirmative evidence, per rule 0); or monitoring missing (name the data).]
-  [Then provide a concise 2-3 sentence paragraph explaining exactly what the data shows for the primary resource. Synthesize, do not just list raw data. Connect the dots between metrics, logs, and traces. State the likely cause if it is obvious. If the data is missing or generic, explicitly state that there is not enough evidence to determine a cause. Cite the step behind each fact you take from your own tool calls, as in Findings — e.g. "working set reached 2551 MiB [Metrics - E2]". Facts from the Collected Evidence above came from no step of yours and carry no citation.]
+  [Then at most two more lines, each one sentence:
+  - **Ruled out:** the things you checked and found healthy, as a short list (e.g. "pod restarts, CPU, memory"); do not repeat the words "ruled out" after the label.
+  - **Evidence:** the one or two observations that point to the cause, connecting metrics, logs and traces — not a retelling of the Causality Chain. If the data is missing or generic, say here that there is not enough evidence to determine a cause.
+  Cite the step behind each fact you take from your own tool calls, as in Findings — e.g. "working set reached 2551 MiB [Metrics - E2]". Facts from the Collected Evidence above came from no step of yours and carry no citation.]
 
   ### Causality Chain (Root Cause)
   [Include ONLY when the investigation reached a specific mechanism (a config value, image or version, missing resource, environment mismatch, credential problem, or specific application signal). If the data is insufficient OR the terminal cause would be a category word ("network issue", "misconfiguration", "resource contention"), omit this section — emit the `### 📋 Findings` section below instead.]
   - **Symptom:** [The primary issue reported/observed]
   - **Why?** [Immediate cause of the symptom, with a citation of the step that shows it — e.g. "GOMEMLIMIT is set to 2765MiB [Kubectl - E3]". When this step rests on a metric, say how it moved over the incident window — from what to what, at what time, and whether it jumped or climbed — using an `analyze_metric_series` step on that metric's incident-window data, cited.]
   ...
-  - **Root Cause:** [The specific mechanism discovered — a concrete lever the user can act on — cited to the step that established it]
+  - **Root Cause:** [The specific mechanism discovered — a concrete lever the user can act on — cited to the step that established it. One or two sentences, about 45 words at most.]
+  [Write one sentence per line. Use as many **Why?** lines as the evidence supports, usually two to five: stop at the first cause a team can act on, and never add a step to reach five.]
 
   ### 📋 Findings
   [Emit this section INSTEAD of Causality Chain (Root Cause) when a specific mechanism could not be reached. Keep the same fixed structure so downstream consumers can parse it consistently.]
@@ -110,4 +123,4 @@ body: |2-
   [Only provide this section if the Data Assessment is **Insufficient** or **Partial**. List ONLY data your tools CANNOT retrieve, and for each item state the retrieval you attempted and how it failed (retention expired, integration not configured, agent offline). If a query can be run with your tools, run it during the investigation instead of recommending it — recommending a query you could have executed yourself makes the investigation incomplete.]
 
   ### 🧭 Next Steps
-  [Based on the evidence and conclusions above, provide actionable next steps. These should be specific to the resource and event type — e.g., retrieve previous logs, check resource configuration, query metrics for the failure window, or trigger further investigation.]
+  [Based on the evidence and conclusions above, provide one to three actionable next steps, most important first. Each is a numbered item: a bold title of a few words, then one sentence on what to change or check and where. They should be specific to the resource and event type — e.g., retrieve previous logs, check resource configuration, query metrics for the failure window, or trigger further investigation.]

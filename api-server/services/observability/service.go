@@ -381,6 +381,9 @@ func getLogSource(provider, integrationSource string) (LogSource, error) {
 	// Self-hosted SolarWinds Platform (Orion): Log Analyzer lines over SWIS.
 	case provider == "orion" && integrationSource == "user":
 		return &OrionLogSource{}, nil
+	// Site24x7 AppLogs, one search per log type (site24x7_logs.go).
+	case provider == "site24x7" && integrationSource == "user":
+		return &Site24x7LogSource{}, nil
 		// hive:agent is intentionally NOT wired here yet — the relay-mode
 		// `HiveSource` is implemented but the matching `hive_query` /
 		// `hive_schema` actions don't exist in nudgebee-agent yet. Returning
@@ -581,6 +584,9 @@ func getMetricsSource(provider, integrationSource string) (MetricSource, error) 
 		return &SignozMetricSource{}, nil
 	case provider == "sciencelogic" && integrationSource == "user":
 		return &SL1MetricSource{}, nil
+	// Site24x7: server monitors' named series (site24x7_metrics.go).
+	case provider == "site24x7" && integrationSource == "user":
+		return &Site24x7MetricSource{}, nil
 	default:
 		return nil, fmt.Errorf(
 			"unsupported metric provider/source combination: provider=%s, integrationSource=%s",
@@ -599,8 +605,14 @@ func getMetricsSource(provider, integrationSource string) (MetricSource, error) 
 // ScienceLogic SL1 is linked to every customer account of a service provider that
 // opts in, and answers only sl1{…} selectors: picked by elimination it would move
 // an account's pages onto a source that cannot run their queries.
+//
+// Site24x7 is linked to every account its webhook routes alerts to, and answers
+// server monitors only.
 var explicitDefaultOnly = map[string]map[string]bool{
-	"metrics": {"signoz": true, "sciencelogic": true},
+	"metrics": {"signoz": true, "sciencelogic": true, "site24x7": true},
+	// Site24x7 AppLogs serve an account only where marked its default log provider:
+	// the connection is linked to every account its webhook routes to.
+	"logs": {"site24x7": true},
 }
 
 // servesOnlyAsExplicitDefault reports whether provider must be the marked default
@@ -1127,6 +1139,25 @@ type PartialLogSource interface {
 	QueryLogsPartial(ctx *security.RequestContext, req FetchLogRequest) ([]OutputLog, bool, error)
 }
 
+// AuthoritativeEmptyLogSource is a LogSource that holds every workload's logs for the
+// account (its collector ships every pod's output), so an empty result that matched
+// nothing is the answer. A source without it makes no such claim.
+type AuthoritativeEmptyLogSource interface {
+	EmptyResultIsAuthoritative() bool
+}
+
+// setEmptyResultFields fills EmptyReason and EmptyIsAuthoritative on an empty
+// lines-mode result: reason is the diagnosis' finding, or "" when none ran.
+func setEmptyResultFields(result *FetchLogsResult, source LogSource, reason string) {
+	if result.Mode != LogResultModeLines || len(result.Logs) > 0 || result.Partial {
+		return
+	}
+	result.EmptyReason = reason
+	if a, ok := source.(AuthoritativeEmptyLogSource); ok {
+		result.EmptyIsAuthoritative = a.EmptyResultIsAuthoritative()
+	}
+}
+
 func FetchLogs(ctx *security.RequestContext, fetchLogRequest FetchLogRequest) (_ FetchLogsResult, retErr error) {
 	defer func() {
 		retErr = providerCallError(ctx, "logs", fetchLogRequest.AccountId, fetchLogRequest.LogProvider, fetchLogRequest.LogProviderSource, retErr)
@@ -1213,10 +1244,21 @@ func FetchLogs(ctx *security.RequestContext, fetchLogRequest FetchLogRequest) (_
 	// message in Suggestion rather than an error: the diagnosis successfully determined
 	// what to fix, it didn't fail.
 	countsOnly := countsQueryMatched(details)
+	emptyReason := ""
 	if fetchLogRequest.ValidateRequest && (err != nil || (len(logs) == 0 && !countsOnly)) {
-		if suggestion := diagnoseEmptyLogQuery(ctx, source, fetchLogRequest, referencedLabels, referencedValues, filteringMap, err, len(logs) == 0); suggestion != "" {
-			return FetchLogsResult{Mode: mode, Logs: []OutputLog{}, Query: usedQuery, Provider: provider, Suggestion: suggestion}, nil
+		suggestion, reason := diagnoseEmptyLogQuery(ctx, source, fetchLogRequest, referencedLabels, referencedValues, filteringMap, err, len(logs) == 0)
+		if suggestion != "" {
+			result := FetchLogsResult{Mode: mode, Logs: []OutputLog{}, Query: usedQuery, Provider: provider, Suggestion: suggestion}
+			setEmptyResultFields(&result, source, reason)
+			return result, nil
 		}
+		// An expanded workload filter (app = redis across every kind) is never value
+		// checked, and a read paged past the last match is not "nothing matched": in
+		// either case the target is not confirmed.
+		if len(expandedKeys) > 0 || fetchLogRequest.Offset > 0 {
+			reason = ""
+		}
+		emptyReason = reason
 	}
 	if err != nil {
 		// Carry the executed query and resolved provider even on failure: the
@@ -1230,6 +1272,7 @@ func FetchLogs(ctx *security.RequestContext, fetchLogRequest FetchLogRequest) (_
 
 	result := FetchLogsResult{Mode: mode, Logs: logs, Query: usedQuery, Provider: provider, Partial: partial}
 	applyLogQueryDetails(&result, details, fetchLogRequest.Limit, fetchLogRequest.Offset, partial, fetchLogRequest.IncludeRaw)
+	setEmptyResultFields(&result, source, emptyReason)
 	return result, nil
 }
 
@@ -1311,7 +1354,10 @@ func snapshotReferencedWhere(source LogSource, where query.QueryWhereClause, exp
 }
 
 // diagnoseEmptyLogQuery explains a query that matched nothing or failed, and returns the
-// actionable message, or "" when it finds nothing to blame.
+// actionable message, or "" when it finds nothing to blame, with the FetchLogsResult
+// EmptyReason the finding stands for: LogEmptyNoMatch only when the value check
+// confirmed every referenced value present on an empty (non-errored) result, "" when
+// there is no result to describe or a check failed open.
 //
 // Such a result is frequently caused by a mistyped label NAME (e.g. "service_nam") or a
 // mistyped label VALUE (e.g. namespace="prodd"). Some backends silently return zero rows
@@ -1320,7 +1366,7 @@ func snapshotReferencedWhere(source LogSource, where query.QueryWhereClause, exp
 // unknown label names, then (2) unknown label values with closest-match suggestions.
 // Best-effort: each check fails open when it can't establish the provider's label/value
 // set, so a legitimately-empty query falls through unchanged.
-func diagnoseEmptyLogQuery(ctx *security.RequestContext, source LogSource, req FetchLogRequest, referencedLabels map[string]struct{}, referencedValues map[string][]whereFieldValue, filteringMap map[string]string, backendErr error, empty bool) string {
+func diagnoseEmptyLogQuery(ctx *security.RequestContext, source LogSource, req FetchLogRequest, referencedLabels map[string]struct{}, referencedValues map[string][]whereFieldValue, filteringMap map[string]string, backendErr error, empty bool) (string, string) {
 	// One structured line per diagnosis run, so the trigger rate and hit rate are
 	// queryable in Loki (filter on msg="log_query_empty_result_diagnosis"). "outcome"
 	// distinguishes which check produced the hint the agent then rewrites against
@@ -1339,7 +1385,7 @@ func diagnoseEmptyLogQuery(ctx *security.RequestContext, source LogSource, req F
 
 	if verr := validateReferencedLabels(ctx, source, req, referencedLabels, filteringMap); verr != nil {
 		outcome = "unknown_label_name"
-		return verr.Error()
+		return verr.Error(), LogEmptyUnknownLabel
 	}
 	// The otel_clickhouse translator refuses a value its column never holds before the
 	// query runs (a level outside the six its level expression produces, such as "err"),
@@ -1350,19 +1396,23 @@ func diagnoseEmptyLogQuery(ctx *security.RequestContext, source LogSource, req F
 	var refused *logql2ch.Error
 	if errors.As(backendErr, &refused) && refused.Kind == logql2ch.KindUnknownValue {
 		outcome = "translator_refused"
-		return refused.Error()
+		return refused.Error(), LogEmptyUnknownLabel
 	}
 	// Value suggestions only apply to a query that ran cleanly but matched nothing.
 	// On a backend error the empty result isn't a "wrong value" signal — the value-set
 	// fetch would be unreliable and the real error is the more useful thing to surface —
 	// so gate this specifically on an empty (non-errored) result.
 	if backendErr == nil && empty {
-		if verr := validateReferencedLabelValues(ctx, source, req, referencedValues); verr != nil {
+		confirmed, verr := checkReferencedLabelValues(ctx, source, req, referencedValues)
+		if verr != nil {
 			outcome = "unknown_label_value"
-			return verr.Error()
+			return verr.Error(), LogEmptyStreamUnknown
+		}
+		if confirmed {
+			return "", LogEmptyNoMatch
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // resolveResultLogProvider names the provider a result came from. The canonical (v2)
@@ -1924,8 +1974,17 @@ func labelValueExists(ctx *security.RequestContext, source LogSource, fetchLogRe
 // legitimately-empty query is never blocked. `referencedValues` is in provider label space
 // (mapping was applied upstream in FetchLogs), matching the space QueryLabelValues expects.
 func validateReferencedLabelValues(ctx *security.RequestContext, source LogSource, fetchLogRequest FetchLogRequest, referencedValues map[string][]whereFieldValue) error {
+	_, err := checkReferencedLabelValues(ctx, source, fetchLogRequest, referencedValues)
+	return err
+}
+
+// checkReferencedLabelValues is validateReferencedLabelValues, also reporting whether
+// every referenced label value was confirmed present: at least one label was checked,
+// and every check got a listing and matched it. A check that failed open (a lookup
+// error, an empty listing) or a query with nothing to check is not confirmed.
+func checkReferencedLabelValues(ctx *security.RequestContext, source LogSource, fetchLogRequest FetchLogRequest, referencedValues map[string][]whereFieldValue) (bool, error) {
 	if len(referencedValues) == 0 {
-		return nil
+		return false, nil
 	}
 
 	lineContent := make(map[string]struct{}, len(lineContentFields))
@@ -1959,6 +2018,7 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 	// did, deterministically, regardless of which probe happens to finish first.
 	_, scoped := source.(ScopedLogLabelValuesSource)
 	errs := make([]error, len(labels))
+	checked := make([]bool, len(labels))
 	eg := new(errgroup.Group)
 	eg.SetLimit(labelValidationMaxConcurrency)
 	for i := range labels {
@@ -1997,6 +2057,7 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 			if err != nil || len(labelValues) == 0 {
 				return nil
 			}
+			checked[i] = true
 			// A page returned at exactly the cap is truncated. Its values are still real, so a
 			// filter missing from it is still worth confirming — but the closest match to a wrong
 			// value may be one of the ones we never saw, so it must not be offered as a suggestion.
@@ -2012,10 +2073,14 @@ func validateReferencedLabelValues(ctx *security.RequestContext, source LogSourc
 
 	for _, err := range errs {
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	confirmed := len(labels) > 0
+	for _, c := range checked {
+		confirmed = confirmed && c
+	}
+	return confirmed, nil
 }
 
 // otherExactFilters returns the labels other than label that the query pins to a
@@ -2657,6 +2722,14 @@ var allProviderCaps = map[string]providerStaticCaps{
 		SupportsTraceGrouping: false,
 		SupportsHeatmap:       false,
 	},
+	// Site24x7: server metrics only. Raw query is on: a CPUUSEDPERCENT{monitor=…}
+	// selector is what a person writes in the Code tab.
+	"site24x7": {
+		SupportsServiceMap:    false,
+		SupportsRawQuery:      true,
+		SupportsTraceGrouping: false,
+		SupportsHeatmap:       false,
+	},
 	"azure_app_insights": {
 		SupportsServiceMap: true,
 		// QueryTracesHeatmap and QueryGroupedTraces both return "not implemented"
@@ -2924,9 +2997,14 @@ func GetDefaultProvider(context *security.RequestContext, accountId, providerTyp
 		return nil, err
 	}
 	caps := getProviderCapabilities(context, accountId, defaultProvider, integrationSource, providerType)
+	integrationId := ""
+	if integrationDto != nil {
+		integrationId = integrationDto.Id
+	}
 	return &DefaultProviderResponse{
 		Provider:           defaultProvider,
 		IntegrationSource:  integrationSource,
+		IntegrationId:      integrationId,
 		DefaultIndex:       readIndexFromIntegration(context, integrationDto, providerType, accountId),
 		Capabilities:       caps,
 		AvailableProviders: listAvailableProviders(context, accountId, providerType),
@@ -4312,6 +4390,11 @@ func FetchMetricUtilisation(ctx *security.RequestContext, req GetUtilisationTren
 	// against it. Its VM keys are a later change.
 	case "sciencelogic":
 		return fetchSL1Utilisation(ctx, req, meta, instant), nil
+
+	// Site24x7 answers the VM percent keys from its server monitors
+	// (site24x7_vm.go); a Kubernetes subject gets a note.
+	case "site24x7":
+		return fetchS247Utilisation(ctx, req, meta, instant), nil
 
 	case "newrelic":
 		if meta.Kind == "node" {

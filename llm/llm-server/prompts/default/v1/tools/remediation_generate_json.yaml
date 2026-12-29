@@ -65,6 +65,10 @@ body: |2
         "rollback_argv": ["the exact command that reverts execute_argv, as an argument list. [] if none applies."],
         "required_change": "OPTIONAL — include ONLY on a fix whose change is not applied by a command (execute_command is empty). Shape: {\"where\": \"deployment_source\" | \"code\" | \"infrastructure\" | \"dependency\" | \"process\", \"target\": \"the exact file, values key, repository, resource or job the change is made in\", \"change\": \"the exact change, with the current and new value where there is one\"}",
         "trade_off": "OPTIONAL — what this action gives up: what it stops, deletes, suspends, scales away or re-creates, or the deliberate change by a person it reverses. Omit when it gives up nothing.",
+        "cause_class": "the cause this action addresses, exactly one of: oom, cpu_throttle, crashloop_config, probe_failure, image_pull, missing_config_or_secret, permission, capacity_or_scaling, dependency_failure, code_bug, other",
+        "fix_kind": "what this action does, exactly one of: restart, scale_replicas, raise_memory_limit, raise_cpu_limit, rollback, config_change, rbac_change, code_change_pr, other",
+        "risky": "true when the change widens RBAC or IAM permissions, makes a required field or check optional, disables a probe, alert or security control, raises a limit more than 2x, or deletes data; false when it does none of these",
+        "risky_reason": "OPTIONAL — with risky true: which of those it does, in one short clause",
         "after": "OPTIONAL — the exact \"action\" name of the action that must be applied before this one, when this change fails or has no effect without it. Omit for an alternative strategy.",
         "alert_rule_change": "OPTIONAL — include ONLY on an action that changes the alert rule itself, as described under the \"## Alert rule this event came from\" section; omit the key on every other action. Shape: {\"operation\": \"edit\" | \"disable\" | \"mute\", \"expr\": \"the complete new rule expression (edit only)\", \"duration\": \"the new for, e.g. 10m (edit only)\", \"mute_scope\": \"workload\" | \"rule\" (mute only)}"
       }

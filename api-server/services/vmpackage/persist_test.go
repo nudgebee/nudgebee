@@ -2,6 +2,7 @@ package vmpackage
 
 import (
 	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -133,6 +134,27 @@ func TestCanonicalVulnerablePackage_FallsBackWithoutSourceVersion(t *testing.T) 
 		Type: PkgTypeRPM, Name: "nspr", Version: "4.35.0-14.el9_4", Arch: "x86_64", SourceName: "nss",
 	}
 	assert.Equal(t, pkg, canonicalVulnerablePackage(pkg))
+}
+
+// The same cases run against the UI's copy (app/src/api1/vm/__tests__/packageName.test.ts),
+// which links a Packages row to the findings filed under this name.
+func TestCanonicalVulnerablePackage_SharedNameCases(t *testing.T) {
+	raw, err := os.ReadFile("testdata/vulnerable_package_names.json")
+	require.NoError(t, err)
+	var cases []struct {
+		Name          string `json:"name"`
+		SourceName    string `json:"source_name"`
+		SourceVersion string `json:"source_version"`
+		Want          string `json:"want"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &cases))
+	require.NotEmpty(t, cases)
+	for _, c := range cases {
+		t.Run(c.Name, func(t *testing.T) {
+			pkg := Package{Name: c.Name, SourceName: c.SourceName, SourceVersion: c.SourceVersion}
+			assert.Equal(t, c.Want, canonicalVulnerablePackage(pkg).Name)
+		})
+	}
 }
 
 func TestBuildFindingRows_SortsVulnerablePackages(t *testing.T) {

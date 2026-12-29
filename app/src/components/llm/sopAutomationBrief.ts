@@ -9,6 +9,13 @@ export const AUTOMATION_BRIEF_STORAGE_KEY = 'automationAiBrief';
 // The query parameter that tells the Automations page a brief is waiting.
 export const AUTOMATION_BRIEF_QUERY = 'ai_brief';
 
+// Another page a step points at, and whether a knowledge base the account reads holds it.
+export interface SOPPlanReference {
+  text: string;
+  status: 'found' | 'missing' | 'unchecked';
+  document_title?: string;
+}
+
 export interface SOPPlanStep {
   number: number;
   title: string;
@@ -18,7 +25,23 @@ export interface SOPPlanStep {
   surface?: string;
   input?: string;
   effect?: string;
+  // What the capability does with the input: 'read' | 'create' | 'update' | 'delete'. A label only.
+  operation?: string;
+  // What the account has to connect before the capability can run; set on a 'no_integration' step.
+  missing_integration?: string;
   human_reason?: string;
+  excerpt?: string;
+  // The excerpt was found in the document, so it is the SOP's own words rather than the model's.
+  excerpt_found?: boolean;
+  // A rule the SOP sets ("Do not restart X"): nothing to run, but the automation must keep it.
+  constraint?: boolean;
+  // What the step should find; expected_source is 'document' when the SOP says it, 'suggested' otherwise.
+  expected?: string;
+  expected_source?: string;
+  // The step does not say what to look at or what result is good enough.
+  vague?: boolean;
+  suggested_rewrite?: string;
+  references?: SOPPlanReference[];
 }
 
 export interface SOPPlan {
@@ -30,8 +53,8 @@ export interface SOPPlan {
 
 const surfaceName = (surface?: string) => (surface === 'workflow_task' ? 'workflow task' : 'agent tool');
 
-// One line per step, saying how the automation should carry it out.
-const stepLine = (step: SOPPlanStep, index: number): string => {
+// How the automation should carry a step out.
+const stepAction = (step: SOPPlanStep, index: number): string => {
   const n = `${index + 1}. ${step.title}`;
   const via = step.capability ? ` using ${step.capability} (${surfaceName(step.surface)})${step.input ? ` with: ${step.input}` : ''}` : '';
   switch (step.bucket) {
@@ -49,20 +72,53 @@ const stepLine = (step: SOPPlanStep, index: number): string => {
       }`;
     case 'no_capability':
       return `${n}: no platform capability does this yet, so notify a person to do it and continue when they confirm.`;
+    case 'no_integration':
+      return `${n}:${via}. It needs ${
+        step.missing_integration || 'an integration'
+      }, which this account has not connected, so notify a person to do it and continue when they confirm.`;
     default:
       return `${n}.`;
   }
 };
 
-// The brief for the builder. Information-only steps are left out: there is nothing to build for them.
+// What the step should find, as the condition the automation checks before it goes on.
+const stepSuccess = (step: SOPPlanStep): string => {
+  if (step.expected) {
+    return step.expected_source === 'document'
+      ? ` Success condition: ${step.expected}.`
+      : ` Success condition (suggested by the review, not in the SOP): ${step.expected}.`;
+  }
+  return step.vague ? ' The SOP does not say what this step should find, so ask me what counts as success.' : '';
+};
+
+// One line per step: how to carry it out and what it should find.
+const stepLine = (step: SOPPlanStep, index: number): string => `${stepAction(step, index)}${stepSuccess(step)}`;
+
+// The brief for the builder. Information-only steps are left out, as there is nothing to build for them,
+// except the rules the SOP sets: the builder is told to keep those. A rule is passed on only in the SOP's
+// own words (an excerpt found in the document), so a paraphrase can't reach the builder as a rule.
 export const sopAutomationBrief = (plan: SOPPlan): string => {
   const steps = plan.steps.filter((step) => step.bucket !== 'informational');
+  const rules = plan.steps.filter((step) => step.constraint && step.excerpt_found && step.excerpt);
+  // Pages the SOP points at that no knowledge base holds, from every step: "for rollback, see X" often reads
+  // as information only, and is still a procedure the automation must not make up.
+  const missing = plan.steps.flatMap((step) => (step.references ?? []).filter((ref) => ref.status === 'missing'));
   const lines = [
     `Build an automation from the reviewed SOP "${plan.title}". ${plan.summary}`.trim(),
     '',
     'Follow these steps in this order:',
     ...steps.map(stepLine),
     '',
+    ...(rules.length
+      ? ['The SOP sets these rules. Keep them: never add a step that breaks one.', ...rules.map((rule) => `- ${rule.excerpt}`), '']
+      : []),
+    ...(missing.length
+      ? [
+          'The SOP points to these pages, which are not in any knowledge base. Do not make up their steps: where the automation needs one, add a step that asks a person to follow it.',
+          ...missing.map((ref) => `- ${ref.text}`),
+          '',
+        ]
+      : []),
     'Keep every step that changes a system behind an approval step, and stop the run when an approval is rejected. Use a manual trigger.',
   ];
   if (plan.truncated) {

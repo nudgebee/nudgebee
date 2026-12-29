@@ -68,6 +68,28 @@ const endedReason = (answer) => {
 
 const asString = (value) => (typeof value === 'string' ? value : '');
 
+const REVERSIBLE_VALUES = ['yes', 'no', 'unknown'];
+
+/**
+ * The model's review of a write it asks to approve (llm-server message config `review`):
+ * what the change affects and how to undo it. Null when the config carries none.
+ * An unrecognised `reversible` reads as 'unknown'; only an explicit `false` marks the
+ * prior state as unchecked.
+ */
+export const reviewOf = (config) => {
+  const review = config?.review;
+  if (!review || typeof review !== 'object') {
+    return null;
+  }
+  const reversible = asString(review.reversible).trim().toLowerCase();
+  return {
+    impact: asString(review.impact).trim(),
+    undo: asString(review.undo).trim(),
+    reversible: REVERSIBLE_VALUES.includes(reversible) ? reversible : 'unknown',
+    priorStateSeen: review.prior_state_seen !== false,
+  };
+};
+
 const formatAnswer = (answer, followupType) => {
   if (followupType !== 'multi_select') {
     return answer;
@@ -141,6 +163,7 @@ export const describeFollowup = (task) => {
       : null,
     question,
     command,
+    review: isApproval ? reviewOf(config) : null,
     outcome,
     detail,
     askedAt: task?.asked_at || null,

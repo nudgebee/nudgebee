@@ -28,23 +28,23 @@ func newPayload(data string) *commonv1.Payload {
 // the pre-rotation configuration.
 func legacyCodec(t *testing.T, key []byte) converter.PayloadCodec {
 	t.Helper()
-	c, err := NewEncryptionCodec(map[string][]byte{"": key}, "")
+	c, err := NewEncryptionCodec(map[string][]byte{"": key}, "", nil)
 	require.NoError(t, err)
 	return c
 }
 
 func TestNewEncryptionCodec_InvalidKey(t *testing.T) {
-	_, err := NewEncryptionCodec(map[string][]byte{"": []byte("too-short")}, "")
+	_, err := NewEncryptionCodec(map[string][]byte{"": []byte("too-short")}, "", nil)
 	assert.Error(t, err)
 }
 
 func TestNewEncryptionCodec_NoKeys(t *testing.T) {
-	_, err := NewEncryptionCodec(map[string][]byte{}, "")
+	_, err := NewEncryptionCodec(map[string][]byte{}, "", nil)
 	assert.Error(t, err)
 }
 
 func TestNewEncryptionCodec_PrimaryNotInKeys(t *testing.T) {
-	_, err := NewEncryptionCodec(map[string][]byte{"v1": testKey}, "v2")
+	_, err := NewEncryptionCodec(map[string][]byte{"v1": testKey}, "v2", nil)
 	assert.Error(t, err)
 }
 
@@ -139,7 +139,7 @@ func TestEncryptionCodec_Rotation(t *testing.T) {
 	rotated, err := NewEncryptionCodec(map[string][]byte{
 		"":   testKey,  // legacy, still needed to read old history
 		"v2": testKey2, // new primary
-	}, "v2")
+	}, "v2", nil)
 	require.NoError(t, err)
 
 	// New writes are stamped with the v2 key-id.
@@ -159,7 +159,7 @@ func TestEncryptionCodec_Rotation(t *testing.T) {
 
 // A codec missing the key id stamped on a payload must fail closed.
 func TestEncryptionCodec_UnknownKeyID(t *testing.T) {
-	writer, err := NewEncryptionCodec(map[string][]byte{"v2": testKey2}, "v2")
+	writer, err := NewEncryptionCodec(map[string][]byte{"v2": testKey2}, "v2", nil)
 	require.NoError(t, err)
 	sealed, err := writer.Encode([]*commonv1.Payload{newPayload(`{"a":"b"}`)})
 	require.NoError(t, err)

@@ -44,6 +44,14 @@ var listRecentLogLabels = func(ctx *security.RequestContext, accountId, provider
 	if err != nil {
 		return nil, err
 	}
+	// A source whose labels say nothing about whether logs arrived answers itself.
+	if presence, ok := logSource.(LogPresenceSource); ok {
+		has, err := presence.HasRecentLogs(ctx, accountId, now.Add(-vmLogsLookback), now)
+		if err != nil || !has {
+			return nil, err
+		}
+		return []OutputLogLabel{{Label: "message"}}, nil
+	}
 	if provider == "signoz" {
 		logs, err := logSource.QueryLogs(ctx, FetchLogRequest{
 			AccountId:         accountId,

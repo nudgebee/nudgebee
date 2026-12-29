@@ -20,7 +20,13 @@ func TestExecRemoteCommandIsReadOnly(t *testing.T) {
 		{"rm is not read-only", []string{"kubectl", "exec", "pod", "--", "rm", "-rf", "/data"}, false},
 		{"no -- separator", []string{"kubectl", "exec", "pod", "ls"}, false},
 		// Review (#38727): env runs whatever follows it.
-		{"bare env is read-only", []string{"kubectl", "exec", "pod", "--", "env"}, true},
+		// Bare env prints the container's credentials, so it asks too.
+		{"bare env is not read-only", []string{"kubectl", "exec", "pod", "--", "env"}, false},
+		{"process environ is not read-only", []string{"kubectl", "exec", "pod", "--", "cat", "/proc/1/environ"}, false},
+		{"grep of self environ is not read-only", []string{"kubectl", "exec", "pod", "--", "grep", "-a", "PASS", "/proc/self/environ"}, false},
+		{"proc glob is not read-only", []string{"kubectl", "exec", "pod", "--", "cat", "/proc/1/e*"}, false},
+		{"other proc file is read-only", []string{"kubectl", "exec", "pod", "--", "cat", "/proc/meminfo"}, true},
+		{"grep for the word environment is read-only", []string{"kubectl", "exec", "pod", "--", "grep", "environment", "app.log"}, true},
 		{"env with a command is not read-only", []string{"kubectl", "exec", "pod", "--", "env", "rm", "-rf", "/data"}, false},
 		{"env with assignment and shell is not read-only", []string{"kubectl", "exec", "pod", "--", "env", "FOO=1", "sh", "-c", "kill -9 1"}, false},
 		{"date is not on the allowlist", []string{"kubectl", "exec", "pod", "--", "date", "-s", "2020-01-01"}, false},
@@ -64,6 +70,8 @@ func TestSSMPayloadIsReadOnly(t *testing.T) {
 		{"systemctl status is read-only", `aws ssm send-command --parameters 'commands=["systemctl status nginx"]'`, true},
 		{"systemctl restart is not read-only", `aws ssm send-command --parameters 'commands=["systemctl restart nginx"]'`, false},
 		{"df is read-only", `aws ssm send-command --parameters 'commands=["df -h"]'`, true},
+		{"env is not read-only", `aws ssm send-command --parameters 'commands=["env"]'`, false},
+		{"process environ is not read-only", `aws ssm send-command --parameters 'commands=["cat /proc/1/environ"]'`, false},
 		{"compound payload is not inspectable", `aws ssm send-command --parameters 'commands=["df -h; rm -rf /"]'`, false},
 		// Review (#38727): a list of commands must not be judged by its first entry.
 		{"command list is not read-only", `aws ssm send-command --parameters 'commands=["df -h","rm -rf /var/lib/postgresql"]'`, false},

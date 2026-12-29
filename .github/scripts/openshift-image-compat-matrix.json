@@ -134,5 +134,11 @@
     "enforced": true,
     "smoke": "ls /licenses",
     "immutable_workdir": true
+  },
+  {
+    "name": "nudgebee-debug",
+    "context": "deploy/kubernetes/nudgebee-debug",
+    "enforced": true,
+    "smoke": "python3 -c 'import requests, yaml, kubernetes, azure.core'"
   }
 ]

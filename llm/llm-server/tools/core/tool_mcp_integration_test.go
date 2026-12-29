@@ -540,17 +540,17 @@ func TestExecuteMCPViaRelay_RefusesReplyOverOutputCap(t *testing.T) {
 	}()
 	cfg := mcpIntegrationConfig{IntegrationID: "int-big", IntegrationName: "big"}
 
-	_, err := executeMCPViaRelay(context.Background(), "acct-mcp-cap", cfg, "tools/call", nil, "", 5*time.Second)
+	_, err := executeMCPViaRelay(context.Background(), relay.Platform("test"), "acct-mcp-cap", cfg, "tools/call", nil, "", 5*time.Second)
 	require.ErrorIs(t, err, relay.ErrResponseTooLarge)
 	assert.Contains(t, err.Error(), "ask for less data")
 	assert.Equal(t, mcpOutcomeIgnore, classifyMCPOutcome(err, false).kind, "an oversized reply says nothing about the server's health")
 
-	data, err := executeMCPViaRelay(context.Background(), "acct-mcp-cap", cfg, "tools/list", nil, "", 5*time.Second)
+	data, err := executeMCPViaRelay(context.Background(), relay.Platform("test"), "acct-mcp-cap", cfg, "tools/list", nil, "", 5*time.Second)
 	require.NoError(t, err, "discovery keeps only the wire limit")
 	assert.Len(t, data, 300)
 
 	config.Config.LlmServerRelayMaxOutputBytes = 300
-	data, err = executeMCPViaRelay(context.Background(), "acct-mcp-cap", cfg, "tools/call", nil, "", 5*time.Second)
+	data, err = executeMCPViaRelay(context.Background(), relay.Platform("test"), "acct-mcp-cap", cfg, "tools/call", nil, "", 5*time.Second)
 	require.NoError(t, err)
 	assert.Len(t, data, 300)
 }

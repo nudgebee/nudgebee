@@ -191,3 +191,34 @@ def test_skip_survives_qdrant_hyphenating_point_ids(qdrant, monkeypatch):
     _run(docs, emb, "kb_hyphen", verify_doc=True)
 
     assert emb.documents == 20, "hyphenated ids from Qdrant must still match and skip"
+
+
+class FailingEmbeddings(CountingEmbeddings):
+    def embed_documents(self, texts):
+        raise RuntimeError("Collection configured for dense vectors with 384 dimensions")
+
+
+def test_a_failed_batch_raises_instead_of_counting_as_stored(qdrant):
+    with pytest.raises(processing.EmbeddingBatchError):
+        _run(_docs(5), FailingEmbeddings(), "kb_fail", verify_doc=False)
+
+
+def test_a_batch_that_runs_out_of_retries_raises(qdrant, monkeypatch):
+    monkeypatch.setenv("MAX_RETRY_DURATION", "0")
+    with pytest.raises(processing.EmbeddingBatchError):
+        _run(_docs(5), CountingEmbeddings(), "kb_timeout", verify_doc=False)
+
+
+def test_a_failed_batch_returns_no_ids_so_nothing_is_pruned(qdrant, monkeypatch):
+    # Callers prune against the returned ids, so ids for a batch that never landed hide the failure.
+    monkeypatch.setattr(processing, "_setup_collection", lambda *a, **k: ("kb_fail", {}, False))
+    monkeypatch.setattr(processing.EmbeddingTracker, "persist", lambda self, **k: None)
+    statuses = []
+    monkeypatch.setattr(processing, "update_kb_load_result", lambda kb_id, status, *a, **k: statuses.append(status))
+
+    _, ids = processing.process_documents(
+        _docs(5), FailingEmbeddings(), module="docs", collection_name="kb_fail", knowledgebase_id="kb-1"
+    )
+
+    assert ids == []
+    assert statuses == ["error"]

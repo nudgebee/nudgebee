@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -20,6 +21,12 @@ type restartAccessDao struct {
 	messageUpdates []core.ConversationStatus
 	statusUpdates  []core.ConversationStatus
 	restarts       int
+	queueClaims    int
+}
+
+func (d *restartAccessDao) ClaimNextQueuedMessage(context.Context, string) (*core.ConversationMessage, error) {
+	d.queueClaims++
+	return nil, nil
 }
 
 func (d *restartAccessDao) CountMessageRestart(string) (int, error) {
@@ -73,6 +80,7 @@ func TestRestart_UnreachableServicesServerLeavesTheMessageForTheNextSweep(t *tes
 	assert.Nil(t, ctx)
 	assert.Empty(t, dao.messageUpdates, "an outage must not claim or fail the message")
 	assert.Empty(t, dao.statusUpdates)
+	assert.Zero(t, dao.queueClaims, "the conversation is not failed, so its queue waits")
 }
 
 func TestRestart_RejectedSenderFailsTheMessage(t *testing.T) {
@@ -85,6 +93,7 @@ func TestRestart_RejectedSenderFailsTheMessage(t *testing.T) {
 	assert.Nil(t, ctx)
 	require.Equal(t, []core.ConversationStatus{core.ConversationStatusFailed}, dao.messageUpdates)
 	require.Equal(t, []core.ConversationStatus{core.ConversationStatusFailed}, dao.statusUpdates)
+	assert.Equal(t, 1, dao.queueClaims, "the message queued next must start, as after a failed turn (#37948)")
 }
 
 func TestRestart_MessageRestartedTooOftenIsFailed(t *testing.T) {
@@ -105,4 +114,5 @@ func TestRestart_MessageRestartedTooOftenIsFailed(t *testing.T) {
 	assert.Nil(t, ctx)
 	require.Equal(t, []core.ConversationStatus{core.ConversationStatusFailed}, dao.messageUpdates)
 	require.Equal(t, []core.ConversationStatus{core.ConversationStatusFailed}, dao.statusUpdates)
+	assert.Equal(t, 1, dao.queueClaims, "the message queued next must start, as after a failed turn (#37948)")
 }

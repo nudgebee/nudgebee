@@ -26,6 +26,7 @@ const (
 const (
 	ApprovalOriginWeb   = "web"
 	ApprovalOriginSlack = "slack"
+	ApprovalOriginTeams = "ms_teams"
 )
 
 // remediationLoopState is the "loop" object of the remediation read.

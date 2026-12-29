@@ -2,6 +2,7 @@ package triage
 
 import (
 	"encoding/json"
+	"fmt"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/internal/database/models"
 	"nudgebee/services/internal/testenv"
@@ -398,4 +399,109 @@ func TestResolvedEntry(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChainOccurrenceEntries(t *testing.T) {
+	at := func(hm string) time.Time {
+		ts, _ := time.Parse("15:04:05", hm)
+		return ts
+	}
+	ptr := func(v time.Time) *time.Time { return &v }
+	str := func(v string) *string { return &v }
+	closed, firing := str("CLOSED"), str("FIRING")
+
+	// One alert, four firings, each resolved: viewing the first.
+	chain := []chainOccurrence{
+		{ID: "o1", StartsAt: at("14:40:52"), EndsAt: ptr(at("14:42:58")), Status: closed, IsRoot: true, Pos: 1, Total: 4},
+		{ID: "o2", StartsAt: at("14:45:18"), EndsAt: ptr(at("14:47:27")), Status: closed, Pos: 2, Total: 4},
+		{ID: "o3", StartsAt: at("14:51:03"), EndsAt: ptr(at("14:52:32")), Status: closed, Pos: 3, Total: 4},
+		{ID: "o4", StartsAt: at("14:55:56"), Status: firing, Pos: 4, Total: 4},
+	}
+
+	t.Run("every repeat is listed when viewing the first", func(t *testing.T) {
+		entries, current := chainOccurrenceEntries(chain, "o1")
+		assert.Equal(t, 1, current.Pos)
+		assert.Equal(t, 4, current.Total)
+		assert.Equal(t, []TimelineEntry{
+			{Timestamp: at("14:45:18"), RefType: "event", RefID: "o2", Action: "repeat_fired", Summary: "Occurrence 2 of 4 · resolved after 2m 9s"},
+			{Timestamp: at("14:51:03"), RefType: "event", RefID: "o3", Action: "repeat_fired", Summary: "Occurrence 3 of 4 · resolved after 1m 29s"},
+			{Timestamp: at("14:55:56"), RefType: "event", RefID: "o4", Action: "repeat_fired", Summary: "Occurrence 4 of 4 · still firing"},
+		}, entries)
+	})
+
+	t.Run("viewing a repeat lists the first and the other repeats", func(t *testing.T) {
+		entries, current := chainOccurrenceEntries(chain, "o3")
+		assert.Equal(t, 3, current.Pos)
+		var got []string
+		for _, e := range entries {
+			got = append(got, e.RefID+":"+e.Action)
+		}
+		assert.Equal(t, []string{"o1:first_occurrence", "o2:repeat_fired", "o4:repeat_fired"}, got)
+		assert.Equal(t, "First occurrence · resolved after 2m 6s", entries[0].Summary)
+	})
+
+	t.Run("no chain, no rows", func(t *testing.T) {
+		entries, current := chainOccurrenceEntries(chain[:1], "o1")
+		assert.Nil(t, entries)
+		assert.Nil(t, current)
+	})
+
+	t.Run("each run of firings not listed gets one row", func(t *testing.T) {
+		// Chain of 100 viewing #50: the query returns the first, the latest and the 10 nearest (45..54).
+		occ := func(p int) chainOccurrence {
+			return chainOccurrence{ID: fmt.Sprintf("p%d", p), StartsAt: at("02:00:00").Add(time.Duration(p) * time.Minute), IsRoot: p == 1, Pos: p, Total: 100}
+		}
+		capped := []chainOccurrence{occ(100), occ(1)}
+		for p := 45; p <= 54; p++ {
+			capped = append(capped, occ(p))
+		}
+		entries, current := chainOccurrenceEntries(capped, "p50")
+		assert.Equal(t, 50, current.Pos)
+		var hidden []string
+		listed := 0
+		for _, e := range entries {
+			switch e.Action {
+			case "occurrences_hidden":
+				hidden = append(hidden, e.Summary)
+			case "repeat_fired", "first_occurrence":
+				listed++
+			}
+		}
+		assert.Equal(t, 11, listed) // 12 firings, the viewed one has its own rows
+		assert.Equal(t, []string{
+			"43 more occurrences not shown (100 in total)",
+			"45 more occurrences not shown (100 in total)",
+		}, hidden)
+		// Each gap row sorts between the rows around its gap.
+		assert.True(t, entries[1].Timestamp.After(entries[0].Timestamp))
+		assert.True(t, entries[1].Timestamp.Before(entries[2].Timestamp))
+	})
+
+	t.Run("a missing first event is counted as a leading gap", func(t *testing.T) {
+		entries, _ := chainOccurrenceEntries([]chainOccurrence{
+			{ID: "a", StartsAt: at("10:00:00"), Pos: 2, Total: 3},
+			{ID: "b", StartsAt: at("10:05:00"), Pos: 3, Total: 3},
+		}, "b")
+		assert.Equal(t, "occurrences_hidden", entries[0].Action)
+		assert.Equal(t, "1 more occurrence not shown (3 in total)", entries[0].Summary)
+	})
+}
+
+func TestFormatSpan(t *testing.T) {
+	assert.Equal(t, "45s", formatSpan(45*time.Second))
+	assert.Equal(t, "2m 9s", formatSpan(129*time.Second))
+	assert.Equal(t, "1h 5m", formatSpan(65*time.Minute))
+	assert.Equal(t, "3d 2h", formatSpan(74*time.Hour))
+}
+
+func TestDedupeKeepsRepeatOverSameResourceRow(t *testing.T) {
+	ts := time.Now()
+	out := dedupeTimelineEntries([]TimelineEntry{
+		{Timestamp: ts, RefType: "event", RefID: "o2", Action: "related_resource_event", Summary: "Alert"},
+		{Timestamp: ts, RefType: "event", RefID: "o2", Action: "repeat_fired", Summary: "Occurrence 2 of 4"},
+		{Timestamp: ts, RefType: "event", Action: "occurrences_hidden", Summary: "3 more"},
+		{Timestamp: ts, RefType: "event", Action: "occurrences_hidden", Summary: "5 more"},
+	})
+	assert.Len(t, out, 3)
+	assert.Equal(t, "repeat_fired", out[0].Action)
 }

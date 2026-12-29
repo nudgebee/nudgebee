@@ -1781,7 +1781,7 @@ func AddGithubComment(ctx *gin.Context, configuration models.TicketConfiguration
 		if ticket.Title == "" {
 			return fmt.Errorf("cannot add an empty comment to a GitHub issue")
 		}
-		commentBody = fmt.Sprintf("Found *%s* again at *%s* \n\n*Description:*\n%s", ticket.Title, time.Now().Format("02 Jan 2006 15:04:05"), ticket.Description)
+		commentBody = fmt.Sprintf("Found *%s* again at *%s* \n\n*Description:*\n%s", ticket.Title, foundAgainAt(time.Now()), ticket.Description)
 	}
 
 	ic := &github.IssueComment{Body: github.String(commentBody)}

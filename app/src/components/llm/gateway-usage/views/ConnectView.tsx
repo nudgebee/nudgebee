@@ -25,8 +25,8 @@ interface ConnectViewProps {
   gatewayUrl?: string;
 }
 
-/** Bearer placeholder — the real token is minted in the API Tokens modal, shown once there. */
-const TOKEN = '<YOUR_TOKEN>';
+/** Bearer placeholder — names the NB API token minted on this page, so users don't paste a provider key. */
+const TOKEN = '<YOUR_NB_API_TOKEN>';
 
 /** Base-URL placeholder used when the gateway URL isn't configured yet, so the panel
  * still renders end-to-end with an obvious "fill this in" host. */
@@ -170,7 +170,10 @@ export function ConnectView({ gatewayUrl }: ConnectViewProps) {
         </Box>
       </Section>
 
-      <Section title='Setup' hint='Copy the snippet for your tool and replace the token placeholder with the one you generated.'>
+      <Section
+        title='Setup'
+        hint='Copy the snippet for your tool and replace <YOUR_NB_API_TOKEN> with the NB API token you generated above (it starts with sk-nb-). Do not use an Anthropic, OpenAI or Google API key.'
+      >
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-3)' }}>
           <CustomTabs
             options={{ tabOptions: snippetTabs }}

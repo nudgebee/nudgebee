@@ -100,13 +100,14 @@ const MODULE_ALIASES: Record<string, string> = {
   // workflows grant (ResolveAccountScope), so they classify there too.
   executions: 'workflows',
   event: 'events',
-  // Feature flags are tenant settings, not a domain of their own. Their two
-  // reads (featureflags_list, features_list) are app-bootstrap calls EVERY role
-  // has to make to render feature-gated UI, so a separate `featureflags:Read`
-  // checkbox was a grant an admin could only ever get wrong; the one write
-  // (featureflag_upsert) is a Tenant Settings mutation. Folded into `tenants` —
-  // the class still derives from the verb, so the reads land on tenants:Read and
-  // the upsert on tenants:Write, NOT on Read. Keep in lockstep with
+  // Feature flags are tenant settings, not a domain of their own. The one read
+  // an admin actually configures from (features_list, the flag catalog) and the
+  // write (featureflag_upsert) are Tenant Settings concerns, so a separate
+  // `featureflags:Read` checkbox was a grant an admin could only ever get
+  // wrong — folded into `tenants`, the class still deriving from the verb.
+  // featureflags_list (hasFeatureAccess) is EVERY role's bootstrap call to
+  // render feature-gated UI, so it's tenant_agnostic in actions.yaml instead —
+  // see its NON_GRANTABLE_ACTIONS entry below. Keep in lockstep with
   // feature_flag_v2's PermissionModule (api-server/services/query/metadata.go).
   featureflag: 'tenants',
   featureflags: 'tenants',
@@ -184,6 +185,9 @@ const ACTION_OVERRIDES: Record<string, PermissionClass> = {
 // name → normalized module. The class still derives from the verb/`_v2` rule —
 // this only re-homes the module. Keep minimal; prefer renaming the action.
 const MODULE_OVERRIDES: Record<string, string> = {
+  // The account's SOPs are knowledge-base documents: read with the knowledge-base grant, as the
+  // per-document plan (ai_get_kb_document_plan) is.
+  ai_list_sop_reviews: 'ai_kbs',
   // A forecast of a metric: the handler reads it with the metrics grant, as the
   // AI's metric_forecast tool does.
   forecast_generate: 'metrics',
@@ -343,7 +347,14 @@ const NON_GRANTABLE_MODULES = new Set<string>([
 //     Built-in super_admin_readonly is unaffected — it passes on the
 //     `permissions:` role match, which does not go through classifyAction.
 //
-//   customroles_* WRITES — role authoring and role ASSIGNMENT are privilege
+//   featureflags_list — `tenant_agnostic: true` in actions.yaml (every role's
+//     hasFeatureAccess bootstrap call), so the gateway never consults its
+//     classification. Excluded here too so the role editor doesn't advertise a
+//     tenants:Read grant as the thing unlocking it, when holding it is not
+//     required at all.
+//
+//   customroles_* WRITES — role authoring and role ASSIGNMENT (tenant-global,
+//     account-scoped, and integration-entry-scoped) are privilege
 //     administration. A `customroles:Write` grant would let its holder edit the
 //     very role that carries it and tick every module in the matrix, i.e. grant
 //     themselves the whole tenant. The handlers are already IsTenantAdmin()-only
@@ -354,12 +365,15 @@ const NON_GRANTABLE_MODULES = new Set<string>([
 //     read-only view of the Roles tab.
 const NON_GRANTABLE_ACTIONS = new Set<string>([
   'tenant_list_all',
+  'featureflags_list',
   'customroles_create',
   'customroles_update',
   'customroles_delete',
   'customroles_update_user_assignments',
   'customroles_update_group_assignments',
   'customroles_update_group_account_assignments',
+  'customroles_update_group_integration_assignments',
+  'customroles_update_user_integration_assignments',
   // AI Gateway administration is tenant-admin only (#38963, #38965); usage stays grantable
   'llm_gateway_get_settings',
   'llm_gateway_update_settings',

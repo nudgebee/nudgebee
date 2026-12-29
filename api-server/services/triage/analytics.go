@@ -141,25 +141,50 @@ func ComputeHourlyTrend(ctx context.Context, db *sqlx.DB, fingerprint string, ac
 	return result, nil
 }
 
-// GetDuplicateChain retrieves all duplicate events for a given event with tenant isolation
-func GetDuplicateChain(ctx context.Context, db *sqlx.DB, eventId string, tenantID string) ([]DuplicateEvent, error) {
-	// Get all events with the same first_event_id using a subquery
+// MaxDuplicateChainEntries is how many entries of a duplicate chain GetDuplicateChain
+// returns: the newest ones. A chronic alert can repeat tens of thousands of times, and
+// every entry used to be read and sent on each call (#44642).
+const MaxDuplicateChainEntries = 500
+
+// DuplicateChain is the newest part of an event's duplicate chain, with the chain's
+// true size and the event's own place in it.
+type DuplicateChain struct {
+	FirstEventID string
+	// OwnOccurrence is the viewed event's occurrence number, read from its own
+	// event_duplicates row: it can be older than every entry kept.
+	OwnOccurrence int
+	// Entries are the newest MaxDuplicateChainEntries entries, oldest first.
+	Entries []DuplicateEvent
+	// Total counts every entry of the chain, not just those in Entries.
+	Total int
+}
+
+// GetDuplicateChain retrieves the newest entries of an event's duplicate chain with tenant
+// isolation. An event with no event_duplicates row gets an empty chain.
+func GetDuplicateChain(ctx context.Context, db *sqlx.DB, eventId string, tenantID string) (DuplicateChain, error) {
+	// count(*) OVER () is computed before the LIMIT, so it is the whole chain. The chain is
+	// cut from the newest end; created_at breaks occurrence_number ties so the cut is stable.
 	query := `
+		WITH me AS (
+			SELECT first_event_id, occurrence_number
+			FROM event_duplicates
+			WHERE event_id = $1 AND tenant_id = $2
+		)
 		SELECT
 			ed.event_id,
 			ed.first_event_id,
 			ed.occurrence_number,
 			ed.created_at,
 			e.starts_at as event_starts_at,
-			e.status as event_state
+			e.status as event_state,
+			me.occurrence_number as own_occurrence,
+			count(*) OVER () as chain_total
 		FROM event_duplicates ed
+		JOIN me ON ed.first_event_id = me.first_event_id
 		JOIN events e ON e.id = ed.event_id
-		WHERE ed.tenant_id = $2 AND ed.first_event_id = (
-			SELECT first_event_id
-			FROM event_duplicates
-			WHERE event_id = $1 AND tenant_id = $2
-		)
-		ORDER BY ed.occurrence_number ASC
+		WHERE ed.tenant_id = $2
+		ORDER BY ed.occurrence_number DESC, ed.created_at DESC
+		LIMIT $3
 	`
 
 	var duplicates []struct {
@@ -169,17 +194,19 @@ func GetDuplicateChain(ctx context.Context, db *sqlx.DB, eventId string, tenantI
 		CreatedAt        time.Time `db:"created_at"`
 		EventStartsAt    time.Time `db:"event_starts_at"`
 		EventState       string    `db:"event_state"`
+		OwnOccurrence    int       `db:"own_occurrence"`
+		ChainTotal       int       `db:"chain_total"`
 	}
 
-	err := db.SelectContext(ctx, &duplicates, query, eventId, tenantID)
+	err := db.SelectContext(ctx, &duplicates, query, eventId, tenantID, MaxDuplicateChainEntries)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get duplicate chain: %w", err)
+		return DuplicateChain{}, fmt.Errorf("failed to get duplicate chain: %w", err)
 	}
 
-	// Convert to DuplicateEvent slice
-	result := make([]DuplicateEvent, len(duplicates))
+	chain := DuplicateChain{Entries: make([]DuplicateEvent, len(duplicates))}
+	// Read newest first; returned oldest first, as callers have always received it.
 	for i, dup := range duplicates {
-		result[i] = DuplicateEvent{
+		chain.Entries[len(duplicates)-1-i] = DuplicateEvent{
 			EventID:          dup.EventID,
 			FirstEventID:     dup.FirstEventID,
 			OccurrenceNumber: dup.OccurrenceNumber,
@@ -188,8 +215,13 @@ func GetDuplicateChain(ctx context.Context, db *sqlx.DB, eventId string, tenantI
 			EventState:       dup.EventState,
 		}
 	}
+	if len(duplicates) > 0 {
+		chain.FirstEventID = duplicates[0].FirstEventID
+		chain.OwnOccurrence = duplicates[0].OwnOccurrence
+		chain.Total = duplicates[0].ChainTotal
+	}
 
-	return result, nil
+	return chain, nil
 }
 
 // DuplicateEvent represents a single event in the duplicate chain

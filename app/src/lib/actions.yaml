@@ -1602,6 +1602,50 @@ actions:
       - role: account_admin_readonly
       - role: account_admin
     comment: Return the saved remediation plan for an event (empty when none has been generated yet)
+  - name: ai_get_alert_playbook
+    definition:
+      kind: "synchronous"
+      handler: '{{LLM_SERVER_URL}}/v1/analyze/alert-playbook/get'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: k8s_namespace_admin_readonly
+      - role: k8s_namespace_admin
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+      - role: account_admin_readonly
+      - role: account_admin
+    comment: Return an alert's learned playbook, by an event of the alert (with what that event changed) or by its key (#44035)
+  - name: ai_list_alert_playbooks
+    definition:
+      kind: "synchronous"
+      handler: '{{LLM_SERVER_URL}}/v1/analyze/alert-playbook/list'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: k8s_namespace_admin_readonly
+      - role: k8s_namespace_admin
+      - role: tenant_admin_readonly
+      - role: tenant_admin
+      - role: account_admin_readonly
+      - role: account_admin
+    comment: List an account's learned alert playbooks (#44035)
+  - name: ai_update_alert_playbook_item
+    definition:
+      kind: "synchronous"
+      handler: '{{LLM_SERVER_URL}}/v1/analyze/alert-playbook/item/update'
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: tenant_admin
+      - role: account_admin
+    comment: Edit, mark wrong or undo a person's review of one finding, data-guide note or check of an alert's playbook (#44035)
   - name: ai_remediation_execute
     definition:
       kind: "synchronous"
@@ -1857,6 +1901,21 @@ actions:
       - role: account_admin_readonly
       - role: tenant_admin
     comment: Get the state of a knowledge base document's latest SOP review (running, done with its automation plan, failed, or none)
+  - name: ai_list_sop_reviews
+    definition:
+      kind: "synchronous"
+      handler: '{{LLM_SERVER_URL}}/v1/knowledgebases'
+      # Bound grants reach it: kbListSOPReviews: HasAccountAccess(Read) || granted(account_id, ai_kbs, Read/Write); every read is scoped to account_id.
+      account_enforced: true
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: LLM_SERVER_TOKEN
+    permissions:
+      - role: account_admin
+      - role: account_admin_readonly
+      - role: tenant_admin
+    comment: List every SOP in the account's knowledge bases with its coverage from the latest stored review, under a summary of them
   - name: ai_list_kb_run_documents
     definition:
       kind: "synchronous"
@@ -3245,7 +3304,7 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/account'
-      # Bound grants reach it: UpsertAccountAttrs: CanAccessAccount(id, Update) on every object's cloud_account_id; the four policy attributes still need a built-in admin role.
+      # Bound grants reach it: UpsertAccountAttrs: CanAccessAccount(id, Update) on every object's cloud_account_id; the five policy attributes still need a built-in admin role.
       account_enforced: true
       forward_client_headers: true
       headers:
@@ -3458,6 +3517,10 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/dashboard'
+      # Bound grants reach it: handleDashboardAction: dashboardWriteAllowed
+      # (HasScopedPermission) then dashboardPanelAccountsAllowed (CanReadAccountData)
+      # per panel account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3472,6 +3535,10 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/dashboard'
+      # Bound grants reach it: handleDashboardAction: dashboardWriteAllowed
+      # (HasScopedPermission) then dashboardPanelAccountsAllowed (CanReadAccountData)
+      # per panel account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3547,6 +3614,10 @@ actions:
     definition:
       kind: synchronous
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/dashboard'
+      # Bound grants reach it: handleDashboardAction: dashboardWriteAllowed
+      # (HasScopedPermission), then the existing dashboard's RestrictedAccounts
+      # (CanReadAccountData, same as the save path) per panel account.
+      account_enforced: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -3888,6 +3959,21 @@ actions:
       - role: tenant_admin
       - role: account_admin
     comment: Revert a previously applied direct threshold change
+  - name: events_apply_tuning_suggestion
+    definition:
+      kind: synchronous
+      handler: '{{SERVICE_API_SERVER_URL}}/rpc/triage'
+      # Bound grants reach it: requireTriageAccountAccess(Update) on the loaded suggestion's account; the applied mechanism re-checks.
+      account_enforced: true
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: ACTION_API_SERVER_TOKEN
+    permissions:
+      - role: tenant_admin
+      - role: k8s_namespace_admin
+      - role: account_admin
+    comment: Apply a tuning suggestion (or revert one with revert=true), recording the old and new value
   - name: event_get_timeline
     definition:
       kind: synchronous
@@ -6591,6 +6677,8 @@ actions:
     definition:
       kind: "synchronous"
       handler: '{{TICKET_SERVICE_URL}}/tickets/transition-meta'
+      # Reads no account: GetTransitionMetadata returns the tenant tracker integration status choices (integration checked against the tenant), no secrets.
+      account_agnostic: true
       forward_client_headers: true
       headers:
         - name: X-ACTION-TOKEN
@@ -8055,6 +8143,32 @@ actions:
     permissions:
       - role: account_admin
       - role: tenant_admin
+  - name: workflows_check_approval_skip
+    comment: Say whether an automation's approval step may run without asking, counting its approved runs with no failure
+    definition:
+      kind: synchronous
+      handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Built-in roles only, no grants (not account_enforced): CheckApprovalSkip admits a super admin, a tenant admin, or account_admin on the account.
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: WORKFLOW_SERVER_TOKEN
+    permissions:
+      - role: account_admin
+      - role: tenant_admin
+  - name: workflows_update_approval_skip
+    comment: Let an automation's approval step run without asking, or make it ask again
+    definition:
+      kind: synchronous
+      handler: '{{WORKFLOW_SERVER_URL}}/rpc'
+      # Built-in roles only, no grants (not account_enforced): UpdateApprovalSkip admits a super admin, a tenant admin, or account_admin on the account.
+      forward_client_headers: true
+      headers:
+        - name: X-ACTION-TOKEN
+          value_from_env: WORKFLOW_SERVER_TOKEN
+    permissions:
+      - role: account_admin
+      - role: tenant_admin
   - name: workflow_update
     comment: Update a workflow definition
     definition:
@@ -8706,9 +8820,18 @@ actions:
       kind: "synchronous"
       handler: '{{SERVICE_API_SERVER_URL}}/rpc/query'
       forward_client_headers: true
+      # Every signed-in role has to call this to render feature-gated UI
+      # (hasFeatureAccess) — gating it behind tenants:Read false-denied any
+      # grants-only custom-role user without that grant. See forwardAction in
+      # src/lib/rpcGateway.ts.
+      tenant_agnostic: true
       headers:
         - name: X-ACTION-TOKEN
           value_from_env: ACTION_API_SERVER_TOKEN
+    # The role list below is never consulted now (tenant_agnostic skips it
+    # entirely, like product_updates_list above) — kept as documentation of
+    # who used to reach it. The query engine's own PermissionModule still
+    # gates a specific-account read; see feature_flag_v2 in metadata.go.
     permissions:
       - role: tenant_admin
       - role: tenant_admin_readonly

@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"regexp"
 	"testing"
 	"time"
@@ -219,6 +220,25 @@ func TestWorkflowDao_TxWritesReturnCommitError(t *testing.T) {
 			mock.ExpectCommit().WillReturnError(commitErr)
 			require.ErrorIs(t, call(dao), commitErr)
 			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestBuildOptimizationFilter_EscapesListValues(t *testing.T) {
+	tests := []struct {
+		name, value, want string
+	}{
+		{"plain", "PodRightSizing", `'PodRightSizing'`},
+		{"quote", `a'b`, `'a\'b'`},
+		{"backslash is left out", `a\b`, ``},
+		{"trailing backslash is left out", `a\`, ``},
+		{"backslash then quote is left out", `x\' or true or '`, ``},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input, err := json.Marshal(map[string]any{"categories": []string{tt.value}})
+			require.NoError(t, err)
+			assert.Equal(t, "{{ event.category in ["+tt.want+"] }}", BuildOptimizationFilter(string(input)))
 		})
 	}
 }

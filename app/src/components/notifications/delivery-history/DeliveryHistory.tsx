@@ -30,6 +30,7 @@ import {
   typeLabel,
   withAssistant,
 } from './deliveryText';
+import { parseDateValue } from '@shared/format/Datetime';
 
 const RANGES = [
   { label: 'Last 24 hours', value: '24h', hours: 24 },
@@ -203,7 +204,7 @@ const DeliveryHistory = () => {
       rows.map((delivery) => {
         const link = messageLink(delivery);
         return [
-          { text: dayjs(delivery.created_at).format('DD MMM, HH:mm') },
+          { text: delivery.created_at ? dayjs(parseDateValue(delivery.created_at)).format('DD MMM, HH:mm') : '—' },
           {
             component: (
               <Box sx={{ minWidth: 0 }}>

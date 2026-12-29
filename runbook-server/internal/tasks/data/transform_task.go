@@ -1,13 +1,15 @@
 package data
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"nudgebee/runbook/internal/tasks/types"
 
 	"github.com/dop251/goja" // Added Goja import
-	jsonata "github.com/xiatechs/jsonata-go"
 	"gopkg.in/yaml.v3"
+	jsonata "nudgebee/runbook/internal/jsonata"
 )
 
 // TransformTask implements the Task interface for data transformation using JSONata or JavaScript.
@@ -86,17 +88,17 @@ func (t *TransformTask) Execute(taskCtx types.TaskContext, params map[string]any
 			return nil, fmt.Errorf("failed to compile JSONata expression: %w", jsonataErr)
 		}
 
-		result, jsonataErr = expr.Eval(data)
+		ctx, cancel := inlineScriptContext(taskCtx)
+		defer cancel()
+		// An undefined value comes back as (nil, nil).
+		result, jsonataErr = expr.Eval(ctx, data)
 		if jsonataErr != nil {
-			if jsonataErr.Error() == "no results found" {
-				result = nil
-			} else {
-				return nil, fmt.Errorf("failed to evaluate JSONata expression: %w", jsonataErr)
-			}
+			return nil, fmt.Errorf("failed to evaluate JSONata expression: %w", jsonataErr)
 		}
 	case "javascript":
 		// 3. Execute JavaScript expression using Goja
 		vm := goja.New()
+		vm.SetMaxCallStackSize(maxJavaScriptCallDepth)
 
 		// Make input data available to the JavaScript context
 		err = vm.Set("data", data)
@@ -104,8 +106,19 @@ func (t *TransformTask) Execute(taskCtx types.TaskContext, params map[string]any
 			return nil, fmt.Errorf("failed to set input data in JavaScript VM: %w", err)
 		}
 
+		// Stop the script when its context ends (inlineScriptTimeout, the step's
+		// timeout or cancellation); goja otherwise runs an endless loop forever.
+		ctx, cancel := inlineScriptContext(taskCtx)
+		defer cancel()
+		stopInterrupt := context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })
+		defer stopInterrupt()
+
 		// Execute the JavaScript code
 		jsResult, jsErr := vm.RunString(expression)
+		var overflow *goja.StackOverflowError
+		if errors.As(jsErr, &overflow) {
+			return nil, fmt.Errorf("JavaScript functions nested deeper than %d calls (endless recursion?): %w", maxJavaScriptCallDepth, jsErr)
+		}
 		if jsErr != nil {
 			return nil, fmt.Errorf("failed to execute JavaScript expression: %w", jsErr)
 		}

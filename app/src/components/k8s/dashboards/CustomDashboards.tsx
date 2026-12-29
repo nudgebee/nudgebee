@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/router';
 import { Box, Stack, Typography } from '@mui/material';
 import Tooltip from '@ui/Tooltip';
+import { Label } from '@ui/Label';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { DeleteIconRed as deleteIcon, downloadIcon, EditIcon, K8sIcon } from '@assets';
 import { ListingLayout } from '@ui/ListingLayout';
@@ -14,7 +15,7 @@ import CustomTable from '@shared/tables/CustomTable';
 import Datetime from '@shared/format/Datetime';
 import K8sAccountModal from '@components/integrations/modal/K8sAccountModal';
 import { useData } from '@context/DataContext';
-import { canManage, hasWriteAccess } from '@lib/auth';
+import { canManage, canOnAccount } from '@lib/auth';
 import { ds } from '@utils/colors';
 import { downloadJsonFile, filenameSlug } from '@utils/fileDownload';
 import apiDashboards, { type AccountOption, type Dashboard, type DashboardBinding } from '@api1/dashboards';
@@ -88,9 +89,10 @@ const CustomDashboards: React.FC = () => {
    */
   const editOnOpen = useRef<string | null>(null);
 
-  // Mirrors the backend gate: anyone who can write to at least one account may author dashboards, and the
-  // panels they may point at are checked per account on save.
-  const canWrite = accountOptions.some((o) => hasWriteAccess(o.value));
+  // Mirrors the backend gate: anyone who can write to at least one account (built-in role or a
+  // "dashboards:Write" scoped grant on that account) may author dashboards, and the panels they
+  // may point at are checked per account on save.
+  const canWrite = accountOptions.some((o) => canOnAccount('dashboards', 'Write', o.value));
 
   // The URL is what says which dashboard is open, so a link to one survives a
   // reload and the browser's Back button walks out of it.
@@ -192,7 +194,10 @@ const CustomDashboards: React.FC = () => {
       nubiDraftHandled.current = false;
       return;
     }
-    if (nubiDraftHandled.current) return;
+    // The permission check below reads the accounts, so wait until they have
+    // loaded (null until then). An empty list still takes the draft, so a user
+    // with no accounts is told why and it cannot reopen later.
+    if (nubiDraftHandled.current || allCluster == null) return;
     nubiDraftHandled.current = true;
     const [pathAndQuery, hash] = (router.asPath || '').split('#');
     const [path, queryString] = (pathAndQuery || '').split('?');
@@ -206,8 +211,14 @@ const CustomDashboards: React.FC = () => {
       snackbar.error('The generated dashboard was not found. Open it again from the conversation.');
       return;
     }
-    if (!hasWriteAccess(stashed.accountId)) {
-      snackbar.error('You do not have permission to create dashboards for that account.');
+    // The same rule as New dashboard → Generate on this page and as the save:
+    // write access to some account, and the panels' account one this user can see.
+    if (!canWrite) {
+      snackbar.error('You do not have permission to create dashboards.');
+      return;
+    }
+    if (!accountOptions.some((o) => o.value === stashed.accountId)) {
+      snackbar.error('The account this dashboard was generated for is not available to you.');
       return;
     }
     // The preview lives on the listing; a draft already open in the editor is
@@ -215,7 +226,7 @@ const CustomDashboards: React.FC = () => {
     setDraftDashboard(null);
     setMode({ name: 'list' });
     setNubiDraft(stashed);
-  }, [nubiDraftRequested, router]);
+  }, [nubiDraftRequested, router, allCluster, accountOptions, canWrite]);
 
   /** Opens a dashboard for authoring — the same screen as viewing it, already in edit mode. */
   const openForEdit = (id: string) => {
@@ -432,7 +443,7 @@ const CustomDashboards: React.FC = () => {
         key={selected.dashboard.id}
         dashboard={selected.dashboard}
         accounts={accountOptions}
-        canEdit={canWrite && !selected.dashboard.is_builtin}
+        canEdit={canWrite && !selected.dashboard.is_builtin && !selected.dashboard.restricted_accounts?.length}
         initialEditing={selected.editing}
         onBack={() => setRouteId(null)}
         // Panels, title and description are edited in place; each save answers
@@ -463,7 +474,16 @@ const CustomDashboards: React.FC = () => {
       value: d.title,
       component: (
         <Box sx={{ cursor: 'pointer', minWidth: 0 }} onClick={() => setRouteId(d.id)} data-testid={`open-dashboard-${d.id}`}>
-          <Typography sx={{ fontSize: 13, fontWeight: ds.weight.semibold, color: ds.blue[500], overflowWrap: 'anywhere' }}>{d.title}</Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: ds.space[2] }}>
+            <Typography sx={{ fontSize: 13, fontWeight: ds.weight.semibold, color: ds.blue[500], overflowWrap: 'anywhere' }}>{d.title}</Typography>
+            {!!d.restricted_accounts?.length && (
+              <Tooltip title="Some panels use an account you can't access. You can still open it; editing is blocked until you have access to every account it uses.">
+                <Box component='span' sx={{ display: 'inline-flex' }}>
+                  <Label tone='warning' size='sm' text='Restricted' data-testid={`dashboard-restricted-${d.id}`} />
+                </Box>
+              </Tooltip>
+            )}
+          </Box>
           {d.description && (
             <Tooltip title={d.description}>
               <Typography
@@ -512,11 +532,14 @@ const CustomDashboards: React.FC = () => {
               data-testid={`export-dashboard-${d.id}`}
             />
           </Tooltip>
-          {canWrite && !d.is_builtin && (
+          {/* Same icon assets every other listing uses (see
+          components/notifications/index.tsx) — MUI's outline icons read as a
+          different family next to them. Both are withheld, not just disabled,
+          for a restricted dashboard: the backend re-checks every panel account
+          on both save and delete, so either would refuse regardless of what the
+          UI let you start. */}
+          {canWrite && !d.is_builtin && !d.restricted_accounts?.length && (
             <>
-              {/* Same icon assets every other listing uses (see
-              components/notifications/index.tsx) — MUI's outline icons read as a
-              different family next to them. */}
               <Tooltip title='Edit'>
                 <Button
                   tone='ghost'

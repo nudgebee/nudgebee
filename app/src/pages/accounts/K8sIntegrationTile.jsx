@@ -26,6 +26,7 @@ import {
 import { Divider } from '@ui/Divider';
 import K8sAccountModal from '@components/integrations/modal/K8sAccountModal';
 import { buildK8sTokenRenewCommand } from '@components/integrations/k8sInstallCommand';
+import { resolveInstallSources } from '@lib/agentInstallSources';
 import { ListingLayout } from '@ui/ListingLayout';
 import FilterDropdown from '@ui/FilterDropdown';
 import SearchInput from '@ui/SearchInput';
@@ -68,29 +69,56 @@ import CopyButton from '@shared/buttons/CopyButton';
 import AccountEnvToggle, { accountEnvTooltip, DEFAULT_ACCOUNT_ENV } from '@shared/forms/AccountEnvToggle';
 import AccountEnvText from '@shared/format/AccountEnvText';
 import { getIntegrationDescription } from '@lib/integrationDescriptions';
+import { accountConnectionStatus } from '@lib/accountConnectionStatus';
 import RefreshButton from '@shared/buttons/RefreshButton';
 import { EmptyState } from '@ui/EmptyState';
 import AddIcon from '@mui/icons-material/Add';
 import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
+import { toAssistantLabel, useBrandingConfig, whenBrandingReady } from '@hooks/useTenantBranding';
 
 // Agents connect asynchronously minutes after an account is created, so the
 // health columns are still empty on the fetch that follows install. Poll to
 // pick them up instead of making the user reload the page (#34174).
 const AGENT_POLL_MS = 30000;
 
+// The account's replica limit (cloud_account_attrs). llm-server refuses a scale above it asked for in
+// chat, before approval is asked; api-server lets only an account admin set it. Blank: no limit.
+const MAX_REPLICAS_ATTR = 'max_replicas';
+
 // The status each page opens on; relaxed to "all" once if it returns nothing.
 const DEFAULT_STATUS_FILTER = 'active';
+
+// The Connection cell: whether the cluster's agent is still reporting. The
+// Status cell is the user's enable switch, so it reads "active" for a cluster
+// whose agent stopped connecting (#44702). '-' until the agent health arrives,
+// which it does on a later fetch than the account list.
+const connectionCell = (health) => {
+  const status = accountConnectionStatus(health ? [health] : []);
+  if (!status) {
+    return { text: '-' };
+  }
+  return {
+    component: (
+      <Tooltip title={status.tooltip}>
+        <span>
+          <Label text={status.text} tone={status.tone} />
+        </span>
+      </Tooltip>
+    ),
+  };
+};
 
 const K8sIntegrationTile = () => {
   const headers = [
     'Name',
     { name: 'Status', width: '10%' },
-    { name: 'Environment', width: '10%' },
-    { name: 'Installed At', width: '10%' },
+    { name: 'Connection', width: '11%' },
+    { name: 'Environment', width: '9%' },
+    { name: 'Installed At', width: '9%' },
     { name: 'Last Connected At', width: '10%' },
-    { name: 'Created By', width: '15%' },
-    { name: 'K8s Version', width: '10%' },
-    { name: 'Installed Agent Version', width: '20%' },
+    { name: 'Created By', width: '12%' },
+    { name: 'K8s Version', width: '9%' },
+    { name: 'Installed Agent Version', width: '15%' },
     '',
   ];
 
@@ -106,6 +134,9 @@ const K8sIntegrationTile = () => {
   const [cloudAccountAttributes, setCloudAccountAttributes] = useState({});
   const [traceSettings, setTraceSettings] = useState({ ...EMPTY_TRACE_LABEL_SETTINGS });
   const [certificateExpiry, setCertificateExpiry] = useState('');
+  const [maxReplicas, setMaxReplicas] = useState('');
+  const [initialMaxReplicas, setInitialMaxReplicas] = useState('');
+  const { assistantName } = useBrandingConfig();
   const [networkThreshold, setNetworkThreshold] = useState('');
   const [observationDays, setObservationDays] = useState('');
   // Image scanning is on for every account until someone turns it off here.
@@ -227,9 +258,14 @@ const K8sIntegrationTile = () => {
       setAccountEnv(data.account_env || DEFAULT_ACCOUNT_ENV);
       setInitialAccountEnv(data.account_env || DEFAULT_ACCOUNT_ENV);
     } else if (menuItem.id === 'renew-token') {
-      apiAccount.generateAgentToken(data.id).then((res) => {
+      // The chart is read once the server config has loaded, so a click before it
+      // arrives cannot hand out the public default on a self-hosted install.
+      Promise.all([apiAccount.generateAgentToken(data.id), whenBrandingReady()]).then(([res, config]) => {
         if (res?.data?.data?.agents_create_token?.access_secret) {
-          setK8sCurlCommand(buildK8sTokenRenewCommand(res.data.data.agents_create_token.access_key, res.data.data.agents_create_token.access_secret));
+          const { agentChart } = resolveInstallSources(config || {});
+          setK8sCurlCommand(
+            buildK8sTokenRenewCommand(res.data.data.agents_create_token.access_key, res.data.data.agents_create_token.access_secret, agentChart)
+          );
         }
       });
     } else if (menuItem.id === 'toggle-enabled') {
@@ -271,6 +307,7 @@ const K8sIntegrationTile = () => {
               {
                 component: <Label text={item.status} />,
               },
+              connectionCell(health),
               {
                 component: <AccountEnvText accountName={item.account_name} accountEnv={item.account_env} />,
               },
@@ -338,12 +375,13 @@ const K8sIntegrationTile = () => {
         prevData.map((itemData) => {
           const item = healthByAccountId.get(itemData[0].drilldownQuery.id);
           const updatedItemData = [...itemData];
-          // Column indices below account for the Environment column inserted at
-          // index 2 (after Status): Last Connected At → 4, K8s Version → 6,
-          // Installed Agent Version → 7.
-          updatedItemData[4] = item?.last_connected_at ? { component: <Datetime value={item.last_connected_at} /> } : { text: '-' };
-          updatedItemData[6] = { text: item?.k8s_version || '-' };
-          updatedItemData[7] = { text: item?.version || '-' };
+          // Column indices below account for the Connection column at index 2
+          // and the Environment column at index 3 (both after Status): Last
+          // Connected At → 5, K8s Version → 7, Installed Agent Version → 8.
+          updatedItemData[2] = connectionCell(item);
+          updatedItemData[5] = item?.last_connected_at ? { component: <Datetime value={item.last_connected_at} /> } : { text: '-' };
+          updatedItemData[7] = { text: item?.k8s_version || '-' };
+          updatedItemData[8] = { text: item?.version || '-' };
           return updatedItemData;
         })
       );
@@ -382,6 +420,9 @@ const K8sIntegrationTile = () => {
       setEventAnalysisForm(parseEventAnalysisForm(accountAttrs.find((l) => l.name === EVENT_ANALYSIS_ATTR)?.value));
       setNudgebeeWorkloadsForm(parseNudgebeeWorkloadsForm(accountAttrs.find((l) => l.name === NUDGEBEE_WORKLOADS_ATTR)?.value));
       setCertificateExpiry(parseCertificateExpiry(accountAttrs.find((l) => l.name === CERTIFICATE_EXPIRY_ATTR)?.value));
+      const storedMaxReplicas = accountAttrs.find((l) => l.name === MAX_REPLICAS_ATTR)?.value || '';
+      setMaxReplicas(storedMaxReplicas);
+      setInitialMaxReplicas(storedMaxReplicas);
       const abandonedResource = parseAbandonedResource(accountAttrs.find((l) => l.name === ABANDONED_RESOURCE_ATTR)?.value);
       setNetworkThreshold(abandonedResource.networkThreshold);
       setObservationDays(abandonedResource.observationDays);
@@ -461,6 +502,8 @@ const K8sIntegrationTile = () => {
     setLogPodLabel('');
     setTraceSettings({ ...EMPTY_TRACE_LABEL_SETTINGS });
     setCertificateExpiry('');
+    setMaxReplicas('');
+    setInitialMaxReplicas('');
     setNetworkThreshold('');
     setObservationDays('');
     setAccountEnv(DEFAULT_ACCOUNT_ENV);
@@ -536,6 +579,11 @@ const K8sIntegrationTile = () => {
       snackbar.error(nudgebeeWorkloadsValue.error);
       return;
     }
+    const maxReplicasValue = String(maxReplicas).trim();
+    if (maxReplicasValue && !/^([1-9]\d{0,3}|10000)$/.test(maxReplicasValue)) {
+      snackbar.error('Max replicas must be a whole number from 1 to 10000, or blank for no limit');
+      return;
+    }
     setUpdating(true);
     const data = [
       {
@@ -605,6 +653,22 @@ const K8sIntegrationTile = () => {
     } catch (error) {
       console.log(error);
       snackbar.error('Failed to Update Account Attributes');
+    }
+
+    // Written on its own and only when changed, unlike the unconditional batch above: it is a limit an
+    // admin sets, and re-saving other settings must never rewrite it.
+    if (maxReplicasValue !== initialMaxReplicas) {
+      try {
+        const res = await apiAccount.insertAccAttr([{ name: MAX_REPLICAS_ATTR, value: maxReplicasValue, cloud_account_id: selectedAccountId }]);
+        if (res instanceof Error || res?.data?.errors?.length > 0) {
+          snackbar.error('Failed to Update Max Replicas');
+        } else {
+          snackbar.success('Max Replicas Updated successfully');
+        }
+      } catch (error) {
+        console.log(error);
+        snackbar.error('Failed to Update Max Replicas');
+      }
     }
 
     if (selectedAccountName !== accountName) {
@@ -845,6 +909,30 @@ const K8sIntegrationTile = () => {
                 }}
               />
             </Box>
+          </Box>
+
+          <Divider color={ds.background[200]} sx={{ marginTop: ds.space[5], marginBottom: ds.space[5] }} />
+
+          <Heading value='Replica Limit' borderWidth='md' />
+          <Box display='grid' gridTemplateColumns='1fr 1fr' gap={ds.space[4]}>
+            <Input
+              id='max-replicas-input'
+              value={maxReplicas}
+              label='Max Replicas'
+              help={`For now this applies to scaling asked for in chat${
+                assistantName ? ` with ${toAssistantLabel(assistantName)}` : ''
+              }: a scale above it is refused before approval is asked. Blank: no limit.`}
+              placeholder='No limit'
+              type='number'
+              inputMode='numeric'
+              onChange={(value) => setMaxReplicas(value)}
+              onKeyDown={(e) => {
+                if (e.key === '-' || e.key === '.') {
+                  e.preventDefault();
+                }
+              }}
+              disabled={!hasWriteAccess()}
+            />
           </Box>
 
           <Divider color={ds.background[200]} sx={{ marginTop: ds.space[5], marginBottom: ds.space[5] }} />

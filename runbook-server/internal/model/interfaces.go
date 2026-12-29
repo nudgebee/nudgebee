@@ -55,6 +55,14 @@ type WorkflowStore interface {
 	// UpdateAISettings sets only a workflow's two AI flags: no new version, and
 	// the definition is untouched.
 	UpdateAISettings(ctx context.Context, tenantID, accountID, id, updatedBy string, aiInvocable, aiAutoApprove bool) error
+	// ListApprovalSkips, FindApprovalSkip, UpsertApprovalSkip and
+	// DeleteApprovalSkip read and write the approval steps marked to run
+	// without asking (workflow_approval_skips). FindApprovalSkip returns nil
+	// when there is none; DeleteApprovalSkip reports whether a row went.
+	ListApprovalSkips(ctx context.Context, tenantID, accountID, workflowID string) ([]ApprovalSkip, error)
+	FindApprovalSkip(ctx context.Context, tenantID, accountID, workflowID, taskID string) (*ApprovalSkip, error)
+	UpsertApprovalSkip(ctx context.Context, tenantID, accountID, workflowID string, skip ApprovalSkip) error
+	DeleteApprovalSkip(ctx context.Context, tenantID, accountID, workflowID, taskID string) (bool, error)
 	Update(ctx context.Context, tenantID, accountID, id string, wf Workflow) error
 	// UpdateInternal persists a workflow's definition WITHOUT touching the audit
 	// columns (updated_by / updated_at). Use for internal touch-ups that are not

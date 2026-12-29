@@ -34,7 +34,7 @@ const (
 const (
 	playbookMaxGuideItems       = 12
 	playbookMaxChecks           = 12
-	playbookMaxFindings         = 30
+	playbookMaxFindings         = 100
 	playbookMaxPerWorkload      = 3
 	playbookMaxItemChars        = 350
 	playbookMaxCauseChars       = 450
@@ -65,6 +65,7 @@ const (
 	playbookCountedContradict   = "contradict"
 	playbookFoldSourceRunLabel  = "investigation"
 	playbookFoldSourceChatLabel = "chat follow-up"
+	playbookFoldSourceVoteLabel = "feedback on an investigation"
 )
 
 // playbookDoc is the stored playbook (the row's JSON). Its version is what a writer must still hold for its change
@@ -76,7 +77,9 @@ type playbookDoc struct {
 	DataGuide  []playbookItem    `json:"data_guide"`
 	Checks     []playbookItem    `json:"checks"`
 	Findings   []playbookFinding `json:"findings"`
-	UpdatedAt  time.Time         `json:"updated_at"`
+	// Fixes are fix-plan steps a person declined, with their reason (written by code, never by the writer).
+	Fixes     []playbookItem `json:"fixes,omitempty"`
+	UpdatedAt time.Time      `json:"updated_at"`
 	// LastFindingSeq is the highest finding number ever given, so an evicted finding's id is never reused (its
 	// once-per-event counts would otherwise block the new finding's).
 	LastFindingSeq int `json:"last_finding_seq,omitempty"`
@@ -89,6 +92,12 @@ type playbookItem struct {
 	SourceEvent string    `json:"source_event,omitempty"`
 	SourceCall  string    `json:"source_call,omitempty"`
 	ChangedAt   time.Time `json:"changed_at"`
+	// Person is a person's review of the note or check; the fold never edits, removes or evicts a reviewed one.
+	Person        *playbookPerson    `json:"person,omitempty"`
+	PersonHistory []playbookItemStep `json:"person_history,omitempty"`
+	// Workload and Fingerprint say which workload and alert a fix line came from (fixes only).
+	Workload    string `json:"workload,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // playbookFinding is a cause earlier runs found. Every counter and date is set by code: the writer only proposes
@@ -124,6 +133,9 @@ type playbookFinding struct {
 	UserAt       *time.Time `json:"user_at,omitempty"`
 	// UserEvent is the event whose chat the stance came from.
 	UserEvent string `json:"user_event,omitempty"`
+	// UserSource is where the stance came from: "chat" (also when empty: stored before votes) or "vote". A vote's
+	// stance does not protect the finding from eviction.
+	UserSource string `json:"user_source,omitempty"`
 	// UserOverruled counts the events since the person's stance whose investigation found the opposite with its
 	// own evidence; at playbookUserOverruledAfter the stance is dropped, so one wrong claim does not stay forever.
 	UserOverruled      int        `json:"user_overruled,omitempty"`
@@ -132,16 +144,25 @@ type playbookFinding struct {
 	LastSeenEvent      string     `json:"last_seen_event,omitempty"`
 	LastConfirmedAt    *time.Time `json:"last_confirmed_at,omitempty"`
 	LastConfirmedEvent string     `json:"last_confirmed_event,omitempty"`
+	// Person is a person's review of the finding (edited or marked wrong); the fold never changes or evicts a reviewed
+	// finding's text. PersonHistory holds the finding before each review, for undo.
+	Person        *playbookPerson      `json:"person,omitempty"`
+	PersonHistory []playbookPersonStep `json:"person_history,omitempty"`
 }
 
 func (f playbookFinding) confirmed() int {
 	return f.ConfirmedInject + f.ConfirmedControl + f.ConfirmedChat
 }
 
+// decodePlaybookDoc reads a stored playbook. Findings stored under a workload key from before a key rule existed are
+// read under today's key, so they match the next firing of the same workload; the next fold writes them back that way.
 func decodePlaybookDoc(data []byte) (*playbookDoc, error) {
 	var d playbookDoc
 	if err := json.Unmarshal(data, &d); err != nil {
 		return nil, err
+	}
+	for i := range d.Findings {
+		d.Findings[i].Workload = normalizePlaybookWorkload(d.Findings[i].Workload)
 	}
 	return &d, nil
 }
@@ -168,6 +189,51 @@ var (
 	statefulSetPodSuffix = regexp.MustCompile(`-\d+$`)
 )
 
+// Parts of a workload key that change from one firing of the same workload to the next.
+var (
+	// A name ending in a UUID: a per-session or per-run object (workspace-<uuid>).
+	uuidNameSuffix = regexp.MustCompile(`-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	// A name ending in 8 hex characters: a Job created per run (trivy-image-scan-30d37ab6). Stripped only from a Job's
+	// name or a pod's whose owner is unknown; a Deployment's pod-template hash is 9-10 characters and stripped elsewhere.
+	hexRunSuffix = regexp.MustCompile(`-[0-9a-f]{8}$`)
+	// A GKE node: gke-<cluster>-<pool>-<instance group hash>-<4 chars>; nodes come and go, the pool stays.
+	gkeNodeName = regexp.MustCompile(`^(gke-.+)-[0-9a-f]{8}-[a-z0-9]{4}$`)
+	// An AKS node: aks-<pool>-<number>-vmss<6 chars>.
+	aksNodeName = regexp.MustCompile(`^(aks-[a-z0-9]+)-\d+-vmss[0-9a-z]{6}$`)
+	// A Dependabot run is named after the packages it updates; the ecosystem and directory are what repeat.
+	dependabotWorkflow = regexp.MustCompile(`^(subject:repository/.+? in \S+) for .+ - Update/Dependabot$`)
+)
+
+// normalizePlaybookWorkload strips from a workload key what changes between firings of the same workload: a node's
+// instance (kept by its node pool), a trailing UUID or per-run hex suffix, a Dependabot run's package list. It is
+// idempotent, so keys already stored can be read through it.
+func normalizePlaybookWorkload(key string) string {
+	if key == "" || key == playbookAlertWorkload {
+		return key
+	}
+	if m := dependabotWorkflow.FindStringSubmatch(key); m != nil {
+		return m[1] + " - Update/Dependabot"
+	}
+	if name, ok := strings.CutPrefix(key, "subject:node/"); ok {
+		if m := gkeNodeName.FindStringSubmatch(name); m != nil {
+			return "subject:node/" + m[1]
+		}
+		if m := aksNodeName.FindStringSubmatch(name); m != nil {
+			return "subject:node/" + m[1]
+		}
+		return key
+	}
+	return uuidNameSuffix.ReplaceAllString(key, "")
+}
+
+// trimHexRunSuffix strips a per-run hex suffix; only for a name known to be a Job's or a pod's whose owner is unknown.
+func trimHexRunSuffix(name string) string {
+	if m := hexRunSuffix.FindString(name); m != "" && hasLetterAndDigit(m) {
+		return strings.TrimSuffix(name, m)
+	}
+	return name
+}
+
 func hasLetterAndDigit(s string) bool {
 	var letter, digit bool
 	for _, r := range s {
@@ -189,15 +255,20 @@ func stableWorkloadName(name, ownerKind string) string {
 			return strings.TrimSuffix(name, m)
 		}
 	case "job":
-		return cronJobRunSuffix.ReplaceAllString(name, "")
+		return trimHexRunSuffix(cronJobRunSuffix.ReplaceAllString(name, ""))
 	}
 	return name
 }
 
 // playbookWorkloadKey is the workload an event's findings are kept under: <namespace>/<workload> from the shared
 // resolver (resolveEventWorkload) made stable across rollouts; for a pod whose owner is unknown, its name without
-// the pod suffix; for a non-Kubernetes subject, subject:<type>/<name>; otherwise the alert as a whole.
+// the pod suffix; for a non-Kubernetes subject, subject:<type>/<name>; otherwise the alert as a whole. Parts that
+// change between firings are stripped (normalizePlaybookWorkload).
 func playbookWorkloadKey(ev events.Event, namespace, workload string) string {
+	return normalizePlaybookWorkload(rawPlaybookWorkloadKey(ev, namespace, workload))
+}
+
+func rawPlaybookWorkloadKey(ev events.Event, namespace, workload string) string {
 	ownerKind := ev.SubjectOwnerKind
 	if workload == ev.SubjectOwner && ownerKind == "" {
 		ownerKind = "replicaset" // an owner of unknown kind may still carry a hash; stripped only when it looks like one
@@ -216,6 +287,7 @@ func playbookWorkloadKey(ev events.Event, namespace, workload string) string {
 		case daemonSetPodSuffix.MatchString(name) && hasLetterAndDigit(daemonSetPodSuffix.FindString(name)):
 			name = daemonSetPodSuffix.ReplaceAllString(name, "")
 		}
+		name = trimHexRunSuffix(name)
 		return ev.SubjectNamespace + "/" + name
 	}
 	if subjectType == "repository" && (ev.SubjectName != "" || ev.SubjectNamespace != "") {
@@ -271,8 +343,10 @@ type foldItem struct {
 	FiredAt     time.Time
 	Labels      map[string]any
 	Text        string // the investigation's report, or the follow-up's answer
-	UserMessage string // the person's message (chat only), as the writer was given it
-	Calls       []foldCall
+	UserMessage string // the person's message (chat and vote only), as the writer was given it
+	// PersonReasons are the reasons a person ticked under "What went wrong?" (vote only).
+	PersonReasons string
+	Calls         []foldCall
 	// OwnCalls are the successful calls this item's own message made and its text cites: the only calls that can
 	// confirm or contradict a finding.
 	OwnCalls map[string]bool
@@ -501,6 +575,11 @@ func applyItemOps(part, prefix string, items []playbookItem, ops []writerOp, bat
 			continue
 		}
 		item := batch[op.Run]
+		if item.Source == events.FoldSourceVote {
+			change.Result = "refused: a vote does not change notes or checks"
+			res.Changes = append(res.Changes, change)
+			continue
+		}
 		text := truncateRunesTo(playbookText(op.Text), playbookMaxItemChars)
 		switch op.Op {
 		case "add", "edit":
@@ -523,29 +602,52 @@ func applyItemOps(part, prefix string, items []playbookItem, ops []writerOp, bat
 					change.Result = "refused: unknown id"
 					break
 				}
+				if items[idx].Person != nil {
+					change.Result = "refused: a person reviewed it"
+					break
+				}
 				items[idx].Text, items[idx].SourceEvent, items[idx].SourceCall, items[idx].ChangedAt = text, item.EventId, op.SourceCall, now
 				change.Result = "applied"
 				break
 			}
 			if len(items) >= maxItems {
+				// Make room by dropping the oldest note no person reviewed; with none, the new one does not fit.
 				sort.SliceStable(items, func(a, b int) bool { return items[a].ChangedAt.Before(items[b].ChangedAt) })
-				items = items[1:]
+				drop := -1
+				for j := range items {
+					if items[j].Person == nil {
+						drop = j
+						break
+					}
+				}
+				if drop < 0 {
+					change.Result = "refused: full of reviewed items"
+					break
+				}
+				items = append(items[:drop], items[drop+1:]...)
 			}
 			id := nextItemId(prefix, items)
 			items = append(items, playbookItem{Id: id, Text: text, SourceEvent: item.EventId, SourceCall: op.SourceCall, ChangedAt: now})
 			change.Id, change.Result = id, "applied"
 		case "remove":
-			before := len(items)
+			before, reviewed := len(items), false
 			kept := items[:0]
 			for _, it := range items {
-				if it.Id != op.Id {
+				switch {
+				case it.Id != op.Id:
+					kept = append(kept, it)
+				case it.Person != nil:
+					reviewed = true
 					kept = append(kept, it)
 				}
 			}
 			items = kept
-			if len(items) == before {
+			switch {
+			case reviewed:
+				change.Result = "refused: a person reviewed it"
+			case len(items) == before:
 				change.Result = "refused: unknown id"
-			} else {
+			default:
 				change.Result = "applied"
 			}
 		default:
@@ -568,8 +670,8 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 		switch {
 		case out.DefinitionRun < 0 || out.DefinitionRun >= len(batch):
 			change.Result = "refused: unknown run"
-		case batch[out.DefinitionRun].Source == events.FoldSourceChat:
-			change.Result = "refused: a chat follow-up does not change the definition"
+		case batch[out.DefinitionRun].Source != events.FoldSourceRun:
+			change.Result = "refused: only an investigation changes the definition"
 		case !batch[out.DefinitionRun].OwnCalls[callKey(out.DefinitionSourceCall)]:
 			change.Result = "refused: source call is not one of the run's own cited calls"
 		default:
@@ -668,6 +770,26 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 			idx = -1 // another workload's finding: this run may not touch it
 			change.Op = strings.TrimSpace(change.Op + " guarded")
 		}
+		if item.Source == events.FoldSourceVote {
+			// A vote is not evidence: it only records a person's stance on a finding the playbook already has.
+			switch {
+			case idx < 0:
+				change.Result = "refused: a vote does not add a finding"
+			case wf.UserStance != playbookUserConfirmed && wf.UserStance != playbookUserRejected:
+				change.Result = "refused: no stance"
+			case doc.Findings[idx].User != "" && doc.Findings[idx].UserSource != events.FoldSourceVote:
+				change.Result = "refused: a person's chat stance is kept"
+			default:
+				note := setUserStance(&doc.Findings[idx], wf, item, now)
+				change.Op = strings.TrimSpace(change.Op + " " + note)
+				change.Result = "applied"
+				if note == playbookQuoteRefused {
+					change.Result = "refused: the quote is not the person's own words"
+				}
+			}
+			res.Changes = append(res.Changes, change)
+			continue
+		}
 		cause := truncateRunesTo(playbookText(wf.Cause), playbookMaxCauseChars)
 		if idx < 0 {
 			if cause == "" {
@@ -699,14 +821,17 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 		confirmKey, contradictKey := f.Id+":"+playbookCountedConfirm, f.Id+":"+playbookCountedContradict
 		switch status {
 		case playbookStatusConfirmed:
-			if cause != "" {
+			// A finding a person reviewed keeps their text: a run only adds to its counts, and may give an edited
+			// cause the chain it lost at the edit.
+			reviewed := f.Person != nil
+			if cause != "" && !reviewed {
 				f.Cause = cause
 			}
 			at := now
 			f.LastConfirmedAt, f.LastConfirmedEvent = &at, item.EventId
 			// The verify step and the chain come from the run that confirmed the cause; the step must be one of that
 			// run's own successful, cited calls.
-			if v := truncateRunesTo(playbookLine(playbookText(wf.Verify.Text)), playbookMaxVerifyChars); v != "" {
+			if v := truncateRunesTo(playbookLine(playbookText(wf.Verify.Text)), playbookMaxVerifyChars); v != "" && !reviewed {
 				if item.OwnCalls[callKey(wf.Verify.Call)] {
 					f.Verify, f.VerifyCall = v, wf.Verify.Call
 				} else {
@@ -715,9 +840,13 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 			}
 			// A chain replaces the stored one only when the run can show it: an echo of the stored chain, whose calls
 			// belong to earlier runs, never overwrites it.
-			if texts, calls, cited := playbookChain(wf.Chain, item.OwnCalls); cited {
+			chainOpen := !reviewed || (f.Person.State == playbookPersonEdited && len(f.Chain) == 0)
+			switch texts, calls, cited := playbookChain(wf.Chain, item.OwnCalls); {
+			case cited && chainOpen:
 				f.Chain, f.ChainCalls = texts, calls
-			} else if len(wf.Chain) > 0 {
+			case cited:
+				change.Op = strings.TrimSpace(change.Op + " chain-kept-reviewed") // a person reviewed it: their finding keeps its chain
+			case len(wf.Chain) > 0:
 				change.Op = strings.TrimSpace(change.Op + " chain-uncited")
 			}
 			if !seen[confirmKey] && !seen[contradictKey] {
@@ -746,21 +875,55 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 			}
 		}
 		if item.Source == events.FoldSourceChat && (wf.UserStance == playbookUserConfirmed || wf.UserStance == playbookUserRejected) {
-			quote := strings.TrimSpace(wf.UserQuote)
-			if utf8.RuneCountInString(quote) >= playbookMinUserQuoteChars && strings.Contains(strings.ToLower(item.UserMessage), strings.ToLower(quote)) &&
-				!quoteInQuestion(item.UserMessage, quote) {
-				at := now
-				f.User, f.UserQuote, f.UserAt, f.UserEvent, f.UserOverruled = wf.UserStance, truncateRunesTo(playbookText(quote), playbookMaxUserQuoteChars), &at, item.EventId, 0
-				change.Op += " user:" + wf.UserStance
-			} else {
-				change.Op += " user-quote-refused"
-			}
+			change.Op += " " + setUserStance(f, wf, item, now)
 		}
 		change.Result = "applied"
 		res.Changes = append(res.Changes, change)
 	}
-	res.Evicted = evictFindings(doc)
+	res.Evicted = append(expireOneOffFindings(doc, now), evictFindings(doc)...)
 	return res
+}
+
+// playbookOneOffExpiry is how long a finding only its own event confirmed is kept: most workloads fire once (64% of
+// them in the 2026-11 trial) and their causes never come back.
+const playbookOneOffExpiry = 14 * 24 * time.Hour
+
+// oneOffFinding is a finding no other event has confirmed, that no person stood behind.
+func oneOffFinding(f playbookFinding) bool {
+	unprotected := (f.User == "" || f.UserSource == events.FoldSourceVote) && f.Person == nil
+	return unprotected && f.Reconfirmed == 0 && f.confirmed() <= 1
+}
+
+// expireOneOffFindings drops one-off findings first seen more than playbookOneOffExpiry ago.
+func expireOneOffFindings(doc *playbookDoc, now time.Time) []string {
+	var expired []string
+	kept := doc.Findings[:0]
+	for _, f := range doc.Findings {
+		if oneOffFinding(f) && !f.FirstSeenAt.IsZero() && now.Sub(f.FirstSeenAt) > playbookOneOffExpiry {
+			expired = append(expired, f.Id+": "+f.Workload+": never found again: "+truncateRunesTo(f.Cause, 120))
+			continue
+		}
+		kept = append(kept, f)
+	}
+	clear(doc.Findings[len(kept):]) // the dropped tail keeps no references
+	doc.Findings = kept
+	return expired
+}
+
+const playbookQuoteRefused = "user-quote-refused"
+
+// setUserStance records a person's stance on f when the writer's quote is the person's own words and not part of a
+// question. It returns the note for the applied change.
+func setUserStance(f *playbookFinding, wf writerFinding, item foldItem, now time.Time) string {
+	quote := strings.TrimSpace(wf.UserQuote)
+	if utf8.RuneCountInString(quote) < playbookMinUserQuoteChars || !strings.Contains(strings.ToLower(item.UserMessage), strings.ToLower(quote)) ||
+		quoteInQuestion(item.UserMessage, quote) {
+		return playbookQuoteRefused
+	}
+	at := now
+	f.User, f.UserQuote, f.UserAt, f.UserEvent, f.UserOverruled = wf.UserStance, truncateRunesTo(playbookText(quote), playbookMaxUserQuoteChars), &at, item.EventId, 0
+	f.UserSource = item.Source
+	return "user:" + wf.UserStance
 }
 
 // weighUserStance compares what an investigation found about f (playbookUserConfirmed when it confirmed the cause,
@@ -769,7 +932,7 @@ func applyWriterOutput(doc *playbookDoc, batch []foldItem, out writerOutput, cou
 // playbookUserOverruledAfter such events drops the stance, and with it the finding's protection from eviction. It
 // returns the note for the applied change.
 func weighUserStance(f *playbookFinding, item foldItem, runFound string) string {
-	if f.User == "" || item.Source == events.FoldSourceChat || item.EventId == f.UserEvent {
+	if f.User == "" || item.Source != events.FoldSourceRun || item.EventId == f.UserEvent {
 		return ""
 	}
 	if f.UserAt != nil && !item.FiredAt.IsZero() && item.FiredAt.Before(*f.UserAt) {
@@ -788,7 +951,7 @@ func weighUserStance(f *playbookFinding, item foldItem, runFound string) string 
 }
 
 func clearUserStance(f *playbookFinding) {
-	f.User, f.UserQuote, f.UserAt, f.UserEvent, f.UserOverruled = "", "", nil, "", 0
+	f.User, f.UserQuote, f.UserAt, f.UserEvent, f.UserOverruled, f.UserSource = "", "", nil, "", 0, ""
 }
 
 // evictFindings keeps at most playbookMaxPerWorkload findings per workload and playbookMaxFindings in all, dropping
@@ -817,14 +980,22 @@ func evictFindings(doc *playbookDoc) []string {
 	byWorkload := map[string][]int{}
 	unprotected := 0
 	for i, f := range doc.Findings {
-		if f.User == "" {
+		// A vote's stance was never checked against evidence: it does not keep the finding.
+		if (f.User == "" || f.UserSource == events.FoldSourceVote) && f.Person == nil {
 			byWorkload[f.Workload] = append(byWorkload[f.Workload], i)
 			unprotected++
 		}
 	}
+	// One-off findings go first, then the least recently seen.
 	oldestFirst := func(idxs []int) []int {
 		out := append([]int(nil), idxs...)
-		sort.SliceStable(out, func(a, b int) bool { return doc.Findings[out[a]].LastSeenAt.Before(doc.Findings[out[b]].LastSeenAt) })
+		sort.SliceStable(out, func(a, b int) bool {
+			fa, fb := doc.Findings[out[a]], doc.Findings[out[b]]
+			if oa, ob := oneOffFinding(fa), oneOffFinding(fb); oa != ob {
+				return oa
+			}
+			return fa.LastSeenAt.Before(fb.LastSeenAt)
+		})
 		return out
 	}
 	for _, idxs := range byWorkload {
@@ -916,14 +1087,23 @@ func renderPlaybookBlock(doc *playbookDoc, workload string) string {
 	if doc == nil {
 		return ""
 	}
+	// Only an earlier cause of this workload made runs cheaper (2026-11 trial): a block without one — the alert's
+	// definition, data guide, checks and alert-wide findings alone — saved nothing, so it is not given.
+	ownWorkload := false
+	for _, f := range doc.Findings {
+		if f.Workload == workload && (f.Person == nil || f.Person.State != playbookPersonWrong) {
+			ownWorkload = true
+			break
+		}
+	}
+	if !ownWorkload {
+		return ""
+	}
 	var findings []playbookFinding
 	for _, f := range doc.Findings {
 		if f.Scope == playbookScopeAlert || f.Workload == workload {
 			findings = append(findings, f)
 		}
-	}
-	if doc.Definition == "" && len(doc.DataGuide) == 0 && len(doc.Checks) == 0 && len(findings) == 0 {
-		return ""
 	}
 	// Most recently confirmed first; a person's stance does not move a finding ahead of evidence-backed ones.
 	sort.SliceStable(findings, func(a, b int) bool {
@@ -942,6 +1122,9 @@ func renderPlaybookBlock(doc *playbookDoc, workload string) string {
 	if len(doc.DataGuide) > 0 {
 		var lines []string
 		for _, g := range doc.DataGuide {
+			if g.Person != nil && g.Person.State == playbookPersonWrong {
+				continue // a person ruled it out: not given to the investigation
+			}
 			lines = append(lines, "- "+playbookLine(g.Text))
 		}
 		b.WriteString("\n\n### Data guide (this environment)\n")
@@ -949,8 +1132,13 @@ func renderPlaybookBlock(doc *playbookDoc, workload string) string {
 	}
 	if len(doc.Checks) > 0 {
 		var lines []string
-		for i, c := range doc.Checks {
-			lines = append(lines, fmt.Sprintf("%d. %s", i+1, playbookLine(c.Text)))
+		n := 0
+		for _, c := range doc.Checks {
+			if c.Person != nil && c.Person.State == playbookPersonWrong {
+				continue
+			}
+			n++
+			lines = append(lines, fmt.Sprintf("%d. %s", n, playbookLine(c.Text)))
 		}
 		b.WriteString("\n\n### What to check\n")
 		b.WriteString(strings.Join(appendWithin(lines, playbookBlockChecksBytes), "\n"))
@@ -962,10 +1150,18 @@ func renderPlaybookBlock(doc *playbookDoc, workload string) string {
 			if f.Scope == playbookScopeAlert {
 				where = "the alert itself"
 			}
+			if reviewed := personBlockLine(f, where); reviewed != "" {
+				lines = append(lines, reviewed)
+				continue
+			}
 			line := fmt.Sprintf("- %s · %s: %s Confirmed %d times (last %s), contradicted %d times.", where, f.Kind, playbookLine(f.Cause),
 				f.confirmed(), playbookDay(f.LastConfirmedAt), f.Contradicted)
 			if f.User != "" {
-				line += fmt.Sprintf(" A person %s this (%s): %q.", f.User, playbookDay(f.UserAt), playbookLine(f.UserQuote))
+				where := ""
+				if f.UserSource == events.FoldSourceVote {
+					where = " in feedback on an investigation" // not checked against evidence
+				}
+				line += fmt.Sprintf(" A person %s this%s (%s): %q.", f.User, where, playbookDay(f.UserAt), playbookLine(f.UserQuote))
 				if f.UserOverruled > 0 {
 					line += fmt.Sprintf(" A later investigation found the opposite with its own evidence (%d).", f.UserOverruled)
 				}

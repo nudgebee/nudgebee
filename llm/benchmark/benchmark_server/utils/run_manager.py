@@ -10,10 +10,12 @@ Lifecycle phases:
 """
 
 import concurrent.futures
+import json
 import logging
 import os
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -30,7 +32,9 @@ from llm.agents.common.eval_markers import (
     QUALITY_METRIC_FAILED,
     SIMILARITY_METRIC_FAILED,
 )
+from benchmark_server.utils import db_utils, email_utils
 from benchmark_server.utils.db_utils import get_db
+from benchmark_server.utils.email_templates import build_benchmark_email
 
 logger = logging.getLogger(__name__)
 
@@ -588,6 +592,7 @@ def create_run(
     llm_model_name: str = None,
     llm_tier_models: dict = None,
     idempotency_key: str = None,
+    unattended: bool = False,
 ) -> str:
     """Create a new benchmark run and return its ID."""
     run_id = uuid.uuid4().hex[:12]
@@ -622,6 +627,7 @@ def create_run(
             llm_model_name=llm_model_name,
             llm_tier_models=llm_tier_models,
             idempotency_key=idempotency_key,
+            unattended=unattended,
             errors=[],
         )
         db.add(run)
@@ -633,6 +639,23 @@ def create_run(
     finally:
         db.close()
     return run_id
+
+
+def is_unattended_run(run_id: str) -> bool:
+    """True when nobody can answer the agent's questions for ``run_id``."""
+    if not run_id:
+        return False
+    db = get_db()
+    if not db:
+        return False
+    try:
+        return bool(
+            db.query(BenchmarkRun.unattended)
+            .filter(BenchmarkRun.run_id == run_id)
+            .scalar()
+        )
+    finally:
+        db.close()
 
 
 def find_run_by_idempotency_key(key: str, tenant_id: str) -> Optional[str]:
@@ -844,6 +867,12 @@ def _hard_timeout_sec() -> int:
         return 0
 
 
+# Unattended runs (started by the service key) have nobody to answer a
+# followup, so a test stuck that long is given up on even when
+# BENCHMARK_HARD_TIMEOUT_SEC is unset.
+UNATTENDED_HARD_TIMEOUT_SEC = 2 * 60 * 60
+
+
 def _waiting_age_sec(tr) -> float:
     """Seconds since the test row last changed (entered/refreshed WAITING)."""
     ua = getattr(tr, "updated_at", None)
@@ -1030,6 +1059,8 @@ def reconcile_waiting_tests(  # noqa: C901
         account_id = run.account_id or ""
         tenant_id = run.tenant_id or ""
         user_id = run.user_id or ""
+        if not hard_timeout_sec and run.unattended:
+            hard_timeout_sec = UNATTENDED_HARD_TIMEOUT_SEC
         # Watch EVERY non-terminal test — both `running` (in flight; a followup
         # may appear at any time) and `waiting`. Copying the conversation status
         # is idempotent and never writes RAGAS scores, so it converges with the
@@ -1083,6 +1114,9 @@ def reconcile_waiting_tests(  # noqa: C901
                 continue
 
             mapped = _test_status_from_conversation(result.status or "")
+            if mapped == "waiting" and not result.followups:
+                # The answered followup is gone and the agent hasn't resumed yet.
+                mapped = "running"
             prior = tr.status
 
             if mapped is None:
@@ -1599,6 +1633,57 @@ def fail_run(run_id: str, error: str = ""):
         db.close()
 
 
+def _send_report_email(run_id: str) -> None:
+    """Email the finished run's report to whoever started it (plus CCs)."""
+    try:
+        report = get_report(run_id)
+        if not report:
+            return
+        db = get_db()
+        if not db:
+            return
+        try:
+            run = _get_run(db, run_id)
+            user_id = run.user_id if run else None
+            cc_emails = list(run.cc_emails or []) if run else []
+        finally:
+            db.close()
+        to_email = db_utils.get_user_email(user_id) if user_id else None
+        if not to_email:
+            logger.warning("Run %s: no email for its user, report not sent", run_id)
+            return
+        metadata = report.get("metadata") or {}
+        label = metadata.get("run_name") or str(metadata.get("agent", "")).upper()
+        accuracy = (report.get("summary") or {}).get("overall_accuracy", "N/A")
+        report_file = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                prefix=f"benchmark_report_{run_id}_",
+                suffix=".json",
+                delete=False,
+                encoding="utf-8",
+            ) as f:
+                report_file = f.name
+                json.dump(report, f, indent=2)
+            email_utils._send_email_sync(
+                to_email,
+                f"{label} Benchmark Report - {accuracy}% Accuracy",
+                build_benchmark_email(report),
+                [report_file],
+                cc_emails,
+            )
+        finally:
+            if report_file:
+                try:
+                    os.unlink(report_file)
+                except OSError:
+                    logger.warning("Run %s: could not delete %s", run_id, report_file)
+        logger.info("Run %s: report emailed to %s", run_id, to_email)
+    except Exception:
+        logger.exception("Run %s: failed to email the report", run_id)
+
+
 def complete_run(run_id: str) -> bool:
     """Mark run as completed and assemble final report from test results.
     If any tests are still 'waiting' for followups, the run stays in RUNNING state
@@ -1617,9 +1702,15 @@ def complete_run(run_id: str) -> bool:
     if not db:
         return False
     try:
-        run = _get_run(db, run_id)
+        # Row lock: two workers finishing at once must not both email the report.
+        run = (
+            db.query(BenchmarkRun)
+            .filter(BenchmarkRun.run_id == run_id)
+            .with_for_update()
+            .first()
+        )
         if not run:
-            return
+            return False
 
         # Check for tests still waiting for followups
         waiting_count = (
@@ -1688,6 +1779,7 @@ def complete_run(run_id: str) -> bool:
             db.commit()
             return False
 
+        newly_completed = run.state != RunState.COMPLETED
         run.state = RunState.COMPLETED
         run.phase = RunPhase.DONE
         run.completed_at = datetime.now()
@@ -1703,6 +1795,12 @@ def complete_run(run_id: str) -> bool:
 
         db.commit()
         logger.info("Completed run %s with assembled report", run_id)
+        # Every path that finishes a run lands here (main loop, late followup,
+        # stuck-run sweeper), so this is the one place the report is emailed.
+        if newly_completed:
+            threading.Thread(
+                target=_send_report_email, args=(run_id,), daemon=True
+            ).start()
         return True
     except Exception:
         db.rollback()

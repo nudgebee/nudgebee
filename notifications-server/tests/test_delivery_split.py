@@ -79,6 +79,12 @@ class _Matcher:
 
 
 class _Session:
+    new = dirty = deleted = ()
+    info = {}
+
+    def in_transaction(self):
+        return False
+
     async def __aenter__(self):
         return self
 

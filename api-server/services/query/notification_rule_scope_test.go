@@ -90,10 +90,10 @@ func TestNotificationRuleScope_IdsAreQuoted(t *testing.T) {
 	assert.Contains(t, predicate, "NOT IN ('a'' OR ''1''=''1')")
 }
 
-// The production decoder fills a field tagged json:"-" from a request key named
-// "-", so the scope must never be reachable through the request. This decodes a
-// hostile request the way the query RPC does and checks nothing it carries
-// reaches the SQL.
+// The scope must never be reachable through the request. The decoder used to fill
+// a field tagged json:"-" from a request key named "-" (common.UnmarshalMapToStruct
+// now drops that key). This decodes a hostile request the way the query RPC does
+// and checks nothing it carries reaches the SQL.
 func TestNotificationRuleScope_RequestCannotInjectSQL(t *testing.T) {
 	raw := map[string]any{
 		"table":   "admin_get_notification_rules_v2",

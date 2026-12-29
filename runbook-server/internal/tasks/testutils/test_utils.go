@@ -185,6 +185,18 @@ func (m *MockWorkflowStore) UpdateAISettings(ctx context.Context, tenantID, acco
 func (m *MockWorkflowStore) Update(ctx context.Context, tenantID, accountID, id string, wf model.Workflow) error {
 	return nil
 }
+func (m *MockWorkflowStore) ListApprovalSkips(ctx context.Context, tenantID, accountID, workflowID string) ([]model.ApprovalSkip, error) {
+	return nil, nil
+}
+func (m *MockWorkflowStore) FindApprovalSkip(ctx context.Context, tenantID, accountID, workflowID, taskID string) (*model.ApprovalSkip, error) {
+	return nil, nil
+}
+func (m *MockWorkflowStore) UpsertApprovalSkip(ctx context.Context, tenantID, accountID, workflowID string, skip model.ApprovalSkip) error {
+	return nil
+}
+func (m *MockWorkflowStore) DeleteApprovalSkip(ctx context.Context, tenantID, accountID, workflowID, taskID string) (bool, error) {
+	return false, nil
+}
 func (m *MockWorkflowStore) UpdateInternal(ctx context.Context, tenantID, accountID, id string, wf model.Workflow) error {
 	return nil
 }

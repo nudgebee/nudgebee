@@ -165,3 +165,118 @@ func TestListLinkedCloudAccountIDs(t *testing.T) {
 		assert.NoError(t, pkgMock.ExpectationsWereMet())
 	})
 }
+
+// matchIdByConfigQuery loosely matches GetIntegrationIdByConfig's single SQL
+// branch (it always queries with a source — an empty one is defaulted to
+// "user" before the query runs).
+var matchIdByConfigQuery = regexp.MustCompile(`(?s)SELECT id::text.*FROM integrations.*lower\(type\) = lower\(\$2\).*lower\(name\) = lower\(\$3\).*lower\(source\) = lower\(\$4\)`)
+
+func TestGetIntegrationIdByConfig(t *testing.T) {
+	t.Run("happy path returns the matching id", func(t *testing.T) {
+		pkgMock.ExpectQuery(matchIdByConfigQuery.String()).
+			WithArgs(testTenant, "datadog", "my-datadog", "user").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("entry-1"))
+
+		got, err := GetIntegrationIdByConfig(ctxForTenant(t, testTenant), "datadog", "my-datadog", "user")
+		require.NoError(t, err)
+		assert.Equal(t, "entry-1", got)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("empty source defaults to user", func(t *testing.T) {
+		pkgMock.ExpectQuery(matchIdByConfigQuery.String()).
+			WithArgs(testTenant, "datadog", "my-datadog", "user").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("entry-1"))
+
+		got, err := GetIntegrationIdByConfig(ctxForTenant(t, testTenant), "datadog", "my-datadog", "")
+		require.NoError(t, err)
+		assert.Equal(t, "entry-1", got)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("zero matches returns empty id, not error", func(t *testing.T) {
+		pkgMock.ExpectQuery(matchIdByConfigQuery.String()).
+			WithArgs(testTenant, "datadog", "missing", "user").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+		got, err := GetIntegrationIdByConfig(ctxForTenant(t, testTenant), "datadog", "missing", "user")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("two rows differing only by case are denied, not resolved to an arbitrary first row", func(t *testing.T) {
+		pkgMock.ExpectQuery(matchIdByConfigQuery.String()).
+			WithArgs(testTenant, "datadog", "Shared-Name", "user").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("entry-lower").AddRow("entry-upper"))
+
+		got, err := GetIntegrationIdByConfig(ctxForTenant(t, testTenant), "datadog", "Shared-Name", "user")
+		assert.Empty(t, got)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "ambiguous match")
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("query error is wrapped", func(t *testing.T) {
+		dbErr := errors.New("connection refused")
+		pkgMock.ExpectQuery(matchIdByConfigQuery.String()).
+			WithArgs(testTenant, "datadog", "my-datadog", "user").
+			WillReturnError(dbErr)
+
+		got, err := GetIntegrationIdByConfig(ctxForTenant(t, testTenant), "datadog", "my-datadog", "user")
+		assert.Empty(t, got)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "query failed")
+		assert.ErrorIs(t, err, dbErr, "must wrap the underlying error so callers can errors.Is it")
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+}
+
+func TestIntegrationNameByID(t *testing.T) {
+	nameQuery := `(?s)SELECT name\s+FROM integrations\s+WHERE tenant_id = \$1\s+AND id = \$2`
+
+	t.Run("returns the stored name for the tenant's integration", func(t *testing.T) {
+		pkgMock.ExpectQuery(nameQuery).
+			WithArgs(testTenant, "id-1").
+			WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("nb_dev_vertex_hosted_qwen"))
+
+		got, err := integrationNameByID(ctxForTenant(t, testTenant), "id-1")
+		require.NoError(t, err)
+		assert.Equal(t, "nb_dev_vertex_hosted_qwen", got)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("no row in this tenant returns empty", func(t *testing.T) {
+		pkgMock.ExpectQuery(nameQuery).
+			WithArgs(testTenant, "other-tenant-id").
+			WillReturnRows(sqlmock.NewRows([]string{"name"}))
+
+		got, err := integrationNameByID(ctxForTenant(t, testTenant), "other-tenant-id")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("empty id skips the query", func(t *testing.T) {
+		got, err := integrationNameByID(ctxForTenant(t, testTenant), "")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("nil context fails closed without querying", func(t *testing.T) {
+		_, err := integrationNameByID(nil, "id-1")
+		require.Error(t, err)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("query error is wrapped", func(t *testing.T) {
+		dbErr := errors.New("connection refused")
+		pkgMock.ExpectQuery(nameQuery).WithArgs(testTenant, "id-1").WillReturnError(dbErr)
+
+		_, err := integrationNameByID(ctxForTenant(t, testTenant), "id-1")
+		require.Error(t, err)
+		assert.ErrorIs(t, err, dbErr)
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+}

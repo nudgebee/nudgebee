@@ -6,7 +6,7 @@ import { EmptyState } from '@ui/EmptyState';
 import CustomTable from '@shared/tables/CustomTable';
 import { ds } from 'src/utils/colors';
 import { carriesGatewayTraffic, KIND_LABELS } from './keyKinds';
-import { formatDate, KIND_HUES, lastUsedText, usageText } from './TokenList';
+import { formatDate, KIND_HUES, lastUsedText, USAGE_HEADER, usageText } from './TokenList';
 
 // Dates stay on one line; wrapped they stack into four rows per cell.
 const dateCell = (text) => ({
@@ -23,7 +23,7 @@ const TenantTokenList = ({ tokens, total, page, pageSize, onPageChange, filtered
   if (tokens.length === 0) {
     return <EmptyState title={filtered ? 'No API keys match these filters' : 'No API keys in this tenant'} size='section' />;
   }
-  const headers = ['Owner', 'Name', 'Type', 'Created', 'Expires', 'Last used', 'Last model', 'This month', ''];
+  const headers = ['Owner', 'Name', 'Type', 'Created', 'Expires', 'Last used', 'Last model', USAGE_HEADER, ''];
   const tableData = tokens.map((t) => {
     const label = KIND_LABELS[t.kind] ?? t.kind;
     return [

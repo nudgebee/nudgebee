@@ -49,6 +49,14 @@ func TestValidateAccess_AccountMustBelongToTenant(t *testing.T) {
 		{name: "account admin, other tenant's account", context: `"Roles":["account_admin"],"ScopedEntityIds":{"account_admin":["` + own + `"]}`, accountId: foreign, category: "ACCOUNTS", permission: "read", dbInTenant: ptr(false), allowed: false},
 		{name: "tenant-wide tickets grant, other tenant's account", context: `"Roles":[],"CustomPermissions":{"tickets:Write":true}`, accountId: foreign, category: "TICKETS", permission: "read", dbInTenant: ptr(false), allowed: false},
 		{name: "tenant-wide tickets grant, own account", context: `"Roles":[],"CustomPermissions":{"tickets:Write":true}`, accountId: own, category: "TICKETS", permission: "read", allowed: true},
+		// ACCOUNTS update is what the pod shell proxy (/api/proxy/relay/ws) asks for (#43742):
+		// write roles pass, read-only roles do not.
+		{name: "tenant admin, own account, write", context: `"Roles":["tenant_admin"]`, accountId: own, category: "ACCOUNTS", permission: "update", allowed: true},
+		{name: "read admin, own account, write", context: `"Roles":["tenant_admin_readonly"]`, accountId: own, category: "ACCOUNTS", permission: "update", allowed: false},
+		{name: "account admin, own account, write", context: `"Roles":["account_admin"],"ScopedEntityIds":{"account_admin":["` + own + `"]}`, accountId: own, category: "ACCOUNTS", permission: "update", allowed: true},
+		{name: "account read admin, own account, read", context: `"Roles":["account_admin_readonly"],"ScopedEntityIds":{"account_admin_readonly":["` + own + `"]}`, accountId: own, category: "ACCOUNTS", permission: "read", allowed: true},
+		{name: "account read admin, own account, write", context: `"Roles":["account_admin_readonly"],"ScopedEntityIds":{"account_admin_readonly":["` + own + `"]}`, accountId: own, category: "ACCOUNTS", permission: "update", allowed: false},
+		{name: "namespace read admin, own account, write", context: `"Roles":["k8s_namespace_admin_readonly"],"ScopedEntityIds":{"k8s_namespace_admin_readonly":["` + own + `"]}`, accountId: own, category: "ACCOUNTS", permission: "update", allowed: false},
 		// An empty account id is a tenant-level question and behaves as before.
 		{name: "tenant admin, no account", context: `"Roles":["tenant_admin"]`, accountId: "", category: "TICKETS", permission: "read", allowed: true},
 		{name: "read admin, no account, read", context: `"Roles":["tenant_admin_readonly"]`, accountId: "", category: "TICKETS", permission: "read", allowed: true},

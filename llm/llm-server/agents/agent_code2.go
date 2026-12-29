@@ -453,7 +453,7 @@ func evaluateCodeUsingWorkspace(ctx *security.RequestContext, agentRequest core.
 		if topK <= 0 {
 			topK = defaultForwardedSkillTopK
 		}
-		candidates, cErr := knowledge.ListActiveAgentSkillCandidates(ctx, request.AccountId, skillAgentNames)
+		candidates, cErr := knowledge.ListActiveAgentSkillCandidates(ctx, request.AccountId, skillAgentNames, "ai_kbs")
 		if cErr != nil {
 			logger.Warn("code: skill candidate fetch failed; skipping operator skills", "error", cErr)
 		} else if len(candidates) > 0 {
@@ -461,7 +461,7 @@ func evaluateCodeUsingWorkspace(ctx *security.RequestContext, agentRequest core.
 			// or candidates <= topK, the top-K ids when it can rank, and an empty
 			// (non-nil) slice when nothing matched — in which case we forward nothing.
 			selectedIds := knowledge.SelectRelevantSkills(skillQuery, candidates, topK)
-			block, _, sErr := knowledge.LoadAgentSkillContentsByIDs(ctx, request.AccountId, selectedIds)
+			block, _, sErr := knowledge.LoadAgentSkillContentsByIDs(ctx, request.AccountId, selectedIds, "ai_kbs")
 			if sErr != nil {
 				logger.Warn("code: failed to load selected skill contents", "error", sErr)
 			} else if block != "" {
@@ -516,6 +516,9 @@ func evaluateCodeUsingWorkspace(ctx *security.RequestContext, agentRequest core.
 		"event_id":           request.EventId,
 		"recommendation_id":  request.RecommendationId,
 		"workflow_id":        request.WorkflowId,
+		"bee":                request.Bee,
+		"bee_display_name":   request.BeeDisplayName,
+		"bee_run_id":         request.BeeRunId,
 		"account_id":         request.AccountId,
 		"conversation_id":    agentRequest.SessionId,
 		"message_id":         agentRequest.MessageId,
@@ -912,7 +915,7 @@ func isCodeAnalysisThinkingModel(model string) bool {
 		return false
 	}
 	m := strings.ToLower(model)
-	return strings.HasPrefix(m, "gemini-2.5") || strings.HasPrefix(m, "gemini-3")
+	return strings.HasPrefix(m, "gemini-2.5") || strings.HasPrefix(m, "gemini-3") || strings.HasPrefix(m, "gemini-4")
 }
 
 // extractAgentResponseWithTokenUsage extracts agent_response and token_usage from a
@@ -1453,6 +1456,11 @@ type CodeAgent2Request struct {
 	Namespace        string `json:"namespace"`
 	Workload         string `json:"workload"`
 
+	// The Worker Bee whose run asked; forwarded so a raised PR names the bee and links to that run.
+	Bee            string `json:"bee"`
+	BeeDisplayName string `json:"bee_display_name"`
+	BeeRunId       string `json:"bee_run_id"`
+
 	// PR followup fields — used when re-executing to address CI failures or review comments
 	Followup bool   `json:"followup"`
 	PRURL    string `json:"pr_url"`
@@ -1790,6 +1798,9 @@ func (l CodeAgent2) Execute(ctx *security.RequestContext, query core.NBAgentRequ
 	codeAgentRequest.EventId = eventId
 	codeAgentRequest.RecommendationId = recommendationId
 	codeAgentRequest.WorkflowId = workflowId
+	codeAgentRequest.Bee = query.QueryConfig.Bee
+	codeAgentRequest.BeeDisplayName = query.QueryConfig.BeeDisplayName
+	codeAgentRequest.BeeRunId = query.QueryConfig.BeeRunId
 	if codeAgentRequest.AccountId, err = codeAnalysisAccount(ctx, accountId, query.AccountId); err != nil {
 		return codeAccountRefusal(err), nil
 	}

@@ -9,6 +9,7 @@ import (
 	nudgebeeConfig "nudgebee/runbook/config"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,39 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
+
+const (
+	// maxEnvEntryBytes is the kernel's MAX_ARG_STRLEN (32 pages of 4 KiB).
+	// execve measures each environment entry as "KEY=VALUE" plus its NUL
+	// terminator; a larger entry fails with E2BIG and the container exits 255
+	// before the script starts.
+	maxEnvEntryBytes = 128 * 1024
+	// maxEnvSecretBytes is the size limit of a Kubernetes Secret, which carries
+	// the environment into the Job.
+	maxEnvSecretBytes = 1024 * 1024
+)
+
+// validateEnvSize refuses an environment the Job could not start with, naming
+// the variable, so the step fails with the reason instead of exit code 255.
+func validateEnvSize(env map[string]string) error {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	total := 0
+	for _, k := range keys {
+		entry := len(k) + len(env[k]) + 2 // "=" and the NUL terminator
+		if entry > maxEnvEntryBytes {
+			return fmt.Errorf("environment variable %q is %d bytes, over the %d-byte limit for one variable; pass large data to the script another way", k, entry, maxEnvEntryBytes)
+		}
+		total += len(k) + len(env[k])
+	}
+	if total > maxEnvSecretBytes {
+		return fmt.Errorf("environment variables total %d bytes, over the %d-byte limit", total, maxEnvSecretBytes)
+	}
+	return nil
+}
 
 // KubernetesExecutor implements ScriptExecutor using Kubernetes Jobs.
 type KubernetesExecutor struct {
@@ -127,6 +161,9 @@ func isOpenShift(client discovery.ServerResourcesInterface) (bool, error) {
 
 func (e *KubernetesExecutor) Execute(taskCtx taskTypes.TaskContext, executionConfig ExecutionConfig) (string, error) {
 	slog.Debug("K8sExecutor: Starting execution", "language", executionConfig.Language, "script", executionConfig.Script)
+	if err := validateEnvSize(executionConfig.Env); err != nil {
+		return "", err
+	}
 	// Generate a unique ID for this execution (used for Job and ConfigMap names)
 	executionID := uuid.New().String()
 	jobName := fmt.Sprintf("runbook-script-%s", executionID)

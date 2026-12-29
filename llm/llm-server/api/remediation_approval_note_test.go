@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"nudgebee/llm/events"
 	"nudgebee/llm/security"
 )
 
@@ -17,6 +18,7 @@ func TestAnsweredFromOf(t *testing.T) {
 	assert.Equal(t, ApprovalOriginSlack, answeredFromOf("C0123ABC-1700000000.000100"))
 	assert.Equal(t, ApprovalOriginWeb, answeredFromOf(""))
 	assert.Equal(t, ApprovalOriginWeb, answeredFromOf("   "))
+	assert.Equal(t, ApprovalOriginTeams, answeredFromOf("ms_teams:19:abc@thread.tacv2;messageid=1792433577889"))
 }
 
 func TestCleanApprovalNote(t *testing.T) {
@@ -82,17 +84,94 @@ func TestRecordApprovalAnswer(t *testing.T) {
 				return tc.approval, nil
 			})
 			var written *approvalAnswer
-			swap(t, &writeApprovalAnswer, func(_ context.Context, accountId, messageId string, a approvalAnswer) error {
+			swap(t, &writeApprovalAnswer, func(_ context.Context, accountId, messageId, expectedKey string, a approvalAnswer) (bool, error) {
 				assert.Equal(t, account, accountId)
 				assert.Equal(t, "fu-1", messageId)
+				assert.Empty(t, expectedKey, "an answer naming no step writes whatever waits")
 				written = &a
-				return tc.writeErr
+				return true, tc.writeErr
 			})
 			rechecked := false
 			swap(t, &recheckAfterDenial, func(_ *security.RequestContext, accountId, session string) {
 				assert.Equal(t, "event-fp1", session)
 				rechecked = true
 			})
+			code, _ := recordApprovalAnswer(security.NewRequestContextForTenantAdminWithUser(context.Background(), "tenant", "user-1"), tc.request)
+			assert.Equal(t, tc.code, code)
+			assert.Equal(t, tc.written, written)
+			assert.Equal(t, tc.recheck, rechecked)
+		})
+	}
+}
+
+// An answer that names the step it approves (a chat thread's approval card) is taken only while the agent still waits
+// on that exact step in an alert's conversation with the loop on. When that can't be told it is refused too: 409 when
+// it is no longer that step, 503 when the server couldn't read or write (the card keeps its buttons).
+func TestRecordKeyedApprovalAnswer(t *testing.T) {
+	const account = "acct-keyed"
+	stepKey := "run_step:v-hash:1:apply"
+	teamsThread := "ms_teams:19:abc@thread.tacv2;messageid=1792433577889"
+	alert := waitingApproval{Found: true, ConversationId: "conv-1", SessionId: "event-fp1", Confirmation: true, Waiting: true,
+		FollowupMessageId: "fu-1", ConfirmationKey: stepKey, Context: `{"reply_ref":"` + teamsThread + `"}`}
+	keyed := func(query, key string) ConversationApiRequest {
+		return ConversationApiRequest{AccountId: account, ConversationId: "conv-1", AgentId: "agent-1", Query: query, Reason: " in the window ",
+			ReplyRef: teamsThread, ExpectedConfirmationKey: key}
+	}
+	with := func(change func(*waitingApproval)) waitingApproval {
+		a := alert
+		change(&a)
+		return a
+	}
+	for _, tc := range []struct {
+		name     string
+		request  ConversationApiRequest
+		approval waitingApproval
+		readErr  error
+		loop     bool
+		loopErr  error
+		writeErr error
+		notFound bool // the write matched no row: answered or replaced meanwhile
+		written  bool
+		recheck  bool
+		code     int
+	}{
+		{name: "approve the step still waiting", request: keyed("yes", stepKey), approval: alert, loop: true, written: true},
+		{name: "deny it: re-check asked", request: keyed("no", stepKey), approval: alert, loop: true, written: true, recheck: true},
+		{name: "another step waits now", request: keyed("yes", "run_step:v-hash:2:apply"), approval: alert, loop: true, code: http.StatusConflict},
+		{name: "re-asked under a new key", request: keyed("yes", stepKey), approval: with(func(a *waitingApproval) { a.ConfirmationKey = "run_step:v-new:1:apply" }), loop: true, code: http.StatusConflict},
+		{name: "nothing waits", request: keyed("yes", stepKey), approval: with(func(a *waitingApproval) { a.Waiting = false }), loop: true, code: http.StatusConflict},
+		{name: "no such agent", request: keyed("yes", stepKey), approval: waitingApproval{}, loop: true, code: http.StatusConflict},
+		{name: "no agent named", request: ConversationApiRequest{AccountId: account, ConversationId: "conv-1", Query: "yes", ExpectedConfirmationKey: stepKey}, approval: alert, loop: true, code: http.StatusConflict},
+		{name: "not a confirmation", request: keyed("yes", stepKey), approval: with(func(a *waitingApproval) { a.Confirmation = false }), loop: true, code: http.StatusConflict},
+		{name: "another conversation named", request: func() ConversationApiRequest { r := keyed("yes", stepKey); r.ConversationId = "conv-2"; return r }(), approval: alert, loop: true, code: http.StatusConflict},
+		{name: "not an alert's conversation", request: keyed("yes", stepKey), approval: with(func(a *waitingApproval) { a.SessionId = "chat-1" }), loop: true, code: http.StatusConflict},
+		{name: "loop off", request: keyed("yes", stepKey), approval: alert, code: http.StatusConflict},
+		{name: "asked on the tab", request: keyed("yes", stepKey), approval: with(func(a *waitingApproval) { a.Context = `{"query":"go"}` }), loop: true, code: http.StatusConflict},
+		{name: "asked in Slack", request: keyed("yes", stepKey), approval: with(func(a *waitingApproval) { a.Context = `{"reply_ref":"C1-1700000000.000100"}` }), loop: true, code: http.StatusConflict},
+		{name: "answered or replaced meanwhile", request: keyed("yes", stepKey), approval: alert, loop: true, notFound: true, written: true, code: http.StatusConflict},
+		{name: "follow-up not read", request: keyed("yes", stepKey), readErr: errors.New("db down"), loop: true, code: http.StatusServiceUnavailable},
+		{name: "loop flag not read", request: keyed("yes", stepKey), approval: alert, loopErr: errors.New("db down"), code: http.StatusServiceUnavailable},
+		{name: "not written, even with no note", request: func() ConversationApiRequest { r := keyed("yes", stepKey); r.Reason = ""; return r }(), approval: alert, loop: true,
+			writeErr: errors.New("db down"), written: true, code: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubLoopOn(t, tc.loop)
+			if tc.loopErr != nil {
+				swap(t, &events.RemediationLoopRead, func(string) (bool, error) { return false, tc.loopErr })
+			}
+			swap(t, &approvalOfAgent, func(_ context.Context, accountId, agentId string) (waitingApproval, error) {
+				return tc.approval, tc.readErr
+			})
+			written := false
+			swap(t, &writeApprovalAnswer, func(_ context.Context, accountId, messageId, expectedKey string, a approvalAnswer) (bool, error) {
+				assert.Equal(t, "fu-1", messageId)
+				assert.Equal(t, stepKey, expectedKey, "the write is bound to the step too")
+				assert.Equal(t, approvalAnswer{Note: cleanApprovalNote(tc.request.Reason), AnsweredFrom: ApprovalOriginTeams}, a)
+				written = true
+				return !tc.notFound, tc.writeErr
+			})
+			rechecked := false
+			swap(t, &recheckAfterDenial, func(_ *security.RequestContext, accountId, session string) { rechecked = true })
 			code, _ := recordApprovalAnswer(security.NewRequestContextForTenantAdminWithUser(context.Background(), "tenant", "user-1"), tc.request)
 			assert.Equal(t, tc.code, code)
 			assert.Equal(t, tc.written, written)

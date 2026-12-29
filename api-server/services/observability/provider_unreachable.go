@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"nudgebee/services/common"
+	"nudgebee/services/relay"
 	"nudgebee/services/security"
 )
 
@@ -23,10 +24,12 @@ import (
 // down or misconfigured reads as a NudgeBee bug and the cause stays in our logs.
 //
 // It only rewrites an HTTP call that never got an answer (a *url.Error carrying a
-// network cause) made for a user-configured integration. Everything else is returned
-// unchanged: a provider that answered with an error, a database failure, a cancelled
-// request, and agent-sourced providers, whose calls go through our own relay, where
-// "could not reach" would point the user at the wrong system. The message names the
+// network cause, or a relay answer that the agent carrying an agent-mode
+// integration's requests is not connected) made for a user-configured integration.
+// Everything else is returned unchanged: a provider that answered with an error, a
+// database failure, a cancelled request, and agent-sourced providers, whose calls go
+// through our own relay, where "could not reach" would point the user at the wrong
+// system. The message names the
 // integration and the reason only, never the URL: the URL can carry the login (SigNoz
 // puts the account email in its query string). The original error stays in the chain,
 // so RespondError still logs it.
@@ -59,7 +62,11 @@ func unreachableProviderError(signal, name string, err error) error {
 	if !ok {
 		return err
 	}
-	message := fmt.Sprintf("Could not reach the %s provider %s: %s. Check the integration's URL and that the provider is running.", signal, name, reason)
+	hint := "Check the integration's URL and that the provider is running."
+	if errors.Is(err, relay.ErrAgentNotConnected) {
+		hint = "Check that the agent is running and connected."
+	}
+	message := fmt.Sprintf("Could not reach the %s provider %s: %s. %s", signal, name, reason, hint)
 	return fmt.Errorf("%w: %w", common.Error{Message: message, Code: 502}, err)
 }
 
@@ -72,6 +79,11 @@ func unreachableReason(err error) (string, bool) {
 	var typed common.Error
 	if errors.As(err, &typed) {
 		return "", false
+	}
+	// An agent-mode integration whose agent is down: the relay refuses at once,
+	// so the user should look at the agent, not at the integration's URL.
+	if errors.Is(err, relay.ErrAgentNotConnected) {
+		return "the agent that connects Nudgebee to it is not connected", true
 	}
 	var urlErr *url.Error
 	if !errors.As(err, &urlErr) {

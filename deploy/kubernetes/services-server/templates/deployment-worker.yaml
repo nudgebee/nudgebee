@@ -82,9 +82,14 @@ spec:
                 optional: true
             {{- end }}
           env:
+            {{- include "nudgebee.encryptionKeyEnv" . | nindent 12 }}
             {{- range $key, $value := .Values.env }}
             - name: {{ $key }}
               value: {{ $value | quote }}
+            {{- end }}
+            {{- with .Values.mqSharding }}
+            - name: MQ_SHARDING
+              value: {{ toJson . | quote }}
             {{- end }}
             - name: SERVER_ROLE
               value: {{ include "services-server.serverRole" (dict "ctx" . "role" "worker") | quote }}

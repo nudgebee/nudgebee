@@ -289,6 +289,9 @@ export const getCloudProviderLabel = (cloudProvider: string) => {
     case 'SCIENCELOGIC':
       label = 'ScienceLogic SL1';
       break;
+    case 'SITE24X7':
+      label = 'Site24x7';
+      break;
     case 'OTEL':
       label = 'OpenTelemetry';
       break;
@@ -327,6 +330,9 @@ export const getCloudProviderLabel = (cloudProvider: string) => {
       break;
     case 'SCIENCELOGIC_WEBHOOK':
       label = 'ScienceLogic SL1 Webhook';
+      break;
+    case 'SITE24X7_WEBHOOK':
+      label = 'Site24x7 Webhook';
       break;
     case 'WORKFLOW_WEBHOOK':
       label = 'Automation Webhook';

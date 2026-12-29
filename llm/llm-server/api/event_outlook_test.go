@@ -204,12 +204,12 @@ func TestOutlookLine(t *testing.T) {
 			h:    irregular, m: near,
 			want: []string{"- **Will it happen again:** Yes.", "prometheus's hourly memory peaks are at 88.8% of its 4000 MiB limit (84.6% on 2026-10-23)",
 				"any spike above the usual peak can reach the limit again while it stays at 4000 MiB",
-				"fired 4 times on this workload in 30 days at irregular gaps", "by Oct 28 21:03 UTC", "(as of Oct 26 14:00 UTC)"},
+				"fired 4 times on this workload in 30 days at irregular gaps", "by Oct 28, 2026 21:03:00 UTC", "(as of Oct 26, 2026 14:00:00 UTC)"},
 		},
 		{
 			name: "projected climb gives a time",
 			h:    irregular, m: &memoryHeadroom{container: "app", limitMiB: 512, currentPct: 70, slopePerDay: 10, thresholdPct: 90, etaAt: &eta},
-			want: []string{"Yes.", "rising about 10 points a day; at that rate they reach 90% of it around Oct 28 06:00 UTC"},
+			want: []string{"Yes.", "rising about 10 points a day; at that rate they reach 90% of it around Oct 28, 2026 06:00:00 UTC"},
 		},
 		{
 			name: "first firing with no cause in place is not called recurring",
@@ -222,19 +222,19 @@ func TestOutlookLine(t *testing.T) {
 			// through readFiringHistory, the investigation's path, which collapses the re-sends before counting.
 			name: "one firing re-sent is not called the first of its re-sends",
 			h:    readFiringHistory([]events.Firing{{StartsAt: outlookAt(10)}, {StartsAt: outlookAt(10)}, {StartsAt: outlookAt(10)}}, now),
-			want: []string{"Not known.", "This is the only firing on this workload in 30 days: it started Oct 20 10:00 UTC and has been sent 3 times."},
+			want: []string{"Not known.", "This is the only firing on this workload in 30 days: it started Oct 20, 2026 10:00:00 UTC and has been sent 3 times."},
 			not:  []string{"first firing"},
 		},
 		{
 			name: "clock on weekdays gives the time and the rate",
 			h:    readFirings(sortedFirings(dailyAt(17, 41, 2, 6, 12, 13, 14, 16, 19, 20, 22, 23, 26, 27, 28, 29), dailyAt(4, 10, 3, 4)), octoberAt(29, 18, 0)),
-			want: []string{"Likely.", "It fires around 17:41 UTC on weekdays (on 14 of the last 20 weekdays, 16 firings in 30 days in all); next around Oct 30 17:41 UTC."},
+			want: []string{"Likely.", "It fires around 17:41 UTC on weekdays (on 14 of the last 20 weekdays, 16 firings in 30 days in all); next around Oct 30, 2026 17:41:00 UTC."},
 			not:  []string{"irregular", "stopped"},
 		},
 		{
 			name: "clock on every day",
 			h:    readFirings(dailyAt(9, 0, 14, 16, 19, 21, 23), octoberAt(23, 9, 30)),
-			want: []string{"Likely.", "It fires around 09:00 UTC (on 5 of the last 10 days, 5 firings in 30 days in all); next around Oct 24 09:00 UTC."},
+			want: []string{"Likely.", "It fires around 09:00 UTC (on 5 of the last 10 days, 5 firings in 30 days in all); next around Oct 24, 2026 09:00:00 UTC."},
 		},
 		{
 			name: "clock that stopped",
@@ -440,17 +440,17 @@ func TestOutlookLineOpenRun(t *testing.T) {
 	now := time.Date(2026, 11, 13, 7, 39, 0, 0, time.UTC)
 	h := readFiringHistory(firingRows(t, shippingQuotes...), now)
 	got := outlookLine(h, nil, now)
-	assert.Equal(t, "- **Will it happen again:** Yes. It has not cleared since Nov 5 15:21 UTC: each time it closed it re-opened within 20 min (usually 5 min). (as of Nov 13 07:39 UTC)", got)
+	assert.Equal(t, "- **Will it happen again:** Yes. It has not cleared since Nov 05, 2026 15:21:31 UTC: each time it closed it re-opened within 20 min (usually 5 min). (as of Nov 13, 2026 07:39:00 UTC)", got)
 
 	h.open.atLeast, h.open.longest, h.open.usualClosed = true, 40*time.Second, 20*time.Second
 	got = outlookLine(h, &memoryHeadroom{container: "api", limitMiB: 128, currentPct: 30}, now)
 	assert.Contains(t, got, "Yes. Container api's hourly memory peaks are at 30% of its 128 MiB limit")
-	assert.Contains(t, got, "It has not cleared since at least Nov 5 15:21 UTC: each time it closed it re-opened within a minute.")
+	assert.Contains(t, got, "It has not cleared since at least Nov 05, 2026 15:21:31 UTC: each time it closed it re-opened within a minute.")
 	assert.NotContains(t, got, "usually")
 }
 
 func TestWithOutlookLine(t *testing.T) {
-	line := "- **Will it happen again:** Yes. X. (as of Oct 26 14:00 UTC)"
+	line := "- **Will it happen again:** Yes. X. (as of Oct 26, 2026 14:00:00 UTC)"
 	tests := []struct {
 		name   string
 		report string
@@ -522,7 +522,7 @@ func TestWithOutlookLineKeepsWrappedBullet(t *testing.T) {
 func TestOutlookLineCurrent(t *testing.T) {
 	start := time.Date(2026, 10, 26, 13, 2, 30, 0, time.UTC)
 	line := func(asOf string) string {
-		return "### 🔍 Quick Investigation\n- **Will it happen again:** Yes. X. (as of " + asOf + " UTC)\n"
+		return "### 🔍 Quick Investigation\n- **Will it happen again:** Yes. X. (as of " + asOf + ")\n"
 	}
 	tests := []struct {
 		name   string
@@ -530,12 +530,18 @@ func TestOutlookLineCurrent(t *testing.T) {
 		start  *time.Time
 		want   bool
 	}{
-		{"computed for this firing", line("Oct 26 13:10"), &start, true},
-		{"computed in the firing's minute", line("Oct 26 13:02"), &start, true},
-		{"computed for an earlier firing", line("Oct 25 21:09"), &start, false},
+		{"computed for this firing", line("Oct 26, 2026 13:10:00 UTC"), &start, true},
+		{"computed in the firing's second", line("Oct 26, 2026 13:02:30 UTC"), &start, true},
+		{"computed before the firing, in its minute", line("Oct 26, 2026 13:02:10 UTC"), &start, false},
+		{"computed for an earlier firing", line("Oct 25, 2026 21:09:00 UTC"), &start, false},
+		// A report stored before #44561 wrote the time without a year or seconds.
+		{"stored line computed for this firing", line("Oct 26 13:10 UTC"), &start, true},
+		{"stored line computed in the firing's minute", line("Oct 26 13:02 UTC"), &start, true},
+		{"stored line computed for an earlier firing", line("Oct 25 21:09 UTC"), &start, false},
 		{"agent's Getting worse line", "- **Getting worse:** Flat, no forecast.", &start, false},
 		{"no line", "### 🔍 Quick Investigation\n- **Hurting now:** No.", &start, false},
-		{"no start time", line("Oct 25 21:09"), nil, true},
+		{"no start time", line("Oct 25, 2026 21:09:00 UTC"), nil, true},
+		{"stored line, no start time", line("Oct 25 21:09 UTC"), nil, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -543,9 +549,19 @@ func TestOutlookLineCurrent(t *testing.T) {
 		})
 	}
 	newYear := time.Date(2026, 12, 31, 23, 50, 0, 0, time.UTC)
-	assert.True(t, outlookLineCurrent(line("Jan 1 00:05"), &newYear), "a line computed after midnight on Dec 31 is current")
+	assert.True(t, outlookLineCurrent(line("Jan 1 00:05 UTC"), &newYear), "a stored line computed after midnight on Dec 31 is current")
+	assert.True(t, outlookLineCurrent(line("Jan 01, 2027 00:05:00 UTC"), &newYear), "a line computed after midnight on Dec 31 is current")
 	jan1 := time.Date(2027, 1, 1, 0, 10, 0, 0, time.UTC)
-	assert.False(t, outlookLineCurrent(line("Dec 31 23:50"), &jan1), "a line from the old year predates a Jan 1 firing")
+	assert.False(t, outlookLineCurrent(line("Dec 31 23:50 UTC"), &jan1), "a stored line from the old year predates a Jan 1 firing")
+	assert.False(t, outlookLineCurrent(line("Dec 31, 2026 23:50:00 UTC"), &jan1), "a line from the old year predates a Jan 1 firing")
+
+	// The line outlookLine writes is the one read back.
+	now := start.Add(10 * time.Minute)
+	written := outlookLine(readFirings(firingsAt(10), now), nil, now)
+	assert.Contains(t, written, "(as of Oct 26, 2026 13:12:30 UTC)")
+	assert.True(t, outlookLineCurrent(written, &start))
+	later := now.Add(time.Second)
+	assert.False(t, outlookLineCurrent(written, &later), "a line written before a later firing is not current")
 	assert.Nil(t, mergeFirings(nil))
 	assert.Zero(t, medianDuration(nil))
 }
@@ -581,23 +597,23 @@ func TestCriticalWords(t *testing.T) {
 	rising := tools.AlertProjection{Current: 0.4, At: at, Rising: true, RatePerHour: 1.5, Since: since,
 		Earliest: at.Add(23 * time.Minute), Latest: at.Add(26 * time.Minute), Hours: 0.4}
 
-	assert.Equal(t, "- **Becomes critical:** Between Nov 2 10:42 UTC and Nov 2 10:45 UTC, about 24 min after this reading. "+
-		"Now 40% at Nov 2 10:19 UTC; `PoolExhausted` fires at 100%; moving about 2.5 points a minute since Nov 2 10:05 UTC.",
+	assert.Equal(t, "- **Becomes critical:** Between Nov 02, 2026 10:42:00 UTC and Nov 02, 2026 10:45:00 UTC, about 24 min after this reading. "+
+		"Now 40% at Nov 02, 2026 10:19:00 UTC; `PoolExhausted` fires at 100%; moving about 2.5 points a minute since Nov 02, 2026 10:05:00 UTC.",
 		criticalWords(rising, full, true, true))
 
 	assert.Contains(t, criticalWords(rising, criticalLevel{value: 1}, true, true), "the limit is 100%")
 
 	past := tools.AlertProjection{Current: 1, At: at, Past: true, PastSince: since}
-	assert.Equal(t, "- **Became critical:** Yes, at Nov 2 10:05 UTC, where `PoolExhausted` fires at 100%. Now 100% at Nov 2 10:19 UTC.",
+	assert.Equal(t, "- **Became critical:** Yes, at Nov 02, 2026 10:05:00 UTC, where `PoolExhausted` fires at 100%. Now 100% at Nov 02, 2026 10:19:00 UTC.",
 		criticalWords(past, full, true, true))
 
 	flat := tools.AlertProjection{Current: 40, At: at, Reason: "no steady trend"}
-	assert.Equal(t, "- **Becomes critical:** No time can be given: no steady trend. Now 40 at Nov 2 10:19 UTC; the limit is 100.",
+	assert.Equal(t, "- **Becomes critical:** No time can be given: no steady trend. Now 40 at Nov 02, 2026 10:19:00 UTC; the limit is 100.",
 		criticalWords(flat, criticalLevel{value: 100}, true, false))
 
 	assert.Empty(t, criticalWords(flat, criticalLevel{}, false, false))
 	assert.Contains(t, criticalWords(tools.AlertProjection{Current: 40, At: at, Rising: true, RatePerHour: 6}, criticalLevel{}, false, false),
-		"No critical level is set for this metric. Now 40 at Nov 2 10:19 UTC, moving about 6 an hour.")
+		"No critical level is set for this metric. Now 40 at Nov 02, 2026 10:19:00 UTC, moving about 6 an hour.")
 }
 
 func TestWithOutlookLineKeepsCriticalLine(t *testing.T) {

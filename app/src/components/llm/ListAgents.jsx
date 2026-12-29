@@ -7,6 +7,7 @@ import ListingLayout from '@ui/ListingLayout';
 import FilterDropdown from '@ui/FilterDropdown';
 import SearchInput from '@ui/SearchInput';
 import DownloadButton from '@shared/buttons/DownloadButton';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import { Button } from '@ui/Button';
 import { Banner } from '@ui/Banner';
 import CustomTable from '@shared/tables/CustomTable';
@@ -1043,6 +1044,17 @@ const ListAgents = ({ accountId, refreshAgentListing, allAgents, loadingAgents, 
           actions={
             <>
               <DownloadButton onClick={() => ({ tableId: 'agents' })} size='sm' />
+              {/* refreshAgentListing reloads allAgents, and the effect above re-runs the KB
+                  counts when it changes. Extensions are keyed on accountId alone, so nothing
+                  would refetch them - hence the explicit call. */}
+              <RefreshButton
+                id='agents-refresh'
+                onRefresh={() => {
+                  refreshAgentListing();
+                  if (!isTenantWide) fetchAgentExtensions();
+                }}
+                loading={loadingAgents}
+              />
               {/* Tenant admins can also add organisation agents from the tenant-wide view. */}
               {((!isTenantWide && hasWriteAccess(accountId)) || (isTenantWide && tenantAdmin)) && (
                 <Button tone='primary' size='sm' id='create-agent' onClick={() => setCreateAgentModal(true)}>

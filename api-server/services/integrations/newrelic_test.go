@@ -151,7 +151,7 @@ func TestExecuteNRQL_SimpleQuery(t *testing.T) {
 	// Simple count query that should work on any New Relic account
 	query := "SELECT count(*) FROM Transaction SINCE 1 hour ago"
 
-	results, err := ExecuteNRQL(apiKey, accountId, region, query)
+	results, err := ExecuteNRQL(NewRelicConfig{APIKey: apiKey, AccountID: accountId, Region: region}, query)
 	require.NoError(t, err, "NRQL query should succeed")
 	require.NotNil(t, results, "Results should not be nil")
 
@@ -167,7 +167,7 @@ func TestExecuteNRQL_LogQuery(t *testing.T) {
 	// Query logs
 	query := "SELECT * FROM Log SINCE 30 minutes ago LIMIT 10"
 
-	results, err := ExecuteNRQL(apiKey, accountId, region, query)
+	results, err := ExecuteNRQL(NewRelicConfig{APIKey: apiKey, AccountID: accountId, Region: region}, query)
 	require.NoError(t, err, "Log query should succeed")
 
 	t.Logf("Found %d log entries", len(results))
@@ -185,7 +185,7 @@ func TestExecuteNRQL_SpanQuery(t *testing.T) {
 	// Query spans/traces
 	query := "SELECT * FROM Span SINCE 1 hour ago LIMIT 10"
 
-	results, err := ExecuteNRQL(apiKey, accountId, region, query)
+	results, err := ExecuteNRQL(NewRelicConfig{APIKey: apiKey, AccountID: accountId, Region: region}, query)
 	require.NoError(t, err, "Span query should succeed")
 
 	t.Logf("Found %d spans", len(results))
@@ -203,7 +203,7 @@ func TestExecuteNRQL_IncidentQuery(t *testing.T) {
 	// Query incidents
 	query := "SELECT * FROM NrAiIncident SINCE 7 days ago LIMIT 10"
 
-	results, err := ExecuteNRQL(apiKey, accountId, region, query)
+	results, err := ExecuteNRQL(NewRelicConfig{APIKey: apiKey, AccountID: accountId, Region: region}, query)
 	require.NoError(t, err, "Incident query should succeed")
 
 	t.Logf("Found %d incidents", len(results))
@@ -221,7 +221,7 @@ func TestExecuteNRQL_MetricsQuery(t *testing.T) {
 	// Query system metrics
 	query := "SELECT average(cpuPercent) FROM SystemSample SINCE 1 hour ago TIMESERIES AUTO"
 
-	results, err := ExecuteNRQL(apiKey, accountId, region, query)
+	results, err := ExecuteNRQL(NewRelicConfig{APIKey: apiKey, AccountID: accountId, Region: region}, query)
 	require.NoError(t, err, "Metrics query should succeed")
 
 	t.Logf("Found %d metric results", len(results))
@@ -239,7 +239,7 @@ func TestExecuteNRQL_InvalidQuery(t *testing.T) {
 	// Invalid NRQL syntax
 	query := "SELECT FROM InvalidTable"
 
-	_, err := ExecuteNRQL(apiKey, accountId, region, query)
+	_, err := ExecuteNRQL(NewRelicConfig{APIKey: apiKey, AccountID: accountId, Region: region}, query)
 	assert.Error(t, err, "Invalid query should return an error")
 	t.Logf("Expected error: %v", err)
 }
@@ -253,7 +253,7 @@ func TestExecuteNRQL_InvalidApiKey(t *testing.T) {
 	// Use invalid API key
 	query := "SELECT count(*) FROM Transaction SINCE 1 hour ago"
 
-	_, err := ExecuteNRQL("invalid-api-key", accountId, region, query)
+	_, err := ExecuteNRQL(NewRelicConfig{APIKey: "invalid-api-key", AccountID: accountId, Region: region}, query)
 	assert.Error(t, err, "Invalid API key should return an error")
 	t.Logf("Expected error: %v", err)
 }

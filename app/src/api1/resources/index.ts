@@ -61,6 +61,28 @@ const RESOURCE_DETAILS = `query ListCloudResources {
   }
 }`;
 
+const SERVICE_RECOMMENDATION_GROUPINGS = `
+query ServiceRecommendationGroupings {
+  service_recommendations: recommendation_groupings_v2(
+    where: __WHERE__,
+    group_by: ["resource_cloud_service"],
+    columns: ["resource_cloud_service", "count", "sum_estimated_savings"]
+  ) {
+    rows {
+      resource_cloud_service
+      count
+      sum_estimated_savings
+    }
+  }
+}
+`;
+
+/** Per-service recommendation count and savings, keyed by cloud service name. */
+export interface IServiceRecommendationTotals {
+  count: number;
+  savings: number;
+}
+
 const apiResources = {
   getResourceType: async function () {
     try {
@@ -275,6 +297,42 @@ query k8s_resource_groupings($limit:Int,$offset:Int){
       console.log('Your Error is', error);
       return error;
     }
+  },
+  // Per-service recommendation totals for the Services tab.
+  //
+  // Deliberately NOT resource_groupings_v2, even though it already carries
+  // count_recommendation / sum_recommendation_estimated_savings: that view's service
+  // rollup re-approximates this one and diverges from it four ways (#39707) —
+  // it INNER JOINs a live cloud_resourses row (metadata.go, recJoin `join resource_base`),
+  // the caller above defaults recommendation_status to 'Open' alone, it sums every
+  // fan-out row rather than the primary one, and it lets negative savings subtract.
+  // recommendation_groupings_v2 is what each service's Summary and the Optimize tabs
+  // read, so reading it here is what makes the three screens agree.
+  //
+  // No spend-date filter, by design: recommendations are not period-scoped, and the
+  // Summary this has to match does not scope them either.
+  async getServiceRecommendationGroupings(accountId: string, region?: string | null) {
+    const totals: Record<string, IServiceRecommendationTotals> = {};
+    if (!accountId || accountId === 'demo') return totals;
+
+    const where: any = { account_id: { _eq: accountId }, status: { _in: ['Open', 'Assigned'] } };
+    if (region) {
+      where.resource_region = { _eq: region };
+    }
+
+    const query = SERVICE_RECOMMENDATION_GROUPINGS.replace('__WHERE__', gqlStringify(where));
+    const response = await queryGraphQL(query, 'ServiceRecommendationGroupings', {});
+    const rows: { resource_cloud_service?: string; count?: number; sum_estimated_savings?: number }[] =
+      response?.data?.data?.service_recommendations?.rows || [];
+
+    rows.forEach((row) => {
+      if (!row.resource_cloud_service) return;
+      totals[row.resource_cloud_service] = {
+        count: row.count ?? 0,
+        savings: row.sum_estimated_savings ?? 0,
+      };
+    });
+    return totals;
   },
   // Get filtered resource counts - excludes billing line items using resource_groupings_v2
   async getFilteredResourceCounts(accountId: string) {

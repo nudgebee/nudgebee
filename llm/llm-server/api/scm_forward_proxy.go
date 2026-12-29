@@ -196,7 +196,7 @@ func (f *scmForwardProxy) credential(ctx *security.RequestContext, claims *works
 	if binding == nil {
 		return nil
 	}
-	up, err := f.scm.resolve(ctx, claims.AccountId, provider, binding)
+	up, err := f.scm.resolve(ctx, claims, provider, binding)
 	if err != nil {
 		logger.Warn("scm proxy: integration unavailable", "error", err)
 		return nil

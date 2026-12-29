@@ -40,8 +40,13 @@ func TestSearchSkills_CandidatesLoadExactChunks(t *testing.T) {
 		assert.Equal(t, "https://example.com/article", resp.References[0].Url)
 	}
 	assert.NotEqual(t, ids[0], ids[1], "chunks sharing a URL must not overwrite each other")
+	// Handles stay in the conversation history, so a later turn still loads them.
 	ctx.MessageId = "different-turn"
 	resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": ids[0]}})
+	require.NoError(t, err)
+	assert.Equal(t, core.NBToolResponseStatusSuccess, resp.Status)
+	ctx.ConversationId = "other-conversation"
+	resp, err = (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": ids[0]}})
 	require.NoError(t, err)
 	assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
 }
@@ -81,7 +86,7 @@ func TestCachedCandidatesCarryDocumentMarks(t *testing.T) {
 	for _, result := range results {
 		match := regexp.MustCompile(`id="(knowledge:[a-f0-9]+)"`).FindStringSubmatch(result)
 		require.Len(t, match, 2)
-		candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, match[1])
+		candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, match[1])
 		require.True(t, ok)
 		purposes = append(purposes, candidate.Purpose)
 	}
@@ -94,7 +99,7 @@ func TestLoadSkillsTool_MixedValidAndExpiredCandidatesReportsMissing(t *testing.
 		AccountId: "mixed-candidates-account", ConversationId: "conversation", MessageId: "message"}
 	const valid = "knowledge:abcdef0123456789"
 	const missing = "knowledge:missing"
-	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId,
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId,
 		knowledge.KnowledgeCandidate{ID: valid, Content: "valid body"}))
 	resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": valid + ", " + missing}})
 	require.NoError(t, err)
@@ -136,7 +141,7 @@ func TestLoadSkillsTool_LoadDiscoveredKnowledgeCandidateWithoutDB(t *testing.T) 
 		messageID      = "message-candidate-test"
 		candidateID    = "knowledge:0123456789abcdef"
 	)
-	require.NoError(t, knowledge.StoreKnowledgeCandidate(accountID, conversationID, messageID, knowledge.KnowledgeCandidate{
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(accountID, conversationID, knowledge.KnowledgeCandidate{
 		ID:      candidateID,
 		Title:   "Checkout log fields",
 		Source:  "confluence",
@@ -175,7 +180,8 @@ func TestLoadSkillsTool_ExpiredKnowledgeCandidateDoesNotRequireDB(t *testing.T) 
 
 	require.NoError(t, err)
 	assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
-	assert.Contains(t, resp.Data, "may have expired")
+	assert.Contains(t, resp.Data, "has expired")
+	assert.Contains(t, resp.Data, "search_skills with the document's title")
 	assert.Empty(t, resp.References)
 }
 
@@ -494,7 +500,7 @@ func TestLoadSkillsTool_ReferenceCarriesTheIdentityOfARetrievedDocument(t *testi
 	useLegacySkillLoading(t)
 	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: "identity-account", ConversationId: "conversation", MessageId: "message"}
 	const handle = "knowledge:0123456789abcdef"
-	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, retrievedProcedureCandidate(handle)))
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, retrievedProcedureCandidate(handle)))
 
 	resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": handle}})
 
@@ -549,7 +555,7 @@ func TestCacheSearchKnowledgeCandidates_RecordsTheOwningKnowledgeBase(t *testing
 	require.Len(t, menu, 1)
 	id := regexp.MustCompile(`id="(knowledge:[0-9a-f]+)"`).FindStringSubmatch(menu[0])
 	require.Len(t, id, 2)
-	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id[1])
+	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, id[1])
 	require.True(t, found)
 	assert.Equal(t, "kb-conf", c.SourceKBID)
 	assert.Equal(t, "doc-1", c.DocumentID)
@@ -575,7 +581,7 @@ func TestCacheSearchKnowledgeCandidates_ResolvesTheOwnerOncePerCollection(t *tes
 	assert.Equal(t, 1, calls, "one lookup for two hits in one collection")
 	id := regexp.MustCompile(`id="(knowledge:[0-9a-f]+)"`).FindStringSubmatch(menu[0])
 	require.Len(t, id, 2)
-	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id[1])
+	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, id[1])
 	require.True(t, found)
 	assert.Equal(t, "kb-conf", c.SourceKBID)
 }

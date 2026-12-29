@@ -1193,3 +1193,133 @@ func TestWorkspaceTokenCarriesAGrantScopedRun(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, security.IsGrantScopedRun(ctx))
 }
+
+// readOnlyProxySetup stubs what admitWorkspaceInvocation reaches beyond the
+// token: the target recording, the tenant flag and the proxy mode.
+func readOnlyProxySetup(t *testing.T, mode string, tenantReadOnly bool) *[]string {
+	t.Helper()
+	config.Config.LlmServerJwtSecret = "test-secret"
+	security.SetTenantIdCacheForTest("ro-workspace", "ro-tenant")
+	stubTenantAccounts(t, "ro-workspace", "ro-target")
+	restoreRecord, restoreTenant, restoreMode := recordConversationTarget, workspaceTenantReadOnly, config.Config.LlmServerWorkspaceReadOnlyToken
+	t.Cleanup(func() {
+		recordConversationTarget, workspaceTenantReadOnly, config.Config.LlmServerWorkspaceReadOnlyToken = restoreRecord, restoreTenant, restoreMode
+	})
+	recorded := &[]string{}
+	recordConversationTarget = func(_, _, targetID, _ string) error {
+		*recorded = append(*recorded, targetID)
+		return nil
+	}
+	workspaceTenantReadOnly = func(*security.RequestContext, string) bool { return tenantReadOnly }
+	config.Config.LlmServerWorkspaceReadOnlyToken = mode
+	return recorded
+}
+
+// authorizedWorkspaceRequest mints an execution token from ctx and
+// authorizes it as the proxy does.
+func authorizedWorkspaceRequest(t *testing.T, ctx *security.RequestContext, target string) (*gin.Context, *security.RequestContext) {
+	t.Helper()
+	token, err := workspace.ExecutionToken(ctx, "ro-workspace", target, "ro-conv", time.Minute)
+	require.NoError(t, err)
+	c := workspaceTokenRequest(token)
+	authorized, err := authorizeWorkspaceRequest(c, "ro-workspace", nil, nil)
+	require.NoError(t, err)
+	return c, authorized
+}
+
+func proxyKubectl(t *testing.T, command string) string {
+	t.Helper()
+	req := WorkspaceExecuteRequest{Command: command}
+	require.NoError(t, normalizeKubectlProxyRequest(&req))
+	return req.Command
+}
+
+// A read-only run's token makes the proxy send only reads, even for a caller
+// whose grants admit the write (#42987).
+func TestReadOnlyRunTokenSendsOnlyReads(t *testing.T) {
+	recorded := readOnlyProxySetup(t, workspaceReadOnlyEnforce, false)
+	admin := security.NewRequestContextForTenantAccountAdmin("ro-tenant", "user", []string{"ro-workspace", "ro-target"})
+	c, ctx := authorizedWorkspaceRequest(t, security.WithReadOnlyRun(admin), "")
+	require.True(t, security.IsReadOnlyRun(ctx), "the read_only claim reaches the proxy's context")
+
+	deletePod := proxyKubectl(t, "kubectl delete pod api-1")
+	target, err := workspaceRelayTarget(core.NbToolContext{Ctx: ctx, AccountId: "ro-workspace"}, tools.RelayJobKubectl, "", deletePod)
+	require.NoError(t, err, "the caller's grants admit the write")
+	require.Equal(t, "ro-workspace", target)
+
+	for _, tc := range []struct{ tool, command string }{
+		{"kubectl", deletePod},
+		{"kubectl", proxyKubectl(t, "kubectl apply -f deploy.yaml")},
+		{"kubectl", proxyKubectl(t, "kubectl -n shop scale deployment api --replicas=0")},
+		{"kubectl", proxyKubectl(t, "kubectl port-forward svc/db 5432:5432")},
+		{"kubectl", proxyKubectl(t, "kubectl proxy")},
+		{"kubectl", proxyKubectl(t, "kubectl cp shop/db-0:/etc/passwd passwd")},
+		{"kubectl", proxyKubectl(t, "kubectl exec db-0 -- sh -c 'rm -rf /data'")},
+		{"kubectl", proxyKubectl(t, "kubectl frobnicate pods")},
+		{"helm", "helm 'upgrade' 'api' './chart'"},
+		{"helm", "helm 'uninstall' 'api'"},
+		{"ssh", "ssh host rm -rf /var/log"},
+		{"argocd", "argocd app sync api"},
+	} {
+		status, refusal := admitWorkspaceInvocation(c, ctx, "ro-workspace", tc.tool, tc.command, "ro-workspace")
+		assert.Equal(t, http.StatusForbidden, status, tc.command)
+		assert.Contains(t, refusal, "read-only", tc.command)
+	}
+	require.Empty(t, *recorded, "a refused command is not recorded or sent")
+
+	for _, tc := range []struct{ tool, command string }{
+		{"kubectl", proxyKubectl(t, "kubectl get pods -A")},
+		{"kubectl", proxyKubectl(t, "kubectl -n shop logs api-1 --tail 100")},
+		{"kubectl", proxyKubectl(t, "kubectl describe pod api-1")},
+		{"helm", "helm 'list' '-A'"},
+		{"psql", "psql -c 'select 1'"},
+	} {
+		status, refusal := admitWorkspaceInvocation(c, ctx, "ro-workspace", tc.tool, tc.command, "ro-workspace")
+		assert.Equal(t, 0, status, tc.command)
+		assert.Empty(t, refusal, tc.command)
+	}
+	require.Len(t, *recorded, 5, "each read is recorded before it is sent")
+}
+
+// shadow and off send the write; a person's run sends it unless the tenant has
+// AI set to read-only.
+func TestReadOnlyProxyModesAndTenantFlag(t *testing.T) {
+	admin := security.NewRequestContextForTenantAccountAdmin("ro-tenant", "user", []string{"ro-workspace", "ro-target"})
+	deletePod := "kubectl 'delete' 'pod' 'api-1'"
+
+	for _, mode := range []string{workspaceReadOnlyShadow, workspaceReadOnlyOff} {
+		readOnlyProxySetup(t, mode, false)
+		c, ctx := authorizedWorkspaceRequest(t, security.WithReadOnlyRun(admin), "")
+		_, refusal := admitWorkspaceInvocation(c, ctx, "ro-workspace", "kubectl", deletePod, "ro-workspace")
+		assert.Empty(t, refusal, mode)
+	}
+
+	readOnlyProxySetup(t, workspaceReadOnlyEnforce, false)
+	c, ctx := authorizedWorkspaceRequest(t, admin, "")
+	require.False(t, security.IsReadOnlyRun(ctx), "a person's token carries no read_only claim")
+	_, refusal := admitWorkspaceInvocation(c, ctx, "ro-workspace", "kubectl", deletePod, "ro-workspace")
+	assert.Empty(t, refusal, "a person's write is left to the planner's approval")
+
+	readOnlyProxySetup(t, workspaceReadOnlyEnforce, true)
+	c, ctx = authorizedWorkspaceRequest(t, admin, "")
+	status, refusal := admitWorkspaceInvocation(c, ctx, "ro-workspace", "kubectl", deletePod, "ro-workspace")
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Contains(t, refusal, "read-only", "a read-only tenant's write is refused at the proxy")
+}
+
+// A token bound to one target reaches no other, and a command whose target
+// can't be recorded is not sent.
+func TestAdmitWorkspaceInvocationKeepsTheBindingAndRecording(t *testing.T) {
+	readOnlyProxySetup(t, workspaceReadOnlyEnforce, false)
+	admin := security.NewRequestContextForTenantAccountAdmin("ro-tenant", "user", []string{"ro-workspace", "ro-target"})
+	c, ctx := authorizedWorkspaceRequest(t, admin, "ro-target")
+
+	status, refusal := admitWorkspaceInvocation(c, ctx, "ro-workspace", "kubectl", "kubectl 'delete' 'pod' 'api-1'", "ro-workspace")
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Equal(t, "workspace token does not permit the selected target", refusal, "an approved write's token stays on its target")
+
+	recordConversationTarget = func(_, _, _, _ string) error { return errors.New("db down") }
+	status, refusal = admitWorkspaceInvocation(c, ctx, "ro-workspace", "kubectl", "kubectl 'get' 'pods'", "ro-target")
+	assert.Equal(t, http.StatusServiceUnavailable, status)
+	assert.Equal(t, errWorkspaceTargetNotRecorded, refusal)
+}

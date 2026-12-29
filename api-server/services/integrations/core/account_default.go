@@ -4,6 +4,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+
+	"github.com/lib/pq"
 )
 
 // defaultWriter is the part of a transaction writeAccountDefault needs.
@@ -98,6 +101,58 @@ func writeAccountDefault(tx defaultWriter, tenantId, integrationId, accountId, c
 		accountId, integrationId, column,
 	); err != nil {
 		return fmt.Errorf("failed to reset others for %s: %w", column, err)
+	}
+	return nil
+}
+
+// defaultAccountTypes limits a default_*_provider flag of an integration type to
+// accounts of the listed cloud_accounts.account_type. A user integration's
+// checkbox writes one value to every linked account, and writeAccountDefault
+// clears every other integration's flag on each account it sets: without this,
+// ticking Site24x7's metrics box would wipe a linked Kubernetes cluster's own
+// chosen provider, and unticking would not restore it.
+var defaultAccountTypes = map[string]map[string][]string{
+	// Site24x7 answers server monitors only (docs/site24x7-integration-spec.md, PR 3).
+	"site24x7": {"default_metrics_provider": {"vm"}, "default_log_provider": {"vm"}},
+}
+
+// accountTypeReader is the part of a transaction restrictDefaultAccounts needs.
+type accountTypeReader interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+// restrictDefaultAccounts removes from values the accounts integrationType may not
+// set column on. Their links, and other integrations' flags on them, are left as
+// they are.
+func restrictDefaultAccounts(tx accountTypeReader, integrationType, column string, values map[string]string) error {
+	allowed := defaultAccountTypes[integrationType][column]
+	if len(allowed) == 0 || len(values) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(values))
+	for id := range values {
+		ids = append(ids, id)
+	}
+	rows, err := tx.Query(`SELECT id::text, COALESCE(account_type, '') FROM cloud_accounts WHERE id::text = ANY($1)`, pq.Array(ids))
+	if err != nil {
+		return fmt.Errorf("failed to read account types for %s: %w", column, err)
+	}
+	defer func() { _ = rows.Close() }()
+	ok := map[string]bool{}
+	for rows.Next() {
+		var id, kind string
+		if err := rows.Scan(&id, &kind); err != nil {
+			return fmt.Errorf("failed to read account types for %s: %w", column, err)
+		}
+		ok[id] = slices.Contains(allowed, kind)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("failed to read account types for %s: %w", column, err)
+	}
+	for id := range values {
+		if !ok[id] {
+			delete(values, id)
+		}
 	}
 	return nil
 }

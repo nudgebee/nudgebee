@@ -8,6 +8,7 @@ import (
 	"nudgebee/services/audit"
 	"nudgebee/services/common"
 	"nudgebee/services/dashboard"
+	"nudgebee/services/query"
 	"nudgebee/services/security"
 
 	"github.com/gin-gonic/gin"
@@ -54,7 +55,8 @@ func dashboardWriteAllowed(ctx *security.RequestContext) bool {
 		return true
 	}
 	for _, accountId := range sc.GetAccountIds() {
-		if sc.HasAccountAccess(accountId, security.SecurityAccessTypeUpdate) {
+		if sc.HasAccountAccess(accountId, security.SecurityAccessTypeUpdate) ||
+			sc.HasScopedPermission(accountId, "dashboards", "Write") {
 			return true
 		}
 	}
@@ -88,6 +90,8 @@ func dashboardError(c *gin.Context, err error) {
 		c.JSON(403, common.ErrorActionForbidden(err.Error()))
 	case errors.Is(err, dashboard.ErrConflict):
 		c.JSON(409, common.ErrorActionBadRequest(err.Error()))
+	case errors.Is(err, query.ErrResponseTooLarge):
+		respondRefusedTooBroad(c, refusalQueryResponseTooLarge, query.ResponseTooLargeMessage(query.MaxResponseBytes()), nil)
 	case respondIfInternal(c, err, "dashboard request failed"):
 	default:
 		RespondError(c, err)
@@ -232,6 +236,13 @@ func handleDashboardAction(actionPayload *ActionRequest, c *gin.Context, tracer 
 		existing, err := dashboard.Get(ctx, dashboard.GetRequest(req))
 		if err != nil {
 			dashboardError(c, err)
+			return
+		}
+		// Get already computed RestrictedAccounts; deleting a dashboard whose
+		// panels reach an account the caller can't read would destroy a document
+		// they cannot fully see, same reasoning as the save-time check.
+		if len(existing.RestrictedAccounts) > 0 {
+			c.JSON(403, common.ErrorActionForbidden("access denied for account: "+existing.RestrictedAccounts[0]))
 			return
 		}
 		if err := dashboard.Delete(ctx, req); err != nil {

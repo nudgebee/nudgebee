@@ -1,7 +1,7 @@
 import json
 
 from notifications_server.message_templates.blocks import ChartBlock, ContextBlock, LinksBlock
-from notifications_server.utils.nb_chart import render_nb_chart, split_nb_chart_segments
+from notifications_server.utils.nb_chart import _dedupe_names, render_nb_chart, split_nb_chart_segments
 
 BAR_CHART = (
     '{"type":"bar","title":"Provisioned vs Used (Gi)","labels":["storage-loki-0","elasticsearch-data-0"],'
@@ -217,6 +217,39 @@ class TestRenderNbChart:
         )
         blocks = render_nb_chart(code)
         assert len(blocks[0].chart["series"][0]["name"]) <= 20
+
+    def test_dedupes_series_names_that_collide_after_truncation(self):
+        # #44178 recurrence: two pod replicas of the same deployment share a
+        # 19+ char prefix (namespace/deployment name), differing only in their
+        # trailing hash - independent truncation collapsed both to the same
+        # string, so Slack rejected invalid_blocks (duplicate series name)
+        # even after the length cap was fixed.
+        code = (
+            '{"type":"line","title":"T","labels":["05:45","05:46"],'
+            '"series":['
+            '{"key":"argocd/argocd-notifications-controller-54b4b9db6-rncnd","data":[1,2]},'
+            '{"key":"argocd/argocd-notifications-controller-54b4b9db6-8sfhp","data":[3,4]}'
+            "]}"
+        )
+        blocks = render_nb_chart(code)
+        names = [s["name"] for s in blocks[0].chart["series"]]
+        assert len(names) == len(set(names))
+        assert all(len(n) <= 20 for n in names)
+
+    def test_dedupe_names_handles_candidate_that_collides_with_a_generated_suffix(self):
+        # A name that's unique on its own can still collide with the "…(n)"
+        # suffix generated for an unrelated duplicate pair - the naive fix
+        # (count-based, first pass only) missed this and produced two
+        # identical "foo…(1)" entries, which Slack would reject all over again.
+        deduped = _dedupe_names(["foo", "foo", "foo…(1)"])
+        assert len(deduped) == len(set(deduped))
+
+    def test_dedupe_names_clamps_negative_slice_index(self):
+        # max_chars smaller than the suffix itself must not flip into Python's
+        # negative-index slicing (name[:-1] silently keeps all but the last
+        # char instead of truncating to empty).
+        deduped = _dedupe_names(["ab", "ab"], max_chars=3)
+        assert deduped == ["…(1)", "…(2)"]
 
     def test_line_chart_keeps_whole_time_range(self):
         # #40909: a 120-point trend spreads Slack's 20 points over the whole range

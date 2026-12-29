@@ -54,6 +54,27 @@ jobs:
           render() { echo "helm template $*"; helm template nudgebee . -n nudgebee "${required[@]}" "$@" > "$out"; }
           render
           for tier in small medium large; do render -f values.yaml -f "values-$tier.yaml"; done
+          render -f values.yaml -f values-openshift.yaml
+          render -f values.yaml -f values-openshift.yaml -f values-openshift-existing.yaml
+          # The overlay drops PostgreSQL's fixed uid so OpenShift assigns one; the existing-install
+          # overlay puts it back so a volume owned by 1001 keeps working. Either one silently
+          # doing the other's job breaks an install or an upgrade.
+          pgsts() { helm template nudgebee . -n nudgebee "${required[@]}" --show-only templates/postgresql/statefulset.yaml "$@"; }
+          if pgsts -f values.yaml -f values-openshift.yaml | grep -q 'runAsUser: 1001'; then
+            echo "::error::values-openshift.yaml must leave PostgreSQL without a fixed uid."
+            exit 1
+          fi
+          if ! pgsts -f values.yaml -f values-openshift.yaml -f values-openshift-existing.yaml | grep -q 'runAsUser: 1001'; then
+            echo "::error::values-openshift-existing.yaml must keep PostgreSQL on uid 1001."
+            exit 1
+          fi
+          # Temporal pins uid/fsGroup 1000 and Qdrant fsGroup 1001, which restricted-v2 rejects.
+          if helm template nudgebee . -n nudgebee "${required[@]}" -f values.yaml -f values-openshift.yaml 2>/dev/null \
+            | grep -E -q '(runAsUser|fsGroup): 100[01]$'; then
+            echo "::error::values-openshift.yaml must leave every pod without a fixed uid or fsGroup (1000, 1001)."
+            exit 1
+          fi
+          # Keep the monitoring render last: the check below reads its output.
           render -f values.yaml -f values-monitoring.yaml
           # The Postgres alerts must render as rules, not an empty list.
           if ! grep -q 'alert: PostgresInstanceDown' "$out"; then
@@ -64,7 +85,41 @@ jobs:
             echo "::error::The redis PrometheusRule rendered without the Redis alerts (redis.metrics.prometheusRule.rules)."
             exit 1
           fi
-          echo "OK: chart renders for default, small, medium, large and monitoring."
+          echo "OK: chart renders for default, small, medium, large, openshift, openshift for an existing install, and monitoring."
+
+      - name: Render each encryption-key mode
+        working-directory: deploy/kubernetes/nudgebee
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/render-enc.yaml"
+          required=(--set nudgebee_secret.NUDGEBEE_LICENSE=ci --set nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef)
+          prev=--set-string=nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY_PREVIOUS=1111111111111111111111111111111111111111111111111111111111111111
+          render() { echo "helm template $*"; helm template nudgebee . -n nudgebee "${required[@]}" "$@" > "$out"; }
+          must_fail() {
+            echo "helm template $* (must fail)"
+            if helm template nudgebee . -n nudgebee "${required[@]}" "$@" > /dev/null 2>&1; then
+              echo "::error::helm template $* rendered, but must fail."
+              exit 1
+            fi
+          }
+          # The 11 workloads that read the key mount it, and nothing else does.
+          # The services-server worker and the LLM gateway are off by default, so turn them on here.
+          render --set services-server.worker.enabled=true --set llm-gateway.enabled=true
+          n=$(grep -c 'key: NUDGEBEE_ENCRYPTION_KEY$' "$out" || true)
+          if [ "$n" != 11 ]; then
+            echo "::error::NUDGEBEE_ENCRYPTION_KEY is mounted into $n containers, expected 11 with the worker and the LLM gateway on (see nudgebee.encryptionKeyEnv)."
+            exit 1
+          fi
+          render "$prev"
+          grep -q 'NUDGEBEE_ENCRYPTION_KEY_PREVIOUS: ' "$out" || { echo "::error::NUDGEBEE_ENCRYPTION_KEY_PREVIOUS is not in the rendered Secret."; exit 1; }
+          render --set global.existingEncryptionSecretName=my-enc
+          render --set global.existingNudgebeeSecretName=my-nb
+          render --set global.existingNudgebeeSecretName=nudgebee --set nudgebee_secret.existingSecretName=nudgebee
+          must_fail --set nudgebee_secret.existingSecretName=my-nb
+          must_fail --set global.existingNudgebeeSecretName=nudgebee
+          must_fail --set global.existingEncryptionSecretName=my-enc "$prev"
+          must_fail --set-string nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY_PREVIOUS=not-hex
+          echo "OK: every encryption-key mode renders or fails as expected."
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -74,11 +129,5 @@ jobs:
       - name: Set up yq
         uses: dcarbone/install-yq-action@v1.3.1
 
-      # Reports only for now: the 1.17.0 script cannot retarget five images OSS
-      # ships (the UBI nginx sidecar, the Temporal postgres-client init
-      # container and three from the bundled nudgebee-agent chart). The script
-      # changes that cover them arrive with the 1.18 sync; make this blocking
-      # again then.
       - name: Check an install from a private registry
-        continue-on-error: true
         run: python3 scripts/registry_overlay.py check

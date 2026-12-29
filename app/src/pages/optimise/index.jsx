@@ -17,12 +17,12 @@ import {
   BillingIcon,
 } from '@assets';
 import {
+  canOnAccount,
   canReadSpend,
   hasFeatureAccess,
   hasGrantOnAccount,
   hasPermission,
   hasReadAccess,
-  hasWriteAccess,
   isGrantsOnlyUser,
   missingPermissionMessage,
   withAuth,
@@ -338,7 +338,7 @@ const Optimise = () => {
   const activeOption = filterOptions.find((option) => option.value === activeTab);
 
   const createAutoOptimizeButton =
-    activeTab === 6 && !activeOption?.disabled && hasWriteAccess(router?.query?.accountId) ? (
+    activeTab === 6 && !activeOption?.disabled && canOnAccount('autooptimize', 'Write', selectedCluster?.value) ? (
       <DsDropdownMenu
         align='end'
         disablePortal={false}

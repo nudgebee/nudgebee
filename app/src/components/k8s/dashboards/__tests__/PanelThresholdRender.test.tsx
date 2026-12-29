@@ -115,7 +115,7 @@ describe('a panel with thresholds', () => {
 
     fireEvent.mouseOver(within(card).getByTestId('panel-threshold-1'));
     const tip = await screen.findByRole('tooltip');
-    expect(tip).toHaveTextContent('90.00 is at or above the 80 threshold.');
+    expect(tip).toHaveTextContent('90 is at or above the 80 threshold.');
   });
 
   it('leaves the panel plain below every step', async () => {

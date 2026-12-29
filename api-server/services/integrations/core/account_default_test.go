@@ -108,3 +108,38 @@ func TestWriteAccountDefault_LLMColumnIsNotMarked(t *testing.T) {
 	require.NoError(t, writeAccountDefault(tx, defTenant, defConfig, defAcc, "default_llm_provider", true))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+// Site24x7's metrics default is written to VM accounts only: writeAccountDefault
+// clears every other integration's flag on an account it sets, so a linked
+// Kubernetes cluster would otherwise lose its own chosen provider.
+func TestRestrictDefaultAccounts_Site24x7MetricsOnVMAccountsOnly(t *testing.T) {
+	tx, mock := defaultTx(t)
+	mock.ExpectQuery(`SELECT id::text, COALESCE\(account_type, ''\) FROM cloud_accounts WHERE id::text = ANY\(\$1\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "account_type"}).
+			AddRow("vm-acc", "vm").AddRow("k8s-acc", "kubernetes"))
+	values := map[string]string{"vm-acc": "true", "k8s-acc": "true", "gone-acc": "true"}
+	require.NoError(t, restrictDefaultAccounts(tx, "site24x7", "default_metrics_provider", values))
+	require.Equal(t, map[string]string{"vm-acc": "true"}, values, "the cluster and an unknown account are left untouched")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRestrictDefaultAccounts_OtherPairsAreNotQueried(t *testing.T) {
+	tx, mock := defaultTx(t)
+	values := map[string]string{"k8s-acc": "true"}
+	require.NoError(t, restrictDefaultAccounts(tx, "site24x7", "default_traces_provider", values))
+	require.NoError(t, restrictDefaultAccounts(tx, "prometheus", "default_metrics_provider", values))
+	require.Equal(t, map[string]string{"k8s-acc": "true"}, values)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// Site24x7's logs default is VM-only too (spec PR 4).
+func TestRestrictDefaultAccounts_Site24x7LogsOnVMAccountsOnly(t *testing.T) {
+	tx, mock := defaultTx(t)
+	mock.ExpectQuery(`SELECT id::text, COALESCE\(account_type, ''\) FROM cloud_accounts WHERE id::text = ANY\(\$1\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "account_type"}).
+			AddRow("vm-acc", "vm").AddRow("k8s-acc", "kubernetes"))
+	values := map[string]string{"vm-acc": "true", "k8s-acc": "true"}
+	require.NoError(t, restrictDefaultAccounts(tx, "site24x7", "default_log_provider", values))
+	require.Equal(t, map[string]string{"vm-acc": "true"}, values)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

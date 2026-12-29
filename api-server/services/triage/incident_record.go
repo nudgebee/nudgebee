@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -172,13 +173,34 @@ func openLoneIncident(ctx context.Context, db sqlx.ExtContext, event *models.Eve
 	})
 }
 
+// incidentKeyRoutesSelfEnvFlag is the kill switch for keyRoutesSelf: on unless set to
+// "false" or "0", like the grouping switches.
+const incidentKeyRoutesSelfEnvFlag = "INCIDENT_KEY_ROUTES_SELF"
+
+// incidentKeyRoutesSelf reports whether a member key routes only its own alert. With
+// it off, a group whose head has no incident is filed whole into any open incident
+// that holds one of its keys: one long-open key (a flapping alert, a long outage)
+// then pulls in every group it is later linked to, and the incident grows for days.
+func incidentKeyRoutesSelf() bool {
+	v := strings.TrimSpace(os.Getenv(incidentKeyRoutesSelfEnvFlag))
+	return !strings.EqualFold(v, "false") && v != "0"
+}
+
 func writeIncident(ctx context.Context, tx *sqlx.Tx, event *models.Event, head, movedFrom string, rows []string, noisy map[string]bool) error {
 	account := *event.CloudAccountId
+	routesSelf := incidentKeyRoutesSelf()
 	if movedFrom != "" {
-		if _, err := tx.ExecContext(ctx, `
+		// A merged incident moves with its head too: later alerts of the group reach
+		// the incident it was merged into through it, as they do before the move.
+		query := `
 			UPDATE incidents SET group_head_event_id = $3, updated_at = now()
-			WHERE cloud_account_id = $1 AND group_head_event_id = $2 AND status NOT IN ('closed', 'merged')`,
-			account, movedFrom, head); err != nil {
+			WHERE cloud_account_id = $1 AND group_head_event_id = $2 AND status NOT IN ('closed', 'merged')`
+		if routesSelf {
+			query = `
+			UPDATE incidents SET group_head_event_id = $3, updated_at = now()
+			WHERE cloud_account_id = $1 AND group_head_event_id = $2 AND status <> 'closed'`
+		}
+		if _, err := tx.ExecContext(ctx, query, account, movedFrom, head); err != nil {
 			return fmt.Errorf("failed to move incident to its new head: %w", err)
 		}
 	}
@@ -198,6 +220,15 @@ func writeIncident(ctx context.Context, tx *sqlx.Tx, event *models.Event, head, 
 	if !ok {
 		return fmt.Errorf("seed event %s not found", event.Id)
 	}
+	if routesSelf {
+		// The firing rates were read for the seed and the alerts related to it, not for
+		// the head or the rows brought along, so a flapping head was filed as not
+		// chronic and held its incident open.
+		var err error
+		if noisy, err = chronicRows(ctx, tx, event, loaded, noisy); err != nil {
+			return err
+		}
+	}
 	seedChronic := noisy[deref(seed.Fingerprint)]
 
 	var incidentID string
@@ -207,6 +238,19 @@ func writeIncident(ctx context.Context, tx *sqlx.Tx, event *models.Event, head, 
 		account, head)
 	if err != nil && !isNoRows(err) {
 		return fmt.Errorf("failed to find open incident: %w", err)
+	}
+	if incidentID == "" && routesSelf {
+		// A merge leaves the source's head behind. The group still belongs to the
+		// incident it was merged into while that one is open; nothing reopens.
+		err := tx.GetContext(ctx, &incidentID, `
+			SELECT s.id FROM incidents m JOIN incidents s ON s.id = m.merged_into
+			WHERE m.cloud_account_id = $1 AND m.group_head_event_id = $2 AND m.status = 'merged'
+			  AND s.status NOT IN ('closed', 'merged')
+			ORDER BY m.closed_at DESC NULLS LAST, m.id LIMIT 1`,
+			account, head)
+		if err != nil && !isNoRows(err) {
+			return fmt.Errorf("failed to find incident merged from this group: %w", err)
+		}
 	}
 
 	// The keys this decision would file. A new incident needs one that is not chronic,
@@ -226,7 +270,17 @@ func writeIncident(ctx context.Context, tx *sqlx.Tx, event *models.Event, head, 
 			real = real || !noisy[deref(r.Fingerprint)]
 		}
 	}
-	if incidentID == "" && len(keys) > 0 {
+	var held map[string]string
+	keyMatch := ""
+	if incidentID == "" && len(keys) > 0 && routesSelf {
+		// A key routes only its own alert: a key another open incident holds stays
+		// there, and only the free keys may open an incident for this group.
+		var err error
+		if held, keyMatch, err = heldIncidentKeys(ctx, tx, account, keys); err != nil {
+			return err
+		}
+		real = hasFreeAlert(want, byID, held, noisy)
+	} else if incidentID == "" && len(keys) > 0 {
 		err := tx.GetContext(ctx, &incidentID, `
 			SELECT incident_id FROM incident_members
 			WHERE cloud_account_id = $1 AND is_open AND member_key = ANY($2)
@@ -239,6 +293,7 @@ func writeIncident(ctx context.Context, tx *sqlx.Tx, event *models.Event, head, 
 	first := byID[head]
 	if incidentID == "" {
 		if !real {
+			logKeyMatchDiverted(ctx, event, head, keyMatch, "", keys, held)
 			return nil
 		}
 		var closedBefore bool
@@ -255,9 +310,19 @@ func writeIncident(ctx context.Context, tx *sqlx.Tx, event *models.Event, head, 
 			}
 			first = seed
 			want = append([]string{event.Id}, rows...)
+			if routesSelf && !hasFreeAlert(want, byID, held, noisy) {
+				// Without the old head, what is left is held elsewhere or chronic.
+				logKeyMatchDiverted(ctx, event, head, keyMatch, "", keys, held)
+				return nil
+			}
 		}
 		if first.ID == "" || isConfigurationChange(first.event()) {
 			first = firstAlert(want, byID, seed)
+		}
+		if routesSelf {
+			// Named and started by an alert this incident holds: the head's key may sit
+			// in another incident, and so may the seed's.
+			first = firstFreeAlert(want, byID, held, noisy, first)
 		}
 		if err := tx.GetContext(ctx, &incidentID, `
 			INSERT INTO incidents (tenant, cloud_account_id, title, first_alert_name, first_subject, group_head_event_id, started_at)
@@ -266,6 +331,7 @@ func writeIncident(ctx context.Context, tx *sqlx.Tx, event *models.Event, head, 
 			*event.Tenant, account, incidentTitle(first), deref(first.AggregationKey), deref(first.SubjectName), head, first.StartsAt); err != nil {
 			return fmt.Errorf("failed to create incident: %w", err)
 		}
+		logKeyMatchDiverted(ctx, event, head, keyMatch, incidentID, keys, held)
 	}
 
 	seen := make(map[string]bool, len(want))
@@ -291,6 +357,124 @@ func writeIncident(ctx context.Context, tx *sqlx.Tx, event *models.Event, head, 
 		}
 	}
 	return nil
+}
+
+// heldIncidentKeys returns, for the keys an open incident holds, that incident, and the
+// incident the whole group would have been filed into before keys routed only
+// themselves (the first held key's, by first_seen_at).
+func heldIncidentKeys(ctx context.Context, tx *sqlx.Tx, account string, keys []string) (map[string]string, string, error) {
+	var rows []struct {
+		Key        string `db:"member_key"`
+		IncidentID string `db:"incident_id"`
+	}
+	if err := sqlx.SelectContext(ctx, tx, &rows, `
+		SELECT member_key, incident_id FROM incident_members
+		WHERE cloud_account_id = $1 AND is_open AND member_key = ANY($2)
+		ORDER BY first_seen_at, incident_id`, account, pq.Array(keys)); err != nil {
+		return nil, "", fmt.Errorf("failed to find incidents holding the group's keys: %w", err)
+	}
+	held := make(map[string]string, len(rows))
+	first := ""
+	for _, r := range rows {
+		held[r.Key] = r.IncidentID
+		if first == "" {
+			first = r.IncidentID
+		}
+	}
+	return held, first, nil
+}
+
+// chronicRows adds to noisy the rows of this decision that fire chronically, by the
+// same rate loadNoisyAlerts uses, anchored at the seed's start.
+func chronicRows(ctx context.Context, tx *sqlx.Tx, event *models.Event, rows []incidentRow, noisy map[string]bool) (map[string]bool, error) {
+	pair := func(r incidentRow) (string, string) {
+		subject := strings.ToLower(strings.TrimSpace(deref(r.SubjectOwner)))
+		if subject == "" {
+			subject = strings.ToLower(strings.TrimSpace(deref(r.SubjectName)))
+		}
+		return strings.ToLower(strings.TrimSpace(deref(r.SubjectNamespace))) + "|" + subject + "|" + deref(r.AggregationKey), subject
+	}
+	subjects := map[string]bool{}
+	for _, r := range rows {
+		if _, subject := pair(r); subject != "" {
+			subjects[subject] = true
+		}
+	}
+	if len(subjects) == 0 {
+		return noisy, nil
+	}
+	list := make([]string, 0, len(subjects))
+	for s := range subjects {
+		list = append(list, s)
+	}
+	sort.Strings(list)
+	anchor := time.Now().UTC()
+	if event.StartsAt != nil {
+		anchor = *event.StartsAt
+	}
+	firings, err := loadFiringRates(ctx, tx, *event.Tenant, *event.CloudAccountId, list, anchor)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(noisy)+len(rows))
+	for fp, v := range noisy {
+		out[fp] = v
+	}
+	for _, r := range rows {
+		if key, _ := pair(r); firings[key] >= ChronicWeeklyThreshold && r.Fingerprint != nil {
+			out[*r.Fingerprint] = true
+		}
+	}
+	return out, nil
+}
+
+// hasFreeAlert reports whether want has a row this incident would hold that is not
+// chronic: the only kind of row that may open an incident.
+func hasFreeAlert(want []string, byID map[string]incidentRow, held map[string]string, noisy map[string]bool) bool {
+	r := firstFreeAlert(want, byID, held, noisy, incidentRow{})
+	return r.ID != ""
+}
+
+// firstFreeAlert is the first row of want this incident will hold that is not chronic:
+// not a configuration change, and with a key no other open incident holds. It is
+// fallback when there is none.
+func firstFreeAlert(want []string, byID map[string]incidentRow, held map[string]string, noisy map[string]bool, fallback incidentRow) incidentRow {
+	for _, id := range want {
+		r, ok := byID[id]
+		if !ok || isConfigurationChange(r.event()) || noisy[deref(r.Fingerprint)] {
+			continue
+		}
+		if key := incidentMemberKey(r.event()); key != "" && held[key] == "" {
+			return r
+		}
+	}
+	return fallback
+}
+
+// logKeyMatchDiverted records a decision keys routing only themselves changed: before,
+// the whole group went into keyMatch; now it went into chosen, or nowhere. These lines
+// are the sample for checking the change by hand.
+func logKeyMatchDiverted(ctx context.Context, event *models.Event, head, keyMatch, chosen string, keys []string, held map[string]string) {
+	if keyMatch == "" {
+		return
+	}
+	free := 0
+	for _, k := range keys {
+		if held[k] == "" {
+			free++
+		}
+	}
+	if free == 0 {
+		return // every key was already where it is; the old path filed nothing new
+	}
+	slog.InfoContext(ctx, "Incident key match diverted",
+		"event_id", event.Id,
+		"head_event_id", head,
+		"key_match_incident_id", keyMatch,
+		"chosen_incident_id", chosen,
+		"free_keys", free,
+		"held_keys", len(keys)-free,
+	)
 }
 
 // incidentTitle is the symptom title: the alert's own text, with the workload added
@@ -351,9 +535,34 @@ const incidentQuietWindow = time.Hour
 // it while it stays open; others never resolve theirs, so the hold has to end.
 const incidentStillFiringCap = 24 * time.Hour
 
+// incidentLateMemberAfter is how long after its incident opened an alert may start and
+// still hold the incident open. Measured on real incidents, alerts that started more than
+// a day after their incident opened were judged part of it 2 times in 87; most joined
+// through one shared alert and kept an incident open for days after its own alerts stopped.
+const incidentLateMemberAfter = 2 * time.Hour
+
+// incidentMemberProvenSQL is true when the analysis of incident i proved member m part of
+// the problem. Only an alert with a report of its own can be proven, so unlike
+// possibly_related (the default for an alert without one) it is evidence, not a guess.
+const incidentMemberProvenSQL = `coalesce(i.analysis->'members', '[]'::jsonb)
+	@> jsonb_build_array(jsonb_build_object('member_key', m.member_key, 'verdict', '` + incidentVerdictProven + `'))`
+
+// incidentMemberCountsSQL is the condition for member m of incident i to count as
+// activity: not chronic unless the analysis proved it part of the problem, and started
+// within incidentLateMemberAfter of the incident it joined. A long outage makes its own
+// alerts chronic, so a proven chronic alert still firing means the problem is. A row moved
+// by a merge is measured against the incident it came from. The start is the alert's own,
+// not when it joined, so an alert that started before the incident counts whenever it
+// joins. $4 is incidentLateMemberAfter in seconds.
+const incidentMemberCountsSQL = `(NOT m.is_chronic OR ` + incidentMemberProvenSQL + `)
+	AND m.first_seen_at < coalesce((SELECT s.created_at FROM incidents s WHERE s.id = m.merged_from_incident_id), i.created_at)
+	                      + make_interval(secs => $4)`
+
 // SweepIncidents moves open incidents along their lifecycle from member firings. Chronic
-// members never count, so a flapping alert cannot hold an incident open. Each account
-// runs under the grouping lock, so a join cannot land on an incident closing beneath it.
+// members count only when the analysis proved them part of the problem, so a flapping
+// alert cannot hold an incident open, and neither do alerts that started long after the
+// incident opened (incidentMemberCountsSQL). Each account runs under the grouping lock, so
+// a join cannot land on an incident closing beneath it.
 func SweepIncidents(ctx context.Context, db *sqlx.DB) error {
 	var accounts []string
 	if err := sqlx.SelectContext(ctx, db, &accounts,
@@ -375,7 +584,7 @@ func SweepIncidents(ctx context.Context, db *sqlx.DB) error {
 }
 
 func sweepAccountIncidents(ctx context.Context, tx *sqlx.Tx, account string, quiet time.Duration) error {
-	seconds := quiet.Seconds()
+	seconds, late := quiet.Seconds(), incidentLateMemberAfter.Seconds()
 	firing, err := stillFiringMemberKeys(ctx, tx, account)
 	if err != nil {
 		return err
@@ -384,9 +593,9 @@ func sweepAccountIncidents(ctx context.Context, tx *sqlx.Tx, account string, qui
 		UPDATE incidents i SET status = 'quiet', updated_at = now()
 		WHERE i.cloud_account_id = $1 AND i.status = 'active'
 		  AND NOT EXISTS (SELECT 1 FROM incident_members m
-		                  WHERE m.incident_id = i.id AND NOT m.is_chronic
+		                  WHERE m.incident_id = i.id AND `+incidentMemberCountsSQL+`
 		                    AND (m.last_seen_at >= now() - make_interval(secs => $2) OR m.member_key = ANY($3)))`,
-		account, seconds, pq.Array(firing)); err != nil {
+		account, seconds, pq.Array(firing), late); err != nil {
 		return fmt.Errorf("failed to mark incidents quiet: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -394,12 +603,12 @@ func sweepAccountIncidents(ctx context.Context, tx *sqlx.Tx, account string, qui
 			UPDATE incidents i SET status = 'closed', closed_at = now(), updated_at = now()
 			WHERE i.cloud_account_id = $1 AND i.status IN ('quiet', 'recovered')
 			  AND NOT EXISTS (SELECT 1 FROM incident_members m
-			                  WHERE m.incident_id = i.id AND NOT m.is_chronic
+			                  WHERE m.incident_id = i.id AND `+incidentMemberCountsSQL+`
 			                    AND (m.last_seen_at >= now() - make_interval(secs => $2 * 2) OR m.member_key = ANY($3)))
 			RETURNING i.id
 		)
 		UPDATE incident_members SET is_open = false WHERE incident_id IN (SELECT id FROM closed)`,
-		account, seconds, pq.Array(firing)); err != nil {
+		account, seconds, pq.Array(firing), late); err != nil {
 		return fmt.Errorf("failed to close incidents: %w", err)
 	}
 	return nil
@@ -421,8 +630,9 @@ func stillFiringMemberKeys(ctx context.Context, tx *sqlx.Tx, account string) ([]
 	}
 	if err := sqlx.SelectContext(ctx, tx, &rows, `
 		WITH open_alerts AS (
-			SELECT DISTINCT lower(trim(alert_name)) AS alert FROM incident_members
-			WHERE cloud_account_id = $1 AND is_open AND NOT is_chronic
+			SELECT DISTINCT lower(trim(m.alert_name)) AS alert
+			FROM incident_members m JOIN incidents i ON i.id = m.incident_id
+			WHERE m.cloud_account_id = $1 AND m.is_open AND (NOT m.is_chronic OR `+incidentMemberProvenSQL+`)
 		), one_off AS MATERIALIZED (`+oneOffAlertTypesSQL+`
 		), newest AS (
 			SELECT DISTINCT ON (coalesce(e.fingerprint, e.id::text)) e.source, e.aggregation_key, e.subject_name, e.subject_namespace,
@@ -573,6 +783,8 @@ type IncidentMergedFrom struct {
 // default: most urgent first, open before closed, then newest) or "recent".
 type IncidentListParams struct {
 	AccountIDs []string
+	// IDs narrows the list to these incidents; empty means all.
+	IDs        []string
 	Start, End *time.Time
 	Status     string
 	Priorities []string
@@ -614,8 +826,9 @@ func ListIncidents(ctx context.Context, db sqlx.ExtContext, tenantID string, p I
 		  AND (coalesce(cardinality($2::uuid[]), 0) = 0 OR cloud_account_id = ANY($2::uuid[]))
 		  AND ($3::timestamp IS NULL OR started_at <= $3::timestamp)
 		  AND ($4::timestamp IS NULL OR closed_at IS NULL OR closed_at >= $4::timestamp)
+		  AND (coalesce(cardinality($6::uuid[]), 0) = 0 OR id = ANY($6::uuid[]))
 		ORDER BY started_at DESC LIMIT $5`,
-		tenantID, pq.Array(p.AccountIDs), utcPtr(p.End), utcPtr(p.Start), incidentListScanCap); err != nil {
+		tenantID, pq.Array(p.AccountIDs), utcPtr(p.End), utcPtr(p.Start), incidentListScanCap, pq.Array(p.IDs)); err != nil {
 		return out, fmt.Errorf("failed to list incidents: %w", err)
 	}
 	if len(incidents) == incidentListScanCap {

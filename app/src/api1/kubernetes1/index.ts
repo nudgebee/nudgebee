@@ -1,4 +1,5 @@
 import { escapeLikePattern, gqlStringify, queryGraphQL } from '@lib/HttpService';
+import { activeInRangeClause } from '@lib/eventRange';
 import getMockData from '@api1/mock';
 import cache from '@lib/cache';
 import observability from '@api1/observability';
@@ -255,6 +256,7 @@ query AccountAgentHealth {
       k8s_version
       version
       status
+      status_message
     }
   }
 }
@@ -2354,11 +2356,14 @@ const apiKubernetes1 = {
     const accountIds = Array.isArray(data.accountId) ? data.accountId.filter(Boolean) : data.accountId ? [data.accountId] : [];
     const accountFilter = accountIds.length > 0 ? { account_id: { _in: accountIds } } : {};
 
-    const windowRange = [{ created_at: { _gte: data.startDate } }, { created_at: { _lte: data.endDate } }];
+    // The window the Events list below shows: what was going on in it, so an alert
+    // that started earlier and is still firing counts too (#44760).
+    const windowRange = [activeInRangeClause(data.startDate, data.endDate)];
     // The P0 recent-history line always looks back 30 days from the end of the
     // display window, independent of how wide that window is — a lookback
     // derived from the window itself would compare a number to itself. That is
-    // why by_rank_30d doesn't reuse __WHERE__.
+    // why by_rank_30d doesn't reuse __WHERE__. It counts P0 firings in the band,
+    // so it stays on created_at.
     const bandRange = [{ created_at: { _gte: data.bandStartDate } }, { created_at: { _lte: data.endDate } }];
 
     const base: any = { ...accountFilter, ...excludeKeys };
@@ -2426,12 +2431,10 @@ const apiKubernetes1 = {
     const ANALYTICS_AGGREGATES = `
     query TroubleshootAnalyticsAggregates {
       window_issues: event_groupings_v2(
-        where: __WHERE__, group_by: [], column_transformations: ${DISTINCT_ISSUES}, columns: ["event_count", "count_analysed_issues", "minutes_to_first_analysis"]
+        where: __WHERE__, group_by: [], column_transformations: ${DISTINCT_ISSUES}, columns: ["event_count"]
       ) {
         rows {
           event_count
-          count_analysed_issues
-          minutes_to_first_analysis
         }
       }
 

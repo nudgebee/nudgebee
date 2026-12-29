@@ -6,7 +6,7 @@ import { readData } from './resolutionStatus';
 // fields at the top level and adds a `loop` object (llm-server api/remediation_get_loop.go):
 //   plan_status ready|preparing|none, plan_status_reason, preparing_since,
 //   relevance {alert_state, alert_state_at, firings_since_plan, runs_since_plan, newer_event_id, stale, stale_reason},
-//   pending_approvals [{message_id, agent_id, tool, command, created_at, origin: web|slack}],
+//   pending_approvals [{message_id, agent_id, tool, command, created_at, origin: web|slack|ms_teams}],
 //   primary_event_id.
 // With the loop off there is no `loop`, and the page shows today's tab. Everything here is pure, so each state
 // the tab can be in is testable from a fixture.
@@ -117,11 +117,18 @@ const commandLine = (value) => {
   return trimmed(value).includes('\n') ? `${first} …` : first;
 };
 
+// THREAD_SURFACES names the chat threads an approval can be asked in, as the server's origin says them.
+const THREAD_SURFACES = { slack: 'Slack', ms_teams: 'Microsoft Teams' };
+
+// threadSurface is the name of the chat thread an origin names ("Slack", "Microsoft Teams"), or '' for the web.
+export const threadSurface = (origin) => THREAD_SURFACES[trimmed(origin)] || '';
+
 // pendingFor splits the approvals waiting on a person by where they can be answered: the tab answers only
-// web-started ones; a Slack-started one is answered in its thread, which is where the outcome is posted.
+// web-started ones; one started in a chat thread (Slack or Microsoft Teams) is answered there, which is where the
+// outcome is posted.
 export function pendingFor(loop) {
   const all = Array.isArray(loop?.pending_approvals) ? loop.pending_approvals.filter((p) => trimmed(p?.message_id)) : [];
-  return { web: all.filter((p) => p.origin !== 'slack'), slack: all.filter((p) => p.origin === 'slack') };
+  return { web: all.filter((p) => !threadSurface(p.origin)), thread: all.filter((p) => threadSurface(p.origin)) };
 }
 
 // FOLLOWUP_CLAIM_WINDOW_MS is how long after a run settles the server still starts its follow-up (llm-server
@@ -145,8 +152,8 @@ export function loopNeedsPoll({ loop, res, rows, nbStatus, now = Date.now() }) {
   if (!loop) return false;
   // A parked re-check starts on the planner's next tick once its approval is answered.
   if (loop.plan_status === 'preparing' || loop.conversation_busy || loop.parked_recheck) return true;
-  const { web, slack } = pendingFor(loop);
-  if (web.length || slack.length) return true;
+  const { web, thread } = pendingFor(loop);
+  if (web.length || thread.length) return true;
   const chosen = chosenOption(res, rows, nbStatus);
   // A likely-fixed attempt waits on a person (Resolve), and a failed or unclear one on their next step, so the tab
   // stops reading by itself until they act.
@@ -483,10 +490,11 @@ const isAttempt = (row) =>
 const byCreated = (a, b) => (timeOf(a.created_at) || 0) - (timeOf(b.created_at) || 0);
 const attemptRuns = (rows) => (rows || []).filter(isAttempt).sort(byCreated);
 
-// answerText is how an approval was answered, after the person's name: where (" in Slack"; the tab and chat say
-// nothing) and the note they gave (: “…”), both as the server recorded them.
+// answerText is how an approval was answered, after the person's name: where (" in Slack", " in Microsoft Teams";
+// the tab and chat say nothing) and the note they gave (: “…”), both as the server recorded them.
 export function answerText(from, note) {
-  const where = trimmed(from) === 'slack' ? ' in Slack' : '';
+  const surface = threadSurface(from);
+  const where = surface ? ` in ${surface}` : '';
   const said = trimmed(note);
   return `${where}${said ? `: “${said}”` : ''}`;
 }

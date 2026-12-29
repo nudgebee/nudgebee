@@ -169,5 +169,78 @@ class TestDisabledAccountGate(unittest.TestCase):
             discovery.assert_called_once_with(payload)
 
 
+class TestDisabledAccountIntake(unittest.TestCase):
+    """The discovery and events APIs drop a disabled account's upload before
+    reading the body, and still answer 200: the Python agent retries any
+    non-200 three times per batch, so a 4xx would triple its uploads."""
+
+    def setUp(self):
+        account_status.reset_cache()
+        self._db = mock.patch.object(account_status.database, "select_data", side_effect=_select_data)
+        self._db.start()
+        self.addCleanup(self._db.stop)
+        from flask import Flask
+
+        self.app = Flask(__name__)
+
+    def _post(self, api_cls, account_id):
+        """POST to api_cls; return (status, published, body_read)."""
+        from flask import request
+
+        with self.app.test_request_context(method="POST", json=_message(account_id)):
+            request.cloud_account_id = account_id
+            request.tenant = TENANT
+            api = api_cls(api=None)
+            module = sys.modules[api_cls.__module__]
+            with mock.patch.object(api.controller, "post_async") as publish, mock.patch.object(
+                module, "read_json_body", wraps=module.read_json_body
+            ) as read_body:
+                _, status, _ = api.post()
+            return status, publish.called, read_body.called
+
+    def _apis(self):
+        from apis.v1.discovery.api import Discovery
+        from apis.v1.events.api import Events
+
+        return (Discovery, Events)
+
+    def test_disabled_account_is_answered_200_and_not_published(self):
+        for api_cls in self._apis():
+            with self.subTest(api=api_cls.__name__):
+                self.assertEqual(self._post(api_cls, DISABLED_ACCOUNT), (200, False, False))
+
+    def test_active_account_is_published(self):
+        for api_cls in self._apis():
+            with self.subTest(api=api_cls.__name__):
+                self.assertEqual(self._post(api_cls, ACTIVE_ACCOUNT), (200, True, True))
+
+    def test_db_error_fails_open_at_intake(self):
+        with mock.patch.object(account_status.database, "select_data", side_effect=RuntimeError("db down")):
+            for api_cls in self._apis():
+                with self.subTest(api=api_cls.__name__):
+                    self.assertEqual(self._post(api_cls, DISABLED_ACCOUNT), (200, True, True))
+
+    def test_db_error_is_cached_briefly(self):
+        with mock.patch.object(
+            account_status.database, "select_data", side_effect=RuntimeError("db down")
+        ) as select_data:
+            for api_cls in self._apis():
+                self._post(api_cls, DISABLED_ACCOUNT)
+            self.assertEqual(select_data.call_count, 1)
+
+    def test_flag_off_publishes_disabled_account(self):
+        with mock.patch.object(account_status.Configs, "DROP_DISABLED_ACCOUNT_MESSAGES", False):
+            for api_cls in self._apis():
+                with self.subTest(api=api_cls.__name__):
+                    self.assertEqual(self._post(api_cls, DISABLED_ACCOUNT), (200, True, True))
+
+    def test_intake_drop_is_counted_with_stage(self):
+        from apis.v1.discovery.api import Discovery
+
+        with mock.patch.object(account_status.otel_metrics, "record_message_dropped_disabled") as record:
+            self._post(Discovery, DISABLED_ACCOUNT)
+        record.assert_called_once_with("k8s_agent_discovery", DISABLED_ACCOUNT, "intake")
+
+
 if __name__ == "__main__":
     unittest.main()

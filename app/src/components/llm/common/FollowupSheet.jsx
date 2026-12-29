@@ -17,7 +17,8 @@ import MarkDowns from '@shared/viewers/MarkDowns';
 import { getNubiIconUrl, getAssistantName } from '@hooks/useTenantBranding';
 import { ds } from '@utils/colors';
 import { unwrapTypedValueString } from '@utils/common';
-import { plainFollowupText } from '@components/llm/utils/followupRecord';
+import { plainFollowupText, reviewOf } from '@components/llm/utils/followupRecord';
+import FollowupReview from '@components/llm/common/FollowupReview';
 import { getGraphqlErrorMessage } from '@lib/errorMessages';
 
 const ZERO_UUID = '00000000-0000-0000-0000-000000000000';
@@ -149,7 +150,9 @@ const FollowupSheet = ({ followup, accountId, conversationId, selectedModel, pop
   const options = useMemo(() => messageConfig.followupOptions || [], [messageConfig]);
   const sheetType = resolveSheetType(messageConfig.followupType, options);
   const question = unwrapTypedValueString(messageConfig.question || '');
+  // Keyed on the question only — the model-written review must never change the button colour.
   const isDanger = sheetType === 'yn' && isDangerQuestion(question);
+  const review = useMemo(() => reviewOf(messageConfig), [messageConfig]);
 
   // For multi-paragraph or very long questions (e.g. clarification agent's "give me five
   // questions" style prompts) the head can blow up to dominate the entire sheet, making
@@ -1372,6 +1375,7 @@ const FollowupSheet = ({ followup, accountId, conversationId, selectedModel, pop
             </Box>
           </Box>
         )}
+        <FollowupReview review={review} sx={{ flex: '0 0 auto', padding: `${ds.space[3]} ${ds.space.mul(0, 7)} 0` }} />
         {(sheetType === 'single' || sheetType === 'multi') && (
           <Box
             data-testid='followup-options'

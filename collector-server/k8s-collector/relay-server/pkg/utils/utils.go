@@ -11,11 +11,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"nudgebee/relay-server/pkg/models"
+	"nudgebee/relay-server/pkg/safehttp"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -23,15 +25,60 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// fallbackClient is a shared HTTP client with a timeout for all fallback requests.
-var fallbackClient = &http.Client{Timeout: 30 * time.Second}
+// fallbackClient is the HTTP client for the agent HTTP fallback. Its URL comes
+// from the agent's own telemetry, so the client refuses to dial private,
+// loopback, link-local (cloud metadata) and other internal addresses, does not
+// use a proxy, and does not follow redirects (#43927).
+// ConfigureFallbackClient lets an operator allow the agent's network.
+var fallbackClient = newFallbackClient(nil)
+
+func newFallbackClient(allowed []*net.IPNet) *http.Client {
+	return &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: safehttp.NewDirectSafeTransport(10*time.Second, allowed),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// ConfigureFallbackClient lets the agent HTTP fallback dial addresses inside
+// allowed even when they are internal. Call once at startup, before serving.
+func ConfigureFallbackClient(allowed []*net.IPNet) {
+	fallbackClient = newFallbackClient(allowed)
+}
+
+// platformHeaders are the headers that mean something only to the relay or to
+// the platform in front of it. The agent replays every header it is given to
+// the upstream it calls, so none of these may reach it. Every X-NB-* and
+// X-Forwarded-* header is platform-only too, except X-NB-Request-Id, which the
+// agent answers with. The relay sets its own X-API-Base-URL after this.
+var platformHeaders = map[string]bool{
+	"X-Secret-Key":        true,
+	"Authorization":       true,
+	"Proxy-Authorization": true,
+	"X-Tenant-Id":         true,
+	"X-User-Id":           true,
+	"X-Workspace-Token":   true,
+	"Cookie":              true,
+	"Traceparent":         true,
+	"Tracestate":          true,
+	"Baggage":             true,
+	"Forwarded":           true,
+	"X-Real-Ip":           true,
+	"Cf-Connecting-Ip":    true,
+	"X-Api-Base-Url":      true,
+}
 
 func headersForAgent(headers http.Header) http.Header {
-	forwarded := headers.Clone()
-	for key := range forwarded {
-		if strings.EqualFold(key, "X-SECRET-KEY") {
-			delete(forwarded, key)
+	forwarded := make(http.Header, len(headers))
+	for key, values := range headers {
+		canonical := http.CanonicalHeaderKey(key)
+		if platformHeaders[canonical] || strings.HasPrefix(canonical, "X-Forwarded-") ||
+			(strings.HasPrefix(canonical, "X-Nb-") && canonical != "X-Nb-Request-Id") {
+			continue
 		}
+		forwarded[canonical] = append(forwarded[canonical], values...)
 	}
 	return forwarded
 }
@@ -131,6 +178,31 @@ func SerializeAPIProxyRequest(req *http.Request) (r *models.HTTPRequest, err err
 	return r, nil
 }
 
+// RefuseAgentRedirect answers 502 in place of a redirect in an agent's reply and
+// reports whether it did. The relay's callers send it their secret, and an HTTP
+// client that follows a redirect sends that on to whatever address the agent
+// named. 304 passes: it names no address.
+func RefuseAgentRedirect(c *gin.Context, status int) bool {
+	if status < 300 || status > 399 || status == http.StatusNotModified {
+		return false
+	}
+	c.JSON(http.StatusBadGateway, BuildError(http.StatusBadGateway,
+		fmt.Sprintf("the agent's upstream answered with a redirect (HTTP %d), which is not followed", status)))
+	return true
+}
+
+// CopyAgentHeaders sets the headers of an agent's reply on the response, all but
+// Location (see RefuseAgentRedirect).
+func CopyAgentHeaders(c *gin.Context, header map[string][]string) {
+	for k, values := range header {
+		if strings.EqualFold(k, "Location") {
+			continue
+		}
+		// Not c.Header, which would keep only the last of several values.
+		c.Writer.Header()[http.CanonicalHeaderKey(k)] = values
+	}
+}
+
 func FallbackPost(c *gin.Context, logger slog.Logger, agentURL string, payload interface{}) {
 	endpoint := fmt.Sprintf("%s/api/trigger/action", agentURL)
 
@@ -143,6 +215,10 @@ func FallbackPost(c *gin.Context, logger slog.Logger, agentURL string, payload i
 		return
 	}
 	defer resp.Body.Close() // nolint:errcheck
+
+	if RefuseAgentRedirect(c, resp.StatusCode) {
+		return
+	}
 
 	// 2) Read the response body
 	respBytes, err := io.ReadAll(resp.Body)
@@ -201,13 +277,44 @@ func BuildError(code int, message string) *models.ErrorEnvelope {
 	}
 }
 
-func Decrypt(encryptionKey string, encryptedMsg string) (string, error) {
-	key, err := hex.DecodeString(encryptionKey)
+// Decrypt opens a hex(nonce‖ct‖tag) value with each non-empty key in order
+// (NUDGEBEE_ENCRYPTION_KEY, then NUDGEBEE_ENCRYPTION_KEY_PREVIOUS during a key
+// rotation) and returns the first success. The format carries no key id; GCM
+// authenticates, so trying each key is safe. On failure it returns the first
+// key's error.
+func Decrypt(keys []string, encryptedMsg string) (string, error) {
+	data, err := hex.DecodeString(encryptedMsg)
 	if err != nil {
 		return "", err
 	}
 
-	data, err := hex.DecodeString(encryptedMsg)
+	nonceSize := 12
+	if len(data) < nonceSize {
+		return "", fmt.Errorf("ciphertext too short")
+	}
+	nonce, ciphertext := data[:nonceSize], data[nonceSize:]
+
+	var firstErr error
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		dec, err := openWithKey(k, nonce, ciphertext)
+		if err == nil {
+			return dec, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr == nil {
+		firstErr = fmt.Errorf("no encryption key configured")
+	}
+	return "", firstErr
+}
+
+func openWithKey(encryptionKey string, nonce, ciphertext []byte) (string, error) {
+	key, err := hex.DecodeString(encryptionKey)
 	if err != nil {
 		return "", err
 	}
@@ -217,12 +324,6 @@ func Decrypt(encryptionKey string, encryptedMsg string) (string, error) {
 		return "", err
 	}
 
-	nonceSize := 12
-	if len(data) < nonceSize {
-		return "", fmt.Errorf("ciphertext too short")
-	}
-
-	nonce, ciphertext := data[:nonceSize], data[nonceSize:]
 	aesGCM, err := cipher.NewGCM(block)
 	if err != nil {
 		return "", err
@@ -302,12 +403,12 @@ func FallbackGrafana(
 		return
 	}
 
-	// 5) Propagate headers with support for multi-value headers
-	for k, values := range hr.Header {
-		for _, v := range values {
-			c.Header(k, v)
-		}
+	if RefuseAgentRedirect(c, hr.StatusCode) {
+		return
 	}
+
+	// 5) Propagate headers with support for multi-value headers
+	CopyAgentHeaders(c, hr.Header)
 
 	// 6) Decode base64 body
 	decoded, err := base64.StdEncoding.DecodeString(hr.Body)
@@ -353,7 +454,12 @@ func FallbackWS(c *gin.Context, logger slog.Logger, agentURL string, payload mod
 	}
 	defer resp.Body.Close() // nolint:errcheck
 
+	if RefuseAgentRedirect(c, resp.StatusCode) {
+		return
+	}
+
 	// 5) Copy response headers
+	resp.Header.Del("Location")
 	for k, vals := range resp.Header {
 		for _, v := range vals {
 			c.Writer.Header().Add(k, v)

@@ -33,6 +33,9 @@ func (r *recordingRPCClient) Call(_ context.Context, _, routingKey string, _ []b
 	r.keys = append(r.keys, routingKey)
 	return []byte(`{"ok":true}`), nil
 }
+func (r *recordingRPCClient) CallFanout(ctx context.Context, exchange, routingKey string, payload []byte, corrID string, _ int) ([]byte, error) {
+	return r.Call(ctx, exchange, routingKey, payload, corrID)
+}
 func (r *recordingRPCClient) InstanceID() string               { return "test" }
 func (r *recordingRPCClient) DeliverLocal(string, []byte) bool { return false }
 func (r *recordingRPCClient) AbandonCh(string) <-chan struct{} { return nil }

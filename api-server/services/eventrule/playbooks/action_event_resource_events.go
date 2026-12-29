@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/fields"
 )
 
 // event_resource_events_enricher fires on Kubernetes Warning Event findings:
@@ -59,14 +61,7 @@ func (a *eventResourceEventsAction) Execute(ctx PlaybookActionContext, rawParams
 	if kind == "" {
 		kind = "Pod"
 	}
-	data, _, err := getResourceViaRelay(ctx, map[string]any{
-		"resource_type":  "events",
-		"group":          "",
-		"version":        "v1",
-		"namespace":      []string{namespace},
-		"all_namespaces": namespace == "",
-		"name":           []string{},
-	})
+	data, _, err := getResourceViaRelay(ctx, objectEventsParams(name, namespace))
 	if err != nil {
 		return nil, fmt.Errorf("event_resource_events_enricher: %w", err)
 	}
@@ -85,4 +80,20 @@ func (a *eventResourceEventsAction) Execute(ctx PlaybookActionContext, rawParams
 		},
 		Insight: []PlaybookActionResponseInsight{},
 	}, nil
+}
+
+// objectEventsParams asks the agent for the Events about objects named name,
+// in namespace (every namespace when it is empty). Kind stays out of the
+// selector: the caller's filter compares it case-insensitively and accepts
+// "Any", which an API-server selector cannot express.
+func objectEventsParams(name, namespace string) map[string]any {
+	return map[string]any{
+		"resource_type":  "events",
+		"group":          "",
+		"version":        "v1",
+		"namespace":      []string{namespace},
+		"all_namespaces": namespace == "",
+		"name":           []string{},
+		"field_selector": fields.OneTermEqualSelector("involvedObject.name", name).String(),
+	}
 }

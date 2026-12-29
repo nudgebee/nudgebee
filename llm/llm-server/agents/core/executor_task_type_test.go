@@ -4,8 +4,10 @@ import (
 	"context"
 	"testing"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 
+	"nudgebee/llm/llms/classify"
 	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
 )
@@ -80,4 +82,39 @@ func TestApplyTaskTypeAttribution_RoundTrip(t *testing.T) {
 
 	// nil context is tolerated (mirrors applyPromptVariant).
 	assert.Nil(t, applyTaskTypeAttribution(nil, NBAgentRequest{}))
+}
+
+// TestCompareTaskType_Gate: the log-only comparison (#44078) runs only for a first-run
+// top-level user chat turn with the setting on, and asks the classifier the original question.
+func TestCompareTaskType_Gate(t *testing.T) {
+	oldRun, oldClassify := runTaskTypeCompare, classifyTurnType
+	t.Cleanup(func() { runTaskTypeCompare, classifyTurnType = oldRun, oldClassify })
+	runTaskTypeCompare = func(f func()) { f() }
+	var asked []string
+	classifyTurnType = func(_ *security.RequestContext, _ classify.ClassificationCall, task classify.ClassificationTask, input string) (classify.ClassificationDecision, error) {
+		asked = append(asked, task.Name+":"+input)
+		return classify.ClassificationDecision{Labels: []string{"query"}, Valid: true, Backend: "decision"}, nil
+	}
+	t.Cleanup(func() { viper.Set("llm_decision_mode_chat_turn_type", "") })
+	ctx := security.NewRequestContext(context.Background(), nil, nil, nil, nil)
+	user := NBAgentRequest{Query: "why is checkout down?", ConversationSource: ConversationSourceUserInvestigation}
+
+	viper.Set("llm_decision_mode_chat_turn_type", "")
+	compareTaskType(ctx, user, llmruntime.TaskTypeInvestigation)
+	assert.Empty(t, asked, "off by default")
+
+	viper.Set("llm_decision_mode_chat_turn_type", " ON ")
+	resumed := user
+	resumed.TopLevelResume = true
+	compareTaskType(ctx, resumed, llmruntime.TaskTypeInvestigation)
+	event := user
+	event.ConversationSource = ConversationSourceInvestigation
+	compareTaskType(ctx, event, llmruntime.TaskTypeInvestigation)
+	compareTaskType(ctx, user, "")
+	assert.Empty(t, asked, "resumed turns, non-user sources and sub-agents are skipped")
+
+	withOriginal := user
+	withOriginal.OriginalQuery = "why is checkout down since 9am?"
+	compareTaskType(ctx, withOriginal, llmruntime.TaskTypeInvestigation)
+	assert.Equal(t, []string{"chat_turn_type:why is checkout down since 9am?"}, asked, "a user turn asks once, with the original question; the setting is case- and space-insensitive")
 }

@@ -179,7 +179,7 @@ func signozRuleChannels(ctx *security.RequestContext, hc *http.Client, creds sig
 	if explicit := stringList(config.ProviderConfig["channels"]); len(explicit) > 0 {
 		return explicit, nil
 	}
-	tokens, err := listSignozWebhookTokens(ctx, config.AccountId)
+	tokens, err := listWebhookTokens(ctx, config.AccountId, "signoz_webhook")
 	if err != nil {
 		return nil, err
 	}

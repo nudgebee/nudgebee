@@ -8,6 +8,8 @@ import { ds } from '@utils/colors';
 import { Label } from '@ui/Label';
 import FilterDropdown from '@ui/FilterDropdown';
 import SearchInput from '@ui/SearchInput';
+import RefreshButton from '@shared/buttons/RefreshButton';
+import useRefresh from '@hooks/useRefresh';
 import CustomTable from '@shared/tables/CustomTable';
 import { toast as snackbar } from '@ui/Toast';
 import apiIntegrations from '@api1/integrations';
@@ -30,6 +32,7 @@ const HEADERS = ['Name', 'Account', 'Created By', 'Updated By', 'Status'];
 const LLMConfigList = ({ stickyTable = false }) => {
   const [integrations, setIntegrations] = useState([]);
   const [loading, setLoading] = useState(false);
+  const { beginRequest } = useRefresh();
 
   const [nameInput, setNameInput] = useState('');
   const [selectedNameFilter, setSelectedNameFilter] = useState('');
@@ -43,6 +46,9 @@ const LLMConfigList = ({ stickyTable = false }) => {
   const [totalCount, setTotalCount] = useState(0);
 
   const fetchIntegrations = useCallback(async () => {
+    // Paging and both filters are user-driven, so a slow response must not
+    // land on top of a newer one.
+    const req = beginRequest('llm-integrations');
     setLoading(true);
     try {
       const response = await apiIntegrations.listIntegrations({
@@ -52,6 +58,7 @@ const LLMConfigList = ({ stickyTable = false }) => {
         name: selectedNameFilter || undefined,
         status: selectedStatusFilter || undefined,
       });
+      if (req.superseded) return;
       // Fail-closed on GraphQL errors so a partial-data response doesn't
       // show an empty list and mislead the operator into thinking nothing
       // is configured.
@@ -65,13 +72,15 @@ const LLMConfigList = ({ stickyTable = false }) => {
       setIntegrations(rawRows.map(parseIntegrationItem));
       setTotalCount(response?.data?.data?.integrations_aggregate?.rows?.[0]?.count || 0);
     } catch (err) {
+      if (req.superseded) return;
       // eslint-disable-next-line no-console
       console.error('LLMConfigList: fetch threw', err);
       snackbar.error('Failed to load LLM configurations');
     } finally {
-      setLoading(false);
+      // Superseded: the newer request owns the flag and will clear it.
+      if (!req.superseded) setLoading(false);
     }
-  }, [currentPage, recordsPerPage, selectedNameFilter, selectedStatusFilter]);
+  }, [currentPage, recordsPerPage, selectedNameFilter, selectedStatusFilter, beginRequest]);
 
   useEffect(() => {
     fetchIntegrations();
@@ -149,7 +158,7 @@ const LLMConfigList = ({ stickyTable = false }) => {
   return (
     <>
       <ListingLayout id='llm-config-list'>
-        <ListingLayout.Toolbar>
+        <ListingLayout.Toolbar actions={<RefreshButton id='llm-config-refresh' onRefresh={fetchIntegrations} loading={loading} />}>
           <Stack direction='row' alignItems='center' spacing={1}>
             <FilterDropdown
               id='llm-config-status-filter'

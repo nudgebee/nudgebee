@@ -49,6 +49,7 @@ func dashboardGenerateHandler(tracer trace.Tracer, meter metric.Meter) gin.Handl
 			c.JSON(http.StatusBadRequest, BuildApiResponse(nil, []error{common.Error{Message: "api: " + err.Error()}}))
 			return
 		}
+		trustBeeOrigin(c, &request.Config)
 
 		if request.Query == "" {
 			c.JSON(http.StatusBadRequest, BuildApiResponse(nil, []error{common.Error{Message: "api: query is required"}}))

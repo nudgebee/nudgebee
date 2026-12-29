@@ -59,14 +59,26 @@ describe('integrationProviderGrants', () => {
     it('admits nothing else', () => {
       const grants = ['integrations:Read', 'integrations.datadog:Write'];
       expect(actionHasProviderGrant('integrations_upsert_discovery_target', grants)).toBe(false);
-      expect(actionHasProviderGrant('integrations_get_schema', grants)).toBe(false);
+      // Not yet threaded through: its request carries no integration type to
+      // key the provider check on (see providerGrantTypeScopedActions comment
+      // in the Go authz).
+      expect(actionHasProviderGrant('integrations_autogen_options', grants)).toBe(false);
       expect(actionHasProviderGrant('integrations_create_config', ['integrations.datadog:Read'])).toBe(false);
       // A use grant is not a manage grant.
       expect(actionHasProviderGrant('integrations_create_config', ['integrations.datadog:Execute'])).toBe(false);
       expect(actionHasProviderGrant('integrations_create_config', ['integrations.jira:Write'])).toBe(false);
-      // Account-bound grants are inert for integrations, as for the integrations module.
-      expect(actionHasProviderGrant('integrations_create_config', ['scoped:integrations.datadog:Write'])).toBe(false);
       expect(actionHasProviderGrant('integrations_create_config', [])).toBe(false);
+    });
+
+    it('admits a scoped-only grant at the gateway, leaving the real decision to the API server', () => {
+      // The gateway cannot tell an integration-scoped grant (narrows the write
+      // to one entry, which only canManageIntegrationProvider can resolve by
+      // id) from an account-scoped one (inert for this module, same as an
+      // unscoped grant — accounts and integration entries are different
+      // scoping dimensions) just from the key name, so it admits either
+      // through to the handler rather than rejecting a legitimately-scoped
+      // holder before the handler gets a chance to decide.
+      expect(actionHasProviderGrant('integrations_create_config', ['scoped:integrations.datadog:Write'])).toBe(true);
     });
   });
 

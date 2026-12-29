@@ -17,6 +17,8 @@ import { convertNativeDashboard } from './nativeImport';
 import {
   checkPanels,
   extractGeneratedDashboard,
+  panelsToOpen,
+  splitUsedVariables,
   type GeneratedDashboardModel,
   type PanelCheckResult,
   type StashedDashboardDraft,
@@ -124,12 +126,18 @@ const GenerateDashboardModal: React.FC<Props> = ({ open, accountOptions, onClose
     const { variables } = converted.definition;
     const checks = await checkPanels(converted.definition.panels, forAccount, Date.now(), variables);
     if (runSeq.current !== seq) return;
+    // Decided here rather than on open, so the preview says which dropdown goes and why.
+    const { kept, removed } = splitUsedVariables(variables || [], panelsToOpen(converted.definition.panels, checks));
     setPreview({
       title: converted.title,
       description: converted.description,
       panels: converted.definition.panels,
-      variables,
-      warnings: [...(model.warnings || []), ...converted.warnings],
+      variables: kept,
+      warnings: [
+        ...(model.warnings || []),
+        ...converted.warnings,
+        ...removed.map((v) => `Removed the $${v.name} dropdown: no panel left in the draft uses it.`),
+      ],
       checks,
     });
     setPhase('ready');
@@ -188,10 +196,7 @@ const GenerateDashboardModal: React.FC<Props> = ({ open, accountOptions, onClose
     if (!preview || usablePanels.length === 0) return;
     // A panel that answered keeps only the queries that ran; a failed one would
     // render as a warning on every load.
-    const panels = usablePanels.map((panel) => {
-      const failed = preview.checks[panel.id]?.failedRefIds;
-      return failed?.length ? { ...panel, targets: (panel.targets || []).filter((t) => !failed.includes(t.ref_id)) } : panel;
-    });
+    const panels = panelsToOpen(preview.panels, preview.checks);
     // No id: a draft, exactly as Import and the template gallery hand over.
     const variables = preview.variables?.length ? { variables: preview.variables } : {};
     onDraft({ id: '', title: preview.title, description: preview.description, definition: { panels, ...variables } });

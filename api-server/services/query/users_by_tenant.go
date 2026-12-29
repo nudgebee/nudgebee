@@ -64,7 +64,7 @@ func usersByTenantTable(name string, includeBees bool) TableDefinition {
 						'name', ug.name,
 						'id', ug.id,
 						'group_roles', COALESCE(
-							(SELECT json_agg(json_build_object('role', gr.role))
+							(SELECT json_agg(json_build_object('role', gr.role, 'entity_type', gr.entity_type, 'entity_id', gr.entity_id))
 							FROM group_roles gr WHERE gr.group_id = ug.id),
 							'[]'::json
 						)

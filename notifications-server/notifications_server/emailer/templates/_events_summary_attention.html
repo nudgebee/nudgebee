@@ -1,0 +1,118 @@
+{#- The daily events summary: issues needing attention. The api-server
+    decides every number and sentence in `attention`; this only lays them out.
+    Rendered from events_summary.html when the message carries `attention`. -#}
+{%- set A = attention -%}
+{%- set F = "font-family:'DM Sans',-apple-system,Arial,sans-serif;" -%}
+{%- set SERIF = "font-family:'DM Serif Display',Georgia,serif;" -%}
+  <div style="display:none; font-size:1px; color:#FFFFFF; line-height:1px; max-height:0; max-width:0; opacity:0; overflow:hidden; mso-hide:all;">{{ A.preheader }}{% for _ in range(60) %}&#847;&zwnj;&nbsp;{% endfor %}</div>
+  <!-- HEADLINE: "production" only when the tenant has an account labelled prod (A.split) -->
+  {%- set scope = "production " if A.split else "" -%}
+  <h1 class="subject-h" style="{{ SERIF }} font-size:26px; color:#0D1B2A; line-height:1.25; margin:0; letter-spacing:-0.3px; font-weight:400;">
+    {% if A.focus_total > 0 %}{{ A.focus_total }} {{ scope }}{{ "issue needs" if A.focus_total == 1 else "issues need" }} attention
+    {% elif A.split and A.total > 0 %}Nothing on production needs attention
+    {% elif A.unranked_total > 0 %}No ranked issue needs attention
+    {% else %}Nothing needs attention{% endif %}
+  </h1>
+  {% if A.other_total > 0 %}
+  <p style="{{ F }} font-size:15px; color:#6B7280; margin:6px 0 0;">and {{ A.other_total }} more on non-prod accounts</p>
+  {% endif %}
+
+  <p style="{{ F }} font-size:15px; color:#3D3D3D; line-height:1.7; font-weight:300; margin:16px 0 24px;">
+    {% if A.focus_total > 0 %}{% if A.p0_focus > 0 %}<strong style="color:#DC2626; font-weight:600;">{{ A.p0_focus }} {{ "is" if A.p0_focus == 1 else "are" }} P0</strong>, {{ A.p0_where }}. {% endif %}{% if A.new_focus == 0 %}None started today{% else %}{{ A.new_focus }} started today{% endif %}; yesterday {{ A.yesterday_focus }} needed attention.
+    {% elif A.unranked_total > 0 %}{{ A.unranked_total }} {{ "issue has" if A.unranked_total == 1 else "issues have" }} no triage rank yet, so {{ "it isn't" if A.unranked_total == 1 else "they aren't" }} counted. Open {{ "it" if A.unranked_total == 1 else "them" }} to check.
+    {% elif A.total == 0 %}No open P0 or P1 issue in the last 24 hours{% if A.yesterday_focus %}; yesterday {{ A.yesterday_focus }} needed attention{% endif %}.
+    {% else %}{{ A.total }} {{ "issue needs" if A.total == 1 else "issues need" }} attention on non-prod accounts.{% endif %}
+  </p>
+
+  <!-- ACCOUNT TABLE (A): one number per cell, aligned columns -->
+  {% if A.total > 0 %}
+  {%- set COLS = 4 -%}
+  <table role="presentation" style="border-collapse:collapse; border-spacing:0; width:100%; {{ F }} font-size:13.5px; color:#3D3D3D; font-variant-numeric:tabular-nums;">
+    <tr>
+      <th scope="col" style="text-align:left; width:100%; padding:8px 10px; background:#F7F8FA; border-bottom:1px solid #E5E7EB; font-size:11px; letter-spacing:0.5px; text-transform:uppercase; color:#6B7280; font-weight:600;">Account</th>
+      <th scope="col" style="text-align:right; white-space:nowrap; padding:8px 6px; background:#F7F8FA; border-bottom:1px solid #E5E7EB; font-size:11px; letter-spacing:0.5px; text-transform:uppercase; color:#6B7280; font-weight:600;">P0</th>
+      <th scope="col" style="text-align:right; white-space:nowrap; padding:8px 6px; background:#F7F8FA; border-bottom:1px solid #E5E7EB; font-size:11px; letter-spacing:0.5px; text-transform:uppercase; color:#6B7280; font-weight:600;">P1</th>
+      <th scope="col" style="text-align:right; white-space:nowrap; padding:8px 6px; background:#F7F8FA; border-bottom:1px solid #E5E7EB; font-size:11px; letter-spacing:0.5px; text-transform:uppercase; color:#6B7280; font-weight:600;" title="Change since yesterday">vs yday</th>
+    </tr>
+    {% for g in A.groups %}
+    {% if A.split %}<tr><td colspan="4" style="padding:7px 10px 5px; border-bottom:1px solid #E5E7EB; font-size:11px; font-weight:700; letter-spacing:0.6px; text-transform:uppercase; color:#0D1B2A;">{{ g.label }}</td></tr>{% endif %}
+      {% for a in g.accounts %}
+      <tr>
+        <td style="padding:9px 10px; border-bottom:1px solid #F0F1F3; vertical-align:top;">
+          <a href="{{ a.list_link }}" target="_blank" rel="noopener noreferrer" style="color:#0D1B2A; font-weight:600; text-decoration:none; word-break:break-word;">{{ a.name }}</a>
+          <br><span style="font-size:12px; color:#6B7280; line-height:1.5;">{% if A.mixed_kinds %}{{ a.kind }} · {% endif %}{% for t in a.top_types[:2] %}{{ t.label }} {{ t.count }}{% if not loop.last %} · {% endif %}{% endfor %}{% set extra = a.more_types + (a.top_types|length - 2 if a.top_types|length > 2 else 0) %}{% if extra > 0 %} · {{ extra }} more{% endif %}</span>
+        </td>
+        <td style="padding:9px 10px; border-bottom:1px solid #F0F1F3; vertical-align:top; text-align:right; white-space:nowrap; padding-left:6px; padding-right:6px; font-size:15px; font-weight:700; color:{{ '#DC2626' if a.p0 else '#C4C8CE' }};">{{ a.p0 if a.p0 else '–' }}</td>
+        <td style="padding:9px 10px; border-bottom:1px solid #F0F1F3; vertical-align:top; text-align:right; white-space:nowrap; padding-left:6px; padding-right:6px; font-size:15px; font-weight:600; color:{{ '#0D1B2A' if a.p1 else '#C4C8CE' }};">{{ a.p1 if a.p1 else '–' }}</td>
+        <td style="padding:9px 10px; border-bottom:1px solid #F0F1F3; vertical-align:top; text-align:right; white-space:nowrap; padding-left:6px; font-size:13px; font-weight:600;">{% set d = a.need - a.yesterday %}<span style="color:{{ '#DC2626' if d > 0 else ('#15803D' if d < 0 else '#6B7280') }};">{{ ('+' ~ d) if d > 0 else ('−' ~ (-d) if d < 0 else '0') }}</span></td>
+      </tr>
+      {% endfor %}
+      {% if g.more_accounts %}
+      <tr><td colspan="{{ COLS }}" style="padding:8px 10px; border-bottom:1px solid #F0F1F3; font-size:12.5px; color:#3D3D3D;">
+        {{ g.more_accounts }} more accounts with {{ g.more_issues }} issues. <a href="{{ g.list_link }}" target="_blank" rel="noopener noreferrer" style="color:{{ _primary_color }}; font-weight:600; text-decoration:none;">See all &rarr;</a>
+      </td></tr>
+      {% endif %}
+      {% if g.quiet_count %}
+      <tr><td colspan="{{ COLS }}" style="padding:8px 10px; border-bottom:1px solid #F0F1F3; font-size:12.5px; color:#6B7280;">
+        {% if g.quiet_count == 1 %}{{ g.quiet[0] }}: nothing needs attention{% else %}{{ g.quiet_count }} accounts with nothing needing attention{% if g.quiet_count <= 8 %}: {{ g.quiet|join(", ") }}{% endif %}{% endif %}
+      </td></tr>
+      {% endif %}
+    {% endfor %}
+    {% if A.unranked_total > 0 %}
+    <tr><td colspan="{{ COLS }}" style="padding:8px 10px; font-size:12.5px; color:#B45309; background:#FDF3E2;">{{ A.unranked_total }} issues have no triage rank yet and are not counted above.</td></tr>
+    {% endif %}
+  </table>
+
+  <!-- PRIMARY ACTION: one brand-colour button -->
+  <table role="presentation" style="border-collapse:collapse; border-spacing:0; margin:16px 0 4px;">
+    <tr><td style="background:{{ _primary_color }}; border-radius:4px;">
+      <a href="{{ A.cta_link }}" target="_blank" rel="noopener noreferrer" style="display:inline-block; padding:7px 14px; {{ F }} font-size:13px; font-weight:600; color:#FFFFFF; text-decoration:none;">{{ A.cta_label }} &rarr;</a>
+    </td></tr>
+  </table>
+  {% elif A.unranked_total > 0 %}
+  <table role="presentation" style="border-collapse:collapse; border-spacing:0; margin:0 0 4px;">
+    <tr><td style="background:{{ _primary_color }}; border-radius:4px;">
+      <a href="{{ A.cta_link }}" target="_blank" rel="noopener noreferrer" style="display:inline-block; padding:7px 14px; {{ F }} font-size:13px; font-weight:600; color:#FFFFFF; text-decoration:none;">{{ A.cta_label }} &rarr;</a>
+    </td></tr>
+  </table>
+  {% endif %}
+
+  <!-- PER-ACCOUNT ISSUES -->
+  {% for g in A.groups %}{% for a in g.accounts %}{% if a.issues and a.show_detail %}
+  <div style="border-top:1px solid #F0F0F0; margin:28px 0 0; padding-top:20px;">
+    <h2 style="{{ SERIF }} font-size:20px; color:#0D1B2A; font-weight:400; letter-spacing:-0.3px; margin:0 0 4px;">
+      <a href="{{ a.list_link }}" target="_blank" rel="noopener noreferrer" style="color:#0D1B2A; text-decoration:none;">{{ a.name }}</a>
+    </h2>
+    <p style="{{ F }} font-size:13px; color:#6B7280; margin:0 0 14px;">{{ a.need }} need attention{% if a.more %} · showing {{ a.issues|length }}{% endif %}</p>
+    <table role="presentation" style="border-collapse:collapse; border-spacing:0; width:100%; {{ F }}">
+      {% for i in a.issues %}
+      <tr>
+        <td style="width:34px; vertical-align:top; padding:0 0 12px;">
+          {% if i.priority == "P0" %}<span style="display:inline-block; font-size:11px; font-weight:700; padding:2px 6px; border-radius:3px; background:#DC2626; color:#FFFFFF;">P0</span>
+          {% else %}<span style="display:inline-block; font-size:11px; font-weight:700; padding:2px 6px; border-radius:3px; background:#FFF1E6; color:#C2410C;">P1</span>{% endif %}
+        </td>
+        <td style="vertical-align:top; padding:0 10px 12px;">
+          <span style="font-size:14px; font-weight:500; color:#0D1B2A; line-height:1.45;">{{ i.title }}</span>
+          {% if i.is_new %}<span style="display:inline-block; font-size:10px; font-weight:700; letter-spacing:0.4px; padding:1px 5px; border-radius:3px; background:{{ _primary_tint }}; color:{{ _primary_color }}; margin-left:4px;">NEW</span>{% endif %}
+          <br><span style="font-size:12.5px; color:#6B7280;">{% if not i.is_new %}Since {{ i.since }} · {% endif %}{{ i.event_count }} {{ "event" if i.event_count == 1 else "events" }} today · last {{ i.last_seen }}</span>
+        </td>
+        <td style="vertical-align:top; padding:0 0 12px; text-align:right; white-space:nowrap;">
+          <a href="{{ i.link }}" target="_blank" rel="noopener noreferrer" style="font-size:12.5px; font-weight:600; color:{{ _primary_color }}; text-decoration:none;">Open &rarr;</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% if a.more %}
+    <a href="{{ a.list_link }}" target="_blank" rel="noopener noreferrer" style="{{ F }} font-size:13px; font-weight:600; color:{{ _primary_color }}; text-decoration:none;">See all on {{ a.name }} &rarr;</a>
+    {% endif %}
+  </div>
+  {% endif %}{% endfor %}{% endfor %}
+
+  <!-- LEFT OUT -->
+  <p style="{{ F }} font-size:13px; color:#6B7280; line-height:1.7; margin:28px 0 0; padding-top:16px; border-top:1px solid #F0F0F0;">
+    From {{ "{:,}".format(A.funnel.events) }} events and {{ "{:,}".format(A.funnel.issues) }} distinct issues in the last 24 hours. Left out: {{ "{:,}".format(A.funnel.p2p3) }} ranked P2 or P3{% if A.funnel.closed %}, {{ A.funnel.closed }} resolved, muted or snoozed{% endif %}{% if A.funnel.own_agent %}, {{ A.funnel.own_agent }} on {{ _brand_name }}'s own agent{% endif %}.
+    {% if A.noise_source %}Noisiest: {{ A.noise_source.type }} on {{ A.noise_source.account }} ({{ "{:,}".format(A.noise_source.issues) }} issues). <a href="{{ A.noise_source.link }}" target="_blank" rel="noopener noreferrer" style="color:{{ _primary_color }}; font-weight:600; text-decoration:none;">Review or mute &rarr;</a>{% endif %}
+  </p>
+  <p style="{{ F }} font-size:12px; color:#6B7280; line-height:1.6; margin:12px 0 0;">
+    Sent daily to this tenant's summary list. <a href="{{ base_url }}/user-management?utm=email#notification-rules" target="_blank" rel="noopener noreferrer" style="color:{{ _primary_color }}; text-decoration:none;">Change who gets this &rarr;</a>
+  </p>

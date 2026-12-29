@@ -43,6 +43,7 @@ func ConfigValue(values []IntegrationConfigValue, name string) string {
 		if v.IsEncrypted {
 			decrypted, err := common.Decrypt(v.Value)
 			if err != nil {
+				common.MetricsDecryptFailed(context.Background(), "integration_config_values")
 				return ""
 			}
 			return decrypted

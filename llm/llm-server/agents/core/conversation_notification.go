@@ -116,6 +116,15 @@ func withRemediationApproval(ctx *security.RequestContext, request NBAgentReques
 	}
 }
 
+// chatFollowupQuestion is a follow-up's question as a chat surface (Slack, Teams, Google Chat)
+// shows it. Those draw only the question, so a write card's assessment rides in it there.
+func chatFollowupQuestion(question string, followup FollowupRequest) string {
+	if lines := ReviewLines(followup.Review); lines != "" {
+		return question + "\n\n" + lines
+	}
+	return question
+}
+
 func sendReplyToNotificationServer(ctx *security.RequestContext, agentRequest NBAgentRequest, response NBAgentResponse, err error) {
 	if response.AgentName == "router" {
 		return
@@ -175,6 +184,11 @@ func sendReplyToNotificationServer(ctx *security.RequestContext, agentRequest NB
 			followupData["message_id"] = response.MessageId
 		}
 		withRemediationApproval(ctx, agentRequest, response.FollowupRequest, followupData)
+		if response.Status == ConversationStatusWaiting {
+			if q, ok := followupData["question"].(string); ok {
+				followupData["question"] = chatFollowupQuestion(q, response.FollowupRequest)
+			}
+		}
 		if q, ok := followupData["question"].(string); ok {
 			followupData["question"] = renderFollowupQuestion(q, sessionId, agentRequest.AccountId)
 		}

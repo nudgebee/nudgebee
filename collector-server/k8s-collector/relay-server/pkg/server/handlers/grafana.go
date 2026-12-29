@@ -45,6 +45,9 @@ func NewGrafanaHandler(
 		c.Set("accountID", acct)
 
 		logger, _, _ := utils.BuildContextFromPayload(c, tracer, meter, rootLogger)
+		if !requireCallerScope(c, store, logger, cfg, acct, agentType) {
+			return
+		}
 
 		// 2) Serialize the incoming HTTP request
 		httpReq, err := utils.SerializeHTTPRequest(c.Request)
@@ -133,6 +136,9 @@ func NewGrafanaHandler(
 		logger.Info("publishing Grafana RPC", "account", acct, "request_id", reqID, "routing_key", routingKey)
 		respBytes, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, routingKey, payload, reqID)
 		if err != nil {
+			if refuseDuplicateRequestID(c, logger, err, reqID) {
+				return
+			}
 			if errors.Is(err, mq.ErrUnroutable) {
 				logger.Info("agent not connected", "account", acct, "request_id", reqID, "err", err)
 				c.JSON(http.StatusServiceUnavailable, utils.BuildError(http.StatusServiceUnavailable, "agent not connected"))

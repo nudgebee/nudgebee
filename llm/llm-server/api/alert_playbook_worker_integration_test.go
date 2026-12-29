@@ -46,7 +46,7 @@ func playbookWorkerDB(t *testing.T) *sqlx.DB {
 	db.SetMaxOpenConns(10)
 	t.Cleanup(func() { _ = db.Close(); _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE"); _ = admin.Close() })
 	_, err = db.Exec(`CREATE TABLE cloud_accounts (id uuid PRIMARY KEY, tenant uuid NOT NULL);
-		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, fingerprint text, aggregation_key text,
+		CREATE TABLE events (id uuid PRIMARY KEY, cloud_account_id uuid NOT NULL, tenant uuid, fingerprint text, aggregation_key text,
 			labels jsonb, created_at timestamp NOT NULL DEFAULT now(), finding_type text);
 		CREATE TABLE event_log_analysis (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), event_id uuid NOT NULL, event_fingerprint text,
 			analysis text, summary text, status text NOT NULL DEFAULT 'COMPLETED', status_reason text, cloud_account_id uuid,
@@ -83,7 +83,8 @@ func newPlaybookWorld(t *testing.T) *playbookWorld {
 // the run so a fake writer can tell runs apart.
 func (w *playbookWorld) run(report string) (eventID, callID string) {
 	eventID, msgID, callID := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	_, err := w.db.Exec(`INSERT INTO events (id, cloud_account_id, fingerprint, aggregation_key, labels) VALUES ($1, $2, 'fp', 'DatasourceError', '{"alertname":"DatasourceError"}')`, eventID, w.account)
+	_, err := w.db.Exec(`INSERT INTO events (id, cloud_account_id, tenant, fingerprint, aggregation_key, labels)
+		SELECT $1, $2, ca.tenant, 'fp', 'DatasourceError', '{"alertname":"DatasourceError"}' FROM cloud_accounts ca WHERE ca.id = $2`, eventID, w.account)
 	require.NoError(w.t, err)
 	_, err = w.db.Exec(`INSERT INTO llm_conversation_messages VALUES ($1, $2, 'investigate', $3)`, msgID, w.account,
 		report+" — vmsingle was OOMKilled [Kubectl - E1](#task-"+callID+")")

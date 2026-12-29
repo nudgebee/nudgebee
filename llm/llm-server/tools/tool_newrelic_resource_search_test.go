@@ -69,6 +69,13 @@ func TestBuildEntitySearchQuery(t *testing.T) {
 			filters:    "",
 			expected:   "domain='APM' AND type='APPLICATION'",
 		},
+		{
+			name:       "Domain and type are escaped",
+			domain:     `APM' OR name LIKE '%`,
+			entityType: `A\'`,
+			filters:    "",
+			expected:   `domain='APM\' OR name LIKE \'%' AND type='A\\\''`,
+		},
 	}
 
 	for _, tt := range tests {

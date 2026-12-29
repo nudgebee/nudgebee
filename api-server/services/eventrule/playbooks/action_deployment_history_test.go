@@ -160,3 +160,24 @@ func TestExtractChangedFields_ToleratesMalformedEvidence(t *testing.T) {
 		assert.False(t, truncated, name)
 	}
 }
+
+// Rollout and change-summary insights are read by people: each time is a full
+// presentation time (#44561). events.starts_at is a timestamp without time zone,
+// which lib/pq reads at offset 0 with no zone name.
+func TestGenerateDeploymentInsights_WritesFullTimes(t *testing.T) {
+	at := time.Date(2026, 11, 18, 6, 10, 39, 0, time.FixedZone("", 0))
+	eventStart := at.Add(12 * time.Minute)
+	deployments := []deploymentEventSummary{
+		{Timestamp: at, RolloutStatus: "aborted", TimeBeforeEvent: "12m", Description: "image bumped to v2"},
+		{Timestamp: at.Add(-time.Hour), RolloutStatus: "degraded"},
+		{Timestamp: at.Add(-2 * time.Hour), RolloutStatus: "paused"},
+	}
+	var messages []string
+	for _, in := range generateDeploymentInsights(deployments, &eventStart) {
+		messages = append(messages, in.Message)
+	}
+	assert.Contains(t, messages, "Rollout was aborted at Nov 18, 2026 06:10:39 UTC (12m before event)")
+	assert.Contains(t, messages, "Rollout degraded at Nov 18, 2026 05:10:39 UTC")
+	assert.Contains(t, messages, "Rollout paused at Nov 18, 2026 04:10:39 UTC")
+	assert.Contains(t, messages, "Deployment at Nov 18, 2026 06:10:39 UTC: image bumped to v2")
+}

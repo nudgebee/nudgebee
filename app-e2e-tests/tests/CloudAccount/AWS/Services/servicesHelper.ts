@@ -143,12 +143,6 @@ export function regionFilter(query: string): string | null {
   return query.match(/resource_region:\{_eq:"([^"]+)"\}/)?.[1] ?? null;
 }
 
-// order_by is rendered with the `order` enum unquoted: `[{column:"sum_spend_amount",order:asc_nulls_last}]`.
-export function orderBy(query: string): { column: string; order: string } | null {
-  const match = query.match(/order_by:\[\{column:"([^"]+)",order:(\w+)\}\]/);
-  return match ? { column: match[1], order: match[2] } : null;
-}
-
 export function spendWindow(query: string): { gte: Date; lte: Date } | null {
   const match = query.match(/spend_date:\{_between:\{_gte:"([^"]+)",_lte:"([^"]+)"\}\}/);
   return match ? { gte: new Date(match[1]), lte: new Date(match[2]) } : null;
@@ -162,6 +156,24 @@ export function parseCurrency(text: string): number | null {
   if (!cleaned || cleaned === "-") return null;
   const value = Number(cleaned);
   return Number.isFinite(value) ? value : null;
+}
+
+// "-" cells (no value, or a zero Currency hides) are left out; the rest must be in order.
+export async function expectColumnSorted(locators: ServicesLocators, column: number, ascending: boolean): Promise<void> {
+  await waitForServices(locators);
+  await expect
+    .poll(
+      async () => {
+        const texts = await locators.columnCells(column).allInnerTexts();
+        if (texts.length === 0) return false;
+        const values = texts.map(parseCurrency).filter((v): v is number => v !== null);
+        // A non-"-" cell that does not parse would otherwise drop out and let the check pass on nothing.
+        if (values.length !== texts.filter((t) => t.trim() !== "-").length) return false;
+        return values.every((v, i) => i === 0 || (ascending ? v >= values[i - 1] : v <= values[i - 1]));
+      },
+      { timeout: 15000, message: `column ${column} is not sorted ${ascending ? "ascending" : "descending"}` }
+    )
+    .toBe(true);
 }
 
 // Opens a toolbar filter and commits `label`, coping with both panel shapes: short

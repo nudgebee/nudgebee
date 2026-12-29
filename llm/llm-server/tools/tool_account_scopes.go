@@ -55,6 +55,7 @@ func init() {
 	toolcore.DeclareOriginBound(toolcore.OriginBoundConversationState,
 		"propose_fix",          // NudgeBee's own plan for the conversation's alert; nothing in the account changes
 		"schedule_recheck",     // when NudgeBee looks at the conversation's alert again; nothing in the account changes
+		"record_verdict",       // the follow-up's verdict on NudgeBee's own run record; nothing in the account changes
 		"get_remediation_plan", // NudgeBee's own plan for the conversation's alert, read only
 		// workflow_search / workflow_list also list the user's other accounts,
 		// and workflow_get / workflow_trigger / workflow_execution_get act on

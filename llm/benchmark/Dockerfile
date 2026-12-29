@@ -8,16 +8,18 @@ ENV PYTHONUNBUFFERED=1
 ENV PATH=/opt/conda/bin:$PATH
 
 # Install necessary packages
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && \
+    apt-get upgrade -y && \
+    apt-get install -y --no-install-recommends \
     bash \
     ca-certificates \
     curl \
     git && \
     rm -rf /var/lib/apt/lists/* && \
     if [ "$TARGETARCH" = "arm64" ]; then \
-        curl -fsSL https://github.com/conda-forge/miniforge/releases/download/24.3.0-0/Miniforge3-Linux-aarch64.sh -o miniforge.sh; \
+        curl -fsSL https://github.com/conda-forge/miniforge/releases/download/26.9.4-2/Miniforge3-Linux-aarch64.sh -o miniforge.sh; \
     else \
-        curl -fsSL https://github.com/conda-forge/miniforge/releases/download/24.3.0-0/Miniforge3-Linux-x86_64.sh -o miniforge.sh; \
+        curl -fsSL https://github.com/conda-forge/miniforge/releases/download/26.9.4-2/Miniforge3-Linux-x86_64.sh -o miniforge.sh; \
     fi && \
     bash miniforge.sh -b -p /opt/conda && \
     rm miniforge.sh && \
@@ -30,7 +32,7 @@ RUN curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/s
     mv kubectl /usr/local/bin/
 
 # Install helm (pinned): the helm-drift nubi fixtures install a release in before_test
-RUN curl -fsSL "https://get.helm.sh/helm-v4.3.1-linux-${TARGETARCH}.tar.gz" | tar -xz -C /tmp && \
+RUN curl -fsSL "https://get.helm.sh/helm-v4.3.2-linux-${TARGETARCH}.tar.gz" | tar -xz -C /tmp && \
     mv /tmp/linux-${TARGETARCH}/helm /usr/local/bin/helm && \
     rm -rf /tmp/linux-${TARGETARCH} && \
     helm version --short

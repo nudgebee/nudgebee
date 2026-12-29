@@ -236,3 +236,105 @@ def test_a_load_with_nothing_to_report_carries_no_message(monkeypatch):
 
     assert args[:2] == ("int-1", "active")
     assert not kwargs["error_message"]
+
+
+def _space_walk(monkeypatch, confluence):
+    """Run one space-walking integration through load_confluence_docs; returns (load results, embedded, pruned)."""
+    monkeypatch.setattr(scraper, "build_confluence_client", lambda config: confluence)
+    monkeypatch.setattr(scraper, "list_active_tenants", lambda: ["tenant-1"])
+    monkeypatch.setattr(scraper, "get_active_accounts_for_tenant", lambda tenant_id: ["acct-1"])
+    monkeypatch.setattr(
+        scraper,
+        "get_confluence_integrations_for_tenant",
+        lambda tenant_id: [{"integration_id": "int-1", "config": {}}],
+    )
+    monkeypatch.setattr(scraper, "get_embeddings", lambda account_id: None)
+    monkeypatch.setattr(scraper.source_store, "store", lambda *a, **k: None)
+    monkeypatch.setattr(scraper, "build_page_figure_documents", lambda *a, **k: ([], ""))
+    monkeypatch.setattr(
+        scraper.page_roles, "sync_page_roles", lambda *a, **k: {"roots": 0, "error": None}, raising=False
+    )
+    embedded, pruned, results = [], [], []
+
+    def process_documents(documents, embeddings, **kw):
+        embedded.extend(d.metadata["page_id"] for d in documents)
+        return kw["collection_name"], [d.metadata["page_id"] for d in documents]
+
+    monkeypatch.setattr(scraper, "process_documents", process_documents)
+    monkeypatch.setattr(scraper, "handle_updated_documents", lambda name, ids: pruned.append((name, ids)))
+    monkeypatch.setattr(scraper, "update_integration_kb_load_result", lambda *a, **k: results.append((a, k)))
+    scraper.load_confluence_docs(None)
+    return results, embedded, pruned
+
+
+def _spaces_confluence(space_pages, failing_spaces=(), spaces_error_at=None):
+    """space_pages: key -> [page ids]; pages in failing_spaces raise a 429 when listed."""
+    keys = list(space_pages)
+    confluence = fake_confluence(pages={p: f"<p>{p}</p>" for ps in space_pages.values() for p in ps}, children={})
+
+    def get_all_spaces(start=0, limit=100):
+        if spaces_error_at is not None and start >= spaces_error_at:
+            raise RuntimeError("HTTP 503 Service Unavailable")
+        return {"results": [{"key": k} for k in keys[start : start + limit]]}
+
+    def get_all_pages_from_space(space_key, start=0, limit=50):
+        if space_key in failing_spaces:
+            raise RuntimeError("HTTP 429 Too Many Requests")
+        return [{"id": p} for p in space_pages[space_key][start : start + limit]]
+
+    confluence.get_all_spaces = get_all_spaces
+    confluence.get_all_pages_from_space = get_all_pages_from_space
+    return confluence
+
+
+def test_a_space_that_fails_to_list_ends_in_error_and_prunes_nothing(monkeypatch):
+    confluence = _spaces_confluence({"OPS": ["1", "2"], "SRE": ["3"]}, failing_spaces={"SRE"})
+
+    results, embedded, pruned = _space_walk(monkeypatch, confluence)
+
+    assert sorted(embedded) == ["1", "2"], "what was read is still indexed"
+    assert pruned == [], "SRE's pages must not be deleted because its listing failed"
+    args, kwargs = results[-1]
+    assert args[:2] == ("int-1", "error")
+    assert "1 of 2 Confluence spaces" in kwargs["error_message"]
+
+
+def test_a_failed_spaces_page_ends_in_error_and_prunes_nothing(monkeypatch):
+    space_pages = {f"S{i}": [] for i in range(100)}
+    space_pages["LAST"] = ["9"]
+    confluence = _spaces_confluence(space_pages, spaces_error_at=100)
+
+    results, embedded, pruned = _space_walk(monkeypatch, confluence)
+
+    assert embedded == [] and pruned == []
+    args, kwargs = results[-1]
+    assert args[:2] == ("int-1", "error")
+    assert "offset 100" in kwargs["error_message"]
+
+
+def test_an_unreadable_page_ends_in_error_and_prunes_nothing(monkeypatch):
+    confluence = _spaces_confluence({"OPS": ["1", "2"]})
+    real_get = confluence.get_page_by_id
+
+    def get_page_by_id(page_id, expand=None):
+        if page_id == "2":
+            raise RuntimeError("HTTP 429 Too Many Requests")
+        return real_get(page_id, expand=expand)
+
+    confluence.get_page_by_id = get_page_by_id
+
+    results, embedded, pruned = _space_walk(monkeypatch, confluence)
+
+    assert embedded == ["1"] and pruned == []
+    args, kwargs = results[-1]
+    assert args[:2] == ("int-1", "error")
+    assert "1 Confluence pages" in kwargs["error_message"]
+
+
+def test_a_complete_space_walk_prunes(monkeypatch):
+    confluence = _spaces_confluence({"OPS": ["1"], "EMPTY": []})
+
+    results, embedded, pruned = _space_walk(monkeypatch, confluence)
+
+    assert pruned == [("int-1_knowledge_base", ["1"])]
+    assert results[-1][0][:2] == ("int-1", "active")

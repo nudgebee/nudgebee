@@ -42,6 +42,12 @@
         "cost": 0.4111536
     },
     {
+        "type": "c4-standard-8-lssd",
+        "core": 8,
+        "memory": "30",
+        "cost": 0.4775
+    },
+    {
         "type": "c4-standard-16",
         "core": 16,
         "memory": "60",
@@ -868,5 +874,11 @@
         "core": 224,
         "memory": "224",
         "cost": 4.610592
+    },
+    {
+        "type": "g4-standard-48",
+        "core": 48,
+        "memory": "180",
+        "cost": 4.49993
     }
 ]

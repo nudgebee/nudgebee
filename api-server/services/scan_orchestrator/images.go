@@ -24,7 +24,7 @@ import "os"
 // .github/workflows/scanner-images-verify.yaml, so a pin that 404s fails CI
 // instead of surfacing as an ImagePullBackOff at scan time.
 const (
-	defaultTrivyImage     = "ghcr.io/nudgebee/trivy:0.76.1-nb2"
+	defaultTrivyImage     = "ghcr.io/nudgebee/trivy:0.76.1-nb3"
 	defaultPopeyeImage    = "ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.3"
 	defaultKubeBenchImage = "ghcr.io/nudgebee/kube-bench:v0.16.0-nb2"
 	defaultNovaImage      = "ghcr.io/nudgebee/nova:2026-12-14T05-41-35_ea3dbd7f7dd96d6e583d7d4c755c9f13bdffaedf"
@@ -41,3 +41,19 @@ func TrivyImage() string     { return envOr("TRIVY_IMAGE", defaultTrivyImage) }
 func PopeyeImage() string    { return envOr("POPEYE_IMAGE", defaultPopeyeImage) }
 func KubeBenchImage() string { return envOr("KUBE_BENCH_IMAGE", defaultKubeBenchImage) }
 func NovaImage() string      { return envOr("NOVA_IMAGE", defaultNovaImage) }
+
+// defaultTrivyDBRepository is our copy of ghcr.io/aquasecurity/trivy-db,
+// refreshed every 6 hours and pullable without credentials. Scans use it
+// instead of Trivy's public default (mirror.gcr.io, then ghcr.io) so they do
+// not depend on upstream availability or rate limits. Matches the chart's
+// TRIVY_DB_REPOSITORY, which the registry overlay moves for air-gapped installs.
+const defaultTrivyDBRepository = "ghcr.io/nudgebee/trivy-db:2"
+
+// TrivyDBRepository is the OCI repository image scans download the Trivy
+// vulnerability DB from.
+func TrivyDBRepository() string { return envOr("TRIVY_DB_REPOSITORY", defaultTrivyDBRepository) }
+
+// TrivyDBRepositoryInsecure skips TLS verification for that download, for a
+// mirror behind a corporate CA: the download runs in the trivy image, whose CA
+// bundle holds only public roots. Only "true" turns it on.
+func TrivyDBRepositoryInsecure() bool { return os.Getenv("TRIVY_DB_REPOSITORY_INSECURE") == "true" }

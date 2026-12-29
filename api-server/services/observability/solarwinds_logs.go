@@ -135,10 +135,10 @@ const swRequestTimeout = 25 * time.Second
 
 // solarWindsDoGET is the HTTP GET function used to call the SolarWinds REST API.
 // Replaced in tests for deterministic behavior without monkey-patching.
-var solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+var solarWindsDoGET = func(auth integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), swRequestTimeout)
 	defer cancel()
-	return integrations.DoSolarWindsGETWithContext(ctx, apiToken, baseURL, path, params)
+	return integrations.DoSolarWindsGETWithContext(ctx, auth, baseURL, path, params)
 }
 
 // swRequestError names a SolarWinds call that ran out of time, so a slow search reads as
@@ -164,7 +164,7 @@ const swEntityPageBudget = 3
 // querySWEntityNames fetches entity names of the given type from the SolarWinds entities API,
 // following skipToken up to swEntityPageBudget pages. Duplicate names (e.g. same container
 // image in multiple pods) are deduplicated.
-func querySWEntityNames(apiToken, baseURL, entityType string) ([]string, error) {
+func querySWEntityNames(auth integrations.SolarWindsAuth, baseURL, entityType string) ([]string, error) {
 	params := map[string]string{
 		"type":     entityType,
 		"pageSize": "1000",
@@ -172,7 +172,7 @@ func querySWEntityNames(apiToken, baseURL, entityType string) ([]string, error) 
 	seen := map[string]struct{}{}
 	var names []string
 	for page := 0; page < swEntityPageBudget; page++ {
-		body, statusCode, err := solarWindsDoGET(apiToken, baseURL, "/v1/entities", params)
+		body, statusCode, err := solarWindsDoGET(auth, baseURL, "/v1/entities", params)
 		if err != nil {
 			return nil, swRequestError("SolarWinds entities request failed", err)
 		}
@@ -219,7 +219,7 @@ const swMaxLogLimit = 5000
 // the window was read to its end and before the limit was filled, so the lines returned are
 // the newest matches, not all of them ("at least N", not "N").
 func (s *SolarWindsLogSource) QueryLogsPartial(ctx *security.RequestContext, req FetchLogRequest) ([]OutputLog, bool, error) {
-	apiToken, dataCenter, err := solarWindsGetConfigs(ctx, req.AccountId)
+	auth, dataCenter, err := solarWindsGetConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("SolarWindsLogSource.QueryLogs: failed to get configs", "error", err)
 		return nil, false, fmt.Errorf("failed to get SolarWinds configs: %w", err)
@@ -235,7 +235,7 @@ func (s *SolarWindsLogSource) QueryLogsPartial(ctx *security.RequestContext, req
 	var env *swRenderEnv
 	filtered := hasWhereConditions(req.QueryRequest.Where)
 	if filtered {
-		env = swResolveRenderEnv(apiToken, baseURL, req.QueryRequest.Where)
+		env = swResolveRenderEnv(auth, baseURL, req.QueryRequest.Where)
 	}
 	filterStr, err := s.buildFilterWith(req, env)
 	if err != nil {
@@ -263,12 +263,12 @@ func (s *SolarWindsLogSource) QueryLogsPartial(ctx *security.RequestContext, req
 	var logs []OutputLog
 	partial := false
 	var filterErr error
-	_, err = walkSWLogPages(apiToken, baseURL, params, time.Now().Add(swQueryTimeBudget), "SolarWinds logs request failed",
+	_, err = walkSWLogPages(auth, baseURL, params, time.Now().Add(swQueryTimeBudget), "SolarWinds logs request failed",
 		func(rows []map[string]any) bool {
 			page := convertSWLogsToOutputLogs(rows)
 			if filtered {
 				// The search returned a superset; keep the rows the filter really means.
-				if page, filterErr = filterSWRows(apiToken, baseURL, req.QueryRequest.Where, page); filterErr != nil {
+				if page, filterErr = filterSWRows(auth, baseURL, req.QueryRequest.Where, page); filterErr != nil {
 					return false
 				}
 			}
@@ -313,7 +313,7 @@ func (e swBudgetError) Unwrap() error { return context.DeadlineExceeded }
 
 // swGetBefore is solarWindsDoGET bounded by an overall deadline: a call still running at the
 // deadline is abandoned (its own swRequestTimeout cancels it) and reported as swBudgetError.
-func swGetBefore(deadline time.Time, budget time.Duration, apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+func swGetBefore(deadline time.Time, budget time.Duration, auth integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		return nil, 0, swBudgetError{budget: budget}
@@ -326,7 +326,7 @@ func swGetBefore(deadline time.Time, budget time.Duration, apiToken, baseURL, pa
 	done := make(chan result, 1)
 	get := solarWindsDoGET // read here: an abandoned call must not touch the variable later
 	go func() {
-		body, status, err := get(apiToken, baseURL, path, params)
+		body, status, err := get(auth, baseURL, path, params)
 		done <- result{body, status, err}
 	}()
 	timer := time.NewTimer(remaining)
@@ -343,10 +343,10 @@ func swGetBefore(deadline time.Time, budget time.Duration, apiToken, baseURL, pa
 // visit until visit returns false, the window has no next page (complete), or the deadline
 // passes (a swBudgetError). Only the absence of a next page ends a window: SolarWinds also
 // returns short and empty pages part way through.
-func walkSWLogPages(apiToken, baseURL string, params map[string]string, deadline time.Time, what string, visit func([]map[string]any) bool) (complete bool, err error) {
+func walkSWLogPages(auth integrations.SolarWindsAuth, baseURL string, params map[string]string, deadline time.Time, what string, visit func([]map[string]any) bool) (complete bool, err error) {
 	budget := time.Until(deadline)
 	for {
-		body, statusCode, err := swGetBefore(deadline, budget, apiToken, baseURL, "/v1/logs", params)
+		body, statusCode, err := swGetBefore(deadline, budget, auth, baseURL, "/v1/logs", params)
 		if err != nil {
 			var budgetErr swBudgetError
 			if errors.As(err, &budgetErr) {
@@ -434,7 +434,7 @@ func (s *SolarWindsLogSource) QueryLabels(ctx *security.RequestContext, req Fetc
 //
 // All other fields fall back to sampling recent logs.
 func (s *SolarWindsLogSource) QueryLabelValues(ctx *security.RequestContext, req FetchLogLabelValuesRequest) ([]OutputLogLabelValue, error) {
-	apiToken, dataCenter, err := solarWindsGetConfigs(ctx, req.AccountId)
+	auth, dataCenter, err := solarWindsGetConfigs(ctx, req.AccountId)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get SolarWinds configs: %w", err)
 	}
@@ -446,7 +446,7 @@ func (s *SolarWindsLogSource) QueryLabelValues(ctx *security.RequestContext, req
 		return stringsToLabelValues(solarWindsSeverityValues), nil
 
 	case "hostname":
-		names, err := querySWEntityNames(apiToken, baseURL, "KubernetesPod")
+		names, err := querySWEntityNames(auth, baseURL, "KubernetesPod")
 		if err != nil {
 			ctx.GetLogger().Warn("SolarWinds: entities API failed for hostname, falling back to log sampling", "error", err)
 		} else if len(names) > 0 {
@@ -455,7 +455,7 @@ func (s *SolarWindsLogSource) QueryLabelValues(ctx *security.RequestContext, req
 		// Empty result: non-k8s deployment or no entities discovered yet — fall through to log sampling.
 
 	case "program":
-		names, err := querySWEntityNames(apiToken, baseURL, "KubernetesContainer")
+		names, err := querySWEntityNames(auth, baseURL, "KubernetesContainer")
 		if err != nil {
 			ctx.GetLogger().Warn("SolarWinds: entities API failed for program, falling back to log sampling", "error", err)
 		} else if len(names) > 0 {
@@ -471,7 +471,7 @@ func (s *SolarWindsLogSource) QueryLabelValues(ctx *security.RequestContext, req
 		seen := map[string]struct{}{}
 		var names []string
 		for _, entityType := range entityTypes {
-			typeNames, err := querySWEntityNames(apiToken, baseURL, entityType)
+			typeNames, err := querySWEntityNames(auth, baseURL, entityType)
 			if err != nil {
 				return nil, fmt.Errorf("SolarWinds %s lookup failed: %w", fieldName, err)
 			}
@@ -501,7 +501,7 @@ func (s *SolarWindsLogSource) QueryLabelValues(ctx *security.RequestContext, req
 	}
 	// Page past empty leading pages (see QueryLogs) until there is a sample to read.
 	var sample []map[string]any
-	_, err = walkSWLogPages(apiToken, baseURL, params, time.Now().Add(swQueryTimeBudget), "SolarWinds label values request failed",
+	_, err = walkSWLogPages(auth, baseURL, params, time.Now().Add(swQueryTimeBudget), "SolarWinds label values request failed",
 		func(rows []map[string]any) bool {
 			sample = append(sample, rows...)
 			return len(sample) < 200
@@ -575,11 +575,11 @@ func (s *SolarWindsLogSource) GetQuery(ctx *security.RequestContext, req FetchLo
 	if !hasWhereConditions(req.QueryRequest.Where) {
 		return s.buildFilter(req)
 	}
-	apiToken, dataCenter, err := solarWindsGetConfigs(ctx, req.AccountId)
+	auth, dataCenter, err := solarWindsGetConfigs(ctx, req.AccountId)
 	if err != nil {
 		return s.buildFilter(req)
 	}
-	env := swResolveRenderEnv(apiToken, integrations.SolarWindsAPIBaseURL(dataCenter), req.QueryRequest.Where)
+	env := swResolveRenderEnv(auth, integrations.SolarWindsAPIBaseURL(dataCenter), req.QueryRequest.Where)
 	return s.buildFilterWith(req, env)
 }
 
@@ -992,7 +992,7 @@ const (
 // swLogGroupRowBudget lines. Log lines carry no namespace; it is looked up per pod.
 // SolarWinds stores severity values in upper case (ERROR, CRITICAL).
 func (s *SolarWindsLogSource) QueryLogGroup(ctx *security.RequestContext, req FetchLogGroupRequest) (LogGroupOutput, error) {
-	apiToken, dataCenter, err := solarWindsGetConfigs(ctx, req.AccountId)
+	auth, dataCenter, err := solarWindsGetConfigs(ctx, req.AccountId)
 	if err != nil {
 		return LogGroupOutput{}, fmt.Errorf("failed to get SolarWinds configs: %w", err)
 	}
@@ -1028,14 +1028,14 @@ func (s *SolarWindsLogSource) QueryLogGroup(ctx *security.RequestContext, req Fe
 		params["endTime"] = swMsToISO8601(req.EndTime)
 	}
 
-	rows, sampled, err := fetchSWLogPages(apiToken, baseURL, params, swLogGroupRowBudget, swLogGroupTimeBudget)
+	rows, sampled, err := fetchSWLogPages(auth, baseURL, params, swLogGroupRowBudget, swLogGroupTimeBudget)
 	if err != nil {
 		return LogGroupOutput{}, err
 	}
 	logs := convertSWLogsToOutputLogs(rows)
 
 	pods := distinctSWPods(logs)
-	podNamespaces, nsErr := swPodNamespacesCached(apiToken, baseURL, pods[:min(len(pods), swPodLookupMaxPods)])
+	podNamespaces, nsErr := swPodNamespacesCached(auth, baseURL, pods[:min(len(pods), swPodLookupMaxPods)])
 	if nsErr != nil {
 		if selectedNamespace != "" {
 			// Cannot correctly apply the namespace filter without the pod→namespace mapping.
@@ -1064,8 +1064,8 @@ func (s *SolarWindsLogSource) QueryLogGroup(ctx *security.RequestContext, req Fe
 // fetchSWLogPages reads /v1/logs pages until the window ends or a budget runs out. sampled
 // reports that more lines were left unread. Only a missing nextPage ends the window: a window
 // whose newest part is quiet starts with empty pages that still link to the next one.
-func fetchSWLogPages(apiToken, baseURL string, params map[string]string, rowBudget int, timeBudget time.Duration) (rows []map[string]any, sampled bool, err error) {
-	complete, err := walkSWLogPages(apiToken, baseURL, params, time.Now().Add(timeBudget), "SolarWinds log group request failed",
+func fetchSWLogPages(auth integrations.SolarWindsAuth, baseURL string, params map[string]string, rowBudget int, timeBudget time.Duration) (rows []map[string]any, sampled bool, err error) {
+	complete, err := walkSWLogPages(auth, baseURL, params, time.Now().Add(timeBudget), "SolarWinds log group request failed",
 		func(page []map[string]any) bool {
 			rows = append(rows, page...)
 			return len(rows) < rowBudget

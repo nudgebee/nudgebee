@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"k8s.io/apimachinery/pkg/fields"
 )
 
 // resource_events_enricher fetches K8s Events for the subject resource — and,
@@ -63,45 +65,23 @@ func (a *resourceEventsAction) Execute(ctx PlaybookActionContext, rawParams map[
 	}
 	kind = titleASCII(kind)
 
-	// The agent's get_resource doesn't honor field_selector (kube/Handlers
-	// only accepts resource_type/group/version/namespace/name). Pull the
-	// namespace's events and filter client-side on the involvedObject (see
-	// filterEventsForSubject). Namespace scope keeps the round-trip bounded
-	// even for clusters with thousands of cluster-wide events.
-	params := map[string]any{
-		"resource_type":  "events",
-		"group":          "",
-		"version":        "v1",
-		"namespace":      []string{namespace},
-		"all_namespaces": namespace == "",
-		"name":           []string{},
-	}
-	data, additionalInfo, err := getResourceViaRelay(ctx, params)
+	data, additionalInfo, err := getResourceViaRelay(ctx, subjectEventsParams(kind, name, namespace))
 	if err != nil {
 		return nil, fmt.Errorf("resource_events_enricher: %w", err)
 	}
 
 	matched := filterEventsForSubject(data, kind, name, namespace)
 
-	// Node Events are recorded in the "default" namespace, so the namespace
-	// fetch above cannot see them however the filter is written. A second,
-	// reason-filtered lookup is what puts the actual kill in the table.
-	if nodeName != "" && namespace != "default" {
-		nodeData, _, nodeErr := getResourceViaRelay(ctx, map[string]any{
-			"resource_type":  "events",
-			"group":          "",
-			"version":        "v1",
-			"namespace":      []string{"default"},
-			"all_namespaces": false,
-			"name":           []string{},
-		})
+	switch nodeEventsSource(kind, name, namespace, nodeName) {
+	case nodeEventsInFetch:
+		matched = append(matched, nodeScopedFailureEvents(data, nodeName)...)
+	case nodeEventsFetchSeparately:
+		nodeData, _, nodeErr := getResourceViaRelay(ctx, nodeEventsParams(nodeName))
 		if nodeErr != nil {
 			ctx.GetLogger().Info("resource_events_enricher: node event lookup failed", "node", nodeName, "error", nodeErr)
 		} else {
 			matched = append(matched, nodeScopedFailureEvents(nodeData, nodeName)...)
 		}
-	} else {
-		matched = append(matched, nodeScopedFailureEvents(data, nodeName)...)
 	}
 	rows, headers, insight := resourceEventsCard(matched, kind, name, ctx.GetEvent().AlertStart(), time.Now())
 
@@ -190,9 +170,9 @@ func nodeScopedFailureEvents(data any, nodeName string) []any {
 }
 
 // filterEventsByInvolvedObject narrows a list of Events to those whose
-// involvedObject matches (kind, name, namespace). The agent returns events
-// at the namespace (or cluster) level — we trim client-side because the
-// agent's get_resource doesn't support field_selector.
+// involvedObject matches (kind, name, namespace). Callers send a selector that
+// already narrows the list, but agents that predate field_selector support
+// return the whole namespace (or cluster), so the filter stays.
 func filterEventsByInvolvedObject(data any, kind, name, namespace string) []any {
 	arr, ok := data.([]any)
 	if !ok {
@@ -274,6 +254,75 @@ func ownedObjects(kind, name string) []ownedObject {
 		return []ownedObject{owned("Job", `\d+`), owned("Pod", `\d+-(\d+-)?`+suffix)}
 	}
 	return nil
+}
+
+// subjectEventsNarrowed reports whether the subject's Events can be selected by
+// name on the API server. A workload's cannot: most of them are recorded on the
+// objects its controllers created (see ownedObjects), which have other names.
+func subjectEventsNarrowed(kind, name string) bool {
+	return len(ownedObjects(kind, name)) == 0
+}
+
+// subjectEventsParams asks the agent for the Events filterEventsForSubject
+// needs: the subject's own when they can be selected by name, otherwise every
+// Event in the subject's namespace (every namespace when it is empty). Kind
+// stays out of the selector because the filter compares it case-insensitively.
+func subjectEventsParams(kind, name, namespace string) map[string]any {
+	params := map[string]any{
+		"resource_type":  "events",
+		"group":          "",
+		"version":        "v1",
+		"namespace":      []string{namespace},
+		"all_namespaces": namespace == "",
+		"name":           []string{},
+	}
+	if subjectEventsNarrowed(kind, name) {
+		params["field_selector"] = fields.OneTermEqualSelector("involvedObject.name", name).String()
+	}
+	return params
+}
+
+// Where the node-recorded failure Events for a subject come from.
+const (
+	nodeEventsNone            = iota // no node to look at, or already matched
+	nodeEventsInFetch                // the subject fetch was the whole default namespace
+	nodeEventsFetchSeparately        // a second lookup in the default namespace
+)
+
+// nodeEventsSource decides how to find the failures recorded on nodeName.
+// Node Events are recorded in the "default" namespace, so a fetch scoped to
+// another namespace, or to the subject's own name, cannot see them; a second,
+// reason-filtered lookup is what puts the actual kill in the table. When the
+// subject is the node itself its Events, failures included, are already
+// matched — adding them again listed every failure twice.
+func nodeEventsSource(kind, name, namespace, nodeName string) int {
+	switch {
+	case nodeName == "":
+		return nodeEventsNone
+	case strings.EqualFold(kind, "Node") && name == nodeName:
+		return nodeEventsNone
+	case namespace == "default" && !subjectEventsNarrowed(kind, name):
+		return nodeEventsInFetch
+	default:
+		return nodeEventsFetchSeparately
+	}
+}
+
+// nodeEventsParams asks the agent for the Events recorded on one Node. The
+// kubelet records them in the "default" namespace.
+func nodeEventsParams(nodeName string) map[string]any {
+	return map[string]any{
+		"resource_type":  "events",
+		"group":          "",
+		"version":        "v1",
+		"namespace":      []string{"default"},
+		"all_namespaces": false,
+		"name":           []string{},
+		"field_selector": fields.AndSelectors(
+			fields.OneTermEqualSelector("involvedObject.kind", "Node"),
+			fields.OneTermEqualSelector("involvedObject.name", nodeName),
+		).String(),
+	}
 }
 
 // filterEventsForSubject keeps the Events about the subject itself and, for a

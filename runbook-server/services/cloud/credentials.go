@@ -46,6 +46,7 @@ func GetAccountCredentials(ctx *security.RequestContext, accountID string, durat
 		"x-tenant-id":  ctx.GetSecurityContext().GetTenantId(),
 		"x-user-id":    ctx.GetSecurityContext().GetUserId(),
 	}
+	addCallerHeaders(ctx, headersMap)
 	if config.Config.CloudCollectorServerToken != "" {
 		headersMap["X-ACTION-TOKEN"] = config.Config.CloudCollectorServerToken
 	}

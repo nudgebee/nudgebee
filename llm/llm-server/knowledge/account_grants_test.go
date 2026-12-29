@@ -232,16 +232,73 @@ func TestAgentKBListGrants(t *testing.T) {
 			_, err := ListKBAgents(sc, b, "kb-1")
 			return err
 		}},
+		{"ai_list_kb_agent_mappings", "ai_kbs", "Read", refused, nil, func(sc *security.RequestContext) error {
+			_, err := ListKBAgentMappings(sc, b, "ai_kbs")
+			return err
+		}},
+		// Code-analysis forwards skill candidates/contents to the stateless
+		// workspace with the same ai_kbs retrieval-probe check as ListAgentKBs.
+		{"ai_list_active_agent_skill_candidates", "ai_kbs", "Read", refused, nil, func(sc *security.RequestContext) error {
+			_, err := ListActiveAgentSkillCandidates(sc, b, []string{"agent-1"}, "ai_kbs")
+			return err
+		}},
+		{"ai_load_agent_skill_contents_by_ids", "ai_kbs", "Read", refused, nil, func(sc *security.RequestContext) error {
+			_, _, err := LoadAgentSkillContentsByIDs(sc, b, []string{"kb-1"}, "ai_kbs")
+			return err
+		}},
 	})
-	// The run path (no module) keeps the built-in check only.
-	for _, tc := range accountGrantCases(t, "ai_agents", "Read") {
-		t.Run("run path/"+tc.name, func(t *testing.T) {
-			kbGrantMockDB(t)
-			_, err := ListAgentKBs(tc.caller, b, "agent-1", "")
-			refused := err != nil && err.Error() == refused
-			builtIn := tc.caller.GetSecurityContext().HasAccountAccess(b, security.SecurityAccessTypeRead)
-			assert.Equal(t, !builtIn, refused, "got %v", err)
-		})
+}
+
+// An agent run reads the account's knowledge (its KBs, always-load skills and
+// skill commands, files and folders) as ai_kbs Read, so a caller whose access
+// there comes from custom roles only, a bee included, needs that grant.
+func TestAgentRunKnowledgeGrants(t *testing.T) {
+	const b = kbGrantAccountB
+	const refused = "you don't have permission to access this resource"
+	actions := []acctGrantAction{
+		{"run: agent KBs", "ai_kbs", "Read", refused, nil, func(sc *security.RequestContext) error {
+			_, err := ListAgentKBs(sc, b, "agent-1", "ai_kbs")
+			return err
+		}},
+		{"run: always-load skills", "ai_kbs", "Read", refused, nil, func(sc *security.RequestContext) error {
+			_, err := ListAlwaysLoadSkills(sc, b, []string{"agent-1"})
+			return err
+		}},
+		{"run: skill commands", "ai_kbs", "Read", refused, nil, func(sc *security.RequestContext) error {
+			_, err := GetSkillsForCommand(sc, b, []string{"deploy"})
+			return err
+		}},
+		{"run: skill file", "ai_kbs", "Read", refused, nil, func(sc *security.RequestContext) error {
+			_, err := GetSkillFile(sc, b, "deploy", "SKILL.md")
+			return err
+		}},
+		{"run: skill folder", "ai_kbs", "Read", refused, nil, func(sc *security.RequestContext) error {
+			_, err := GetSkillFolder(sc, b, "deploy")
+			return err
+		}},
+	}
+	runAccountGrantActions(t, actions)
+
+	// A bee holds no built-in role: its baseline grants on its account do not
+	// read knowledge, its ai_kbs Read grant there does (#44593).
+	baseline := map[string]bool{"accounts:Read": true, "ai_misc:Read": true, "ai_misc:Execute": true, "llm:Execute": true}
+	withKBs := map[string]bool{"ai_kbs:Read": true}
+	for k := range baseline {
+		withKBs[k] = true
+	}
+	bees := []acctGrantCase{
+		{"bee without ai_kbs", security.WithGrantScopedRun(kbGrantCaller(t, nil, nil, nil, map[string]map[string]bool{b: baseline})), false},
+		{"bee with ai_kbs", security.WithGrantScopedRun(kbGrantCaller(t, nil, nil, nil, map[string]map[string]bool{b: withKBs})), true},
+		{"bee with ai_kbs on another account", security.WithGrantScopedRun(kbGrantCaller(t, nil, nil, nil, map[string]map[string]bool{orgTestAccount: withKBs})), false},
+	}
+	for _, a := range actions {
+		for _, tc := range bees {
+			t.Run(a.action+"/"+tc.name, func(t *testing.T) {
+				kbGrantMockDB(t)
+				err := a.call(tc.caller)
+				assert.Equal(t, !tc.allow, err != nil && err.Error() == refused, "got %v", err)
+			})
+		}
 	}
 }
 

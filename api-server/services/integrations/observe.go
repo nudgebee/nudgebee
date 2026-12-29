@@ -1,15 +1,22 @@
 package integrations
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"nudgebee/services/common"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/security"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,11 +29,62 @@ const (
 	ObserveConfigDomain       = "domain"
 )
 
+// Observe auth_type values.
+const (
+	observeAuthAPIToken      = "api_token"
+	observeAuthEmailPassword = "email_password"
+)
+
 func init() {
 	core.RegisterIntegration(Observe{})
+	// The forager applies an API token as Observe's two-part bearer. A login
+	// (email/password) is a step it cannot run: that datasource holds no
+	// credentials, and the server logs in through it and sends the
+	// short-lived access key on each request (the login-flow hybrid).
+	tokenAuth := core.ForagerAuth{Type: "custom_header", Header: "Authorization",
+		Prefix: "Bearer {" + ObserveConfigCustomerID + "} ", TokenKey: ObserveApiToken}
+	probed := tokenAuth
+	// :first — log_dataset_id may be a comma-separated list; any one proves the token.
+	probed.Probe = &core.ForagerProbe{Path: "/v1/dataset/{" + ObserveConfigLogDatasetID + ":first}"}
+	// No auth_type saved: the API token when one is set, else a login — what
+	// the runtime does. No probe: with no token there is nothing to prove.
+	optional := tokenAuth
+	optional.Optional = true
+	core.RegisterForagerAuthType(IntegrationObserve, core.ForagerAuthEntry{
+		BaseURL:     observeForagerBaseURL,
+		BaseURLKeys: []string{ObserveConfigCustomerID, ObserveConfigDomain},
+		AuthTypeKey: core.AuthType,
+		AuthTypes: map[string]core.ForagerAuth{
+			"":                       optional,
+			observeAuthAPIToken:      probed,
+			observeAuthEmailPassword: {ClientAuth: true},
+		},
+	})
 }
 
 const IntegrationObserve = "observe"
+
+var (
+	observeCustomerIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+	observeDomainPattern     = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$`)
+)
+
+// observeForagerBaseURL is the proxy agent datasource's base URL, the one
+// BaseURL builds runtime URLs from. Both parts must be plain host labels so
+// the URL's host is the Observe tenant's and nothing else.
+func observeForagerBaseURL(values map[string]string) (string, error) {
+	customerID, domain := values[ObserveConfigCustomerID], values[ObserveConfigDomain]
+	if customerID == "" || domain == "" {
+		return "", fmt.Errorf("%s and %s are required", ObserveConfigCustomerID, ObserveConfigDomain)
+	}
+	if !observeCustomerIDPattern.MatchString(customerID) {
+		return "", fmt.Errorf("%s may only hold letters, digits and hyphens", ObserveConfigCustomerID)
+	}
+	if !observeDomainPattern.MatchString(domain) {
+		return "", fmt.Errorf("%s is not a valid Observe domain", ObserveConfigDomain)
+	}
+	return Observe{}.BaseURL(ObserveConfig{CustomerID: customerID, Domain: domain}), nil
+}
 
 type ObserveConfig struct {
 	UserEmail    string `json:"user_email"`
@@ -35,6 +93,43 @@ type ObserveConfig struct {
 	LogDatasetID string `json:"log_dataset_id"`
 	ApiToken     string `json:"api_token"`
 	Domain       string `json:"domain"`
+	// AuthType is the saved auth_type. Only the proxy agent mode honours it
+	// (usesAPIToken); directly, a set API token wins as it always has.
+	AuthType string `json:"auth_type"`
+
+	// ViaForager records connection_mode=vm_agent: Observe is reached through
+	// the account's proxy agent. Transport is that path; without one the
+	// config refuses to connect.
+	ViaForager bool              `json:"-"`
+	Transport  http.RoundTripper `json:"-"`
+	// TokenCacheScope keys the login access-key cache by account and
+	// datasource; empty disables the cache.
+	TokenCacheScope string `json:"-"`
+}
+
+// usesAPIToken reports whether requests authenticate with the API token
+// rather than a login. Through the proxy agent the saved auth_type decides
+// (the agent's datasource is built from it); an empty one, and direct mode,
+// keep the old rule: the API token when one is set.
+func (c ObserveConfig) usesAPIToken() bool {
+	if c.ViaForager {
+		switch strings.ToLower(strings.TrimSpace(c.AuthType)) {
+		case observeAuthAPIToken:
+			return true
+		case observeAuthEmailPassword:
+			return false
+		}
+	}
+	return c.ApiToken != ""
+}
+
+// HTTPOptions are the client options every Observe request uses.
+func (c ObserveConfig) HTTPOptions() ([]common.HttpOption, error) {
+	return foragerHTTPOptions(c.ViaForager, c.Transport, false)
+}
+
+func observeBearer(cfg ObserveConfig, token string) string {
+	return fmt.Sprintf("Bearer %s %s", cfg.CustomerID, token)
 }
 
 type Observe struct {
@@ -158,6 +253,7 @@ func (m Observe) ConfigSchema() core.IntegrationSchema {
 				Priority:    90,
 				IsTestable:  true,
 			},
+			ConnectionModeKey: connectionModeProperty("Observe"),
 			ObserveConfigDomain: {
 				Type:        core.ToolSchemaTypeString,
 				Description: "Observe Domain (e.g. observeinc)",
@@ -194,12 +290,10 @@ func (m *Observe) TestAuthToken(cfg ObserveConfig) error {
 		"startTime": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339),
 		"endTime":   time.Now().UTC().Format(time.RFC3339)}
 	headers := map[string]string{
-		"Content-Type":  "application/json",
-		"Accept":        "application/x-ndjson",
-		"Authorization": fmt.Sprintf("Bearer %s %s", cfg.CustomerID, cfg.ApiToken),
+		"Content-Type": "application/json",
+		"Accept":       "application/x-ndjson",
 	}
-	jsonBody := common.HttpWithJsonBody(logApiRequest)
-	res, err := common.HttpPost(executeQueryURL, common.HttpWithHeaders(headers), common.HttpWithQueryParams(params), jsonBody)
+	res, err := m.Do(cfg, http.MethodPost, executeQueryURL, headers, params, logApiRequest)
 	if err != nil {
 		return fmt.Errorf("failed to create execute query request: %w", err)
 	}
@@ -225,6 +319,9 @@ func (m *Observe) TestAuthToken(cfg ObserveConfig) error {
 func (m *Observe) ValidateObserveConfig(cfg ObserveConfig) error {
 	if (cfg.UserEmail == "" || cfg.UserPassword == "") && cfg.ApiToken == "" {
 		return errors.New("(email and password) or API token must not be empty")
+	}
+	if cfg.ViaForager {
+		return validateObserveViaForager(cfg)
 	}
 	if cfg.ApiToken != "" {
 		return m.TestAuthToken(cfg)
@@ -266,14 +363,65 @@ func (m *Observe) ValidateObserveConfig(cfg ObserveConfig) error {
 	return nil
 }
 
+// validateObserveViaForager checks a proxy agent config's shape. Nothing is
+// dialled: the save path's agent-side probe checks an API token, and a login
+// can only run once the agent's datasource exists.
+func validateObserveViaForager(cfg ObserveConfig) error {
+	if _, err := observeForagerBaseURL(map[string]string{
+		ObserveConfigCustomerID: cfg.CustomerID, ObserveConfigDomain: cfg.Domain,
+	}); err != nil {
+		return err
+	}
+	if cfg.usesAPIToken() {
+		if cfg.ApiToken == "" {
+			return fmt.Errorf("%s is required", ObserveApiToken)
+		}
+		return nil
+	}
+	if cfg.UserEmail == "" || cfg.UserPassword == "" {
+		return fmt.Errorf("%s and %s are required", ObserveConfigUserEmail, ObserveConfigUserPassword)
+	}
+	return nil
+}
+
+// errObserveTokenAppliedByAgent: through the proxy agent the API token is
+// sealed to the agent, which applies it; it never travels with a request.
+var errObserveTokenAppliedByAgent = errors.New("observe: the proxy agent applies the API token; it is not sent with requests")
+
+// GetToken returns the token requests authenticate with: the API token, or
+// the access key of a (cached) login.
 func (m *Observe) GetToken(cfg ObserveConfig) (string, error) {
 	if (cfg.UserEmail == "" || cfg.UserPassword == "") && cfg.ApiToken == "" {
 		return "", errors.New("email and password or api token must not be empty")
 	}
-	if cfg.ApiToken != "" {
+	if cfg.usesAPIToken() {
+		if cfg.ViaForager {
+			return "", errObserveTokenAppliedByAgent
+		}
 		return cfg.ApiToken, nil
 	}
+	key := observeAccessKeyCacheKey(cfg)
+	if tok, ok := cachedObserveAccessKey(key); ok {
+		return tok, nil
+	}
+	tok, err := m.login(cfg)
+	if err != nil {
+		return "", err
+	}
+	storeObserveAccessKey(key, tok)
+	return tok, nil
+}
 
+// login exchanges the email and password for an access key. Through the
+// proxy agent the login request goes through it as well.
+func (m *Observe) login(cfg ObserveConfig) (string, error) {
+	if cfg.UserEmail == "" || cfg.UserPassword == "" {
+		return "", fmt.Errorf("%s and %s are required to log in", ObserveConfigUserEmail, ObserveConfigUserPassword)
+	}
+	opts, err := cfg.HTTPOptions()
+	if err != nil {
+		return "", err
+	}
 	loginURL := fmt.Sprintf("%s/v1/login", m.BaseURL(cfg))
 
 	LoginReq := ObserveLoginRequest{
@@ -282,9 +430,9 @@ func (m *Observe) GetToken(cfg ObserveConfig) (string, error) {
 		TokenName:    "token_name",
 	}
 
-	res, err := common.HttpPost(loginURL, common.HttpWithHeaders(map[string]string{
+	res, err := common.HttpPost(loginURL, append(opts, common.HttpWithHeaders(map[string]string{
 		"Content-Type": "application/json",
-	}), common.HttpWithJsonBody(LoginReq))
+	}), common.HttpWithJsonBody(LoginReq))...)
 	if err != nil {
 		return "", fmt.Errorf("failed to execute login request: %w", err)
 	}
@@ -310,6 +458,136 @@ func (m *Observe) GetToken(cfg ObserveConfig) (string, error) {
 	return tokenResp.Token, nil
 }
 
+// Do sends one authenticated Observe API request (GET or POST; body is sent
+// as JSON when non-nil). With an API token: directly, the token goes on the
+// request; through the proxy agent nothing does — the agent applies it. With
+// a login, the cached access key goes on the request (through the proxy agent
+// too: that datasource holds no credentials); on a 401 the key is dropped and
+// the request retried once after a fresh login.
+func (m Observe) Do(cfg ObserveConfig, method, rawURL string, headers, params map[string]string, body any) (*http.Response, error) {
+	opts, err := cfg.HTTPOptions()
+	if err != nil {
+		return nil, err
+	}
+	send := func(authorization string) (*http.Response, error) {
+		h := make(map[string]string, len(headers)+1)
+		maps.Copy(h, headers)
+		if authorization != "" {
+			h["Authorization"] = authorization
+		}
+		o := append(slices.Clone(opts), common.HttpWithHeaders(h))
+		if params != nil {
+			o = append(o, common.HttpWithQueryParams(params))
+		}
+		if body != nil {
+			o = append(o, common.HttpWithJsonBody(body))
+		}
+		switch method {
+		case http.MethodGet:
+			return common.HttpGet(rawURL, o...)
+		case http.MethodPost:
+			return common.HttpPost(rawURL, o...)
+		default:
+			return nil, fmt.Errorf("observe: unsupported method %s", method)
+		}
+	}
+
+	if cfg.usesAPIToken() {
+		if cfg.ViaForager {
+			return send("")
+		}
+		return send(observeBearer(cfg, cfg.ApiToken))
+	}
+	tok, err := m.GetToken(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("observe login: %w", err)
+	}
+	resp, err := send(observeBearer(cfg, tok))
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	invalidateObserveAccessKey(observeAccessKeyCacheKey(cfg), tok)
+	if tok, err = m.GetToken(cfg); err != nil {
+		return nil, fmt.Errorf("observe login: %w", err)
+	}
+	return send(observeBearer(cfg, tok))
+}
+
+// observeAccessKeyTTL bounds how long a login access key is reused: Observe's
+// login reports no expiry. A key revoked sooner is dropped on its first 401.
+const observeAccessKeyTTL = 30 * time.Minute
+
+// observeAccessKeyRefreshSkew is how long before its expiry a cached key
+// stops being reused, so it cannot lapse mid-request.
+const observeAccessKeyRefreshSkew = 60 * time.Second
+
+type observeAccessKey struct {
+	value  string
+	expiry time.Time
+}
+
+var (
+	observeAccessKeyMu    sync.Mutex
+	observeAccessKeyCache = map[string]observeAccessKey{}
+)
+
+// observeAccessKeyCacheKey is the cache key of cfg's login, or "" (no
+// caching) without a scope. The scope is account and datasource, so two
+// integrations never share a key; the password is hashed so a rotated one
+// is never served a key minted from the old.
+func observeAccessKeyCacheKey(cfg ObserveConfig) string {
+	if cfg.TokenCacheScope == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(cfg.UserPassword))
+	return strings.Join([]string{cfg.TokenCacheScope, Observe{}.BaseURL(cfg), cfg.UserEmail, hex.EncodeToString(sum[:])}, "|")
+}
+
+func cachedObserveAccessKey(key string) (string, bool) {
+	if key == "" {
+		return "", false
+	}
+	observeAccessKeyMu.Lock()
+	defer observeAccessKeyMu.Unlock()
+	k, ok := observeAccessKeyCache[key]
+	if !ok || !time.Now().Add(observeAccessKeyRefreshSkew).Before(k.expiry) {
+		return "", false
+	}
+	return k.value, true
+}
+
+func storeObserveAccessKey(key, value string) {
+	if key == "" {
+		return
+	}
+	observeAccessKeyMu.Lock()
+	defer observeAccessKeyMu.Unlock()
+	now := time.Now()
+	// Keys of superseded credentials are never asked for again: drop what
+	// has expired so the cache stays bounded by live integrations.
+	for k, v := range observeAccessKeyCache {
+		if !now.Before(v.expiry) {
+			delete(observeAccessKeyCache, k)
+		}
+	}
+	observeAccessKeyCache[key] = observeAccessKey{value: value, expiry: now.Add(observeAccessKeyTTL)}
+}
+
+// invalidateObserveAccessKey drops a rejected key, unless another request
+// has already replaced it with a fresh one.
+func invalidateObserveAccessKey(key, rejected string) {
+	if key == "" {
+		return
+	}
+	observeAccessKeyMu.Lock()
+	defer observeAccessKeyMu.Unlock()
+	if k, ok := observeAccessKeyCache[key]; ok && k.value == rejected {
+		delete(observeAccessKeyCache, key)
+	}
+}
+
 func GetObserveConfigs(sc *security.RequestContext, accountId string) (ObserveConfig, error) {
 	userEmail := ""
 	userPassword := ""
@@ -317,6 +595,7 @@ func GetObserveConfigs(sc *security.RequestContext, accountId string) (ObserveCo
 	apiToken := ""
 	logDatasetID := ""
 	domain := ""
+	authType := ""
 
 	observeIntegrations, err := core.ListIntegrationConfigs(sc, accountId, IntegrationObserve)
 	if err != nil {
@@ -354,6 +633,8 @@ func GetObserveConfigs(sc *security.RequestContext, accountId string) (ObserveCo
 			logDatasetID = config.Value
 		case ObserveConfigDomain:
 			domain = config.Value
+		case core.AuthType:
+			authType = config.Value
 		}
 	}
 	observeConfig := ObserveConfig{
@@ -363,6 +644,31 @@ func GetObserveConfigs(sc *security.RequestContext, accountId string) (ObserveCo
 		LogDatasetID: logDatasetID,
 		ApiToken:     apiToken,
 		Domain:       domain,
+		AuthType:     authType,
+		ViaForager:   IsViaForager(observeIntegration.Configs),
+	}
+	datasourceKey := observeIntegration.Id
+	for _, v := range observeIntegration.Configs {
+		if v.Name == "datasource_key" && strings.TrimSpace(v.Value) != "" {
+			datasourceKey = strings.TrimSpace(v.Value)
+		}
+	}
+	observeConfig.TokenCacheScope = accountId + "|" + datasourceKey
+	if observeConfig.ViaForager {
+		// The table's header rules follow the auth type in use: an API token
+		// is applied by the agent (Authorization dropped on the way); a
+		// login's short-lived access key travels with each request
+		// (ClientAuth). With no auth type saved, the runtime's choice decides.
+		effective := observeAuthEmailPassword
+		if observeConfig.usesAPIToken() {
+			effective = observeAuthAPIToken
+		}
+		values := append([]core.IntegrationConfigValue{{Name: core.AuthType, Value: effective}}, observeIntegration.Configs...)
+		values = dedupeFirst(values)
+		observeConfig.Transport, err = ForagerTransportFor(IntegrationObserve, observeIntegration.Id, values, accountId, Observe{}.BaseURL(observeConfig))
+		if err != nil {
+			return ObserveConfig{}, err
+		}
 	}
 
 	return observeConfig, nil
@@ -371,7 +677,7 @@ func GetObserveConfigs(sc *security.RequestContext, accountId string) (ObserveCo
 func (m Observe) ValidateConfig(sc *security.SecurityContext, config []core.IntegrationConfigValue, accountId string) []error {
 	var errors []error
 	var err error
-	cfg := ObserveConfig{}
+	cfg := ObserveConfig{ViaForager: IsViaForager(config)}
 	for _, c := range config {
 		switch c.Name {
 		case ObserveConfigUserEmail:
@@ -401,6 +707,8 @@ func (m Observe) ValidateConfig(sc *security.SecurityContext, config []core.Inte
 			cfg.LogDatasetID = c.Value
 		case ObserveConfigDomain:
 			cfg.Domain = c.Value
+		case core.AuthType:
+			cfg.AuthType = c.Value
 		}
 	}
 
@@ -416,20 +724,15 @@ func (m Observe) GetObservDataSetInfo(accountId string, dataSetId string) (map[s
 	if err != nil {
 		return nil, fmt.Errorf("failed to get observe config: %w", err)
 	}
-	token, err := observe.GetToken(config)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get observe token: %w", err)
-	}
 	// curl https://OBSERVE_CUSTOMERID.observeinc.com/v1/dataset/40000068 \
 	//--header 'Authorization: Bearer YOUR_SECRET_TOKEN'
 
 	datasetURL := fmt.Sprintf("%s/v1/dataset/%s", observe.BaseURL(config), dataSetId)
 	headers := map[string]string{
-		"Content-Type":  "application/json",
-		"Accept":        "application/json",
-		"Authorization": fmt.Sprintf("Bearer %s %s", config.CustomerID, token),
+		"Content-Type": "application/json",
+		"Accept":       "application/json",
 	}
-	res, err := common.HttpGet(datasetURL, common.HttpWithHeaders(headers))
+	res, err := observe.Do(config, http.MethodGet, datasetURL, headers, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create dataset info request: %w", err)
 	}
@@ -448,4 +751,17 @@ func (m Observe) GetObservDataSetInfo(accountId string, dataSetId string) (map[s
 		return nil, fmt.Errorf("failed to parse dataset info response: %w", err)
 	}
 	return datasetInfo, nil
+}
+
+// dedupeFirst keeps the first value of each name.
+func dedupeFirst(values []core.IntegrationConfigValue) []core.IntegrationConfigValue {
+	seen := map[string]bool{}
+	out := values[:0:0]
+	for _, v := range values {
+		if !seen[v.Name] {
+			seen[v.Name] = true
+			out = append(out, v)
+		}
+	}
+	return out
 }

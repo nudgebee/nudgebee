@@ -5,7 +5,6 @@ import { Chip } from '@ui/Chip';
 import { ds } from '@utils/colors';
 
 import SafeIcon from '@shared/icons/SafeIcon';
-import Tooltip from '@ui/Tooltip';
 import { BetaIcon } from '@assets';
 import { useRouter } from 'next/router';
 import Link from 'next/link';
@@ -290,7 +289,10 @@ const Tabs = ({
             value={safeValue}
             onChange={(_event, newValue) => {
               const target = options?.tabOptions?.find((opt) => opt.value === newValue);
-              if (target?.disabled) return;
+              // A soft-disabled target (disabled + disabledTooltip) stays selectable --
+              // its content area is the one that renders the permission-denied placeholder.
+              // Only a hard-disabled target (no tooltip) blocks the switch.
+              if (target?.disabled && !target?.disabledTooltip) return;
               onChange(newValue);
             }}
             aria-label={ariaLabel}
@@ -357,6 +359,10 @@ const Tabs = ({
               ?.filter((opt) => !opt.hidden)
               .map((opt, _idx) => {
                 const softDisabled = Boolean(opt.disabled && opt.disabledTooltip);
+                // Only a hard-disabled tab (no tooltip) loses its Link/href -- a
+                // soft-disabled one stays navigable so its content area can render
+                // the permission-denied placeholder instead of this strip blocking the click.
+                const hardDisabled = opt.disabled && !softDisabled;
                 const label = (
                   <Box display='flex' alignItems='center' gap={ds.space.mul(0, 3)}>
                     {opt.icon && (
@@ -403,8 +409,8 @@ const Tabs = ({
                     key={opt.value}
                     disableRipple
                     disableFocusRipple
-                    label={softDisabled ? <Tooltip title={opt.disabledTooltip}>{label}</Tooltip> : label}
-                    component={behavior === 'router' && !softDisabled ? Link : 'button'}
+                    label={label}
+                    component={behavior === 'router' && !hardDisabled ? Link : 'button'}
                     value={opt.value}
                     icon={
                       opt.count && !opt.disabled ? (
@@ -414,10 +420,10 @@ const Tabs = ({
                       ) : null
                     }
                     iconPosition={opt.iconPosition || 'start'}
-                    disabled={(opt.disabled && !softDisabled) || false}
+                    disabled={hardDisabled || false}
                     aria-disabled={opt.disabled || undefined}
                     {...a11yProps(opt.value, opt.id)}
-                    {...(behavior === 'router' && !softDisabled ? { href: getTabUrl(opt), scroll: false } : {})}
+                    {...(behavior === 'router' && !hardDisabled ? { href: getTabUrl(opt), scroll: false } : {})}
                     sx={{
                       '&.MuiTab-root': {
                         display: 'inline-flex !important',
@@ -428,8 +434,10 @@ const Tabs = ({
                         margin: 0,
                       },
                       textTransform: 'none',
-                      ...(opt.disabled ? { opacity: 0.5 } : {}),
-                      ...(softDisabled ? { cursor: 'not-allowed' } : {}),
+                      // A soft-disabled (permission-gated) tab stays navigable, so
+                      // it reads the same as any other tab -- only a hard-disabled
+                      // one (no tooltip, genuinely unreachable) dims.
+                      ...(hardDisabled ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
                     }}
                   />
                 );

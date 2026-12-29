@@ -121,6 +121,7 @@ const (
 	errorEgressInvalidPIICatFmt = "egressfilter: pii_disabled_categories contains unknown value: %s (allowed: EMAIL, PERSON, PHONE, LOCATION)"
 	errorEgressTooManyPIICats   = "egressfilter: pii_disabled_categories exceeds max entries (8)"
 	errorEgressTooManyAgents    = "egressfilter: disabled_agents exceeds max entries (50)"
+	errorEgressForbidden        = "egressfilter: user does not have access"
 	maxPIIDisabledCategoriesRPC = 8
 )
 
@@ -651,6 +652,36 @@ func parseEgressMode(raw string) (egressfilter.Mode, bool) {
 	}
 }
 
+// egressFilterWriteActions are the mutating egressfilter_* actions — every
+// action.yaml action here classifies to (moduleEgressFilter, "Write")
+// (verbs update/upsert/delete/clear, see permissionCatalog.ts VERB_CLASS).
+// The gateway's role gate already restricts these to tenant_admin, but a
+// custom-role grant admits them too (app/src/lib/rpcGateway.ts
+// actionHasCustomGrant) off a permission list that can be up to
+// SESSION_CONTEXT_TTL_SECONDS stale after a revoke (#43863) — re-checked here
+// against the fresh per-request security context so a revoked grant is
+// refused on the very next request, not just once the gateway catches up.
+var egressFilterWriteActions = map[string]bool{
+	"egressfilter_update":         true,
+	"egressfilter_upsert_pattern": true,
+	"egressfilter_delete_pattern": true,
+	"egressfilter_clear_override": true,
+}
+
+// egressFilterActionAllowed reports whether sc may invoke actionName: always
+// true outside egressFilterWriteActions (egressfilter_get, or anything not
+// recognized — the switch below rejects the latter on its own), and for a
+// write action only when the fresh context still grants it.
+func egressFilterActionAllowed(actionName string, sc *security.SecurityContext) bool {
+	if !egressFilterWriteActions[actionName] {
+		return true
+	}
+	if sc == nil {
+		return false
+	}
+	return sc.CanManage(moduleEgressFilter, "Write")
+}
+
 // handleEgressfilterConfigApis registers the tenant-scoped egress config RPC.
 // Dispatches by action name, mirroring handleGlobalContextApis.
 func handleEgressfilterConfigApis(r *gin.Engine, tracer trace.Tracer, meter metric.Meter) {
@@ -672,6 +703,11 @@ func handleEgressfilterConfigApis(r *gin.Engine, tracer trace.Tracer, meter metr
 		context, err := BuildContextFromPayload(c.Request.Context(), c, &actionRequest, tracer, meter, slog.With())
 		if err != nil {
 			c.JSON(401, BuildApiResponse(nil, []error{err}))
+			return
+		}
+
+		if !egressFilterActionAllowed(actionRequest.Action.Name, context.GetSecurityContext()) {
+			c.JSON(403, BuildApiResponse(nil, []error{common.Error{Message: errorEgressForbidden}}))
 			return
 		}
 

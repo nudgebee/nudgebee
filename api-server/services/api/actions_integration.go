@@ -653,6 +653,12 @@ func handleIntegrationAction(actionPayload *ActionRequest, c *gin.Context, trace
 			c.JSON(200, ESIndexesResponse{Error: "Elasticsearch URL is required"})
 			return
 		}
+		if cfg.ViaForager {
+			// Listing would dial the cluster from this process; through the
+			// proxy agent only a saved integration's datasource exists.
+			c.JSON(200, ESIndexesResponse{Error: "index listing is not available through the proxy agent; type the index pattern"})
+			return
+		}
 		indexes, listErr := observability.ListAllESIndexTargets(cfg)
 		if listErr != nil {
 			c.JSON(200, ESIndexesResponse{Error: listErr.Error()})

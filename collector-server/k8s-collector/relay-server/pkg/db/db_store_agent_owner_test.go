@@ -300,7 +300,7 @@ func TestUpdateDatasourceMetadata_ReportsNotFoundAndChanges(t *testing.T) {
 		WithArgs("acct-1", "proxy").
 		WillReturnRows(sqlmock.NewRows([]string{"tenant"}).AddRow("tenant-1"))
 	mock.ExpectQuery(q(`SELECT (SELECT count(*) FROM target) AS matched, (SELECT count(*) FROM upd) AS changed`)).
-		WithArgs(`{"version":"1"}`, "fleet-ssh", "tenant-1", "local:fleet-ssh").
+		WithArgs(`{"version":"1"}`, "fleet-ssh", "tenant-1", "local:fleet-ssh", "acct-1").
 		WillReturnRows(sqlmock.NewRows([]string{"matched", "changed"}).AddRow(1, 1))
 
 	notFound, changed, err := store.UpdateDatasourceMetadata(context.Background(), "acct-1", "proxy",
@@ -335,7 +335,7 @@ func TestUpdateDatasourceMetadata_PassesDatasourceIDForKeyMatch(t *testing.T) {
 	mock.ExpectQuery(q(`SELECT tenant FROM agent`)).
 		WillReturnRows(sqlmock.NewRows([]string{"tenant"}).AddRow("tenant-1"))
 	mock.ExpectQuery(q(`AS matched`)).
-		WithArgs(`{"mode":"dynamic"}`, "fleet:ssh", "tenant-1", "local:fleet:ssh").
+		WithArgs(`{"mode":"dynamic"}`, "fleet:ssh", "tenant-1", "local:fleet:ssh", "acct-1").
 		WillReturnRows(sqlmock.NewRows([]string{"matched", "changed"}).AddRow(1, 1))
 
 	notFound, changed, err := store.UpdateDatasourceMetadata(context.Background(), "acct-1", "proxy",

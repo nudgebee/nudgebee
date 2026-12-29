@@ -141,7 +141,7 @@ query GetUsers($offset: Int, $limit: Int) {
 
 export const GET_USERS_BY_TENANT = `
 query GetUsersByTenant($offset: Int, $limit: Int) {
-  users_list_by_tenant: users_list_by_tenant_with_bees (limit: $limit, offset: $offset, order_by: __ORDERBY__, where: __WHERE__) {
+  users_list_by_tenant (limit: $limit, offset: $offset, order_by: __ORDERBY__, where: __WHERE__) {
     rows{
       display_name
       id
@@ -155,7 +155,7 @@ query GetUsersByTenant($offset: Int, $limit: Int) {
       user_groups
     }
   }
-  users_aggregate_by_tenant: users_aggregate_by_tenant_with_bees (where: __WHERE__){
+  users_aggregate_by_tenant (where: __WHERE__){
     rows{
       count
     }

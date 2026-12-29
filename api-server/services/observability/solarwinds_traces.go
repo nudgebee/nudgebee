@@ -110,7 +110,7 @@ func (s *SolarWindsTraceSource) QueryTraces(_ *security.RequestContext, req Trac
 // CountTraces returns the total count of traced requests in the given time range by summing
 // the COUNT measurement values across all operation groups.
 func (s *SolarWindsTraceSource) CountTraces(ctx *security.RequestContext, req TracesV3Request) (common.OpenTelemetryTraceCount, error) {
-	apiToken, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
+	auth, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
 	if err != nil {
 		return common.OpenTelemetryTraceCount{}, fmt.Errorf(swTraceConfigsErrFormat, err)
 	}
@@ -118,7 +118,7 @@ func (s *SolarWindsTraceSource) CountTraces(ctx *security.RequestContext, req Tr
 	from, to := swTraceTimeRange(req.StartTime, req.EndTime)
 
 	filter := buildSwTraceFilter(req.QueryRequest.Where)
-	groups, err := s.fetchMeasurements(ctx.GetContext(), apiToken, baseURL, from, to, "COUNT", filter)
+	groups, err := s.fetchMeasurements(ctx.GetContext(), auth, baseURL, from, to, "COUNT", filter)
 	if err != nil {
 		return common.OpenTelemetryTraceCount{}, fmt.Errorf("SolarWinds trace count query failed: %w", err)
 	}
@@ -137,7 +137,7 @@ func (s *SolarWindsTraceSource) CountTraces(ctx *security.RequestContext, req Tr
 func (s *SolarWindsTraceSource) TraceLabelValuesAreComplete() {}
 
 func (s *SolarWindsTraceSource) GetLabelValues(ctx *security.RequestContext, req TracesV3LabelValuesRequest) (common.OpenTelemetryTraceLabelValues, error) {
-	apiToken, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
+	auth, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
 	if err != nil {
 		return common.OpenTelemetryTraceLabelValues{}, fmt.Errorf(swTraceConfigsErrFormat, err)
 	}
@@ -149,7 +149,7 @@ func (s *SolarWindsTraceSource) GetLabelValues(ctx *security.RequestContext, req
 
 	baseURL := integrations.SolarWindsAPIBaseURL(dataCenter)
 	path := fmt.Sprintf("/v1/metrics/%s/attributes/%s", swTraceMetric, url.PathEscape(labelName))
-	body, statusCode, err := integrations.DoSolarWindsGETWithContext(ctx.GetContext(), apiToken, baseURL, path, map[string]string{})
+	body, statusCode, err := integrations.DoSolarWindsGETWithContext(ctx.GetContext(), auth, baseURL, path, map[string]string{})
 	if err != nil {
 		return common.OpenTelemetryTraceLabelValues{}, fmt.Errorf("SolarWinds trace label values request failed: %w", err)
 	}
@@ -183,7 +183,7 @@ func (s *SolarWindsTraceSource) GetLabelValues(ctx *security.RequestContext, req
 // high-traffic buckets contribute proportionally to the overall average.
 // Error counts are derived from groups where otel.status_code == "ERROR".
 func (s *SolarWindsTraceSource) QueryGroupedTraces(ctx *security.RequestContext, req TracesV3Request) ([]TraceGroupingValues, error) {
-	apiToken, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
+	auth, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("SolarWindsTraceSource.QueryGroupedTraces: failed to get configs", "error", err)
 		return nil, fmt.Errorf(swTraceConfigsErrFormat, err)
@@ -208,7 +208,7 @@ func (s *SolarWindsTraceSource) QueryGroupedTraces(ctx *security.RequestContext,
 				avgCh <- fetchResult{err: fmt.Errorf("panic in SolarWinds AVG fetch: %v", r)}
 			}
 		}()
-		g, err := s.fetchMeasurements(reqCtx, apiToken, baseURL, from, to, "AVG", filter)
+		g, err := s.fetchMeasurements(reqCtx, auth, baseURL, from, to, "AVG", filter)
 		avgCh <- fetchResult{g, err}
 	}()
 	go func() {
@@ -217,7 +217,7 @@ func (s *SolarWindsTraceSource) QueryGroupedTraces(ctx *security.RequestContext,
 				cntCh <- fetchResult{err: fmt.Errorf("panic in SolarWinds COUNT fetch: %v", r)}
 			}
 		}()
-		g, err := s.fetchMeasurements(reqCtx, apiToken, baseURL, from, to, "COUNT", filter)
+		g, err := s.fetchMeasurements(reqCtx, auth, baseURL, from, to, "COUNT", filter)
 		cntCh <- fetchResult{g, err}
 	}()
 	go func() {
@@ -226,7 +226,7 @@ func (s *SolarWindsTraceSource) QueryGroupedTraces(ctx *security.RequestContext,
 				maxCh <- fetchResult{err: fmt.Errorf("panic in SolarWinds MAX fetch: %v", r)}
 			}
 		}()
-		g, err := s.fetchMeasurements(reqCtx, apiToken, baseURL, from, to, "MAX", filter)
+		g, err := s.fetchMeasurements(reqCtx, auth, baseURL, from, to, "MAX", filter)
 		maxCh <- fetchResult{g, err}
 	}()
 
@@ -251,7 +251,7 @@ func (s *SolarWindsTraceSource) QueryGroupedTraces(ctx *security.RequestContext,
 // operation groups. Uses a single COUNT call — no need for the AVG and MAX calls that
 // QueryGroupedTraces requires for latency data.
 func (s *SolarWindsTraceSource) QueryGroupedTracesCount(ctx *security.RequestContext, req TracesV3Request) (common.OpenTelemetryTraceGroupCount, error) {
-	apiToken, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
+	auth, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
 	if err != nil {
 		return common.OpenTelemetryTraceGroupCount{}, fmt.Errorf(swTraceConfigsErrFormat, err)
 	}
@@ -259,7 +259,7 @@ func (s *SolarWindsTraceSource) QueryGroupedTracesCount(ctx *security.RequestCon
 	from, to := swTraceTimeRange(req.StartTime, req.EndTime)
 
 	filter := buildSwTraceFilter(req.QueryRequest.Where)
-	groups, err := s.fetchMeasurements(ctx.GetContext(), apiToken, baseURL, from, to, "COUNT", filter)
+	groups, err := s.fetchMeasurements(ctx.GetContext(), auth, baseURL, from, to, "COUNT", filter)
 	if err != nil {
 		return common.OpenTelemetryTraceGroupCount{}, fmt.Errorf("SolarWinds trace group count query failed: %w", err)
 	}
@@ -356,7 +356,7 @@ func (g *swTraceGroupData) maxValue() float64 {
 //
 // filter is a SolarWinds filter expression (e.g. "service.name: [anomaly]") built from
 // the request's Where clause. Pass an empty string for no filtering.
-func (s *SolarWindsTraceSource) fetchMeasurements(ctx context.Context, apiToken, baseURL, from, to, aggregateBy, filter string) ([]swTraceGroupData, error) {
+func (s *SolarWindsTraceSource) fetchMeasurements(ctx context.Context, auth integrations.SolarWindsAuth, baseURL, from, to, aggregateBy, filter string) ([]swTraceGroupData, error) {
 	params := map[string]string{
 		"groupBy":     "service.name,sw.transaction,otel.status_code",
 		"aggregateBy": aggregateBy,
@@ -381,7 +381,7 @@ func (s *SolarWindsTraceSource) fetchMeasurements(ctx context.Context, apiToken,
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("SolarWinds measurements pagination cancelled: %w", err)
 		}
-		body, statusCode, err := integrations.DoSolarWindsGETWithContext(ctx, apiToken, baseURL, path, params)
+		body, statusCode, err := integrations.DoSolarWindsGETWithContext(ctx, auth, baseURL, path, params)
 		if err != nil {
 			return nil, fmt.Errorf("request to SolarWinds measurements API failed: %w", err)
 		}

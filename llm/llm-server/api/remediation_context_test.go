@@ -80,10 +80,10 @@ func TestRenderResourceCapsFieldsAndSaysHowManyItDropped(t *testing.T) {
 }
 
 func TestVerifyOutcomeDistinguishesFailedFromInconclusive(t *testing.T) {
-	require.Equal(t, "verification passed", verifyOutcome([]byte(`{"verify":{"ran":true,"passed":true}}`)))
-	require.Equal(t, "verification inconclusive", verifyOutcome([]byte(`{"verify":{"ran":true,"passed":null}}`)))
-	require.Contains(t, verifyOutcome([]byte(`{"verify":{"ran":true,"passed":false,"output":"still 0"}}`)), "FAILED: still 0")
-	require.Empty(t, verifyOutcome([]byte(`{"command":"kubectl get pods"}`)), "an attempt with no verify says nothing about verification")
+	require.Equal(t, ", verification passed", checkNotes([]byte(`{"verify":{"ran":true,"passed":true}}`)))
+	require.Equal(t, ", verification inconclusive", checkNotes([]byte(`{"verify":{"ran":true,"passed":null}}`)))
+	require.Contains(t, checkNotes([]byte(`{"verify":{"ran":true,"passed":false,"output":"still 0"}}`)), "FAILED: still 0")
+	require.Empty(t, checkNotes([]byte(`{"command":"kubectl get pods"}`)), "an attempt with no verify says nothing about verification")
 }
 
 func TestDecodeLabelsRendersNumbersAndSkipsStructures(t *testing.T) {
@@ -131,6 +131,38 @@ func TestRenderAttemptCarriesAFailedVerification(t *testing.T) {
 	line := renderAttempt(attempt{Kind: "CommandExecution", Ref: "kubectl rollout restart deployment/app -n web",
 		Status: "Success", Data: []byte(`{"exit_code_reported":true,"verify":{"ran":true,"passed":false,"output":"0/3 ready"}}`), At: time.Now()})
 	require.Contains(t, line, "ran kubectl rollout restart deployment/app -n web -> success, verification FAILED: 0/3 ready")
+}
+
+// The outcome check (data.outcome) reads the incident's own signal after a fix; the planner must see it
+// next to a command's verify, and on a step the operator ran. Shapes copied from dev event a7095a46.
+func TestRenderAttemptCarriesTheOutcomeCheck(t *testing.T) {
+	run := renderAttempt(attempt{Kind: "CommandExecution", Ref: "kubectl set image deployment/podinfo podinfo=podinfo:6.15.0 -n demo",
+		Status: "Success", At: time.Now(), Data: []byte(`{"exit_code_reported":true,"verify":{"ran":true,"passed":true},` +
+			`"outcome":{"passed":false,"output":"0 of 1 updated replicas are available...\n\nerror: timed out waiting for the condition"}}`)})
+	require.Contains(t, run, "-> success, verification passed, outcome check FAILED: 0 of 1 updated replicas are available")
+
+	manual := renderAttempt(attempt{Kind: "CommandExecution", Ref: "change:Update podinfo image in GitOps source", Status: "Success",
+		At: time.Now(), Data: []byte(`{"manual":true,"outcome":{"passed":false,"output":"error: timed out waiting for the condition"}}`)})
+	require.Contains(t, manual, `made the change "Update podinfo image in GitOps source" outside NudgeBee, outcome check FAILED: error: timed out`)
+
+	require.Contains(t, renderAttempt(attempt{Kind: "CommandExecution", Ref: "kubectl rollout restart deployment/app -n web", Status: "Success",
+		At: time.Now(), Data: []byte(`{"exit_code_reported":true,"outcome":{"passed":true}}`)}), "-> success, outcome check passed")
+	require.Contains(t, renderAttempt(attempt{Kind: "CommandExecution", Ref: "kubectl rollout restart deployment/app -n web", Status: "Success",
+		At: time.Now(), Data: []byte(`{"exit_code_reported":true,"outcome":{"passed":null}}`)}), "-> success, outcome check inconclusive")
+	// JSONB null data (recordOutcome guards against writing it; old rows may still have it).
+	require.Empty(t, checkNotes([]byte(`null`)))
+}
+
+// The code's verdict is provisional (it said not_fixed on dev while the alert was still settling), so the
+// planner never sees it; the agent's findings still go in. Shape copied from a dev row (verdict not_fixed).
+func TestRenderAttemptLeavesOutTheCodeVerdict(t *testing.T) {
+	line := renderAttempt(attempt{Kind: "CommandExecution", Ref: "kubectl rollout restart deployment/app -n web", Status: "Success", At: time.Now(),
+		Data: []byte(`{"exit_code_reported":true,"followup":{"verdict":"not_fixed","verdict_reason":"fired_again_after_change",` +
+			`"summary":"The pod restarted and the alert cleared."}}`)})
+	require.Contains(t, line, `-> success; NudgeBee's follow-up check after it found: "The pod restarted`)
+	require.NotContains(t, line, "verdict")
+	require.Empty(t, followupNote([]byte(`{"followup":{"verdict":"fixed","verdict_reason":"cleared_after_change_and_held"}}`)))
+	require.Empty(t, followupNote([]byte(`{"followup":{"claimed_at":"2026-10-22T21:23:07Z"}}`)), "an open follow-up says nothing yet")
 }
 
 // The planner is told how a run ended only as far as it is known: a success without an exit code is

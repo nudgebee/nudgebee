@@ -2874,6 +2874,24 @@ func (p *TemplatedEventBridgeProcessor) Process(ctx providers.CloudProviderConte
 					cfg.Region = ebEvent.Region
 					awsCfg = &cfg
 				}
+				if alarmInfo.StateValue == string(AlarmStatusAlarm) && awsCfg != nil {
+					muted, mutedErr := pushedAlarmMuted(ctx.GetContext(), cloudwatch.NewFromConfig(*awsCfg), alarmInfo.AlarmName)
+					// A cancelled context is the collector shutting down. A deadline
+					// is kept: it is pushedAlarmMutedTimeout, after which a possibly
+					// muted alarm is stored.
+					if mutedErr != nil && !errors.Is(mutedErr, context.Canceled) {
+						logger.Warn("eventprocessor: could not read whether the alarm is muted; storing the firing",
+							"alarmName", alarmInfo.AlarmName, "region", ebEvent.Region, "error", mutedErr)
+					}
+					if muted {
+						logger.Info("eventprocessor: alarm actions are disabled; firing not stored",
+							"alarmName", alarmInfo.AlarmName, "region", ebEvent.Region, "ruleName", rule.Name)
+						// This rule was chosen, so later emitting rules are skipped
+						// and lastMatchedEvent stays empty: nothing is published.
+						// ActionsOnly rules still run.
+						continue
+					}
+				}
 				enrichment := EnrichCloudWatchAlarm(ctx.GetContext(), alarmInfo, awsCfg != nil, awsCfg, nil)
 				provEvent.ResourceId = enrichment.ResourceId
 				provEvent.ResourceType = enrichment.ResourceType

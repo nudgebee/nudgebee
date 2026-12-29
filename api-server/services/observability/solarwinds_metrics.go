@@ -198,7 +198,7 @@ type swMeasurementQuery struct {
 // Buckets that end within one bucket width of the window's end are dropped: SWO
 // returns the newest bucket while it is still filling (see swDropPartialBuckets).
 func (s *SolarWindsMetricSource) FetchMetricsQuery(ctx *security.RequestContext, req FetchMetricsRequest) (OutputMetricQuery, error) {
-	apiToken, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
+	auth, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("SolarWindsMetricSource.FetchMetricsQuery: failed to get configs", "error", err)
 		return OutputMetricQuery{}, fmt.Errorf(swMetricConfigsErrFmt, err)
@@ -230,7 +230,7 @@ func (s *SolarWindsMetricSource) FetchMetricsQuery(ctx *security.RequestContext,
 
 	results := OutputMetricQuery{Results: []QueryResult{}}
 	for _, p := range planned {
-		qr := s.fetchOneMetricQuery(ctx, apiToken, baseURL, p.key, p.metric, p.q, req.Instant)
+		qr := s.fetchOneMetricQuery(ctx, auth, baseURL, p.key, p.metric, p.q, req.Instant)
 		if note := swSumInflationNote(p.q); note != "" && qr.Note == "" {
 			qr.Note = note
 		}
@@ -485,7 +485,7 @@ func splitMatcherList(raw string) []string {
 
 // fetchOneMetricQuery fetches measurements for a single metric name and wraps
 // any error into the QueryResult rather than aborting the whole batch.
-func (s *SolarWindsMetricSource) fetchOneMetricQuery(ctx *security.RequestContext, apiToken, baseURL, queryKey, metricName string, q swMeasurementQuery, instant bool) QueryResult {
+func (s *SolarWindsMetricSource) fetchOneMetricQuery(ctx *security.RequestContext, auth integrations.SolarWindsAuth, baseURL, queryKey, metricName string, q swMeasurementQuery, instant bool) QueryResult {
 	if strings.TrimSpace(metricName) == "" {
 		errMsg := "metric name must not be empty"
 		return QueryResult{QueryKey: queryKey, Error: &errMsg}
@@ -496,7 +496,7 @@ func (s *SolarWindsMetricSource) fetchOneMetricQuery(ctx *security.RequestContex
 		"key", queryKey, "path", path, "aggregateBy", q.aggregateBy, "instant", instant)
 
 	if swIsTimeWeightedSum(q) {
-		qr, err := swTimeWeightedSum(apiToken, baseURL, path, queryKey, metricName, q, instant)
+		qr, err := swTimeWeightedSum(auth, baseURL, path, queryKey, metricName, q, instant)
 		if err != nil {
 			ctx.GetLogger().Error("SolarWindsMetricSource.FetchMetricsQuery: fetch failed",
 				"key", queryKey, "error", err)
@@ -506,7 +506,7 @@ func (s *SolarWindsMetricSource) fetchOneMetricQuery(ctx *security.RequestContex
 		return qr
 	}
 
-	qr, err := swFetchQueryResult(apiToken, baseURL, path, queryKey, metricName, q, instant)
+	qr, err := swFetchQueryResult(auth, baseURL, path, queryKey, metricName, q, instant)
 	if err != nil {
 		ctx.GetLogger().Error("SolarWindsMetricSource.FetchMetricsQuery: fetch failed",
 			"key", queryKey, "error", err)
@@ -520,8 +520,8 @@ func (s *SolarWindsMetricSource) fetchOneMetricQuery(ctx *security.RequestContex
 // and converts the groupings into series. The result carries the bucket width -- the
 // one SWO reported, else the closest pair of timestamps -- for the time-weighted
 // division and the `count` conversion.
-func swFetchQueryResult(apiToken, baseURL, path, queryKey, metricName string, q swMeasurementQuery, instant bool) (QueryResult, error) {
-	groupings, bucketSeconds, capped, err := fetchAllMeasurements(apiToken, baseURL, path, q)
+func swFetchQueryResult(auth integrations.SolarWindsAuth, baseURL, path, queryKey, metricName string, q swMeasurementQuery, instant bool) (QueryResult, error) {
+	groupings, bucketSeconds, capped, err := fetchAllMeasurements(auth, baseURL, path, q)
 	if err != nil {
 		return QueryResult{}, err
 	}
@@ -593,11 +593,11 @@ func swIsTimeWeightedSum(q swMeasurementQuery) bool {
 // A window SWO would answer in 1-second buckets is widened first (swWidenRawWindow) and
 // trimmed back afterwards. A total is never divided across two bucket widths: the value
 // and count responses must report the same one.
-func swTimeWeightedSum(apiToken, baseURL, path, queryKey, metricName string, q swMeasurementQuery, instant bool) (QueryResult, error) {
+func swTimeWeightedSum(auth integrations.SolarWindsAuth, baseURL, path, queryKey, metricName string, q swMeasurementQuery, instant bool) (QueryResult, error) {
 	q, start := swWidenRawWindow(q)
 	plain := q
 	plain.preGroupBy, plain.preGroupByMethod = "", ""
-	values, err := swFetchQueryResult(apiToken, baseURL, path, queryKey, metricName, plain, instant)
+	values, err := swFetchQueryResult(auth, baseURL, path, queryKey, metricName, plain, instant)
 	if err != nil {
 		return QueryResult{}, err
 	}
@@ -610,7 +610,7 @@ func swTimeWeightedSum(apiToken, baseURL, path, queryKey, metricName string, q s
 		// Nothing matched: zero series is the answer, and there is nothing to count.
 		return values, nil
 	}
-	counts, err := swFetchQueryResult(apiToken, baseURL, path, queryKey, metricName, swSampleCountQuery(q), false)
+	counts, err := swFetchQueryResult(auth, baseURL, path, queryKey, metricName, swSampleCountQuery(q), false)
 	if err != nil {
 		return QueryResult{}, fmt.Errorf("counting samples per bucket: %w", err)
 	}
@@ -761,14 +761,14 @@ func swSeriesKey(metric map[string]string) string {
 // FetchMetricList returns all available SWO metric names, optionally filtered
 // by a case-insensitive substring match on req.Metric.
 func (s *SolarWindsMetricSource) FetchMetricList(ctx *security.RequestContext, req FetchMetricsListRequest) ([]OutputMetrics, error) {
-	apiToken, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
+	auth, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("SolarWindsMetricSource.FetchMetricList: failed to get configs", "error", err)
 		return nil, fmt.Errorf(swMetricConfigsErrFmt, err)
 	}
 	baseURL := integrations.SolarWindsAPIBaseURL(dataCenter)
 
-	infos, err := swFetchAllMetricInfos(apiToken, baseURL)
+	infos, err := swFetchAllMetricInfos(auth, baseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -804,14 +804,14 @@ func (s *SolarWindsMetricSource) FetchMetricLabelValues(ctx *security.RequestCon
 		return []OutputMetricsLabelValues{}, nil
 	}
 
-	apiToken, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
+	auth, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
 	if err != nil {
 		return nil, fmt.Errorf(swMetricConfigsErrFmt, err)
 	}
 	baseURL := integrations.SolarWindsAPIBaseURL(dataCenter)
 
 	from, to := swTraceTimeRange(req.StartTime, req.EndTime)
-	values, err := swFetchMetricAttributeValues(apiToken, baseURL, metricName, req.Label, from, to)
+	values, err := swFetchMetricAttributeValues(auth, baseURL, metricName, req.Label, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -824,10 +824,10 @@ func (s *SolarWindsMetricSource) FetchMetricLabelValues(ctx *security.RequestCon
 
 // swFetchMetricAttributeValues pages GET /v1/metrics/{name}/attributes/{attr} for the
 // window and returns the non-empty values.
-func swFetchMetricAttributeValues(apiToken, baseURL, metricName, label, from, to string) ([]string, error) {
+func swFetchMetricAttributeValues(auth integrations.SolarWindsAuth, baseURL, metricName, label, from, to string) ([]string, error) {
 	path := fmt.Sprintf("/v1/metrics/%s/attributes/%s", url.PathEscape(metricName), url.PathEscape(label))
 	var out []string
-	err := swPageAttributes(apiToken, baseURL, path, from, to, func(body []byte) (*swPageInfo, error) {
+	err := swPageAttributes(auth, baseURL, path, from, to, func(body []byte) (*swPageInfo, error) {
 		var resp struct {
 			Values   []string    `json:"values"`
 			PageInfo *swPageInfo `json:"pageInfo"`
@@ -849,10 +849,10 @@ func swFetchMetricAttributeValues(apiToken, baseURL, metricName, label, from, to
 }
 
 // swFetchMetricAttributeNames pages GET /v1/metrics/{name}/attributes for the window.
-func swFetchMetricAttributeNames(apiToken, baseURL, metricName, from, to string) ([]string, error) {
+func swFetchMetricAttributeNames(auth integrations.SolarWindsAuth, baseURL, metricName, from, to string) ([]string, error) {
 	path := fmt.Sprintf("/v1/metrics/%s/attributes", url.PathEscape(metricName))
 	var out []string
-	err := swPageAttributes(apiToken, baseURL, path, from, to, func(body []byte) (*swPageInfo, error) {
+	err := swPageAttributes(auth, baseURL, path, from, to, func(body []byte) (*swPageInfo, error) {
 		var resp struct {
 			Names    []string    `json:"names"`
 			PageInfo *swPageInfo `json:"pageInfo"`
@@ -875,7 +875,7 @@ func swFetchMetricAttributeNames(apiToken, baseURL, metricName, from, to string)
 
 // swPageAttributes follows skipToken over one of the attributes endpoints, capped at
 // swMaxPages, handing each page's body to read.
-func swPageAttributes(apiToken, baseURL, path, from, to string, read func([]byte) (*swPageInfo, error)) error {
+func swPageAttributes(auth integrations.SolarWindsAuth, baseURL, path, from, to string, read func([]byte) (*swPageInfo, error)) error {
 	params := map[string]string{}
 	if from != "" {
 		params["startTime"] = from
@@ -884,7 +884,7 @@ func swPageAttributes(apiToken, baseURL, path, from, to string, read func([]byte
 		params["endTime"] = to
 	}
 	for page := 0; page < swMaxPages; page++ {
-		body, statusCode, err := solarWindsDoGET(apiToken, baseURL, path, params)
+		body, statusCode, err := solarWindsDoGET(auth, baseURL, path, params)
 		if err != nil {
 			return fmt.Errorf("request failed: %w", err)
 		}
@@ -915,14 +915,14 @@ func (s *SolarWindsMetricSource) FetchMetricsLabels(ctx *security.RequestContext
 		return []OutputMetricLabels{}, nil
 	}
 
-	apiToken, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
+	auth, dataCenter, err := integrations.GetSolarWindsConfigs(ctx, req.AccountId)
 	if err != nil {
 		return nil, fmt.Errorf(swMetricConfigsErrFmt, err)
 	}
 	baseURL := integrations.SolarWindsAPIBaseURL(dataCenter)
 
 	from, to := swTraceTimeRange(req.StartTime, req.EndTime)
-	names, err := swFetchMetricAttributeNames(apiToken, baseURL, req.MetricName, from, to)
+	names, err := swFetchMetricAttributeNames(auth, baseURL, req.MetricName, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -937,12 +937,12 @@ func (s *SolarWindsMetricSource) FetchMetricsLabels(ctx *security.RequestContext
 
 // swFetchAllMetricInfos paginates GET /v1/metrics and returns all metric info
 // records, capped at swMaxPages for safety.
-func swFetchAllMetricInfos(apiToken, baseURL string) ([]swMetricInfo, error) {
+func swFetchAllMetricInfos(auth integrations.SolarWindsAuth, baseURL string) ([]swMetricInfo, error) {
 	params := map[string]string{"pageSize": "500"}
 	var all []swMetricInfo
 
 	for page := 0; page < swMaxPages; page++ {
-		body, statusCode, err := integrations.DoSolarWindsGET(apiToken, baseURL, "/v1/metrics", params)
+		body, statusCode, err := integrations.DoSolarWindsGET(auth, baseURL, "/v1/metrics", params)
 		if err != nil {
 			return nil, fmt.Errorf("SolarWinds metrics list request failed: %w", err)
 		}
@@ -983,7 +983,7 @@ const (
 // fetchAllMeasurements paginates GET /v1/metrics/{path} and returns all groupings
 // and the bucket width SWO reported (0 when absent), capped at swMaxPages for safety.
 // The bool is true when the cap stopped it with a next page still to read.
-func fetchAllMeasurements(apiToken, baseURL, path string, q swMeasurementQuery) ([]swMeasurementGrouping, int64, bool, error) {
+func fetchAllMeasurements(auth integrations.SolarWindsAuth, baseURL, path string, q swMeasurementQuery) ([]swMeasurementGrouping, int64, bool, error) {
 	params := swBuildMeasurementParams(q)
 	pageSize := swMeasurementsPageSize
 	params["pageSize"] = strconv.Itoa(pageSize)
@@ -992,7 +992,7 @@ func fetchAllMeasurements(apiToken, baseURL, path string, q swMeasurementQuery) 
 	var bucketSeconds int64
 	capped := true // cleared when a page says there is no next one
 	for page := 0; page < swMaxPages; page++ {
-		body, statusCode, err := solarWindsDoGET(apiToken, baseURL, path, params)
+		body, statusCode, err := solarWindsDoGET(auth, baseURL, path, params)
 		if err != nil {
 			return nil, 0, false, fmt.Errorf("request failed: %w", err)
 		}

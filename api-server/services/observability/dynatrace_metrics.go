@@ -21,7 +21,7 @@ var errDtForbidden = errors.New("forbidden")
 type DynatraceMetricSource struct {
 	// getAllConfigs overrides integrations.GetDynatraceConfigs in tests.
 	// When nil, integrations.GetDynatraceConfigs is called.
-	getAllConfigs func(*security.RequestContext, string) (string, string, error)
+	getAllConfigs func(*security.RequestContext, string) (integrations.DynatraceConfig, error)
 }
 
 func (s *DynatraceMetricSource) GetSupportedOperators() []string {
@@ -37,7 +37,7 @@ func (s *DynatraceMetricSource) GetQuery(_ *security.RequestContext, req FetchMe
 	return "", nil
 }
 
-func (s *DynatraceMetricSource) dynatraceAllConfigs(ctx *security.RequestContext, accountId string) (string, string, error) {
+func (s *DynatraceMetricSource) dynatraceAllConfigs(ctx *security.RequestContext, accountId string) (integrations.DynatraceConfig, error) {
 	if s.getAllConfigs != nil {
 		return s.getAllConfigs(ctx, accountId)
 	}
@@ -52,7 +52,7 @@ const grailTimeseriesAlias = "val"
 // If rawQuery already starts with "timeseries" it is used as-is; otherwise it is wrapped
 // as: timeseries val = avg(<rawQuery>), from:..., to:..., interval:...
 func (s *DynatraceMetricSource) FetchMetricsQuery(ctx *security.RequestContext, req FetchMetricsRequest) (OutputMetricQuery, error) {
-	apiToken, baseURL, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
+	dtCfg, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("DynatraceMetricSource.FetchMetricsQuery: failed to get configs", "error", err)
 		return OutputMetricQuery{}, fmt.Errorf("failed to get Dynatrace configs: %w", err)
@@ -76,7 +76,7 @@ func (s *DynatraceMetricSource) FetchMetricsQuery(ctx *security.RequestContext, 
 		}
 		ctx.GetLogger().Info("DynatraceMetricSource.FetchMetricsQuery", "key", queryKey, "dql", dql)
 
-		grailRes, fetchErr := executeDQLQuery(baseURL, apiToken, dql)
+		grailRes, fetchErr := executeDQLQuery(dtCfg, dql)
 		if fetchErr != nil {
 			ctx.GetLogger().Error("DynatraceMetricSource.FetchMetricsQuery: query failed",
 				"key", queryKey, "error", fetchErr)
@@ -422,24 +422,14 @@ type dtAutocompleteResponse struct {
 // the DQL autocomplete endpoint with the platform Bearer token — no classic API token needed.
 // An empty filter returns all ~330 available metrics in a single call.
 // A non-empty filter returns only metrics whose keys contain the filter string.
-func fetchDynatraceMetricListViaAutocomplete(baseURL, apiToken, filter string) ([]OutputMetrics, error) {
-	autocompleteURL := strings.TrimRight(baseURL, "/") + "/platform/storage/query/v1/query:autocomplete"
-	headers := map[string]string{
-		"Authorization": "Bearer " + apiToken,
-		"Content-Type":  "application/json",
-		"Accept":        "application/json",
-	}
-
+func fetchDynatraceMetricListViaAutocomplete(cfg integrations.DynatraceConfig, filter string) ([]OutputMetrics, error) {
 	queryStr := "timeseries avg(" + filter
 	body := dtAutocompleteRequest{
 		Query:    queryStr,
 		Position: len(queryStr),
 	}
 
-	res, err := common.HttpPost(autocompleteURL,
-		common.HttpWithHeaders(headers),
-		common.HttpWithJsonBody(body),
-	)
+	res, err := dtAutocompletePost(cfg, body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to call Dynatrace autocomplete endpoint: %w", err)
 	}
@@ -474,7 +464,7 @@ func fetchDynatraceMetricListViaAutocomplete(baseURL, apiToken, filter string) (
 
 // FetchMetricList returns available Dynatrace metrics using the DQL autocomplete endpoint.
 func (s *DynatraceMetricSource) FetchMetricList(ctx *security.RequestContext, req FetchMetricsListRequest) ([]OutputMetrics, error) {
-	apiToken, baseURL, err := s.dynatraceAllConfigs(ctx, req.AccountId)
+	dtCfg, err := s.dynatraceAllConfigs(ctx, req.AccountId)
 	if err != nil {
 		if ctx != nil {
 			ctx.GetLogger().Error("DynatraceMetricSource.FetchMetricList: failed to get configs", "error", err)
@@ -482,7 +472,7 @@ func (s *DynatraceMetricSource) FetchMetricList(ctx *security.RequestContext, re
 		return nil, fmt.Errorf("failed to get Dynatrace configs: %w", err)
 	}
 
-	output, autocompleteErr := fetchDynatraceMetricListViaAutocomplete(baseURL, apiToken, req.Metric)
+	output, autocompleteErr := fetchDynatraceMetricListViaAutocomplete(dtCfg, req.Metric)
 	if autocompleteErr == nil {
 		return output, nil
 	}
@@ -503,22 +493,13 @@ var grailDimensionAutocompleteBlocklist = map[string]bool{
 // using the DQL autocomplete endpoint — works with platform tokens (no classic API needed).
 // It sends "timeseries avg({metricID}), from: now()-1h, by: {" to the autocomplete endpoint
 // and parses the SIMPLE_IDENTIFIER suggestions Dynatrace returns as valid dimension keys.
-func fetchDTMetricDimensionsViaAutocomplete(baseURL, apiToken, metricID string) ([]OutputMetricLabels, error) {
+func fetchDTMetricDimensionsViaAutocomplete(cfg integrations.DynatraceConfig, metricID string) ([]OutputMetricLabels, error) {
 	queryStr := fmt.Sprintf("timeseries avg(%s), from: now()-1h, by: {", metricID)
 	body := dtAutocompleteRequest{
 		Query:    queryStr,
 		Position: len(queryStr),
 	}
-	autocompleteURL := strings.TrimRight(baseURL, "/") + "/platform/storage/query/v1/query:autocomplete"
-	headers := map[string]string{
-		"Authorization": "Bearer " + apiToken,
-		"Content-Type":  "application/json",
-		"Accept":        "application/json",
-	}
-	res, err := common.HttpPost(autocompleteURL,
-		common.HttpWithHeaders(headers),
-		common.HttpWithJsonBody(body),
-	)
+	res, err := dtAutocompletePost(cfg, body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to call Dynatrace dimension autocomplete: %w", err)
 	}
@@ -581,12 +562,12 @@ func extractBaseMetricID(metricSelector string) string {
 // Using "by: {labelKey}" forces Dynatrace to expand one record per unique dimension value
 // instead of collapsing everything into an aggregated row.
 // Extracted as a standalone function so unit tests can inject a mock server URL directly.
-func fetchDTMetricLabelValues(baseURL, apiToken, metricSelector, labelKey, from, to string) ([]OutputMetricsLabelValues, error) {
+func fetchDTMetricLabelValues(cfg integrations.DynatraceConfig, metricSelector, labelKey, from, to string) ([]OutputMetricsLabelValues, error) {
 	baseSelector := extractBaseMetricID(metricSelector)
 	dql := fmt.Sprintf("timeseries %s = avg(`%s`), from: \"%s\", to: \"%s\", interval: 1h, by: {%s}",
 		grailTimeseriesAlias, baseSelector, from, to, labelKey)
 
-	result, err := executeDQLQuery(baseURL, apiToken, dql)
+	result, err := executeDQLQuery(cfg, dql)
 	if err != nil {
 		return nil, fmt.Errorf("dynatrace metric label values query failed: %w", err)
 	}
@@ -614,7 +595,7 @@ func fetchDTMetricLabelValues(baseURL, apiToken, metricSelector, labelKey, from,
 // It calls the Metrics v2 API via the Dynatrace platform bridge so that platform tokens work.
 // Degrades gracefully (returns empty) if the token lacks access.
 func (s *DynatraceMetricSource) FetchMetricsLabels(ctx *security.RequestContext, req FetchMetricLabelsRequest) ([]OutputMetricLabels, error) {
-	apiToken, baseURL, err := s.dynatraceAllConfigs(ctx, req.AccountId)
+	dtCfg, err := s.dynatraceAllConfigs(ctx, req.AccountId)
 	if err != nil {
 		if ctx != nil {
 			ctx.GetLogger().Error("DynatraceMetricSource.FetchMetricsLabels: failed to get configs", "error", err)
@@ -627,7 +608,7 @@ func (s *DynatraceMetricSource) FetchMetricsLabels(ctx *security.RequestContext,
 		return []OutputMetricLabels{}, nil
 	}
 
-	output, err := fetchDTMetricDimensionsViaAutocomplete(baseURL, apiToken, metricID)
+	output, err := fetchDTMetricDimensionsViaAutocomplete(dtCfg, metricID)
 	if err != nil {
 		if errors.Is(err, errDtForbidden) {
 			if ctx != nil {
@@ -649,7 +630,7 @@ func (s *DynatraceMetricSource) FetchMetricsLabels(ctx *security.RequestContext,
 // It runs a DQL timeseries query for recent data and extracts unique string values
 // from the records. Requires 'metric_name' in req.Request.
 func (s *DynatraceMetricSource) FetchMetricLabelValues(ctx *security.RequestContext, req FetchMetricsLabelValueRequest) ([]OutputMetricsLabelValues, error) {
-	apiToken, baseURL, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
+	dtCfg, err := integrations.GetDynatraceConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("DynatraceMetricSource.FetchMetricLabelValues: failed to get configs", "error", err)
 		return nil, fmt.Errorf("failed to get Dynatrace configs: %w", err)
@@ -664,7 +645,7 @@ func (s *DynatraceMetricSource) FetchMetricLabelValues(ctx *security.RequestCont
 	from, to := s.getTimeRange(req.StartTime, req.EndTime)
 	ctx.GetLogger().Info("DynatraceMetricSource.FetchMetricLabelValues",
 		"metric", metricName, "label", req.Label, "from", from, "to", to)
-	return fetchDTMetricLabelValues(baseURL, apiToken, metricName, req.Label, from, to)
+	return fetchDTMetricLabelValues(dtCfg, metricName, req.Label, from, to)
 }
 
 // getTimeRange converts epoch ms timestamps to ISO 8601 strings for the Dynatrace Grail API.
@@ -698,4 +679,23 @@ func (s *DynatraceMetricSource) buildResolution(stepInterval int) string {
 		return fmt.Sprintf("%dm", minutes)
 	}
 	return fmt.Sprintf("%dh", minutes/60)
+}
+
+// dtAutocompletePost posts one DQL autocomplete request. Through the proxy
+// agent it goes to the agent's one host (the Grail platform host) with no
+// token of ours; directly, to the configured URL as before.
+func dtAutocompletePost(cfg integrations.DynatraceConfig, body dtAutocompleteRequest) (*http.Response, error) {
+	clientOpts, err := cfg.HTTPOptions()
+	if err != nil {
+		return nil, err
+	}
+	autocompleteURL := cfg.PlatformBaseURL() + "/platform/storage/query/v1/query:autocomplete"
+	headers := cfg.Headers(map[string]string{
+		"Content-Type": "application/json",
+		"Accept":       "application/json",
+	})
+	return common.HttpPost(autocompleteURL, append([]common.HttpOption{
+		common.HttpWithHeaders(headers),
+		common.HttpWithJsonBody(body),
+	}, clientOpts...)...)
 }

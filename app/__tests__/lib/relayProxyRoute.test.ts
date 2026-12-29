@@ -94,3 +94,59 @@ describe('/api/proxy/relay/[relay] scoped API keys', () => {
     expect(accountAccess.hasAccountAccess).toHaveBeenCalled();
   });
 });
+
+// The pod shell runs any command in the pod, so every ws action needs write access
+// to the account, not read (#43742). The UI hides the terminal from read-only users;
+// this is the server-side check that matches it.
+describe('/api/proxy/relay/[relay] pod shell needs write access', () => {
+  const internal = jest.requireMock('@lib/internal') as { decrypt: jest.Mock; decodeSessionJWT: jest.Mock };
+  const accountAccess = jest.requireMock('@lib/accountAccess') as { hasAccountAccess: jest.Mock };
+  const fetchMock = jest.fn();
+  const realFetch = global.fetch;
+
+  beforeEach(() => {
+    internal.decrypt.mockResolvedValue('session-jwt');
+    internal.decodeSessionJWT.mockResolvedValue({ payload: { user_id: 'u1', tenant_id: 't1' } });
+    // validate_access as it answers a read-only account role: read yes, update no.
+    accountAccess.hasAccountAccess.mockReset();
+    accountAccess.hasAccountAccess.mockImplementation(
+      async (_userId: string, _tenantId: string, _accountId: string, _traceParent: string, permission: string = 'read') => permission === 'read'
+    );
+    fetchMock.mockReset();
+    global.fetch = fetchMock as unknown as typeof fetch;
+  });
+
+  afterAll(() => {
+    global.fetch = realFetch;
+  });
+
+  async function callWs(body: Record<string, unknown>) {
+    const res = mockRes();
+    await handler({ method: 'POST', query: { relay: 'ws' }, headers: { authorization: 'Bearer enc' }, body } as unknown as NextApiRequest, res);
+    return res;
+  }
+
+  // The four actions XtermTerminal.jsx sends.
+  it.each([
+    { account_id: 'a1', action: 'start', namespace: 'ns', name: 'pod' },
+    { account_id: 'a1', action: 'exec', session_id: 's1', command: 'env\r' },
+    { account_id: 'a1', action: 'read', session_id: 's1' },
+    { account_id: 'a1', action: 'close', session_id: 's1' },
+  ])('refuses a read-only user with 403 on $action and never reaches the relay', async (body) => {
+    const res = await callWs(body);
+    expect(accountAccess.hasAccountAccess).toHaveBeenCalledWith('u1', 't1', 'a1', expect.any(String), 'update');
+    expect(res.statusCode).toBe(403);
+    expect(res.body.error).toBe('forbidden');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('forwards to the relay for a user with write access', async () => {
+    accountAccess.hasAccountAccess.mockResolvedValue(true);
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ session_id: 's1' }) });
+    const res = await callWs({ account_id: 'a1', action: 'start', namespace: 'ns', name: 'pod' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toMatch(/\/ws$/);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual({ session_id: 's1' });
+  });
+});

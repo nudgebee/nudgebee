@@ -769,11 +769,11 @@ func buildPrometheusWorkloadQueries(meta RequestMetadata, metrics []string) map[
 		case KeyMemUsageTrend:
 			queries[metricKey] = `sum(node_memory_MemTotal_bytes{__CLUSTER__} - node_memory_MemAvailable_bytes{__CLUSTER__}) or sum(node_resources_memory_total_bytes{__CLUSTER__} - node_resources_memory_available_bytes{__CLUSTER__})`
 		case KeyP90Mem:
-			queries[metricKey] = `quantile(0.9, node_memory_MemTotal_bytes{__CLUSTER__} - node_memory_MemAvailable_bytes{__CLUSTER__}) or quantile(0.9, node_resources_memory_total_bytes{__CLUSTER__} - node_resources_memory_available_bytes{__CLUSTER__})`
+			queries[metricKey] = promClusterMemOverTime("quantile_over_time(0.90, ", rangeW, stepW)
 		case KeyP90CPU:
 			queries[metricKey] = fmt.Sprintf(`quantile_over_time(0.90, sum(rate(node_cpu_seconds_total{__CLUSTER__ mode!="idle"}[%s]))[%s:%s]) or quantile_over_time(0.90, sum(rate(node_resources_cpu_usage_seconds_total{__CLUSTER__ mode!="idle"}[%s]))[%s:%s])`, rateW, rangeW, stepW, rateW, rangeW, stepW)
 		case KeyP50Mem:
-			queries[metricKey] = `quantile(0.5, node_memory_MemTotal_bytes{__CLUSTER__} - node_memory_MemAvailable_bytes{__CLUSTER__}) or quantile(0.5, node_resources_memory_total_bytes{__CLUSTER__} - node_resources_memory_available_bytes{__CLUSTER__})`
+			queries[metricKey] = promClusterMemOverTime("quantile_over_time(0.50, ", rangeW, stepW)
 		case KeyP50CPU:
 			queries[metricKey] = fmt.Sprintf(`quantile_over_time(0.50, sum(rate(node_cpu_seconds_total{__CLUSTER__ mode!="idle"}[%s]))[%s:%s]) or quantile_over_time(0.50, sum(rate(node_resources_cpu_usage_seconds_total{__CLUSTER__ mode!="idle"}[%s]))[%s:%s])`, rateW, rangeW, stepW, rateW, rangeW, stepW)
 		case KeyMaxUsageMem:
@@ -861,6 +861,18 @@ func buildPrometheusWorkloadQueries(meta RequestMetadata, metrics []string) map[
 	}
 	promApplyAggregate(queries, safeMeta.Aggregate, rangeW, stepW)
 	return queries
+}
+
+// promClusterMemOverTime is a statistic over the range of the cluster's memory in use, as
+// mem_real defines it: the cluster is summed first, at each step. fn is the function with its
+// leading arguments. A quantile ACROSS nodes at one instant (the old form) is one node's
+// memory, which the card showed as a share of the cluster's (#46886).
+func promClusterMemOverTime(fn, rangeW, stepW string) string {
+	arm := func(total, available string) string {
+		return fmt.Sprintf(`%ssum(%s{__CLUSTER__} - %s{__CLUSTER__})[%s:%s])`, fn, total, available, rangeW, stepW)
+	}
+	return arm("node_memory_MemTotal_bytes", "node_memory_MemAvailable_bytes") + " or " +
+		arm("node_resources_memory_total_bytes", "node_resources_memory_available_bytes")
 }
 
 // promWorkloadHTTPMatcher selects one workload's eBPF HTTP series by identity.

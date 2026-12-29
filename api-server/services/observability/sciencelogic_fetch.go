@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"nudgebee/services/common"
 	"nudgebee/services/integrations/sl1client"
 )
 
@@ -392,8 +393,6 @@ func formatSL1Value(v float64, unit string) string {
 // sl1InsightLine is one compact line the investigation reads. Bytes and percent
 // format each number; any other unit is named once, at the end.
 func sl1InsightLine(s sl1Stat, device string) string {
-	from := time.Unix(s.first, 0).UTC().Format("15:04")
-	to := time.Unix(s.last, 0).UTC().Format("15:04")
 	unit, suffix := s.metric.Unit, ""
 	if unit != "bytes" && unit != "%" {
 		if unit != sl1UnitAsReported && unit != "" {
@@ -405,9 +404,9 @@ func sl1InsightLine(s sl1Stat, device string) string {
 	if s.index != "" {
 		name += " [" + s.index + "]"
 	}
-	return fmt.Sprintf("SL1 %s on %s: latest %s, avg %s, max %s%s (%s–%s UTC)",
+	return fmt.Sprintf("SL1 %s on %s: latest %s, avg %s, max %s%s (%s)",
 		name, device, formatSL1Value(s.latest, unit), formatSL1Value(s.avg, unit),
-		formatSL1Value(s.max, unit), suffix, from, to)
+		formatSL1Value(s.max, unit), suffix, common.PresentationRange(time.Unix(s.first, 0), time.Unix(s.last, 0)))
 }
 
 // sl1InsightOrder keeps catalog order but moves series that never moved off zero

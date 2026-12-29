@@ -14,18 +14,36 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-func Encrypt(message string) (string, error) {
-	key, err := hex.DecodeString(config.Config.NudgebeeEncryptionKey)
-	if err != nil {
-		return "", err
-	}
+// KeySlot says which configured key opened a ciphertext.
+type KeySlot int
 
+const (
+	// KeySlotNone: no configured key opened it.
+	KeySlotNone KeySlot = iota
+	// KeySlotPrimary: NUDGEBEE_ENCRYPTION_KEY opened it.
+	KeySlotPrimary
+	// KeySlotPrevious: only NUDGEBEE_ENCRYPTION_KEY_PREVIOUS opened it.
+	KeySlotPrevious
+)
+
+// gcmForKey builds the AES-GCM AEAD for a hex-encoded key.
+func gcmForKey(hexKey string) (cipher.AEAD, error) {
+	key, err := hex.DecodeString(hexKey)
+	if err != nil {
+		return nil, err
+	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	return cipher.NewGCM(block)
+}
 
-	aesgcm, err := cipher.NewGCM(block)
+// Encrypt seals message under NUDGEBEE_ENCRYPTION_KEY and returns
+// hex(nonce12 || ciphertext || tag16). NUDGEBEE_ENCRYPTION_KEY_PREVIOUS is never
+// used to encrypt.
+func Encrypt(message string) (string, error) {
+	aesgcm, err := gcmForKey(config.Config.NudgebeeEncryptionKey)
 	if err != nil {
 		return "", err
 	}
@@ -41,40 +59,52 @@ func Encrypt(message string) (string, error) {
 	return s, err
 }
 
+// Decrypt opens a value written by Encrypt. It tries NUDGEBEE_ENCRYPTION_KEY
+// first, then NUDGEBEE_ENCRYPTION_KEY_PREVIOUS when that is set, so a key
+// rotation never leaves a row unreadable.
 func Decrypt(encrypted string) (string, error) {
+	plaintext, _, err := DecryptWithSlot(encrypted)
+	return plaintext, err
+}
+
+// DecryptWithSlot is Decrypt that also reports which key opened the value.
+// AES-GCM authenticates, so a wrong key fails cleanly rather than returning
+// garbage, which is what makes trying each key safe for a format with no key id.
+// On failure the error is the primary key's, and the slot is KeySlotNone.
+func DecryptWithSlot(encrypted string) (string, KeySlot, error) {
 	data, err := hex.DecodeString(encrypted)
 	if err != nil {
-		return "", err
+		return "", KeySlotNone, err
 	}
 
 	// AES-GCM ciphertext is IV (12 bytes) + ciphertext + auth tag (16 bytes).
 	if len(data) < 28 {
-		return "", errors.New("invalid encrypted value: too short")
+		return "", KeySlotNone, errors.New("invalid encrypted value: too short")
 	}
 
 	iv, ciphertext := data[:12], data[12:]
 
-	key, err := hex.DecodeString(config.Config.NudgebeeEncryptionKey)
-	if err != nil {
-		return "", err
+	plaintext, err := openWithKey(config.Config.NudgebeeEncryptionKey, iv, ciphertext)
+	if err == nil {
+		return string(plaintext), KeySlotPrimary, nil
 	}
-
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", err
+	previous := config.Config.NudgebeeEncryptionKeyPrevious
+	if previous == "" {
+		return "", KeySlotNone, err
 	}
-
-	aesgcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
+	plaintext, prevErr := openWithKey(previous, iv, ciphertext)
+	if prevErr != nil {
+		return "", KeySlotNone, err
 	}
+	return string(plaintext), KeySlotPrevious, nil
+}
 
-	plaintext, err := aesgcm.Open(nil, iv, ciphertext, nil)
+func openWithKey(hexKey string, iv, ciphertext []byte) ([]byte, error) {
+	aesgcm, err := gcmForKey(hexKey)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-
-	return string(plaintext), nil
+	return aesgcm.Open(nil, iv, ciphertext, nil)
 }
 
 // HashTextFast uses sha256 for hashing strings, its fast, but dont use for passwords

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"nudgebee/services/common"
 	"nudgebee/services/eventrule/playbooks"
 	"nudgebee/services/integrations"
 	"nudgebee/services/integrations/sl1client"
@@ -217,8 +218,8 @@ func (a *sl1DeviceMetricsAction) Execute(ctx playbooks.PlaybookActionContext, _ 
 
 	var card playbooks.PlaybookActionResponse
 	if firstSeriesWithData(output) == nil {
-		card = newSL1NoticeCard(fmt.Sprintf("SL1 has no supported metric with data for %s between %s and %s UTC.",
-			device, begin.UTC().Format("15:04"), end.UTC().Format("15:04")))
+		card = newSL1NoticeCard(fmt.Sprintf("SL1 has no supported metric with data for %s between %s and %s.",
+			device, common.PresentationTime(begin), common.PresentationTime(end)))
 	} else {
 		card = newSL1MetricsCard(output, stats, device, deviceID, begin, end)
 	}

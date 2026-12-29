@@ -74,6 +74,20 @@ func TestTargetIntegrationConfig(t *testing.T) {
 	got, err = IntegrationConfigByName(nil, "prod-id", PostgresExecuteTool{}, "PROD-PG")
 	require.NoError(t, err)
 	assert.Equal(t, "2", got.Id)
+
+	// A bee's run picks the one of the target's integrations it holds a grant for.
+	pg := PostgresExecuteTool{}.ConfigSchema(nil)
+	byAccount["bee-id"] = []core.ToolConfig{{Id: "6", Name: "orders-pg", Schema: pg}, {Id: "7", Name: "billing-pg", Schema: pg}}
+	asBee := func(fields map[string]any) (core.ToolConfig, error) {
+		ctx := ctxOn("bee-id")
+		ctx.Ctx = beeContext(t, "bee-id", fields)
+		return targetIntegrationConfig(ctx, PostgresExecuteTool{}, core.NBToolCallRequest{Command: `{"query":"select 1"}`})
+	}
+	got, err = asBee(map[string]any{"ScopedIntegrationPermissions": map[string]any{"7": map[string]bool{"integrations.postgresql:Read": true}}})
+	require.NoError(t, err)
+	assert.Equal(t, "7", got.Id)
+	_, err = asBee(map[string]any{})
+	assert.ErrorContains(t, err, "this bee has no grant for any postgresql integration on account bee-id")
 }
 
 func TestIntegrationWorkspaceEnv(t *testing.T) {

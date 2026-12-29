@@ -135,3 +135,41 @@ func TestWorkerPool_Stop_MultipleCallsSafe(t *testing.T) {
 		pool.Stop()
 	})
 }
+
+// Busy workers and queue wait are what show a saturated pool: pending only rises once every
+// worker is already busy, and a queued task's wait is otherwise only in a log line.
+func TestWorkerPool_ReportsBusyWorkersAndQueueWait(t *testing.T) {
+	type wait struct {
+		pool    string
+		seconds float64
+	}
+	waits := make(chan wait, 2)
+	recordWorkerPoolQueueWait = func(pool string, seconds float64) { waits <- wait{pool, seconds} }
+	t.Cleanup(func() { recordWorkerPoolQueueWait = MetricsWorkerPoolQueueWait })
+
+	pool := NewWorkerPool("test-pool-busy", 1, 1)
+	release := make(chan struct{})
+	workerBusy := make(chan struct{})
+	require.NoError(t, pool.Submit(context.Background(), func() {
+		close(workerBusy)
+		<-release
+	}))
+	<-workerBusy
+	assert.Equal(t, 1, pool.GetStats().Busy)
+	<-waits // the first task started at once
+
+	require.NoError(t, pool.Submit(context.Background(), func() {})) // waits behind the busy worker
+	held := 100 * time.Millisecond
+	time.Sleep(held)
+	close(release)
+
+	select {
+	case w := <-waits:
+		assert.Equal(t, "test-pool-busy", w.pool)
+		assert.GreaterOrEqual(t, w.seconds, held.Seconds())
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued task never started")
+	}
+	pool.Stop()
+	assert.Equal(t, 0, pool.GetStats().Busy)
+}

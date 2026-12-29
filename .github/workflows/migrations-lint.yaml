@@ -55,11 +55,15 @@ jobs:
 
   model-pricing-image-support:
     name: New model pricing rows set supports_image_input
-    runs-on: [self-hosted, X64]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
+
+      # The diff below compares two trees, so the base commit alone is enough.
+      - name: Fetch the base commit
+        run: git fetch --no-tags --quiet --depth=1 origin "${{ github.event.pull_request.base.sha }}"
 
       # Built-in llm_model_pricing rows are only ever written by migrations, and
       # llm-server refuses image attachments for any model whose

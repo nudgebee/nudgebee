@@ -8,7 +8,9 @@ import (
 	"nudgebee/runbook/internal/logsafe"
 	"nudgebee/runbook/internal/model"
 	"nudgebee/runbook/internal/tasks"
+	"nudgebee/runbook/services/audit"
 	configSvc "nudgebee/runbook/services/config"
+	"nudgebee/runbook/services/security"
 	"time"
 
 	"go.temporal.io/sdk/activity"
@@ -26,8 +28,42 @@ func (a *WorkflowActivities) Internal_UpdateLastExecutionStatus(ctx context.Cont
 	if err := a.Store.SetLastExecutionStatus(ctx, wf.TenantID, wf.AccountID, wf.ID, status, time.Now().UTC(), statusMessage, wf.LastExecutionVersion); err != nil {
 		return err
 	}
+	// A run that answered an approval from a mark and then failed takes the
+	// mark away, so the next run asks (#44556). If this never runs, the next
+	// run's answer path finds the failed run and refuses (answerFromMark).
+	if len(wf.ApprovalSkipDemotions) > 0 && isTerminalStatus(status) {
+		executionID := ""
+		if activity.IsActivity(ctx) {
+			executionID = activity.GetInfo(ctx).WorkflowExecution.RunID
+		}
+		if err := a.demoteApprovalSkips(ctx, wf, executionID); err != nil {
+			return err
+		}
+	}
 	if runFinished != nil && wf.Binding.IsAutomation() && activity.IsActivity(ctx) && isTerminalStatus(status) {
 		return runFinished(ctx, wf, activity.GetInfo(ctx).WorkflowExecution.RunID, status, statusMessage)
+	}
+	return nil
+}
+
+// demoteApprovalSkips deletes the marks of approvals a run answered without
+// asking and then failed, so the next run asks. An error is returned so the
+// status activity is retried: the status write before it is a plain UPDATE to
+// the same values, and a mark already deleted deletes nothing again.
+func (a *WorkflowActivities) demoteApprovalSkips(ctx context.Context, wf model.Workflow, executionID string) error {
+	rc := security.NewRequestContextForTenantAccountAdmin(wf.TenantID, "", []string{wf.AccountID}).WithContext(ctx)
+	for _, taskID := range wf.ApprovalSkipDemotions {
+		deleted, err := a.Store.DeleteApprovalSkip(ctx, wf.TenantID, wf.AccountID, wf.ID, taskID)
+		if err != nil {
+			rc.GetLogger().Error("approval skip: demotion failed", "workflow_id", wf.ID, "task_id", taskID, "error", err)
+			return fmt.Errorf("demote approval skip %s: %w", taskID, err)
+		}
+		if deleted {
+			emitWorkflowAudit(rc, wf.AccountID,
+				audit.EventTypeAutomationUpdate, audit.EventActionDelete, audit.EventStatusSuccess,
+				wf.ID, approvalSkipState(taskID, true), approvalSkipState(taskID, false),
+				map[string]any{"change": "approval_skip", "reason": "demoted", "execution_id": executionID})
+		}
 	}
 	return nil
 }

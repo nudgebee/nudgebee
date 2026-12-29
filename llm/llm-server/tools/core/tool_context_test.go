@@ -258,12 +258,13 @@ func TestMergeFrom_InvestigationRunIdInheritsWithinTurn(t *testing.T) {
 
 // configFieldsNotMerged are the NBQueryConfig fields MergeFrom leaves behind, each on purpose.
 var configFieldsNotMerged = map[string]string{
-	"LlmConfigReset":    "one-shot: applies to the request that set it",
-	"OriginalUserQuery": "set by the planner from each request's own query",
-	"SystemNote":        "that message only",
-	"DelegatedTarget":   "per child-agent call, saved on the agent row",
-	"ReadOnlyAgent":     "per child-agent call, saved on the agent row",
-	"SelectedAccounts":  "read from the conversation on every turn",
+	"LlmConfigReset":         "one-shot: applies to the request that set it",
+	"OriginalUserQuery":      "set by the planner from each request's own query",
+	"SystemNote":             "that message only",
+	"PreviousConversationId": "that message only, like SystemNote",
+	"DelegatedTarget":        "per child-agent call, saved on the agent row",
+	"ReadOnlyAgent":          "per child-agent call, saved on the agent row",
+	"SelectedAccounts":       "read from the conversation on every turn",
 }
 
 // A new NBQueryConfig field has to choose: MergeFrom carries it, or it is listed above with the reason. A field that
@@ -347,5 +348,31 @@ func TestNBQueryConfig_KnowledgeHints(t *testing.T) {
 	keep.MergeFrom(NBQueryConfig{KnowledgeHints: []string{"other"}})
 	if keep.KnowledgeHints[0] != "keep" {
 		t.Fatalf("MergeFrom: existing hints must be preserved, got %v", keep.KnowledgeHints)
+	}
+}
+
+// A sub-agent's tool context has no conversation source. The person's chat is
+// still known from the flag the top level recorded with the original question,
+// and without it every tool call under a delegated agent read as unattended.
+func TestHasLiveUser(t *testing.T) {
+	cases := []struct {
+		name     string
+		ctx      NbToolContext
+		expected bool
+	}{
+		{"user chat", NbToolContext{Source: "UserInvestigation"}, true},
+		{"cli chat", NbToolContext{Source: "UserInvestigationCli"}, true},
+		{"event investigation", NbToolContext{Source: "Investigation"}, false},
+		{"automation", NbToolContext{Source: "Automation"}, false},
+		{"sub-agent of a user chat", NbToolContext{OriginalQueryFromUser: true}, true},
+		{"sub-agent of an unattended run", NbToolContext{}, false},
+		{"a stated source wins over the flag", NbToolContext{Source: "Automation", OriginalQueryFromUser: true}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.ctx.HasLiveUser(); got != c.expected {
+				t.Errorf("HasLiveUser() = %v, want %v", got, c.expected)
+			}
+		})
 	}
 }

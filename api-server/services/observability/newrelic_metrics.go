@@ -30,7 +30,7 @@ func (s *NewRelicMetricSource) GetQuery(_ *security.RequestContext, req FetchMet
 
 // FetchMetricsQuery executes metric queries against New Relic
 func (s *NewRelicMetricSource) FetchMetricsQuery(ctx *security.RequestContext, req FetchMetricsRequest) (OutputMetricQuery, error) {
-	apiKey, nrAccountId, region, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
+	nrCfg, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicMetricSource.FetchMetricsQuery: failed to get configs", "error", err)
 		return OutputMetricQuery{}, fmt.Errorf("failed to get New Relic configs: %w", err)
@@ -71,7 +71,7 @@ func (s *NewRelicMetricSource) FetchMetricsQuery(ctx *security.RequestContext, r
 
 		ctx.GetLogger().Info("NewRelic Metric Query", "key", queryKey, "query", nrqlQuery)
 
-		nrResults, err := integrations.ExecuteNRQL(apiKey, nrAccountId, region, nrqlQuery)
+		nrResults, err := integrations.ExecuteNRQL(nrCfg, nrqlQuery)
 		if err != nil {
 			ctx.GetLogger().Error("NewRelicMetricSource.FetchMetricsQuery: query failed",
 				"key", queryKey, "query", nrqlQuery, "error", err)
@@ -93,7 +93,7 @@ func (s *NewRelicMetricSource) FetchMetricsQuery(ctx *security.RequestContext, r
 
 // FetchMetricList returns available metrics from New Relic
 func (s *NewRelicMetricSource) FetchMetricList(ctx *security.RequestContext, req FetchMetricsListRequest) ([]OutputMetrics, error) {
-	apiKey, nrAccountId, region, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
+	nrCfg, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicMetricSource.FetchMetricList: failed to get configs", "error", err)
 		return nil, fmt.Errorf("failed to get New Relic configs: %w", err)
@@ -105,7 +105,7 @@ func (s *NewRelicMetricSource) FetchMetricList(ctx *security.RequestContext, req
 		nrqlQuery = fmt.Sprintf("SELECT uniques(metricName, 1000) FROM Metric WHERE metricName LIKE '%%%s%%' SINCE 1 day ago", escapeNRQLValue(req.Metric))
 	}
 
-	results, err := integrations.ExecuteNRQL(apiKey, nrAccountId, region, nrqlQuery)
+	results, err := integrations.ExecuteNRQL(nrCfg, nrqlQuery)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch metric list: %w", err)
 	}
@@ -129,7 +129,7 @@ func (s *NewRelicMetricSource) FetchMetricList(ctx *security.RequestContext, req
 
 // FetchMetricLabelValues returns values for a specific metric label
 func (s *NewRelicMetricSource) FetchMetricLabelValues(ctx *security.RequestContext, req FetchMetricsLabelValueRequest) ([]OutputMetricsLabelValues, error) {
-	apiKey, nrAccountId, region, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
+	nrCfg, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicMetricSource.FetchMetricLabelValues: failed to get configs", "error", err)
 		return nil, fmt.Errorf("failed to get New Relic configs: %w", err)
@@ -157,7 +157,7 @@ func (s *NewRelicMetricSource) FetchMetricLabelValues(ctx *security.RequestConte
 		nrqlQuery += " SINCE 7 days ago"
 	}
 
-	results, err := integrations.ExecuteNRQL(apiKey, nrAccountId, region, nrqlQuery)
+	results, err := integrations.ExecuteNRQL(nrCfg, nrqlQuery)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch label values: %w", err)
 	}
@@ -183,7 +183,7 @@ func (s *NewRelicMetricSource) FetchMetricLabelValues(ctx *security.RequestConte
 
 // FetchMetricsLabels returns available labels for a metric
 func (s *NewRelicMetricSource) FetchMetricsLabels(ctx *security.RequestContext, req FetchMetricLabelsRequest) ([]OutputMetricLabels, error) {
-	apiKey, nrAccountId, region, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
+	nrCfg, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicMetricSource.FetchMetricsLabels: failed to get configs", "error", err)
 		return nil, fmt.Errorf("failed to get New Relic configs: %w", err)
@@ -193,7 +193,7 @@ func (s *NewRelicMetricSource) FetchMetricsLabels(ctx *security.RequestContext, 
 	nrqlQuery := fmt.Sprintf("SELECT keyset() FROM Metric WHERE metricName = '%s' SINCE 1 day ago LIMIT 1",
 		escapeNRQLValue(req.MetricName))
 
-	results, err := integrations.ExecuteNRQL(apiKey, nrAccountId, region, nrqlQuery)
+	results, err := integrations.ExecuteNRQL(nrCfg, nrqlQuery)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch metric labels: %w", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"nudgebee/services/common"
 	"nudgebee/services/eventrule/playbooks"
 
 	"github.com/stretchr/testify/assert"
@@ -171,7 +172,7 @@ func TestControlPlaneTargets(t *testing.T) {
 	whole := controlPlaneTargets([]Result{kubeletTarget("e", func(time.Time) float64 { return 0 })}, w, identify)
 	require.Len(t, whole, 1)
 	assert.True(t, whole[0].sinceBeforeWindow)
-	assert.Equal(t, "down since before "+clock(w.start), targetStateText(whole[0]))
+	assert.Equal(t, "down since before "+common.PresentationTime(w.start), targetStateText(whole[0]))
 }
 
 func TestStoreGaps(t *testing.T) {
@@ -227,7 +228,7 @@ func TestControlPlaneStoreDownAtArrival(t *testing.T) {
 	assert.Contains(t, msg, "could not be queried")
 	assert.Contains(t, msg, "all 3 nodes Ready")
 	assert.Contains(t, msg, "monitoring outage")
-	assert.Equal(t, "3 of 3", cpRow(r, "Nodes Ready at "+clock(cpAt.Add(time.Minute))))
+	assert.Equal(t, "3 of 3", cpRow(r, "Nodes Ready at Oct 09, 2026 13:11:00 UTC"))
 	assert.False(t, r.needsEvents)
 }
 
@@ -250,11 +251,11 @@ func TestControlPlaneAllUpFalseAlarm(t *testing.T) {
 		controlPlaneAPI{nodes: cpNodes("a", "b")})
 	assert.Equal(t, "2 of 2 up", cpRow(r, "Scrape targets"))
 	assert.Equal(t, `up{job="kubelet",metrics_path="/metrics"}`, cpRow(r, "Query"))
-	assert.Contains(t, cpRow(r, "Metrics store gap"), clock(gapFrom))
+	assert.Contains(t, cpRow(r, "Metrics store gap"), common.PresentationTime(gapFrom))
 	msg := r.insights[0].Message
 	assert.Contains(t, msg, "All 2 kubelet targets were up throughout the alert window.")
 	assert.Contains(t, msg, "check the metrics pipeline")
-	assert.Contains(t, msg, "no samples for any job from "+clock(gapFrom)+" to "+clock(gapTo))
+	assert.Contains(t, msg, "no samples for any job from Oct 09, 2026 12:58:00 UTC to Oct 09, 2026 13:04:00 UTC")
 	assert.Equal(t, "warning", r.insights[0].Severity)
 }
 
@@ -274,7 +275,7 @@ func TestControlPlaneKubeletReallyDown(t *testing.T) {
 		},
 		controlPlaneAPI{nodes: nodes})
 	assert.Equal(t, "1 of 2 up", cpRow(r, "Scrape targets"))
-	assert.Equal(t, "down since "+clock(downAt), cpRow(r, "b"))
+	assert.Equal(t, "down since Oct 09, 2026 12:54:00 UTC", cpRow(r, "b"))
 	assert.Equal(t, "critical", r.insights[0].Severity)
 	assert.Contains(t, r.insights[0].Message, "1 of 2 kubelet targets are not up: b")
 	assert.True(t, r.needsEvents)
@@ -345,8 +346,8 @@ func TestControlPlanePods(t *testing.T) {
 			{name: "kube-scheduler-m2", phase: "Running", ready: true, restarts: 4, lastRestartAt: restartAt, lastRestartReason: "Error", node: "m2"},
 		}})
 	assert.Equal(t, "1 of 1 up", cpRow(r, "Scrape targets"))
-	assert.Equal(t, "2 of 2 running and ready in kube-system", cpRow(r, "Pods at "+clock(cpAt.Add(time.Minute))))
-	assert.Equal(t, "Running, 4 restarts, last at "+clock(restartAt)+" (Error), on m2", cpRow(r, "kube-scheduler-m2"))
+	assert.Equal(t, "2 of 2 running and ready in kube-system", cpRow(r, "Pods at "+common.PresentationTime(cpAt.Add(time.Minute))))
+	assert.Equal(t, "Running, 4 restarts, last at "+common.PresentationTime(restartAt)+" (Error), on m2", cpRow(r, "kube-scheduler-m2"))
 	assert.True(t, r.needsEvents, "a restart inside the window is worth its events")
 }
 
@@ -366,7 +367,7 @@ func TestParseControlPlaneAPI(t *testing.T) {
 	require.Len(t, nodes, 1)
 	assert.False(t, nodes[0].ready)
 	assert.Equal(t, "192.0.2.4", nodes[0].internalIP)
-	assert.Equal(t, "NotReady since 13:05 UTC (NodeStatusUnknown): Kubelet stopped posting node status.", nodeStateText(nodes[0]))
+	assert.Equal(t, "NotReady since Oct 09, 2026 13:05:00 UTC (NodeStatusUnknown): Kubelet stopped posting node status.", nodeStateText(nodes[0]))
 
 	pods := parseControlPlanePods([]any{
 		map[string]any{"metadata": map[string]any{"name": "kube-proxy-x7f2", "namespace": "kube-system"}, "spec": map[string]any{"node_name": "n1"},
@@ -416,7 +417,7 @@ func TestControlPlaneRecovered(t *testing.T) {
 		},
 		controlPlaneAPI{nodes: cpNodes("a", "b")})
 	assert.Equal(t, "2 of 2 up", cpRow(r, "Scrape targets"))
-	assert.Equal(t, "was down from "+clock(downFrom)+" to "+clock(downTo)+", up since", cpRow(r, "b"))
+	assert.Equal(t, "was down from "+common.PresentationTime(downFrom)+" to "+common.PresentationTime(downTo)+", up since", cpRow(r, "b"))
 	msg := r.insights[0].Message
 	assert.Contains(t, msg, "were down during the alert and have since recovered")
 	assert.NotContains(t, msg, "metrics pipeline")

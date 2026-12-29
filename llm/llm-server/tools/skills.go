@@ -185,7 +185,7 @@ func (m LoadSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallReques
 	}
 	skillName := resolveSkillCandidatePath(ctx, m.ParseSkillName(input))
 	if skill, ok := splitSkillFolderName(skillName); ok {
-		return m.callSkillFolder(ctx, skill)
+		return m.callSkillFolder(ctx, input, skill)
 	}
 	if skill, file, ok := splitSkillFileName(skillName); ok {
 		return m.callSkillFile(ctx, input, skill, file)
@@ -214,14 +214,14 @@ func (m LoadSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallReques
 	}
 
 	manualCandidates := make(map[string]string)
-	// Question-relevant candidates are cached per turn by the account-wide
+	// Question-relevant candidates are cached per conversation by the account-wide
 	// discovery step. Resolve them before touching the DB: a candidate may be an
 	// individual Confluence/ServiceNow article with no standalone KB row.
 	results := make(map[string]skillData, len(requestedNames))
 	var dbNames []string
 	for _, name := range requestedNames {
 		if strings.HasPrefix(strings.ToLower(name), "knowledge:") {
-			if candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, name); ok {
+			if candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, name); ok {
 				if candidate.KBID != "" {
 					manualCandidates[strings.ToLower(name)] = candidate.KBID
 					continue
@@ -247,9 +247,8 @@ func (m LoadSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallReques
 					DocumentID:    candidate.DocumentID,
 				}
 			}
-			// Candidate IDs are turn-scoped and never name DB rows. An expired or
-			// cross-turn ID is reported as missing below without a pointless DB/RAG
-			// lookup.
+			// Candidate IDs never name DB rows. An expired ID is reported as
+			// missing below without a pointless DB/RAG lookup.
 			continue
 		}
 		dbNames = append(dbNames, name)
@@ -358,7 +357,9 @@ func (m LoadSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallReques
 	if loadedCount == 0 {
 		common.MetricsToolOperationsTotal(core.ToolImplTypeBuiltin, m.Name(), "not_found", ctx.AccountId)
 		errorMsg := fmt.Sprintf("Knowledge '%s' was not found. Use search_skills to discover knowledge, then use load_skills with a candidate ID or an exact knowledge base name.", skillName)
-		if dbms == nil {
+		if strings.HasPrefix(strings.ToLower(skillName), "knowledge:") {
+			errorMsg += " The " + fmt.Sprintf(expiredKnowledgeHandle, skillName) + "."
+		} else if dbms == nil {
 			errorMsg += " The knowledge candidate may have expired; run discovery again."
 		}
 		return core.NBToolResponse{
@@ -368,8 +369,15 @@ func (m LoadSkillsTool) Call(ctx core.NbToolContext, input core.NBToolCallReques
 	}
 
 	if len(missingNames) > 0 {
-		fmt.Fprintf(&aggregatedOutput, "\n\n<note>The following requested skills were not found: %s</note>",
-			strings.Join(missingNames, ", "))
+		note := ""
+		for _, name := range missingNames {
+			if strings.HasPrefix(strings.ToLower(name), "knowledge:") {
+				note = " " + fmt.Sprintf(expiredKnowledgeHandle, name) + "."
+				break
+			}
+		}
+		fmt.Fprintf(&aggregatedOutput, "\n\n<note>The following requested skills were not found: %s.%s</note>",
+			strings.Join(missingNames, ", "), note)
 	}
 
 	ctx.Ctx.GetLogger().Info("tool: load_skills success", "loaded_count", loadedCount, "missing_count", len(missingNames))
@@ -493,8 +501,15 @@ var resolveSourceKBIDFn = knowledge.ResolveSourceKBID
 // the per-document Fact/SOP marks are applied here rather than by each caller:
 // a candidate's purpose is fixed when it is cached.
 func cacheSearchKnowledgeCandidates(ctx core.NbToolContext, docs knowledge.RAGSearchResults) []string {
+	results, _ := cacheKnowledgeCandidates(ctx, docs)
+	return results
+}
+
+// cacheKnowledgeCandidates is cacheSearchKnowledgeCandidates that also returns
+// the handle of each listed candidate, in the same order.
+func cacheKnowledgeCandidates(ctx core.NbToolContext, docs knowledge.RAGSearchResults) ([]string, []string) {
 	docs = resolveDocumentCategoriesFn(ctx.Ctx, ctx.AccountId, docs)
-	var results []string
+	var results, ids []string
 	// One lookup per collection per call: a search returns several hits from one knowledge base.
 	ownerByCollection := map[string]string{}
 	for _, doc := range docs {
@@ -539,14 +554,15 @@ func cacheSearchKnowledgeCandidates(ctx core.NbToolContext, docs knowledge.RAGSe
 			}
 			candidate.SourceKBID = owner
 		}
-		if err := knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, candidate); err != nil {
+		if err := knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, candidate); err != nil {
 			ctx.Ctx.GetLogger().Warn("search_skills: unable to cache candidate", "error", err)
 			continue
 		}
 		results = append(results, fmt.Sprintf("<result system=\"rag\" source=\"%s\" id=\"%s\" title=\"%s\" purpose=\"%s\">\n%s\nUse load_skills with skill_name=%s to read this candidate.\n</result>",
 			html.EscapeString(source), id, html.EscapeString(candidate.Title), resultPurpose(candidate.Purpose), html.EscapeString(candidate.Snippet), id))
+		ids = append(ids, id)
 	}
-	return results
+	return results, ids
 }
 
 // ragSkillUsable counts the hits cacheSearchKnowledgeCandidates can turn into
@@ -1054,7 +1070,7 @@ func resolveSkillCandidatePath(ctx core.NbToolContext, name string) string {
 	if !ok {
 		return name
 	}
-	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, strings.TrimSpace(id))
+	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, strings.TrimSpace(id))
 	if !found || c.KBID == "" || strings.TrimSpace(c.Title) == "" {
 		return name
 	}
@@ -1094,10 +1110,10 @@ func (m LoadSkillsTool) callSkillFile(ctx core.NbToolContext, input core.NBToolC
 // knowledgeWithheld is the response a knowledge tool gives a person whose access
 // to the account comes from custom roles without ai_kbs:Read: the tool stays
 // callable (planning relies on it) but returns none of the tenant's knowledge.
-// ok is false when the caller may read knowledge (a built-in role, a bee's run,
-// or the grant).
+// ok is false when the caller may read knowledge (a built-in role, or the
+// grant; a bee holds the grant on its accounts).
 func knowledgeWithheld(ctx core.NbToolContext) (core.NBToolResponse, bool) {
-	if ctx.Ctx == nil || security.IsGrantScopedRun(ctx.Ctx) || !security.IsGrantCheckedRun(ctx.Ctx, ctx.AccountId) ||
+	if ctx.Ctx == nil || !security.IsGrantCheckedRun(ctx.Ctx, ctx.AccountId) ||
 		security.ToolPathAccountAccess(ctx.Ctx, ctx.AccountId, "ai_kbs", security.SecurityAccessTypeRead) {
 		return core.NBToolResponse{}, false
 	}

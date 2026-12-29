@@ -10,6 +10,7 @@ import { ProgressLinear } from '@ui/ProgressLinear';
 import apiAccount from '@api1/account';
 import apiKubernetes1 from '@api1/kubernetes1';
 import { useBrandingConfig } from '@hooks/useTenantBranding';
+import { resolveInstallSources } from '@lib/agentInstallSources';
 import { docsUrl } from '@lib/externalUrls';
 import { toast as snackbar } from '@ui/Toast';
 import { AGENT_CONNECTED } from '@components/integrations/pendingAgentInstall';
@@ -77,7 +78,9 @@ const TerminalDots = () => (
  * page's own "Regenerate Token" action already requires.
  */
 const K8sAgentInstallDialog = ({ open, onClose, account }) => {
-  const { relayUrl, k8sCollectorUrl, signingPublicKey } = useBrandingConfig();
+  const brandingConfig = useBrandingConfig();
+  const { relayUrl, k8sCollectorUrl, signingPublicKey } = brandingConfig;
+  const { agentChart } = resolveInstallSources(brandingConfig);
   const [activeTab, setActiveTab] = useState('helm');
   const [authKey, setAuthKey] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -180,12 +183,12 @@ const K8sAgentInstallDialog = ({ open, onClose, account }) => {
     if (k8sCollectorUrl) cmd += ` -c "${k8sCollectorUrl}"`;
     cmd += MINIMAL_INSTALL_SHELL_FLAGS;
     if (signingPublicKey) cmd += ` -S "${signingPublicKey}"`;
+    cmd += ` -R "${agentChart}"`;
     return cmd;
-  }, [authKey, relayUrl, k8sCollectorUrl, signingPublicKey]);
+  }, [authKey, relayUrl, k8sCollectorUrl, signingPublicKey, agentChart]);
 
   const helmCommand = useMemo(() => {
-    const staticCommands = `helm repo add nudgebee-agent https://nudgebee.github.io/k8s-agent/\nhelm repo update`;
-    let upgradeCommand = `helm upgrade --install nudgebee-agent nudgebee-agent/nudgebee-agent \\\n  --namespace nudgebee-agent --create-namespace \\\n  --set runner.nudgebee.auth_secret_key="${
+    let upgradeCommand = `helm upgrade --install nudgebee-agent ${agentChart} \\\n  --namespace nudgebee-agent --create-namespace \\\n  --set runner.nudgebee.auth_secret_key="${
       authKey || '<NUDGEBEE_AUTH_KEY>'
     }"`;
     if (relayUrl) upgradeCommand += ` \\\n  --set runner.relay_address="${relayUrl}"`;
@@ -196,8 +199,8 @@ const K8sAgentInstallDialog = ({ open, onClose, account }) => {
     if (signingPublicKey) {
       upgradeCommand += ` \\\n  --set-string runner.nudgebee.relay_signing_public_key="${signingPublicKey}"`;
     }
-    return `${staticCommands}\n\n${upgradeCommand}`;
-  }, [authKey, relayUrl, k8sCollectorUrl, signingPublicKey]);
+    return upgradeCommand;
+  }, [authKey, relayUrl, k8sCollectorUrl, signingPublicKey, agentChart]);
 
   const activeCommand = activeTab === 'helm' ? helmCommand : shellCommand;
 

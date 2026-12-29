@@ -32,6 +32,7 @@ const (
 	moduleEvents          = "events"
 	moduleIntegrations    = "integrations"
 	moduleToolApproval    = "toolapproval"
+	moduleEgressFilter    = "egressfilter"
 )
 
 // granted reports whether the caller holds a custom-role grant for

@@ -348,6 +348,7 @@ All config is read by Viper from environment variables (and an optional `.env` f
 | `notification_service_url` | `http://notifications:8080` | |
 | `cloud_collector_server_url` | `http://localhost:8000` | |
 | `cloud_collector_server_token` | — | |
+| `ml_service_url` | `http://ml-k8s-server:9999` | ML server base URL for the recommendation-refresh cron. Helm installs set it to `http://ml-server`. |
 
 ### Auth and crypto
 
@@ -358,7 +359,10 @@ All config is read by Viper from environment variables (and an optional `.env` f
 | `workflow_server_token` | — | **Required, inbound.** Every caller sends it as `X-ACTION-TOKEN` (see [Authentication](#authentication)). The server refuses to start without it. |
 | `llm_server_token` | — | Token used when calling the LLM server. |
 | `llm_server_token_header` | `X-ACTION-TOKEN` | |
-| `nudgebee_encryption_key` | — | Symmetric key used to encrypt secret configs. |
+| `nudgebee_encryption_key` | — | Symmetric key used to encrypt secret configs and Temporal payloads. Its fingerprint (first 8 hex chars of sha256 over the key bytes) is logged at startup as `encryption_key_fp`. |
+| `nudgebee_encryption_key_previous` | — | Optional, 64 hex chars. Decrypt-only fallback for secret configs and for Temporal payloads without a key id, so the key can be rotated without a window where values can't be read. Never used to encrypt. Logged as `encryption_key_previous_fp`. Invalid, or set without `nudgebee_encryption_key`, stops startup. |
+| `nudgebee_encryption_keys` | — | Optional JSON object of key id to hex key (`{"k2026b":"<hex>"}`) for Temporal payloads. Payloads sealed under a named key carry its id; `temporal_payload_decoded{key_id}` counts decodes per id (`""` = no id). Invalid JSON stops startup. |
+| `nudgebee_encryption_primary_key_id` | — (legacy key) | Which key in `nudgebee_encryption_keys` seals new Temporal payloads. Change it in two steps: first add the new key to `nudgebee_encryption_keys` on every pod with the primary unchanged, and restart; only then make it the primary and restart again. A pod that doesn't hold the new key fails every workflow sealed with it, permanently. Then `POST /internal/schedules/reseal` re-encrypts the arguments stored in schedules. |
 | `approval_signing_key` | — | Signs approval URLs sent for human-in-the-loop tasks. |
 | `runbook_server_task_allowed_cidrs` | — (none) | Comma-separated private CIDRs or bare IPs (e.g. `10.28.0.0/16,10.40.1.5`) that network, HTTP and MCP tasks may reach despite the SSRF guard — for on-prem installs checking their own internal hosts. Loopback, link-local (incl. cloud metadata `169.254.169.254`), multicast and unspecified addresses stay blocked. An invalid entry stops startup. Set it in Helm via `env.RUNBOOK_SERVER_TASK_ALLOWED_CIDRS`. |
 
@@ -469,12 +473,18 @@ Both `/runs/*` and `/executions/*` are accepted (aliases of each other).
 | `GET` | `/configs/:key` | Get one (secrets are decrypted with `nudgebee_encryption_key`). |
 | `DELETE` | `/configs/:key` | Delete one. |
 
+### Internal
+
+| Method | Path | What it does |
+|---|---|---|
+| `POST` | `/internal/schedules/reseal` | Re-encrypt every schedule's stored workflow arguments and memo under the primary Temporal key: tenant workflow, Auto Optimize and system schedules. Body `{"expect_key_fp": "<sealing key fingerprint>"}`; returns `sealing_key_fp`, `primary_key_id` and, under `result`, the counts `scanned`, `resealed`, `unchanged`, `failed` and `failed_ids`. Idempotent: rerun until nothing is resealed or failed. Run it only once every pod seals with the new primary key: a pod without that key can't start runs from a resealed schedule. |
+
 ### Webhooks
 
 | Method | Path | What it does |
 |---|---|---|
 | `POST` | `/webhook/:workflowId` | Trigger one specific workflow with the body as input. |
-| `POST` | `/webhook/by-integration/:integrationName` | Fan out: trigger every active workflow whose webhook trigger is bound to that integration. |
+| `POST` | `/webhook/by-integration/*integrationName` | Fan out: trigger every active workflow whose webhook trigger is bound to that integration. The name is path-escaped and may contain `/`. |
 
 ### Approvals
 

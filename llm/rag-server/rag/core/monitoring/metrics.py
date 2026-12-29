@@ -20,7 +20,12 @@ from utils.shared import get_http_session_with_retry
 # Set up logging
 logger = logging.getLogger(__name__)
 
-headers = {"Content-Type": "application/json", "X-SECRET-KEY": Config.relay_server_secret}
+# Background doc loading acts for no tenant: a named platform call to the relay.
+headers = {
+    "Content-Type": "application/json",
+    "X-SECRET-KEY": Config.relay_server_secret,
+    "X-NB-PLATFORM-CALLER": "rag-server/prometheus-labels",
+}
 
 
 def fetch_metrics_from_server(account_id: str) -> List[str]:

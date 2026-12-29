@@ -8,7 +8,6 @@ package configtest
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"nudgebee/llm-gateway/engine"
 	"nudgebee/llm-gateway/rpc"
 )
 
@@ -30,20 +30,11 @@ type testConnectionRequest struct {
 	Config map[string]string `json:"config"`
 }
 
-// validateServiceAccountJSON checks a pasted GCP service-account key is well-formed JSON
-// carrying the fields Vertex auth needs — catching a truncated paste or wrong file.
+// validateServiceAccountJSON applies the gateway's request-time credential check, so
+// Test Connection and real requests agree.
 func validateServiceAccountJSON(raw string) error {
-	var sa struct {
-		ClientEmail string `json:"client_email"`
-		PrivateKey  string `json:"private_key"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &sa); err != nil {
-		return fmt.Errorf("must be valid JSON (paste the full service-account key)")
-	}
-	if sa.ClientEmail == "" || sa.PrivateKey == "" {
-		return fmt.Errorf("does not look like a service-account key (missing client_email/private_key)")
-	}
-	return nil
+	_, err := engine.SanitizeVertexServiceAccountJSON(raw)
+	return err
 }
 
 // vertexRegionRe bounds a Vertex location token to characters that can't smuggle a different

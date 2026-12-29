@@ -333,21 +333,24 @@ func runMissedOne(ctx *security.RequestContext, account ScanAccount, scanner str
 		scopedLogger.Error("scan_orchestrator: heartbeat unknown scanner")
 		return
 	}
-	err := runDirectAPIScanner(ctx, account, scanner)
-	if errors.Is(err, ErrScanInProgress) {
-		return
-	}
-	if errors.Is(err, errScanNotStarted) {
+	recordDirectAPIScanResult(ctx, account, scanner, runDirectAPIScanner(ctx, account, scanner), scopedLogger)
+}
+
+// recordDirectAPIScanResult handles a direct-API scanner run's error. A failed
+// scan is stamped FAILED, with its reason, so the next attempt is the next cron
+// tick rather than the next heartbeat — the same back-off runOne gives the
+// Job-based scanners.
+func recordDirectAPIScanResult(ctx *security.RequestContext, account ScanAccount, scanner string, err error, logger *slog.Logger) {
+	switch {
+	case err == nil, errors.Is(err, ErrScanInProgress):
+	case errors.Is(err, errScanNotStarted):
 		// The scan never ran, so it didn't fail: a DB blip while claiming must
-		// not push a monthly scanner back a whole cron tick.
-		scopedLogger.Error("scan_orchestrator: heartbeat direct-API scan not started", "error", err)
-		return
-	}
-	if err != nil {
-		scopedLogger.Error("scan_orchestrator: heartbeat direct-API scan failed", "error", err)
-		// Same back-off for direct-API scanners: stamp FAILED so the next attempt
-		// is the next cron tick, not the next heartbeat.
-		stampScanFailureFn(ctx, account, scanner)
+		// not push a monthly scanner back a whole cron tick. A scanner given up
+		// on after repeated unfinished runs was already stamped by withScanClaim.
+		logger.Error("scan_orchestrator: direct-API scan not started", "error", err)
+	default:
+		logger.Error("scan_orchestrator: direct-API scan failed", "error", err)
+		stampScanFailureFn(ctx, account, scanner, err)
 	}
 }
 

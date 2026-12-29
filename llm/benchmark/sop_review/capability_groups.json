@@ -1,0 +1,50 @@
+{
+  "@k8s": [
+    "kubectl_execute",
+    "k8s.cli",
+    "cloud.k8s.cli"
+  ],
+  "@metrics": [
+    "metrics",
+    "prometheus",
+    "prometheus_execute",
+    "promql_query",
+    "observability.metrics",
+    "analyze_metric_series",
+    "search_metrics",
+    "metrics_series_match",
+    "metric_forecast"
+  ],
+  "@logs": [
+    "fetch_logs_direct",
+    "logs",
+    "logs_execute_v2",
+    "observability.logs",
+    "loganalysis"
+  ],
+  "@rabbit": [
+    "rabbit_execute",
+    "mq.rabbitmqadmin.cli"
+  ],
+  "@postgres": [
+    "postgres",
+    "postgres_query_execute",
+    "dbms.query"
+  ],
+  "@chat": [
+    "im_message_send",
+    "notifications.im",
+    "notifications.dm"
+  ],
+  "@page": [
+    "tickets.escalate",
+    "im_message_send",
+    "notifications.im",
+    "notifications.dm"
+  ],
+  "@mysql": [
+    "mysql",
+    "mysql_query_execute",
+    "dbms.query"
+  ]
+}

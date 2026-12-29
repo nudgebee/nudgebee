@@ -160,9 +160,9 @@ describe('a metrics panel spanning several accounts', () => {
     fireEvent.mouseOver(within(card).getByText('100'));
     const tip = await screen.findByRole('tooltip');
     for (const [label, value] of [
-      ['prod-eu', '90.00'],
-      ['prod-us', '0.00'],
-      ['dev', '10.00'],
+      ['prod-eu', '90'],
+      ['prod-us', '0'],
+      ['dev', '10'],
     ]) {
       expect(within(tip).getByText(label)).toBeInTheDocument();
       expect(within(tip).getByText(value)).toBeInTheDocument();
@@ -227,7 +227,7 @@ describe('a metrics panel spanning several accounts', () => {
   it('leaves a single-account stat exactly as it was — one number, no breakdown', async () => {
     mount(['acc-2']);
     const card = await screen.findByTestId('panel-stat-1');
-    expect(within(card).getByText('0.00')).toBeInTheDocument();
+    expect(within(card).getByText('0')).toBeInTheDocument();
     expect(within(card).queryByText(/accounts$/)).not.toBeInTheDocument();
   });
 

@@ -176,6 +176,53 @@ func TestAnomalyStableCloseIsOffByDefaultAndReadFromTheEnvironment(t *testing.T)
 	}
 }
 
+// NUDGEBEE_ENCRYPTION_KEY_PREVIOUS is the decrypt-only key during a rotation.
+// Without a viper default the env var would be silently ignored, and every row
+// under the other key would stop decrypting.
+func TestEncryptionKeyPreviousIsReadFromTheEnvironment(t *testing.T) {
+	if !slices.Contains(viper.AllKeys(), "nudgebee_encryption_key_previous") {
+		t.Error("nudgebee_encryption_key_previous has no viper default, so NUDGEBEE_ENCRYPTION_KEY_PREVIOUS is ignored")
+	}
+}
+
+func TestValidateEncryptionKeyPrevious(t *testing.T) {
+	valid := []string{
+		"",
+		"2222222222222222222222222222222222222222222222222222222222222222",
+		"0123456789abcdefABCDEF0123456789abcdef0123456789abcdef0123456789",
+	}
+	for _, v := range valid {
+		if err := validateEncryptionKeyPrevious(v); err != nil {
+			t.Errorf("validateEncryptionKeyPrevious(%q) = %v, want nil", v, err)
+		}
+	}
+	invalid := []string{
+		"22222222222222222222222222222222",                                 // 16-byte key: AES accepts it, the contract does not
+		"222222222222222222222222222222222222222222222222222222222222222",  // 63 chars
+		"zz22222222222222222222222222222222222222222222222222222222222222", // not hex
+		"__REPLACE__",
+	}
+	for _, v := range invalid {
+		if err := validateEncryptionKeyPrevious(v); err == nil {
+			t.Errorf("validateEncryptionKeyPrevious(%q) = nil, want an error", v)
+		}
+	}
+}
+
+func TestEncryptionKeyFingerprint(t *testing.T) {
+	cases := map[string]string{
+		"1111111111111111111111111111111111111111111111111111111111111111": "02d449a3",
+		"2222222222222222222222222222222222222222222222222222222222222222": "9f72ea0c",
+		"":            "",
+		"not-hex-key": "invalid",
+	}
+	for key, want := range cases {
+		if got := EncryptionKeyFingerprint(key); got != want {
+			t.Errorf("EncryptionKeyFingerprint(%q) = %q, want %q", key, got, want)
+		}
+	}
+}
+
 // The read-only metastore pool (database.MetastoreReadOnly) is capped separately
 // from the metastore pool; docs/sizing-and-tiers.md counts both in the connection
 // budget.
@@ -188,5 +235,19 @@ func TestReadOnlyMetastorePoolIsCappedAtTenAndReadFromTheEnvironment(t *testing.
 	}
 	if Config.ServiceDBReadOnlyMaxConnection != 10 {
 		t.Errorf("default app_database_readonly_max_connection = %d, want 10", Config.ServiceDBReadOnlyMaxConnection)
+	}
+}
+
+// Triage scoring calibration (#44723) is on by default and can be switched off from the
+// environment: without a viper default the kill switch would never be read.
+func TestTriageScoringCalibrationIsOnByDefaultAndReadFromTheEnvironment(t *testing.T) {
+	if !slices.Contains(viper.AllKeys(), "feature_triage_scoring_calibration_enabled") {
+		t.Error("feature_triage_scoring_calibration_enabled has no viper default, so FEATURE_TRIAGE_SCORING_CALIBRATION_ENABLED is ignored")
+	}
+	if v, ok := os.LookupEnv("FEATURE_TRIAGE_SCORING_CALIBRATION_ENABLED"); ok {
+		t.Skipf("FEATURE_TRIAGE_SCORING_CALIBRATION_ENABLED=%q is set in the environment; the compiled-in default is not observable here", v)
+	}
+	if !Config.FeatureTriageScoringCalibrationEnabled {
+		t.Error("default feature_triage_scoring_calibration_enabled = false, want true")
 	}
 }

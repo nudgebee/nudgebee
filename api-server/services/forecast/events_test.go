@@ -183,8 +183,9 @@ func TestTrendInsights_ProjectionStatesTheClimbUsageAndForecast(t *testing.T) {
 	assert.Equal(t, "CPU throttling by day (daily mean): 2026-10-09 10%, 2026-10-10 15%; now 15% (last 6h), rising 5 pp/day."+
 		" CPU usage per pod went from 300m to 420m against a 500m limit", insights[0].Message)
 	assert.Equal(t, "warning", insights[0].Severity)
-	assert.Equal(t, "Forecast: reaches the 25% SLO around "+res.ETAAt.Format("2006-01-02 15:04")+" UTC (in ~20h); projected daily mean: 2026-10-11 20%."+
+	assert.Equal(t, "Forecast: reaches the 25% SLO around Oct 11, 2026 08:00:00 UTC (in ~20h); projected daily mean: 2026-10-11 20%."+
 		" Suggested CPU limit per pod: 650m, sized for the usage projected a day past the breach", insights[1].Message)
+	assert.Contains(t, summaryEvidence(res).Data.(map[string]any)["data"].(string), "- Projected breach: Oct 11, 2026 08:00:00 UTC\n")
 }
 
 func TestSlopePhrase(t *testing.T) {

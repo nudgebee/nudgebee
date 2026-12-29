@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/samber/lo"
 )
@@ -209,6 +211,27 @@ func generateSelectColumnsClause(request QueryRequest, tableDef TableDefinition,
 		}
 	}
 	return selectBuilder.String(), nil
+}
+
+// columnOperand resolves the right-hand column of a *F operator (EqF, LtF, …).
+// The operand comes from request JSON, so a non-string value is a bad request,
+// not a panic.
+func columnOperand(binaryType BinaryWhereClauseType, value any, tableDef TableDefinition) (string, error) {
+	column, ok := value.(string)
+	if !ok {
+		return "", fmt.Errorf("binary clause type %s needs a column name, got %T", binaryType, value)
+	}
+	return generateWhereClauseColumn(column, tableDef)
+}
+
+// isBetweenBound reports whether k is one of the bound keys the Between
+// operator accepts.
+func isBetweenBound(k string) bool {
+	switch k {
+	case "_lt", "_lte", "_gt", "_gte":
+		return true
+	}
+	return false
 }
 
 // generateWhereClauseColumn resolves a column reference for the WHERE/HAVING
@@ -434,7 +457,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case ILikeF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" ILIKE ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -450,7 +473,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case LikeF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" LIKE ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -523,7 +546,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case EqF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" = ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -544,7 +567,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case NqF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" != ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -567,7 +590,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case LtF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" < ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -590,7 +613,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case GtF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" > ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -613,7 +636,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case LteF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" <= ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -636,7 +659,7 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 				case GteF:
 					binaryCondition.WriteString(resolveColumnReference(column, columnDef, true))
 					binaryCondition.WriteString(" >= ")
-					colStr, err := generateWhereClauseColumn(value.(string), tableDef)
+					colStr, err := columnOperand(binaryType, value, tableDef)
 					if err != nil {
 						return "", err
 					}
@@ -796,7 +819,10 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 							return "", fmt.Errorf("binary clause type %s not supported for float type", binaryType)
 						}
 					} else {
-						valueSlice := value.([]any)
+						valueSlice, ok := value.([]any)
+						if !ok {
+							return "", fmt.Errorf("binary clause type %s needs a list value, got %T", binaryType, value)
+						}
 						if len(valueSlice) == 0 {
 							binaryCondition.WriteString("true")
 							break
@@ -816,7 +842,13 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 					}
 				case Between:
 					betweenParts := make([]string, 0)
-					betweenMap := value.(map[string]any)
+					betweenMap, ok := value.(map[string]any)
+					if !ok || len(betweenMap) == 0 {
+						return "", fmt.Errorf("binary clause type %s needs an object of _lt/_lte/_gt/_gte bounds, got %T", binaryType, value)
+					}
+					if columnDef.Type != "datetime" && columnDef.Type != "float" && columnDef.Type != "integer" {
+						return "", fmt.Errorf("binary clause type %s not supported for %s type", binaryType, columnDef.Type)
+					}
 					// Sort bound keys for deterministic output (Go map order is randomized).
 					betweenKeys := make([]string, 0, len(betweenMap))
 					for k := range betweenMap {
@@ -825,10 +857,11 @@ func generateWhereClause(whereClause QueryWhereClause, tableDef TableDefinition,
 					slices.Sort(betweenKeys)
 					for _, k := range betweenKeys {
 						v := betweenMap[k]
+						if !isBetweenBound(k) {
+							return "", fmt.Errorf("binary clause type %s: unknown bound %q", binaryType, k)
+						}
 						var betweenPart strings.Builder
 						switch columnDef.Type {
-						case "string":
-							return "", fmt.Errorf("binary clause type %s not supported for string type", binaryType)
 						case "datetime":
 							betweenPart.WriteString(resolveColumnReference(column, columnDef, true))
 							switch k {
@@ -995,6 +1028,13 @@ func generateOrderByClause(request QueryRequest, tableDef TableDefinition) (stri
 	if len(request.OrderBy) > 0 {
 		for i, sortBy := range request.OrderBy {
 			if colDef, ok := tableDef.Columns[sortBy.Column]; ok {
+				// The column name is written bare. Static columns never contain
+				// "--" or "//", but a dynamic one (a trace attribute key) can,
+				// and either would start a comment that drops the rest of the
+				// query.
+				if strings.Contains(sortBy.Column, "--") || strings.Contains(sortBy.Column, "//") {
+					return "", fmt.Errorf("column %s cannot be used in order by", sortBy.Column)
+				}
 				// When GROUP BY is present, wrap non-grouped columns in MAX() to produce valid SQL.
 				// Aggregated columns (e.g. event_count = count(*)) are already aggregate expressions
 				// and appear as aliases in SELECT, so they must be referenced directly in ORDER BY.
@@ -1416,6 +1456,12 @@ func canProjectLate(request QueryRequest, tableDef TableDefinition, accountId st
 // is not an error worth alarming on; callers can tell the two apart with errors.Is.
 var ErrQueryCancelled = errors.New("query cancelled by caller")
 
+// ErrResponseTooLarge marks a table query that was stopped because its rows came
+// to more than its response byte budget (see MaxResponseBytes). It is the
+// caller's request that is too broad, so the RPC answers it with a 400 and code
+// query_response_too_large that says how to narrow it.
+var ErrResponseTooLarge = errors.New("query result exceeds the response byte budget")
+
 // sqlQueryParent picks the context a table query runs under.
 //
 // With app_database_query_cancel_on_disconnect on, it is the caller's own context:
@@ -1475,6 +1521,96 @@ func cancelledOr(parent context.Context, err error) error {
 }
 
 func executeSqlQuery(caller context.Context, source database.DatabaseManagerType, query string, args []any, limit int) ([]QueryRow, error) {
+	return executeSqlQueryWithBudget(caller, source, query, args, limit, 0)
+}
+
+// rowJSONBytes is the size of one scanned row as the RPC will send it: the row as a
+// JSON object, keys quoted and values escaped the way encoding/json writes them.
+// The budget then counts the same bytes as the app gateway's upstream cap, which
+// raw cell lengths did not: escaping makes webhook bodies and evidences 10–25%
+// larger on the wire (#44785 review). Strings and nil are exact; other values are
+// at most what they encode to (the engine casts columns to text, so they are rare).
+func rowJSONBytes(row map[string]any) int {
+	n := 2 // {}
+	if len(row) > 1 {
+		n += len(row) - 1 // commas
+	}
+	for k, v := range row {
+		n += jsonStringBytes(k) + 1 // "key":
+		n += jsonValueBytes(v)
+	}
+	return n
+}
+
+func jsonValueBytes(v any) int {
+	switch c := v.(type) {
+	case nil:
+		return 4 // null
+	case string:
+		return jsonStringBytes(c)
+	case []byte:
+		return 2 + base64.StdEncoding.EncodedLen(len(c)) // encoding/json writes []byte as base64
+	case bool:
+		if c {
+			return 4
+		}
+		return 5
+	case time.Time:
+		return len(`"2006-01-02T15:04:05.999999999-07:00"`)
+	default:
+		return 24 // a number: no more than this
+	}
+}
+
+// jsonStringBytes is the length of s as a JSON string written by encoding/json:
+// quotes, two-byte escapes for " \ \n \r \t \b \f, six-byte \u escapes for other
+// control characters, for < > & (HTML-safe escaping, which gin's c.JSON uses) and
+// for U+2028/U+2029, and a U+FFFD (3 bytes) for each invalid UTF-8 byte.
+func jsonStringBytes(s string) int {
+	n := 2
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			n += int(jsonASCIIBytes[b])
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			n += 3 // written as the U+FFFD character
+		case r == '\u2028' || r == '\u2029':
+			n += 6
+		default:
+			n += size
+		}
+		i += size
+	}
+	return n
+}
+
+// jsonASCIIBytes is how many bytes encoding/json writes for each ASCII byte inside
+// a string: a table rather than a switch, because the budget runs it over every
+// byte of every cell an RPC query returns.
+var jsonASCIIBytes = func() (t [utf8.RuneSelf]uint8) {
+	for b := range t {
+		switch {
+		case b == '"' || b == '\\' || b == '\n' || b == '\r' || b == '\t' || b == '\b' || b == '\f':
+			t[b] = 2
+		case b < 0x20 || b == '<' || b == '>' || b == '&':
+			t[b] = 6
+		default:
+			t[b] = 1
+		}
+	}
+	return t
+}()
+
+// executeSqlQueryWithBudget runs query and returns its rows, refusing with
+// ErrResponseTooLarge once the rows read come to more than maxBytes (0 means no
+// budget). The budget stops the read as well as the answer: the statement is
+// cancelled before the rows are closed, because closing them would otherwise
+// read every remaining row off the connection first.
+func executeSqlQueryWithBudget(caller context.Context, source database.DatabaseManagerType, query string, args []any, limit int, maxBytes int) ([]QueryRow, error) {
 
 	if source == "" {
 		return nil, fmt.Errorf("source not found")
@@ -1499,9 +1635,12 @@ func executeSqlQuery(caller context.Context, source database.DatabaseManagerType
 	if err != nil {
 		return nil, cancelledOr(parent, err)
 	}
+	overBudget := false
 	defer func() {
 		err := rows.Close()
-		if err != nil {
+		// A statement cancelled for going over budget closes with the driver's
+		// cancellation error; that is the expected outcome, not a failure.
+		if err != nil && !overBudget {
 			slog.Error("sql: unable to close rows", "error", err)
 		}
 	}()
@@ -1513,11 +1652,20 @@ func executeSqlQuery(caller context.Context, source database.DatabaseManagerType
 		return nil, cancelledOr(parent, err)
 	}
 	colsLen := len(columns)
+	bytesRead := 0
 	for rows.Next() {
 		var row = make(map[string]any, colsLen)
 		err = rows.MapScan(row)
 		if err != nil {
 			return nil, cancelledOr(parent, err)
+		}
+		if maxBytes > 0 {
+			bytesRead += rowJSONBytes(row)
+			if bytesRead > maxBytes {
+				overBudget = true
+				cancel()
+				return nil, fmt.Errorf("%w: read %d bytes in %d rows, budget %d", ErrResponseTooLarge, bytesRead, len(rowsMap)+1, maxBytes)
+			}
 		}
 		rowsMap = append(rowsMap, row)
 	}

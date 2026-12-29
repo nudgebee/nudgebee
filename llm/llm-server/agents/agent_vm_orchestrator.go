@@ -55,9 +55,9 @@ func (a VMOrchestratorAgent) GetSupportedTools(ctx *security.RequestContext) []t
 		AgentCodeAnalyzer:                true,
 		tools.ToolIMMessageSend:          true,
 	}
-	// A VM account whose metrics provider is ScienceLogic SL1 can read its
-	// devices' history; every other VM account keeps exactly this tool list.
-	if vmMetricsFromSL1(a.accountID) {
+	// A VM account whose metrics provider holds its machines' history (ScienceLogic
+	// SL1, Site24x7) can read it; every other VM account keeps exactly this list.
+	if vmMetricsAgentProviders[vmMetricsProvider(a.accountID)] {
 		allowed[MetricsAgentName] = true
 	}
 	for _, name := range appendMemoryToolName(nil) {
@@ -78,7 +78,7 @@ func (a VMOrchestratorAgent) GetSystemPrompt(ctx *security.RequestContext, query
 		ctx.GetLogger().Error("vm orchestrator: prompt load failed", "error", err)
 		return core.NBAgentPrompt{}
 	}
-	prompt := core.ParsePromptToNBAgentPrompt(content + linkedServicesBlock(ctx, query.AccountId) + sl1MetricsBlock(query.AccountId))
+	prompt := core.ParsePromptToNBAgentPrompt(content + linkedServicesBlock(ctx, query.AccountId) + sl1MetricsBlock(query.AccountId) + site24x7MetricsBlock(query.AccountId))
 	if n := memoryNudgeIfEnabled(); n != "" {
 		prompt.Instructions = append(prompt.Instructions, n)
 	}
@@ -96,6 +96,22 @@ func sl1MetricsBlock(accountID string) string {
 		"For CPU, memory, load, disk or network over time, ask the `" + MetricsAgentName + "` tool, naming the machine as SL1 knows it " +
 		"(its SL1 device name, often the hostname). Use SSH for the live state of a machine; use SL1 for how it got there.\n"
 }
+
+// site24x7MetricsBlock tells the agent its metrics come from Site24x7, when they do.
+// Empty otherwise, so other accounts' prompts are unchanged.
+func site24x7MetricsBlock(accountID string) string {
+	if vmMetricsProvider(accountID) != "site24x7" {
+		return ""
+	}
+	return "\n\n## Metrics history (Site24x7)\n" +
+		"This account's metrics provider is Site24x7, whose server agent polls these machines about every minute and keeps 30 days. " +
+		"For CPU, memory, disk or load over time, ask the `" + MetricsAgentName + "` tool, naming the machine by its IP address " +
+		"(Site24x7's monitor name can differ from the name shown here). Use SSH for the live state of a machine; use Site24x7 for how it got there.\n"
+}
+
+// vmMetricsAgentProviders are the metrics providers that give a VM account's chat
+// the metrics tool.
+var vmMetricsAgentProviders = map[string]bool{"sciencelogic": true, "site24x7": true}
 
 const vmMetricsProviderTTL = time.Minute
 
@@ -115,26 +131,31 @@ var (
 	vmMetricsNow = time.Now
 )
 
-// vmMetricsFromSL1 reports whether the account reads metrics from ScienceLogic
-// SL1. Cached a minute per account: the tool list and the prompt both ask, on
-// every planner step. A failed lookup counts as no and is not cached.
+// vmMetricsFromSL1 reports whether the account reads metrics from ScienceLogic SL1.
 func vmMetricsFromSL1(accountID string) bool {
+	return vmMetricsProvider(accountID) == "sciencelogic"
+}
+
+// vmMetricsProvider is the account's metrics provider, lower-cased. Cached a minute
+// per account: the tool list and the prompt both ask, on every planner step. A
+// failed lookup counts as none and is not cached.
+func vmMetricsProvider(accountID string) string {
 	if accountID == "" {
-		return false
+		return ""
 	}
 	now := vmMetricsNow()
 	if v, ok := vmMetricsProviderCache.Load(accountID); ok {
 		if e := v.(vmMetricsProviderEntry); now.Sub(e.at) < vmMetricsProviderTTL {
-			return e.provider == "sciencelogic"
+			return e.provider
 		}
 	}
 	provider, err := vmMetricsProviderLookup(accountID)
 	if err != nil {
-		return false
+		return ""
 	}
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	vmMetricsProviderCache.Store(accountID, vmMetricsProviderEntry{provider: provider, at: now})
-	return provider == "sciencelogic"
+	return provider
 }
 
 // linkedServicesBlock tells the agent which repository and branch each service of the

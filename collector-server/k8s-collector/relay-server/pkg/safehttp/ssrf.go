@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -94,6 +95,10 @@ func ValidateURL(ctx context.Context, rawURL string) error {
 // restricted IPs at dial time, closing the DNS-rebinding window between
 // ValidateURL and the actual TCP connect.
 func NewSafeDialContext(dialTimeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return newSafeDialContext(dialTimeout, nil)
+}
+
+func newSafeDialContext(dialTimeout time.Duration, allowed []*net.IPNet) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	if dialTimeout == 0 {
 		dialTimeout = 30 * time.Second
 	}
@@ -109,7 +114,7 @@ func NewSafeDialContext(dialTimeout time.Duration) func(ctx context.Context, net
 			if ip == nil {
 				return fmt.Errorf("invalid IP address %s", host)
 			}
-			if isRestrictedIP(ip) {
+			if isRestrictedIP(ip) && !inNets(ip, allowed) {
 				return fmt.Errorf("blocked dial to restricted IP %s", ip)
 			}
 			return nil
@@ -137,6 +142,51 @@ func NewSafeTransport(dialTimeout time.Duration) *http.Transport {
 	}
 	t.DialContext = NewSafeDialContext(dialTimeout)
 	return t
+}
+
+// NewDirectSafeTransport is NewSafeTransport without proxy support, so the
+// dial check always sees the target's own address rather than a proxy's.
+// Addresses inside allowed pass even when they are restricted; use it for an
+// operator-configured network, never for one a caller supplies.
+func NewDirectSafeTransport(dialTimeout time.Duration, allowed []*net.IPNet) *http.Transport {
+	t := NewSafeTransport(dialTimeout)
+	t.Proxy = nil
+	t.DialContext = newSafeDialContext(dialTimeout, allowed)
+	return t
+}
+
+// ParseCIDRs parses a list of CIDRs or single IPs, skipping blank entries.
+func ParseCIDRs(cidrs []string) ([]*net.IPNet, error) {
+	var nets []*net.IPNet
+	for _, c := range cidrs {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		if ip := net.ParseIP(c); ip != nil {
+			bits := 8 * net.IPv6len
+			if ip4 := ip.To4(); ip4 != nil {
+				ip, bits = ip4, 8*net.IPv4len
+			}
+			nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+			continue
+		}
+		_, n, err := net.ParseCIDR(c)
+		if err != nil {
+			return nil, fmt.Errorf("invalid IP or CIDR %q: %w", c, err)
+		}
+		nets = append(nets, n)
+	}
+	return nets, nil
+}
+
+func inNets(ip net.IP, nets []*net.IPNet) bool {
+	for _, n := range nets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // SafeCheckRedirect validates each redirect target before following it,

@@ -57,6 +57,31 @@ body:
     validations:
       required: true
   - type: textarea
+    id: expected
+    attributes:
+      label: "Expected"
+      description: What the user should see at the last step, with the real value or state, and one line on why that is the expectation.
+      placeholder: ex. The Status filter lists Running, Stopped and Pending (the same filter on the EC2 tab does).
+    validations:
+      required: false
+  - type: textarea
+    id: actual
+    attributes:
+      label: "Actual"
+      description: What is on screen now, line for line against Expected, quoted.
+      placeholder: ex. The Status filter lists only "Running".
+    validations:
+      required: false
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: "Acceptance Criteria"
+      description: 3–6 checks QA can mark pass/fail on the UI or in the network tab, with real names and numbers.
+      value: |
+        - [ ]
+    validations:
+      required: false
+  - type: textarea
     id: screenshot
     attributes:
       label: "Screenshots"

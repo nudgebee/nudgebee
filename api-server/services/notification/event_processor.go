@@ -13,6 +13,7 @@ import (
 	"nudgebee/services/internal/database"
 	"nudgebee/services/internal/database/models"
 	"nudgebee/services/security"
+	"nudgebee/services/triage"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -49,6 +50,8 @@ func ProcessEvent(ctx *security.RequestContext, newEvent map[string]any) (err er
 	if dbms, dbErr := database.GetDatabaseManager(database.Metastore); dbErr != nil {
 		ctx.GetLogger().Error("error getting database manager, sending without the own-workload check", "error", dbErr)
 	} else if skipOwnWorkload(ctx, dbms.Db, eventField(newEvent, "cloud_account_id"), eventField(newEvent, "subject_namespace")) {
+		return nil
+	} else if pausedByMaintenance(ctx, dbms.Db, eventField(newEvent, "id")) {
 		return nil
 	}
 
@@ -129,6 +132,9 @@ func publishFindingTransition(ctx *security.RequestContext, newEvent map[string]
 		return nil
 	}
 	if skipOwnWorkload(ctx, dbms.Db, eventField(newEvent, "cloud_account_id"), eventField(newEvent, "subject_namespace")) {
+		return nil
+	}
+	if pausedByMaintenance(ctx, dbms.Db, eventID) {
 		return nil
 	}
 
@@ -304,4 +310,19 @@ func derefString(value *string) string {
 		return ""
 	}
 	return *value
+}
+
+// maintenanceForEvent is triage.MaintenanceForEvent, replaceable in tests.
+var maintenanceForEvent = triage.MaintenanceForEvent
+
+// pausedByMaintenance reports whether the alert fired inside a maintenance window
+// (#44131): its notifications are paused, on creation and on resolve/return. The
+// decision is the one triage stored when the alert arrived.
+func pausedByMaintenance(ctx *security.RequestContext, db *sqlx.DB, eventID string) bool {
+	m := maintenanceForEvent(ctx.GetContext(), db, eventID)
+	if m == nil {
+		return false
+	}
+	ctx.GetLogger().Info("notification paused by maintenance window", "event_id", eventID, "rule_id", m.RuleID, "window", m.Window)
+	return true
 }

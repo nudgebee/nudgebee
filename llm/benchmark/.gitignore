@@ -39,3 +39,4 @@ swebench/REPORT-*.pdf
 .DS_Store
 **/.DS_Store
 .orca-bench-upstream/
+sop_review_results.json

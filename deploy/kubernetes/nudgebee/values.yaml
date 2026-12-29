@@ -45,6 +45,14 @@ global:
   # deleting the old PVCs, and letting the StatefulSets recreate them.
   storageClass: ''
   existingNudgebeeSecretName: ''
+  # NUDGEBEE_ENCRYPTION_KEY (and NUDGEBEE_ENCRYPTION_KEY_PREVIOUS) are mounted
+  # only into the services that use them, from this Secret. The chart renders
+  # it from nudgebee_secret. When existingNudgebeeSecretName is set, the key is
+  # read from that Secret instead. To keep the key out of a Secret every pod
+  # loads, put it in a Secret of its own and set existingEncryptionSecretName,
+  # which wins over both.
+  encryptionSecretName: 'nudgebee-encryption'
+  existingEncryptionSecretName: ''
 nudgebee_registry_secret:
   enabled: false
   username: 'nudgebee'
@@ -78,6 +86,12 @@ nudgebee_secret:
   # rows unreadable, so generate once and store securely. Generate with:
   # openssl rand -hex 32
   NUDGEBEE_ENCRYPTION_KEY: '__REPLACE__'
+  # For key rotation: mounted, when set, next to NUDGEBEE_ENCRYPTION_KEY into
+  # the services that hold the key, which then also try it when decrypting.
+  # Leave empty outside a rotation. Must be 64 hex chars when set. With
+  # global.existingEncryptionSecretName or existingNudgebeeSecretName, put it
+  # into that Secret instead.
+  NUDGEBEE_ENCRYPTION_KEY_PREVIOUS: ''
   NUDGEBEE_LICENSE: ''
   RELAY_SERVER_SECRET_KEY: ''
   # Signs llm-server's workspace execution JWTs. Generated on first install and
@@ -702,11 +716,24 @@ services-server:
   fullnameOverride: services-server
   # Carries ADMIN_EMAIL and the bundled agent's credential when either is in use.
   extraEnvFromSecret: 'nudgebee-bootstrap'
+  # Pod-log access for the diagnostics bundle. Keep in step with
+  # nudgebee_secret.DIAGNOSTICS_ENABLED: set both to false to drop the Role.
+  diagnostics:
+    rbac:
+      create: true
   env:
     NOVA_IMAGE: 'ghcr.io/nudgebee/nova:2026-12-14T05-41-35_ea3dbd7f7dd96d6e583d7d4c755c9f13bdffaedf'
-    TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb2'
+    TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb3'
     POPEYE_IMAGE: 'ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.3'
     KUBE_BENCH_IMAGE: 'ghcr.io/nudgebee/kube-bench:v0.16.0-nb2'
+    # Image scans download the Trivy vulnerability DB from here, our copy of
+    # ghcr.io/aquasecurity/trivy-db refreshed every 6 hours, never from Trivy's
+    # public default. The registry overlay moves it with the images. It must be
+    # pullable without credentials. Set the _INSECURE flag when the registry's
+    # certificate is from a private CA: scans run inside the scanned image, which
+    # does not trust it.
+    TRIVY_DB_REPOSITORY: 'ghcr.io/nudgebee/trivy-db:2'
+    # TRIVY_DB_REPOSITORY_INSECURE: 'true'
     LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
 k8s-collector:
   fullnameOverride: k8s-collector
@@ -716,8 +743,10 @@ relay-server:
     RELAY_WORKSPACE_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
     # Set to 'true' only if this cluster's network blocks the agent's websocket.
     # The relay then calls the agent over HTTP at the address the agent reports,
-    # with no address checks, so leave it off otherwise.
+    # so leave it off otherwise. Internal addresses are refused unless their
+    # network is listed in RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS.
     # RELAY_AGENT_HTTP_FALLBACK: 'false'
+    # RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS: ''
 app:
   fullnameOverride: app
   replicaCount: 1
@@ -889,7 +918,7 @@ temporal:
     # databases (see templates/temporal-schema-wait.yaml). The schema Job is not a
     # hook, so nothing else orders it first. The subchart renders this list as is,
     # so the image is global.initImages.postgres spelled out; keep them in step.
-    # global.initImages.registry does not reach it: private-registry installs override it.
+    # global.initImages.registry does not reach it: scripts/registry_overlay.py does.
     additionalInitContainers:
       - name: wait-for-schema
         image: 'ghcr.io/nudgebee/postgres-client:ubi9-nb1'
@@ -1080,6 +1109,8 @@ workflow-server:
     SCRIPT_EXECUTOR_NODE_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
     SCRIPT_EXECUTOR_POWERSHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
     SCRIPT_EXECUTOR_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
+    # Pull secret the script Job uses for SCRIPT_EXECUTOR_IMAGE; empty = none.
+    SCRIPT_EXECUTOR_IMAGE_PULL_SECRET: ''
 cost-server:
   enabled: true
   fullnameOverride: cost-server

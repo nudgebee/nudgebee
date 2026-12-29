@@ -37,6 +37,11 @@ func (s *SplunkMetricSource) FetchMetricsQuery(ctx *security.RequestContext, req
 		ctx.GetLogger().Error("SplunkMetricSource.FetchMetricsQuery: failed to get configs", "error", err)
 		return OutputMetricQuery{}, fmt.Errorf("failed to get Splunk O11y configs: %w", err)
 	}
+	if cfg.ViaForager {
+		// SignalFlow streams from stream.<realm>, a host the proxy agent's
+		// datasource does not reach.
+		return OutputMetricQuery{}, integrations.ErrSplunkO11ySignalFlowViaForager
+	}
 
 	startMs, endMs := normalizeTimeRangeMs(req.StartTime, req.EndTime)
 	results := OutputMetricQuery{Results: []QueryResult{}}

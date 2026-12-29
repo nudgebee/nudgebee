@@ -1,4 +1,10 @@
-import { alertSessionOf, investigationIsAsking, investigationRunOf, investigationWaitingReason } from '../investigationSession';
+import {
+  alertSessionOf,
+  automaticInvestigationSkipped,
+  investigationIsAsking,
+  investigationRunOf,
+  investigationWaitingReason,
+} from '../investigationSession';
 
 describe('the alert conversation', () => {
   it('is event-<fingerprint>, the one session for the investigation and the remediation', () => {
@@ -47,5 +53,25 @@ describe('investigationWaitingReason', () => {
     expect(investigationWaitingReason({ status: 'IN_PROGRESS', status_reason: 'code analysis paused awaiting approval' })).toBe('');
     expect(investigationWaitingReason({ status: 'FAILED', status_reason: 'waiting on an approval' })).toBe('');
     expect(investigationWaitingReason(null)).toBe('');
+  });
+});
+
+describe('automaticInvestigationSkipped', () => {
+  it('names a too-late or stopped automatic investigation from the label', () => {
+    expect(automaticInvestigationSkipped({ nb_investigation_skipped: 'too_late' }, null).title).toBe('Too late to investigate automatically');
+    expect(automaticInvestigationSkipped('{"nb_investigation_skipped":"gave_up"}', { status: 'FAILED' }).title).toBe(
+      'The automatic investigation stopped'
+    );
+  });
+
+  it('stays quiet without the label, with an unknown value, or once an analysis is completed', () => {
+    expect(automaticInvestigationSkipped({ alertname: 'x' }, null)).toBeNull();
+    expect(automaticInvestigationSkipped({ nb_investigation_skipped: 'other' }, null)).toBeNull();
+    expect(automaticInvestigationSkipped('not json', null)).toBeNull();
+    expect(automaticInvestigationSkipped({ nb_investigation_skipped: 'too_late' }, { status: 'completed' })).toBeNull();
+  });
+
+  it('still shows while a run started from the page is in progress', () => {
+    expect(automaticInvestigationSkipped({ nb_investigation_skipped: 'too_late' }, { status: 'IN_PROGRESS' })).not.toBeNull();
   });
 });

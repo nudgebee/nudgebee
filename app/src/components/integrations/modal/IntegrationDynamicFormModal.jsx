@@ -14,6 +14,7 @@ import apiUser from '@api1/user';
 import { Modal } from '@ui/Modal';
 import { Button } from '@ui/Button';
 import { Link } from '@ui/Link';
+import { Callout } from '@ui/Callout';
 import apiIntegrations from '@api1/integrations';
 import observability from '@api1/observability';
 import { ENCRYPTED_MASK } from '@api1/integrations/helpers';
@@ -26,6 +27,7 @@ import {
   hasSavedConfigValue,
   isKeptSecret,
   autogenValue,
+  isBlankFormValue,
 } from '@components/integrations/form/schemaForm';
 import { ds } from 'src/utils/colors';
 import CopyButton from '@shared/buttons/CopyButton';
@@ -1357,7 +1359,7 @@ const IntegrationDynamicFormModal = ({
         !(Array.isArray(formValues[key]) && formValues[key].length === 0)
     );
     const requiredVisibleFields = visibleFields.filter((key) => isFieldRequired(key, config.properties[key]));
-    const missingElements = requiredVisibleFields.filter((item) => !filledKeys.includes(item));
+    const missingElements = requiredVisibleFields.filter((item) => isBlankFormValue(formValues[item]));
     if (missingElements.length > 0) {
       setErrors(Object.fromEntries(missingElements.map((key) => [key, `${key} param is required`])));
       return false;
@@ -2071,6 +2073,11 @@ const IntegrationDynamicFormModal = ({
         url: docsUrl('/docs/integrations/Webhooks/azure_monitor_webhook/'),
         text: 'how to configure Azure Monitor Webhook',
       },
+      // Azure's plain webhook can't set headers, so the token stays in the URL.
+      // Secure Webhook adds a Microsoft Entra token that the server checks once
+      // the Entra fields are saved (azure_secure_webhook.go).
+      secureHint:
+        'To accept only alerts that really come from your Azure action groups, use a Secure Webhook action in Azure with this URL, then edit this integration and fill in the Secure Webhook Entra tenant ID and application ID.',
     },
     gcp_monitoring_webhook: {
       endpoint: 'gcp-monitoring',
@@ -2186,10 +2193,18 @@ const IntegrationDynamicFormModal = ({
     workflow_webhook: {
       endpoint: 'workflow',
       message: 'Point your external system at the following URL to trigger the associated automation',
+      headerAuth: {
+        format: 'header',
+        message: 'Recommended: POST to the URL below with an Authorization header set to this value:',
+      },
     },
     event_webhook: {
       endpoint: 'event',
       message: 'POST alerts as JSON to the following URL from any tool that can send a webhook',
+      headerAuth: {
+        format: 'header',
+        message: 'Recommended: POST to the URL below with an Authorization header set to this value:',
+      },
       template: EVENT_WEBHOOK_EXAMPLE,
       templateMessage:
         'Send one alert, or {"events": [...]} with up to 100. Required: id (one occurrence), fingerprint (same on every occurrence), status (firing or resolved), title, rule_name. A resolve closes the alert with the same id and must carry the same labels. Optional: severity (critical, high, medium, low, info), description, starts_at / ends_at (RFC 3339), subject, source_tool, url, labels (string values only). An invalid request is rejected with the reason.',
@@ -2210,6 +2225,12 @@ const IntegrationDynamicFormModal = ({
       buildTemplate: (token) => buildScienceLogicSnippet(buildWebhookBaseUrl('sciencelogic_webhook'), token),
       templateMessage:
         "Use this Snippet as is on an Active Events automation policy, and a copy with STATUS = \"resolved\" on a Cleared Events policy. Set the policies' minimum severity to the same level as this integration's. Every value is a run-book variable, so the Snippet is the same for every event. A request with a missing field is rejected with the reason, which appears in the action's output.",
+    },
+    site24x7_webhook: {
+      endpoint: 'site24x7',
+      // Site24x7 posts a fixed body (incident parameters); there is no template to paste.
+      message:
+        'In Site24x7, open Admin → Third-Party Integrations → Add → Webhooks and use this URL with method POST. Turn on "Post as JSON" and "Send Incident Parameters", and turn on Trouble and Critical alerts. Each monitor status change opens or closes an event; a body without incident parameters is rejected with the reason',
     },
     cubeapm_webhook: {
       endpoint: 'cubeapm',
@@ -2449,6 +2470,12 @@ const IntegrationDynamicFormModal = ({
         </Box>
 
         {config.headerAuth && <Box sx={{ mb: ds.space[4] }}>{renderHeaderAuth(integrationName, response.value, 'new-webhook-header-auth')}</Box>}
+
+        {config.secureHint && (
+          <Box sx={{ mb: ds.space[4] }}>
+            <Callout tone='info' message={config.secureHint} data-testid='new-webhook-secure-hint' />
+          </Box>
+        )}
 
         {template && (
           <>

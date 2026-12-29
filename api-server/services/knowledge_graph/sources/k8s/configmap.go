@@ -52,6 +52,12 @@ func (s *K8sSource) fetchK8sConfigMapsFromRelay(ctx context.Context, req *core.S
 				"version":        "v1",
 				"resource_type":  "configmaps",
 				"all_namespaces": true,
+				// The graph records key names, never values (see
+				// createK8sConfigMapNode), and values are most of a
+				// ConfigMap's size: on the dev cluster this cuts the reply
+				// from 6.2 MB to 0.24 MB. Agents without the option send the
+				// values, which are discarded here as before.
+				"omit_data_values": true,
 			},
 		},
 	}

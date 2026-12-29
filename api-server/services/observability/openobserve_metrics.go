@@ -170,16 +170,15 @@ func (s *OpenObserveMetricSource) FetchMetricsQuery(ctx *security.RequestContext
 			form.Add("step", strconv.Itoa(rangeStep))
 		}
 
-		authHeader := openObserveAuthHeader(cfg.Username, cfg.Password)
+		opts, err := openObserveOptions(cfg, "application/x-www-form-urlencoded", 30*time.Second,
+			common.HttpWithBody(io.NopCloser(bytes.NewReader([]byte(form.Encode())))))
+		if err != nil {
+			errorMsg := err.Error()
+			results.Results = append(results.Results, QueryResult{QueryKey: queryKey, Error: &errorMsg})
+			continue
+		}
 
-		resp, err := common.HttpPost(endpoint,
-			common.HttpWithHeaders(map[string]string{
-				"Authorization": authHeader,
-				"Content-Type":  "application/x-www-form-urlencoded",
-			}),
-			common.HttpWithBody(io.NopCloser(bytes.NewReader([]byte(form.Encode())))),
-			common.HttpWithTimeout(30*time.Second),
-		)
+		resp, err := common.HttpPost(endpoint, opts...)
 
 		if err != nil {
 			errorMsg := err.Error()
@@ -294,14 +293,12 @@ func (s *OpenObserveMetricSource) FetchMetricList(ctx *security.RequestContext, 
 	endpoint := fmt.Sprintf("%s/api/%s/prometheus/api/v1/label/__name__/values", cfg.URL, cfg.OrgID) +
 		openObserveMetricMetadataQuery(req.StartTime, req.EndTime, nil, time.Now())
 
-	authHeader := openObserveAuthHeader(cfg.Username, cfg.Password)
+	opts, err := openObserveOptions(cfg, "", 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
 
-	resp, err := common.HttpGet(endpoint,
-		common.HttpWithHeaders(map[string]string{
-			"Authorization": authHeader,
-		}),
-		common.HttpWithTimeout(15*time.Second),
-	)
+	resp, err := common.HttpGet(endpoint, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -427,14 +424,12 @@ func openObserveMetricSearch(cfg integrations.OpenObserveConfig, sql string, sta
 
 	endpoint := fmt.Sprintf("%s/api/%s/_search?type=metrics", cfg.URL, cfg.OrgID)
 
-	resp, err := common.HttpPost(endpoint,
-		common.HttpWithHeaders(map[string]string{
-			"Authorization": openObserveAuthHeader(cfg.Username, cfg.Password),
-			"Content-Type":  "application/json",
-		}),
-		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))),
-		common.HttpWithTimeout(timeout),
-	)
+	opts, err := openObserveOptions(cfg, "application/json", timeout,
+		common.HttpWithBody(io.NopCloser(bytes.NewReader(payloadBytes))))
+	if err != nil {
+		return nil, err
+	}
+	resp, err := common.HttpPost(endpoint, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("OpenObserve metric search failed: %w", err)
 	}
@@ -486,7 +481,7 @@ func (s *OpenObserveMetricSource) FetchMetricsLabels(ctx *security.RequestContex
 			return nil, fmt.Errorf("invalid or unsafe metric name: %q", req.MetricName)
 		}
 
-		fields, err := fetchOpenObserveStreamFields(cfg.URL, cfg.OrgID, cfg.Username, cfg.Password, req.MetricName, "metrics")
+		fields, err := fetchOpenObserveStreamFields(cfg, req.MetricName, "metrics")
 		if err != nil {
 			// A metric with no stream has no labels — that is an empty picker, not a
 			// failure worth an error toast. Confirmed against a live instance: the
@@ -519,14 +514,12 @@ func (s *OpenObserveMetricSource) FetchMetricsLabels(ctx *security.RequestContex
 	endpoint := fmt.Sprintf("%s/api/%s/prometheus/api/v1/labels", cfg.URL, cfg.OrgID) +
 		openObserveMetricMetadataQuery(req.StartTime, req.EndTime, nil, time.Now())
 
-	authHeader := openObserveAuthHeader(cfg.Username, cfg.Password)
+	opts, err := openObserveOptions(cfg, "", 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
 
-	resp, err := common.HttpGet(endpoint,
-		common.HttpWithHeaders(map[string]string{
-			"Authorization": authHeader,
-		}),
-		common.HttpWithTimeout(15*time.Second),
-	)
+	resp, err := common.HttpGet(endpoint, opts...)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"nudgebee/services/event"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/security"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -47,12 +49,71 @@ const (
 
 func init() {
 	core.RegisterIntegration(SplunkO11y{})
+	// Through the proxy agent only the api.<realm> host is reached; SignalFlow
+	// (stream.<realm>, a server-sent event stream) is refused.
+	core.RegisterForagerAuthType(IntegrationSplunkO11y, core.ForagerAuthEntry{
+		BaseURL: func(values map[string]string) (string, error) {
+			realm := strings.TrimSpace(values[SplunkO11yConfigRealm])
+			if err := checkSplunkO11yRealm(realm); err != nil {
+				return "", err
+			}
+			return SplunkO11yConnConfig{Realm: realm}.apiBase(), nil
+		},
+		BaseURLKeys: []string{SplunkO11yConfigRealm},
+		AuthTypes: map[string]core.ForagerAuth{
+			"": {Type: "custom_header", Header: SplunkO11yTokenHeader, TokenKey: SplunkO11yConfigAccessToken},
+		},
+		// What the direct-mode validation checks, so the same token passes.
+		Probe: &core.ForagerProbe{Path: SplunkO11yValidatePath},
+	})
 }
+
+// ErrSplunkO11ySignalFlowViaForager refuses a SignalFlow (metric) query
+// through the proxy agent: it streams from a second host, stream.<realm>.
+var ErrSplunkO11ySignalFlowViaForager = errors.New("splunk observability cloud metric queries (SignalFlow) are not available through the proxy agent yet")
 
 // SplunkO11yConnConfig holds the resolved credentials for Splunk Observability Cloud API calls.
 type SplunkO11yConnConfig struct {
 	Realm       string
 	AccessToken string
+
+	// ViaForager records connection_mode=vm_agent: the api.<realm> host is
+	// reached through the account's proxy agent, which applies the token.
+	// Transport is that path; without one the config refuses to connect.
+	ViaForager bool
+	Transport  http.RoundTripper
+}
+
+// apiClient is the client of every api.<realm> call: the proxy agent's
+// transport, or a direct client.
+func (c SplunkO11yConnConfig) apiClient() (*http.Client, error) {
+	if !c.ViaForager {
+		return newSplunkO11yHTTPClient(), nil
+	}
+	if c.Transport == nil {
+		return nil, ErrForagerTransportMissing
+	}
+	return &http.Client{Transport: c.Transport, Timeout: SplunkO11yTimeout}, nil
+}
+
+// setToken adds the access token to req. Through the proxy agent no token is
+// added: the agent applies its own.
+func (c SplunkO11yConnConfig) setToken(req *http.Request) {
+	if !c.ViaForager {
+		req.Header.Set(SplunkO11yTokenHeader, c.AccessToken)
+	}
+}
+
+// splunkO11yRealm is the shape of a realm name ("us1", "eu0", "jp0"). The
+// realm is put into the API host name, so anything else — "x@internal.corp:8443#"
+// parses to host internal.corp:8443 — would send the access token elsewhere.
+var splunkO11yRealm = regexp.MustCompile(`^[A-Za-z0-9]+$`)
+
+func checkSplunkO11yRealm(realm string) error {
+	if !splunkO11yRealm.MatchString(realm) {
+		return fmt.Errorf("splunk observability: realm %q is not a realm name (letters and digits only, e.g. us1)", realm)
+	}
+	return nil
 }
 
 // apiBase returns the API base URL for the given realm.
@@ -109,6 +170,7 @@ func (m SplunkO11y) ConfigSchema() core.IntegrationSchema {
 				Priority:    72,
 				IsTestable:  true,
 			},
+			ConnectionModeKey: connectionModeProperty("Splunk Observability Cloud"),
 			// core.DefaultLogProvider: {
 			// 	Type:        core.ToolSchemaTypeBoolean,
 			// 	Description: "Make Splunk Observability Cloud the default Log Provider",
@@ -148,11 +210,19 @@ func (m SplunkO11y) ValidateConfig(securityContext *security.SecurityContext, in
 	if realm == "" {
 		return []error{fmt.Errorf("splunk observability: realm must not be empty")}
 	}
+	if err := checkSplunkO11yRealm(strings.TrimSpace(realm)); err != nil {
+		return []error{err}
+	}
 	if accessToken == "" {
 		return []error{fmt.Errorf("splunk observability: access_token must not be empty")}
 	}
 
-	cfg := SplunkO11yConnConfig{Realm: realm, AccessToken: accessToken}
+	cfg := SplunkO11yConnConfig{Realm: realm, AccessToken: accessToken, ViaForager: IsViaForager(integrationConfig)}
+	if cfg.ViaForager {
+		// Through the proxy agent the save path's agent-side probe checks the
+		// token; this process must not dial Splunk.
+		return nil
+	}
 	if err := validateSplunkO11yConnection(cfg); err != nil {
 		return []error{fmt.Errorf("splunk observability config validation failed: %w", err)}
 	}
@@ -161,6 +231,10 @@ func (m SplunkO11y) ValidateConfig(securityContext *security.SecurityContext, in
 
 // validateSplunkO11yConnection tests the connection to Splunk Observability Cloud.
 func validateSplunkO11yConnection(cfg SplunkO11yConnConfig) error {
+	if cfg.ViaForager {
+		// The proxy agent runs this check (the save path's agent-side probe).
+		return ErrForagerTransportMissing
+	}
 	client := newSplunkO11yHTTPClient()
 	reqURL := cfg.apiBase() + SplunkO11yValidatePath
 
@@ -168,7 +242,7 @@ func validateSplunkO11yConnection(cfg SplunkO11yConnConfig) error {
 	if err != nil {
 		return fmt.Errorf("failed to create validation request: %w", err)
 	}
-	req.Header.Set(SplunkO11yTokenHeader, cfg.AccessToken)
+	cfg.setToken(req)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := client.Do(req)
@@ -227,7 +301,14 @@ func GetSplunkO11yConfigs(sc *security.RequestContext, accountId string) (Splunk
 		return SplunkO11yConnConfig{}, fmt.Errorf("splunk O11y access_token not configured for account: %s", accountId)
 	}
 
-	return SplunkO11yConnConfig{Realm: realm, AccessToken: accessToken}, nil
+	cfg := SplunkO11yConnConfig{Realm: realm, AccessToken: accessToken, ViaForager: IsViaForager(splunkIntegrations[0].Configs)}
+	if cfg.ViaForager {
+		var err error
+		if cfg.Transport, err = ForagerTransportFor("splunk_observability_platform", splunkIntegrations[0].Id, splunkIntegrations[0].Configs, accountId, cfg.apiBase()); err != nil {
+			return SplunkO11yConnConfig{}, err
+		}
+	}
+	return cfg, nil
 }
 
 // --- Log Observer API ---
@@ -270,14 +351,17 @@ func ExecuteO11yLogSearch(cfg SplunkO11yConnConfig, query string, startMs, endMs
 		return nil, fmt.Errorf("failed to marshal log search request: %w", err)
 	}
 
-	client := newSplunkO11yHTTPClient()
+	client, err := cfg.apiClient()
+	if err != nil {
+		return nil, err
+	}
 	reqURL := cfg.apiBase() + SplunkO11yLogSearchPath
 
 	req, err := http.NewRequest(http.MethodPost, reqURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create log search request: %w", err)
 	}
-	req.Header.Set(SplunkO11yTokenHeader, cfg.AccessToken)
+	cfg.setToken(req)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := client.Do(req)
@@ -357,6 +441,9 @@ const (
 // startMs/stopMs are Unix milliseconds passed as URL query params (not in the JSON body).
 // The SignalFlowStop is non-empty when the points are partial (see its constants).
 func ExecuteSignalFlow(cfg SplunkO11yConnConfig, program string, startMs, endMs, resolutionMs int64) ([]SignalFlowDataPoint, SignalFlowStop, error) {
+	if cfg.ViaForager {
+		return nil, "", ErrSplunkO11ySignalFlowViaForager
+	}
 	bodyBytes, err := json.Marshal(SignalFlowRequest{ProgramText: program})
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to marshal SignalFlow request: %w", err)
@@ -533,7 +620,10 @@ func ExecuteO11yTraceQuery(cfg SplunkO11yConnConfig, query string, startMs, endM
 		limit = 100
 	}
 
-	client := newSplunkO11yHTTPClient()
+	client, err := cfg.apiClient()
+	if err != nil {
+		return nil, err
+	}
 	params := url.Values{}
 	params.Set("startMs", fmt.Sprintf("%d", startMs))
 	params.Set("endMs", fmt.Sprintf("%d", endMs))
@@ -547,7 +637,7 @@ func ExecuteO11yTraceQuery(cfg SplunkO11yConnConfig, query string, startMs, endM
 	if err != nil {
 		return nil, fmt.Errorf("failed to create trace query request: %w", err)
 	}
-	req.Header.Set(SplunkO11yTokenHeader, cfg.AccessToken)
+	cfg.setToken(req)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := client.Do(req)
@@ -591,7 +681,10 @@ func FetchO11yMetricList(cfg SplunkO11yConnConfig, query string, limit int) ([]s
 	if limit <= 0 {
 		limit = 200
 	}
-	client := newSplunkO11yHTTPClient()
+	client, err := cfg.apiClient()
+	if err != nil {
+		return nil, err
+	}
 	params := url.Values{}
 	if query != "" {
 		params.Set("query", query)
@@ -603,7 +696,7 @@ func FetchO11yMetricList(cfg SplunkO11yConnConfig, query string, limit int) ([]s
 	if err != nil {
 		return nil, fmt.Errorf("failed to create metric list request: %w", err)
 	}
-	req.Header.Set(SplunkO11yTokenHeader, cfg.AccessToken)
+	cfg.setToken(req)
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -642,7 +735,10 @@ func FetchO11yDimensions(cfg SplunkO11yConnConfig, query string, limit int) ([]m
 	if limit <= 0 {
 		limit = 100
 	}
-	client := newSplunkO11yHTTPClient()
+	client, err := cfg.apiClient()
+	if err != nil {
+		return nil, err
+	}
 	params := url.Values{}
 	if query != "" {
 		params.Set("query", query)
@@ -654,7 +750,7 @@ func FetchO11yDimensions(cfg SplunkO11yConnConfig, query string, limit int) ([]m
 	if err != nil {
 		return nil, fmt.Errorf("failed to create dimension request: %w", err)
 	}
-	req.Header.Set(SplunkO11yTokenHeader, cfg.AccessToken)
+	cfg.setToken(req)
 
 	resp, err := client.Do(req)
 	if err != nil {

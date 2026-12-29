@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"nudgebee/collector/cloud/providers"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -277,10 +278,14 @@ func buildSimpleCondition(config providers.AlarmCreationConfig) (*monitoringpb.A
 	}
 
 	// Build filter for metric - MUST include resource.type for GCP
-	filter := fmt.Sprintf(`resource.type="%s" AND metric.type="%s"`, resourceType, metricType)
+	filter := fmt.Sprintf(`resource.type="%s" AND metric.type="%s"`, escapeLogFilterValue(resourceType), escapeLogFilterValue(metricType))
 	if len(config.Dimensions) > 0 {
 		for _, dim := range config.Dimensions {
-			filter += fmt.Sprintf(` AND resource.labels.%s="%s"`, dim.Name, dim.Value)
+			// The label name is written bare, so it must be a plain label key.
+			if !gcpLabelKeyRe.MatchString(dim.Name) {
+				return nil, fmt.Errorf("invalid dimension name %q", dim.Name)
+			}
+			filter += fmt.Sprintf(` AND resource.labels.%s="%s"`, dim.Name, escapeLogFilterValue(dim.Value))
 		}
 	}
 
@@ -342,8 +347,11 @@ func metricLabelClause(key, value string) string {
 	if isAllDigits(value) {
 		return fmt.Sprintf(`metric.labels.%s%s%s`, key, op, value)
 	}
-	return fmt.Sprintf(`metric.labels.%s%s"%s"`, key, op, value)
+	return fmt.Sprintf(`metric.labels.%s%s"%s"`, key, op, escapeLogFilterValue(value))
 }
+
+// gcpLabelKeyRe matches a Cloud Monitoring label key.
+var gcpLabelKeyRe = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 func isAllDigits(s string) bool {
 	if s == "" {

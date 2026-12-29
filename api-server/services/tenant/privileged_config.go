@@ -24,12 +24,23 @@ import "strings"
 // authorization, entitlement, or authentication, add it here in the same change.
 
 // privilegedTenantAttributes are tenant_attrs keys that only a tenant admin (or
-// super admin) may write, whatever custom grants the caller holds.
+// super admin) may write or delete, whatever custom grants the caller holds.
+// Delete counts: removing a key changes what its reader decides, e.g. the SAML
+// fallback below.
 //
 //	entitlement_bypass — read by entitlement/service.go:375, where value "true"
 //	  switches off entitlement metering for the whole tenant. A billing control.
+//	allowed_domains    — decides which tenant a new OAuth or SAML sign-in joins
+//	  (app [...nextauth].ts signIn, lib/tenantLookup.ts) and, on-prem, whether
+//	  that email may sign in at all (ee/auth/onPremPolicy.ts).
+//	auth_default_role  — the role that sign-in gets (nextauth signIn,
+//	  ee/samlUserAdapter.ts), and the role SAML role sync applies on every login
+//	  when no group mapping matches. Deleted, SAML falls back to the
+//	  AUTH_DEFAULT_ROLE env role, which may be higher.
 var privilegedTenantAttributes = map[string]bool{
 	"entitlement_bypass": true,
+	"allowed_domains":    true,
+	"auth_default_role":  true,
 }
 
 // privilegedFeatureFlags are feature ids that only a tenant admin (or super

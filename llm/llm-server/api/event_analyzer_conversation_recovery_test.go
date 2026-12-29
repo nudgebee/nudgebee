@@ -1,14 +1,21 @@
 package api
 
 import (
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"nudgebee/llm/agents/core"
-	"nudgebee/llm/events"
+	"errors"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
+
+	"nudgebee/llm/agents/core"
+	"nudgebee/llm/events"
+	"nudgebee/llm/security"
+
+	"github.com/google/uuid"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestShouldRecoverStageFromConversation(t *testing.T) {
@@ -102,7 +109,7 @@ func TestLatestAgentGenerationResponseIgnoresFollowupReplies(t *testing.T) {
 		},
 	}
 
-	got, found := latestAgentGenerationResponse(messages, agentName)
+	got, found := responseOf(latestAgentGenerationMessage(messages, agentName))
 	assert.True(t, found)
 	assert.Equal(t, rca, got)
 }
@@ -117,7 +124,7 @@ func TestLatestAgentGenerationResponseSkipsUnfinishedAndForeignMessages(t *testi
 		{AgentName: &agentName, MessageType: string(core.MessageTypeFollowup), Response: "yes", Status: core.ConversationStatusCompleted},
 	}
 
-	got, found := latestAgentGenerationResponse(messages, agentName)
+	got, found := responseOf(latestAgentGenerationMessage(messages, agentName))
 	assert.False(t, found)
 	assert.Empty(t, got)
 }
@@ -146,7 +153,7 @@ func TestLatestAgentGenerationResponseDoesNotReusePreviousGeneration(t *testing.
 				{AgentName: &agentName, MessageType: string(core.MessageTypeGeneration), Status: tt.status, Response: tt.response},
 				{AgentName: &agentName, MessageType: string(core.MessageTypeFollowup), Status: core.ConversationStatusCompleted, Response: "yes"},
 			}
-			got, found := latestAgentGenerationResponse(messages, agentName)
+			got, found := responseOf(latestAgentGenerationMessage(messages, agentName))
 			assert.False(t, found, "the newest generation must be usable before its stage can be recovered")
 			assert.Empty(t, got)
 		})
@@ -165,7 +172,7 @@ func TestLatestAgentGenerationResponsePreservesCompletedFindingsAfterApproval(t 
 				{AgentName: &agentName, MessageType: string(core.MessageTypeFollowup), Status: core.ConversationStatusCompleted, Response: approval},
 				{AgentName: &otherAgent, MessageType: string(core.MessageTypeGeneration), Status: core.ConversationStatusWaiting, Response: "unrelated stage"},
 			}
-			got, found := latestAgentGenerationResponse(messages, agentName)
+			got, found := responseOf(latestAgentGenerationMessage(messages, agentName))
 			require.True(t, found)
 			assert.Equal(t, want, got, "preserve the generation text verbatim; approval wording is irrelevant")
 		})
@@ -180,7 +187,7 @@ func TestMessagesForEventIgnoresEarlierFirings(t *testing.T) {
 	previous, current := "ab70097a-f890-47de-875b-f57663939b8b", "11271ebc-6867-41fc-afdf-33b9434134f9"
 	gen := func(agent, message, response string) core.ConversationMessage {
 		return core.ConversationMessage{AgentName: &agent, MessageType: string(core.MessageTypeGeneration),
-			Message: message, Response: response, Status: core.ConversationStatusCompleted}
+			MentionsEvent: strings.Contains(message, current), Response: response, Status: core.ConversationStatusCompleted}
 	}
 	earlier := []core.ConversationMessage{
 		gen(summaryAgent, "Get the details of Event with id - "+previous, "old summary"),
@@ -190,7 +197,7 @@ func TestMessagesForEventIgnoresEarlierFirings(t *testing.T) {
 
 	t.Run("new firing with no run yet recovers nothing", func(t *testing.T) {
 		for _, agent := range []string{summaryAgent, debugAgent, synth} {
-			got, found := latestAgentGenerationResponse(messagesForEvent(earlier, current), agent)
+			got, found := responseOf(latestAgentGenerationMessage(messagesForEvent(earlier, current), agent))
 			assert.False(t, found, agent)
 			assert.Empty(t, got, agent)
 		}
@@ -203,12 +210,12 @@ func TestMessagesForEventIgnoresEarlierFirings(t *testing.T) {
 		)
 		scoped := messagesForEvent(messages, current)
 
-		got, found := latestAgentGenerationResponse(scoped, debugAgent)
+		got, found := responseOf(latestAgentGenerationMessage(scoped, debugAgent))
 		assert.True(t, found)
 		assert.Equal(t, "new RCA", got)
 
 		// Synthesis has not run for this firing; the older report must not stand in.
-		_, found = latestAgentGenerationResponse(scoped, synth)
+		_, found = responseOf(latestAgentGenerationMessage(scoped, synth))
 		assert.False(t, found)
 	})
 
@@ -236,4 +243,87 @@ func TestAutomaticStageRecoveryIsScopedToEvent(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 1, unscoped)
+}
+
+// responseOf is the answer latestAgentGenerationMessage accepted.
+func responseOf(msg core.ConversationMessage, ok bool) (string, bool) {
+	return msg.Response, ok
+}
+
+// stageDao serves message headers and single-message reads from memory, recording which messages were read.
+type stageDao struct {
+	core.IConversationDao
+	headers   []core.ConversationMessage
+	full      map[uuid.UUID]core.ConversationMessage
+	headerErr error
+	readErr   error
+	read      []string
+}
+
+func (d *stageDao) ListConversationMessageHeaders(string, string) ([]core.ConversationMessage, error) {
+	return d.headers, d.headerErr
+}
+
+func (d *stageDao) GetConversationMessage(id, _, _ string) (core.ConversationMessage, error) {
+	d.read = append(d.read, id)
+	if d.readErr != nil {
+		return core.ConversationMessage{}, d.readErr
+	}
+	return d.full[uuid.MustParse(id)], nil
+}
+
+// latestStageMessage picks the same message the old full-history scan did, from headers alone, and reads only it.
+func TestLatestStageMessage_ReadsOnlyTheChosenMessage(t *testing.T) {
+	agent, other := "k8s_orchestrator", "events"
+	ctx := security.NewRequestContextForSuperAdmin()
+	msg := func(agentName, messageType string, status core.ConversationStatus, response string, mentions bool) core.ConversationMessage {
+		return core.ConversationMessage{ID: uuid.New(), AgentName: &agentName, MessageType: messageType, Status: status, Response: response, MentionsEvent: mentions}
+	}
+	older := msg(agent, string(core.MessageTypeGeneration), core.ConversationStatusCompleted, "older answer", true)
+	latest := msg(agent, string(core.MessageTypeGeneration), core.ConversationStatusCompleted, "latest answer", false)
+	followup := msg(agent, string(core.MessageTypeFollowup), core.ConversationStatusCompleted, "yes", false)
+	foreign := msg(other, string(core.MessageTypeGeneration), core.ConversationStatusCompleted, "not mine", false)
+	dao := func(full ...core.ConversationMessage) *stageDao {
+		d := &stageDao{full: map[uuid.UUID]core.ConversationMessage{}}
+		for _, m := range full {
+			h := m
+			h.Response = "" // headers carry no text
+			d.headers = append(d.headers, h)
+			d.full[m.ID] = m
+		}
+		return d
+	}
+
+	t.Run("newest generation of the agent wins; followups and other agents are skipped", func(t *testing.T) {
+		d := dao(older, latest, followup, foreign)
+		got, ok := latestStageMessage(ctx, d, "acc", "conv", agent, "event-1", events.EventRun{})
+		require.True(t, ok)
+		assert.Equal(t, "latest answer", got.Response)
+		assert.Equal(t, []string{latest.ID.String()}, d.read, "only the chosen message is read")
+	})
+
+	t.Run("an unfinished newest generation is not replaced by an older answer", func(t *testing.T) {
+		running := msg(agent, string(core.MessageTypeGeneration), core.ConversationStatusInProgress, "", false)
+		_, ok := latestStageMessage(ctx, dao(older, running), "acc", "conv", agent, "event-1", events.EventRun{})
+		assert.False(t, ok)
+	})
+
+	t.Run("no message quoting the event: nothing is read", func(t *testing.T) {
+		quiet := msg(agent, string(core.MessageTypeGeneration), core.ConversationStatusCompleted, "answer", false)
+		d := dao(quiet)
+		_, ok := latestStageMessage(ctx, d, "acc", "conv", agent, "event-1", events.EventRun{})
+		assert.False(t, ok)
+		assert.Empty(t, d.read)
+	})
+
+	t.Run("read errors recover nothing", func(t *testing.T) {
+		d := dao(older)
+		d.headerErr = errors.New("db down")
+		_, ok := latestStageMessage(ctx, d, "acc", "conv", agent, "event-1", events.EventRun{})
+		assert.False(t, ok)
+		d = dao(older)
+		d.readErr = errors.New("db down")
+		_, ok = latestStageMessage(ctx, d, "acc", "conv", agent, "event-1", events.EventRun{})
+		assert.False(t, ok)
+	})
 }

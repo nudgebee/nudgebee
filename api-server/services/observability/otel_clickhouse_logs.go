@@ -57,6 +57,10 @@ var otelClickhouseLogLabelMapping = func() map[string]string {
 	return m
 }()
 
+// EmptyResultIsAuthoritative says yes: the agent's bundled collector ships every pod's
+// output to this table, so a query that matched nothing found no such lines.
+func (s *OtelClickhouseLogSource) EmptyResultIsAuthoritative() bool { return true }
+
 func (s *OtelClickhouseLogSource) ProviderRef() providerRef {
 	return providerRef{Provider: "otel_clickhouse", Source: "agent"}
 }

@@ -13,9 +13,21 @@ const pad2 = (n) => String(n).padStart(2, '0');
 export function parseDateValue(value) {
   if (value instanceof Date) return value;
   if (typeof value === 'string') {
-    const timezoneRegex = /([Zz]|[+-]\d{2}:?\d{2})$/;
-    const v = timezoneRegex.test(value) ? value : value + 'Z';
-    return new Date(v);
+    // A date alone ("2026-11-18") already reads as UTC midnight; a Z after it would make it invalid.
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return new Date(value);
+    // A date-time with no zone is UTC. It, and one with a zone as Postgres and Go write it ("…06:00:00+00", "… +0530",
+    // "… UTC"), is rewritten to the only form the spec guarantees: "T", at most milliseconds, then "Z" or "±hh:mm".
+    // Chrome reads the looser shapes too; Safari rejects "2026-11-18 06:00:00Z", "…+00" and nanoseconds.
+    const iso = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)(\.\d+)?(?:\s*(?:[Zz]|UTC|GMT|([+-]\d{2}):?(\d{2})?))?$/.exec(value);
+    if (iso) {
+      const [, day, clock, fraction, offsetHours, offsetMinutes] = iso;
+      const zone = offsetHours ? `${offsetHours}:${offsetMinutes ?? '00'}` : 'Z';
+      return new Date(`${day}T${clock}${fraction ? fraction.slice(0, 4) : ''}${zone}`);
+    }
+    // Any other shape that names its zone after a clock time ("Wed, 18 Nov 2026 06:00:00 GMT") is left to the native
+    // parser. The clock comes first: the "-2026" that ends "18-Nov-2026" is a year, not a −20:26 offset.
+    const timezoneRegex = /\d:\d{2}(?::\d{2})?(?:\.\d+)?\s*(?:[Zz]|[+-]\d{2}(?::?\d{2})?|UTC|GMT)$/;
+    return new Date(timezoneRegex.test(value) ? value : value + 'Z');
   }
   if (typeof value === 'number') {
     // Anything > ~1e15 is almost certainly nanoseconds (ms-since-epoch is ~1.7e12 in 2025).

@@ -1629,8 +1629,8 @@ func TestNewRelicLog_QueryLogs_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -1674,8 +1674,8 @@ func TestNewRelicTrace_QueryTraces_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -1719,8 +1719,8 @@ func TestNewRelicMetric_FetchMetrics_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -1767,8 +1767,8 @@ func TestNewRelicLogSource_QueryLogs_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -1807,12 +1807,12 @@ func TestNewRelicLogSource_QueryLogs_EmptyResults(t *testing.T) {
 	defer patches.Reset()
 
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return "fake-api-key", "123456", "us", nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: "fake-api-key", AccountID: "123456", Region: "us"}, nil
 		})
 
 	patches.ApplyFunc(integrations.ExecuteNRQL,
-		func(apiKey, nrAccountId, region, nrqlQuery string) ([]map[string]any, error) {
+		func(cfg integrations.NewRelicConfig, nrqlQuery string) ([]map[string]any, error) {
 			return []map[string]any{}, nil
 		})
 
@@ -1847,8 +1847,8 @@ func TestNewRelicLogSource_QueryLogs_WithORFilters(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -1898,8 +1898,8 @@ func TestNewRelicLogSource_QueryLabels_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -1937,8 +1937,8 @@ func TestNewRelicLogSource_QueryLabelValues_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -1970,8 +1970,8 @@ func TestNewRelicLogSource_QueryLogs_ConfigError(t *testing.T) {
 	defer patches.Reset()
 
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return "", "", "", errors.New("integration not configured")
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: "", AccountID: "", Region: ""}, errors.New("integration not configured")
 		})
 
 	ctx := mockRequestContext()
@@ -1995,12 +1995,12 @@ func TestNewRelicLogSource_QueryLogs_NRQLError(t *testing.T) {
 	defer patches.Reset()
 
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return "fake-api-key", "123456", "us", nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: "fake-api-key", AccountID: "123456", Region: "us"}, nil
 		})
 
 	patches.ApplyFunc(integrations.ExecuteNRQL,
-		func(apiKey, nrAccountId, region, nrqlQuery string) ([]map[string]any, error) {
+		func(cfg integrations.NewRelicConfig, nrqlQuery string) ([]map[string]any, error) {
 			return nil, errors.New("NRQL syntax error")
 		})
 
@@ -2039,8 +2039,8 @@ func TestNewRelicTraceSource_QueryTraces_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -2092,8 +2092,8 @@ func TestNewRelicTraceSource_CountTraces_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -2128,8 +2128,8 @@ func TestNewRelicTraceSource_GetLabelValues_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -2169,8 +2169,8 @@ func TestNewRelicTraceSource_QueryGroupedTraces_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -2216,8 +2216,8 @@ func TestNewRelicMetricSource_FetchMetricsQuery_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -2264,8 +2264,8 @@ func TestNewRelicMetricSource_FetchMetricList_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -2303,8 +2303,8 @@ func TestNewRelicMetricSource_FetchMetricLabelValues_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -2346,8 +2346,8 @@ func TestNewRelicMetricSource_FetchMetricsLabels_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -2393,8 +2393,8 @@ func TestNewRelicLogGroup_QueryLogGroup_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -2439,8 +2439,8 @@ func TestNewRelicLogGroup_QueryLogGroup_WithNamespaceFilter_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -2478,8 +2478,8 @@ func TestNewRelicLogGroup_QueryLogGroup_WithWorkloadFilter_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	ctx := mockRequestContext()
@@ -2507,8 +2507,8 @@ func TestNewRelicLogGroup_QueryLogGroup_ConfigError(t *testing.T) {
 	defer patches.Reset()
 
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return "", "", "", errors.New("integration not configured")
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: "", AccountID: "", Region: ""}, errors.New("integration not configured")
 		})
 
 	ctx := mockRequestContext()
@@ -2533,12 +2533,12 @@ func TestNewRelicLogGroup_QueryLogGroup_NRQLError(t *testing.T) {
 	defer patches.Reset()
 
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return "fake-api-key", "123456", "us", nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: "fake-api-key", AccountID: "123456", Region: "us"}, nil
 		})
 
 	patches.ApplyFunc(integrations.ExecuteNRQL,
-		func(apiKey, nrAccountId, region, nrqlQuery string) ([]map[string]any, error) {
+		func(cfg integrations.NewRelicConfig, nrqlQuery string) ([]map[string]any, error) {
 			return nil, errors.New("NRQL syntax error")
 		})
 
@@ -2564,12 +2564,12 @@ func TestNewRelicLogGroup_QueryLogGroup_EmptyResults(t *testing.T) {
 	defer patches.Reset()
 
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return "fake-api-key", "123456", "us", nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: "fake-api-key", AccountID: "123456", Region: "us"}, nil
 		})
 
 	patches.ApplyFunc(integrations.ExecuteNRQL,
-		func(apiKey, nrAccountId, region, nrqlQuery string) ([]map[string]any, error) {
+		func(cfg integrations.NewRelicConfig, nrqlQuery string) ([]map[string]any, error) {
 			return []map[string]any{}, nil
 		})
 
@@ -3527,8 +3527,8 @@ func TestFetchMetricUtilisation_NewRelic_NodeMetrics_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	// Mock GetLogsMetricsTracesProvider to return newrelic
@@ -3607,8 +3607,8 @@ func TestFetchMetricUtilisation_NewRelic_WorkloadMetrics_E2E(t *testing.T) {
 
 	// Mock GetNewRelicConfigs to return env values
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	// Mock GetLogsMetricsTracesProvider to return newrelic
@@ -3682,8 +3682,8 @@ func TestFetchMetricUtilisation_NewRelic_AllWorkloadKinds_E2E(t *testing.T) {
 	defer patches.Reset()
 
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	patches.ApplyFunc(GetLogsMetricsTracesProvider,
@@ -3758,8 +3758,8 @@ func TestFetchMetricUtilisation_NewRelic_PVCMetrics_E2E(t *testing.T) {
 	defer patches.Reset()
 
 	patches.ApplyFunc(integrations.GetNewRelicConfigs,
-		func(ctx *security.RequestContext, accountId string) (string, string, string, error) {
-			return apiKey, accountID, region, nil
+		func(ctx *security.RequestContext, accountId string) (integrations.NewRelicConfig, error) {
+			return integrations.NewRelicConfig{APIKey: apiKey, AccountID: accountID, Region: region}, nil
 		})
 
 	patches.ApplyFunc(GetLogsMetricsTracesProvider,

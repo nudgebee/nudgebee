@@ -10,6 +10,7 @@ let capturedOptions: any = null;
 let sessionState: { data: any; status: string } = { data: null, status: 'unauthenticated' };
 
 jest.mock('next-auth/react', () => ({
+  SessionContext: jest.requireActual('react').createContext(undefined),
   useSession: (options: any) => {
     capturedOptions = options;
     // Mirror next-auth: under `required`, an unauthenticated session is
@@ -62,7 +63,7 @@ describe('resolveUnauthenticatedSession — one empty session read must not sign
   it('recovers in place when the retry finds the session still there', async () => {
     mockFetch.mockResolvedValue(sessionResponse(LIVE_SESSION));
 
-    await expect(resolveUnauthenticatedSession()).resolves.toBe('reload');
+    await expect(resolveUnauthenticatedSession()).resolves.toBe('recover');
     expect(window.sessionStorage.getItem(SESSION_RECOVERY_FLAG)).toBe('1');
   });
 
@@ -74,7 +75,7 @@ describe('resolveUnauthenticatedSession — one empty session read must not sign
     expect(window.sessionStorage.getItem(SESSION_RECOVERY_FLAG)).toBeNull();
   });
 
-  it('does not spend a second recovery reload in the same tab', async () => {
+  it('does not spend a second recovery before a session is back', async () => {
     window.sessionStorage.setItem(SESSION_RECOVERY_FLAG, '1');
 
     await expect(resolveUnauthenticatedSession()).resolves.toBe('signin');
@@ -93,8 +94,8 @@ describe('resolveUnauthenticatedSession — one empty session read must not sign
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  // Must be 'signin', not 'reload': with no storage we can't record that the
-  // recovery reload was spent, so reloading would loop forever.
+  // Must be 'signin', not 'recover': with no storage we can't record that the
+  // recovery was spent, so its fallback reload would loop forever.
   it('signs the user out when the recovery flag cannot be persisted', async () => {
     mockFetch.mockResolvedValue(sessionResponse(LIVE_SESSION));
     jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
@@ -116,7 +117,7 @@ describe('resolveUnauthenticatedSession — a read that never reached the server
     const result = resolveUnauthenticatedSession();
     await jest.runAllTimersAsync();
 
-    await expect(result).resolves.toBe('reload');
+    await expect(result).resolves.toBe('recover');
     expect(mockFetch).toHaveBeenCalledTimes(3);
   });
 
@@ -129,7 +130,7 @@ describe('resolveUnauthenticatedSession — a read that never reached the server
     const result = resolveUnauthenticatedSession();
     await jest.runAllTimersAsync();
 
-    await expect(result).resolves.toBe('reload');
+    await expect(result).resolves.toBe('recover');
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
@@ -171,7 +172,7 @@ describe('resolveUnauthenticatedSession — a read that never reached the server
     onLine.mockReturnValue(true);
     window.dispatchEvent(new Event('online'));
 
-    await expect(result).resolves.toBe('reload');
+    await expect(result).resolves.toBe('recover');
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 });

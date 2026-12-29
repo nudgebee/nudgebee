@@ -285,7 +285,7 @@ func getConnection() *rabbitmq.Conn {
 		return rbmqConn
 	}
 	rbmqConn1, err := rabbitmq.NewConn(
-		fmt.Sprintf("amqp://%s:%s@%s:%d", config.Config.RabbitMqUsername, config.Config.RabbitMqPassword, config.Config.RabbitMqHost, config.Config.RabbitMqPort),
+		rbmqURL(),
 		rabbitmq.WithConnectionOptionsLogging,
 		rabbitmq.WithConnectionOptionsBaseReconnectInterval(reconnectTimeDelay),
 		// Bounded so an unreachable broker can't hold rbmqConnMux (or the library's
@@ -300,6 +300,10 @@ func getConnection() *rabbitmq.Conn {
 	slog.Info("rbmq: RabbitMQ connection established successfully")
 
 	return rbmqConn
+}
+
+func rbmqURL() string {
+	return fmt.Sprintf("amqp://%s:%s@%s:%d", config.Config.RabbitMqUsername, config.Config.RabbitMqPassword, config.Config.RabbitMqHost, config.Config.RabbitMqPort)
 }
 
 // isRabbitMQConnectionError checks if the given error is a common RabbitMQ connection or channel error.
@@ -415,6 +419,10 @@ func MqHealthCheck(ctx context.Context) MqHealthInfo {
 
 type mqConsumeOptions struct {
 	QueueDurable bool
+	// Set by mqConsumeRetired.
+	passive bool
+	stop    <-chan struct{}
+	done    chan<- struct{}
 }
 
 type MqConsumeOption func(o *mqConsumeOptions)
@@ -429,6 +437,28 @@ type MqConsumeOption func(o *mqConsumeOptions)
 func MqConsumeWithDurableQueue() MqConsumeOption {
 	return func(o *mqConsumeOptions) {
 		o.QueueDurable = true
+	}
+}
+
+// mqConsumeRetired consumes a queue that must not be re-created: the queue is
+// declared passively, so a consumer whose queue was deleted keeps failing to
+// rebuild instead of declaring it again. Closing stop closes the consumer
+// (waiting for in-flight handlers) and ends the loop; done is closed once it
+// has ended.
+func mqConsumeRetired(stop <-chan struct{}, done chan<- struct{}) MqConsumeOption {
+	return func(o *mqConsumeOptions) {
+		o.passive = true
+		o.stop = stop
+		o.done = done
+	}
+}
+
+func isStopped(stop <-chan struct{}) bool {
+	select {
+	case <-stop:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -488,12 +518,32 @@ func MqConsume(exchangeName string, routingKey string, queue string, concurrency
 	if !config.RunsBackgroundJobs() {
 		slog.Info("rbmq: consumer not started on this pod (SERVER_ROLE=api); the worker deployment drains this queue",
 			"queue", queue, "exchange", exchangeName)
+		if consumeOpts.done != nil {
+			close(consumeOpts.done)
+		}
 		return nil
+	}
+
+	stop := consumeOpts.stop
+	consumerKey := queue
+	// The consumer this call is running, for stop to close. Not looked up by
+	// queue name: a later call for the same queue registers under the same key.
+	var liveMu sync.Mutex
+	var live *managedConsumer
+	if stop != nil {
+		go func() {
+			<-stop
+			liveMu.Lock()
+			c := live
+			liveMu.Unlock()
+			if c != nil {
+				c.close()
+			}
+		}()
 	}
 
 	go func() {
 		var currentConsumer *managedConsumer
-		consumerKey := queue
 
 		// Ensure consumer is closed and removed from map when this goroutine exits
 		defer func() {
@@ -507,16 +557,26 @@ func MqConsume(exchangeName string, routingKey string, queue string, concurrency
 				currentConsumer.close()
 			}
 			slog.Info("rbmq: consumer goroutine shut down", "queue", queue, "exchange", exchangeName)
+			if consumeOpts.done != nil {
+				close(consumeOpts.done)
+			}
 		}()
 
 		// Loop indefinitely to manage consumer lifecycle
 		for attempt := 0; ; attempt++ {
+			if isStopped(stop) {
+				return
+			}
 			if attempt > 0 {
 				delay := consumerReconnectDelay(attempt)
 				if shouldLogConsumerRetry(attempt) {
 					slog.Info("rbmq: delaying consumer reconnect attempt", "queue", queue, "delay", delay, "attempt", attempt+1)
 				}
-				time.Sleep(delay)
+				select {
+				case <-time.After(delay):
+				case <-stop: // nil when not retired: blocks forever, so only the timer fires
+					return
+				}
 			}
 
 			conn := getConnection()
@@ -540,6 +600,9 @@ func MqConsume(exchangeName string, routingKey string, queue string, concurrency
 			if consumeOpts.QueueDurable {
 				consumerOptions = append(consumerOptions, rabbitmq.WithConsumerOptionsQueueDurable)
 			}
+			if consumeOpts.passive {
+				consumerOptions = append(consumerOptions, rabbitmq.WithConsumerOptionsQueuePassive)
+			}
 
 			built, err := rabbitmq.NewConsumer(conn, queue, consumerOptions...)
 			if err != nil {
@@ -551,7 +614,15 @@ func MqConsume(exchangeName string, routingKey string, queue string, concurrency
 			rbmqConsumersMux.Lock()
 			rbmqConsumers[consumerKey] = currentConsumer
 			rbmqConsumersMux.Unlock()
+			liveMu.Lock()
+			live = currentConsumer
+			liveMu.Unlock()
 			slog.Info("rbmq: consumer created and started", "queue", queue, "exchange", exchangeName, "concurrency", concurrency)
+			// Stop may have fired between the check above and registering it. Don't
+			// Run a closed consumer; the deferred cleanup unregisters and closes it.
+			if isStopped(stop) {
+				return
+			}
 
 			runErr := func() (runPanicErr error) {
 				defer func() {
@@ -600,7 +671,24 @@ type mqPublishOptions struct {
 	BackgroundRetry    bool
 	PersistentDelivery bool
 	Mandatory          bool
-	Ctx                context.Context
+	// Set by mqPublishWithShardRedirect.
+	shardRedirect bool
+	Ctx           context.Context
+}
+
+// mqShardRedirectKeySuffix marks a cached publisher whose returned messages are
+// redirected to their legacy queue (handleShardReturn). Encoded in the cache key
+// so a publisher rebuilt by the background-retry path gets the handler too.
+const mqShardRedirectKeySuffix = ":shard-redirect"
+
+// mqPublishWithShardRedirect publishes mandatory without waiting for the
+// return: if the broker can't route the message (its shard queue was deleted),
+// handleShardReturn republishes it to the legacy queue. No added latency, unlike
+// MqPublishWithMandatory.
+func mqPublishWithShardRedirect() MqPublishOption {
+	return func(o *mqPublishOptions) {
+		o.shardRedirect = true
+	}
 }
 
 type MqPublishOption func(o *mqPublishOptions)
@@ -740,7 +828,9 @@ func getOrCreatePublisher(exchangeName, exchangeType, publisherKey string, confi
 	if pubErr != nil {
 		return nil, fmt.Errorf("rbmq: error creating publisher: %w", pubErr)
 	}
-	if confirmMode {
+	if strings.HasSuffix(publisherKey, mqShardRedirectKeySuffix) {
+		newP.NotifyReturn(handleShardReturn)
+	} else if confirmMode {
 		// Returns are delivered per connection, so the handler records every
 		// returned message id and each publish picks its own out of the
 		// registry.
@@ -908,6 +998,9 @@ func MqPublish(exchangeName string, routingKey string, message any, opts ...MqPu
 	if options.PersistentDelivery {
 		publishOptsList = append(publishOptsList, rabbitmq.WithPublishOptionsPersistentDelivery)
 	}
+	if options.shardRedirect {
+		publishOptsList = append(publishOptsList, rabbitmq.WithPublishOptionsMandatory)
+	}
 
 	// The caller's context bounds the confirm wait on a mandatory publish; every
 	// other path ignores it, so publishing is never aborted just because the
@@ -923,6 +1016,8 @@ func MqPublish(exchangeName string, routingKey string, message any, opts ...MqPu
 		// gets its own cache entry rather than being shared with publishers
 		// that never asked for confirms.
 		publisherKey += ":confirm"
+	} else if options.shardRedirect {
+		publisherKey += mqShardRedirectKeySuffix
 	}
 
 	// Fire-and-forget: one sync attempt, then hand off to background worker on failure.

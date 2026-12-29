@@ -1024,7 +1024,7 @@ func (a *OrchestratorAgent) createSessionContext(request NBAgentRequest) (*sessi
 	eventID := strings.Trim(request.EventId, `"'`)
 
 	// Extract recommendation metadata from QueryConfig (similar to EventID)
-	var recommendationID, accountID, workflowID string
+	var recommendationID, accountID, workflowID, bee, beeDisplayName, beeRunID string
 	if request.QueryConfig != nil {
 		if recID, ok := request.QueryConfig["recommendation_id"].(string); ok {
 			recommendationID = strings.Trim(recID, `"'`)
@@ -1035,6 +1035,9 @@ func (a *OrchestratorAgent) createSessionContext(request NBAgentRequest) (*sessi
 		if wfID, ok := request.QueryConfig["workflow_id"].(string); ok {
 			workflowID = strings.Trim(wfID, `"'`)
 		}
+		bee, _ = request.QueryConfig["bee"].(string)
+		beeDisplayName, _ = request.QueryConfig["bee_display_name"].(string)
+		beeRunID, _ = request.QueryConfig["bee_run_id"].(string)
 	}
 
 	a.logger.Log(common.EventStepStart, "Creating SessionContext with EventID and RecommendationID", map[string]any{
@@ -1088,6 +1091,9 @@ func (a *OrchestratorAgent) createSessionContext(request NBAgentRequest) (*sessi
 		EventID:          eventID,
 		RecommendationID: recommendationID,
 		WorkflowID:       workflowID,
+		Bee:              bee,
+		BeeDisplayName:   beeDisplayName,
+		BeeRunID:         beeRunID,
 		AccountID:        accountID,
 		BuildConfig:      buildConfig,
 		Mode:             request.EffectiveMode(),
@@ -2331,6 +2337,44 @@ func (a *OrchestratorAgent) createPullRequest(ctx context.Context, sessionCtx *s
 	return prInfo, nil
 }
 
+// buildBeePRLink returns the markdown line naming the Worker Bee whose run asked
+// for the PR, linking to that run on the bee's page (/bees/<bee>#activity/<run id>),
+// or "" when any required input is missing. A missing display name falls back to
+// the bee's name.
+func buildBeePRLink(baseURL, bee, displayName, runID string) string {
+	if baseURL == "" || bee == "" || runID == "" {
+		return ""
+	}
+	displayName = beeNameForMarkdown(displayName)
+	if displayName == "" {
+		displayName = beeNameForMarkdown(bee)
+	}
+	runURL := fmt.Sprintf("%s/bees/%s#activity/%s",
+		strings.TrimSuffix(baseURL, "/"), url.PathEscape(bee), url.PathEscape(runID))
+	return fmt.Sprintf("\n🐝 Opened by **%s** — [the run that asked](%s)\n", displayName, runURL)
+}
+
+// maxBeeNameRunes caps the name on the PR line; a bee's display name is a short label.
+const maxBeeNameRunes = 80
+
+// beeNameForMarkdown makes a display name safe inside the bold text of one markdown line: it is one
+// line (whitespace collapsed, so no heading or list can start), at most maxBeeNameRunes long, with the
+// characters escaped that would end the bold text, start a link, code, emphasis or HTML, and with each
+// "@" kept from mentioning a user or team.
+func beeNameForMarkdown(name string) string {
+	name = strings.Join(strings.Fields(name), " ")
+	if r := []rune(name); len(r) > maxBeeNameRunes {
+		name = string(r[:maxBeeNameRunes]) + "…"
+	}
+	return markdownEscaper.Replace(name)
+}
+
+// markdownEscaper escapes the characters beeNameForMarkdown keeps from acting as markdown.
+var markdownEscaper = strings.NewReplacer(
+	`\`, `\\`, `*`, `\*`, `[`, `\[`, `]`, `\]`, "`", "\\`", `_`, `\_`, `~`, `\~`, `#`, `\#`,
+	`<`, `&lt;`, `>`, `&gt;`, `@`, "@\u200b",
+)
+
 // generateNudgeBeePRDescription adds NudgeBee branding and event links to PR description
 // buildWorkflowPRLink returns the markdown "View Workflow" branding section that
 // links a raised PR back to the workflow execution that produced it, or "" when any
@@ -2399,8 +2443,16 @@ func (a *OrchestratorAgent) generateNudgeBeePRDescription(ctx context.Context, o
 		})
 	}
 
-	// Add workflow link (for PRs raised by a workflow execution)
-	if workflowLink := buildWorkflowPRLink(a.config.NudgeBee.BaseURL, sessionCtx.WorkflowID, sessionCtx.AccountID); workflowLink != "" {
+	// Add the bee that asked (for PRs a Worker Bee's run asked for), else the workflow link
+	// (for PRs raised by a workflow execution): a bee's workflow is its internal automation.
+	if beeLink := buildBeePRLink(a.config.NudgeBee.BaseURL, sessionCtx.Bee, sessionCtx.BeeDisplayName, sessionCtx.BeeRunID); beeLink != "" {
+		branding += beeLink
+
+		a.logger.Log(common.EventStepComplete, "Added bee link to PR", map[string]any{
+			"bee":        sessionCtx.Bee,
+			"bee_run_id": sessionCtx.BeeRunID,
+		})
+	} else if workflowLink := buildWorkflowPRLink(a.config.NudgeBee.BaseURL, sessionCtx.WorkflowID, sessionCtx.AccountID); workflowLink != "" {
 		branding += workflowLink
 
 		a.logger.Log(common.EventStepComplete, "Added workflow link to PR", map[string]any{

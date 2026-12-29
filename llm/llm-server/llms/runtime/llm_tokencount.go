@@ -196,6 +196,9 @@ func GetLlmMaxTokenLength(model string) int {
 		return 8_192
 
 	// Google Gemini / Gemma
+	case strings.Contains(n, "gemini-4"):
+		return 1_048_576 // every Gemini 4 model: 1M window shared by input, thinking and output
+
 	case strings.Contains(n, "gemini-3-pro"):
 		return 2_000_000 // Gemini 3 Pro → 2M tokens
 
@@ -280,7 +283,7 @@ func GetLlmDefaultThinkingLevel(model string) string {
 		return ""
 	case strings.Contains(n, "gemini-3") && strings.Contains(n, "pro") && !strings.Contains(n, "3.1"):
 		return "low"
-	case strings.Contains(n, "gemini-3"):
+	case strings.Contains(n, "gemini-3"), strings.Contains(n, "gemini-4"):
 		return "medium"
 	}
 	return ""
@@ -316,6 +319,11 @@ func GetLlmMinCacheTokens(model string) int {
 	n := normalizeModel(model)
 
 	switch {
+	// Gemini 4 has no explicit caching: "Explicit caching ... is not supported ... for
+	// Gemini 4 models", and cachedContents.create returns 400. Implicit caching still
+	// applies on Google's side, so 0 here only stops us creating cache objects.
+	case strings.Contains(n, "gemini-4"):
+		return 0
 	// Gemini 2.5 Pro requires 4,096 tokens minimum
 	case strings.Contains(n, "gemini-2.5-pro") || strings.Contains(n, "gemini-2-5-pro"):
 		return 4_096

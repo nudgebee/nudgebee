@@ -880,7 +880,7 @@ func (s *FreshdeskService) AddComment(ctx *gin.Context, config models.TicketConf
 	if t.Comment != "" {
 		commentBody = t.Comment
 	} else {
-		commentBody = fmt.Sprintf("Found %s again at %s\n\nDescription:\n%s", t.Title, time.Now().Format("02 Jan 2006 15:04:05"), t.Description)
+		commentBody = fmt.Sprintf("Found %s again at %s\n\nDescription:\n%s", t.Title, foundAgainAt(time.Now()), t.Description)
 	}
 	// Freshdesk note bodies are HTML. RCA text routinely contains <, >, & (k8s
 	// resources like <namespace>/pod, shell operators, comparisons), so escape

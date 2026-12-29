@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"nudgebee/services/integrations"
 	"nudgebee/services/query"
 
 	"github.com/stretchr/testify/assert"
@@ -29,7 +30,7 @@ func swFilterTestRows(t *testing.T, pods []string, namespaces map[string]string)
 	resetSWPodNamespaceCache()
 	orig := solarWindsDoGET
 	var filter string
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		if path == swTestEntitiesP {
 			var entities []map[string]any
 			for pod, ns := range namespaces {
@@ -219,13 +220,13 @@ func TestBuildSWBinaryClause_WildcardInContainsValueIsNotExact(t *testing.T) {
 func TestQuerySWPodNamespacesFor_AmbiguousNameIsUnknown(t *testing.T) {
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
-	solarWindsDoGET = func(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 		return []byte(`{"entities":[
 			{"name":"redis-0","attributes":{"namespaceName":"a"}},
 			{"name":"redis-0","attributes":{"namespaceName":"b"}},
 			{"name":"web-0","attributes":{"namespaceName":"a"}}]}`), http.StatusOK, nil
 	}
-	got, err := querySWPodNamespacesFor("token", swTestBaseURL, []string{"redis-0", "web-0"})
+	got, err := querySWPodNamespacesFor(integrations.SolarWindsAuth{Token: "token"}, swTestBaseURL, []string{"redis-0", "web-0"})
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"web-0": "a"}, got)
 }

@@ -67,6 +67,7 @@ import {
   type TableRow,
   type TableSortKey,
 } from './spendModel';
+import { localDay } from '@utils/localTime';
 
 const ENV_CHIPS: { value: Environment; label: string }[] = [
   { value: 'prod', label: 'Production' },
@@ -594,7 +595,7 @@ const sinceDay = (m: SpendAnomalyMarker) => (m.startDate ? formatDataThrough(m.s
 
 // " on 27 Oct: moved to the new cluster"
 const expectedDetail = (m: SpendAnomalyMarker) =>
-  `${m.acceptedAt ? ` on ${formatDataThrough(m.acceptedAt.slice(0, 10))}` : ''}${m.acceptReason ? `: ${m.acceptReason}` : ''}`;
+  `${m.acceptedAt ? ` on ${formatDataThrough(localDay(m.acceptedAt))}` : ''}${m.acceptReason ? `: ${m.acceptReason}` : ''}`;
 
 const markerTip = (m: SpendAnomalyMarker) => {
   if (m.marker === 'expected') return `Marked expected${expectedDetail(m)}`;

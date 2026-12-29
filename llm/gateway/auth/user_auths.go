@@ -83,7 +83,7 @@ func (v *userAuthsValidator) Validate(raw string) (Identity, bool) {
 	}
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return Identity{}, false // unknown/expired/revoked token
+			return Identity{}, false // unknown/expired/revoked token, or its owner is not active
 		}
 		slog.Error("auth: user_auths lookup failed", "error", err)
 		return Identity{}, false
@@ -106,6 +106,7 @@ func isUndefinedTable(err error) bool {
 // tokenLookupQuery reads a key with its own and its owner's rules; withAccess adds the suspend switch.
 // uuid columns cast to text so they scan into strings; "user" is a reserved word.
 // kind excludes platform keys: an app-API credential must not authenticate LLM traffic.
+// The owner's account must be active, as the app requires of its API keys (app/src/lib/apiToken.ts).
 // Key rows follow the key (matched by key and owner, not tenant: a key's tenant_id follows its
 // owner's current tenant). User rows and the access switch belong to the tenant that set them.
 func tokenLookupQuery(withAccess bool) string {
@@ -121,6 +122,7 @@ func tokenLookupQuery(withAccess bool) string {
 		       upol.providers AS user_providers, upol.models AS user_models, upol.endpoints AS user_endpoints,
 		       ` + accessCols + `
 		FROM user_auths ua
+		JOIN users u ON u.id = ua."user" AND u.status = 'active'
 		LEFT JOIN LATERAL (
 			SELECT array_agg(p.value) FILTER (WHERE p.dimension = 'provider') AS providers,
 			       array_agg(p.value) FILTER (WHERE p.dimension = 'model') AS models,

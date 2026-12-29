@@ -28,3 +28,18 @@ func TestBuildArgoCDFlagsFromConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestArgoCDLoginPasswordAuth(t *testing.T) {
+	values := []db.WorkspaceConfigValue{{Name: "auth_method", Value: "password"}, {Name: "insecure", Value: "false"}, {Name: "password_key_in_secret", Value: "ARGO_PW"}}
+	assert.Equal(t, "", buildArgoCDFlagsFromConfig(values))
+	login, err := argoCDLogin(values)
+	assert.NoError(t, err)
+	assert.Equal(t, `argocd login "$ARGOCD_SERVER" --username "$ARGOCD_USERNAME" --password "$ARGO_PW"  > /dev/null && `, login)
+
+	login, err = argoCDLogin(nil)
+	assert.NoError(t, err)
+	assert.Empty(t, login, "token auth needs no login")
+
+	_, err = argoCDLogin([]db.WorkspaceConfigValue{{Name: "auth_method", Value: "password"}, {Name: "server_key_in_secret", Value: "$(id)"}})
+	assert.Error(t, err)
+}

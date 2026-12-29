@@ -37,6 +37,8 @@ const (
 const (
 	FoldSourceRun  = "run"
 	FoldSourceChat = "chat"
+	// FoldSourceVote is a person's thumbs-down on an investigation, with what they wrote.
+	FoldSourceVote = "vote"
 )
 
 const (
@@ -58,8 +60,11 @@ type PlaybookFold struct {
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`
 	Source string `json:"source"`
-	// SourceId is the investigation's message for a run, the person's message for a chat follow-up.
-	SourceId       string `json:"source_id"`
+	// SourceId is the investigation's message for a run, the person's message for a chat follow-up, and
+	// "vote:<feedback id>:<updated unix>" for a vote (a changed vote is a new source).
+	SourceId string `json:"source_id"`
+	// About is the investigation's message a vote is about.
+	About          string `json:"about,omitempty"`
 	ConversationId string `json:"conversation_id,omitempty"`
 	// Key is the playbook's key: the alert's aggregation key, trimmed and lower-cased.
 	Key      string `json:"key"`

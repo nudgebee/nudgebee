@@ -16,6 +16,7 @@ import { ds } from 'src/utils/colors';
 import { CopyIconBlue } from '@assets';
 import SafeIcon from '@shared/icons/SafeIcon';
 import AccountEnvToggle, { DEFAULT_ACCOUNT_ENV } from '@shared/forms/AccountEnvToggle';
+import { parseDateValue } from '@shared/format/Datetime';
 
 const STATUS_COLORS = {
   active: ds.green[400],
@@ -513,7 +514,7 @@ const AddAwsOrgModal = ({ open, onClose }) => {
                       </Chip>
                     </Box>
                     <Box sx={{ fontSize: ds.text.caption, color: ds.gray[400] }}>
-                      {account.created_at ? new Date(account.created_at).toLocaleString() : '-'}
+                      {account.created_at ? parseDateValue(account.created_at).toLocaleString() : '-'}
                     </Box>
                   </Box>
                 ))}

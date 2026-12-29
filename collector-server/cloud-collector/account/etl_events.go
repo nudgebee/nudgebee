@@ -687,6 +687,11 @@ func insertNewEvents(ctx *security.RequestContext, dbms *common.DatabaseManager,
 		return nil
 	}
 
+	if n := markLateFirstSightingsRecordOnly(eventsToProcess, time.Now()); n > 0 {
+		ctx.GetLogger().Info("storing alarm firings that began long before they were first read as record-only",
+			"component", funcName, "count", n, "minAge", lateFirstSightingAge.String())
+	}
+
 	eventsToStoreInDB := make([]map[string]any, 0, len(eventsToProcess))
 	currentTimeForBatch := time.Now().UTC().Format(time.RFC3339) // Consistent created_at for the batch
 
@@ -718,6 +723,45 @@ func insertNewEvents(ctx *security.RequestContext, dbms *common.DatabaseManager,
 
 	ctx.GetLogger().Info("insertNewEvents: successfully called InvestigateEvent", "component", funcName, "eventCount", len(eventsToStoreInDB))
 	return nil
+}
+
+// lateFirstSightingAge is how long an alarm can have been on before its first
+// read for that read to be treated as old news rather than a new alert. It
+// matches the longest gap the alarm history backfill reads across
+// (clearedFiringMaxLookback), so a firing that began during a collector
+// outage it covers is still acted on.
+const lateFirstSightingAge = 24 * time.Hour
+
+// markLateFirstSightingsRecordOnly marks record-only every firing in events
+// that is still on (OngoingScope set) and began more than
+// lateFirstSightingAge before now, and returns how many it marked. events
+// must hold only firings with no stored row.
+//
+// Such a firing is not a new alert: the alarm has been on for days or years
+// and is being stored now only because nothing held its row, such as a newly
+// connected account or region, or a row that retention deleted while the alarm
+// was still breaching. Investigating and notifying it as new is what made
+// alarms stuck since 2019 arrive as fresh P1/P2 incidents. It is stored and
+// triaged, but not investigated, notified or sent to workflows. A firing that
+// begins after this read is a new row and is acted on as usual.
+func markLateFirstSightingsRecordOnly(events []providers.Event, now time.Time) int {
+	marked := 0
+	for i := range events {
+		e := &events[i]
+		if e.OngoingScope == "" || e.EventStatus != providers.EventStatusFiring || e.Date.IsZero() ||
+			now.Sub(e.Date) <= lateFirstSightingAge {
+			continue
+		}
+		// Copied, not written in place: events of one batch can share a map.
+		labels := make(map[string]string, len(e.Labels)+1)
+		for k, v := range e.Labels {
+			labels[k] = v
+		}
+		labels[providers.RecordOnlyLabel] = "true"
+		e.Labels = labels
+		marked++
+	}
+	return marked
 }
 
 // resolveExistingEvents updates existing FIRING events to RESOLVED and records

@@ -27,7 +27,7 @@ describe('ApiTokens — How to use', () => {
   it('describes direct bearer use against the gateway in the gateway variant', () => {
     const text = openHelp({ variant: 'gateway', gatewayBaseUrl: 'https://gw.example.com', defaultKind: 'gateway' });
     expect(text).toContain('curl https://gw.example.com/anthropic/v1/messages');
-    expect(text).toContain('Authorization: Bearer YOUR_API_TOKEN');
+    expect(text).toContain('Authorization: Bearer <YOUR_NB_API_TOKEN>');
     ['/anthropic', '/openai', '/genai', '/v1'].forEach((p) => expect(text).toContain(`https://gw.example.com${p}`));
     expect(text).not.toContain('/api/graphql');
     expect(text).not.toContain('/api/auth/token');

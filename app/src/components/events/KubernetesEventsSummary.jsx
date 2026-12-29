@@ -90,6 +90,7 @@ export default function KubernetesEventsSummary({ accountId }) {
           account_id: accountId,
           start_date: dateRange.startDate,
           end_date: dateRange.endDate,
+          active_in_range: true,
         },
         ['tenant_id', 'account_id'],
         [
@@ -137,6 +138,7 @@ export default function KubernetesEventsSummary({ accountId }) {
           account_id: accountId,
           start_date: dateRange.startDate,
           end_date: dateRange.endDate,
+          active_in_range: true,
           priority: 'HIGH',
         },
         ['tenant_id', 'account_id', 'aggregation_key'],
@@ -193,6 +195,7 @@ export default function KubernetesEventsSummary({ accountId }) {
           account_id: accountId,
           start_date: dateRange.startDate,
           end_date: dateRange.endDate,
+          active_in_range: true,
           aggregation_key: [],
         },
         ['tenant_id', 'account_id', 'subject_owner', 'subject_namespace'],
@@ -255,6 +258,7 @@ export default function KubernetesEventsSummary({ accountId }) {
         account_id: accountId,
         start_date: dateRange.startDate,
         end_date: dateRange.endDate,
+        active_in_range: true,
       })
       .then((response) => {
         let tableData =
@@ -295,6 +299,7 @@ export default function KubernetesEventsSummary({ accountId }) {
           account_id: accountId,
           start_date: dateRange.startDate,
           end_date: dateRange.endDate,
+          active_in_range: true,
           subject_type: 'node',
         },
         ['tenant_id', 'account_id', 'subject_name'],
@@ -352,6 +357,7 @@ export default function KubernetesEventsSummary({ accountId }) {
           account_id: accountId,
           start_date: dateRange.startDate,
           end_date: dateRange.endDate,
+          active_in_range: true,
           aggregation_key: ['HighErrorCriticalLogs', 'ApplicationAPIFailures'],
           finding_type: 'issue',
         },
@@ -416,6 +422,7 @@ export default function KubernetesEventsSummary({ accountId }) {
         aggregation_key: ['HighErrorCriticalLogs', 'ApplicationAPIFailures'],
         start_date: dateRange.startDate,
         end_date: dateRange.endDate,
+        active_in_range: true,
         finding_type: 'issue',
         onlyData: true,
       })

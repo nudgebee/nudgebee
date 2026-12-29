@@ -1,6 +1,7 @@
 import { queryGraphQL, gqlStringify, unwrapGraphQL } from '@lib/HttpService';
 import { isAccessDenied } from '@lib/accessDenied';
 import { eventLabelsClause, eventSearchClause } from '@lib/eventSearch';
+import { activeInRangeClause } from '@lib/eventRange';
 
 import { getStartOfDay, getEndOfDay, getStartOfMonth, getEndOfMonth, getYesterday, formatDateTime } from '@lib/datetime';
 import { getBudgetExpectedMonthlyExpense } from '@lib/budget';
@@ -716,6 +717,32 @@ query AiRemediationGet($accountId: String!, $eventId: String) {
 }
 `;
 
+// Learned alert playbooks (#44035): an account's list, one playbook (by an event of its alert or by its key), and a
+// person's change to one finding, data-guide note or check.
+export const AI_LIST_ALERT_PLAYBOOKS = `
+query AiListAlertPlaybooks($accountId: String!) {
+  ai_list_alert_playbooks(account_id: $accountId) {
+    data
+  }
+}
+`;
+
+export const AI_GET_ALERT_PLAYBOOK = `
+query AiGetAlertPlaybook($accountId: String!, $eventId: String, $key: String) {
+  ai_get_alert_playbook(account_id: $accountId, event_id: $eventId, key: $key) {
+    data
+  }
+}
+`;
+
+export const AI_UPDATE_ALERT_PLAYBOOK_ITEM = `
+mutation AiUpdateAlertPlaybookItem($accountId: String!, $eventId: String, $key: String, $part: String, $itemId: String!, $op: String!, $text: String, $verify: String, $reason: String, $version: Int!) {
+  ai_update_alert_playbook_item(account_id: $accountId, event_id: $eventId, key: $key, part: $part, item_id: $itemId, op: $op, text: $text, verify: $verify, reason: $reason, version: $version) {
+    data
+  }
+}
+`;
+
 // Asks the assistant for a plan in the background (remediation loop, #40734): `plan` when there is none,
 // `recheck` when the plan is out of date, `replan` with the person's reasons and note. Queued; returns at once.
 export const AI_GENERATE_REMEDIATION_PLAN = `
@@ -968,8 +995,13 @@ function buildEventFilterParams(query: any) {
   const endDate = query.end_date || query.endDate || getEndOfMonth(new Date());
   const startDate = query.start_date || query.startDate || getStartOfMonth(new Date());
 
-  and.push({ created_at: { _gte: startDate.toISOString() } });
-  and.push({ created_at: { _lte: endDate.toISOString() } });
+  if (query.active_in_range) {
+    // Also alerts that started before the range and are still firing (activeInRangeClause).
+    and.push(activeInRangeClause(startDate, endDate));
+  } else {
+    and.push({ created_at: { _gte: startDate.toISOString() } });
+    and.push({ created_at: { _lte: endDate.toISOString() } });
+  }
   filterParams['_and'] = and;
   if (query.timeFilter === false) {
     delete filterParams['_and'];
@@ -1981,6 +2013,9 @@ query list_k8_issues_count {
       status?: string;
       start_date?: Date;
       end_date?: Date;
+      // Also keep alerts that started before the range and are still firing (activeInRangeClause).
+      // For lists of what was going on and their counts; never for firings per period.
+      active_in_range?: boolean;
       resource_ids?: string[];
       onlyGroupingCount?: boolean;
       fingerprint?: string;
@@ -1992,6 +2027,13 @@ query list_k8_issues_count {
       search?: string;
       // Label / resource-tag filter text ("application-name=Citrix"), see eventLabelsClause.
       labelFilter?: string;
+      // The alerts of one incident (Triage Inbox incident row, expanded).
+      incident_id?: string;
+      // Triage Inbox grouped view: drop rows filed under another alert's group.
+      // 'fold' when incident rows are folded too (an incident row is never dropped).
+      hide_grouped_children?: 'fold' | 'group';
+      // The row's priority, not the newest event's: an incident row ranks by its lead alert.
+      priority_by_row?: boolean;
     } = {
       account_id: 'demo',
       onlyGroupingCount: false,
@@ -2122,6 +2164,9 @@ query list_k8_issues_count {
       if (query['resource_ids']?.length) {
         filterParams['resource_id'] = { _in: query['resource_ids'] };
       }
+      if (query['incident_id']) {
+        filterParams['incident_id'] = { _eq: query['incident_id'] };
+      }
       if (query['fingerprint'] && Array.isArray(query['fingerprint']) && query['fingerprint'].length) {
         filterParams['fingerprint'] = { _in: query['fingerprint'] };
       } else if (query['fingerprint'] && !Array.isArray(query['fingerprint'])) {
@@ -2141,10 +2186,14 @@ query list_k8_issues_count {
       if (query['nb_priority']) {
         // "P0,P1" (the urgent band) matches either rank; a single rank matches exactly.
         const ranks = splitRanks(query['nb_priority']);
-        havingParams['latest_computed_priority'] = ranks.length > 1 ? { _in: ranks } : { _eq: query['nb_priority'] };
+        havingParams[query['priority_by_row'] ? 'row_priority' : 'latest_computed_priority'] =
+          ranks.length > 1 ? { _in: ranks } : { _eq: query['nb_priority'] };
       }
       if (query['latest_priority']) {
         havingParams['latest_priority'] = { _eq: query['latest_priority'] };
+      }
+      if (query['hide_grouped_children']) {
+        havingParams[query['hide_grouped_children'] === 'fold' ? 'fold_hidden_child' : 'group_hidden_child'] = { _eq: false };
       }
       const havingCols = Object.keys(havingParams);
       if (query['nb_status']) {
@@ -2157,15 +2206,18 @@ query list_k8_issues_count {
       if (query.is_new_issue !== undefined) {
         filterParams['is_new_issue'] = { _eq: query.is_new_issue };
       }
-      const clauses = [eventSearchClause(query.search), eventLabelsClause(query.labelFilter)].filter(Boolean);
+      const endDate = query.end_date;
+      const startDate = query.start_date;
+      const clauses = [
+        eventSearchClause(query.search),
+        eventLabelsClause(query.labelFilter),
+        startDate && endDate && query.active_in_range ? activeInRangeClause(startDate, endDate) : null,
+      ].filter(Boolean);
       if (clauses.length) {
         filterParams['_and'] = clauses;
       }
 
-      const endDate = query.end_date;
-      const startDate = query.start_date;
-
-      if (startDate && endDate) {
+      if (startDate && endDate && !query.active_in_range) {
         filterParams['created_at'] = {
           _between: {
             _gte: startDate.toISOString(),
@@ -2241,6 +2293,47 @@ query k8s_event_groupings($limit:Int,$offset:Int){
       console.log('Your Error is', error);
       return error;
     }
+  },
+
+  // Label keys of the alerts in a window, with how many alerts carry each: the
+  // keys the label/tag filter offers. The backend reads one
+  // account or every accessible one, so a multi-account pick is one request per
+  // account, merged. Every alert in the window is read and the backend refuses
+  // windows over 31 days, so callers keep the window short.
+  async getEventLabelKeys(query: { account_id?: string[]; start_date: Date; end_date: Date }, limit = 500) {
+    const gql = `
+      query GetEventLabelKeys($request: EventFilterValuesRequest!) {
+        event_get_filter_values(request: $request) {
+          filters { values { value count } error }
+        }
+      }
+    `;
+    const accountIds: (string | null)[] = query.account_id?.length ? query.account_id : [null];
+    const responses = await Promise.all(
+      accountIds.map((accountId) =>
+        queryGraphQL(gql, 'GetEventLabelKeys', {
+          request: {
+            account_id: accountId,
+            filter_types: ['label_key'],
+            start_time: query.start_date.toISOString(),
+            end_time: query.end_date.toISOString(),
+            limit,
+          },
+        })
+      )
+    );
+    const counts = new Map<string, number>();
+    for (const response of responses) {
+      const filter = response?.data?.data?.event_get_filter_values?.filters?.[0];
+      const error = response?.data?.errors?.[0]?.message || filter?.error;
+      if (error) {
+        throw new Error(error);
+      }
+      for (const { value, count } of filter?.values ?? []) {
+        counts.set(value, (counts.get(value) ?? 0) + Number(count ?? 0));
+      }
+    }
+    return [...counts].map(([key, count]) => ({ key, count }));
   },
 
   // Values of one label over the alerts in view, most frequent first, with how many
@@ -3610,6 +3703,56 @@ query event_label_values($limit:Int){
     if (accountId === 'demo') return null;
     const response = await queryGraphQL(EVENTS_APPLY_REMEDIATION_RESOLVE, 'EventsApplyRemediationResolve', { accountId, eventId, runId });
     return unwrapGraphQL(response, 'Could not resolve the event.')?.events_apply_remediation_resolve;
+  },
+  async listAlertPlaybooks(accountId: string) {
+    if (!accountId || accountId === 'demo') return { playbooks: [], can_edit: false };
+    const response = await queryGraphQL(AI_LIST_ALERT_PLAYBOOKS, 'AiListAlertPlaybooks', { accountId });
+    return unwrapGraphQL(response, 'Could not read the playbooks.')?.ai_list_alert_playbooks?.data;
+  },
+  // ref: { eventId } (adds what that event changed) or { key }.
+  async getAlertPlaybook(accountId: string, ref: { eventId?: string; key?: string }) {
+    if (accountId === 'demo' || (!ref?.eventId && !ref?.key)) return null;
+    const response = await queryGraphQL(AI_GET_ALERT_PLAYBOOK, 'AiGetAlertPlaybook', { accountId, eventId: ref.eventId, key: ref.key });
+    return unwrapGraphQL(response, 'Could not read the playbook.')?.ai_get_alert_playbook?.data;
+  },
+  // part: 'findings' | 'data_guide' | 'checks' | 'fixes'; op: 'edit' (text, and verify for a finding), 'mark_wrong' (reason) or
+  // 'undo'. version is the playbook version the person read; the server refuses a change against a newer one.
+  async updateAlertPlaybookItem({
+    accountId,
+    eventId,
+    playbookKey,
+    part,
+    itemId,
+    op,
+    text,
+    verify,
+    reason,
+    version,
+  }: {
+    accountId: string;
+    eventId?: string;
+    playbookKey?: string;
+    part: 'findings' | 'data_guide' | 'checks';
+    itemId: string;
+    op: 'edit' | 'mark_wrong' | 'undo';
+    text?: string;
+    verify?: string;
+    reason?: string;
+    version: number;
+  }) {
+    const response = await queryGraphQL(AI_UPDATE_ALERT_PLAYBOOK_ITEM, 'AiUpdateAlertPlaybookItem', {
+      accountId,
+      eventId,
+      key: playbookKey,
+      part,
+      itemId,
+      op,
+      text,
+      verify,
+      reason,
+      version,
+    });
+    return unwrapGraphQL(response, 'Could not change the playbook.')?.ai_update_alert_playbook_item?.data;
   },
   async getRemediation(accountId: string, eventId: string) {
     if (accountId === 'demo') return null;

@@ -252,6 +252,17 @@ func TestComputeOperations(t *testing.T) {
 			},
 		},
 		{
+			// The Event Rules row of a detector authored from Nudgebee: muting it is
+			// what silences the detector's webhook firings.
+			name:   "authored Splunk detector: mute and edit",
+			target: resolved("splunk", func(r *RuleTarget) { r.Rule.ExternalRuleID = &extID }),
+			env:    testEnv(false, false, false),
+			check: func(t *testing.T, ops RuleOperations) {
+				assert.True(t, ops.Mute.Available)
+				assert.True(t, ops.EditDefinition.Available)
+			},
+		},
+		{
 			name:   "prometheus_user follows the ruler",
 			target: resolved("prometheus_user", nil),
 			env:    testEnv(false, false, false),
@@ -363,6 +374,8 @@ func TestMuteEventSources(t *testing.T) {
 	// Detector events carry the detector name as aggregation_key, as its rule does.
 	assert.Equal(t, []string{"splunk_observability_webhook"}, MuteEventSources("splunk_observability_webhook"))
 	assert.Nil(t, MuteEventSources("splunk_webhook"))
+	// A detector authored from Nudgebee fires through that same webhook.
+	assert.Equal(t, []string{"splunk_observability_webhook"}, MuteEventSources("splunk"))
 
 	// Callers get their own slice.
 	got := MuteEventSources("prometheus")

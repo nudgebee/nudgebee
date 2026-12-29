@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // The evidence types an automation can attach. This set is exactly what the
@@ -48,8 +49,20 @@ var evidenceSeverities = []string{"Info", "High", "Critical"}
 
 var evidenceFilenameUnsafe = regexp.MustCompile(`[^a-z0-9]+`)
 
+// MaxEvidenceGroupLength and MaxEvidenceVariantLength bound the grouping fields:
+// the group is a key, the variant a label on a switch.
+const (
+	MaxEvidenceGroupLength   = 200
+	MaxEvidenceVariantLength = 40
+)
+
 // AuthoredEvidence is one card written by an automation, as the
 // events.add_evidence task sends it.
+//
+// Group and Variant are optional. Cards an automation writes with the same Group
+// on one event are views of the same thing (an alert email as a summary and as
+// sent), and the page shows them as one card with a switch whose choices are the
+// Variants. A card without a Group renders on its own, as before.
 type AuthoredEvidence struct {
 	Type     string   `json:"type"`
 	Title    string   `json:"title"`
@@ -59,6 +72,8 @@ type AuthoredEvidence struct {
 	JsonData string   `json:"json_data"`
 	Headers  []string `json:"headers"`
 	Rows     string   `json:"rows"`
+	Group    string   `json:"group"`
+	Variant  string   `json:"variant"`
 }
 
 // BuildAuthoredEvidence turns the fields an automation author filled in into the
@@ -87,14 +102,40 @@ func BuildAuthoredEvidence(input AuthoredEvidence) (map[string]any, error) {
 		return nil, fmt.Errorf("event: severity must be one of: %s", strings.Join(evidenceSeverities, ", "))
 	}
 
+	group := strings.TrimSpace(input.Group)
+	variant := strings.TrimSpace(input.Variant)
+	if utf8.RuneCountInString(group) > MaxEvidenceGroupLength {
+		return nil, fmt.Errorf("event: group is %d characters, over the %d limit", utf8.RuneCountInString(group), MaxEvidenceGroupLength)
+	}
+	if utf8.RuneCountInString(variant) > MaxEvidenceVariantLength {
+		return nil, fmt.Errorf("event: variant is %d characters, over the %d limit", utf8.RuneCountInString(variant), MaxEvidenceVariantLength)
+	}
+	if variant != "" && group == "" {
+		return nil, fmt.Errorf("event: variant names a choice within a group, so it needs a group")
+	}
+
+	additionalInfo := map[string]any{
+		"actual_action_name": authoredEvidenceRenderer,
+		"title":              title,
+		"severity":           severity,
+	}
+	if group != "" {
+		additionalInfo["group"] = group
+		// The switch needs a label for every choice; the card's title is the
+		// natural one when the author named none, shortened to a label's length.
+		if variant == "" {
+			variant = title
+			if runes := []rune(variant); len(runes) > MaxEvidenceVariantLength {
+				variant = strings.TrimSpace(string(runes[:MaxEvidenceVariantLength-1])) + "…"
+			}
+		}
+		additionalInfo["variant"] = variant
+	}
+
 	evidence := map[string]any{
-		"type":  input.Type,
-		"title": title,
-		"additional_info": map[string]any{
-			"actual_action_name": authoredEvidenceRenderer,
-			"title":              title,
-			"severity":           severity,
-		},
+		"type":            input.Type,
+		"title":           title,
+		"additional_info": additionalInfo,
 	}
 
 	// An insight is a highlight: the event page lifts every one of them into its

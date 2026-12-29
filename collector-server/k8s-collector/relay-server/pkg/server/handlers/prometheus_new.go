@@ -41,6 +41,9 @@ func NewPrometheusHandler(
 		c.Set("accountID", acct)
 
 		logger, _, _ := utils.BuildContextFromPayload(c, tracer, meter, rootLogger)
+		if !requireCallerScope(c, store, logger, cfg, acct, "k8s") {
+			return
+		}
 
 		reqID := c.Request.Header.Get("X-NB-REQUEST-ID")
 		if reqID == "" {
@@ -112,6 +115,9 @@ func NewPrometheusHandler(
 		logger.Info("publishing Prometheus RPC", "account", acct, "request_id", reqID, "routing_key", routingKey)
 		respBytes, err := rpcClient.Call(ctx, cfg.RabbitMQ.ExchangeName, routingKey, payload, reqID)
 		if err != nil {
+			if refuseDuplicateRequestID(c, logger, err, reqID) {
+				return
+			}
 			if errors.Is(err, mq.ErrUnroutable) {
 				logger.Info("agent not connected", "account", acct, "request_id", reqID, "err", err)
 				c.JSON(http.StatusServiceUnavailable, utils.BuildError(http.StatusServiceUnavailable, "agent not connected"))

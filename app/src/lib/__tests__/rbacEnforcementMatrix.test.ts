@@ -292,8 +292,8 @@ describe('RBAC enforcement matrix — built-in (system) roles', () => {
   // actions.yaml grants them a handful of mutation-classified actions, so the
   // built-in role viewer legitimately shows Write/Execute ticks for them. Most
   // are self-service (own API tokens, own default tenant, chat conversations,
-  // ticket creation) and several are re-gated in their handler
-  // (users_update_status → canAdministerUsers).
+  // ticket creation) and several are re-gated in their handler — see
+  // systemRoleGrants.ts's CANMANAGE_GATED_ACTIONS and ACCOUNT_WRITE_GATED_ACTIONS.
   //
   // This is a CHARACTERIZATION pin, not an aspiration: it freezes the current
   // mutation surface of each read-only role so that granting one a NEW mutation
@@ -302,11 +302,8 @@ describe('RBAC enforcement matrix — built-in (system) roles', () => {
     tenant_admin_readonly: [
       'ai_conversations:Write',
       'ai_generation:Execute',
-      'ai_memory:Execute',
       'ai_memory:Write',
       'ai_misc:Execute',
-      'ai_rca:Write',
-      'applications:Execute',
       // dashboards_execute_query: running a panel's queries, a read in effect.
       'dashboards:Execute',
       'events:Execute',
@@ -315,16 +312,13 @@ describe('RBAC enforcement matrix — built-in (system) roles', () => {
       'ml:Execute',
       'tickets:Write',
       'users:Write',
-      'workflows:Execute',
     ],
     account_admin_readonly: [
       'ai_conversations:Write',
       'ai_generation:Execute',
-      'ai_memory:Execute',
       'ai_memory:Write',
       'ai_misc:Execute',
-      'ai_rca:Write',
-      'applications:Execute',
+      'applications:Execute', // applications_convert_profile only
       // dashboards_execute_query: running a panel's queries, a read in effect.
       'dashboards:Execute',
       'events:Execute',
@@ -334,20 +328,16 @@ describe('RBAC enforcement matrix — built-in (system) roles', () => {
       'recommendations:Execute',
       'tickets:Write',
       'users:Write',
-      'workflows:Execute',
     ],
     k8s_namespace_admin_readonly: [
       'ai_conversations:Write',
       'ai_generation:Execute',
       'ai_misc:Execute',
-      'ai_rca:Write',
-      'applications:Execute',
       // dashboards_execute_query: running a panel's queries, a read in effect.
       'dashboards:Execute',
       'ml:Execute',
       'tickets:Write',
       'users:Write',
-      'workflows:Execute',
     ],
   };
 
@@ -459,13 +449,29 @@ describe('RBAC enforcement matrix — per-provider integration grants', () => {
     expect(denied(await forward('integrations_upsert_discovery_target', datadogOnly))).toBe(true);
   });
 
-  it('leaves reads to integrations:Read', async () => {
-    expect(denied(await forward('integrations_get_schema', ['integrations.datadog:Write']))).toBe(true);
-    expect(denied(await forward('integrations_get_schema', datadogOnly))).toBe(false);
+  it('leaves reads a provider grant does not cover to integrations:Read', async () => {
+    expect(denied(await forward('integrations_list_es_indexes', ['integrations.datadog:Write']))).toBe(true);
+    expect(denied(await forward('integrations_list_es_indexes', datadogOnly))).toBe(false);
   });
 
-  it('does not admit an account-bound provider grant', async () => {
-    expect(denied(await forward('integrations_create_config', ['integrations:Read', 'scoped:integrations.datadog:Write']))).toBe(true);
+  it.each(['integrations_get_schema', 'integrations_check_connection', 'integrations_check_connection_config'])(
+    // The gateway only asks "does the caller hold any provider grant" — whether
+    // THIS grant covers the request's actual type/entry is the API server's
+    // call (actions_integration_authz.go canReadIntegrationProviderType /
+    // canManageIntegrationProvider), which this suite can't observe.
+    'admits %s behind the add/edit form for a provider grant, without needing integrations:Read',
+    async (method) => {
+      expect(denied(await forward(method, ['integrations.datadog:Write']))).toBe(false);
+    }
+  );
+
+  it('admits a scoped provider grant, leaving account-vs-integration scope to the API server', async () => {
+    // The gateway cannot tell an account-bound grant (inert for this module)
+    // from an integration-entry-scoped one (narrows the write to one entry,
+    // resolved by id) just from the key name — see
+    // integrationProviderGrants.ts isProviderGrantModule. It admits either and
+    // leaves the real decision to canManageIntegrationProvider.
+    expect(denied(await forward('integrations_create_config', ['integrations:Read', 'scoped:integrations.datadog:Write']))).toBe(false);
   });
 
   it('is not an API-key scope', () => {

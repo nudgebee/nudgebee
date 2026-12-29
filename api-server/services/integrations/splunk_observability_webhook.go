@@ -8,6 +8,7 @@ import (
 	"nudgebee/services/event"
 	"nudgebee/services/eventrule"
 	"nudgebee/services/integrations/core"
+	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 	"sort"
 	"strconv"
@@ -418,6 +419,25 @@ func splunkO11yEventRule(accountId string, p splunkO11yPayload, priority event.E
 	}
 }
 
+// splunkO11yDetectorAuthored reports whether the detector was created from
+// Nudgebee: its row (source splunk, external_rule_id the detector id) already
+// lists it, and FindEventRuleID and mute resolve its events to that row, so the
+// webhook writes no second one. A failed lookup writes the copy, as before.
+func splunkO11yDetectorAuthored(sc *security.RequestContext, accountId, detectorId string) bool {
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		sc.GetLogger().Warn("splunk_observability_webhook: database manager", "error", err)
+		return false
+	}
+	authored, err := eventrule.HasRuleWithExternalID(sc.GetContext(), dbms.Db,
+		sc.GetSecurityContext().GetTenantId(), accountId, "splunk", detectorId)
+	if err != nil {
+		sc.GetLogger().Warn("splunk_observability_webhook: authored detector lookup failed", "error", err, "detector_id", detectorId)
+		return false
+	}
+	return authored
+}
+
 func (m SplunkObservabilityWebhook) ProcessEventWebook(sc *security.RequestContext, settings []core.IntegrationConfigValue, accountId, webhookPayloadString string) ([]core.EventIncomingWebhook, error) {
 	p, verr := parseSplunkO11yPayload(webhookPayloadString)
 	if verr != nil {
@@ -439,6 +459,9 @@ func (m SplunkObservabilityWebhook) ProcessEventWebook(sc *security.RequestConte
 					detachedSc.GetLogger().Error("splunk_observability_webhook: panic in CreateEventRule goroutine", "panic", r)
 				}
 			}()
+			if splunkO11yDetectorAuthored(detachedSc, accountId, p.DetectorId) {
+				return
+			}
 			if _, err := eventrule.CreateEventRule(detachedSc, rule); err != nil {
 				detachedSc.GetLogger().Error("splunk_observability_webhook: CreateEventRule failed", "error", err, "detector", p.Detector)
 			}

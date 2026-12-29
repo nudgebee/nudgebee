@@ -217,7 +217,30 @@ func fromSeries(req Request, preset Preset, series Series, end time.Time, params
 	if preset.OOMRestarts != "" {
 		fit.OOMRestarts6h = int(math.Round(lastSample(series[string(preset.OOMRestarts)])))
 	}
+	if preset.HourlyPeak && preset.Per == "" {
+		fit.RecentPeakPct = round(maxBetween(series[string(preset.Value)], end.Add(-recentPeakWindow), end)*100, 2)
+	}
 	return fit
+}
+
+// recentPeakWindow is how far back from the window's end RecentPeakPct reads samples.
+const recentPeakWindow = time.Hour
+
+// maxBetween is the highest finite sample in [from, to], or 0 when there is none. The
+// upper bound matters: a provider may round the range's end up to a whole step.
+func maxBetween(r observability.QueryResult, from, to time.Time) float64 {
+	if len(r.Payload) == 0 {
+		return 0
+	}
+	s := r.Payload[0]
+	peak := 0.0
+	for i := 0; i < min(len(s.Values), len(s.Timestamps)); i++ {
+		ts := s.Timestamps[i]
+		if v := s.Values[i]; ts >= from.Unix() && ts <= to.Unix() && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			peak = max(peak, v)
+		}
+	}
+	return peak
 }
 
 // percentSeries is the preset's value in percent, hourly: Value, or Value / Per.

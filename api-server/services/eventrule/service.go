@@ -1,7 +1,6 @@
 package eventrule
 
 import (
-	"bytes"
 	stdctx "context"
 	"encoding/json"
 	"errors"
@@ -1472,7 +1471,7 @@ func ExecutePlaybook(context *security.RequestContext, accountId string, event p
 
 					actionStart := time.Now()
 					var result playbooks.PlaybookActionResponse
-					err := checkActionScope(accountId, svcParams)
+					err := checkActionScope(accountId, originalRawParams, svcParams)
 					if err == nil {
 						result, err = action.Execute(execContext, svcParams)
 					}
@@ -1794,18 +1793,22 @@ func evaluateRawParamsTemplates(rawParams map[string]any, event playbooks.Playbo
 	return evaluateRawParamsTemplatesWithExtraContext(rawParams, event, outputs, extractedLabels, nil)
 }
 
+// evaluateRawParamsTemplatesWithExtraContext renders each string in the
+// params, at any depth, as a template of its own. Keys are never rendered, and
+// what a template outputs stays inside its own value: it cannot add, rename or
+// replace a parameter, so an alert label cannot set account_id.
 func evaluateRawParamsTemplatesWithExtraContext(rawParams map[string]any, event playbooks.PlaybookEvent, outputs map[string]any, extractedLabels map[string]map[string]any, extraContext map[string]any) (map[string]any, error) {
-
-	// Marshal JSON without HTML escaping to avoid breaking template syntax
-	// HTML escaping converts <, >, & to \u003c, \u003e, \u0026 which breaks templates
-	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(rawParams); err != nil {
+	// Round-trip through JSON first so values reach the templates, and the
+	// actions, as the same JSON types (numbers as float64, lists as []any) as
+	// when the params were rendered as one JSON document.
+	encoded, err := json.Marshal(rawParams)
+	if err != nil {
 		return nil, err
 	}
-	// Remove trailing newline added by encoder.Encode
-	rawData := bytes.TrimSpace(buf.Bytes())
+	var params map[string]any
+	if err := json.Unmarshal(encoded, &params); err != nil {
+		return nil, err
+	}
 
 	templateCtx := gonja.Context{
 		"alert": map[string]any{
@@ -1824,27 +1827,64 @@ func evaluateRawParamsTemplatesWithExtraContext(rawParams map[string]any, event 
 		templateCtx[k] = v
 	}
 
-	tpl, err := gonjasafe.FromString(string(rawData))
+	rendered, err := renderParamTemplates(params, templateCtx)
 	if err != nil {
 		return nil, err
 	}
-	// Execute the template
-	res, err := tpl.Execute(templateCtx)
-	if err != nil {
-		return nil, err
-	}
-
-	updatedParams := make(map[string]any)
-	err = json.Unmarshal([]byte(res), &updatedParams)
-	if err != nil {
-		return nil, err
-	}
+	updatedParams, _ := rendered.(map[string]any)
 
 	// Post-process: automatically parse JSON strings back to their actual types
 	// This handles values that were serialized with |tojson filter
 	updatedParams = parseJSONStrings(updatedParams)
 
 	return updatedParams, nil
+}
+
+// templateEnd follows each template while it renders. Gonja drops one trailing
+// newline from its output; with the marker after it, nothing is dropped, as when
+// a string's closing quote followed it in the JSON document.
+const templateEnd = "\x00"
+
+// renderParamTemplates renders the strings in v, walking maps and lists. A
+// string with no template markup is returned as it is.
+func renderParamTemplates(v any, ctx gonja.Context) (any, error) {
+	switch t := v.(type) {
+	case string:
+		if !strings.Contains(t, "{{") && !strings.Contains(t, "{%") && !strings.Contains(t, "{#") {
+			return t, nil
+		}
+		tpl, err := gonjasafe.FromString(t + templateEnd)
+		if err != nil {
+			return nil, err
+		}
+		out, err := tpl.Execute(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return strings.TrimSuffix(out, templateEnd), nil
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, item := range t {
+			r, err := renderParamTemplates(item, ctx)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = r
+		}
+		return out, nil
+	case []any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			r, err := renderParamTemplates(item, ctx)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = r
+		}
+		return out, nil
+	default:
+		return v, nil
+	}
 }
 
 // parseJSONStrings recursively parses string values that are valid JSON

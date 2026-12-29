@@ -497,12 +497,14 @@ var tenantWideReadModules = map[string]bool{"kg": true}
 
 // mayReadModule is Read on module, except an integration's module, which follows
 // the use-grant rule (security.MayUseIntegration): Write there manages the
-// integration but does not let its holder use it; and a tenant-wide-read
-// module, which takes a tenant-wide Read or Write grant: one bound to an account
-// would open every account's data.
+// integration but does not let its holder use it, and there is no entry id to
+// narrow by yet (it filters the tool LIST, before any call resolves a row) —
+// type-level, account-scoped and integration-scoped grants only; and a
+// tenant-wide-read module, which takes a tenant-wide Read or Write grant: one
+// bound to an account would open every account's data.
 func mayReadModule(sc *security.SecurityContext, account, module string) bool {
 	if integrationType, ok := strings.CutPrefix(module, "integrations."); ok {
-		return sc.MayUseIntegration(account, integrationType, false)
+		return sc.MayUseIntegration(account, integrationType, "", false)
 	}
 	if tenantWideReadModules[module] {
 		return sc.HasTenantWideGrant(module, "Read", "Write") && sc.Can(account, module, "Read")

@@ -37,7 +37,8 @@ func TestBuildSessionContext_ProjectsScopedRoles(t *testing.T) {
 		},
 		"K8sNamespaces": {"` + nsAcct + `": ["kube-system"]},
 		"CustomPermissions": {"notifications:Write": true},
-		"ScopedCustomPermissions": {"` + writeAcct + `": {"events:Read": true}}
+		"ScopedCustomPermissions": {"` + writeAcct + `": {"events:Read": true}},
+		"ScopedIntegrationPermissions": {"pg-1": {"integrations.postgresql:Write": true}}
 	}`)
 
 	var sc security.SecurityContext
@@ -57,9 +58,13 @@ func TestBuildSessionContext_ProjectsScopedRoles(t *testing.T) {
 		t.Errorf("K8sNamespaces = %v, want {%s: [kube-system]}", got.K8sNamespaces, nsAcct)
 	}
 
-	// Tenant-global grants pass through bare; account-scoped ones carry the
-	// prefix the gateway keys on.
-	assertIds(t, "Permissions", got.Permissions, []string{"notifications:Write", security.ScopedPermissionPrefix + "events:Read"})
+	// Tenant-global grants pass through bare; account-scoped and integration-scoped
+	// ones both carry the prefix the gateway keys on.
+	assertIds(t, "Permissions", got.Permissions, []string{
+		"notifications:Write",
+		security.ScopedPermissionPrefix + "events:Read",
+		security.ScopedPermissionPrefix + "integrations.postgresql:Write",
+	})
 
 	// The per-account half of the scoped grant: which account it applies to.
 	// Without it the UI's per-account gates (hasGrantOnAccount) answer false.
@@ -67,6 +72,14 @@ func TestBuildSessionContext_ProjectsScopedRoles(t *testing.T) {
 		t.Errorf("BoundGrants = %v, want only %s", got.BoundGrants, writeAcct)
 	}
 	assertIds(t, "BoundGrants["+writeAcct+"]", got.BoundGrants[writeAcct], []string{"events:Read"})
+
+	// The per-entry half of the integration-scoped grant: which integration it
+	// applies to. Without it the UI's per-row gate (hasIntegrationScopedPermission,
+	// the Edit/Delete menu in ListIntegrations.jsx) answers false for every row.
+	if len(got.IntegrationBoundGrants) != 1 {
+		t.Errorf("IntegrationBoundGrants = %v, want only pg-1", got.IntegrationBoundGrants)
+	}
+	assertIds(t, "IntegrationBoundGrants[pg-1]", got.IntegrationBoundGrants["pg-1"], []string{"integrations.postgresql:Write"})
 }
 
 // A role present in ScopedEntityIds but absent from Roles must project to an
@@ -121,6 +134,9 @@ func TestBuildSessionContext_EmptyContextHasNoNilSlices(t *testing.T) {
 	}
 	if got.BoundGrants == nil {
 		t.Error("BoundGrants is nil, want empty map")
+	}
+	if got.IntegrationBoundGrants == nil {
+		t.Error("IntegrationBoundGrants is nil, want empty map")
 	}
 	if got.CustomRolesEnabled {
 		t.Error("CustomRolesEnabled = true for an unresolvable tenant, want false")

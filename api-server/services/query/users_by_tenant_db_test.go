@@ -56,7 +56,7 @@ func TestUsersByTenantAccountRoles_DB(t *testing.T) {
 		entity_type text NOT NULL, entity_id text NOT NULL, tenant_id uuid)`)
 	mustExec(`CREATE TABLE user_groups (id uuid PRIMARY KEY, name text, tenant uuid)`)
 	mustExec(`CREATE TABLE usergroup_users ("group" uuid, "user" uuid)`)
-	mustExec(`CREATE TABLE group_roles (group_id uuid, role text)`)
+	mustExec(`CREATE TABLE group_roles (group_id uuid, role text, entity_type text, entity_id text)`)
 	mustExec(`CREATE TABLE user_auths ("user" uuid, tenant_id uuid, accessed_at timestamp)`)
 
 	const (

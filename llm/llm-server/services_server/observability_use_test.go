@@ -3,6 +3,7 @@ package services_server
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"testing"
 
 	"nudgebee/llm/security"
@@ -30,7 +31,7 @@ func stubProviderForUse(t *testing.T, provider ObservabilityProvider, err error)
 	calls := 0
 	orig := resolveProviderForUse
 	t.Cleanup(func() { resolveProviderForUse = orig })
-	resolveProviderForUse = func(string, string, string) (ObservabilityProvider, error) {
+	resolveProviderForUse = func(string, string, string, string) (ObservabilityProvider, error) {
 		calls++
 		return provider, err
 	}
@@ -90,12 +91,43 @@ func TestObservabilityUseFromAnIntegrationNeedsItsTypesGrant(t *testing.T) {
 	assert.ErrorContains(t, checkObservabilityUse(*security.WithGrantScopedRun(grantContext(t, map[string]bool{"integrations.signoz:Read": true})), "acct-a", "logs", "signoz", ""),
 		"logs:Read", "an integration grant alone does not read logs")
 
-	// A caller that already resolved the source is not asked again.
+	// A caller that already resolved the source is not asked again when the
+	// holder has no entry-scoped grant at all to resolve an id for — bee's
+	// grants here are account-scoped (integrations.signoz, not datadog), so
+	// nothing could use an id even if one were fetched.
 	*calls = 0
 	err = checkObservabilityUse(*bee, "acct-a", "traces", "datadog", "user")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "integrations.datadog:Read")
 	assert.Zero(t, *calls)
+}
+
+// A caller that already names provider+source is asked again when the holder
+// carries an entry-scoped (per-integration) grant for that module on some
+// entry — the id is needed to check it. Resolving to the one entry the grant
+// names is what lets this succeed; failing to resolve, or resolving to a
+// different entry, is refused like any other missing grant.
+func TestObservabilityUseWithKnownSourceResolvesForAnEntryScopedGrant(t *testing.T) {
+	const integrationId = "6f1c2a3e-0000-4000-8000-00000000da7a"
+	calls := stubProviderForUse(t, ObservabilityProvider{Provider: "datadog", IntegrationSource: "user", IntegrationId: integrationId}, nil)
+	raw, err := json.Marshal(map[string]any{
+		"TenantId": "t", "UserId": "u", "AccountIds": []string{"acct-a"},
+		"ScopedCustomPermissions":      map[string]any{"acct-a": map[string]bool{"traces:Read": true}},
+		"ScopedIntegrationPermissions": map[string]any{integrationId: map[string]bool{"integrations.datadog:Read": true}},
+	})
+	require.NoError(t, err)
+	var sc security.SecurityContext
+	require.NoError(t, json.Unmarshal(raw, &sc))
+	bee := security.WithGrantScopedRun(security.NewRequestContext(t.Context(), &sc, nil, nil, nil))
+
+	assert.NoError(t, checkObservabilityUse(*bee, "acct-a", "traces", "datadog", "user"))
+	assert.Equal(t, 1, *calls, "the id had to be resolved to check the entry-scoped grant")
+
+	// A different entry's grant does not cover this one, even once resolved.
+	stubProviderForUse(t, ObservabilityProvider{Provider: "datadog", IntegrationSource: "user", IntegrationId: "a-different-entry"}, nil)
+	err = checkObservabilityUse(*bee, "acct-a", "traces", "datadog", "user")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "integrations.datadog:Read")
 }
 
 func TestObservabilityUseFromCloudMonitoringNeedsOnlyTheDataModule(t *testing.T) {
@@ -129,4 +161,27 @@ func TestObservabilityMetadataIsHeldToTheSameGrant(t *testing.T) {
 	assert.ErrorContains(t, err, "integrations.datadog:Read")
 	_, err = QueryTraceLabels(*bee, "acct-a", ObservabilityProvider{Provider: "datadog", IntegrationSource: "user"})
 	assert.ErrorContains(t, err, "integrations.datadog:Read")
+}
+
+// Whether an account has a provider of a kind is read only from a successful
+// answer: a refused request decodes to an empty provider, which must not read
+// as "this account has no metrics tool".
+func TestAccountHasObservabilityProvider(t *testing.T) {
+	ctx := security.NewRequestContextForTenantAccountAdmin("tenant-1", "user-1", []string{"acc-1"})
+	for _, tc := range []struct {
+		status  int
+		body    string
+		want    bool
+		wantErr bool
+	}{
+		{http.StatusOK, `{"provider":"prometheus","integration_source":"agent"}`, true, false},
+		{http.StatusOK, `{"provider":"","available_providers":[]}`, false, false},
+		{http.StatusBadRequest, `{"message":"choose a default metrics provider"}`, false, true},
+		{http.StatusInternalServerError, `{"message":"boom"}`, false, true},
+	} {
+		forecastServer(t, tc.status, tc.body)
+		has, err := AccountHasObservabilityProvider(*ctx, "acc-1", "metrics")
+		assert.Equal(t, tc.wantErr, err != nil, "status %d", tc.status)
+		assert.Equal(t, tc.want, has, "status %d", tc.status)
+	}
 }

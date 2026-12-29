@@ -170,6 +170,15 @@ type SessionContext struct {
 	// (hasGrantOnAccount). Permissions only says a `scoped:` key is held
 	// somewhere; this says on which accounts.
 	BoundGrants map[string][]string `json:"bound_grants" mapstructure:"bound_grants"`
+	// IntegrationBoundGrants is the integration-entry-scoped custom-role grants
+	// per integration ({integrations.id: ["<module>:<class>"]}), the same shape
+	// as BoundGrants but keyed by integration entry instead of account. Read by
+	// the UI's per-row integration gates (hasIntegrationScopedPermission) so an
+	// entry-scoped Write grant (assigned via the Integrations tab in the
+	// user/group modal) can show the Edit/Delete menu on exactly the rows it
+	// covers. Permissions only says a `scoped:integrations.<type>:` key is held
+	// on SOME entry; this says on which.
+	IntegrationBoundGrants map[string][]string `json:"integration_bound_grants" mapstructure:"integration_bound_grants"`
 }
 
 type GetSecurityContextResponse struct {
