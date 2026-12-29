@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { users } from "./usersConstants";
-import { setup, ensureUserInactive } from "./usersHelper";
+import { setup, ensureUserInactive, singleTenantUser } from "./usersHelper";
+import { roleLabelPattern } from "./usersLocators";
 import { waitForGraphQLAndValidate } from "../../utils/GraphQLNetworkWatcher";
 
 test.describe.configure({ mode: "default", timeout: 180000 });
@@ -10,6 +11,9 @@ test("Add multiple users from list", { tag: ["@dev", "@test", "@oss", "@regressi
 
   for (const [i, user] of users.entries()) {
     await test.step(`Processing: users[${i}]`, async () => {
+      // A previous user's toast would satisfy the result wait below and mislabel this user.
+      await locators.successMsg.waitFor({ state: "hidden", timeout: 10000 });
+      await locators.duplicateMsg.waitFor({ state: "hidden", timeout: 10000 });
       await locators.addNewUserBtn.click();
       await locators.firstNameInput.fill(user.first);
       await locators.lastNameInput.fill(user.last);
@@ -43,11 +47,12 @@ test("Add multiple users from list", { tag: ["@dev", "@test", "@oss", "@regressi
 test("Activate, edit role, verify, then reset an inactive user", { tag: ["@dev", "@test", "@oss", "@regression", "@functional", "@crud"] }, async ({ page }, testInfo) => {
   const locators = await setup(page);
 
-  const user = users[0];
+  // Single-tenant user: a user shared with other tenants has a locked status (see singleTenantUser).
+  const user = singleTenantUser(users[0]);
   const editedRole = "ReadOnly Admin";
 
   // 0. Self-normalize: make sure the user exists and is Inactive before we start.
-  await ensureUserInactive(locators, user);
+  await ensureUserInactive(locators, user, [], true);
 
   // 1. Find the inactive user and open its edit modal.
   await locators.selectStatusFilter("Inactive");
@@ -93,7 +98,7 @@ test("Activate, edit role, verify, then reset an inactive user", { tag: ["@dev",
   );
   await locators.editUserModal.waitFor({ state: "hidden", timeout: 10000 });
   await locators.searchByName(`${user.first} ${user.last}`);
-  await expect(locators.getUserRow(user.email)).toContainText(editedRole);
+  await expect(locators.getUserRow(user.email)).toContainText(roleLabelPattern(editedRole));
 
   // 5. Reset: restore original role and flip back to Inactive (validate API).
   await locators.getEditBtnForUser(user.email).click();
@@ -116,10 +121,11 @@ test("Activate, edit role, verify, then reset an inactive user", { tag: ["@dev",
 test("Suspend an inactive user and verify it appears in Suspended list", { tag: ["@dev", "@test", "@oss", "@regression", "@functional", "@crud"] }, async ({ page }, testInfo) => {
   const locators = await setup(page);
 
-  const user = users[1];
+  // Same single-tenant user as the Activate test (tests in this file run in order); see singleTenantUser.
+  const user = singleTenantUser(users[0]);
 
   // 0. Self-normalize: make sure the user exists and is Inactive before we start.
-  await ensureUserInactive(locators, user);
+  await ensureUserInactive(locators, user, [], true);
 
   // 1. Find the inactive user and open its edit modal.
   await locators.selectStatusFilter("Inactive");
