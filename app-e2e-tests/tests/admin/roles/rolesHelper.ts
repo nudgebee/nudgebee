@@ -1,4 +1,3 @@
-import { randomBytes } from "crypto";
 import { Page, APIResponse, expect } from "@playwright/test";
 
 /**
@@ -12,8 +11,6 @@ import { Page, APIResponse, expect } from "@playwright/test";
  */
 
 export const E2E_ROLE_PREFIX = "e2e-rbac-";
-// Unique to this test process (one worker, one test at a time), so a role carrying it is no other run's or person's.
-const RUN_TOKEN = randomBytes(4).toString("hex");
 
 export type PermissionClass = "Read" | "Write" | "Execute";
 export type CatalogEntry = {
@@ -23,8 +20,6 @@ export type CatalogEntry = {
   actions: Partial<Record<PermissionClass, Array<{ name: string; description: string }>>>;
   notes?: Partial<Record<PermissionClass, string>>;
   independentClasses?: boolean;
-  // Mirrors this module's grant (integrations.kubernetes today); never saved as a grant of its own.
-  derivedFrom?: string;
 };
 export type SystemRoleView = {
   systemKey: string;
@@ -39,17 +34,13 @@ export type CustomRole = {
   permissions: Array<{ module: string; class: PermissionClass }>;
   user_ids: string[];
   group_ids: string[];
-  // "Common accounts": "all", or "specific" with the account ids the role is limited to.
-  account_scope_mode?: "all" | "specific";
-  account_scope_ids?: string[];
+  group_account_assignments?: Array<{ principal_id: string; entity_type: string; entity_id: string }>;
 };
 
-// Carries RUN_TOKEN, so cleanup deletes this run's roles only; a crashed run's leftovers can still be found by it.
+/** Unique-but-recognisable name so a crashed run's leftovers are still sweepable. */
 export function roleName(suffix: string): string {
-  return `${E2E_ROLE_PREFIX}${suffix}-${RUN_TOKEN}-${Date.now().toString(36)}`;
+  return `${E2E_ROLE_PREFIX}${suffix}-${Date.now().toString(36)}`;
 }
-
-const isThisRunsRole = (name: string) => name.startsWith(E2E_ROLE_PREFIX) && name.includes(`-${RUN_TOKEN}-`);
 
 async function readJson(res: APIResponse): Promise<any> {
   const text = await res.text();
@@ -139,19 +130,18 @@ export async function fetchCatalog(page: Page): Promise<{ catalog: CatalogEntry[
 
 /** Every module × class cell the Roles editor renders, flattened. */
 export function catalogCells(catalog: CatalogEntry[]): Array<{ module: string; cls: PermissionClass; scope: CatalogEntry["scope"] }> {
-  // A derivedFrom module can't be granted directly: the API refuses it, and the editor never sends one.
-  return catalog.filter((e) => !e.derivedFrom).flatMap((e) => e.classes.map((cls) => ({ module: e.module, cls, scope: e.scope })));
+  return catalog.flatMap((e) => e.classes.map((cls) => ({ module: e.module, cls, scope: e.scope })));
 }
 
 // ------------------------------------------------------------- role CRUD ----
 
 const LIST = `query ListCustomRoles { customroles_list { roles {
   id name description permissions { module class } user_ids group_ids
-  account_scope_mode account_scope_ids
+  group_account_assignments { principal_id entity_type entity_id }
 } } }`;
 
-const CREATE = `mutation CreateCustomRole($name: String!, $description: String, $permissions: [CustomRolePermissionInput!], $account_scope_mode: String, $account_scope_ids: [String!]) {
-  customroles_create(name: $name, description: $description, permissions: $permissions, account_scope_mode: $account_scope_mode, account_scope_ids: $account_scope_ids) { id } }`;
+const CREATE = `mutation CreateCustomRole($name: String!, $description: String, $permissions: [CustomRolePermissionInput!]) {
+  customroles_create(name: $name, description: $description, permissions: $permissions) { id } }`;
 
 const UPDATE = `mutation UpdateCustomRole($id: String!, $name: String!, $description: String, $permissions: [CustomRolePermissionInput!]) {
   customroles_update(id: $id, name: $name, description: $description, permissions: $permissions) { status message } }`;
@@ -163,6 +153,9 @@ const ASSIGN_USERS = `mutation UpdateRoleUserAssignments($id: String!, $user_ids
 
 const ASSIGN_GROUPS = `mutation UpdateRoleGroupAssignments($id: String!, $group_ids: [String!]) {
   customroles_update_group_assignments(id: $id, group_ids: $group_ids) { status message } }`;
+
+const ASSIGN_GROUP_ACCOUNTS = `mutation UpdateRoleGroupAccountAssignments($id: String!, $group_id: String!, $account_ids: [String!]) {
+  customroles_update_group_account_assignments(id: $id, group_id: $group_id, account_ids: $account_ids) { status message } }`;
 
 export async function listRoles(page: Page): Promise<CustomRole[]> {
   const { body } = await gql(page, LIST, "ListCustomRoles");
@@ -213,26 +206,18 @@ export async function assignRoleToGroups(page: Page, id: string, groupIds: strin
   return gql(page, ASSIGN_GROUPS, "UpdateRoleGroupAssignments", { id, group_ids: groupIds });
 }
 
-// Non-throwing, so a refusal can be asserted.
-export async function tryCreateRoleOnAccounts(
-  page: Page,
-  name: string,
-  permissions: Array<{ module: string; class: PermissionClass }>,
-  accountIds: string[]
-): Promise<{ status: number; body: any }> {
-  return gql(page, CREATE, "CreateCustomRole", {
-    name,
-    description: "created by app-e2e-tests",
-    permissions,
-    account_scope_mode: "specific",
-    account_scope_ids: accountIds,
-  });
+export async function assignRoleToGroupAccounts(page: Page, id: string, groupId: string, accountIds: string[]) {
+  return gql(page, ASSIGN_GROUP_ACCOUNTS, "UpdateRoleGroupAccountAssignments", { id, group_id: groupId, account_ids: accountIds });
 }
 
-// Delete the roles this run created, never one another run or a person is using under the same e2e-rbac- prefix.
+/**
+ * Delete every role this suite created. Called from afterAll AND at suite start,
+ * so a run that crashed mid-test doesn't leave the tenant littered or trip the
+ * duplicate-name conflict on the next run.
+ */
 export async function cleanupE2ERoles(page: Page): Promise<number> {
   const roles = await listRoles(page).catch(() => [] as CustomRole[]);
-  const mine = roles.filter((r) => isThisRunsRole(r.name));
+  const mine = roles.filter((r) => r.name.startsWith(E2E_ROLE_PREFIX));
   for (const r of mine) await deleteRole(page, r.id).catch(() => undefined);
   return mine.length;
 }

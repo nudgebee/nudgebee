@@ -31,8 +31,8 @@ import {
  *                      the same gateway the UI calls. This is what makes the
  *                      "all modules, all permissions" claim literal.
  *
- * The suite is self-cleaning: every role it creates carries this run's token
- * (roleName) and only those are swept, before and after the run.
+ * The suite is self-cleaning: every role it creates is prefixed e2e-rbac- and
+ * swept both before and after the run.
  */
 
 const CLASSES: PermissionClass[] = ["Read", "Write", "Execute"];
@@ -83,14 +83,13 @@ test.describe("Admin → Roles: custom role editor", () => {
     }
   });
 
-  test("Roles sanity - open Admin > Roles, verify the custom-role table and New role button render, then the built-in-role table under its tab", { tag: ["@dev", "@test", "@sanity", "@rbac", "@oss"] }, async ({ page }) => {
+  test("Roles sanity - open Admin > Roles, verify the custom-role table, the built-in-role table and the New role button render", { tag: ["@dev", "@test", "@sanity", "@rbac", "@oss"] }, async ({ page }) => {
     const roles = new RolesLocators(page);
     await roles.open();
 
     await expect(roles.customRolesTable).toBeVisible();
-    await expect(roles.newRoleBtn).toBeEnabled();
-    await roles.showBuiltInRoles();
     await expect(roles.builtInRolesTable).toBeVisible();
+    await expect(roles.newRoleBtn).toBeEnabled();
   });
 
   test("Roles - open the role editor, switch both scope tabs, verify the matrix draws exactly the catalog's module x class cells", { tag: ["@dev", "@test", "@regression", "@rbac", "@oss"] }, async ({ page }) => {
@@ -123,11 +122,11 @@ test.describe("Admin → Roles: custom role editor", () => {
     expect(missing, "matrix must render exactly the catalog's cells").toEqual([]);
   });
 
-  test("Roles - open the role editor, tick Write alone, verify Read is ticked with it, untick Read, verify Write clears too", { tag: ["@dev", "@test", "@regression", "@rbac", "@oss"] }, async ({ page }) => {
+  test("Roles - open the role editor, tick Read then Write, untick Read, verify Write clears and disables again", { tag: ["@dev", "@test", "@regression", "@rbac", "@oss"] }, async ({ page }) => {
     const roles = new RolesLocators(page);
     const { catalog: cat } = await fetchCatalog(page);
     // Pick a tenant-scope module that offers both Read and Write.
-    const entry = cat.find((e) => e.scope === "tenant" && e.classes.includes("Read") && e.classes.includes("Write") && !e.independentClasses);
+    const entry = cat.find((e) => e.scope === "tenant" && e.classes.includes("Read") && e.classes.includes("Write"));
     expect(entry, "need a module with Read+Write to test the coupling").toBeTruthy();
     const mod = entry!.module;
 
@@ -138,20 +137,23 @@ test.describe("Admin → Roles: custom role editor", () => {
     const read = roles.permCheckbox(mod, "Read");
     const write = roles.permCheckbox(mod, "Write");
 
-    // 1. Both start unticked; Write stays clickable without Read (nb-43361 dropped the disabled state).
-    await expect(read).not.toBeChecked();
-    await expect(write).not.toBeChecked();
+    // 1. Write starts disabled while Read is unticked.
+    await expect(write).toBeDisabled();
+
+    // 2. Ticking Read enables Write.
+    await read.check({ force: true });
     await expect(write).toBeEnabled();
 
-    // 2. Ticking Write alone ticks Read with it (Write implies Read).
+    // 3. Ticking Write keeps Read on (Write implies Read).
     await write.check({ force: true });
-    await expect(write).toBeChecked();
     await expect(read).toBeChecked();
+    await expect(write).toBeChecked();
 
-    // 3. Unticking Read cascades Write off.
+    // 4. Unticking Read cascades Write off and re-disables it.
     await read.uncheck({ force: true });
     await expect(read).not.toBeChecked();
     await expect(write).not.toBeChecked();
+    await expect(write).toBeDisabled();
   });
 
   test("Roles - tick a tenant module, switch to the Account tab and tick another, switch back, verify the tenant tick survived", { tag: ["@dev", "@test", "@regression", "@rbac", "@oss"] }, async ({ page }) => {
@@ -215,7 +217,6 @@ test.describe("Admin → Roles: custom role editor", () => {
     test.setTimeout(600000);
     const { catalog: cat } = await fetchCatalog(page);
     const cells = catalogCells(cat);
-    const accountScopedModules = new Set(cat.filter((e) => e.scope === "account").map((e) => e.module));
     expect(cells.length, "expected a large grant surface").toBeGreaterThan(100);
 
     // Saved in batches: one role per batch keeps the assertion granular enough
@@ -226,12 +227,6 @@ test.describe("Admin → Roles: custom role editor", () => {
     for (let i = 0; i < cells.length; i += BATCH) {
       const batch = cells.slice(i, i + BATCH);
       const perms = batch.map((c) => ({ module: c.module, class: c.cls }));
-      const needsAccountsCompanion =
-        batch.some((c) => c.module !== "accounts" && accountScopedModules.has(c.module)) &&
-        !perms.some((p) => p.module === "accounts" && (p.class === "Read" || p.class === "Write"));
-      if (needsAccountsCompanion) {
-        perms.push({ module: "accounts", class: "Read" });
-      }
       const name = roleName(`cells-${i}`);
       const id = await createRole(page, name, perms);
 
@@ -242,7 +237,7 @@ test.describe("Admin → Roles: custom role editor", () => {
       }
       // Nothing extra may appear — a grant must not widen itself on save.
       for (const k of savedKeys) {
-        if (!perms.some((p) => `${p.module}:${p.class}` === k)) failures.push(`${k} appeared unexpectedly in ${name}`);
+        if (!batch.some((c) => `${c.module}:${c.cls}` === k)) failures.push(`${k} appeared unexpectedly in ${name}`);
       }
       await deleteRole(page, id);
     }
@@ -252,8 +247,8 @@ test.describe("Admin → Roles: custom role editor", () => {
 
   test("Roles - create a role with one grant, edit it to a different grant, verify the new grant replaces rather than merges", { tag: ["@dev", "@test", "@regression", "@rbac", "@oss"] }, async ({ page }) => {
     const { catalog: cat } = await fetchCatalog(page);
-    const a = cat.find((e) => e.scope === "tenant" && e.classes.includes("Read"))!.module;
-    const b = cat.filter((e) => e.scope === "tenant" && e.classes.includes("Read") && e.module !== a)[0].module;
+    const a = cat.find((e) => e.classes.includes("Read"))!.module;
+    const b = cat.filter((e) => e.classes.includes("Read") && e.module !== a)[0].module;
 
     const id = await createRole(page, roleName("replace"), [{ module: a, class: "Read" }]);
     const renamed = roleName("replaced");
@@ -271,7 +266,7 @@ test.describe("Admin → Roles: custom role editor", () => {
     const id = await createRole(page, name, []);
 
     await roles.open();
-    await roles.revealRole(id, name);
+    await roles.revealRole(id);
     await roles.editRoleBtn(id).click();
     await expect(roles.roleNameInput).toBeVisible();
 
@@ -291,7 +286,7 @@ test.describe("Admin → Roles: custom role editor", () => {
     const id = await createRole(page, name, []);
 
     await roles.open();
-    await roles.revealRole(id, name);
+    await roles.revealRole(id);
     await roles.deleteRoleBtn(id).click();
     await expect(page.getByText(new RegExp(`Delete role "${name}"`))).toBeVisible();
 
@@ -334,7 +329,6 @@ test.describe("Admin → Roles: custom role editor", () => {
     const roles = new RolesLocators(page);
     const { systemRoles } = await fetchCatalog(page);
     await roles.open();
-    await roles.showBuiltInRoles();
 
     for (const sys of systemRoles) {
       const btn = roles.viewSystemRoleBtn(sys.systemKey);
@@ -399,9 +393,6 @@ test.describe("Admin → Roles: custom role editor", () => {
     await roles.permCheckbox(tenantMod, "Read").check({ force: true });
     await roles.selectScope("account");
     await roles.permCheckbox(accountMod, "Read").check({ force: true });
-    if (accountMod !== "accounts") {
-      await roles.permCheckbox("accounts", "Read").check({ force: true });
-    }
 
     await roles.saveRoleBtn.click();
     await expect(roles.roleNameInput).toBeHidden({ timeout: 30000 });
@@ -410,14 +401,10 @@ test.describe("Admin → Roles: custom role editor", () => {
     // is what proves the matrix wrote exactly what the admin saw.
     const saved = (await listRoles(page)).find((r) => r.name === name);
     expect(saved, "the role saved from the editor must appear in the listing").toBeTruthy();
-    const expectedPerms = [`${accountMod}:Read`, `${tenantMod}:Read`];
-    if (accountMod !== "accounts") {
-      expectedPerms.push("accounts:Read");
-    }
     expect((saved!.permissions ?? []).map((p) => `${p.module}:${p.class}`).sort()).toEqual(
-      expectedPerms.sort()
+      [`${accountMod}:Read`, `${tenantMod}:Read`].sort()
     );
-    await roles.revealRole(saved!.id, name);
+    await roles.revealRole(saved!.id);
 
     await deleteRole(page, saved!.id);
   });
@@ -439,7 +426,7 @@ test.describe("Admin → Roles: custom role editor", () => {
     expect((await listRoles(page)).some((r) => r.name === name), "cancel must not write the role").toBe(false);
   });
 
-  test("Roles - tick Execute alone, verify Read is ticked with it, untick Read, verify Execute clears too, and Read and Execute save together", { tag: ["@dev", "@test", "@regression", "@rbac", "@oss"] }, async ({ page }) => {
+  test("Roles - tick Read then Execute, untick Read, verify Execute clears and disables again, and Read and Execute save together", { tag: ["@dev", "@test", "@regression", "@rbac", "@oss"] }, async ({ page }) => {
     const roles = new RolesLocators(page);
     const { catalog: cat } = await fetchCatalog(page);
     // An Execute class that actions back needs Read, as Write does. A run-time
@@ -457,12 +444,13 @@ test.describe("Admin → Roles: custom role editor", () => {
     const read = roles.permCheckbox(mod, "Read");
     const execute = roles.permCheckbox(mod, "Execute");
 
-    // Execute stays clickable without Read (nb-43361); ticking it ticks Read, unticking Read clears it.
+    await expect(execute).toBeDisabled();
+    await read.check({ force: true });
     await expect(execute).toBeEnabled();
     await execute.check({ force: true });
-    await expect(read).toBeChecked();
     await read.uncheck({ force: true });
     await expect(execute).not.toBeChecked();
+    await expect(execute).toBeDisabled();
 
     await read.check({ force: true });
     await execute.check({ force: true });

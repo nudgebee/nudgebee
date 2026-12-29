@@ -1,18 +1,6 @@
 import { Page, Locator, expect } from "@playwright/test";
 import { CommonLocators } from "../../GlobalLocators";
 
-// nb-43867 renamed built-in roles in the UI (dev first); test/prod/OSS still show the backend display_name.
-const BUILT_IN_ROLE_ALIASES: string[][] = [
-  ["Admin", "Tenant Admin"],
-  ["ReadOnly Admin", "Tenant Admin (Read-only)"],
-];
-
-export function roleLabelPattern(role: string, exact = false): RegExp {
-  const names = BUILT_IN_ROLE_ALIASES.find((a) => a.includes(role)) ?? [role];
-  const alt = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  return new RegExp(exact ? `^(${alt})$` : `(${alt})`);
-}
-
 export class UserLocators extends CommonLocators {
   readonly addNewUserBtn: Locator;
   readonly firstNameInput: Locator;
@@ -40,7 +28,7 @@ export class UserLocators extends CommonLocators {
     this.tenantRoleCombobox = page.locator('#user-modal-tenant-role');
     this.addUserSubmitBtn = page.locator('#user-modal-submit-button');
     this.cancelBtn = page.locator('#user-modal-cancel-button');
-    this.successMsg = page.getByText(/^User added/i).first();
+    this.successMsg = page.getByText("User Added Successfully").first();
     this.duplicateMsg = page.getByText("This email is already in use").first();
     this.editUserModal = page.locator('#edit-user-modal');
     this.successUpdateMsg = page.getByText("User updated");
@@ -59,8 +47,13 @@ export class UserLocators extends CommonLocators {
     // The role dropdown is a MUI Menu (disablePortal) rendered inside the modal.
     // Dispatch the click straight to the option so its handler runs regardless of the
     // invisible backdrop that overlays the items in headless (a normal click gets
-    // swallowed by that backdrop). No Escape after: it also reaches the User modal and resets or closes it.
+    // swallowed by that backdrop). This sets the value but, headless, does not always
+    // close the menu — so press Escape to dismiss it. Escape targets the topmost
+    // overlay (the menu), not the dialog beneath, then confirm the menu closed.
     await option.dispatchEvent("click");
+    if (await option.isVisible().catch(() => false)) {
+      await this.page.keyboard.press("Escape");
+    }
     await option.waitFor({ state: "detached", timeout: 5000 });
   }
 
@@ -71,7 +64,7 @@ export class UserLocators extends CommonLocators {
   }
 
   getRoleOption(role: string): Locator {
-    return this.page.locator('[role="option"]').filter({ hasText: roleLabelPattern(role, true) });
+    return this.page.locator('[role="option"]').filter({ hasText: new RegExp(`^${role}$`) });
   }
 
   getEditBtnForUser(email: string): Locator {

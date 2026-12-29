@@ -25,10 +25,8 @@ export class RolesLocators {
 
   // Listing
   readonly newRoleBtn: Locator;
-  readonly rolesSearch: Locator;
   readonly customRolesTable: Locator;
   readonly builtInRolesTable: Locator;
-  readonly builtInRolesTab: Locator;
 
   // Editor modal
   readonly roleEditorDialog: Locator;
@@ -46,10 +44,8 @@ export class RolesLocators {
     this.page = page;
 
     this.newRoleBtn = page.locator("#new-role");
-    this.rolesSearch = page.getByRole("textbox", { name: "Search custom roles" }).or(page.locator("#roles-search")).first();
     this.customRolesTable = page.locator("#custom-roles");
     this.builtInRolesTable = page.locator("#built-in-roles");
-    this.builtInRolesTab = page.getByRole("tab", { name: "Built-in roles" });
 
     // Scoped to the dialog so the listing behind the modal can't match, and
     // located by accessible name rather than data-testid — see the locator policy
@@ -88,12 +84,6 @@ export class RolesLocators {
     await this.newRoleBtn.waitFor({ state: "visible", timeout: 30000 });
   }
 
-  /** Shows the built-in roles table: clicks its tab where the listing has tabs, no-op on builds that stack both tables. */
-  async showBuiltInRoles(): Promise<void> {
-    if ((await this.builtInRolesTab.count()) > 0) await this.builtInRolesTab.click();
-    await this.builtInRolesTable.waitFor({ state: "visible" });
-  }
-
   /** The wrapper span around one module × class checkbox. */
   permCell(module: string, cls: "Read" | "Write" | "Execute"): Locator {
     return this.page.locator(`[data-testid="perm-tip-${module}-${cls}"]`);
@@ -121,11 +111,19 @@ export class RolesLocators {
     return this.page.locator(`[data-testid="edit-role-${roleId}"]`);
   }
 
-  // The listing fetches one page at a time, so a role is found by searching for it, not by paging.
-  async revealRole(roleId: string, name: string): Promise<void> {
-    await this.rolesSearch.fill(name);
-    await this.rolesSearch.press("Enter");
-    await expect(this.editRoleBtn(roleId)).toBeVisible({ timeout: 30000 });
+  // The roles table client-paginates past 10 rows, so a role created mid-suite can sit on a later page.
+  async revealRole(roleId: string): Promise<void> {
+    const editBtn = this.editRoleBtn(roleId);
+    const nextPage = this.page.getByRole("button", { name: "Go to next page" }).first();
+    await this.page.locator('[data-testid^="edit-role-"]').first().waitFor({ state: "visible", timeout: 30000 });
+    for (let pageIndex = 0; pageIndex < 20; pageIndex++) {
+      // The row being on another page is the case this loop handles, so absence here is a branch.
+      if (await editBtn.isVisible().catch(() => false)) return;
+      // No pagination bar (10 or fewer roles) means there is no further page to try.
+      if (!(await nextPage.isEnabled().catch(() => false))) break;
+      await nextPage.click();
+    }
+    await expect(editBtn).toBeVisible();
   }
 
   deleteRoleBtn(roleId: string): Locator {
@@ -145,20 +143,6 @@ export class RolesLocators {
     await this.page
       .locator(`#role-scope-tab-${scope}[aria-selected="true"]`)
       .waitFor({ state: "visible", timeout: 15000 });
-    if (scope === "account") await this.expandAccountCategories();
-    // The catalog loads after the tab is selected; callers count cells with count(), which does not wait.
-    await this.page.locator('[data-testid^="perm-tip-"]').first().waitFor({ state: "visible", timeout: 30000 });
-  }
-
-  // Account-level modules are grouped in collapsed categories, and a collapsed one draws no cells.
-  async expandAccountCategories(): Promise<void> {
-    const collapsed = this.page.locator('[data-testid^="perm-category-account-"][aria-expanded="false"]');
-    await this.page.locator('[data-testid^="perm-category-account-"]').first().waitFor({ state: "visible", timeout: 15000 });
-    // Each click re-renders the list, so re-query the first still-collapsed header.
-    for (let n = await collapsed.count(); n > 0; n = await collapsed.count()) {
-      await collapsed.first().click();
-      await expect(collapsed).toHaveCount(n - 1);
-    }
   }
 }
 
@@ -172,14 +156,17 @@ export class AssignmentLocators {
   readonly editGroupBtn: Locator;
 
   // User modal
-  readonly userCustomRolePicker: Locator;
+  readonly userTenantRolePicker: Locator;
   readonly userSubmitBtn: Locator;
 
   // Group modal
-  readonly groupCustomRolePicker: Locator;
   readonly groupTenantRolePicker: Locator;
+  readonly groupAccountPicker: Locator;
+  readonly groupAccountRolePicker: Locator;
+  readonly groupAccountAddBtn: Locator;
+  readonly selectedAccountsTable: Locator;
   readonly saveTenantRolesBtn: Locator;
-  readonly saveIntegrationGrantsBtn: Locator;
+  readonly saveAccountRolesBtn: Locator;
 
   constructor(page: Page) {
     this.page = page;
@@ -193,22 +180,23 @@ export class AssignmentLocators {
     // No id and no testid on the group row action, so the name stands alone.
     this.editGroupBtn = page.getByRole("button", { name: "Edit group" }).first();
 
-    // The id is on the Select itself; the testid is on its wrapper, so the fallback reaches the combobox inside it.
-    this.userCustomRolePicker = page.locator("#user-modal-custom-roles").or(page.getByTestId("user-modal-custom-roles").getByRole("combobox")).first();
+    this.userTenantRolePicker = page.locator("#user-modal-tenant-role");
     this.userSubmitBtn = page.locator("#user-modal-submit-button");
 
-    // GroupModal renders no testid here, so the id is primary and the placeholder is the fallback.
-    this.groupCustomRolePicker = page.locator("#group-custom-roles").or(page.getByRole("dialog").getByText("Select custom role(s)")).first();
-    this.groupTenantRolePicker = page.locator("#group-tenant-role").or(page.getByRole("dialog").getByText("Select role")).first();
+    this.groupTenantRolePicker = page.locator("#group-tenant-role");
+    this.groupAccountPicker = page.locator("#group-account");
+    this.groupAccountRolePicker = page.locator("#group-account-role");
+    this.groupAccountAddBtn = page.getByRole("button", { name: "Add", exact: true });
+    this.selectedAccountsTable = page.locator("#selected-accounts");
     this.saveTenantRolesBtn = page.locator('[data-testid="save-tenant-roles"]');
-    this.saveIntegrationGrantsBtn = page.locator('[data-testid="save-integration-grants"]');
+    this.saveAccountRolesBtn = page.locator('[data-testid="save-account-roles"]');
   }
 
   /**
-   * The group modal's RBAC sub-tab: Tenant and Integrations (K8s Namespace and
-   * Account built-in tabs were retired).
+   * The group modal's RBAC sub-tab. Only Tenant and Account remain — the K8s
+   * Namespace tab was removed with the namespace roles (NB-35348).
    */
-  rbacTab(kind: "tenant" | "integrations"): Locator {
+  rbacTab(kind: "tenant" | "account"): Locator {
     return this.page.getByRole("tab", { name: new RegExp(`^${kind}$`, "i") });
   }
 
