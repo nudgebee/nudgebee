@@ -209,10 +209,6 @@ postgresql:
     # (docker-library postgres) or "redhat" (Red Hat's rhel9/postgresql-16).
     # Set it together with the image.
     flavor: ubi
-    # "official" (docker-library postgres, above) or "redhat" (Red Hat's
-    # rhel9/postgresql-16): which image the start-up script is written for.
-    # values-openshift.yaml sets "redhat" together with that image.
-    flavor: official
   metrics:
     enabled: true
     # postgres-exporter sidecar: measured 16Mi. Bounded so a scrape storm cannot
