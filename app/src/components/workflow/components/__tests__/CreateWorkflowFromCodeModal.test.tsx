@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import apiWorkflow from '@api1/workflow';
-import { toast as snackbar } from '@ui/Toast';
+import { snackbar } from '@shared/snackbarService';
 import CreateWorkflowFromCodeModal from '../CreateWorkflowFromCodeModal';
 
 /*
@@ -13,7 +13,7 @@ import CreateWorkflowFromCodeModal from '../CreateWorkflowFromCodeModal';
 
 const push = jest.fn();
 jest.mock('next/router', () => ({ useRouter: () => ({ push }) }));
-jest.mock('@ui/Toast', () => ({ toast: { error: jest.fn(), success: jest.fn(), warning: jest.fn() } }));
+jest.mock('@shared/snackbarService', () => ({ snackbar: { error: jest.fn(), success: jest.fn(), warning: jest.fn() } }));
 jest.mock('@ui/CodeEditor', () => ({
   __esModule: true,
   CodeEditor: ({ value, onChange }: { value: string; onChange: (next: string) => void }) => (

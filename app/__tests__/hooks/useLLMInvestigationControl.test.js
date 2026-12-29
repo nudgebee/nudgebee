@@ -28,8 +28,8 @@ jest.mock('@api1/workflow', () => ({
   },
 }));
 
-jest.mock('@ui/Toast', () => ({
-  toast: { success: jest.fn(), error: jest.fn() },
+jest.mock('@shared/snackbarService', () => ({
+  snackbar: { success: jest.fn(), error: jest.fn() },
 }));
 
 jest.mock('src/utils/common', () => ({
@@ -54,7 +54,7 @@ jest.mock('@lib/auth', () => ({
 jest.mock('uuid', () => ({ v4: jest.fn(() => 'test-session-id') }));
 
 import apiAskNudgebee from '@api1/ask-nudgebee';
-import { toast as snackbar } from '@ui/Toast';
+import { snackbar } from '@shared/snackbarService';
 
 // The mock's createConversationFetcher closes over this delegate so tests can
 // drive the fetcher's responses by calling mockGetConversation.mockResolvedValue.

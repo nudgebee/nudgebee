@@ -10,6 +10,9 @@ import path from 'path';
 const APP_SRC = path.join(__dirname, '..', '..');
 const RELAY_GO = path.join(APP_SRC, '..', '..', 'api-server', 'services', 'api', 'relay.go');
 
+// OSS screens no page imports; their actions stay refused (same list in the mirror test).
+const UNMOUNTED = new Set(['KubernetesAlertSilencer.tsx', 'KubernetesSilenceAlertListing.tsx', 'KubernetesMonitoringView.tsx']);
+
 function allowlist(): Set<string> {
   const src = fs.readFileSync(RELAY_GO, 'utf8');
   const block = src.match(/var relayProxyActionNames = map\[string\]bool\{([\s\S]*?)\n\}/);
@@ -23,7 +26,7 @@ function sourceFiles(dir: string): string[] {
     if (entry.isDirectory()) {
       return entry.name === '__tests__' || entry.name === 'api1' ? [] : sourceFiles(full);
     }
-    return /\.(jsx?|tsx?)$/.test(entry.name) ? [full] : [];
+    return /\.(jsx?|tsx?)$/.test(entry.name) && !UNMOUNTED.has(entry.name) ? [full] : [];
   });
 }
 

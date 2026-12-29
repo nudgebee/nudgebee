@@ -7,8 +7,6 @@ jest.mock('next/router', () => ({ useRouter: () => ({ query: {}, push: jest.fn()
 jest.mock('next/head', () => ({ __esModule: true, default: ({ children }: any) => <>{children}</> }));
 jest.mock('@hooks/useTenantBranding', () => ({ useBrandingConfig: () => ({ loading: false }) }));
 jest.mock('@lib/license', () => ({ getLicenseDetails: jest.fn() }));
-jest.mock('@lib/selfSignup', () => ({ HOUSE_SIGNUP_CONTACT_EMAIL: '', isSelfSignupAllowed: jest.fn() }));
-jest.mock('@lib/serverBranding', () => ({ awaitServerBrandingReady: jest.fn(), brandHostFromHeaders: jest.fn(), resolveServerBranding: jest.fn() }));
 jest.mock('@shared/auth/SignInProviderExtraSlot', () => ({ SignInProviderExtraSlot: () => <button>Sign in with SSO</button> }));
 jest.mock('@components/auth/AuthTemplateV2', () => ({ AuthTemplateV2: ({ children }: any) => <div>{children}</div> }));
 
