@@ -73,4 +73,9 @@ fi
 # doesn't wait for it and a download that can't work fails here, not mid-fix.
 # Keep in step with the `go` line of api-server/services/go.mod.
 GO_TOOLCHAIN=go1.27.3
-timeout 90 env GOTOOLCHAIN="${GO_TOOLCHAIN}" go version
+# macOS has no `timeout`.
+if command -v timeout >/dev/null 2>&1; then
+  timeout 90 env GOTOOLCHAIN="${GO_TOOLCHAIN}" go version
+else
+  env GOTOOLCHAIN="${GO_TOOLCHAIN}" go version
+fi
