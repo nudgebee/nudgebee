@@ -49,6 +49,14 @@ func TestRefuseRelayProxyAction(t *testing.T) {
 	}
 }
 
+// unmountedRelayUI are OSS screens no page imports. Their actions stay refused;
+// mounting one means adding its actions to relayProxyActionNames and removing it here.
+var unmountedRelayUI = map[string]bool{
+	"KubernetesAlertSilencer.tsx":       true,
+	"KubernetesSilenceAlertListing.tsx": true,
+	"KubernetesMonitoringView.tsx":      true,
+}
+
 // TestRelayProxyActionNamesMatchUI ties relayProxyActionNames to the UI: every
 // action_name a relayForwardRequest caller sends must be allowlisted (or the UI
 // feature silently stops working), and each must be a literal so it can be
@@ -69,6 +77,9 @@ func TestRelayProxyActionNamesMatchUI(t *testing.T) {
 			if d.Name() == "__tests__" || d.Name() == "api1" {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if unmountedRelayUI[d.Name()] {
 			return nil
 		}
 		if ext := filepath.Ext(path); ext != ".js" && ext != ".jsx" && ext != ".ts" && ext != ".tsx" {

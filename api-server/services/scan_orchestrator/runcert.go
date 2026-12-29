@@ -106,11 +106,12 @@ func fetchCertManagerCertificates(accountID string) ([]map[string]any, error) {
 		TimeoutSeconds: 60,
 		AgentType:      "k8s",
 	})
-	if err != nil {
-		return nil, err
-	}
+	// Before err: an agent failure comes back as an error together with its reply.
 	if certManagerNotInstalled(resp) {
 		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	data, ok := resp["data"].(map[string]any)
 	if !ok {
@@ -153,7 +154,7 @@ func fetchCertManagerCertificates(accountID string) ([]map[string]any, error) {
 // is not installed, so there are no certificates to check. The API server
 // answers 404 with this message; the agent passes it on in data.error, prefixed
 // with the list it failed ("list certificates: ..."), and relay.Execute returns
-// that reply without an error.
+// that reply, with an AgentError when the agent answered a non-2xx status.
 func certManagerNotInstalled(resp map[string]any) bool {
 	data, _ := resp["data"].(map[string]any)
 	message, _ := data["error"].(string)
