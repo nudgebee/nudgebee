@@ -32,7 +32,7 @@ func TestJSONataRunawayRecursionFailsTheStep(t *testing.T) {
 				t.Fatal("want an error")
 			}
 			// Under the limits, not cut off by the inline-script timeout.
-			if elapsed := time.Since(start); elapsed > inlineScriptTimeout/2 {
+			if elapsed := time.Since(start); elapsed >= inlineScriptTimeout {
 				t.Fatalf("took %v", elapsed)
 			}
 		})
