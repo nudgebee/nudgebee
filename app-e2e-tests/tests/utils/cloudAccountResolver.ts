@@ -28,19 +28,25 @@ export function pickAccount(rows: AccountRow[], provider: AccountProvider, wante
   const candidates = rows.filter((r) => r.cloud_provider?.toLowerCase() === provider.toLowerCase());
   if (!candidates.length) return null;
 
-  const as = (row: AccountRow, matchedBy: ResolvedAccount["matchedBy"]): ResolvedAccount => ({ id: row.id, name: row.account_name, provider, matchedBy });
+  // An account row can arrive without a name, so every read of it goes through this.
+  const nameOf = (row: AccountRow): string => row.account_name || "";
+  const as = (row: AccountRow, matchedBy: ResolvedAccount["matchedBy"]): ResolvedAccount => ({ id: row.id, name: nameOf(row), provider, matchedBy });
   const want = (wanted ?? "").trim();
   if (want) {
     const lower = want.toLowerCase();
-    const exact = candidates.find((r) => r.account_name === want);
+    const exact = candidates.find((r) => nameOf(r) === want);
     if (exact) return as(exact, "exact");
-    const ci = candidates.find((r) => r.account_name.toLowerCase() === lower);
+    const ci = candidates.find((r) => nameOf(r).toLowerCase() === lower);
     if (ci) return as(ci, "case-insensitive");
-    const contains = candidates.find((r) => r.account_name.toLowerCase().includes(lower) || lower.includes(r.account_name.toLowerCase()));
+    // An empty name would be contained in every wanted name, so it never counts as a match here.
+    const contains = candidates.find((r) => {
+      const name = nameOf(r).toLowerCase();
+      return name !== "" && (name.includes(lower) || lower.includes(name));
+    });
     if (contains) return as(contains, "contains");
     const wantTokens = tokens(want);
     const scored = candidates
-      .map((r) => ({ r, score: tokens(r.account_name).filter((t) => wantTokens.includes(t)).length }))
+      .map((r) => ({ r, score: tokens(nameOf(r)).filter((t) => wantTokens.includes(t)).length }))
       .filter((s) => s.score > 0)
       .sort((a, b) => b.score - a.score);
     if (scored.length) return as(scored[0].r, "closest");
