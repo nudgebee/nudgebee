@@ -8,7 +8,6 @@ import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
 import Chip from '@ui/Chip';
 import CustomTablePagination from '@shared/tables/CustomTablePagination';
 import MarkDowns from '@shared/viewers/MarkDowns';
-import { ds } from '@utils/colors';
 
 // Two-level classification for the Additional Contexts panel.
 // Category = the top-level tab a reference belongs to.
