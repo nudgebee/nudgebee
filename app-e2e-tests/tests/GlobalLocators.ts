@@ -1,4 +1,4 @@
-import { Page, Locator, expect } from "@playwright/test";
+import { Page, Locator, expect, test } from "@playwright/test";
 import { AccountProvider, ResolvedAccount, resolveCloudAccount } from "./utils/cloudAccountResolver";
 
 export class CommonLocators {
@@ -73,6 +73,12 @@ export class CommonLocators {
     await expect(this.page.locator("#global-cluster-filter #auto-complete-global-cluster")).toHaveValue(new RegExp(escaped, "i"), { timeout: 30000 });
     console.log(`Selected cloud account: ${account.name}`);
     return account;
+  }
+
+  // Same as openCloudAccount, but skips the test instead of failing when the env has no active account of the provider.
+  async openActiveCloudAccount(provider: AccountProvider, wanted: string | undefined): Promise<ResolvedAccount> {
+    test.skip(!(await resolveCloudAccount(this.page, provider, wanted)), `No active ${provider} account on this env.`);
+    return this.openCloudAccount(provider, wanted);
   }
 
   // Picks a cloud account in the global account autocomplete.

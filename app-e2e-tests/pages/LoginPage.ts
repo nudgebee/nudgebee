@@ -2,13 +2,13 @@ import { Page, Locator, expect } from "@playwright/test";
 import { writeFileSync, mkdirSync, readFileSync } from "fs";
 import { AUTH_STATE_DIR, TENANT_FILE_PATH } from "../tests/utils/paths";
 import { doDevLogin } from "./devLogin";
-import { doCredentialsLogin } from "./ossLoginHelper";
 import {
   registerWelcomeTourAutoDismiss,
   registerTourOverlayGuard,
   readGlobalClusterValue,
 } from "../tests/utils/helpers";
 import { suppressTourPopups } from "../tests/utils/tourSuppression";
+import { doCredentialsLogin } from "./ossLoginHelper";
 
 // What a login actually settled on. Empty string means "not established by this
 // run", which is how verifySelection() knows to skip that half of the check.
@@ -164,17 +164,25 @@ export class LoginPage {
     await this.switchTenantMenu.click();
 
     const dialog = this.page.locator('[role="dialog"]');
-    const dialogVisible = await dialog
+    const tenantPanel = this.page.locator("#profile-menu-tenant-switcher");
+    const switcherVisible = await dialog
+      .or(tenantPanel)
+      .first()
       .waitFor({ state: "visible", timeout: 10000 })
       .then(() => true)
       .catch(() => false);
 
-    if (!dialogVisible) {
+    if (!switcherVisible) {
       console.log("Switch Tenant dialog not visible — retrying full account settings flow");
       await this.accountSettingsButton.click();
       await this.switchTenantMenu.waitFor({ state: "visible", timeout: 10000 });
       await this.switchTenantMenu.click();
-      await dialog.waitFor({ state: "visible", timeout: 10000 });
+      await dialog.or(tenantPanel).first().waitFor({ state: "visible", timeout: 10000 });
+    }
+
+    if (await tenantPanel.isVisible()) {
+      await this.switchTenantInProfileMenu(tenantPanel);
+      return;
     }
 
     const tenantSelect = this.page.locator("#switch-tenant-select");
@@ -249,6 +257,48 @@ export class LoginPage {
     await this.switchTenantSubmitButton.waitFor({ state: "visible", timeout: 10000 });
     await this.switchTenantSubmitButton.click();
     await dialog.waitFor({ state: "hidden", timeout: 15000 });
+    this.recordTenant(tenantName);
+    console.log(`Switched to tenant: ${tenantName}`);
+    await this.page.waitForTimeout(2000);
+  }
+
+  private async switchTenantInProfileMenu(panel: Locator): Promise<void> {
+    const rows = panel.locator('[role="menuitem"]');
+    const rowsAppeared = await rows
+      .first()
+      .waitFor({ state: "visible", timeout: 20000 })
+      .then(() => true)
+      .catch(() => false);
+    const allOptions = rowsAppeared ? (await rows.allTextContents()).map((o) => o.trim()) : [];
+
+    const pinned = process.env.SWITCH_TENANT?.trim();
+    let tenantName: string | null;
+    if (pinned) {
+      tenantName = allOptions.find((o) => o === pinned) ?? null;
+      if (!tenantName) {
+        throw new Error(`SWITCH_TENANT="${pinned}" is not in the tenant list. Offered: ${allOptions.join(", ") || "(none)"}`);
+      }
+      console.log(`Using tenant from SWITCH_TENANT: ${tenantName}`);
+    } else {
+      tenantName = this.resolveHighestIteration(allOptions);
+      if (!tenantName) throw new Error("No iteration-N tenant found in tenant list");
+      console.log(`Auto-detected highest iteration tenant: ${tenantName}`);
+    }
+
+    const row = rows.filter({ has: this.page.getByText(tenantName, { exact: true }) }).first();
+    if ((await row.getByLabel("Current tenant").count()) > 0) {
+      await this.page.keyboard.press("Escape");
+      this.recordTenant(tenantName);
+      console.log(`Already in tenant: ${tenantName}`);
+      return;
+    }
+
+    const reloaded = this.page.waitForEvent("framenavigated", {
+      predicate: (frame) => frame === this.page.mainFrame(),
+      timeout: 30000,
+    });
+    await row.click();
+    await reloaded;
     this.recordTenant(tenantName);
     console.log(`Switched to tenant: ${tenantName}`);
     await this.page.waitForTimeout(2000);
@@ -572,21 +622,22 @@ export class LoginPage {
     return selection;
   }
 
-  // Sign-in lands on /ask-nudgebee, which has no header cluster picker, so the cluster is switched from the Home tab.
-  private async ensureHeaderClusterPicker(): Promise<void> {
+  // Sign-in lands on /ask-nudgebee, which has no header cluster picker, and Home has none since Home by environment (#42495), so the cluster is switched from Agent Health, which shows the picker on every build.
+  // Returns whether it left the page for that; the caller then ends on Home (returnFrom).
+  private async ensureHeaderClusterPicker(): Promise<boolean> {
     // Already being on a page with the header picker is the normal case, so absence is a branch, not a failure.
-    if (await this.clusterInput.isVisible().catch(() => false)) return;
-    // Rail and flyout items render ids but no testid, and "Home" text also matches the page heading.
-    const homeRail = this.page.locator("#home-sidenavbutton");
-    const homeItem = this.page.locator("#sidenav-home-home");
-    await expect(async () => {
-      await homeRail.hover();
-      await homeItem.waitFor({ state: "visible", timeout: 3000 });
-      await homeItem.click();
-      await this.page.waitForURL(/\/home/, { timeout: 5000 });
-    }).toPass({ timeout: 30000, intervals: [500, 1000, 2000] });
+    if (await this.clusterInput.isVisible().catch(() => false)) return false;
+    await this.page.goto("/agentHealth");
     await this.page.mouse.move(0, 0);
     await this.clusterInput.waitFor({ state: "visible", timeout: 30000 });
+    await this.waitForLoaderToDisappear();
+    return true;
+  }
+
+  // After the picker's detour, Home: where the cluster was switched before #42495, so every test still starts there (the Nubi suites open the floating panel's rail, which /ask-nudgebee does not have).
+  private async returnFrom(detoured: boolean): Promise<void> {
+    if (!detoured) return;
+    await this.page.goto("/home");
     await this.waitForLoaderToDisappear();
   }
 
@@ -600,7 +651,15 @@ export class LoginPage {
   // driving again. Only an explicitly named cluster can be checked this way;
   // without one, the target is not known until the options are read.
   private async selectConfiguredCluster(): Promise<string> {
-    await this.ensureHeaderClusterPicker();
+    const detoured = await this.ensureHeaderClusterPicker();
+    try {
+      return await this.selectConfiguredClusterOnPicker();
+    } finally {
+      await this.returnFrom(detoured);
+    }
+  }
+
+  private async selectConfiguredClusterOnPicker(): Promise<string> {
 
     const explicitCluster = process.env.CLUSTER_NAME || process.env.CLUSTER;
 
@@ -694,14 +753,18 @@ export class LoginPage {
     }
 
     if (selection.cluster) {
-      await this.ensureHeaderClusterPicker();
-      const active = await readGlobalClusterValue(this.page, 30000, selection.cluster, this.headerCluster);
-      if (active !== selection.cluster) {
-        throw new Error(
-          `Cluster did not persist: dropdown shows "${active || "(empty)"}", expected "${selection.cluster}"`,
-        );
+      const detoured = await this.ensureHeaderClusterPicker();
+      try {
+        const active = await readGlobalClusterValue(this.page, 30000, selection.cluster, this.headerCluster);
+        if (active !== selection.cluster) {
+          throw new Error(
+            `Cluster did not persist: dropdown shows "${active || "(empty)"}", expected "${selection.cluster}"`,
+          );
+        }
+        console.log(`Verified cluster after reload: ${selection.cluster}`);
+      } finally {
+        await this.returnFrom(detoured);
       }
-      console.log(`Verified cluster after reload: ${selection.cluster}`);
     }
   }
 
