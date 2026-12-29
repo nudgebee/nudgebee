@@ -59,7 +59,7 @@ describe('buildK8sTokenRenewCommand', () => {
 
 describe('buildK8sInstallCommand', () => {
   it('passes the OCI chart to the install script with -R', () => {
-    expect(buildK8sInstallCommand('k', 's')).toMatch(new RegExp(`bash installation\\.sh -a "k:s" -R "${DEFAULT_AGENT_CHART}"$`));
-    expect(buildK8sInstallCommand('k', 's', OCI_CHART)).toMatch(new RegExp(`bash installation\\.sh -a "k:s" -R "${OCI_CHART}"$`));
+    expect(buildK8sInstallCommand('k', 's').endsWith(`bash installation.sh -a "k:s" -R "${DEFAULT_AGENT_CHART}"`)).toBe(true);
+    expect(buildK8sInstallCommand('k', 's', OCI_CHART).endsWith(`bash installation.sh -a "k:s" -R "${OCI_CHART}"`)).toBe(true);
   });
 });

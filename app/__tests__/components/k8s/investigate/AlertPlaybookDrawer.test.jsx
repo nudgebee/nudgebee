@@ -67,6 +67,7 @@ describe('AlertPlaybookDrawer helpers', () => {
 
   it('keeps placeholders visible outside code spans', () => {
     expect(mdText('kubectl -n <ns> get deploy <deploy> and `jq <x>`')).toBe('kubectl -n \\<ns\\> get deploy \\<deploy\\> and `jq <x>`');
+    expect(mdText('already \\<ns>, `C:\\x`')).toBe('already \\\\\\<ns\\>, `C:\\x`');
   });
 
   it('names what this firing changed', () => {

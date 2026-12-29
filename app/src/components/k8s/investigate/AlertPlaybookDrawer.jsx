@@ -35,11 +35,11 @@ const clip = (s, n = 70) => {
 };
 
 // mdText keeps placeholders such as <ns> visible: outside code spans markdown reads them as HTML tags, which the
-// sanitizer then drops, so they are escaped there.
+// sanitizer then drops, so they are escaped there, with any backslash already in the text.
 export const mdText = (text) =>
   String(text || '')
     .split(/(`[^`]*`)/)
-    .map((part, i) => (i % 2 === 1 ? part : part.replace(/</g, '\\<').replace(/>/g, '\\>')))
+    .map((part, i) => (i % 2 === 1 ? part : part.replace(/[\\<>]/g, '\\$&')))
     .join('');
 
 // findingBadge is the one status a reader needs first: a person's review wins over run counts.

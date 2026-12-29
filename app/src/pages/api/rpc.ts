@@ -302,6 +302,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       // so this line joins the backend services' logs for the same request in Loki.
       const traceId = traceParent.split('-')[1] || '';
       logFn(
+        '%s',
         `[rpc-proxy] ${methodForLog} ${totalMs}ms trace_id=${traceId} status=${res.statusCode} auth=${authKind} user_id=${userIdForLog} tenant_id=${tenantIdForLog}`,
         JSON.stringify(timing)
       );
