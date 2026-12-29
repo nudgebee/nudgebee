@@ -55,7 +55,7 @@ jobs:
 
   model-pricing-image-support:
     name: New model pricing rows set supports_image_input
-    runs-on: [self-hosted, X64]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
