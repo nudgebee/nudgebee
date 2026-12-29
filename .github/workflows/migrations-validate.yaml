@@ -90,10 +90,10 @@ jobs:
 
       - name: Fetch reference branches the DBs track
         run: |
-          git fetch --no-tags --quiet --depth=1 origin \
-            +refs/heads/main:refs/remotes/origin/main \
-            +refs/heads/test:refs/remotes/origin/test \
-            +refs/heads/prod:refs/remotes/origin/prod || true
+          # One fetch per branch: a missing one (OSS has only main) fails the whole command.
+          for b in main test prod; do
+            git fetch --no-tags --quiet --depth=1 origin "+refs/heads/${b}:refs/remotes/origin/${b}" || true
+          done
 
       - name: Validate migration versions (filename / Vlabel / ordering)
         run: |
