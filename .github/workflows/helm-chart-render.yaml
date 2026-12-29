@@ -103,11 +103,11 @@ jobs:
             fi
           }
           # The 11 workloads that read the key mount it, and nothing else does.
-          # The services-server worker is off by default, so turn it on here.
-          render --set services-server.worker.enabled=true
+          # The services-server worker and the LLM gateway are off by default, so turn them on here.
+          render --set services-server.worker.enabled=true --set llm-gateway.enabled=true
           n=$(grep -c 'key: NUDGEBEE_ENCRYPTION_KEY$' "$out" || true)
           if [ "$n" != 11 ]; then
-            echo "::error::NUDGEBEE_ENCRYPTION_KEY is mounted into $n containers, expected 11 with the worker on (see nudgebee.encryptionKeyEnv)."
+            echo "::error::NUDGEBEE_ENCRYPTION_KEY is mounted into $n containers, expected 11 with the worker and the LLM gateway on (see nudgebee.encryptionKeyEnv)."
             exit 1
           fi
           render "$prev"
@@ -129,11 +129,5 @@ jobs:
       - name: Set up yq
         uses: dcarbone/install-yq-action@v1.3.1
 
-      # Reports only for now: the 1.17.0 script cannot retarget five images OSS
-      # ships (the UBI nginx sidecar, the Temporal postgres-client init
-      # container and three from the bundled nudgebee-agent chart). The script
-      # changes that cover them arrive with the 1.18 sync; make this blocking
-      # again then.
       - name: Check an install from a private registry
-        continue-on-error: true
         run: python3 scripts/registry_overlay.py check
