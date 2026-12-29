@@ -41,8 +41,11 @@ ARG FLEX_VERSION=2.6.4
 ARG FLEX_SHA256=e87aae032bf07c26f85ac0ed3250998c37621d95f8bd748b31f15b33c45ee995
 RUN dnf install -y --setopt=install_weak_deps=false gcc make m4 bzip2 xz findutils diffutils \
       perl openssl-devel krb5-devel zlib-devel libedit-devel
-RUN curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 5 -o /tmp/bison.tar.xz \
-      "https://ftp.gnu.org/gnu/bison/bison-${BISON_VERSION}.tar.xz" && \
+# ftp.gnu.org is often slow or unreachable, so it is only the fallback.
+RUN { curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 5 -o /tmp/bison.tar.xz \
+      "https://mirrors.kernel.org/gnu/bison/bison-${BISON_VERSION}.tar.xz" || \
+    curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 5 -o /tmp/bison.tar.xz \
+      "https://ftp.gnu.org/gnu/bison/bison-${BISON_VERSION}.tar.xz"; } && \
     echo "${BISON_SHA256}  /tmp/bison.tar.xz" | sha256sum -c - && \
     curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 5 -o /tmp/flex.tar.gz \
       "https://github.com/westes/flex/releases/download/v${FLEX_VERSION}/flex-${FLEX_VERSION}.tar.gz" && \
