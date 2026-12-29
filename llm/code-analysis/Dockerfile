@@ -46,8 +46,6 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # logs query -o json as one object ({logs, series, truncated, partial, total})
 # and --match on list-label-values; llm-server's nbctl shell hint describes
 # both, so bump the two together.
-# Built through a throwaway module, not `go install`, which would keep the release's own
-# golang.org/x versions and the CVEs fixed since.
 ARG NBCTL_VERSION=v0.0.5
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \

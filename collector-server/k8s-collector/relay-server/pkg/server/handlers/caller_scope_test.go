@@ -42,9 +42,9 @@ func setupCallerScopeRouter(t *testing.T, requireScope bool) *gin.Engine {
 	}}
 	topo := &fakeEnsurer{}
 	r.POST("/request", NewRequestHandler(store, fakeRPCClient{}, topo, nil, cfg, nil, &tr, &meter, logger))
-	r.POST("/ws", WSHandler(store, fakeRPCClient{}, cfg, &tr, &meter, logger))
+	r.POST("/ws", WSHandler(store, fakeRPCClient{}, cfg, nil, &tr, &meter, logger))
 	r.Any("/grafana/*path", NewGrafanaHandler(store, fakeRPCClient{}, nil, cfg, nil, &tr, &meter, logger))
-	r.Any("/prometheus-v2/*path", NewPrometheusHandler(store, fakeRPCClient{}, nil, cfg, &tr, &meter, logger))
+	r.Any("/prometheus-v2/*path", NewPrometheusHandler(store, fakeRPCClient{}, nil, cfg, nil, &tr, &meter, logger))
 	r.Any("/api/proxy/*path", NewAPIProxyHandler(store, fakeRPCClient{}, nil, cfg, nil, &tr, &meter, logger))
 	r.POST("/proxy/config/test", NewProxyConfigTestHandler(store, fakeRPCClient{}, topo, cfg, nil, &tr, &meter, logger))
 	HandlePrometheusApis(r, &tr, &meter, logger, store, cfg, fakeRPCClient{})

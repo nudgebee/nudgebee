@@ -17,9 +17,6 @@ import (
 
 const SERVICE_NAME = "relay-server"
 
-// DefaultWSMaxMessageBytes is the default for WS.MaxMessageBytes.
-const DefaultWSMaxMessageBytes = 32 << 20
-
 // Defaults for WS.PingInterval and WS.ReadTimeout. When an agent's connection
 // is cut on the internet side (a reset that never reaches the relay), the
 // session lives on, still taking the account's requests, until the read
@@ -340,10 +337,6 @@ func Load() (*Config, error) {
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, err
-	}
-
-	if cfg.RabbitMQ.MaxMessageBytes <= 0 {
-		cfg.RabbitMQ.MaxMessageBytes = DefaultRabbitMQMaxMessageBytes
 	}
 
 	// No way to turn the limit off: a zero or negative value is a mistake,

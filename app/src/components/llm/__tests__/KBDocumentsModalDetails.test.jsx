@@ -380,8 +380,8 @@ describe('KBDocumentsModal automation plan', () => {
   });
 
   it('labels a rule the SOP sets as a rule, not as information only', async () => {
-    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({
-      data: {
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue(
+      reviewed({
         ...PLAN,
         steps: [
           {
@@ -396,9 +396,8 @@ describe('KBDocumentsModal automation plan', () => {
           { number: 2, title: 'Background', excerpt: 'Checkout serves carts', excerpt_found: true, step_type: 'prose', bucket: 'informational' },
         ],
         coverage: { total: 2, informational: 2, automatable_percent: 0 },
-      },
-      errors: [],
-    });
+      })
+    );
     const user = userEvent.setup();
     renderModal({ canEdit: true });
     await user.click(await toggle(RUNBOOK.title));
@@ -412,8 +411,8 @@ describe('KBDocumentsModal automation plan', () => {
   });
 
   it('shows what each step should find, a step too vague to check with its rewrite, and the pages it points at', async () => {
-    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({
-      data: {
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue(
+      reviewed({
         ...PLAN,
         steps: [
           {
@@ -452,9 +451,8 @@ describe('KBDocumentsModal automation plan', () => {
             ],
           },
         ],
-      },
-      errors: [],
-    });
+      })
+    );
     const user = userEvent.setup();
     renderModal({ canEdit: true });
     await user.click(await toggle(RUNBOOK.title));

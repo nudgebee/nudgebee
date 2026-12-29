@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
@@ -18,9 +19,15 @@ import (
 // default), every shell and remediation call looks up the account's
 // GitHub/GitLab integrations in the database, which unit tests do not have.
 // The SCM proxy tests turn it on themselves.
+// TestMain runs the package with SCM workspace off and with cross-account access
+// on, as a tenant with no flag row has it; tests of the turned-off path stub it
+// themselves.
 func TestMain(m *testing.M) {
 	config.Config.LlmServerWorkspaceScmEnabled = false
-	os.Exit(m.Run())
+	restore := common.StubCrossAccountReader(func(string) (bool, error) { return true, nil })
+	code := m.Run()
+	restore()
+	os.Exit(code)
 }
 
 func TestScmProxyEnvGrantsWritesOnlyToApprovedWrites(t *testing.T) {

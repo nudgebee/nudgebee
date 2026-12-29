@@ -1,8 +1,9 @@
 """SOP review golden set: how accurately does the review turn a runbook into a plan?
 
 Each labelled SOP is created as a knowledge base in the target account, reviewed with
-the same action the Automation plan tab calls (ai_generate_kb_document_plan), scored
-against its labels, and removed at the end. Example, against dev:
+the same actions the Automation plan tab calls (ai_generate_kb_document_plan starts the
+review, ai_get_kb_document_plan reads it when it is done), scored against its labels, and
+removed at the end. Example, against dev:
 
   python -m sop_review.run --account <account id> --repeat 3
 """
@@ -36,6 +37,13 @@ _LIST_DOCS = """query ListKBDocuments($request: ListKBDocumentsRequest!) {
 _REVIEW = """mutation GenerateKBDocumentPlan($request: GetKBDocumentRequest!) {
   ai_generate_kb_document_plan(request: $request) { data errors { message } }
 }"""
+_REVIEW_STATE = """query GetKBDocumentPlan($request: GetKBDocumentRequest!) {
+  ai_get_kb_document_plan(request: $request) { data errors { message } }
+}"""
+# The review runs in the background (#44600); poll it, and stop a little after the
+# server's own 10-minute limit on one review.
+REVIEW_POLL_S = 5
+REVIEW_LIMIT_S = 12 * 60
 
 COST_SQL = """
     SELECT count(*), coalesce(sum(cost_usd), 0), coalesce(sum(input_tokens), 0),
@@ -110,15 +118,32 @@ class DocStore(SkillStore):
         return items[0]["id"] if items else None
 
     def review(self, kb_id: str, document_id: str) -> dict:
-        plan = self._call(
-            _REVIEW,
-            "GenerateKBDocumentPlan",
-            {"account_id": self.account, "kb_id": kb_id, "document_id": document_id},
-        )
-        plan = json.loads(plan) if isinstance(plan, str) else plan
-        if not isinstance(plan, dict):
-            raise RuntimeError("the review returned no plan")
+        request = {
+            "account_id": self.account,
+            "kb_id": kb_id,
+            "document_id": document_id,
+        }
+        state = self._state(_REVIEW, "GenerateKBDocumentPlan", request)
+        give_up = time.monotonic() + REVIEW_LIMIT_S
+        while state.get("status") == "running":
+            if time.monotonic() > give_up:
+                raise RuntimeError("the review did not finish in time")
+            time.sleep(REVIEW_POLL_S)
+            state = self._state(_REVIEW_STATE, "GetKBDocumentPlan", request)
+        if state.get("status") == "failed":
+            raise RuntimeError(state.get("error") or "the review failed")
+        plan = state.get("plan")
+        if state.get("status") != "done" or not isinstance(plan, dict):
+            raise RuntimeError(
+                f"the review returned no plan (status {state.get('status')!r})"
+            )
         return plan
+
+    def _state(self, query: str, operation: str, request: dict) -> dict:
+        state = self._call(query, operation, request)
+        # Like the list, the review state may come back as a JSON string.
+        state = json.loads(state) if isinstance(state, str) else state
+        return state if isinstance(state, dict) else {}
 
 
 class Reviewer:

@@ -149,7 +149,7 @@ func TestResolveSubjectNameViaAgent_RefusesAnotherRegionsWorkload(t *testing.T) 
 	serveExtractor(t, "shop-web-eu")
 
 	labels := map[string]string{"service.name": "prod_ca_shop-web"}
-	name := ResolveSubjectNameViaAgent(newTestRequestContext(), "acct-1", "prod_ca_shop-web error rate above 5%", "", "", labels)
+	name := ResolveSubjectNameViaAgent(newTestRequestContext(), "acct-1", "", "prod_ca_shop-web error rate above 5%", "", "", labels)
 
 	assert.Equal(t, "", name)
 	assert.Equal(t, "region_conflict", labels["nb_llm_match"])
@@ -160,7 +160,7 @@ func TestResolveSubjectNameViaAgent_KeepsSameRegionName(t *testing.T) {
 	serveExtractor(t, "shop-web-eu, shop-web-ca")
 
 	labels := map[string]string{"service.name": "prod_ca_shop-web"}
-	name := ResolveSubjectNameViaAgent(newTestRequestContext(), "acct-1", "prod_ca_shop-web error rate above 5%", "", "", labels)
+	name := ResolveSubjectNameViaAgent(newTestRequestContext(), "acct-1", "", "prod_ca_shop-web error rate above 5%", "", "", labels)
 
 	assert.Equal(t, "shop-web-ca", name)
 	assert.Equal(t, "shop-web-ca", labels["nb_llm_match"])
@@ -186,7 +186,7 @@ func TestResolveSubjectNameViaAgent_LearnedServiceInAnotherRegionAsksAgent(t *te
 	calls := serveExtractor(t, "Not Found")
 
 	labels := map[string]string{"service.name": "prod_ca_shop-web"}
-	name := ResolveSubjectNameViaAgent(newTenantTestRequestContext(t), "acct-1", "prod_ca_shop-web error rate above 5%", "", "", labels)
+	name := ResolveSubjectNameViaAgent(newTenantTestRequestContext(t), "acct-1", "", "prod_ca_shop-web error rate above 5%", "", "", labels)
 
 	assert.Equal(t, "", name)
 	assert.Equal(t, int32(1), calls.Load(), "the agent must be asked instead")
@@ -201,7 +201,7 @@ func TestResolveSubjectNameViaAgent_LearnedServiceInSameRegionSkipsAgent(t *test
 	calls := serveExtractor(t, "Not Found")
 
 	labels := map[string]string{"service.name": "prod_ca_shop-web"}
-	name := ResolveSubjectNameViaAgent(newTenantTestRequestContext(t), "acct-1", "prod_ca_shop-web error rate above 5%", "", "", labels)
+	name := ResolveSubjectNameViaAgent(newTenantTestRequestContext(t), "acct-1", "", "prod_ca_shop-web error rate above 5%", "", "", labels)
 
 	assert.Equal(t, "shop-web-ca", name)
 	assert.Equal(t, int32(0), calls.Load())

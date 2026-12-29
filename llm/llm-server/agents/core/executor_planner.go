@@ -5378,7 +5378,6 @@ func callNbTool(nbRequestContext *security.RequestContext, agentRequest NBAgentR
 			account = toolContext.TargetAccountId
 		}
 		pending.call.BoundIntegrationType = toolcore.BoundIntegrationType(tool, toolContext.ToolConfig)
-		pending.call.BoundIntegrationID = toolContext.ToolConfig.Id
 		pending.call.BoundIntegrationId = toolContext.ToolConfig.Id
 		if start := policyFor(nbRequestContext).StartToolCall(nbRequestContext, pending.call, account); !start.Run {
 			nbRequestContext.GetLogger().Info("plannerexecutor: run policy did not run the call", "tool", tool.Name(), "account_id", account)

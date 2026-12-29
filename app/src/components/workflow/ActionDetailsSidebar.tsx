@@ -47,8 +47,6 @@ import {
 import { getUpstreamSuggestedValues } from './utils/getUpstreamSuggestedValues';
 import { splitListInput } from './utils/splitListInput';
 import { parseDurationToSeconds, sanitizeTaskId } from './utils/taskUtils';
-import { describeScriptRunLocation, executorSupportsAccount, scriptLogin, ScriptAccountProvider } from './utils/scriptRunLocation';
-import type { RunTaskOutcome } from './utils/runTaskResult';
 import { EVENT_ACCOUNT_TEMPLATE, followPageAccount, listensToSeveralAccounts } from './utils/listenAccounts';
 import { triggerInputFields } from './utils/triggerPayloadMock';
 import { describeScriptRunLocation, executorSupportsAccount, scriptLogin, ScriptAccountProvider } from './utils/scriptRunLocation';

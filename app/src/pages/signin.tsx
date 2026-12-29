@@ -226,7 +226,7 @@ export default function SignInV2({ providers, samlEnabled, tier }: any) {
             ? 'Unable to find user.'
             : suspended
             ? 'This account has been suspended. Please contact your administrator.'
-            : result.error === 'TooManyRequests'
+            : result.error.includes('TooManyRequests')
             ? 'Too many sign-in links requested. Wait a few minutes, then try again.'
             : 'Unable to send email. Please try again later or contact your administrator.';
         setHelperText((prev) => ({
