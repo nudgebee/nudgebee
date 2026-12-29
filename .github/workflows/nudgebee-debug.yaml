@@ -114,6 +114,8 @@ jobs:
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: ${{ env.CONTEXT }}
+          # The Dockerfile copies the repo's LICENSE, which is outside its own context.
+          build-contexts: repo=.
           push: ${{ needs.prepare.outputs.push == 'true' }}
           platforms: ${{ matrix.platform }}
           tags: ${{ env.REGISTRY }}/${{ needs.prepare.outputs.namespace }}/${{ env.IMAGE }}:${{ needs.prepare.outputs.version }}-${{ matrix.arch }}
