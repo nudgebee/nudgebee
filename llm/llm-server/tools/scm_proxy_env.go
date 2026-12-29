@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"nudgebee/llm/config"
 	"nudgebee/llm/tools/core"
 	"nudgebee/llm/workspace"
 )
@@ -14,7 +13,7 @@ import (
 // scmProxyEnabled reports whether gh/glab go through llm-server's SCM proxy
 // instead of receiving the integration's token (#41852).
 func scmProxyEnabled() bool {
-	return config.Config.LlmServerWorkspaceScmEnabled
+	return workspace.ScmProxyEnabled()
 }
 
 // scmProxied reports whether a GitHub/GitLab integration goes through the

@@ -73,6 +73,13 @@ func dockerMode() bool {
 	return strings.EqualFold(strings.TrimSpace(config.Config.LlmServerWorkspaceRuntime), "docker")
 }
 
+// ScmProxyEnabled reports whether gh/glab/git go through the SCM proxy. Never in
+// Docker mode: the proxy's CA lives in a Kubernetes Secret mounted into the
+// workspace pod, so there the tools keep passing the token themselves.
+func ScmProxyEnabled() bool {
+	return config.Config.LlmServerWorkspaceScmEnabled && !dockerMode()
+}
+
 func newDockerRuntime() (*dockerRuntime, error) {
 	host := strings.TrimSpace(config.Config.LlmServerWorkspaceDockerHost)
 	if host == "" {

@@ -117,6 +117,13 @@ func TestScmProxiedOnlyForGithubComAndGitlabCom(t *testing.T) {
 
 	config.Config.LlmServerWorkspaceScmEnabled = false
 	assert.False(t, scmProxied(cfg(""), ToolExecuteGithubCliCommand), "flag off: nothing goes through the proxy")
+
+	config.Config.LlmServerWorkspaceScmEnabled = true
+	prevRuntime := config.Config.LlmServerWorkspaceRuntime
+	t.Cleanup(func() { config.Config.LlmServerWorkspaceRuntime = prevRuntime })
+	config.Config.LlmServerWorkspaceRuntime = "docker"
+	assert.False(t, scmProxied(cfg(""), ToolExecuteGithubCliCommand), "Docker workspaces have no proxy CA: the token is passed as before")
+	assert.False(t, scmProxied(cfg(""), ToolExecuteGitlabCliCommand), "Docker workspaces have no proxy CA: the token is passed as before")
 }
 
 // beeContext is a bee's run in tenant t on account with the given

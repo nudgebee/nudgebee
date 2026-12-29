@@ -221,11 +221,11 @@ func cachedGithubToken(ctx context.Context, cfg toolcore.ToolConfig) (apiUrl, to
 }
 
 // StartWorkspaceProxyTLS serves the workspace proxy's TLS port (the SCM
-// forward proxy) when LlmServerWorkspaceScmEnabled is set, and returns the server so
+// forward proxy) when workspace.ScmProxyEnabled, and returns the server so
 // shutdown can stop it (nil when not started). A failure is logged, not fatal:
 // gh and glab calls then fail, everything else works.
 func StartWorkspaceProxyTLS(ctx context.Context) *http.Server {
-	if !config.Config.LlmServerWorkspaceScmEnabled {
+	if !workspace.ScmProxyEnabled() {
 		return nil
 	}
 	getCert, err := workspace.WorkspaceProxyCertificates(ctx)
