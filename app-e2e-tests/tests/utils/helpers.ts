@@ -172,6 +172,12 @@ export async function clickSidenavRail(rail: Locator): Promise<void> {
     .catch(() => {});
 }
 
+export async function isGroupedRail(page: Page): Promise<boolean> {
+  const groupedRail = page.getByTestId("grouped-rail");
+  await page.locator("#home-sidenavbutton").or(groupedRail).first().waitFor({ state: "visible", timeout: 15000 });
+  return groupedRail.isVisible();
+}
+
 export async function readGlobalClusterValue(page: Page, timeout = 30000, expected?: string, scope?: Locator): Promise<string> {
   const clusterInput = (scope ?? page).locator("#auto-complete-global-cluster");
   const visible = await clusterInput

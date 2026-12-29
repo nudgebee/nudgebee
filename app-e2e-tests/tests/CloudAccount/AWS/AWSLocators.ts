@@ -230,12 +230,7 @@ export class AWSLocators extends CommonLocators {
       return;
     }
 
-    await this.openCloudAccountsFromSidenav();
-    console.log("Navigated to cloud account via sidenav");
-
-    const awsSearchTerm = process.env.AWS_CLUSTER_NAME || "iteration-aws";
-    await this.page.waitForTimeout(500);
-    await this.selectCloudAccount(awsSearchTerm);
+    await this.openCloudAccount("AWS", process.env.AWS_CLUSTER_NAME || "iteration-aws");
 
     await this.page.waitForURL(/cloud-account/, { timeout: 15000 });
     await this.page.waitForLoadState("networkidle");
