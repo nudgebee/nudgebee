@@ -797,6 +797,9 @@ postgres_migrations:
 llm-server:
   enabled: true
   fullnameOverride: llm-server
+  # Lets admin.email change AI budgets. To choose other people, set
+  # env.LLM_SERVER_BUDGET_EDITORS to a comma-separated list of emails.
+  budgetEditorsSecret: 'nudgebee-budget-editors'
   env:
     LLM_SERVER_AGENT_CODEAGENT_IMAGE: 'ghcr.io/nudgebee/code-analysis-agent:latest'
     LLM_SERVER_AGENT_CODEAGENT_IMAGE_PULL_SECRET: ''

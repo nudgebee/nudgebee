@@ -111,34 +111,10 @@ var budgetUserEmail = func(userId string) (string, error) {
 	return email, err
 }
 
-// singleTenantInstall reports whether this install has exactly one tenant. It is
-// a variable so tests need no metastore.
-var singleTenantInstall = func() (bool, error) {
-	dbms, err := common.GetDatabaseManager(common.Metastore)
-	if err != nil {
-		return false, err
-	}
-	var n int
-	if err := dbms.Db.QueryRow(`SELECT count(*) FROM tenant`).Scan(&n); err != nil {
-		return false, err
-	}
-	return n == 1, nil
-}
-
-// onBudgetEditorList: only a user whose DB email is listed passes. With no list,
-// everyone passes on a single-tenant install, where the tenant pays for its own
-// AI use (the caller's role check still applies), and nobody does on a shared one.
+// onBudgetEditorList: only a user whose DB email is listed passes; no list set -> nobody does.
 func onBudgetEditorList(sc *security.SecurityContext) bool {
-	if sc == nil {
+	if sc == nil || strings.TrimSpace(config.Config.BudgetEditors) == "" {
 		return false
-	}
-	if strings.TrimSpace(config.Config.BudgetEditors) == "" {
-		single, err := singleTenantInstall()
-		if err != nil {
-			slog.Error("api: budget editor tenant count failed", "error", err)
-			return false
-		}
-		return single
 	}
 	editors := map[string]bool{}
 	for _, e := range strings.Split(config.Config.BudgetEditors, ",") {

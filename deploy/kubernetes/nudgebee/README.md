@@ -34,7 +34,7 @@ helm test nudgebee -n nudgebee
 
 | Value | Default | Purpose |
 |---|---|---|
-| `admin.email` | none | First admin and their sign-in name. Required. |
+| `admin.email` | none | First admin and their sign-in name. Required. Also the only person who can change AI budgets, unless you set `llm-server.env.LLM_SERVER_BUDGET_EDITORS`. |
 | `nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY` | none | 64 hex characters. Encrypts stored credentials. Required. |
 | `nudgebee_secret.BASE_URL` | `http://localhost:3000` | Address users open in a browser. |
 | `global.storageClass` | cluster default | StorageClass for every volume the chart creates. |
