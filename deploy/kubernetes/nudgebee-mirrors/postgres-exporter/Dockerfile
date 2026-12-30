@@ -34,12 +34,14 @@
 #
 # -nb3 adds x/net 0.62.0 and x/crypto 0.58.0 (1 CRITICAL / 8 HIGH, GO-2026-6612
 # and others). Grype's direct image scan missed them; see security-scan.yaml.
+# x/net is now 0.64.0 for CVE-2026-97044, which is in x/net as well as the Go
+# stdlib; it needs x/crypto 0.60.0 and x/text 0.44.0.
 #
 # The ldflags mirror what upstream's promu build stamps, so
 # `postgres_exporter_build_info` keeps reporting version 0.20.1 rather than an
 # empty string, since dashboards and alerts key on that label. PGEXP_REVISION is
 # the commit the v0.20.1 tag points at; bump both together.
-FROM ghcr.io/nudgebee/golang:1.26.10-alpine AS exporter-build
+FROM ghcr.io/nudgebee/golang:1.26.12-alpine AS exporter-build
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 ARG PGEXP_VERSION=v0.20.1
 ARG PGEXP_REVISION=eeda61f11c918c1b8c0d410b911e4b004669e57a
@@ -47,7 +49,7 @@ RUN apk add --no-cache git \
     && git clone --depth 1 --branch "${PGEXP_VERSION}" \
         https://github.com/prometheus-community/postgres_exporter /src
 WORKDIR /src
-RUN go get golang.org/x/text@v0.43.0 golang.org/x/net@v0.62.0 golang.org/x/crypto@v0.58.0 \
+RUN go get golang.org/x/text@v0.44.0 golang.org/x/net@v0.64.0 golang.org/x/crypto@v0.60.0 \
     && go mod tidy
 RUN go build -trimpath \
       -ldflags="-X github.com/prometheus/common/version.Version=${PGEXP_VERSION#v} \
