@@ -114,9 +114,9 @@ spec:
             - name: http
               containerPort: {{ .Values.service.port }}
               protocol: TCP
-          # The relay listens only after it has connected to Postgres, which it
-          # waits up to 2m for (an upgrade can restart Postgres after db-check
-          # has passed). This holds off the liveness probe for 3m.
+          # The relay listens only after it has connected to Postgres (it waits
+          # up to 2m) and RabbitMQ (no limit of its own); an upgrade can restart
+          # both. This holds off the liveness probe for 3m, for both together.
           startupProbe:
             httpGet:
               path: /status
