@@ -87,6 +87,27 @@
     "writable": "/data"
   },
   {
+    "name": "kubectl",
+    "context": "deploy/kubernetes/nudgebee-mirrors/kubectl",
+    "enforced": true,
+    "smoke": "kubectl version --client",
+    "immutable_workdir": true
+  },
+  {
+    "name": "trivy",
+    "context": "deploy/kubernetes/nudgebee-mirrors/trivy",
+    "enforced": true,
+    "smoke": "trivy --version",
+    "immutable_workdir": true
+  },
+  {
+    "name": "kube-bench",
+    "context": "deploy/kubernetes/nudgebee-mirrors/kube-bench",
+    "enforced": false,
+    "smoke": "kube-bench version",
+    "immutable_workdir": true
+  },
+  {
     "name": "app",
     "context": "app",
     "enforced": true,
