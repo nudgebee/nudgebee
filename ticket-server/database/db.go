@@ -19,7 +19,7 @@ type DatabaseManager struct {
 
 var (
 	dbManager   *DatabaseManager
-	dbManagerMu sync.Mutex
+	dbManagerMu sync.RWMutex
 	// connect is a variable so tests need no database.
 	connect = newDatabaseManager
 )
@@ -28,6 +28,13 @@ var (
 // connection is not kept, so the next call tries again: Postgres can be down
 // for a moment, for example while an upgrade restarts it.
 func GetDatabaseManager() (*DatabaseManager, error) {
+	dbManagerMu.RLock()
+	m := dbManager
+	dbManagerMu.RUnlock()
+	if m != nil {
+		return m, nil
+	}
+
 	dbManagerMu.Lock()
 	defer dbManagerMu.Unlock()
 	if dbManager != nil {
