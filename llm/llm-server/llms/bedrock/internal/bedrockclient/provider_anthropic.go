@@ -219,7 +219,8 @@ func createAnthropicCompletion(ctx context.Context,
 	// Extended thinking is incompatible with modified temperature / top_p / top_k.
 	isThinkingActive := (thinking != nil && thinking.Type != "disabled") || (outputConfig != nil && outputConfig.Effort != "")
 	if !isThinkingActive {
-		input.Temperature = options.Temperature
+		// A negative value means "omit"; 0 is dropped by omitempty.
+		input.Temperature = max(options.Temperature, 0)
 		input.TopP = options.TopP
 		input.TopK = options.TopK
 	}

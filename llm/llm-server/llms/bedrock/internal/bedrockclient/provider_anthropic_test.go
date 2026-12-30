@@ -1,7 +1,9 @@
 package bedrockclient
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
 	"testing"
 	"time"
 
@@ -374,6 +376,33 @@ func TestSplitAnthropicThinking(t *testing.T) {
 			output, thinking := splitAnthropicThinking(tt.output, tt.thinking, tt.details)
 			assert.Equal(t, tt.wantOutput, output)
 			assert.Equal(t, tt.wantThinking, thinking)
+		})
+	}
+}
+
+// The runtime marks "omit temperature" as -1 for models that reject the
+// parameter; that marker must never reach Bedrock.
+func TestCreateAnthropicCompletion_OmitsUnsetTemperature(t *testing.T) {
+	tests := []struct {
+		name        string
+		temperature float64
+		want        any
+	}{
+		{"omit marker", -1, nil},
+		{"zero", 0, nil},
+		{"explicit value", 0.5, 0.5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeBedrock{respond: func(w http.ResponseWriter, _ *http.Request, _ int) {
+				_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+			}}
+			_, err := fake.client(t).CreateCompletion(context.Background(), "us.anthropic.claude-sonnet-5-5",
+				[]Message{{Role: llms.ChatMessageTypeHuman, Type: "text", Content: "hi"}},
+				llms.CallOptions{Temperature: tt.temperature})
+			require.NoError(t, err)
+			require.Len(t, fake.bodies, 1)
+			assert.Equal(t, tt.want, fake.bodies[0]["temperature"])
 		})
 	}
 }
