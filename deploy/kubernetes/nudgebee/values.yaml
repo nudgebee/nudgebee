@@ -19,7 +19,7 @@ global:
   # rather than a repository composed onto global.image.registry: this is a
   # third-party image, so a private-registry install has to mirror it under
   # whatever name that registry uses.
-  testImage: 'registry.access.redhat.com/ubi9/ubi-minimal:9.8-1794186349'
+  testImage: 'ghcr.io/nudgebee/ubi-minimal:9.8-1794186349'
   # Program and flags the test pods run before the URL. ubi-minimal has curl but
   # no wget. Empty means `wget`: set it to [] with an image that has only wget (busybox).
   testCommand: ['curl', '-fsS', '-o', '/dev/null', '--max-time', '30']
@@ -520,10 +520,11 @@ rabbitmq:
   # one-way upgrade: 3.13 cannot boot on the data afterwards.
   # See docs/security/rabbitmq-official-image-spec.md.
   image:
-    # Red Hat's hardened image, used on every platform (OpenShift included). It is
-    # pulled without credentials.
-    registry: 'registry.access.redhat.com'
-    repository: hi/rabbitmq
+    # An unchanged copy of Red Hat's hardened hi/rabbitmq, so an install needs only
+    # our registry. values-openshift.yaml uses Red Hat's original. A new tag has to
+    # be copied (scanner-images-mirror.yaml in the enterprise repo) before it is set here.
+    registry: 'ghcr.io'
+    repository: nudgebee/rabbitmq
     tag: '4.2.9-1794278677'
     # `redhat` probes the broker with the RabbitMQ CLI, because this image has no
     # wget; that works on the official image too. `official` probes the management
@@ -1127,6 +1128,9 @@ nudgebee-agent:
   # a cluster with the operator still gets them and one without installs cleanly.
   # The bundled install targets both.
   enablePrometheusStack: false
+  # The agent's own `helm test` pod: global.testImage's image, which it does not read.
+  tests:
+    image: 'ghcr.io/nudgebee/ubi-minimal:9.8-1794186349'
   runner:
     # Must be off together with the collector below. The runner's
     # CLICKHOUSE_PASSWORD env renders when EITHER the collector is enabled OR

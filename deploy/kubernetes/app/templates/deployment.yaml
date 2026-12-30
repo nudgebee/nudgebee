@@ -134,9 +134,10 @@ spec:
           # (an emptyDir), so lock that in. No runAsUser: OpenShift assigns one.
           securityContext:
             runAsNonRoot: true
-            {{- if eq (base .Values.nginx.image.repository) "nginx" }}
+            {{- if and (eq (base .Values.nginx.image.repository) "nginx") (not (regexMatch "^1-[0-9]+$" (toString .Values.nginx.image.tag))) }}
             # The official nginx image, from an install that still overrides to it,
-            # runs as root unless given a uid; 101 is its nginx user.
+            # runs as root unless given a uid; 101 is its nginx user. Our copy of Red
+            # Hat's image shares the name but has Red Hat's 1-<build> tag; it needs no uid.
             runAsUser: 101
             {{- end }}
             readOnlyRootFilesystem: true
