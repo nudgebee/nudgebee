@@ -676,7 +676,8 @@ type appConfig struct {
 	// BudgetUsageRollupEnabled: budgets read llm_usage_daily (V990), kept by a leader job it also runs. Off ->
 	// llm_conversation_token_usage directly.
 	BudgetUsageRollupEnabled bool `mapstructure:"llm_server_budget_usage_rollup_enabled"`
-	// BudgetEditors: comma-separated emails; only they may save or delete budgets. Empty: nobody may.
+	// BudgetEditors: comma-separated emails; only they may save or delete budgets. Empty: admins may on a
+	// single-tenant install, nobody on a shared one.
 	BudgetEditors string `mapstructure:"llm_server_budget_editors"`
 
 	// AgentIntegrationPrecheckEnabled: on @<name>, if every tool needs an integration and the account has none, return
