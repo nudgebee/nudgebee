@@ -101,6 +101,7 @@ func TestRequireBudgetAdminTenantEditorList(t *testing.T) {
 	})
 	shared := func() (bool, error) { return false, nil }
 	single := func() (bool, error) { return true, nil }
+	// true on purpose: an error must refuse whatever the value says.
 	unknown := func() (bool, error) { return true, errors.New("metastore down") }
 	emails := map[string]string{"u1": "Ops@Nudgebee.com", "u2": "admin@customer.com", "u3": "ops@nudgebee.com"}
 	budgetUserEmail = func(userId string) (string, error) { return emails[userId], nil }
