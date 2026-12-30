@@ -14,7 +14,7 @@ import apiKubernetes1 from '@api1/kubernetes1';
 import apiIntegrations from '@api1/integrations';
 import recommendationApi from '@api1/recommendation';
 import { formatRuleName } from '@components/optimise-new/utils';
-import CopyButton from '@shared/buttons/CopyButton';
+import { buildHeaderAuthValue, buildWebhookBaseUrl, buildWebhookCurlExample, buildWebhookUrl } from '@lib/webhookUrl';
 import {
   STRUCTURED_FILTER_FIELDS,
   buildFilterExpression,
@@ -757,15 +757,23 @@ const TriggerConfigSidebar: React.FC<TriggerConfigSidebarProps> = ({
     }
 
     if (webhookIntegrationInfo?.token) {
-      const webhookUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/workflow?token=${webhookIntegrationInfo.token}`;
+      // Recommend the token in the Authorization header: senders and proxies log
+      // the URL they post to, but not its headers. The URL with the token stays
+      // for senders that can't set headers; the receiver accepts both.
+      const { token } = webhookIntegrationInfo;
+      const baseUrl = buildWebhookBaseUrl('workflow_webhook');
       return (
         <Box
+          data-testid='webhook-trigger-setup'
           sx={{
             mt: 2,
             p: 2,
             backgroundColor: ds.blue[100],
             borderRadius: ds.radius.sm,
             border: `1px solid ${ds.gray[200]}`,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: ds.space[2],
           }}
         >
           <Typography
@@ -773,35 +781,22 @@ const TriggerConfigSidebar: React.FC<TriggerConfigSidebarProps> = ({
               fontSize: 'var(--ds-text-body)',
               fontWeight: 'var(--ds-font-weight-medium)',
               color: ds.gray[700],
-              mb: 1,
             }}
           >
-            Webhook URL:
+            Send a POST request to this URL, with the token in the Authorization header (recommended):
           </Typography>
-          <Box
-            sx={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: 1,
-              backgroundColor: ds.background[100],
-              padding: 'var(--ds-space-2) var(--ds-space-3)',
-              borderRadius: 'var(--ds-radius-sm)',
-              border: `1px solid ${ds.brand[200]}`,
-              mb: 1,
-            }}
-          >
-            <CopyButton text={webhookUrl} />
-            <Typography
-              sx={{
-                fontSize: 'var(--ds-text-small)',
-                color: ds.gray[400],
-                wordBreak: 'break-all',
-                flex: 1,
-              }}
-            >
-              {webhookUrl}
-            </Typography>
-          </Box>
+          <CodeBlock title='URL' code={baseUrl} wrap data-testid='webhook-trigger-url' />
+          <CodeBlock title='Authorization header value' code={buildHeaderAuthValue('header', token)} wrap data-testid='webhook-trigger-header' />
+          <CodeBlock
+            title='Example'
+            language='bash'
+            code={buildWebhookCurlExample(baseUrl, token, '{"action": "opened"}')}
+            data-testid='webhook-trigger-curl'
+          />
+          <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>
+            If your sender can&apos;t set headers, use this URL instead. It carries the token, and senders and proxies often write URLs to their logs.
+          </Typography>
+          <CodeBlock title='URL with token' code={buildWebhookUrl('workflow_webhook', token)} wrap data-testid='webhook-trigger-token-url' />
           <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: ds.gray[400] }}>
             Integration: <strong>{webhookIntegrationInfo.integrationName}</strong>
           </Typography>

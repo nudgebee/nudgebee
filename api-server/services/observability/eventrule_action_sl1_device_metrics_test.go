@@ -164,11 +164,12 @@ func TestSL1DeviceMetrics_CardShape(t *testing.T) {
 	assert.Equal(t, "FL1-Linux-02", mem.Metric["device"])
 
 	require.Len(t, j.Insight, 4)
-	assert.Equal(t, "SL1 CPU Overall Usage % on FL1-Linux-02: latest 81.0%, avg 71.0%, max 92.0% (17:40–17:50 UTC)", j.Insight[0].Message)
-	assert.Equal(t, "SL1 Load Average (5 min) on FL1-Linux-02: latest 2.1, avg 2.11, max 2.22 load (17:40–17:50 UTC)", j.Insight[2].Message)
+	assert.Equal(t, "SL1 CPU Overall Usage % on FL1-Linux-02: latest 81.0%, avg 71.0%, max 92.0% (Nov 02, 2026 17:40:00 UTC – Nov 02, 2026 17:50:00 UTC)", j.Insight[0].Message)
+	assert.Equal(t, "SL1 Load Average (5 min) on FL1-Linux-02: latest 2.1, avg 2.11, max 2.22 load (Nov 02, 2026 17:40:00 UTC – Nov 02, 2026 17:50:00 UTC)", j.Insight[2].Message)
 	assert.Contains(t, j.Insight[3].Message, "223.3 MiB")
 	for _, in := range j.Insight {
-		assert.LessOrEqual(t, len(in.Message), 120, "insights share a small prompt budget")
+		// Was 120; the full-time range (#44561) is 38 bytes longer than the old "(17:40–17:50 UTC)".
+		assert.LessOrEqual(t, len(in.Message), 160, "insights share a small prompt budget")
 	}
 }
 
@@ -238,7 +239,7 @@ func TestSL1DeviceMetrics_NoDataIsANotice(t *testing.T) {
 	require.NoError(t, err)
 	notice, ok := resp.(sl1NoticeCard)
 	require.True(t, ok)
-	assert.Contains(t, notice.Data, "no supported metric")
+	assert.Equal(t, "SL1 has no supported metric with data for FL1-Linux-02 between Nov 02, 2026 16:50:00 UTC and Nov 02, 2026 17:56:40 UTC.", notice.Data)
 }
 
 func TestSL1Catalog_CapsAtEight(t *testing.T) {
@@ -317,7 +318,7 @@ func TestSummariseSL1_UsesTheWorstIndexAndNamesIt(t *testing.T) {
 	s := summariseSL1(payload, disk)
 	require.NotNil(t, s)
 	assert.Equal(t, 98.0, s.max)
-	assert.Equal(t, "SL1 Logical Disk: % Disk Used [2] on win-1: latest 98.0%, avg 97.5%, max 98.0% (00:01–00:06 UTC)", sl1InsightLine(*s, "win-1"))
+	assert.Equal(t, "SL1 Logical Disk: % Disk Used [2] on win-1: latest 98.0%, avg 97.5%, max 98.0% (Jan 01, 1970 00:01:40 UTC – Jan 01, 1970 00:06:40 UTC)", sl1InsightLine(*s, "win-1"))
 
 	one := summariseSL1(reduceSL1Series(sl1client.Series{"0": {100: 5}}, disk, "949", "win-1"), disk)
 	assert.Empty(t, one.index, "a single series needs no index")

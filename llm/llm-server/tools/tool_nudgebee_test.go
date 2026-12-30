@@ -781,10 +781,10 @@ func TestNudgebeeHealthNormalization(t *testing.T) {
 		})
 	}
 	assert.Equal(t, "unknown", nudgebeeHealthSignalStatus("AWS", "CONNECTED", nil))
-	assert.Equal(t, "2026-09-06T00:00:00Z", nudgebeeHealthSignalObservedAt("AWS", nil, "2026-09-06T00:00:00Z"))
+	assert.Equal(t, "2026-09-06T00:00:00Z", nudgebeeHealthSignalObservedAt("AWS", nil, "2026-09-06T00:00:00Z", nil))
 	for _, status := range []string{"CONNECTED", "NOT_CONNECTED"} {
 		assert.Equal(t, "unknown", nudgebeeHealthSignalStatus("future_agent", status, nil))
-		assert.Nil(t, nudgebeeHealthSignalObservedAt("future_agent", "2026-09-06T00:00:00Z", "2026-09-06T01:00:00Z"))
+		assert.Nil(t, nudgebeeHealthSignalObservedAt("future_agent", "2026-09-06T00:00:00Z", "2026-09-06T01:00:00Z", nil))
 	}
 	model, overall := nudgebeeAggregateHealth(nil)
 	assert.Equal(t, "unknown", model)
@@ -1328,4 +1328,15 @@ func TestNudgebeeToolsStayOnOwnAccountWhenCrossAccountIsOff(t *testing.T) {
 	_, err = NudgebeeIntegrationsListTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{}})
 	require.NoError(t, err)
 	assert.NotContains(t, got["integrations_list"], "id", "nothing linked elsewhere: nothing hidden")
+}
+
+// A session that stays up never moves last_connected_at; the relay heartbeat does.
+func TestNudgebeeHealthSignalObservedAt_PrefersLaterRelayHeartbeat(t *testing.T) {
+	start, beat := "2026-11-19T08:00:00Z", "2026-11-22T11:40:00.123456+00:00"
+	for _, agentType := range []string{"proxy", "k8s"} {
+		assert.Equal(t, beat, nudgebeeHealthSignalObservedAt(agentType, start, nil, beat), agentType)
+		assert.Equal(t, "2026-11-22T12:00:00Z", nudgebeeHealthSignalObservedAt(agentType, "2026-11-22T12:00:00Z", nil, beat), "a fresh session is newer than the last heartbeat")
+		assert.Equal(t, start, nudgebeeHealthSignalObservedAt(agentType, start, nil, nil))
+		assert.Equal(t, start, nudgebeeHealthSignalObservedAt(agentType, start, nil, "garbage"))
+	}
 }

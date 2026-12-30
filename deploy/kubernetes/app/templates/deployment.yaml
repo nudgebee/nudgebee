@@ -67,8 +67,8 @@ spec:
             - configMapRef:
                 name: {{ include "app.fullname" . }}-extra-env
             {{- end }}
-          {{- if or .Values.adminEmailSecret .Values.statusNotice.configMapName }}
           env:
+            {{- include "nudgebee.encryptionKeyEnv" . | nindent 12 }}
             {{- with .Values.adminEmailSecret }}
             # Pins the dummy-credentials login to the admin address.
             - name: ADMIN_EMAIL
@@ -82,7 +82,6 @@ spec:
             - name: STATUS_NOTICE_FILE
               value: /etc/nudgebee/status/notice.json
             {{- end }}
-          {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.serverPort }}

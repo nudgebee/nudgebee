@@ -3,6 +3,7 @@
  * Spec:        app/design-system/primitives/layout/accordion.html
  * Variants:    density = 'sm' | 'md'
  *              selection = 'single' | 'multi'
+ *              variant = 'default' | 'quiet'
  *              composition = 'label' | 'label+meta' | 'icon+label+meta' (auto from items[i] shape)
  *
  *
@@ -16,6 +17,10 @@ import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
 
 export type AccordionDensity = 'sm' | 'md';
 export type AccordionSelection = 'single' | 'multi';
+/** `quiet` is for long reading surfaces: no dividers (rows are separated by space), semibold
+ *  headings, a chevron that marks open (brand navy) vs closed (light blue), and no grey hover
+ *  or focus fill. */
+export type AccordionVariant = 'default' | 'quiet';
 
 export interface AccordionItem {
   id: string;
@@ -35,6 +40,7 @@ export interface AccordionProps {
   items: AccordionItem[];
   selection?: AccordionSelection;
   density?: AccordionDensity;
+  variant?: AccordionVariant;
   /** Initial open ids (uncontrolled). Ignored when `expandedIds` is set. */
   defaultExpandedIds?: string[];
   /** Controlled open ids; pair with `onExpandedChange`. */
@@ -47,7 +53,15 @@ const DENSITY_PADDING: Record<AccordionDensity, { summary: string; body: string;
   md: { summary: 'var(--ds-space-3) var(--ds-space-4)', body: 'var(--ds-space-4)', fontSize: 'var(--ds-text-body)' },
 };
 
-export function Accordion({ items, selection = 'multi', density = 'md', defaultExpandedIds = [], expandedIds, onExpandedChange }: AccordionProps) {
+export function Accordion({
+  items,
+  selection = 'multi',
+  density = 'md',
+  variant = 'default',
+  defaultExpandedIds = [],
+  expandedIds,
+  onExpandedChange,
+}: AccordionProps) {
   const isControlled = expandedIds !== undefined;
   const [internal, setInternal] = React.useState<string[]>(defaultExpandedIds);
   const open = isControlled ? expandedIds! : internal;
@@ -68,6 +82,7 @@ export function Accordion({ items, selection = 'multi', density = 'md', defaultE
   };
 
   const d = DENSITY_PADDING[density];
+  const quiet = variant === 'quiet';
 
   return (
     <div style={{ width: '100%' }}>
@@ -84,7 +99,7 @@ export function Accordion({ items, selection = 'multi', density = 'md', defaultE
             onChange={() => !item.disabled && toggle(item.id)}
             sx={{
               backgroundColor: 'var(--ds-background-100)',
-              borderBottom: '1px solid var(--ds-gray-200)',
+              borderBottom: quiet ? 'none' : '1px solid var(--ds-gray-200)',
               '&:before': { display: 'none' },
               '&.Mui-expanded': { margin: 0 },
             }}
@@ -94,13 +109,13 @@ export function Accordion({ items, selection = 'multi', density = 'md', defaultE
                 <KeyboardArrowRightIcon
                   sx={{
                     fontSize: density === 'sm' ? 16 : 18,
-                    color: 'var(--ds-gray-600)',
-                    transition: 'transform var(--ds-motion-micro) var(--ds-motion-ease)',
+                    color: quiet ? (isOpen ? 'var(--ds-brand-600)' : 'var(--ds-blue-400)') : 'var(--ds-gray-600)',
+                    transition: 'transform var(--ds-motion-micro) var(--ds-motion-ease), color var(--ds-motion-micro) var(--ds-motion-ease)',
                   }}
                 />
               }
               sx={{
-                padding: d.summary,
+                padding: quiet ? 'var(--ds-space-3) 0' : d.summary,
                 minHeight: 'unset',
                 '& .MuiAccordionSummary-content': {
                   margin: 0,
@@ -115,7 +130,13 @@ export function Accordion({ items, selection = 'multi', density = 'md', defaultE
                   order: -1,
                   marginRight: 'var(--ds-space-1)',
                 },
-                '&:hover': { backgroundColor: 'var(--ds-gray-100)' },
+                ...(quiet
+                  ? {
+                      '&:hover, &.Mui-focusVisible': { backgroundColor: 'transparent' },
+                      '&.Mui-focusVisible': { outline: '2px solid var(--ds-blue-500)', outlineOffset: '-2px' },
+                      '&:hover .MuiAccordionSummary-expandIconWrapper svg': { color: 'var(--ds-brand-600)' },
+                    }
+                  : { '&:hover': { backgroundColor: 'var(--ds-gray-100)' } }),
               }}
             >
               {item.icon && (
@@ -127,8 +148,8 @@ export function Accordion({ items, selection = 'multi', density = 'md', defaultE
                 <span
                   style={{
                     display: 'block',
-                    fontSize: d.fontSize,
-                    fontWeight: 'var(--ds-font-weight-medium)' as React.CSSProperties['fontWeight'],
+                    fontSize: quiet ? 'var(--ds-text-body-lg)' : d.fontSize,
+                    fontWeight: (quiet ? 'var(--ds-font-weight-semibold)' : 'var(--ds-font-weight-medium)') as React.CSSProperties['fontWeight'],
                     color: 'var(--ds-gray-700)',
                   }}
                 >
@@ -159,7 +180,9 @@ export function Accordion({ items, selection = 'multi', density = 'md', defaultE
                 </span>
               )}
             </MuiAccordionSummary>
-            <MuiAccordionDetails sx={{ padding: d.body, paddingTop: 0 }}>{isOpen ? item.body : null}</MuiAccordionDetails>
+            <MuiAccordionDetails sx={quiet ? { padding: '0 0 var(--ds-space-2) var(--ds-space-5)' } : { padding: d.body, paddingTop: 0 }}>
+              {isOpen ? item.body : null}
+            </MuiAccordionDetails>
           </MuiAccordion>
         );
       })}

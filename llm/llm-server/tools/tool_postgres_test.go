@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"nudgebee/llm/tools/core"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -11,7 +12,7 @@ import (
 // TestPostgresErrorHint_Patterns pins the postgres-side hint discriminator —
 // the same shape as kubectlErrorHint (issue #32240) but tuned to the postgres
 // 30-day error distribution sampled 2026-06-22 (148/193 errors matched the
-// 400-wrapped-in-500 shape). Two patterns hit, anything else falls through to "".
+// 400-wrapped-in-500 shape) plus unrecoverable target-unavailable signals.
 func TestPostgresErrorHint_Patterns(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -32,6 +33,16 @@ func TestPostgresErrorHint_Patterns(t *testing.T) {
 			name:     "shim 500 wraps the legacy findings-not-found parser bail",
 			rawError: `Error: Server returned 500: {"error":"findings field not found or is nil from data","result":null}`,
 			want:     "response shape the parser didn't recognize",
+		},
+		{
+			name:     "agent not connected reply — non-retryable target hint",
+			rawError: "agent not connected: the Nudgebee agent that serves this target is not connected, so no command can run on it. Report that this target is unavailable for inspection.",
+			want:     "Do not retry this target",
+		},
+		{
+			name:     "missing integration on target account — non-retryable target hint",
+			rawError: "GCP account gcp-prod has no integration for postgres_query_execute; it cannot be checked there",
+			want:     "Do not retry this target",
 		},
 		{
 			name: "real SQL execution error (column does not exist) — NO hint, the raw " +
@@ -91,12 +102,35 @@ func TestWrapPostgresError_EnvelopeShape(t *testing.T) {
 		assert.Equal(t, raw, env["original_error"])
 	})
 
+	t.Run("agent not connected: specific non-retryable hint wins over generic CLI fallback", func(t *testing.T) {
+		raw := "agent not connected: the Nudgebee agent that serves this target is not connected, so no command can run on it. Report that this target is unavailable for inspection."
+		wrapped := wrapPostgresError(raw)
+		var env map[string]string
+		require.NoError(t, json.Unmarshal([]byte(wrapped), &env))
+		assert.Contains(t, env["error_hint"], "Do not retry this target")
+		assert.NotContains(t, env["error_hint"], "Correct THIS command", "must not emit generic CLI retry hint when target agent is disconnected")
+		assert.Equal(t, raw, env["original_error"])
+	})
+
+	t.Run("datasource not registered on the proxy agent: non-retryable hint, no psql --help", func(t *testing.T) {
+		raw := `Error: Server returned 500: {"error":"proxy db_query error: datasource 3f2b9c1e-0000-4000-8000-000000000001 not found","result":""}`
+		wrapped := wrapPostgresError(raw)
+		var env map[string]string
+		require.NoError(t, json.Unmarshal([]byte(wrapped), &env))
+		assert.Contains(t, env["error_hint"], "isn't registered on its Nudgebee proxy agent")
+		assert.Contains(t, env["error_hint"], "Do not call this tool again for this connection")
+		assert.Contains(t, env["error_hint"], "`instance`")
+		assert.NotContains(t, env["error_hint"], "psql --help")
+		assert.NotContains(t, env["error_hint"], "Correct THIS command")
+		assert.Equal(t, raw, env["original_error"])
+	})
+
 	t.Run("no specific pattern match: generic CLI-recovery fallback fires when raw has CLI signal", func(t *testing.T) {
 		// After wiring the generic fallback into wrapPostgresError, an
 		// unrecognized error that still carries CLI signal (`error:`, `not a
 		// valid`, `syntax error`, etc.) gets the universal "re-read the raw
 		// output before switching commands" nudge instead of raw-passthrough.
-		// The raw error still round-trips verbatim under original_error.
+		// The raw error still round-trip verbatim under original_error.
 		raw := `Error: Server returned 500: {"error":"proxy db_query error: query execution failed: ERROR: column \"total_time\" does not exist","result":""}`
 		wrapped := wrapPostgresError(raw)
 		var env map[string]string
@@ -118,5 +152,72 @@ func TestWrapPostgresError_EnvelopeShape(t *testing.T) {
 	t.Run("empty raw: pass-through empty", func(t *testing.T) {
 		wrapped := wrapPostgresError("")
 		assert.Equal(t, "", wrapped)
+	})
+}
+
+func TestPostgresExecuteTool_InputSchemaAndArgExtraction(t *testing.T) {
+	tool := PostgresExecuteTool{}
+	schema := tool.InputSchema()
+	assert.Equal(t, instanceProperty, schema.Properties["instance"])
+	assert.Equal(t, [][]string{{"command", "query"}}, schema.RequiredOneOf)
+
+	t.Run("extracts command and database from JSON Command with leading whitespace", func(t *testing.T) {
+		q, db, err := extractSqlCallArgs(core.NBToolCallRequest{
+			Command: `  {"command": "SELECT 1", "database": "analytics"}`,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "SELECT 1", q)
+		assert.Equal(t, "analytics", db)
+	})
+
+	t.Run("extracts query and database from markdown-fenced JSON Command with query key", func(t *testing.T) {
+		q, db, err := extractSqlCallArgs(core.NBToolCallRequest{
+			Command: "```json\n{\"query\": \"SELECT 2\", \"database\": \"analytics\"}\n```",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "SELECT 2", q)
+		assert.Equal(t, "analytics", db)
+	})
+
+	t.Run("strips sql markdown fence and runs contents as SQL without taking JSON path", func(t *testing.T) {
+		q, db, err := extractSqlCallArgs(core.NBToolCallRequest{
+			Command:   "```sql\nSELECT 1\n```",
+			Arguments: map[string]any{"database": "analytics"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "SELECT 1", q)
+		assert.Equal(t, "analytics", db)
+	})
+
+	t.Run("strips sql markdown fence containing JSONB literal without hijacking inner JSON", func(t *testing.T) {
+		sqlWithJSONB := `SELECT * FROM events WHERE payload @> '{"query": "inner", "database": "wrong"}'`
+		q, db, err := extractSqlCallArgs(core.NBToolCallRequest{
+			Command: "```sql\n" + sqlWithJSONB + "\n```",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, sqlWithJSONB, q)
+		assert.Empty(t, db)
+	})
+
+	t.Run("preserves plain SQL containing JSONB literals without hijacking inner JSON", func(t *testing.T) {
+		sqlWithJSONB := `SELECT * FROM events WHERE payload @> '{"query": "inner", "database": "wrong"}'`
+		q, db, err := extractSqlCallArgs(core.NBToolCallRequest{
+			Command: sqlWithJSONB,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, sqlWithJSONB, q)
+		assert.Empty(t, db)
+	})
+
+	t.Run("falls back to Arguments query and ignores non-string database without panicking", func(t *testing.T) {
+		q, db, err := extractSqlCallArgs(core.NBToolCallRequest{
+			Arguments: map[string]any{
+				"query":    "SELECT now()",
+				"database": 12345,
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "SELECT now()", q)
+		assert.Empty(t, db)
 	})
 }

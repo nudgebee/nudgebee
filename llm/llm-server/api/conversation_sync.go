@@ -127,8 +127,7 @@ func checkBudgetAndRestartMessage(dao core.IConversationDao, message core.Conver
 	if budgetExceeded {
 		logger.Warn("sync: budget limit exceeded, marking conversation as failed instead of restarting", "error", budgetErrorMsg)
 		// Mark message and conversation as failed due to budget limit - prevent infinite retry
-		_ = dao.UpdateConversationMessage(message.ID.String(), budgetErrorMsg, core.ConversationStatusFailed)
-		_ = dao.UpdateConversationStatus(conversation.ID.String(), core.ConversationStatusFailed)
+		failRestart(dao, conversation, message, budgetErrorMsg)
 		return nil, false
 	}
 
@@ -138,8 +137,7 @@ func checkBudgetAndRestartMessage(dao core.IConversationDao, message core.Conver
 	ctx, err := core.RecoveryContext(message, conversation)
 	if errors.Is(err, core.ErrRecoveryAccessDenied) {
 		logger.Warn("sync: sender no longer has access, marking conversation as failed instead of restarting", "error", err)
-		_ = dao.UpdateConversationMessage(message.ID.String(), recoveryAccessDeniedNote, core.ConversationStatusFailed)
-		_ = dao.UpdateConversationStatus(conversation.ID.String(), core.ConversationStatusFailed)
+		failRestart(dao, conversation, message, recoveryAccessDeniedNote)
 		return nil, false
 	}
 	if err != nil {
@@ -157,13 +155,46 @@ func checkBudgetAndRestartMessage(dao core.IConversationDao, message core.Conver
 	if restarts > maxMessageRestarts {
 		logger.Warn("sync: message already restarted too many times, marking conversation as failed instead of restarting",
 			"restarts", restarts-1)
-		_ = dao.UpdateConversationMessage(message.ID.String(), restartLimitNote, core.ConversationStatusFailed)
-		_ = dao.UpdateConversationStatus(conversation.ID.String(), core.ConversationStatusFailed)
+		failRestart(dao, conversation, message, restartLimitNote)
 		return nil, false
 	}
 
 	logger.Info("sync: budget check passed, restarting conversation message", "restart", restarts)
 	return ctx, true
+}
+
+// failRestart fails a message recovery will not restart, and its conversation, then starts the message queued
+// next there, as a failed turn does. Nothing else claims it, so it would stay QUEUED for good (#37948).
+func failRestart(dao core.IConversationDao, conversation core.Conversation, message core.ConversationMessage, note string) {
+	if err := dao.UpdateConversationMessage(message.ID.String(), note, core.ConversationStatusFailed); err != nil {
+		slog.Error("sync: could not fail the message", "error", err, "message", message.ID.String(), "reason", note)
+	}
+	if err := dao.UpdateConversationStatus(conversation.ID.String(), core.ConversationStatusFailed); err != nil {
+		// Not FAILED, so the claim below would refuse anyway; the next sweep sees the message again.
+		slog.Error("sync: could not fail the conversation", "error", err, "conversation", conversation.ID.String())
+		return
+	}
+	claimCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	next, err := dao.ClaimNextQueuedMessage(claimCtx, conversation.ID.String())
+	if err != nil {
+		slog.Warn("sync: could not claim the next queued message", "error", err, "conversation", conversation.ID.String())
+		return
+	}
+	if next == nil {
+		return
+	}
+	// Off the sweep's goroutine: a full worker pool would hold it until the submission times out.
+	go func(next core.ConversationMessage) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("sync: panic dispatching the next queued message", "panic", recovered, "message", next.ID.String())
+			}
+		}()
+		if err := dispatchQueuedMessage(security.NewRequestContextForSuperAdmin(), conversation, next); err != nil {
+			slog.Error("sync: could not dispatch the next queued message", "error", err, "message", next.ID.String())
+		}
+	}(*next)
 }
 
 const recoveryAccessDeniedNote = "Could not confirm your access to this account, so this answer was not resumed."

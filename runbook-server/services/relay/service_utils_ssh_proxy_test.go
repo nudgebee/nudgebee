@@ -30,7 +30,7 @@ func stubSSHProxy(t *testing.T, mode string) *ActionExecuteBody {
 	t.Cleanup(func() { executeRelayFn, sshProxyModeLookup = origRelay, origMode })
 
 	captured := &ActionExecuteBody{}
-	executeRelayFn = func(body ActionExecuteBody) (map[string]any, error) {
+	executeRelayFn = func(_ Scope, body ActionExecuteBody) (map[string]any, error) {
 		*captured = body
 		return map[string]any{"data": `{"stdout":"ok","stderr":"","exit_code":0}`}, nil
 	}
@@ -41,7 +41,7 @@ func stubSSHProxy(t *testing.T, mode string) *ActionExecuteBody {
 func TestExecuteSSHViaProxyAgentRunbook_ForwardsTaskHost(t *testing.T) {
 	captured := stubSSHProxy(t, "dynamic")
 
-	_, err := executeSSHViaProxyAgentRunbook(vmAgentSSHIntegration(), "uname -a", "acct-1",
+	_, err := executeSSHViaProxyAgentRunbook(ForTenant("tenant-test", ""), vmAgentSSHIntegration(), "uname -a", "acct-1",
 		map[string]any{"host": "192.168.0.10", "port": float64(2222)})
 	require.NoError(t, err)
 
@@ -58,7 +58,7 @@ func TestExecuteSSHViaProxyAgentRunbook_TaskHostOverridesIntegrationHost(t *test
 	captured := stubSSHProxy(t, "dynamic")
 
 	intg := vmAgentSSHIntegration(integrations.IntegrationConfigValue{Name: "host", Value: "10.0.0.5"})
-	_, err := executeSSHViaProxyAgentRunbook(intg, "uptime", "acct-1", map[string]any{"host": "10.0.0.9"})
+	_, err := executeSSHViaProxyAgentRunbook(ForTenant("tenant-test", ""), intg, "uptime", "acct-1", map[string]any{"host": "10.0.0.9"})
 	require.NoError(t, err)
 	assert.Equal(t, "10.0.0.9", captured.ActionParams["host"])
 }
@@ -67,7 +67,7 @@ func TestExecuteSSHViaProxyAgentRunbook_FallsBackToIntegrationHost(t *testing.T)
 	captured := stubSSHProxy(t, "dynamic")
 
 	intg := vmAgentSSHIntegration(integrations.IntegrationConfigValue{Name: "host", Value: "10.0.0.5"})
-	_, err := executeSSHViaProxyAgentRunbook(intg, "uptime", "acct-1", nil)
+	_, err := executeSSHViaProxyAgentRunbook(ForTenant("tenant-test", ""), intg, "uptime", "acct-1", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "10.0.0.5", captured.ActionParams["host"])
 	_, hasPort := captured.ActionParams["port"]
@@ -77,12 +77,12 @@ func TestExecuteSSHViaProxyAgentRunbook_FallsBackToIntegrationHost(t *testing.T)
 func TestExecuteSSHViaProxyAgentRunbook_DynamicWithoutHostFailsBeforeRelay(t *testing.T) {
 	stubSSHProxy(t, "dynamic")
 	called := false
-	executeRelayFn = func(ActionExecuteBody) (map[string]any, error) {
+	executeRelayFn = func(Scope, ActionExecuteBody) (map[string]any, error) {
 		called = true
 		return nil, errors.New("should not be called")
 	}
 
-	_, err := executeSSHViaProxyAgentRunbook(vmAgentSSHIntegration(), "uptime", "acct-1", nil)
+	_, err := executeSSHViaProxyAgentRunbook(ForTenant("tenant-test", ""), vmAgentSSHIntegration(), "uptime", "acct-1", nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no target host for dynamic ssh integration fleet-ssh")
 	assert.False(t, called, "relay must not be called without a target host")
@@ -94,7 +94,7 @@ func TestExecuteSSHViaProxyAgentRunbook_StaticWithoutHostUnchanged(t *testing.T)
 	for _, mode := range []string{"static", ""} {
 		t.Run("mode="+mode, func(t *testing.T) {
 			captured := stubSSHProxy(t, mode)
-			_, err := executeSSHViaProxyAgentRunbook(vmAgentSSHIntegration(), "uptime", "acct-1", nil)
+			_, err := executeSSHViaProxyAgentRunbook(ForTenant("tenant-test", ""), vmAgentSSHIntegration(), "uptime", "acct-1", nil)
 			require.NoError(t, err)
 			_, hasHost := captured.ActionParams["host"]
 			assert.False(t, hasHost)
@@ -112,7 +112,7 @@ func TestExecuteSSHViaProxyAgentRunbook_RejectsInvalidTarget(t *testing.T) {
 		{"host": "10.0.0.1", "port": "ssh"},
 	}
 	for _, c := range cases {
-		_, err := executeSSHViaProxyAgentRunbook(vmAgentSSHIntegration(), "uptime", "acct-1", c)
+		_, err := executeSSHViaProxyAgentRunbook(ForTenant("tenant-test", ""), vmAgentSSHIntegration(), "uptime", "acct-1", c)
 		assert.Error(t, err, "%v", c)
 	}
 }

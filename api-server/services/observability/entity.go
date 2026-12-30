@@ -130,7 +130,34 @@ type FetchLogsResult struct {
 	// its start, or one point at the window's end), and Truncated means groups were left
 	// out.
 	Count *LogCountDetails `json:"count,omitempty"`
+	// EmptyReason says why a lines-mode result has no lines, when that was established:
+	// LogEmptyNoMatch, LogEmptyStreamUnknown or LogEmptyUnknownLabel. Empty when the
+	// result has lines, when it stopped short (Partial), when no diagnosis ran
+	// (ValidateRequest unset) or a check could not confirm the target (a lookup failed,
+	// nothing to check, an expanded workload filter, a paged read), so a caller must
+	// read "" as "not known". A failed query
+	// is an error, not a result, and carries no reason.
+	EmptyReason string `json:"empty_reason,omitempty"`
+	// EmptyIsAuthoritative says the source holds every workload's logs for the account,
+	// so an empty LogEmptyNoMatch result is the answer rather than a gap a direct read
+	// of the pod could fill. Set by the source (AuthoritativeEmptyLogSource), on empty
+	// lines-mode results only.
+	EmptyIsAuthoritative bool `json:"empty_is_authoritative,omitempty"`
 }
+
+// The values of FetchLogsResult.EmptyReason.
+const (
+	// LogEmptyNoMatch: the diagnosis found the query's labels and values in the
+	// source, and nothing in the window matched the filter.
+	LogEmptyNoMatch = "no_match"
+	// LogEmptyStreamUnknown: a filter value never occurs in the source over the
+	// lookback window: a pod or workload whose logs were never stored, or a mistyped
+	// value. Suggestion says which value.
+	LogEmptyStreamUnknown = "stream_unknown"
+	// LogEmptyUnknownLabel: the query names a label the source does not have, or a
+	// value its translator refuses. Suggestion says which.
+	LogEmptyUnknownLabel = "unknown_label"
+)
 
 // The values of FetchLogsResult.Mode.
 const (
@@ -562,10 +589,17 @@ type AvailableProvider struct {
 
 // DefaultProviderResponse is the response for the get_default_provider action.
 type DefaultProviderResponse struct {
-	Provider          string               `json:"provider"`
-	IntegrationSource string               `json:"integration_source"`
-	DefaultIndex      string               `json:"default_index"`
-	Capabilities      ProviderCapabilities `json:"capabilities"`
+	Provider          string `json:"provider"`
+	IntegrationSource string `json:"integration_source"`
+	// IntegrationId is the integrations.id resolved behind Provider+
+	// IntegrationSource (the same row DefaultIndex reads from), empty only
+	// when there is no integration row backing the resolved provider — the
+	// agent's own backend, or a cloud provider's monitoring. Lets a caller
+	// check an integration-scoped grant against the exact entry, not just its
+	// type (llm-server's checkObservabilityUse, #43707).
+	IntegrationId string               `json:"integration_id"`
+	DefaultIndex  string               `json:"default_index"`
+	Capabilities  ProviderCapabilities `json:"capabilities"`
 	// AvailableProviders lists the account's active providers (user-configured
 	// integrations plus the agent-detected provider) that can serve the
 	// requested provider_type, each with its supported operators for that type.

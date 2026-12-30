@@ -29,6 +29,11 @@ const ERROR_COPY: Record<string, { title: string; message: string }> = {
     title: 'Sign-in link expired',
     message: 'This sign-in link is no longer valid. It may have already been used or expired. Request a new one and try again.',
   },
+  // Set by the magic-link throttle (@lib/signInThrottle) for a plain form post.
+  TooManyRequests: {
+    title: 'Too many sign-in links requested',
+    message: 'Wait a few minutes, then request a new sign-in link.',
+  },
   EmailSignin: {
     title: 'Could not send sign-in email',
     message:

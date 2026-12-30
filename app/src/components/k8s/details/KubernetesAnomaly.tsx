@@ -13,7 +13,7 @@ import apiKubernetes from '@api1/kubernetes';
 import { useRouter } from 'next/router';
 import { FiArrowRight } from 'react-icons/fi';
 import { getLastThreeMonths } from '@lib/datetime';
-import Datetime from '@shared/format/Datetime';
+import Datetime, { parseDateValue } from '@shared/format/Datetime';
 import { prettifyName } from 'src/utils/common';
 import SyncIcon from '@mui/icons-material/Sync';
 import { Button as DsButton } from '@ui/Button';
@@ -101,6 +101,9 @@ export const DrilldownChartComponent: React.FC<{ value: any; chartId?: string }>
   }
 
   const labelsHistorical = historicalData?.map((item: any) => item.timestamp) || [];
+  // The ML service writes each point as a zone-less UTC time ("2026-11-18 06:00:00"). Read as labels alone, the chart
+  // took them for the viewer's own time; as instants, its axis and tooltip show them in the viewer's zone.
+  const toInstants = (times: string[]) => times.map((t) => parseDateValue(t).getTime());
   const datasetHistorical =
     historicalData?.map((item: any) => {
       if (value?.anomaly_type?.toLowerCase() === 'memory') {
@@ -261,6 +264,7 @@ export const DrilldownChartComponent: React.FC<{ value: any; chartId?: string }>
               id={chartId}
               colors={[ds.purple[500], 'gray']}
               labels={labels}
+              timestamps={toInstants(labels)}
               dataset={[
                 {
                   borderColor: ds.purple[500],
@@ -289,6 +293,7 @@ export const DrilldownChartComponent: React.FC<{ value: any; chartId?: string }>
           <Chart.Line
             colors={[ds.purple[500], 'gray']}
             labels={labelsHistorical}
+            timestamps={toInstants(labelsHistorical)}
             dataset={[
               {
                 borderColor: ds.purple[500],

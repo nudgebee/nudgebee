@@ -791,14 +791,15 @@ func execSplunkEnterpriseSearchWithWarnings(
 	headers := cfg.AuthHeaders()
 	headers["Content-Type"] = "application/x-www-form-urlencoded"
 
-	opts := []common.HttpOption{
+	clientOpts, err := cfg.HTTPOptions()
+	if err != nil {
+		return nil, nil, fmt.Errorf("splunk search: %w", err)
+	}
+	opts := append([]common.HttpOption{
 		common.HttpWithHeaders(headers),
 		common.HttpWithFormUrlEncodedBody(form),
 		common.HttpWithTimeout(timeout),
-	}
-	if cfg.InsecureSkipVerify {
-		opts = append(opts, common.HttpWithInsecureSkipVerify())
-	}
+	}, clientOpts...)
 
 	resp, err := common.HttpPost(cfg.SearchEndpoint(), opts...)
 	if err != nil {

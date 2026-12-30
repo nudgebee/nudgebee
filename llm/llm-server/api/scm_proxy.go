@@ -41,7 +41,7 @@ type scmProxy struct {
 	transport http.RoundTripper
 	// resolve returns the integration's credential for a verified token;
 	// replaceable in tests.
-	resolve func(ctx *security.RequestContext, accountId, provider string, binding *workspace.ScmBinding) (*scmUpstream, error)
+	resolve func(ctx *security.RequestContext, claims *workspace.WorkspaceTokenClaims, provider string, binding *workspace.ScmBinding) (*scmUpstream, error)
 }
 
 // newScmProxy builds the transport the proxy forwards with.
@@ -119,8 +119,10 @@ func scmProxyError(w http.ResponseWriter, status int, message string) {
 }
 
 // resolveScmUpstream loads the integration the token names, as the user it
-// was issued to, and returns where its calls go with its real token.
-func resolveScmUpstream(ctx *security.RequestContext, accountId, provider string, binding *workspace.ScmBinding) (*scmUpstream, error) {
+// was issued to, and returns where its calls go with its real token. A bee's
+// command gets it only when the bee may use that entry.
+func resolveScmUpstream(ctx *security.RequestContext, claims *workspace.WorkspaceTokenClaims, provider string, binding *workspace.ScmBinding) (*scmUpstream, error) {
+	accountId := claims.AccountId
 	tool, ok := toolcore.GetNBTool(accountId, binding.Tool)
 	if !ok {
 		return nil, fmt.Errorf("unknown tool %q", binding.Tool)
@@ -134,6 +136,15 @@ func resolveScmUpstream(ctx *security.RequestContext, accountId, provider string
 		return nil, fmt.Errorf("integration %q not found", binding.Config)
 	}
 	cfg := configs[idx]
+	if security.IsGrantScopedRun(ctx) {
+		useAccount := claims.AccountId
+		if claims.TargetAccountId != "" {
+			useAccount = claims.TargetAccountId
+		}
+		if err := security.CheckIntegrationUse(ctx, useAccount, toolcore.BoundIntegrationType(tool, cfg), cfg.Id, claims.Scm.Write); err != nil {
+			return nil, err
+		}
+	}
 	switch provider {
 	case workspace.ScmProviderGithub:
 		return githubUpstream(ctx.GetContext(), cfg)
@@ -210,11 +221,11 @@ func cachedGithubToken(ctx context.Context, cfg toolcore.ToolConfig) (apiUrl, to
 }
 
 // StartWorkspaceProxyTLS serves the workspace proxy's TLS port (the SCM
-// forward proxy) when LlmServerWorkspaceScmEnabled is set, and returns the server so
+// forward proxy) when workspace.ScmProxyEnabled, and returns the server so
 // shutdown can stop it (nil when not started). A failure is logged, not fatal:
 // gh and glab calls then fail, everything else works.
 func StartWorkspaceProxyTLS(ctx context.Context) *http.Server {
-	if !config.Config.LlmServerWorkspaceScmEnabled {
+	if !workspace.ScmProxyEnabled() {
 		return nil
 	}
 	getCert, err := workspace.WorkspaceProxyCertificates(ctx)

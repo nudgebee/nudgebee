@@ -1,6 +1,7 @@
 """SQLAlchemy models for benchmark runs and test results."""
 
 from sqlalchemy import (
+    Boolean,
     Column,
     DateTime,
     Float,
@@ -92,6 +93,10 @@ class BenchmarkRun(Base):
 
     # Caller-supplied key so a retried POST /run returns the existing run.
     idempotency_key = Column(String(128), nullable=True)
+
+    # Started by the service key (a workflow): nobody can answer the agent's
+    # questions, so the orchestrator skips them instead of waiting forever.
+    unattended = Column(Boolean, nullable=True, default=False)
 
     __table_args__ = (
         Index(

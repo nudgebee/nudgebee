@@ -2,13 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/router';
 import { Box, Typography } from '@mui/material';
 import { FiArrowRight } from 'react-icons/fi';
-import apiTriage, {
-  type IncidentAnalysis,
-  type IncidentAnalysisMember,
-  type IncidentMember,
-  type IncidentMergedFrom,
-  type IncidentSummary,
-} from '@api1/triage';
+import apiTriage, { type IncidentAnalysisMember, type IncidentMember, type IncidentMergedFrom, type IncidentSummary } from '@api1/triage';
 import apiHome from '@api1/home';
 import apiUser from '@api1/user';
 import { ListingLayout } from '@ui/ListingLayout';
@@ -22,6 +16,7 @@ import Text from '@shared/format/Text';
 import Datetime from '@shared/format/Datetime';
 import TriageScore from '@components/common/widgets/TriageScore';
 import { useBriefingWindow } from './briefing/useBriefingData';
+import AlertsTable, { memberLabel, type AlertsTableRow, type AlertsTableSection } from './AlertsTable';
 import { ds } from 'src/utils/colors';
 
 const TABLE_ID = 'incidentsTable';
@@ -68,13 +63,6 @@ export function formatDuration(ms: number): string {
   return hours % 24 ? `${days}d ${hours % 24}h` : `${days}d`;
 }
 
-// The alert's own text, with the resource added when the text does not already name it.
-// A closing full stop goes, or "…15 minutes. on web" reads as two sentences.
-function memberLabel(m: IncidentMember): string {
-  const name = (m.title || m.alert_name).replace(/\.\s*$/, '');
-  return name.toLowerCase().includes(m.subject.toLowerCase()) ? name : `${name} on ${m.subject}`;
-}
-
 function investigateHref(eventId: string, accountId: string) {
   return `/investigate?id=${eventId}&accountId=${accountId}`;
 }
@@ -104,122 +92,77 @@ function mergedTitles(incident: IncidentSummary): Map<string, string> {
   return new Map(incident.merged_from.map((m) => [m.id, m.title]));
 }
 
-function MemberRow({
-  member,
-  accountId,
-  reason,
-  note,
-  mergedFrom,
-}: {
-  member: IncidentMember;
-  accountId: string;
-  reason?: string;
-  note?: string;
-  mergedFrom?: string;
-}) {
-  return (
-    <Box
-      sx={{
-        display: 'grid',
-        gridTemplateColumns: '200px minmax(0, 1fr) 90px 120px 150px',
-        gap: 'var(--ds-space-3)',
-        alignItems: 'center',
-        padding: 'var(--ds-space-2) 0',
-        borderBottom: `1px solid ${ds.gray[100]}`,
-      }}
-    >
-      <TriageScore score={member.score} priority={member.priority || null} layout='inline' />
-      <Box>
-        <Typography sx={{ fontSize: 'var(--ds-text-body)', color: member.is_chronic ? ds.gray[500] : ds.gray[700] }}>
-          {memberLabel(member)}
-          {member.is_chronic ? ', fires often' : ''}
-        </Typography>
-        {(reason || note) && (
-          <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>{[reason, note].filter(Boolean).join(' ')}</Typography>
-        )}
-        {mergedFrom && (
-          <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>Came in with merged incident: {mergedFrom}</Typography>
-        )}
-      </Box>
-      <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>{plural(member.firing_count, 'firing')}</Typography>
-      <Datetime value={member.last_seen_at} />
-      <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
-        <InvestigateButton member={member} accountId={accountId} />
-      </Box>
-    </Box>
-  );
-}
+const OLD_REPORT_NOTE = '(judged from a report older than this incident)';
 
-function SectionTitle({ children }: { children: React.ReactNode }) {
-  return <Typography sx={{ fontWeight: ds.weight.semibold, fontSize: 'var(--ds-text-body)', marginTop: 'var(--ds-space-2)' }}>{children}</Typography>;
-}
-
-function AnalysisView({ analysis, incident }: { analysis: IncidentAnalysis; incident: IncidentSummary }) {
-  // Membership changes after a run, so the members are the list and verdicts join onto it.
-  const judged = useMemo(() => new Map(analysis.members.map((m) => [m.member_key, m])), [analysis.members]);
+// The incident's alerts as table sections: the analysis verdicts first, then each other
+// problem the analysis found among them, with its own alerts under it.
+export function incidentSections(incident: IncidentSummary): { sections: AlertsTableSection[]; unlinkedProblems: string[] } {
   const merged = mergedTitles(incident);
-  return (
-    <Box>
-      {analysis.cause && (
-        <Typography sx={{ fontSize: 'var(--ds-text-body)' }}>
-          <strong>{CONFIDENCE_LABEL[analysis.confidence] ?? 'Cause'}:</strong> {analysis.cause}
-        </Typography>
-      )}
-      {SECTIONS.map(({ verdict, title }) => {
-        const section = incident.members.filter((m) => (judged.get(m.member_key)?.verdict ?? 'not_judged') === verdict);
-        if (section.length === 0) return null;
-        return (
-          <Box key={verdict}>
-            <SectionTitle>{title}</SectionTitle>
-            {section.map((m) => {
-              const j = judged.get(m.member_key);
-              return (
-                <MemberRow
-                  key={m.member_key}
-                  member={m}
-                  accountId={incident.cloud_account_id}
-                  reason={j?.reason}
-                  note={j?.old_report ? '(cause last time)' : undefined}
-                  mergedFrom={merged.get(m.merged_from_incident_id)}
-                />
-              );
-            })}
-          </Box>
-        );
-      })}
-      {analysis.other_problems.length > 0 && (
-        <Box>
-          <SectionTitle>Other problems found</SectionTitle>
-          {analysis.other_problems.map((p) => (
-            <Typography key={p} sx={{ fontSize: 'var(--ds-text-body)', color: ds.gray[600] }}>
-              {p}
-            </Typography>
-          ))}
-        </Box>
-      )}
-      {analysis.conflicts.length > 0 && (
-        <Box>
-          <SectionTitle>Reports disagree</SectionTitle>
-          {analysis.conflicts.map((c) => (
-            <Typography key={c} sx={{ fontSize: 'var(--ds-text-body)', color: ds.gray[600] }}>
-              {c}
-            </Typography>
-          ))}
-        </Box>
-      )}
-    </Box>
+  const analysis = incident.analysis;
+  const row = (m: IncidentMember, j?: IncidentAnalysisMember): AlertsTableRow => ({
+    member: m,
+    reason: j?.reason || undefined,
+    note: j?.old_report ? OLD_REPORT_NOTE : undefined,
+    mergedFrom: merged.get(m.merged_from_incident_id),
+  });
+  if (!analysis) {
+    return { sections: [{ key: 'alerts', title: 'Alerts in this incident', rows: incident.members.map((m) => row(m)) }], unlinkedProblems: [] };
+  }
+  // Membership changes after a run, so the members are the list and verdicts join onto it.
+  const judged = new Map(analysis.members.map((m) => [m.member_key, m]));
+  const verdictOf = (m: IncidentMember) => judged.get(m.member_key)?.verdict ?? 'not_judged';
+  const problems = analysis.other_problem_alerts ?? [];
+  // An alert the analysis proved part of this problem stays there even if a side problem names it.
+  const problemOf = new Map<string, number>();
+  problems.forEach((p, i) =>
+    (p.member_keys ?? []).forEach((k) => {
+      if (!problemOf.has(k)) problemOf.set(k, i);
+    })
   );
+  const claimed = (m: IncidentMember) => verdictOf(m) !== 'proven' && problemOf.has(m.member_key);
+  const sections: AlertsTableSection[] = SECTIONS.map(({ verdict, title }) => ({
+    key: verdict,
+    title,
+    rows: incident.members.filter((m) => verdictOf(m) === verdict && !claimed(m)).map((m) => row(m, judged.get(m.member_key))),
+  }));
+  problems.forEach((p, i) =>
+    sections.push({
+      key: `problem-${i}`,
+      title: `Another problem: ${p.title}`,
+      rows: incident.members.filter((m) => claimed(m) && problemOf.get(m.member_key) === i).map((m) => row(m, judged.get(m.member_key))),
+    })
+  );
+  // Analyses stored before problems carried their alerts, or problems whose alerts have left.
+  const shown = new Set(sections.filter((s) => s.key.startsWith('problem-') && s.rows.length > 0).map((s) => s.title));
+  const unlinkedProblems = (analysis.other_problems ?? []).filter((t) => !shown.has(`Another problem: ${t}`));
+  return { sections, unlinkedProblems };
 }
+
+const leadLine = { fontSize: 'var(--ds-text-body)', color: ds.gray[700], marginBottom: 'var(--ds-space-2)' };
 
 export function IncidentAlerts({ incident }: { incident: IncidentSummary }) {
-  if (incident.analysis) return <AnalysisView analysis={incident.analysis} incident={incident} />;
-  const merged = mergedTitles(incident);
+  const { sections, unlinkedProblems } = useMemo(() => incidentSections(incident), [incident]);
+  const analysis = incident.analysis;
   return (
     <Box>
-      <Typography sx={{ fontSize: 'var(--ds-text-small)', color: ds.gray[600] }}>Cause not analysed yet.</Typography>
-      {incident.members.map((m) => (
-        <MemberRow key={m.member_key} member={m} accountId={incident.cloud_account_id} mergedFrom={merged.get(m.merged_from_incident_id)} />
-      ))}
+      {analysis?.cause ? (
+        <Typography sx={leadLine}>
+          <strong>{CONFIDENCE_LABEL[analysis.confidence] ?? 'Cause'}:</strong> {analysis.cause}
+        </Typography>
+      ) : (
+        <Typography sx={{ ...leadLine, color: ds.gray[600] }}>Cause not analysed yet.</Typography>
+      )}
+      {analysis && (analysis.conflicts ?? []).length > 0 && (
+        <Typography sx={leadLine}>
+          <strong>Reports disagree:</strong> {analysis.conflicts.join(' · ')}
+        </Typography>
+      )}
+      <AlertsTable sections={sections} accountId={incident.cloud_account_id} />
+      {unlinkedProblems.length > 0 && (
+        <Typography sx={{ ...leadLine, marginTop: 'var(--ds-space-2)' }} data-testid='incident-unlinked-problems'>
+          <strong>Other problems found</strong> (their alerts are not known for this analysis): {unlinkedProblems.join(' · ')}
+        </Typography>
+      )}
     </Box>
   );
 }

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"nudgebee/services/integrations"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -96,7 +98,7 @@ func TestFetchAllMeasurements_PayloadTooLargeHalvesPageSize(t *testing.T) {
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
 	var tried []string
-	solarWindsDoGET = func(_, _, _ string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, _, _ string, params map[string]string) ([]byte, int, error) {
 		tried = append(tried, params["pageSize"])
 		if params["pageSize"] != "25" {
 			return []byte(`{"message":"Response payload too large"}`), http.StatusInternalServerError, nil
@@ -104,7 +106,7 @@ func TestFetchAllMeasurements_PayloadTooLargeHalvesPageSize(t *testing.T) {
 		return []byte(`{"groupings":[{"attributes":[],"measurements":[]}],"pageInfo":{"nextPage":""}}`), http.StatusOK, nil
 	}
 
-	groupings, _, _, err := fetchAllMeasurements("tok", swTestBaseURL, "/v1/metrics/m/measurements", swMeasurementQuery{aggregateBy: "AVG"})
+	groupings, _, _, err := fetchAllMeasurements(integrations.SolarWindsAuth{Token: "tok"}, swTestBaseURL, "/v1/metrics/m/measurements", swMeasurementQuery{aggregateBy: "AVG"})
 	require.NoError(t, err)
 	assert.Len(t, groupings, 1)
 	assert.Equal(t, []string{"100", "50", "25"}, tried)
@@ -117,7 +119,7 @@ func TestFetchAllMeasurements_PayloadTooLargeRestartsFromFirstPage(t *testing.T)
 	defer func() { solarWindsDoGET = orig }()
 	type call struct{ size, token string }
 	var calls []call
-	solarWindsDoGET = func(_, _, _ string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, _, _ string, params map[string]string) ([]byte, int, error) {
 		calls = append(calls, call{params["pageSize"], params["skipToken"]})
 		switch {
 		case params["pageSize"] == "100" && params["skipToken"] == "":
@@ -131,7 +133,7 @@ func TestFetchAllMeasurements_PayloadTooLargeRestartsFromFirstPage(t *testing.T)
 		}
 	}
 
-	groupings, _, _, err := fetchAllMeasurements("tok", swTestBaseURL, "/v1/metrics/m/measurements", swMeasurementQuery{aggregateBy: "AVG"})
+	groupings, _, _, err := fetchAllMeasurements(integrations.SolarWindsAuth{Token: "tok"}, swTestBaseURL, "/v1/metrics/m/measurements", swMeasurementQuery{aggregateBy: "AVG"})
 	require.NoError(t, err)
 	assert.Equal(t, []call{{"100", ""}, {"100", "t100"}, {"50", ""}, {"50", "t50"}}, calls)
 	require.Len(t, groupings, 2, "the first attempt's page is discarded, not kept twice")
@@ -143,12 +145,12 @@ func TestFetchAllMeasurements_PayloadTooLargeAtFloorSaysWhatToDo(t *testing.T) {
 	orig := solarWindsDoGET
 	defer func() { solarWindsDoGET = orig }()
 	var tried []string
-	solarWindsDoGET = func(_, _, _ string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, _, _ string, params map[string]string) ([]byte, int, error) {
 		tried = append(tried, params["pageSize"])
 		return []byte(`{"message":"Response payload too large"}`), http.StatusInternalServerError, nil
 	}
 
-	_, _, _, err := fetchAllMeasurements("tok", swTestBaseURL, "/v1/metrics/m/measurements", swMeasurementQuery{aggregateBy: "AVG"})
+	_, _, _, err := fetchAllMeasurements(integrations.SolarWindsAuth{Token: "tok"}, swTestBaseURL, "/v1/metrics/m/measurements", swMeasurementQuery{aggregateBy: "AVG"})
 	require.Error(t, err)
 	assert.Equal(t, []string{"100", "50", "25", "12", "10"}, tried)
 	assert.Contains(t, err.Error(), "narrower window")
@@ -163,7 +165,7 @@ func TestSWFetchMetricAttributeNames_UsesAttributesEndpointAndWindow(t *testing.
 	defer func() { solarWindsDoGET = orig }()
 	var paths []string
 	var sent []map[string]string
-	solarWindsDoGET = func(_, _, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, _, path string, params map[string]string) ([]byte, int, error) {
 		paths = append(paths, path)
 		cp := map[string]string{}
 		for k, v := range params {
@@ -176,7 +178,7 @@ func TestSWFetchMetricAttributeNames_UsesAttributesEndpointAndWindow(t *testing.
 		return []byte(`{"names":["k8s.node.name"],"pageInfo":{"nextPage":""}}`), http.StatusOK, nil
 	}
 
-	names, err := swFetchMetricAttributeNames("tok", swTestBaseURL, "k8s.pod.cpu.usage.seconds.rate", "2026-10-07T09:00:00Z", "2026-10-07T10:00:00Z")
+	names, err := swFetchMetricAttributeNames(integrations.SolarWindsAuth{Token: "tok"}, swTestBaseURL, "k8s.pod.cpu.usage.seconds.rate", "2026-10-07T09:00:00Z", "2026-10-07T10:00:00Z")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"k8s.pod.name", "k8s.namespace.name", "k8s.node.name"}, names)
 	assert.Equal(t, "/v1/metrics/k8s.pod.cpu.usage.seconds.rate/attributes", paths[0])
@@ -190,12 +192,12 @@ func TestSWFetchMetricAttributeValues_PassesWindow(t *testing.T) {
 	defer func() { solarWindsDoGET = orig }()
 	var sentPath string
 	var sent map[string]string
-	solarWindsDoGET = func(_, _, path string, params map[string]string) ([]byte, int, error) {
+	solarWindsDoGET = func(_ integrations.SolarWindsAuth, _, path string, params map[string]string) ([]byte, int, error) {
 		sentPath, sent = path, params
 		return []byte(`{"name":"k8s.node.name","values":["n1","","n2"],"pageInfo":{"nextPage":""}}`), http.StatusOK, nil
 	}
 
-	values, err := swFetchMetricAttributeValues("tok", swTestBaseURL, "m", "k8s.node.name", "2026-10-07T09:00:00Z", "2026-10-07T10:00:00Z")
+	values, err := swFetchMetricAttributeValues(integrations.SolarWindsAuth{Token: "tok"}, swTestBaseURL, "m", "k8s.node.name", "2026-10-07T09:00:00Z", "2026-10-07T10:00:00Z")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"n1", "n2"}, values)
 	assert.Equal(t, "/v1/metrics/m/attributes/k8s.node.name", sentPath)

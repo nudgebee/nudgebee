@@ -23,6 +23,7 @@ import { useUpdateAllClusterOption } from '@shared/layout/UpdateDataContext';
 import { CopyIconBlue, PlayCircleIcon } from '@assets';
 import SafeIcon from '@shared/icons/SafeIcon';
 import { useBrandingConfig } from '@hooks/useTenantBranding';
+import { resolveInstallSources } from '@lib/agentInstallSources';
 import { ProgressLinear } from '@ui/ProgressLinear';
 import { useTour } from '@components/common/tour';
 import { addPendingAgentInstall, AGENT_CONNECTED } from '@components/integrations/pendingAgentInstall';
@@ -176,7 +177,9 @@ const K8sAccountModal = ({ openModal, handleClose, handleOnAccountCreate }) => {
   const [isPreview, setIsPreview] = useState(false);
 
   const updateAllClusters = useUpdateAllClusterOption();
-  const { relayUrl, k8sCollectorUrl, signingPublicKey, title: baseTitle } = useBrandingConfig();
+  const brandingConfig = useBrandingConfig();
+  const { relayUrl, k8sCollectorUrl, signingPublicKey, title: baseTitle } = brandingConfig;
+  const { agentChart } = resolveInstallSources(brandingConfig);
 
   // The "connect-cluster" guided tour drives this modal to demonstrate the flow.
   // When it's the active tour we preview the install step with a sample key
@@ -377,15 +380,13 @@ const K8sAccountModal = ({ openModal, handleClose, handleOnAccountCreate }) => {
     if (signingPublicKey) {
       cmd += ` -S "${signingPublicKey}"`;
     }
+    cmd += ` -R "${agentChart}"`;
 
     return cmd;
-  }, [authKey, relayUrl, k8sCollectorUrl, nodeAgentEnabled, signingPublicKey]);
+  }, [authKey, relayUrl, k8sCollectorUrl, nodeAgentEnabled, signingPublicKey, agentChart]);
 
   const helmCommand = useMemo(() => {
-    const staticCommands = `helm repo add nudgebee-agent https://nudgebee.github.io/k8s-agent/
-helm repo update`;
-
-    let upgradeCommand = `helm upgrade --install nudgebee-agent nudgebee-agent/nudgebee-agent \\
+    let upgradeCommand = `helm upgrade --install nudgebee-agent ${agentChart} \\
   --namespace nudgebee-agent --create-namespace \\
   --set runner.nudgebee.auth_secret_key="${authKey || '<NUDGEBEE_AUTH_KEY>'}"`;
 
@@ -411,8 +412,8 @@ helm repo update`;
       upgradeCommand += ` \\\n  --set-string runner.nudgebee.relay_signing_public_key="${signingPublicKey}"`;
     }
 
-    return `${staticCommands}\n\n${upgradeCommand}`;
-  }, [authKey, relayUrl, k8sCollectorUrl, nodeAgentEnabled, podMonitorEnabled, signingPublicKey]);
+    return upgradeCommand;
+  }, [authKey, relayUrl, k8sCollectorUrl, nodeAgentEnabled, podMonitorEnabled, signingPublicKey, agentChart]);
 
   const copyShellToClipboard = () => {
     try {
@@ -639,8 +640,7 @@ helm repo update`;
 
               <PrereqGroupHeader>Network</PrereqGroupHeader>
               <PrereqItem label='Docker Registry Access'>
-                The installer must be able to access {DEFAULT_IMAGE_REGISTRY} and https://nudgebee.github.io/k8s-agent/ to pull necessary Docker
-                images.
+                The installer must be able to access {DEFAULT_IMAGE_REGISTRY} to pull the agent images and {agentChart} to pull its Helm chart.
               </PrereqItem>
               <PrereqItem label='Collector/Relay Server Connectivity'>
                 Agents must be able to connect to Collector/Relay Servers over both Websocket and HTTP. These protocols must be allowed.

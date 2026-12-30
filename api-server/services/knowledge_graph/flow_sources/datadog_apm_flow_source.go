@@ -73,24 +73,24 @@ func (s *DatadogAPMFlowSource) BuildFlowRelationships(reqCtx *security.RequestCo
 	nodes := make([]*core.DbNode, 0)
 
 	// Get Datadog configuration from integrations
-	apiKey, appKey, site, err := s.getDatadogConfig(ctx, req)
+	dd, err := s.getDatadogConfig(ctx, req)
 	if err != nil {
 		s.IncrementErrorCount()
 		return nil, nil, fmt.Errorf("failed to get Datadog configuration: %w", err)
 	}
 
-	if apiKey == "" || appKey == "" {
+	if dd.APIKey == "" || dd.AppKey == "" {
 		s.logger.Warn("Datadog API credentials not configured, skipping flow source")
 		return edges, nodes, nil
 	}
 
 	s.logger.Info("fetched Datadog configuration",
-		"site", site,
-		"has_api_key", apiKey != "",
-		"has_app_key", appKey != "")
+		"site", dd.Site,
+		"has_api_key", dd.APIKey != "",
+		"has_app_key", dd.AppKey != "")
 
 	// Fetch APM graph data from Datadog
-	graphData, err := s.fetchAPMGraphData(apiKey, appKey, site, req)
+	graphData, err := s.fetchAPMGraphData(dd, req)
 	if err != nil {
 		s.IncrementErrorCount()
 		return nil, nil, fmt.Errorf("failed to fetch APM graph data: %w", err)
@@ -229,11 +229,11 @@ func (s *DatadogAPMFlowSource) resolveCloudAccountID(req *core.FlowSourceBuildRe
 func (s *DatadogAPMFlowSource) getDatadogConfig(
 	ctx context.Context,
 	req *core.FlowSourceBuildRequest,
-) (apiKey, appKey, site string, err error) {
+) (integrations.DatadogConfig, error) {
 	cloudAccountID := s.resolveCloudAccountID(req)
 
 	if cloudAccountID == "" {
-		return "", "", "", fmt.Errorf("cloud account ID not found in request or existing nodes")
+		return integrations.DatadogConfig{}, fmt.Errorf("cloud account ID not found in request or existing nodes")
 	}
 
 	s.logger.Info("fetching Datadog configuration",
@@ -247,7 +247,7 @@ func (s *DatadogAPMFlowSource) getDatadogConfig(
 	secCtx := security.NewRequestContextForTenantAdmin(req.TenantID, s.logger, nil, nil)
 
 	// Get Datadog configuration from integrations
-	apiKey, appKey, site, err = integrations.GetDatadogConfigs(secCtx, cloudAccountID)
+	dd, err := integrations.GetDatadogConfigs(secCtx, cloudAccountID)
 	if err != nil {
 		// "Integration not configured for this cloud account" is a soft skip,
 		// not a hard error: a tenant can legitimately have Datadog linked to
@@ -258,12 +258,12 @@ func (s *DatadogAPMFlowSource) getDatadogConfig(
 		if isDatadogIntegrationNotConfigured(err) {
 			s.logger.Info("Datadog integration not linked to this cloud account; skipping",
 				"cloud_account_id", cloudAccountID, "tenant_id", req.TenantID)
-			return "", "", "", nil
+			return integrations.DatadogConfig{}, nil
 		}
-		return "", "", "", fmt.Errorf("failed to get Datadog configs: %w", err)
+		return integrations.DatadogConfig{}, fmt.Errorf("failed to get Datadog configs: %w", err)
 	}
 
-	return apiKey, appKey, site, nil
+	return dd, nil
 }
 
 // isDatadogIntegrationNotConfigured detects the "datadog integration not found"
@@ -282,11 +282,12 @@ func isDatadogIntegrationNotConfigured(err error) bool {
 
 // fetchAPMGraphData fetches APM graph data from Datadog
 func (s *DatadogAPMFlowSource) fetchAPMGraphData(
-	apiKey, appKey, site string,
+	dd integrations.DatadogConfig,
 	req *core.FlowSourceBuildRequest,
 ) (*traces.APMGraphData, error) {
 	// Create Datadog API config
-	config := traces.NewDatadogAPIConfig(apiKey, appKey, site)
+	config := traces.NewDatadogAPIConfig(dd.APIKey, dd.AppKey, dd.Site)
+	config.ViaForager, config.Transport = dd.ViaForager, dd.Transport
 
 	// Determine time range
 	now := time.Now().Unix()
@@ -395,9 +396,11 @@ func (s *DatadogAPMFlowSource) matchEntityToNode(
 	// Primary: shared matcher used by NR + traces flow sources. Pass
 	// labels = {service: <ddServiceName>} so its strategy-5 (label-based)
 	// match path can hit nodes tagged via Datadog unified service tagging.
+	// Datadog entities carry no namespace, so a name found in two or more
+	// namespaces is refused rather than guessed (nb-40076).
 	if serviceName != "" {
 		labels := map[string]string{"service": serviceName}
-		if n, err := matchServiceToNode(matcher, serviceName, entityKind, "", labels, cloudAccountID, s.logger); err == nil && n != nil {
+		if n, err := matchServiceToNodeWith(matcher, serviceName, entityKind, "", labels, cloudAccountID, true, s.logger); err == nil && n != nil {
 			return n, nil
 		}
 	}
@@ -429,6 +432,7 @@ func (s *DatadogAPMFlowSource) matchEntityToNode(
 	// up with a service tag — e.g. peer.hostname:foo, peer.db.name:bar).
 	if entityName != "" && entityName != entity.ID {
 		result, err := matcher.FindNode(MatchCriteria{
+			RejectAmbiguous: true,
 			PropertyMatches: []PropertyMatch{
 				{
 					PropertyPath:  "name",

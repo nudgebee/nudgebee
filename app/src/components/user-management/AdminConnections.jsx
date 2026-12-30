@@ -7,6 +7,7 @@ import { Button as DsButton } from '@ui/Button';
 import { Accordion } from '@ui/Accordion';
 import { Label } from '@ui/Label';
 import { StatusIndicator } from '@ui/StatusIndicator';
+import { Link } from '@ui/Link';
 import SearchInput from '@ui/SearchInput';
 import ErrorBoundary from '@shared/ErrorBoundary';
 import apiKubernetes from '@api1/kubernetes';
@@ -14,6 +15,7 @@ import apiHome from '@api1/home';
 import { isCloudProvider, isSelfHostedProvider } from '@components/overview/providers';
 import { checkConnections } from '@shared/widgets/ClusterStatusIndicator';
 import { logsServedBy, CLICKHOUSE_LOGS_CHECK } from '@utils/logsServedBy';
+import { accountHealthReason, accountHealthHref } from '@utils/accountHealthReason';
 
 // The "Connections" sub-view of the admin landing tab. Every connected account,
 // grouped by its cloud provider into one accordion each — AWS / Azure / GCP /
@@ -28,6 +30,8 @@ import { logsServedBy, CLICKHOUSE_LOGS_CHECK } from '@utils/logsServedBy';
 //     provider-status check only ever stamps K8s accounts, and the agent-details
 //     page itself omits its Observability tab for cloud accounts for the same
 //     reason. So a cloud-account row shows its name and connection status only.
+//   - Either kind, when not healthy, also says why (the same reason its health
+//     page shows) and links to that page — see accountHealthReason.
 //
 // Two sources, fetched in parallel and fail-soft (one failing still renders the
 // other): listk8ClusterData() for K8s clusters and getCloudAccounts() for cloud
@@ -103,6 +107,9 @@ const toClusterRow = (cluster) => {
     agentActive,
     status,
     signals,
+    // A non-healthy row says why, in the health page's words, and links there (#41126).
+    reason: status === 'healthy' ? '' : accountHealthReason({ cloudProvider: 'k8s', agent: cluster?.agent }),
+    healthHref: cluster?.account_id ? accountHealthHref(cluster.account_id, 'k8s') : '',
   };
 };
 
@@ -122,6 +129,8 @@ const toCloudRow = (account) => {
     kind: 'cloud',
     groupKey: account?.cloud_provider || 'Cloud',
     status,
+    reason: status === 'healthy' ? '' : accountHealthReason({ cloudProvider: account?.cloud_provider, agent: account?.agents?.[0] }),
+    healthHref: account?.id ? accountHealthHref(account.id, account?.cloud_provider) : '',
   };
 };
 
@@ -229,8 +238,32 @@ const AccountRow = ({ row, onAddSignal }) => (
       >
         {row.name}
       </Typography>
+      {row.status !== 'healthy' && row.healthHref && (
+        <Box component='span' id={`admin-connections-health-link-${row.id}`} sx={{ flexShrink: 0 }}>
+          <Link href={row.healthHref} secondaryText>
+            View health
+          </Link>
+        </Box>
+      )}
       <StatusPill status={row.status} />
     </Box>
+    {row.reason && (
+      <Typography
+        id={`admin-connections-reason-${row.id}`}
+        title={row.reason}
+        sx={{
+          fontSize: 'var(--ds-text-small)',
+          color: 'var(--ds-gray-600)',
+          mt: row.kind === 'k8s' ? 0 : 'var(--ds-space-1)',
+          mb: row.kind === 'k8s' ? 'var(--ds-space-2)' : 0,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {row.reason}
+      </Typography>
+    )}
     {row.kind === 'k8s' && (
       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--ds-space-5)', pl: 'var(--ds-space-1)' }}>
         {row.signals.map((s) => (

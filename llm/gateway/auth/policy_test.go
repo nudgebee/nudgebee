@@ -35,6 +35,11 @@ func TestUserAccess_Denial(t *testing.T) {
 	assert.Empty(t, UserAccess{ValidUntil: &future}.Denial(now))
 	assert.Contains(t, UserAccess{Suspended: true}.Denial(now), "suspended")
 	assert.Contains(t, UserAccess{ValidUntil: &past}.Denial(now), "ended")
+
+	// The end is a presentation time, which the page shows in the reader's own zone.
+	ended := time.Date(2026, 11, 18, 6, 10, 39, 0, time.UTC)
+	assert.Equal(t, "Your AI Gateway access ended on Nov 18, 2026 06:10:39 UTC. Ask a tenant admin to extend it.",
+		UserAccess{ValidUntil: &ended}.Denial(ended.Add(time.Hour)))
 	assert.Contains(t, UserAccess{ValidUntil: &now}.Denial(now), "ended", "the end instant is already over")
 	assert.Contains(t, UserAccess{Suspended: true, ValidUntil: &future}.Denial(now), "suspended")
 }

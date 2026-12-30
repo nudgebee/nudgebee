@@ -1,30 +1,27 @@
 #!/bin/bash
 set -e
 
-# Ensure TMPDIR is set to avoid creating kubeconfig in wrong location
-if [ -z "$TMPDIR" ]; then
-    echo "Error: TMPDIR is not set"
-    exit 1
-fi
+# Same fallback as cleanup_restricted_access.sh: the server pod has no TMPDIR.
+export TMPDIR="${TMPDIR:-/tmp}"
 
 # Create the test namespace
 kubectl create namespace 28-test --dry-run=client -o yaml | kubectl apply -f -
 
 # Delete existing ClusterRoleBinding if it exists
-kubectl delete clusterrolebinding restricted-Nubi-binding-28 --ignore-not-found=true
+kubectl delete clusterrolebinding restricted-nubi-binding-28 --ignore-not-found=true
 
 # Create a restricted service account that cannot access secrets
 kubectl apply -f - <<EOF
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: restricted-Nubi-sa
+  name: restricted-nubi-sa
   namespace: 28-test
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: restricted-Nubi-role-28
+  name: restricted-nubi-role-28
 rules:
 # Allow access to most resources but explicitly deny clusterroles
 - apiGroups: [""]
@@ -47,14 +44,14 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: restricted-Nubi-binding-28
+  name: restricted-nubi-binding-28
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: restricted-Nubi-role-28
+  name: restricted-nubi-role-28
 subjects:
 - kind: ServiceAccount
-  name: restricted-Nubi-sa
+  name: restricted-nubi-sa
   namespace: 28-test
 EOF
 
@@ -62,7 +59,7 @@ EOF
 sleep 2
 
 # Get the service account token using TokenRequest API (K8s >= 1.24)
-SA_TOKEN=$(kubectl create token restricted-Nubi-sa -n 28-test --duration=1h)
+SA_TOKEN=$(kubectl create token restricted-nubi-sa -n 28-test --duration=1h)
 
 # Verify token exists
 if [ -z "$SA_TOKEN" ]; then
@@ -94,11 +91,11 @@ clusters:
 contexts:
 - context:
     cluster: $CLUSTER_NAME
-    user: restricted-Nubi-sa
+    user: restricted-nubi-sa
   name: restricted-context
 current-context: restricted-context
 users:
-- name: restricted-Nubi-sa
+- name: restricted-nubi-sa
   user:
     token: $SA_TOKEN
 EOF

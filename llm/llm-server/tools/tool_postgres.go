@@ -45,7 +45,7 @@ func (m PostgresExecuteTool) Description() string {
 		* **Output:** The tool will return the output of the executed query.
 		* **Security:** This tool is strictly limited to read-only operations. It cannot modify any resources within the database. 
 		* **Input Schema:** JSON object -
-		* 'query' - query to execute, required
+		* 'command' or 'query' - query to execute, required
 		* 'database' - database to connect to, Optional
 		* 'instance' - config/host/env/instance name of postgres database, Optional
 
@@ -75,10 +75,7 @@ func (m PostgresExecuteTool) InputSchema() core.ToolSchema {
 				Type:        core.ToolSchemaTypeString,
 				Description: "Target Postgres database to run the query against.",
 			},
-			"instance": {
-				Type:        core.ToolSchemaTypeString,
-				Description: "Postgres host/instance to connect to.",
-			},
+			"instance": instanceProperty,
 		},
 		RequiredOneOf: [][]string{{"command", "query"}},
 	}
@@ -91,35 +88,10 @@ func (m PostgresExecuteTool) Call(nbRequestContext core.NbToolContext, input cor
 		return core.NBToolResponse{}, fmt.Errorf("no tool configs found for - %s, please configure", m.Name())
 	}
 
-	query := input.Command
-	database := ""
-	if input.Arguments != nil && input.Arguments["database"] != nil {
-		database = input.Arguments["database"].(string)
-	}
-
-	//json
-	if strings.HasPrefix(query, "{") {
-		jsonCommand := map[string]any{}
-		err := common.UnmarshalJson([]byte(query), &jsonCommand)
-		if err != nil {
-			nbRequestContext.Ctx.GetLogger().Error("postgres: unable to parse postgres query", "error", err.Error, "query", query)
-			return core.NBToolResponse{}, fmt.Errorf("unable to parse postgres query")
-		}
-		if command, ok := jsonCommand["command"]; ok {
-			if command1, ok := command.(string); ok {
-				query = command1
-			}
-		} else if command, ok := jsonCommand["query"]; ok {
-			if command1, ok := command.(string); ok {
-				query = command1
-			}
-		}
-		if database1, ok := jsonCommand["database"]; ok {
-			if database1, ok := database1.(string); ok {
-				database = database1
-			}
-		}
-
+	query, database, err := extractSqlCallArgs(input)
+	if err != nil {
+		nbRequestContext.Ctx.GetLogger().Error("postgres: unable to parse postgres query", "error", err.Error(), "query", input.Command)
+		return core.NBToolResponse{}, fmt.Errorf("unable to parse postgres query")
 	}
 
 	query = strings.TrimSuffix(query, ";")
@@ -130,7 +102,7 @@ func (m PostgresExecuteTool) Call(nbRequestContext core.NbToolContext, input cor
 		query = common.SubstituteSqlMacros(query)
 	}
 
-	err := sqlValidateReadOnly(query, "")
+	err = sqlValidateReadOnly(query, "")
 	if err != nil {
 		return core.NBToolResponse{}, err
 	}
@@ -164,14 +136,15 @@ func (m PostgresExecuteTool) Call(nbRequestContext core.NbToolContext, input cor
 
 // postgresToolResponse turns a workspace result into the tool response. The
 // output is shaped as rows (or a plan) only on success: on failure it is the
-// error text psql printed, which the CSV conversion would mangle.
+// error text psql printed, which the CSV conversion would mangle, wrapped in
+// the Postgres error recovery envelope when a known pattern or CLI signal hits.
 func postgresToolResponse(nbRequestContext core.NbToolContext, response string, explainQuery bool, err error) (core.NBToolResponse, error) {
 	if err != nil {
 		if response == "" {
 			response = err.Error()
 		}
 		return core.NBToolResponse{
-			Data:   response,
+			Data:   wrapPostgresError(response),
 			Status: core.NBToolResponseStatusError,
 		}, err
 	}
@@ -335,19 +308,16 @@ func (m PostgresExecuteTool) IdentifyConfig(ctx core.NbToolContext, input core.N
 // for kubectl_execute, but the relay error_hint envelope didn't extend to the
 // postgres path. This closes that gap.
 func wrapPostgresError(rawError string) string {
-	// Prefer the postgres-specific hint; cliRecoveryEnvelope falls back to
-	// the generic "read the raw output before switching" nudge on unrecognized
-	// errors that still carry CLI signal. psql --help is the CLI flag list;
-	// `\?` covers meta-commands in interactive mode — either can help when
-	// syntax is the issue. Empty rawError and truly opaque errors pass
-	// through byte-for-byte.
-	return cliRecoveryEnvelope(rawError, postgresErrorHint(rawError), "psql", `psql --help (or \? in interactive mode)`)
+	return wrapDbError(rawError, ToolExecutePostgresQuery)
 }
 
 // postgresErrorHint maps a raw postgres error string to an actionable hint
 // for the LLM. Returns "" when no pattern matches — the caller then passes
 // the raw error through unchanged.
 func postgresErrorHint(rawError string) string {
+	if hint := dbTargetUnavailableHint(rawError, "Postgres"); hint != "" {
+		return hint
+	}
 	lower := strings.ToLower(rawError)
 	switch {
 	case strings.Contains(lower, "status: 400 bad request"):

@@ -350,6 +350,7 @@ export const integrationProviders: string[] = [
   'EVENT_WEBHOOK',
   'ORION_WEBHOOK',
   'SCIENCELOGIC_WEBHOOK',
+  'SITE24X7_WEBHOOK',
   // database
   'POSTGRES',
   'MYSQL',
@@ -370,6 +371,7 @@ export const integrationProviders: string[] = [
   'CHRONOSPHERE',
   'ORION',
   'SCIENCELOGIC',
+  'SITE24X7',
   'OTEL',
   'JAEGER',
   'GRAFANA_TEMPO',
@@ -711,11 +713,13 @@ export const bCortexSearchFragments: BCortexSearchFragment[] = [
   { label: 'Preferences - Typed', slug: 'bcortex/preferences/typed', tab: 'typed' },
 
   { label: 'Knowledge Base', slug: 'bcortex/knowledge/knowledge-base', tab: 'knowledge-base' },
+  { label: 'SOPs', slug: 'bcortex/knowledge/sops', tab: 'sops' },
   {
     label: 'Account Context',
     slug: 'bcortex/knowledge/account-context',
     tab: 'account-context',
   },
+  { label: 'Alert Playbooks', slug: 'bcortex/knowledge/alert-playbooks', tab: 'alert-playbooks' },
 
   { label: 'Knowledge Graph', slug: 'bcortex/knowledge-graph', tab: 'knowledge-graph' },
 

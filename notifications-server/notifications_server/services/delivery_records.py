@@ -48,8 +48,8 @@ REMEDIATION_PENDING = "remediation_pending"
 NUBI_ANSWER = "nubi_answer"
 NUBI_MESSAGE = "nubi_message"
 EMAIL_PREFIX = "email:"
-# The kinds whose Teams rows hold a card that clicks update.
-TEAMS_CARD_KINDS = (FINDING, APPROVAL, NUBI_ANSWER)
+# The kinds whose Teams rows hold a card that clicks update (a remediation row holds one only for an approval card).
+TEAMS_CARD_KINDS = (FINDING, APPROVAL, NUBI_ANSWER, REMEDIATION)
 
 SENT = "sent"
 FAILED = "failed"

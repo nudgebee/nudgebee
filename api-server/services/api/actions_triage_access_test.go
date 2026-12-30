@@ -127,8 +127,8 @@ var triageAccessCases = []triageAccessCase{
 			return map[string]any{"cloud_account_id": accountID, "rule_id": triageRuleID, "rule_type": "suppression", "action": "suppress", "name": "test-rule"}
 		},
 		queries: func(mock sqlmock.Sqlmock, accountID string) {
-			mock.ExpectQuery("SELECT id, is_editable, account_id FROM event_triage_rules").
-				WillReturnRows(sqlmock.NewRows([]string{"id", "is_editable", "account_id"}).AddRow(triageRuleID, true, accountID))
+			mock.ExpectQuery("SELECT id, is_editable, account_id, rule_type, schedule FROM event_triage_rules").
+				WillReturnRows(sqlmock.NewRows([]string{"id", "is_editable", "account_id", "rule_type", "schedule"}).AddRow(triageRuleID, true, accountID, "suppression", nil))
 			mock.ExpectQuery("UPDATE event_triage_rules").
 				WillReturnRows(sqlmock.NewRows([]string{"id", "rule_type", "action"}).AddRow(triageRuleID, "suppression", "suppress"))
 		},

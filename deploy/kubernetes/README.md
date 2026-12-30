@@ -60,6 +60,18 @@ If you supply the shared `nudgebee` Secret yourself, include non-empty `ACTION_A
 
 The bundled datastores' passwords are generated the same way — see [Datastore passwords](#datastore-passwords).
 
+#### Where the encryption key is delivered
+
+The chart puts `NUDGEBEE_ENCRYPTION_KEY` (and `NUDGEBEE_ENCRYPTION_KEY_PREVIOUS`, the optional second key every decrypt helper also tries during a key rotation; leave it empty otherwise) in its own Secret, `nudgebee-encryption`. Only the services that read or write encrypted values mount it: services-server (and its worker), llm-server, workflow-server, ticket-server, cloud-collector-server, relay-server, notifications, rag-server, llm-gateway and app. It is no longer in the shared `nudgebee` Secret that every pod loads.
+
+If you manage the Secrets yourself:
+
+| You set | The key is read from |
+|---|---|
+| `global.existingEncryptionSecretName` | that Secret. Use it to keep the key out of the shared Secret. `nudgebee_secret.NUDGEBEE_ENCRYPTION_KEY` is then not required. Put `NUDGEBEE_ENCRYPTION_KEY_PREVIOUS` into that Secret too during a rotation. Give it a name other than `nudgebee-encryption`: the chart's own `nudgebee-encryption` Secret is kept (`helm.sh/resource-policy: keep`) when it stops rendering it. |
+| `global.existingNudgebeeSecretName` | your shared Secret, as before. Every pod that loads it still sees the key; move the key to its own Secret and set `global.existingEncryptionSecretName` to stop that. It must be a Secret you manage: naming the chart's own `nudgebee` Secret without `nudgebee_secret.existingSecretName` fails the render, since that Secret no longer holds the key. |
+| only `nudgebee_secret.existingSecretName` | the chart stops with an error asking for one of the two values above, since it can't tell which Secret holds the key. |
+
 ### Often-set
 
 | Value                                       | Purpose                                                                   |
@@ -349,7 +361,20 @@ Copy each `<source> <target>` pair in `images.txt` to your registry, keeping mul
 
 The overlay pins that chart version's tags, so regenerate it and re-copy the images on every upgrade. Copy `:latest` images again as well: `code-analysis-agent` is not re-pulled by tag name alone.
 
-A pull secret reaches the platform pods and the agent's scanner and shell jobs. Profiler pods, the PVC mover, runbook Kubernetes script Jobs, and the agent's ClickHouse and its schema-upgrade Job do not use one yet, so an authenticated registry needs those images pullable another way. Image scans also fetch the Trivy vulnerability DB from its public default.
+A pull secret reaches the platform pods and the agent's scanner and shell jobs. Profiler pods, the PVC mover, runbook Kubernetes script Jobs, and the agent's ClickHouse and its schema-upgrade Job do not use one yet, so an authenticated registry needs those images pullable another way. `images.txt` also lists the Trivy vulnerability DB that image scans download; see [below](#image-scans-without-internet-access).
+
+### Image scans without internet access
+
+Image scans download the Trivy vulnerability DB from `ghcr.io/nudgebee/trivy-db:2` on every scan. The overlay points `services-server.env.TRIVY_DB_REPOSITORY` at your registry, and `images.txt` lists the DB with the images, so the same copy step mirrors it. Your copy must be readable without credentials. If your registry's certificate is from a private CA, also set:
+
+```yaml
+services-server:
+  env:
+    # Scans run inside the image being scanned, which does not trust that CA.
+    TRIVY_DB_REPOSITORY_INSECURE: 'true'
+```
+
+We refresh the DB every 6 hours. Copy it again at least daily, since findings for CVEs published after your copy are missing until you do.
 
 ## Upgrade flow
 
@@ -369,6 +394,27 @@ To pin a specific chart version, add `--version <X.Y.Z>`. `helm history nudgebee
 ### Upgrading to the release with generated datastore passwords
 
 Helm upgrades keep each datastore's current password and print a warning if it is still the old built-in one. **Argo CD:** an unset datastore password renders as the old built-in value, as before, so a sync doesn't change it; set them in your values and rotate — see [Datastore passwords](#datastore-passwords).
+
+### Upgrading to the release with one PostgreSQL image
+
+The bundled PostgreSQL moves to `ghcr.io/nudgebee/postgres:16.16-ubi9-nb1` on every platform. Data is kept and PostgreSQL restarts once.
+
+- **From the default image (`16.15-trixie-nb1`):** no index check or rebuild, whatever the database size. `helm rollback` works too, but the old image checks its indexes again for up to 4 minutes.
+- **From the OpenShift image (`rhel9/postgresql-16`):** some text indexes are rebuilt before PostgreSQL accepts connections. We estimate 10 to 30 minutes for a 200 GB database, so pass a long `--timeout` and don't use `--atomic`. Don't roll back to that image: lookups on some rare characters could miss rows.
+- **You use your own registry:** copy the new image there before upgrading.
+- **You set `postgresql.image` yourself:** also set `postgresql.image.flavor` to `official` or `redhat`, or PostgreSQL won't start.
+
+### Upgrading to the release with Red Hat's RabbitMQ image
+
+The bundled RabbitMQ moves from `ghcr.io/nudgebee/rabbitmq` to `registry.access.redhat.com/hi/rabbitmq`, the same RabbitMQ version. It needs no pull credentials, and queues, messages and users are kept. The broker restarts once.
+
+If your cluster can't reach `registry.access.redhat.com`, copy the image to your registry before upgrading, or the RabbitMQ pod won't start: regenerate the overlay as in [Use your own registry](#use-your-own-registry). With `global.imageRegistry` set, the image is read from `<your registry>/hi/rabbitmq`.
+
+### Upgrading to the release with the UBI Redis image
+
+The bundled Redis moves from `ghcr.io/nudgebee/redis:7.2.17-alpine` to `ghcr.io/nudgebee/redis:7.2.17-ubi9-nb1`, the same Redis version. On OpenShift it replaces `registry.redhat.io/rhel9/redis-7`. It needs no pull credentials, and the data is kept. Redis restarts once.
+
+If you mirror images to your own registry, copy the new tag before upgrading.
 
 ### Upgrading from 1.12 or older
 

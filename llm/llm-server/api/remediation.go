@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -201,6 +202,31 @@ type RemediationAction struct {
 	Automation *PlanAutomation `json:"automation,omitempty"`
 	// Source, when set, is the runbook line this step follows, checked against the document (remediation_source.go).
 	Source *PlanSource `json:"source,omitempty"`
+	// CauseClass and FixKind are the planner's picks from fixed lists (planCauseClasses, planFixKinds; any other
+	// value is "other", none stays empty), and Risky whether the change is risky, with why (#44473, spec #44030 4.2).
+	// Frozen on the run when a person decides (withPlanStepFacts), where a missing Risky is written as true.
+	CauseClass  string `json:"cause_class,omitempty"`
+	FixKind     string `json:"fix_kind,omitempty"`
+	Risky       *bool  `json:"risky,omitempty"`
+	RiskyReason string `json:"risky_reason,omitempty"`
+}
+
+// The fixed lists of RemediationAction.CauseClass and FixKind.
+var (
+	planCauseClasses = []string{"oom", "cpu_throttle", "crashloop_config", "probe_failure", "image_pull",
+		"missing_config_or_secret", "permission", "capacity_or_scaling", "dependency_failure", "code_bug", "other"}
+	planFixKinds = []string{"restart", "scale_replicas", "raise_memory_limit", "raise_cpu_limit", "rollback",
+		"config_change", "rbac_change", "code_change_pr", "other"}
+)
+
+// oneOf is v trimmed and lower-cased when it is in list, "" when the planner left it out (kept apart from a pick of
+// "other" for the shadow review), else "other".
+func oneOf(v string, list []string) string {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v == "" || slices.Contains(list, v) {
+		return v
+	}
+	return "other"
 }
 
 // HardeningItem is an improvement the incident does not require; kept apart from actions so it never reads as the fix.
@@ -268,6 +294,8 @@ func normalizePlan(plan *RemediationPlan, availableArtifacts []string, alertRule
 	notes := []planValidationNote{}
 	for i := range plan.Actions {
 		notes = append(notes, applyArgv(&plan.Actions[i])...)
+		a := &plan.Actions[i]
+		a.CauseClass, a.FixKind = oneOf(a.CauseClass, planCauseClasses), oneOf(a.FixKind, planFixKinds)
 	}
 	// A step another step needs ("delete the job, then re-create it fixed") is part of a fix, not a
 	// trade-off. Only an after naming another action in the plan links two steps.
@@ -576,8 +604,8 @@ type RemediationExecuteRequest struct {
 	Reason string `json:"reason"`
 	// Step is the plan step (0-based) a Slack step message decides, sent in place of Command and Action.
 	Step *int `json:"step"`
-	// Source is where the person decided: empty for the remediation panel, "slack" for the alert's Slack
-	// thread. It only names the surface on the record; who decided is the caller's x-user-id either way.
+	// Source is where the person decided: empty for the remediation panel, "slack" or "ms_teams" for the alert's
+	// Slack or Microsoft Teams thread. It only names the surface on the record; who decided is the caller's x-user-id either way.
 	Source string `json:"source"`
 	// ChatApproval is the approval a step decided in the alert's chat was given under (run_step with the
 	// loop on); the decision is recorded under it (C1). Never read from a request body.
@@ -1353,7 +1381,7 @@ func processRemediationExecute(c *gin.Context, tracer trace.Tracer, meter metric
 		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: "remediation: config_name is not accepted; a command runs on the event's own account"}}))
 		return
 	}
-	if request.Source != "" && request.Source != slackSource {
+	if request.Source != "" && request.Source != slackSource && request.Source != teamsSource {
 		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: "remediation: unknown source"}}))
 		return
 	}
@@ -1413,7 +1441,7 @@ func processRemediationExecute(c *gin.Context, tracer trace.Tracer, meter metric
 		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: "remediation: " + reason}}))
 		return
 	}
-	if reason := commandRunRejection(ctx, command); reason != "" {
+	if reason := commandRunRejection(ctx, request.AccountId, command); reason != "" {
 		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: reason}}))
 		return
 	}
@@ -1513,7 +1541,7 @@ func decideStep(ctx *security.RequestContext, request RemediationExecuteRequest,
 	if reason := remediationCommandRejection(command); reason != "" {
 		return refuse(400, reason)
 	}
-	if reason := commandRunRejection(ctx, command); reason != "" {
+	if reason := commandRunRejection(ctx, request.AccountId, command); reason != "" {
 		return refuse(400, reason)
 	}
 	if !strings.EqualFold(slot, RemediationSlotRollback) {
@@ -1553,7 +1581,7 @@ func loopRunRefusal(request RemediationExecuteRequest) (int, string) {
 const loopRunFlagUnread = "remediation: could not check this account's settings, so nothing ran; try again"
 
 // commandRunRejection says why a command of the plan is not sent as written, or "".
-func commandRunRejection(ctx *security.RequestContext, command string) string {
+func commandRunRejection(ctx *security.RequestContext, accountId, command string) string {
 	// A placeholder must never reach the cluster: the panel runs commands verbatim, and the audit found
 	// `kubectl set env deployment/app-prod GITHUB_WEBHOOK_SECRET=GITHUB_WEBHOOK_SECRET_PLACEHOLDER` offered
 	// against production. normalizePlan only demotes such an action; this is the block.
@@ -1564,6 +1592,11 @@ func commandRunRejection(ctx *security.RequestContext, command string) string {
 	if err := tools.ValidateCommandSafety(command); err != nil {
 		ctx.GetLogger().Warn("remediation_execute: unsafe command rejected", "error", err)
 		return err.Error()
+	}
+	// A step that scales a workload holds to the account's replica limit, as a chat write does.
+	if refusal := agentcore.ReplicaLimitRefusal(ctx, accountId, command); refusal != "" {
+		ctx.GetLogger().Info("remediation_execute: scale refused by the account's replica limit", "account_id", accountId)
+		return "remediation: " + refusal
 	}
 	return ""
 }

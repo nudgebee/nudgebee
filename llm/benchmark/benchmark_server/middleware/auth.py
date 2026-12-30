@@ -118,6 +118,9 @@ class AuthUser:
     user_id: str
     email: Optional[str] = None
     display_name: Optional[str] = None
+    # Authenticated by the shared service key (a scheduled workflow), so no
+    # person is watching to answer the agent's questions.
+    via_service_key: bool = False
 
 
 def _extract_user_from_session(token: str) -> AuthUser:
@@ -158,7 +161,9 @@ def _extract_user_from_service_key(presented: str) -> Optional[AuthUser]:
         return None
     if not hmac.compare_digest(presented.encode(), key.encode()):
         return None
-    return AuthUser(user_id=user_id, display_name="benchmark service key")
+    return AuthUser(
+        user_id=user_id, display_name="benchmark service key", via_service_key=True
+    )
 
 
 class AuthMiddleware(BaseHTTPMiddleware):

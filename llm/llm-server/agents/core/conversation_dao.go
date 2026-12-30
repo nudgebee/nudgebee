@@ -96,8 +96,11 @@ type ConversationMessage struct {
 	LlmProvider     *string            `json:"llm_provider,omitempty" db:"llm_provider"`
 	LlmModel        *string            `json:"llm_model,omitempty" db:"llm_model"`
 	// InvestigationRunId is metadata.investigation_run_id, written with the message and never rewritten (message_config
-	// is, at the end of every turn). Only ListConversationMessages selects it.
+	// is, at the end of every turn). Only ListConversationMessages and ListConversationMessageHeaders select it.
 	InvestigationRunId *string `json:"-" db:"investigation_run_id"`
+	// MentionsEvent is whether the message text quotes the event id ListConversationMessageHeaders was asked about.
+	// Only that query selects it.
+	MentionsEvent bool `json:"-" db:"mentions_event"`
 }
 
 type ConversationAgent struct {
@@ -169,6 +172,10 @@ type IConversationDao interface {
 	SaveConversation(id, sessionID, tenantId, accountID, userId, context, title string, status ConversationStatus, source ConversationSource, llmProvider, llmModel string, llmTierOverrides *llmruntime.ConversationTierOverrides, llmConfigSource string, runProfile *RunProfile) (uuid.UUID, error)
 	UpdateConversationStatus(conversationId string, status ConversationStatus) error
 	ListConversationMessages(status ConversationStatus, workerName string, conversationId string, deadWorker bool) ([]ConversationMessage, error)
+	// ListConversationMessageHeaders is ListConversationMessages for one conversation without the text columns
+	// (message, response, config, context, suggestions), which grow with every turn; MentionsEvent tells whether
+	// a message quotes eventId. Read the one message you need with GetConversationMessage.
+	ListConversationMessageHeaders(conversationId string, eventId string) ([]ConversationMessage, error)
 	// GetLatestMessageConfig is the message_config of the conversation's latest
 	// generation message that saved one; "" when none did.
 	GetLatestMessageConfig(conversationId string) (string, error)
@@ -184,6 +191,7 @@ type IConversationDao interface {
 	CleanupConversationMessage(id, accountId string) error
 	UpdateConversationMessageContext(messageId string, context map[string]any) error
 	UpdateConversationMessage(id, response string, status ConversationStatus) error
+	UpdateConversationMessageQuery(id, message string) error
 	UpdateConversationMessageMetadata(id string, metadata map[string]any) error
 	CountMessageRestart(id string) (int, error)
 	// MessageOrigin is the origin recorded on a message row (MessageOriginUserChat), "" when none was.
@@ -1640,6 +1648,10 @@ func (chat *ConversationDao) MarkInProgressConversationAsKilled() error {
 			return fmt.Errorf("history: failed to sync conversationMessage status: %w", err)
 		}
 
+		if _, err = chat.dbManager.Db.Exec(cancelQueuedMessages, c, queuedNotRunAfterKill); err != nil {
+			return fmt.Errorf("history: failed to cancel queued messages: %w", err)
+		}
+
 		conversationAgent := `UPDATE llm_conversation_agent SET status = 'fail', updated_at = now() WHERE status = 'in_progress' AND conversation_id = $1`
 		_, err = chat.dbManager.Db.Exec(conversationAgent, c)
 		if err != nil {
@@ -1803,6 +1815,19 @@ func (chat *ConversationDao) UpdateConversationMessage(id, response string, stat
 	_, err := chat.dbManager.Db.Exec(query, id, response, string(status), config.Config.ServerName, isTerminal)
 	if err != nil {
 		return fmt.Errorf("history: failed to update message: %w", err)
+	}
+	return nil
+}
+
+// UpdateConversationMessageQuery updates the stored human prompt text on a
+// message row (e.g. after pre-run workspace saves append file pointers or
+// fallback notes), so approval resumes and recovered runs see the same prompt
+// the agent ran with.
+func (chat *ConversationDao) UpdateConversationMessageQuery(id, message string) error {
+	query := `UPDATE llm_conversation_messages SET message = $2, updated_at = now() WHERE id = $1`
+	_, err := chat.dbManager.Db.Exec(query, id, message)
+	if err != nil {
+		return fmt.Errorf("history: failed to update message query: %w", err)
 	}
 	return nil
 }
@@ -1992,7 +2017,8 @@ func (chat *ConversationDao) ClaimNextQueuedMessage(ctx context.Context, convers
 // Before #40734's fix a TERMINATED alert conversation was never idle, so once the waiting-expiry job ended an
 // unanswered approval, the alert's planning and follow-up turns never started again.
 const automaticTurnIdle = `(c.status IN ('COMPLETED', 'FAILED') OR (c.status = 'TERMINATED' AND (SELECT COALESCE(t.metadata->>'closed_reason', '') <> '' OR t.updated_at < $3::timestamp
-		FROM llm_conversation_messages t WHERE t.conversation_id = c.id AND t.status = 'TERMINATED' ORDER BY t.created_at DESC LIMIT 1) IS TRUE))
+		FROM llm_conversation_messages t WHERE t.conversation_id = c.id AND t.status = 'TERMINATED'
+		AND COALESCE(t.metadata->>'closed_reason', '') <> 'queue_cancelled' ORDER BY t.created_at DESC LIMIT 1) IS TRUE))
 	AND NOT EXISTS (SELECT 1 FROM llm_conversation_messages m
 		WHERE m.conversation_id = c.id AND m.status IN ('IN_PROGRESS', 'QUEUED', 'WAITING', 'WAITING_FOR_CLIENT_TOOL', 'PENDING'))`
 
@@ -2217,6 +2243,20 @@ const (
 	ClosedReasonSuperseded = "superseded"
 )
 
+// cancelQueuedMessages ends the messages still queued in conversation $1 with note $2, for when the conversation can
+// no longer reach them: NudgeBee closed the prompt they waited behind, or the conversation was killed. Without it they
+// stayed QUEUED for good, since only a COMPLETED or FAILED conversation claims its next queued message (#37948). The
+// queue_cancelled marker is skipped by automaticTurnIdle: who ended the conversation is told by the turn it ended, not
+// by the messages that never ran. A person's Stop leaves the queue paused for them to send or delete.
+const cancelQueuedMessages = `UPDATE llm_conversation_messages SET updated_at = now(), status = 'TERMINATED', response = $2,
+	metadata = COALESCE(NULLIF(metadata, 'null'::jsonb), '{}'::jsonb) || jsonb_build_object('closed_reason', 'queue_cancelled')
+	WHERE conversation_id = $1 AND status = 'QUEUED'`
+
+const (
+	queuedNotRunAfterClose = "Not run: Nubi was waiting for an answer to an earlier question, and that question was closed with no answer. Send this message again to run it."
+	queuedNotRunAfterKill  = "Not run: this conversation was interrupted before it reached this message. Send it again in a new conversation."
+)
+
 // ExpireWaitingConversation ends a conversation that is still WAITING, the same
 // way Stop does, with note shown in place of the unanswered prompt, and marks
 // the prompt lapsed. It returns false, and changes nothing, when the
@@ -2363,6 +2403,12 @@ func (chat *ConversationDao) terminateConversation(ctx *security.RequestContext,
 	}
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return nil, fmt.Errorf("history: failed to iterate terminated messages: %w", rowsErr)
+	}
+
+	if how.closedReason != "" {
+		if _, err = tx.Exec(cancelQueuedMessages, conversationId, queuedNotRunAfterClose); err != nil {
+			return nil, fmt.Errorf("history: failed to cancel queued messages: %w", err)
+		}
 	}
 
 	// Update the associated conversation status to TERMINATED
@@ -2615,6 +2661,19 @@ func (chat *ConversationDao) GetLatestMessageConfig(conversationId string) (stri
 		return "", fmt.Errorf("history: failed to get latest message config: %w", err)
 	}
 	return messageConfig, nil
+}
+
+func (chat *ConversationDao) ListConversationMessageHeaders(conversationId string, eventId string) ([]ConversationMessage, error) {
+	query := `select id, conversation_id, created_at, role, account_id, user_id, message_type, updated_at, responded_at,
+				status, worker_name, agent_name, llm_provider, llm_model,
+				metadata->>'investigation_run_id' AS investigation_run_id,
+				COALESCE($2 <> '' AND strpos(message, $2) > 0, false) AS mentions_event
+			  from llm_conversation_messages WHERE conversation_id = $1 ORDER BY created_at`
+	var messages []ConversationMessage
+	if err := chat.dbManager.Db.Select(&messages, query, conversationId, eventId); err != nil {
+		return nil, fmt.Errorf("history: failed to list message headers: %w", err)
+	}
+	return messages, nil
 }
 
 func (chat *ConversationDao) ListConversationMessages(status ConversationStatus, workerName string, conversationId string, deadWorker bool) ([]ConversationMessage, error) {

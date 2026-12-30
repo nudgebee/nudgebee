@@ -35,6 +35,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"nudgebee/services/common"
 )
 
 const (
@@ -318,7 +320,7 @@ func (c Config) do(ctx context.Context, method, path string, query url.Values, r
 		header.Set("Authorization", basicAuth(c.Username, c.Password))
 		if until, held := rejectedUntil(c); held {
 			return nil, &HTTPError{Status: http.StatusUnauthorized, Msg: describeFailure(http.StatusUnauthorized, nil, c.AuthType) +
-				fmt.Sprintf(" Not retried until %s, so repeated attempts do not lock the SL1 user. Changed credentials are tried at once; after fixing the user in SL1, test again after that time.", until.UTC().Format("15:04 MST"))}
+				fmt.Sprintf(" Not retried until %s, so repeated attempts do not lock the SL1 user. Changed credentials are tried at once; after fixing the user in SL1, test again after that time.", common.PresentationTime(until))}
 		}
 	}
 

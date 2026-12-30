@@ -1,6 +1,7 @@
 package triage
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -130,7 +131,9 @@ func TestApplyIncidentRules_OtherProblemsAreOwnAlerts(t *testing.T) {
 		problem{"No alerts named", nil},
 		problem{"Made-up alert", []string{"M9"}},
 	)
-	assert.Equal(t, []string{"Disk filled on DiskFull on db"}, applyIncidentRules(out, input, nil).OtherProblems)
+	got := applyIncidentRules(out, input, nil)
+	assert.Equal(t, []string{"Disk filled on DiskFull on db"}, got.OtherProblems)
+	assert.Equal(t, []IncidentOtherProblem{{Title: "Disk filled on DiskFull on db", MemberKeys: []string{"b"}}}, got.OtherProblemAlerts)
 }
 
 func TestApplyIncidentRules_OneReportCannotProveACause(t *testing.T) {
@@ -153,4 +156,21 @@ func TestApplyIncidentRules_OneReportCannotProveACause(t *testing.T) {
 	two := &incidentAgentOutput{Cause: "c", Confidence: "proven"}
 	two.Members = append(two.Members, member("M1"), member("M2"))
 	assert.Equal(t, "proven", applyIncidentRules(two, input, nil).Confidence)
+}
+
+// An analysis stored before other_problem_alerts existed still reads, so its proven members
+// keep setting the incident's priority.
+func TestIncidentAnalysis_ReadsOlderShape(t *testing.T) {
+	raw := json.RawMessage(`{"cause":"c","members":[{"member_key":"a","verdict":"proven"}],"other_problems":["Disk filled"],"conflicts":[]}`)
+	assert.Equal(t, map[string]bool{"a": true}, provenMemberKeys(&raw))
+}
+
+func TestApplyIncidentRules_OtherProblemKeysAreDistinct(t *testing.T) {
+	input := []incidentInputMember{{Ref: "M1", Key: "a"}, {Ref: "M2", Key: "b"}}
+	out := &incidentAgentOutput{Cause: "c"}
+	out.OtherProblems = append(out.OtherProblems, struct {
+		Title string   `json:"title"`
+		Refs  []string `json:"refs"`
+	}{"Two alerts", []string{"M1", "M2", "M1"}})
+	assert.Equal(t, []string{"a", "b"}, applyIncidentRules(out, input, nil).OtherProblemAlerts[0].MemberKeys)
 }

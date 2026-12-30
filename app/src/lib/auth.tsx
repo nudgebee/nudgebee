@@ -1,6 +1,7 @@
 import { AI_TOOLS_MODULES } from '@components/llm/admin/aiToolsModules';
-import { useSession } from 'next-auth/react';
-import { useCallback, useEffect, useRef } from 'react';
+import type { Session } from 'next-auth';
+import { SessionContext, useSession } from 'next-auth/react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { queryGraphQL } from '@lib/HttpService';
 import { getTabTenantId, pinTabTenant, reportSessionTenant, type TenantRef } from '@lib/tabTenant';
 import Loader from '@shared/Loader';
@@ -21,8 +22,8 @@ import { providerGrantModule } from '@lib/integrationProviderGrants';
 // (`hasReadAccess`, `hasWriteAccess`, `isTenantAdmin`, `hasFeatureAccess`).
 let userData: any = {};
 
-// Set for the lifetime of the tab once we've already spent our one in-place
-// recovery reload. If we land back on the unauthenticated branch with this set,
+// Set once we've spent our one in-place recovery, cleared when a session is
+// back on screen. If we land back on the unauthenticated branch with this set,
 // the session really is gone and we sign the user out for real.
 const SESSION_RECOVERY_FLAG = 'nb.session-recovery';
 
@@ -34,6 +35,10 @@ const SESSION_READ_RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
 // Caps a single read, so a request stranded on the old network can't hold the
 // user on <Loader /> indefinitely.
 const SESSION_READ_TIMEOUT_MS = 10_000;
+
+// How long an in-place refresh (reviveSession) gets to bring the session back
+// before we fall back to reloading the page.
+const SESSION_REVIVE_TIMEOUT_MS = 10_000;
 
 type SessionRead = 'present' | 'absent' | 'unreachable';
 
@@ -104,19 +109,20 @@ async function readSessionWithRetry(): Promise<SessionRead> {
 // (Chrome's ERR_NETWORK_CHANGED) or waking a laptop offline signed users out.
 //
 // Re-read the session before giving up. If it's really gone the server says so
-// and we sign out exactly as before; if it was a blip we reload in place so the
-// user keeps the page they were on. A read that can't reach the server proves
-// nothing, so it is retried (see readSessionWithRetry) and we only sign out
-// once every retry has failed. One recovery reload per tab, so a genuinely dead
-// session can't loop.
+// and we sign out exactly as before; if it was a blip we recover in place (see
+// withAuth) so the user keeps the page they were on and anything unsaved on it.
+// A read that can't reach the server proves nothing, so it is retried (see
+// readSessionWithRetry) and we only sign out once every retry has failed. One
+// recovery until a session is back on screen, so a genuinely dead session
+// can't loop.
 //
 // Never rejects. The caller has no catch, so an unhandled rejection would
 // strand the user on <Loader /> forever — worse than the sign-out this is
 // trying to avoid. `window.sessionStorage` itself throws a SecurityError where
 // the browser blocks site data, and that case must fall through to 'signin'
-// specifically: with no storage we can't record that the recovery reload was
-// spent, so returning 'reload' would loop.
-export async function resolveUnauthenticatedSession(): Promise<'reload' | 'signin'> {
+// specifically: with no storage we can't record that the recovery was spent,
+// so returning 'recover' would loop through its fallback reload.
+export async function resolveUnauthenticatedSession(): Promise<'recover' | 'signin'> {
   try {
     if (window.sessionStorage.getItem(SESSION_RECOVERY_FLAG)) {
       return 'signin';
@@ -125,10 +131,28 @@ export async function resolveUnauthenticatedSession(): Promise<'reload' | 'signi
       return 'signin';
     }
     window.sessionStorage.setItem(SESSION_RECOVERY_FLAG, '1');
-    return 'reload';
+    return 'recover';
   } catch {
     return 'signin';
   }
+}
+
+// Asks <SessionProvider> to read the session again without reloading the page.
+// Once a poll has nulled the session, its timer and focus handler stay silent
+// (see above). The one path still listening is next-auth's cross-tab sync: a
+// tab that signs in writes `nextauth.message` to localStorage, and every other
+// tab refetches. A storage event never fires in the tab that wrote it, so we
+// dispatch that message here ourselves. This leans on next-auth v4's message
+// shape; if an upgrade changes it nothing refetches, and withAuth falls back to
+// a reload after SESSION_REVIVE_TIMEOUT_MS. withAuthRecovery.test.tsx runs it
+// against the real SessionProvider, so such an upgrade fails there first.
+function reviveSession() {
+  window.dispatchEvent(
+    new StorageEvent('storage', {
+      key: 'nextauth.message',
+      newValue: JSON.stringify({ event: 'session', data: { trigger: 'getSession' } }),
+    })
+  );
 }
 
 function signInRedirect() {
@@ -141,31 +165,73 @@ function signInRedirect() {
 export function withAuth(Component: React.ComponentType<any | string>) {
   const WithAuthComponent = (props: any) => {
     const handlingRef = useRef(false);
+    // The last session this page rendered with. While a lost session is being
+    // re-checked, the page stays on screen with it instead of giving way to
+    // <Loader />: swapping the page out unmounts it and throws away everything
+    // unsaved on it, a dashboard draft included (#41918).
+    const lastSessionRef = useRef<Session | null>(null);
+    const fallbackReloadRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const mountedRef = useRef(false);
 
     const onUnauthenticated = useCallback(() => {
       if (handlingRef.current) return;
       handlingRef.current = true;
 
       resolveUnauthenticatedSession().then((action) => {
-        if (action === 'reload') {
-          window.location.reload();
-        } else {
+        // Unmounted during the re-check: nothing here could cancel the
+        // fallback reload any more. Whatever is on screen now handles it.
+        if (!mountedRef.current) return;
+        if (action === 'signin') {
           signInRedirect();
+          return;
         }
+        reviveSession();
+        fallbackReloadRef.current = setTimeout(() => window.location.reload(), SESSION_REVIVE_TIMEOUT_MS);
       });
     }, []);
 
-    const { data, status } = useSession({ required: true, onUnauthenticated });
+    const session = useSession({ required: true, onUnauthenticated });
+
+    // Under `required`, next-auth reports a lost session as `loading` with no
+    // data. A first load has no last session to keep, and update() keeps its
+    // data while it loads, so both still show <Loader /> as before.
+    const keptSession = session.status === 'loading' && !session.data ? lastSessionRef.current : null;
+    const data = keptSession ?? session.data;
+    const status = keptSession ? 'authenticated' : session.status;
+    // Handed to everything below in place of the lost session, so a nested
+    // useSession({ required: true }) — Header1 has one — doesn't bounce the
+    // user to sign-in while the re-check runs.
+    const keptValue = useMemo(
+      () => (keptSession ? { data: keptSession, status: 'authenticated' as const, update: session.update } : null),
+      [keptSession, session.update]
+    );
 
     useEffect(() => {
-      if (status !== 'authenticated') return;
+      if (session.status === 'authenticated') lastSessionRef.current = session.data;
+    }, [session.status, session.data]);
+
+    useEffect(() => {
+      if (session.status !== 'authenticated') return;
+      // Recovered in place: this mount must be able to handle the next blip.
+      handlingRef.current = false;
+      clearTimeout(fallbackReloadRef.current);
       try {
         window.sessionStorage.removeItem(SESSION_RECOVERY_FLAG);
       } catch {
         // Site data blocked — nothing was ever written, so nothing to clear.
         // Throwing here would take down the whole page on commit.
       }
-    }, [status]);
+    }, [session.status]);
+
+    // Set in the effect, not the ref's initial value, so StrictMode's dev-only
+    // unmount and remount leaves it true.
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        clearTimeout(fallbackReloadRef.current);
+      };
+    }, []);
 
     // The session refetches on focus and every 5 minutes; a tenant that moved
     // since this tab loaded means another tab switched it (see @lib/tabTenant).
@@ -192,7 +258,13 @@ export function withAuth(Component: React.ComponentType<any | string>) {
     // ours, and their first requests must already carry the pin. Set-once.
     pinTabTenant(sessionTenantId);
 
-    return <Component {...props} />;
+    // Always wrapped, so the page keeps its place in the tree, and its state,
+    // when the kept session takes over and when the live one comes back.
+    return (
+      <SessionContext.Provider value={keptValue ?? session}>
+        <Component {...props} />
+      </SessionContext.Provider>
+    );
   };
   return WithAuthComponent;
 }
@@ -412,6 +484,37 @@ export function hasPermission(module: string, permissionClass: 'Read' | 'Write' 
   return userData?.permissions?.includes(`${module}:${permissionClass}`) ?? false;
 }
 
+// Holding a type-level (integrations.<type>, e.g. the GitHub provider grant)
+// or entry-level (one specific integration, scoped via the Integrations tab
+// in the user/group modal) integrations grant is read access to the
+// Integrations area in spirit, even without the bare tenant-wide
+// integrations:Read a module-gated tab/page checks for. A scoped-only holder
+// gets this baked into session.permissions as `scoped:integrations.<type>:
+// <class>` (api-server GetScopedIntegrationPermissionKeys); a type-wide
+// holder gets the bare `integrations.<type>:<class>` key. Treat either as
+// satisfying the bare module check, so every surface that gates on
+// `integrations:Read` doesn't have to re-derive this on its own (account-form.jsx,
+// the Integrations nav tab in pages/user-management/index.jsx).
+//
+// permissions, when passed, is used INSTEAD of the module-global userData —
+// pass the caller's own reactive session.permissions when this is read inside
+// a useMemo/useCallback: userData is a plain mutable variable another
+// component's render assigns as a side effect, invisible to React's
+// dependency tracking, so a memo that doesn't also depend on whatever
+// triggers that assignment can compute once against a stale (possibly still
+// empty) userData and never re-run. A plain (non-memoized) render reads
+// userData fresh every time and has no such risk — see account-form.jsx,
+// which calls this with no argument.
+export function hasAnyIntegrationGrant(permissions?: string[]): boolean {
+  if (!isCustomRolesEnabled()) {
+    return false;
+  }
+  return (permissions ?? userData?.permissions ?? []).some((p: string) => {
+    const bare = p.startsWith('scoped:') ? p.slice('scoped:'.length) : p;
+    return bare.startsWith('integrations.');
+  });
+}
+
 // Modules whose UI surfaces a grant bound to an account fully reaches: each
 // action an account role may call is a /rpc/query read or flagged
 // `account_enforced` / `account_agnostic` in actions.yaml, but for the few held
@@ -435,6 +538,7 @@ export const ACCOUNT_BOUND_MODULES = new Set([
   'autooptimize',
   'cloud',
   'clusters',
+  'dashboards',
   'database',
   'eventrules',
   'events',
@@ -457,17 +561,60 @@ export const ACCOUNT_BOUND_MODULES = new Set([
   'workload',
 ]);
 
+// Write-implies-Read membership check shared by every "does this key set hold
+// (module, class)" test below — the tenant-wide set (userData.permissions) and
+// the per-entity bound-grant maps (boundGrants, integrationBoundGrants) alike.
+function holdsGrant(keys: string[] | undefined, module: string, permissionClass: 'Read' | 'Write' | 'Execute'): boolean {
+  return !!keys?.includes(`${module}:${permissionClass}`) || (permissionClass === 'Read' && !!keys?.includes(`${module}:Write`));
+}
+
 // Dynamic-RBAC: does the current user hold (module, class) on accountId — a
 // tenant-wide grant, or one bound to that account (session.boundGrants)? Write
 // implies Read, as at the gateway. UI-gating helper only; the gateway and the
 // handler decide.
 export function hasGrantOnAccount(module: string, permissionClass: 'Read' | 'Write' | 'Execute', accountId?: string): boolean {
-  const holds = (keys: string[] | undefined) =>
-    !!keys?.includes(`${module}:${permissionClass}`) || (permissionClass === 'Read' && !!keys?.includes(`${module}:Write`));
   if (!isCustomRolesEnabled()) return false;
-  if (holds(userData?.permissions)) return true;
+  if (holdsGrant(userData?.permissions, module, permissionClass)) return true;
   if (!accountId || !ACCOUNT_BOUND_MODULES.has(module)) return false;
-  return holds(userData?.boundGrants?.[accountId]);
+  return holdsGrant(userData?.boundGrants?.[accountId], module, permissionClass);
+}
+
+// Does the holder have (module, class) bound to AT LEAST ONE account (any
+// one)? For a cross-account surface deciding whether to show at all before it
+// knows which accounts apply (its own query then narrows to the accessible
+// ones server-side) — hasGrantOnAccount answers the single-account question,
+// this answers "is there any account this could possibly show".
+export function hasAnyAccountScopedGrant(module: string, permissionClass: 'Read' | 'Write' | 'Execute'): boolean {
+  if (!isCustomRolesEnabled() || !ACCOUNT_BOUND_MODULES.has(module)) return false;
+  const boundGrants: Record<string, string[]> = userData?.boundGrants ?? {};
+  return Object.values(boundGrants).some((grants) => holdsGrant(grants, module, permissionClass));
+}
+
+// Account-read check for a custom-role holder (mirrors hasReadAccess for a
+// built-in one). Not folded into hasGrantOnAccount: `accounts` isn't in
+// ACCOUNT_BOUND_MODULES, so this reads boundGrants directly.
+export function hasAccountsReadGrantOnAccount(accountId?: string): boolean {
+  if (!isCustomRolesEnabled() || !accountId) return false;
+  return holdsGrant(userData?.boundGrants?.[accountId], 'accounts', 'Read');
+}
+
+// Dynamic-RBAC: does the current user hold (module, class) on integrationId —
+// a tenant-wide grant, or one bound to that specific integration entry
+// (session.integrationBoundGrants, from a role assigned scoped to one entry via
+// the Integrations tab in the user/group modal)? Mirrors hasGrantOnAccount for
+// the integration entity dimension — session.permissions alone only says a
+// `scoped:` key is held on SOME entry, not which. UI-gating helper only;
+// canManageIntegrationProvider (api-server) is the real decision on every
+// write. No ACCOUNT_BOUND_MODULES-style allowlist: unlike arbitrary modules on
+// an account, every module an integration-entity-scoped assignment can carry
+// is already verified server-side by HasIntegrationScopedPermission, so there
+// is nothing to restrict here that canManageIntegrationProvider doesn't also
+// check on the real request.
+export function hasIntegrationScopedPermission(module: string, permissionClass: 'Read' | 'Write' | 'Execute', integrationId?: string): boolean {
+  if (!isCustomRolesEnabled()) return false;
+  if (holdsGrant(userData?.permissions, module, permissionClass)) return true;
+  if (!integrationId) return false;
+  return holdsGrant(userData?.integrationBoundGrants?.[integrationId], module, permissionClass);
 }
 
 // May the current user do `permissionClass` on `module` for accountId: their
@@ -476,6 +623,13 @@ export function hasGrantOnAccount(module: string, permissionClass: 'Read' | 'Wri
 export function canOnAccount(module: string, permissionClass: 'Read' | 'Write', accountId?: string, namespace?: string): boolean {
   const builtIn = permissionClass === 'Read' ? hasReadAccess(accountId, namespace) : hasWriteAccess(accountId, namespace);
   return builtIn || hasGrantOnAccount(module, permissionClass, accountId);
+}
+
+// May the current user run an AI chat/investigation against accountId? Mirrors
+// backend CanRunAI (security_context.go): built-in read access, or an
+// ai_misc:Execute custom grant (bare tenant-wide or bound to the account).
+export function canRunAI(accountId?: string): boolean {
+  return hasReadAccess(accountId) || hasPermission('ai_misc', 'Execute') || hasGrantOnAccount('ai_misc', 'Execute', accountId);
 }
 
 // Backend `tickets_create` (app/src/lib/actions.yaml) authorizes every *_readonly
@@ -535,14 +689,20 @@ export function canManage(module: string, permissionClass: 'Read' | 'Write' | 'E
   return isTenantAdmin() || isSuperAdmin() || hasPermission(module, permissionClass);
 }
 
-// Write gate for one integration type: canManage('integrations','Write'), or a
-// per-provider grant (`integrations.<type>:Write`) for an observability
-// provider. Mirrors canRunIntegrationAction in
-// api-server/services/api/actions_integration_authz.go.
-export function canManageIntegration(integrationType: string | null | undefined): boolean {
+// Write gate for one integration type: canManage('integrations','Write'), a
+// tenant-wide per-provider grant (`integrations.<type>:Write`) for an
+// observability provider, or — when integrationId is given — that same
+// provider grant bound to just that one entry (an entry-scoped role
+// assignment). Mirrors canRunIntegrationAction /
+// canManageIntegrationProvider in api-server/services/api/actions_integration_authz.go.
+// integrationId is optional: callers deciding whether a brand-new entry may be
+// created (there is no entity yet to scope to) omit it and get the tenant/type-wide
+// answer only.
+export function canManageIntegration(integrationType: string | null | undefined, integrationId?: string): boolean {
   if (canManage('integrations', 'Write')) return true;
   const module = providerGrantModule(integrationType);
-  return module !== null && hasPermission(module, 'Write');
+  if (module === null) return false;
+  return hasIntegrationScopedPermission(module, 'Write', integrationId);
 }
 
 // EDIT gate for the Tenant Settings Admin tab — mirrors CanManage("tenants","Write") in
@@ -558,6 +718,13 @@ export function canManageIntegration(integrationType: string | null | undefined)
 // modal with its own independent view/edit split.
 export function canEditTenantSettings(): boolean {
   return canManage('tenants', 'Write');
+}
+
+// EDIT gate for the tab's Self-Onboarding section (allowed_domains,
+// auth_default_role). Those keys decide which tenant a new sign-in joins and its
+// role, so they are privileged keys a `tenants:Write` grant cannot write (#44752).
+export function canEditSignInSettings(): boolean {
+  return isTenantAdmin() || isSuperAdmin();
 }
 
 // 'ai', 'llm' and 'egressfilter' cover Admin → AI & Tools (docs/ia-consolidation-plan.md,
@@ -582,15 +749,22 @@ const ADMIN_SURFACE_MODULES = [
 // True for tenant-wide admins (hasReadAccess) and for any custom-role holder
 // with a grant on an Admin-page module — e.g. an Audit-Read-only reviewer. The
 // per-section visibility inside the page is gated separately (disabled tabs).
-export function hasAdminSurfaceAccess(): boolean {
+// A type-level or entry-level integrations.<type> grant (no bare
+// integrations:Read) opens the page too — same reasoning as
+// hasAnyIntegrationGrant, which this delegates to since ADMIN_SURFACE_MODULES'
+// bare 'integrations' never matches a module beyond that exact string. Takes
+// the same optional `permissions` as hasAnyIntegrationGrant — pass the
+// caller's own reactive session.permissions when called from a useMemo (see
+// that function's doc comment); a plain render can call this with no argument.
+export function hasAdminSurfaceAccess(permissions?: string[]): boolean {
   if (hasReadAccess()) {
     return true;
   }
   if (!isCustomRolesEnabled()) {
     return false;
   }
-  const perms: string[] = userData?.permissions ?? [];
-  return perms.some((p) => ADMIN_SURFACE_MODULES.includes(p.split(':')[0]));
+  const perms: string[] = permissions ?? userData?.permissions ?? [];
+  return perms.some((p) => ADMIN_SURFACE_MODULES.includes(p.split(':')[0])) || hasAnyIntegrationGrant(perms);
 }
 
 /**

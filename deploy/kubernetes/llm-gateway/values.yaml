@@ -82,7 +82,7 @@ autoscaling:
 initCheckEnabled: false
 initImages:
   postgres: 'ghcr.io/nudgebee/postgres-client:ubi9-nb1'
-  redis: 'ghcr.io/nudgebee/redis:7-alpine'
+  redis: 'ghcr.io/nudgebee/redis:7.2.17-ubi9-nb1'
 
 nodeSelector: {}
 tolerations: []

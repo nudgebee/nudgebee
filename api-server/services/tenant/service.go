@@ -1292,7 +1292,7 @@ func UpsertK8sAccountNamespaceGroupRole(ctx *security.RequestContext, request Ac
 
 // groupAddLookupQuery resolves usernames to add to a group, among the caller's
 // tenant's members only. Args: tenant id, usernames.
-const groupAddLookupQuery = `SELECT u.id, u.username FROM users u JOIN tenant_users tu ON tu."user" = u.id AND tu.tenant = ? WHERE u.username IN (?)`
+const groupAddLookupQuery = `SELECT u.id, u.username, u.kind FROM users u JOIN tenant_users tu ON tu."user" = u.id AND tu.tenant = ? WHERE u.username IN (?)`
 
 // groupRemoveLookupQuery resolves usernames to remove from a group, among that
 // group's current members only. Args: group id, usernames.
@@ -1347,6 +1347,7 @@ func ManageGroupUsers(ctx *security.RequestContext, request ManageGroupUsersRequ
 		type userIdUsername struct {
 			Id       string `db:"id"`
 			Username string `db:"username"`
+			Kind     string `db:"kind"`
 		}
 		// Only members of this tenant may join its groups. Resolving the username
 		// across every tenant let an admin add anyone with a login, from any
@@ -1362,18 +1363,24 @@ func ManageGroupUsers(ctx *security.RequestContext, request ManageGroupUsersRequ
 		if err != nil {
 			return ManageGroupUsersResponse{}, common.ErrorInternal("Error looking up users")
 		}
-		usernameToId := lo.SliceToMap(userRows, func(r userIdUsername) (string, string) {
-			return r.Username, r.Id
+		usernameToUser := lo.SliceToMap(userRows, func(r userIdUsername) (string, userIdUsername) {
+			return r.Username, r
 		})
 		addUserIds := make([]string, 0, len(request.AddUsernames))
 		for _, username := range request.AddUsernames {
-			id, ok := usernameToId[username]
+			u, ok := usernameToUser[username]
 			if !ok {
 				// One answer for "no such login" and "a login in another tenant", so
 				// the response says nothing about who exists elsewhere.
 				return ManageGroupUsersResponse{}, common.ErrorBadRequest("User is not a member of this organization: " + username)
 			}
-			addUserIds = append(addUserIds, id)
+			// A bee account (an AI worker) holds its grants through its own
+			// bee_<name> role, never group membership — see
+			// customrole.guardNotBeeManagedRole for the same reasoning.
+			if u.Kind == models.UserKindBee {
+				return ManageGroupUsersResponse{}, common.ErrorBadRequest("A bee account cannot be added to a group: " + username)
+			}
+			addUserIds = append(addUserIds, u.Id)
 		}
 
 		currentUserId := ctx.GetSecurityContext().GetUserId()
@@ -1645,6 +1652,15 @@ func UpdateTenantName(ctx *security.RequestContext, request TenantUpdateNameRequ
 func DeleteTenantAttributes(ctx *security.RequestContext, request TenantAttributeDeleteRequest) (TenantAttributeDeleteResponse, error) {
 	if !ctx.GetSecurityContext().CanManage("tenants", "Write") {
 		return TenantAttributeDeleteResponse{}, common.ErrorUnauthorized("Not Allowed")
+	}
+	// Same denylist as UpsertTenantAttributes: deleting a privileged key changes
+	// what its reader decides just as writing it does (privileged_config.go).
+	if !ctx.GetSecurityContext().IsTenantAdmin() && !ctx.GetSecurityContext().IsSuperAdmin() {
+		for _, name := range request.Names {
+			if isPrivilegedTenantAttribute(name) {
+				return TenantAttributeDeleteResponse{}, common.ErrorUnauthorized("Deleting '" + name + "' requires a tenant admin")
+			}
+		}
 	}
 	err := common.ValidateStruct(request)
 	if err != nil {

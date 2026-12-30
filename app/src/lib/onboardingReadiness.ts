@@ -127,6 +127,13 @@ export interface EvaluateOnboardingInput {
    * lookup that never ran.
    */
   cloudSyncState?: Record<string, 'waiting' | 'done' | 'failed'> | null;
+  /**
+   * Why an account is not done yet, keyed by account id — the same text its
+   * health page and Admin → Connections show (#41126). Built by
+   * `useOnboardingReadiness` from the agent-health and first-sync lookups it
+   * already makes. Display only: it never changes a row's state.
+   */
+  accountReasons?: Record<string, string> | null;
 }
 
 /** Essential panels gate the product's core loop; recommended panels widen it. */
@@ -523,6 +530,7 @@ export function evaluateOnboarding(input: EvaluateOnboardingInput = {}): Onboard
   const messagingPlatforms = Array.isArray(input.messagingPlatforms) ? input.messagingPlatforms : [];
   const k8sAgentConnected = input.k8sAgentConnected && typeof input.k8sAgentConnected === 'object' ? input.k8sAgentConnected : null;
   const cloudSyncState = input.cloudSyncState && typeof input.cloudSyncState === 'object' ? input.cloudSyncState : null;
+  const accountReasons = input.accountReasons && typeof input.accountReasons === 'object' ? input.accountReasons : null;
   const hasKnowledgeBase = typeof input.hasKnowledgeBase === 'boolean' ? input.hasKnowledgeBase : null;
   const alertReceivedByType = input.alertReceivedByType && typeof input.alertReceivedByType === 'object' ? input.alertReceivedByType : null;
   const chatDefaultChannel = input.chatDefaultChannel && typeof input.chatDefaultChannel === 'object' ? input.chatDefaultChannel : null;
@@ -592,6 +600,7 @@ export function evaluateOnboarding(input: EvaluateOnboardingInput = {}): Onboard
     defaultTypesBySignal,
     k8sAgentConnected,
     cloudSyncState,
+    accountReasons,
     hasKnowledgeBase,
     alertReceivedByType,
     chatDefaultChannel,

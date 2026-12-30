@@ -16,6 +16,7 @@ import { Link } from '@ui/Link';
 import { Card } from '@ui/Card';
 import { ds } from '@utils/colors';
 import { safeJSONParse } from '@utils/common';
+import { localizeUtcTimes } from '@utils/localTime';
 
 // Same destination the "Triggered for this event" menu uses, so a card and that
 // menu resolve to the identical run. accountId is omitted when the page has none
@@ -175,17 +176,21 @@ function CollapsableCard({
               alt='Your Image'
               className='icon'
             />
-            <Typography
+            {/* The highlight and action tracks beside it are fixed widths keyed off the viewport,
+                so a card narrowed by the open event panel squeezes the title's track and the title
+                paints over its neighbour. Clamped like the highlights next to it, tooltip and all. */}
+            <Text
+              value={text}
+              defaultVal=''
+              showAutoEllipsis
+              lineClamp={2}
               sx={{
                 fontFamily: 'var(--ds-font-display)',
                 fontWeight: 'var(--ds-font-weight-medium)',
                 fontSize: 'var(--ds-text-small)',
                 color: 'var(--ds-gray-700)',
               }}
-              variant='body1'
-            >
-              {text}
-            </Typography>
+            />
             {isBeta && <SafeIcon src={BetaIcon} alt='beta-icon' priority={true} />}
             {/* Present only on evidence an automation attached (stamped server-side by
                 event.AddEvidence). Enricher cards carry no stamp and render unchanged.
@@ -236,7 +241,8 @@ function CollapsableCard({
                       <>{hobj.component}</>
                     ) : (
                       <Text
-                        value={hobj.message || hobj}
+                        // Highlights are written by the server, with their times in UTC: shown in the reader's zone.
+                        value={typeof (hobj.message || hobj) === 'string' ? localizeUtcTimes(hobj.message || hobj) : hobj.message || hobj}
                         showAutoEllipsis
                         sx={{
                           gap: 'var(--ds-space-1)',

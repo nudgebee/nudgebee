@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -58,11 +59,19 @@ func targetIntegrationConfig(ctx core.NbToolContext, tool core.NBTool, request c
 	if ctx.ExecutedTarget != nil {
 		label = ctx.ExecutedTarget.Kind() + " " + ctx.ExecutedTarget.Name
 	}
-	configs, err := listIntegrationConfigs(ctx.Ctx, ctx.TargetAccountId, tool)
+	all, err := listIntegrationConfigs(ctx.Ctx, ctx.TargetAccountId, tool)
+	if err != nil {
+		return core.ToolConfig{}, fmt.Errorf("%s: listing integrations on %s: %w", tool.Name(), label, err)
+	}
+	// A bee's run picks only among the entries it may use there.
+	configs, err := core.UsableToolConfigs(ctx.Ctx, ctx.TargetAccountId, tool, all)
 	if err != nil {
 		return core.ToolConfig{}, fmt.Errorf("%s: listing integrations on %s: %w", tool.Name(), label, err)
 	}
 	if len(configs) == 0 {
+		if denied := core.NoUsableIntegrationMessage(ctx.Ctx, ctx.TargetAccountId, tool, all); denied != "" {
+			return core.ToolConfig{}, errors.New(denied)
+		}
 		return core.ToolConfig{}, fmt.Errorf("%s has no integration for %s; it cannot be checked there", label, tool.Name())
 	}
 	chosen := core.ToolConfig{}

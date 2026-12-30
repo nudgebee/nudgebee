@@ -45,11 +45,24 @@ const getEventProps = (item: TimelineItem) => {
   if (ref_type === 'event' && action === 'first_occurrence') {
     return { icon: <ErrorOutline sx={{ fontSize: 16 }} />, color: 'warning', label: 'First Occurrence' };
   }
+  if (ref_type === 'event' && action === 'repeat_fired') {
+    return { icon: <ErrorOutline sx={{ fontSize: 16 }} />, color: 'error', label: 'Fired Again' };
+  }
+  if (ref_type === 'event' && action === 'occurrences_hidden') {
+    return { icon: <InfoOutlined sx={{ fontSize: 16, color: ds.blue[500] }} />, color: 'grey', label: 'More Occurrences' };
+  }
+  // Another alert on the same resource: it can carry the same title as this one, so it is named
+  // as a different alert rather than as a generic event.
+  if (ref_type === 'event' && action === 'related_resource_event') {
+    return { icon: <InfoOutlined sx={{ fontSize: 16, color: ds.blue[500] }} />, color: 'grey', label: 'Other Alert' };
+  }
   if (ref_type === 'event' && action === 'alert_fired') {
     return { icon: <ErrorOutline sx={{ fontSize: 16 }} />, color: 'error', label: 'Correlated Alert' };
   }
   if (ref_type === 'event_history') {
-    return { icon: <InfoOutlined sx={{ fontSize: 16, color: ds.blue[500] }} />, color: 'grey', label: 'Status Change' };
+    // history_hidden stands in for the history rows older than the ones listed.
+    const label = action === 'history_hidden' ? 'Earlier Changes' : 'Status Change';
+    return { icon: <InfoOutlined sx={{ fontSize: 16, color: ds.blue[500] }} />, color: 'grey', label };
   }
   if (ref_type === 'config_change') {
     return { icon: <Commit sx={{ fontSize: 16 }} />, color: 'info', label: 'Config Change' };
@@ -67,8 +80,8 @@ const getEventProps = (item: TimelineItem) => {
 const getNavigationUrl = (item: TimelineItem, currentEventId: string): string | null => {
   const { ref_type, ref_id, metadata } = item;
 
-  // Don't navigate to self (current event)
-  if (ref_id === currentEventId) {
+  // Don't navigate to self (current event), or from a row with no record behind it
+  if (!ref_id || ref_id === currentEventId) {
     return null;
   }
 
@@ -212,7 +225,8 @@ const DevOpsTimelineMUI = ({ eventId, prefetched }: { eventId: string; prefetche
                 pt={ds.space[1]}
               >
                 <Typography variant='caption' sx={{ fontFamily: ds.font.mono, fontSize: 'var(--ds-text-small)' }}>
-                  {formatDate(item.timestamp)}
+                  {/* A gap row only marks where left-out firings or changes sit; its time is not when anything happened. */}
+                  {item.action === 'occurrences_hidden' || item.action === 'history_hidden' ? '' : formatDate(item.timestamp)}
                 </Typography>
               </Box>
 

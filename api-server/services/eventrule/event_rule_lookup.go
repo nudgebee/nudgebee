@@ -19,6 +19,25 @@ var writableRuleSources = map[string]bool{
 	"AWS_CloudWatch_Alarm":   true,
 	"GCP_Metric_Alert":       true,
 	"Azure_Monitor_Alert":    true,
+	// A Splunk Observability Cloud detector Nudgebee authored.
+	"splunk": true,
+}
+
+// HasRuleWithExternalID reports whether the account has a row of source for the
+// upstream rule externalRuleID. A webhook uses it to avoid writing a copy of a
+// rule whose defining row already exists.
+func HasRuleWithExternalID(ctx stdctx.Context, db *sqlx.DB, tenantID, accountID, source, externalRuleID string) (bool, error) {
+	if externalRuleID == "" {
+		return false, nil
+	}
+	var exists bool
+	if err := db.GetContext(ctx, &exists, `
+		SELECT EXISTS (SELECT 1 FROM event_rules
+		WHERE tenant_id = $1 AND account_id = $2 AND source = $3 AND external_rule_id = $4)`,
+		tenantID, accountID, source, externalRuleID); err != nil {
+		return false, fmt.Errorf("eventrule: find rule by external id: %w", err)
+	}
+	return exists, nil
 }
 
 // RuleSourcesForEvent returns the rule sources an event from eventSource can

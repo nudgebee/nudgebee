@@ -1,8 +1,9 @@
-# ClickHouse 26.10 on Red Hat UBI 9, for the nudgebee-agent chart (Red Hat chart
-# certification; the Ubuntu-based ../clickhouse-official-26 image cannot pass it).
+# ClickHouse 26.12 on Red Hat UBI 9, for the nudgebee-agent chart (Red Hat chart
+# certification; the official images cannot pass it).
 # Same ClickHouse build: the binary, default config and entrypoint are copied from
 # the official image, pinned by digest, so volumes and chart settings carry over.
-# (The official RPMs are unsigned, so they are not used.)
+# (The official RPMs are unsigned, so they are not used.) The -ubuntu tag: since
+# 26.11 the plain one has no shell and no entrypoint.sh.
 #
 # Differences from the official image: the default user is the numeric 101 (it
 # started as root and dropped to 101), so it no longer chowns a root-owned volume,
@@ -10,7 +11,7 @@
 #
 # Not ubi-micro: the chart's schema jobs run bash and clickhouse-client, and the
 # entrypoint needs wget for init scripts.
-FROM docker.io/clickhouse/clickhouse-server:26.10.4.207@sha256:4f491abc44d9f4a1747c033c35ddd5bc385521305d85ca8251ba0824ff597035 AS upstream
+FROM docker.io/clickhouse/clickhouse-server:26.12.5.12-ubuntu@sha256:9fefcc273504e6d1837fcd9e5ca9a9ad37cda9cbfa533f9a0c9b6f21667acccc AS upstream
 
 FROM registry.access.redhat.com/ubi9/ubi-minimal:9.9-1795198179
 
@@ -22,7 +23,7 @@ ARG IMAGE_RELEASE=1
 LABEL name="nudgebee-clickhouse" \
       maintainer="nudgebee" \
       vendor="nudgebee" \
-      version="26.10.4.207" \
+      version="26.12.5.12" \
       release="${IMAGE_RELEASE}" \
       summary="ClickHouse server" \
       description="ClickHouse server, the Nudgebee agent's local store, on Red Hat UBI 9."

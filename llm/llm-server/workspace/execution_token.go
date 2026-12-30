@@ -69,6 +69,7 @@ func executionToken(ctx *security.RequestContext, workspaceAccount, targetAccoun
 		TargetAccountId: targetAccount,
 		ConversationId:  conversationId,
 		Grants:          &grants,
+		ReadOnly:        security.IsReadOnlyRun(ctx),
 		Scm:             scm,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Audience:  jwt.ClaimStrings{AudienceWorkspaceExecute},
@@ -92,6 +93,7 @@ func (w *workspaceManager) commandEnv(ctx *security.RequestContext, accountId, c
 	maps.Copy(out, env)
 	target := out[ENV_NB_TARGET_ACCOUNT_ID]
 	delete(out, ENV_NB_TARGET_ACCOUNT_ID)
+	delete(out, ENV_NB_NBCTL_REPORT)
 	scm, err := takeScmClaims(out)
 	if err != nil {
 		return nil, err

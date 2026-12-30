@@ -21,6 +21,10 @@ func TestMetricLabelClauseQuoting(t *testing.T) {
 	assert.Equal(t, `metric.labels.status="out of memory"`, metricLabelClause("status", "out of memory"))
 	// mixed alphanumerics are strings
 	assert.Equal(t, `metric.labels.code="5xx"`, metricLabelClause("code", "5xx"))
+	// quotes and backslashes stay inside the string
+	assert.Equal(t, `metric.labels.status="a\"b"`, metricLabelClause("status", `a"b`))
+	assert.Equal(t, `metric.labels.status="a\\"`, metricLabelClause("status", `a\`))
+	assert.Equal(t, `metric.labels.status!="x\\\" OR metric.type=\"y"`, metricLabelClause("status", `!x\" OR metric.type="y`))
 }
 
 func TestLoadLBAlarmTemplates(t *testing.T) {

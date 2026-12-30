@@ -10,8 +10,10 @@ import { ds } from 'src/utils/colors';
 import { carriesGatewayTraffic, KIND_LABELS } from './keyKinds';
 import { describeGatewayPolicy } from './GatewayRestrictions';
 import { GATEWAY_METRIC_UNIT } from '@api1/gateway-config';
+import { parseDateValue } from '@shared/format/Datetime';
 
-export const formatDate = (date) => dayjs(date).format('MMM DD, YYYY HH:mm');
+// A server time with no zone is UTC (parseDateValue); shown in the reader's zone.
+export const formatDate = (date) => dayjs(date ? parseDateValue(date) : null).format('MMM DD, YYYY HH:mm');
 
 // 'all' takes the warm hue: it is the one kind that opens both the app API and the gateway.
 export const KIND_HUES = { platform: 'blue', gateway: 'violet', all: 'amber' };
@@ -26,7 +28,9 @@ export const limitsText = (limits) =>
     .map((l) => `${limitAmount(l)}${limitWindow(l)}${l.model ? ` (${l.model})` : ''}${l.soft_pct ? ` · warn ${l.soft_pct}%` : ''}`)
     .join(', ') || '—';
 
-export const usageText = (usage) => (usage ? `$${(usage.cost_usd ?? 0).toFixed(2)} · ${usage.requests ?? 0} reqs` : '—');
+// Spend is UTC month-to-date (token_admin.go), at the 3 decimals AI Gateway → Monitor → Keys uses.
+export const USAGE_HEADER = 'This month (UTC)';
+export const usageText = (usage) => (usage ? `$${(usage.cost_usd ?? 0).toFixed(3)} · ${usage.requests ?? 0} reqs` : '—');
 
 // Keys made before #38965 have no stored suffix.
 export const suffixText = (t) => (t.token_suffix ? `…${t.token_suffix}` : '—');
@@ -100,7 +104,7 @@ const TokenList = ({ tokens, onRevoke, onEditAccess }) => {
     return <EmptyState title='No API tokens yet' size='section' />;
   }
 
-  const headers = ['Name', 'Type', 'Created', 'Last used', 'Expires', 'Access', 'Limits', 'This month', ''];
+  const headers = ['Name', 'Type', 'Created', 'Last used', 'Expires', 'Access', 'Limits', USAGE_HEADER, ''];
 
   const tableData = tokens.map((t) => {
     const label = KIND_LABELS[t.kind] ?? t.kind;

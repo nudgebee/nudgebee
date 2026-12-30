@@ -11,7 +11,7 @@ import (
 
 // tenantConversationsFeature lets a tenant's users pick several accounts for
 // one conversation.
-const tenantConversationsFeature = "llm_tenant_conversations"
+const tenantConversationsFeature = "LLM_TENANT_CONVERSATIONS"
 
 // tenantConversationsEnabled is a variable so tests can replace the database lookup.
 var tenantConversationsEnabled = func(tenantId string) (bool, error) {

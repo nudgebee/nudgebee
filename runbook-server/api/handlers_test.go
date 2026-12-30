@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"context"
@@ -60,6 +61,17 @@ func (m *MockWorkflowService) ListAIToolSettings(ctx *security.RequestContext, a
 func (m *MockWorkflowService) UpdateAISettings(ctx *security.RequestContext, accountId, id string, aiInvocable, aiAutoApprove bool) (model.AIToolSetting, error) {
 	args := m.Called(ctx, accountId, id, aiInvocable, aiAutoApprove)
 	return args.Get(0).(model.AIToolSetting), args.Error(1)
+}
+
+func (m *MockWorkflowService) CheckApprovalSkip(ctx *security.RequestContext, accountId, id, taskId string) (model.ApprovalSkipCheck, error) {
+	args := m.Called(ctx, accountId, id, taskId)
+	return args.Get(0).(model.ApprovalSkipCheck), args.Error(1)
+}
+
+func (m *MockWorkflowService) UpdateApprovalSkip(ctx *security.RequestContext, accountId, id, taskId string, enabled bool, undo string) (*model.ApprovalSkip, error) {
+	args := m.Called(ctx, accountId, id, taskId, enabled, undo)
+	res, _ := args.Get(0).(*model.ApprovalSkip)
+	return res, args.Error(1)
 }
 
 func (m *MockWorkflowService) ListWorkflows(ctx *security.RequestContext, accountIds []string, request model.ListWorkflowRequest) (model.ListWorkflowResponse, error) {
@@ -757,6 +769,25 @@ func (s *APITestSuite) TestWebhookFanOutSucceedsWithoutAccountID() {
 	s.server.router.ServeHTTP(w, req)
 
 	s.Equal(http.StatusOK, w.Code)
+}
+
+// TestWebhookFanOutNameWithSlash: api-server path-escapes the name, but Gin routes on the
+// decoded path, so "a/b" used to miss the route (404) and no run started (#42404).
+func (s *APITestSuite) TestWebhookFanOutNameWithSlash() {
+	for _, name := range []string{"QA-189-1106 a/b", "a//b/", "plain"} {
+		s.workflowService.On("FanOutWebhookEvent", mock.Anything, name, mock.AnythingOfType("[]uint8")).
+			Return(workflow.FanOutResult{Fired: 1, Subscribers: []workflow.FanOutSubscriberResult{}}, nil).Once()
+
+		req, _ := http.NewRequest(http.MethodPost, "/webhook/by-integration/"+url.PathEscape(name), strings.NewReader(`{}`))
+		req.Header.Set(serviceTokenHeader, testServiceToken)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Tenant-ID", "test-tenant")
+		w := httptest.NewRecorder()
+		s.server.router.ServeHTTP(w, req)
+
+		s.Equal(http.StatusOK, w.Code, name)
+		s.Contains(w.Body.String(), `"fired":1`, name)
+	}
 }
 
 // TestWebhookFanOutRejectsMissingTenant verifies the new tenant-only auth

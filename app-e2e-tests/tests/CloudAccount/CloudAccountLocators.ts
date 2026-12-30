@@ -164,16 +164,7 @@ export class CloudAccountLocators extends CommonLocators {
       return;
     }
 
-    // 2. Open Infra > Cloud from the sidenav flyout.
-    //    /cloud-account/index.jsx auto-redirects to /cloud-account/details/{id}.
-    await this.openCloudAccountsFromSidenav();
-    console.log("Navigated to cloud account via sidenav");
-
-    // 3. Select the GCP cloud account in the global account autocomplete.
-    //    A brief wait after navigation lets the dropdown data stabilise.
-    const gcpSearchTerm = process.env.GCP_CLUSTER_NAME || "iteration-gcp";
-    await this.page.waitForTimeout(500);
-    await this.selectCloudAccount(gcpSearchTerm);
+    await this.openCloudAccount("GCP", process.env.GCP_CLUSTER_NAME || "iteration-gcp");
 
     await this.page.waitForURL(/cloud-account/, { timeout: 15000 });
     await this.page.waitForLoadState("networkidle");

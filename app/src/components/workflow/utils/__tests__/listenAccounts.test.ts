@@ -1,5 +1,11 @@
 import { getSessionAccountIds, hasAnyCustomGrant, isTenantWideRole } from '@lib/auth';
-import { accessibleAccountOptions, listenAccountPickerOptions, listensToSeveralAccounts, triggerListenAccounts } from '../listenAccounts';
+import {
+  accessibleAccountOptions,
+  followPageAccount,
+  listenAccountPickerOptions,
+  listensToSeveralAccounts,
+  triggerListenAccounts,
+} from '../listenAccounts';
 
 jest.mock('@lib/auth', () => ({
   getSessionAccountIds: jest.fn(),
@@ -92,5 +98,22 @@ describe('listenAccountPickerOptions', () => {
     expect(listenAccountPickerOptions([], ['own'], 'own', false)).toEqual([
       { value: 'own', label: "This automation's account", cloud_provider: '', group: '' },
     ]);
+  });
+});
+
+describe('followPageAccount', () => {
+  it('moves a value prefilled from the old page account to the new one (#44459)', () => {
+    expect(followPageAccount('gcp', 'gcp', 'azure')).toBe('azure');
+  });
+
+  it('fills an empty field and leaves a matching one alone', () => {
+    expect(followPageAccount(undefined, undefined, 'azure')).toBe('azure');
+    expect(followPageAccount('', 'gcp', 'azure')).toBe('azure');
+    expect(followPageAccount('azure', 'gcp', 'azure')).toBeUndefined();
+  });
+
+  it('keeps an account the user picked themselves, and does nothing without a page account', () => {
+    expect(followPageAccount('aws', 'gcp', 'azure')).toBeUndefined();
+    expect(followPageAccount('gcp', 'gcp', '')).toBeUndefined();
   });
 });

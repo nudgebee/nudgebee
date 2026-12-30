@@ -1,0 +1,100 @@
+# promtool unit tests for templates/prometheusrule.yaml.
+# Run with deploy/kubernetes/test-prometheus-rules.sh cloud-collector-server
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # One credential request with no run, on a series the collector created at
+  # zero: alerts for that caller. A request that names its run does not.
+  - interval: 1m
+    input_series:
+      - series: 'nb_cloud_collector_access_total{namespace="nudgebee",pod="cc-a",route="cli_credentials",caller="unknown",run="false",trigger="other",outcome="ok"}'
+        values: '0x20 1x30'
+      - series: 'nb_cloud_collector_access_total{namespace="nudgebee",pod="cc-a",route="cli_credentials",caller="runbook-server",run="false",trigger="other",outcome="ok"}'
+        values: '0x50'
+      - series: 'nb_cloud_collector_access_total{namespace="nudgebee",pod="cc-a",route="cli_credentials",caller="runbook-server",run="true",trigger="other",outcome="ok"}'
+        values: '_x20 3x30'
+      # Another namespace sharing the Prometheus is ignored.
+      - series: 'nb_cloud_collector_access_total{namespace="other-ns",pod="cc-t",route="cli_credentials",caller="llm-server",run="false",trigger="other",outcome="ok"}'
+        values: '0x20 5x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CloudCredentialsWithoutRun
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: CloudCredentialsWithoutRun
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              caller: unknown
+            exp_annotations:
+              summary: 'Cloud credentials requested without an automation run by unknown'
+              description: '1 requests for customer cloud credentials in the last 15m named no automation run and were not a step run by hand. Only runbook-server script steps should ask for credentials, and they name their run or the task runner. Find the request in the audit table (event_type CLI_CREDENTIALS) or the collector logs ("cloud access", route=cli_credentials).'
+      # No new requests for 15m: resolved.
+      - eval_time: 40m
+        alertname: CloudCredentialsWithoutRun
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: CloudCollectorAccessMetricsMissing
+        exp_alerts: []
+
+  # A request before the pod's first export: the series first appears at 1,
+  # with no zero sample before it. Still alerts.
+  - interval: 1m
+    input_series:
+      - series: 'nb_cloud_collector_access_total{namespace="nudgebee",pod="cc-b",route="cli_credentials",caller="api-server",run="false",trigger="other",outcome="error"}'
+        values: '_x20 1x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: CloudCredentialsWithoutRun
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              caller: api-server
+            exp_annotations:
+              summary: 'Cloud credentials requested without an automation run by api-server'
+              description: '1 requests for customer cloud credentials in the last 15m named no automation run and were not a step run by hand. Only runbook-server script steps should ask for credentials, and they name their run or the task runner. Find the request in the audit table (event_type CLI_CREDENTIALS) or the collector logs ("cloud access", route=cli_credentials).'
+
+  # No collector metrics at all: the metrics-missing alert fires after 30m.
+  - interval: 1m
+    input_series:
+      - series: 'nb_cloud_collector_access_total{namespace="other-ns",pod="cc-t",route="cli_credentials",caller="unknown",run="false",trigger="other",outcome="ok"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CloudCollectorAccessMetricsMissing
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: CloudCollectorAccessMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: nudgebee
+              route: cli_credentials
+            exp_annotations:
+              summary: Cloud collector access metrics are missing in nudgebee
+              description: No nb_cloud_collector_access_total series for 30m. CloudCredentialsWithoutRun cannot fire until the collector's OTLP metrics export is back.
+
+  # A step run by hand names no run but says it came from the task runner: the
+  # info alert fires, the critical one does not.
+  - interval: 1m
+    input_series:
+      - series: 'nb_cloud_collector_access_total{namespace="nudgebee",pod="cc-a",route="cli_credentials",caller="runbook-server",run="false",trigger="other",outcome="ok"}'
+        values: '0x50'
+      - series: 'nb_cloud_collector_access_total{namespace="nudgebee",pod="cc-a",route="cli_credentials",caller="runbook-server",run="false",trigger="task_runner",outcome="ok"}'
+        values: '_x20 2x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: CloudCredentialsWithoutRun
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: CloudCredentialsTaskRunner
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              caller: runbook-server
+            exp_annotations:
+              summary: 'Cloud credentials requested for a hand-run task by runbook-server'
+              description: '2 requests for customer cloud credentials in the last 15m came from a task run by hand outside any automation run. Check the audit table (event_type CLI_CREDENTIALS, trigger task_runner) for who ran it on which account.'

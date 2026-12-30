@@ -62,7 +62,14 @@ const VmEventsCard = ({ accountId, onViewAll }: { accountId: string; onViewAll: 
       .getK8sEventGroupings(
         1,
         0,
-        { account_id: accountId, start_date: new Date(end.getTime() - WINDOW_MS), end_date: end, priority_nin: LIST_HIDDEN_PRIORITIES },
+        {
+          account_id: accountId,
+          start_date: new Date(end.getTime() - WINDOW_MS),
+          end_date: end,
+          // Counts what the Events tab lists, so an alert firing since before the window too (#44760).
+          active_in_range: true,
+          priority_nin: LIST_HIDDEN_PRIORITIES,
+        },
         ['tenant_id', 'account_id'],
         PRIORITY_COLUMNS
       )

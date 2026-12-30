@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import AgentHealth, { buildDisconnectedServices, integrationServed, toScheduledJob } from '@pages/agentHealth';
+import AgentHealth, { buildDisconnectedServices, latestHeartbeat, integrationServed, toScheduledJob } from '@pages/agentHealth';
 import k8sApi from '@api1/kubernetes';
 
 const mockHash = { current: 'agent' };
@@ -28,7 +28,11 @@ jest.mock('@shared/AccountGuard', () => ({ withAccountGuard: (Component) => Comp
 jest.mock('@components/vm/VmAgents', () => ({ __esModule: true, default: () => null }));
 jest.mock('@shared/icons/SafeIcon', () => ({ __esModule: true, default: () => null }));
 jest.mock('@shared/format/Text', () => ({ __esModule: true, default: ({ value }) => <span>{value}</span> }));
-jest.mock('@shared/format/Datetime', () => ({ __esModule: true, default: ({ value }) => <span>{String(value)}</span> }));
+jest.mock('@shared/format/Datetime', () => ({
+  __esModule: true,
+  ...jest.requireActual('@shared/format/Datetime'),
+  default: ({ value }) => <span>{String(value)}</span>,
+}));
 // Renders headers and cell text so the Telemetry Sources table can be asserted on.
 jest.mock('@shared/tables/CustomTable', () => ({
   __esModule: true,
@@ -37,7 +41,7 @@ jest.mock('@shared/tables/CustomTable', () => ({
       <thead>
         <tr>
           {(headers || []).map((h) => (
-            <th key={h}>{h}</th>
+            <th key={h.name ?? h}>{h.name ?? h}</th>
           ))}
         </tr>
       </thead>
@@ -57,9 +61,10 @@ jest.mock('@shared/navigation/Tabs', () => ({ __esModule: true, default: () => n
 jest.mock('@ui/Toast', () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
 jest.mock('@ui/ListingLayout', () => {
   const ListingLayout = ({ children }) => <div>{children}</div>;
-  ListingLayout.Header = ({ title, children }) => (
+  ListingLayout.Header = ({ title, description, children }) => (
     <div>
       {title}
+      {description}
       {children}
     </div>
   );
@@ -414,5 +419,100 @@ describe('toScheduledJob status', () => {
   it('does not report an unknown code as Done', () => {
     expect(statusOf(9).text).toBe('—');
     expect(statusOf(undefined).text).toBe('—');
+  });
+});
+
+// failure_reason is written by api-server's scan_orchestrator on a FAILED run only.
+describe('toScheduledJob failure reason', () => {
+  const reasonOf = (state) => toScheduledJob({ state }).failureReason;
+
+  it('carries the reason of a failed run', () => {
+    expect(reasonOf({ job_status: 3, failure_reason: 'Scan job timed out' })).toBe('Scan job timed out');
+  });
+
+  it('says so when a failed run predates recorded reasons', () => {
+    expect(reasonOf({ job_status: 3 })).toBe('Not recorded');
+  });
+
+  it('shows no reason on a run that did not fail', () => {
+    expect(reasonOf({ job_status: 2, failure_reason: 'Scan job timed out' })).toBe('');
+  });
+});
+
+describe('Scheduled jobs table', () => {
+  const job = (name, state) => ({
+    runnable_params: { action_func_name: name },
+    scheduling_params: { cron_expression: '0 0 * * *' },
+    state: { exec_count: 1, last_exec_time_sec: Math.floor(Date.now() / 1000), ...state },
+  });
+
+  it('shows the reason under a Failed status only', async () => {
+    k8sApi.getLatestVersions.mockResolvedValue({ data: { nudgebee_list_versions: { agent_version_latest: '0.1.22' } } });
+    k8sApi.getAgentHealth.mockResolvedValue({
+      data: [
+        {
+          type: 'k8s',
+          status: 'CONNECTED',
+          version: '0.1.22',
+          connection_status: {
+            ...agentOnlyStatus,
+            schedule_jobs: [
+              job('trivy_cis_scan', { job_status: 3, failure_reason: 'Scanner output could not be parsed' }),
+              job('popeye_scan', { job_status: 2 }),
+            ],
+          },
+        },
+      ],
+    });
+    render(<AgentHealth />);
+    await screen.findByText('Trivy Cis Scan');
+    const rows = screen.getAllByTestId('row');
+    const trivy = rows.find((row) => row.textContent.startsWith('Trivy Cis Scan'));
+    const popeye = rows.find((row) => row.textContent.startsWith('Popeye Scan'));
+    expect(trivy).toHaveTextContent('Reason - Scanner output could not be parsed');
+    expect(popeye).not.toHaveTextContent('Reason -');
+  });
+});
+
+describe('Agent Health heartbeat', () => {
+  afterEach(() => jest.clearAllMocks());
+
+  // last_connected_at is when the relay session started, so a healthy long-lived agent
+  // reads hours old while CONNECTED (#44092). The relay's liveness stamp is the heartbeat.
+  it('shows the relay liveness stamp, not the hours-old session start, for a connected agent', async () => {
+    k8sApi.getLatestVersions.mockResolvedValue({ data: { nudgebee_list_versions: {} } });
+    k8sApi.getAgentHealth.mockResolvedValue({
+      data: [
+        {
+          type: 'k8s',
+          status: 'CONNECTED',
+          last_connected_at: '2026-11-12T08:00:00Z',
+          connection_status: { ...agentOnlyStatus, relayLastSeenAt: '2026-11-12T09:54:00Z' },
+        },
+      ],
+    });
+    render(<AgentHealth />);
+    await waitFor(() => expect(screen.getByText(/Last heartbeat/)).toBeInTheDocument());
+    expect(screen.getByText(/Last heartbeat/)).toHaveTextContent('2026-11-12T09:54:00Z');
+    expect(screen.getByText(/Last heartbeat/)).not.toHaveTextContent('2026-11-12T08:00:00Z');
+  });
+});
+
+describe('latestHeartbeat', () => {
+  it('takes the most recent of session start, relay stamp and telemetry stamp', () => {
+    expect(latestHeartbeat('2026-11-12T08:00:00Z', { relayLastSeenAt: '2026-11-12T09:00:00Z', healthCheckedAt: '2026-11-12T09:30:00Z' })).toBe(
+      '2026-11-12T09:30:00Z'
+    );
+    expect(latestHeartbeat('2026-11-12T10:00:00Z', { relayLastSeenAt: '2026-11-12T09:00:00Z' })).toBe('2026-11-12T10:00:00Z');
+  });
+
+  // Only discriminating when the process timezone is west of UTC: TZ=America/Los_Angeles npx jest ...
+  it('reads an offset-less last_connected_at as UTC, whatever the viewer timezone', () => {
+    expect(latestHeartbeat('2026-11-12 06:00:00.150365', { relayLastSeenAt: '2026-11-12T09:00:00Z' })).toBe('2026-11-12T09:00:00Z');
+  });
+
+  it('ignores missing and unparseable values', () => {
+    expect(latestHeartbeat('', undefined)).toBe('');
+    expect(latestHeartbeat('2026-11-12T08:00:00Z', { relayLastSeenAt: 'garbage' })).toBe('2026-11-12T08:00:00Z');
   });
 });

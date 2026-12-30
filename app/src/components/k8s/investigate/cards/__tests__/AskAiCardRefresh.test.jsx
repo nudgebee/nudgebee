@@ -1,17 +1,23 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import apiKubernetes from '@api1/kubernetes';
 import AskAiCard from '../AskAiCard';
 
-jest.mock('@api1/kubernetes', () => ({ __esModule: true, default: { generateAiRecommendation: jest.fn() } }));
+jest.mock('@api1/kubernetes', () => ({
+  __esModule: true,
+  default: { generateAiRecommendation: jest.fn(), getAlertPlaybook: jest.fn().mockResolvedValue(null) },
+}));
 jest.mock('@api1/ask-nudgebee', () => ({
   __esModule: true,
   default: { llmConversationHistoryForInvestigation: jest.fn().mockResolvedValue({ data: { data: { llm_conversations: [] } } }) },
   createConversationFetcher: () => ({ fetch: (...args) => mockConversationFetch(...args), reset: jest.fn() }),
+  getConversationRunsByToolCalls: (...args) => mockRunsByToolCalls(...args),
 }));
 const mockConversationFetch = jest.fn().mockResolvedValue(null);
+const mockRunsByToolCalls = jest.fn();
+const mockEvidenceDrawer = jest.fn(({ open }) => (open ? <div data-testid='evidence-drawer' /> : null));
 jest.mock('@components/llm/common/EvidenceDrawer', () => ({
   __esModule: true,
-  default: ({ open }) => (open ? <div data-testid='evidence-drawer' /> : null),
+  default: (props) => mockEvidenceDrawer(props),
 }));
 jest.mock('@hooks/useConversationSuggestions', () => ({
   useConversationSuggestions: () => ({ suggestions: [], fetchSuggestions: jest.fn(), clearSuggestions: jest.fn() }),
@@ -162,6 +168,77 @@ describe('AskAiCard: a step named in the URL hash', () => {
     await act(async () => {});
     expect(screen.queryByTestId('evidence-drawer')).toBeNull();
     window.location.hash = '';
+  });
+});
+
+describe('AskAiCard: a citation to a step the first load did not bring', () => {
+  // The first load of the alert's conversation is capped (#44529), so an older analysis (a Slack post, say) can cite a
+  // step whose run was not loaded. The card then reads that run by the cited step's id.
+  const LOADED_ROW = '11111111-1111-4111-8111-111111111111';
+  const STEP_GONE_NOTE = 'That step is not in this analysis any more, so here are all the steps it took.';
+  const conversationWithStep = (conversationId, messageId, rowId) => ({
+    data: {
+      data: {
+        llm_conversations: [
+          {
+            id: conversationId,
+            llm_conversation_messages: [
+              {
+                id: messageId,
+                llm_conversation_agents: [
+                  {
+                    id: `agent-${messageId}`,
+                    agent_name: 'k8s_orchestrator',
+                    llm_conversation_tool_calls: [{ id: rowId, tool_id: 'shell-1', tool_name: 'shell_execute' }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const drawer = () => mockEvidenceDrawer.mock.lastCall[0];
+  const openFromHash = (rowId) => {
+    window.location.hash = `#task-${rowId}`;
+    const card = new AskAiCard();
+    card.event = { id: 'ev-1', cloud_account_id: 'acc-1', fingerprint: 'fp1' };
+    card.aiData = { ...base, status: 'completed', summary: 'Done', analysis: 'Done' };
+    const Content = card.getContentComponents()[0];
+    render(<Content />);
+  };
+
+  beforeEach(() => {
+    jest.useRealTimers();
+    mockEvidenceDrawer.mockClear();
+    mockRunsByToolCalls.mockReset();
+    // The loaded session holds the analysis (msg-2) with a step other than the cited one.
+    mockConversationFetch.mockResolvedValueOnce(conversationWithStep('conv-2', 'msg-2', LOADED_ROW));
+  });
+  afterEach(() => {
+    window.location.hash = '';
+  });
+
+  it("opens the cited step from its own run, read by the step's id", async () => {
+    const OLD_ROW = '22222222-2222-4222-8222-222222222222';
+    mockRunsByToolCalls.mockResolvedValue(conversationWithStep('conv-old', 'msg-old', OLD_ROW));
+    openFromHash(OLD_ROW);
+    await waitFor(() => expect(drawer().activeTask?.id).toBe(OLD_ROW));
+    expect(mockRunsByToolCalls).toHaveBeenCalledWith({ accountId: 'acc-1', toolCallIds: [OLD_ROW] });
+    expect(drawer()).toMatchObject({ open: true, conversationId: 'conv-old' });
+    expect(drawer().note).toBeUndefined();
+  });
+
+  it("when that run is not found either, lists the analysis's steps and says the cited one is gone", async () => {
+    const GONE_ROW = '33333333-3333-4333-8333-333333333333';
+    mockRunsByToolCalls.mockResolvedValue({ data: { data: { llm_conversations: [] } } });
+    openFromHash(GONE_ROW);
+    await waitFor(() => expect(drawer().note).toBe(STEP_GONE_NOTE));
+    expect(mockRunsByToolCalls).toHaveBeenCalledWith({ accountId: 'acc-1', toolCallIds: [GONE_ROW] });
+    expect(drawer()).toMatchObject({ open: true, conversationId: 'conv-2' });
+    expect(drawer().activeTask).toBeUndefined();
+    expect(drawer().tasks).toEqual(expect.arrayContaining([expect.objectContaining({ id: LOADED_ROW })]));
   });
 });
 

@@ -32,6 +32,17 @@ func ModuleForSession(sessionID string) string {
 	return ModuleUserInvestigation
 }
 
+// CostOnlySession reports whether a request in sessionID is held to the cost limits only: event-pipeline calls
+// (events.IsPipelineSession) spend investigation money but are not the conversations a count limit caps, so they
+// are also left out of the conversation count (countExclusionFilter).
+func CostOnlySession(sessionID string) bool {
+	return events.IsPipelineSession(sessionID)
+}
+
+// countExclusionFilter leaves the cost-only sessions out of a conversation count.
+var countExclusionFilter = " AND (c.session_id IS NULL OR (c.session_id NOT LIKE '" + events.SessionIdPrefixEventTriage +
+	"%' AND c.session_id NOT LIKE '" + events.SessionIdPrefixEventSubject + "%'))"
+
 // moduleQueryFilters maps module names to their SQL query filters
 // This is a whitelist approach to prevent SQL injection
 var moduleQueryFilters = map[string]string{

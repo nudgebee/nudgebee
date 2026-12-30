@@ -828,17 +828,23 @@ func prepareTroubleshootSummaryQuery(tenant, startDate, endDate string, accountI
 
 // sendDailyEventsSummary queues the daily events summary email for one tenant.
 func sendDailyEventsSummary(context *security.RequestContext, tenant models.Tenant, opts dailyEmailOptions) (DailyEmailOutcome, error) {
-	accounts, err := account.ListActiveAccountsWithConnectedAgents(context, tenant.Id, false)
+	// Every active account with events can carry an issue: Kubernetes clusters
+	// with a connected agent, and servers and cloud accounts. Only accounts
+	// that produced events in the window appear in the email.
+	accounts, err := account.ListActiveAccountsWithConnectedAgents(context, tenant.Id, true)
 	if err != nil {
-		return DailyEmailOutcome{}, fmt.Errorf("listing connected accounts: %w", err)
+		return DailyEmailOutcome{}, fmt.Errorf("listing accounts: %w", err)
 	}
 	if len(accounts) == 0 {
-		return skippedEmail(ReportDailyEventsSummary, skipNoConnectedClusters), nil
+		return skippedEmail(ReportDailyEventsSummary, skipNoAccounts), nil
 	}
-
-	accountIds := make([]string, len(accounts))
-	for i, acc := range accounts {
-		accountIds[i] = acc.Id
+	infos := make([]attentionAccountInfo, 0, len(accounts))
+	var k8sIds []string
+	for _, acc := range accounts {
+		infos = append(infos, attentionAccountInfo{ID: acc.Id, Name: acc.AccountName, Env: acc.AccountEnv, Provider: acc.CloudProvider})
+		if acc.CloudProvider == "K8s" {
+			k8sIds = append(k8sIds, acc.Id)
+		}
 	}
 
 	emails, skip, err := dailyEmailRecipients(context, tenant.Id, opts)
@@ -849,59 +855,40 @@ func sendDailyEventsSummary(context *security.RequestContext, tenant models.Tena
 		return skippedEmail(ReportDailyEventsSummary, skip), nil
 	}
 
-	dateNow := time.Now().Truncate(time.Minute)
-	yesterday := dateNow.AddDate(0, 0, -1)
-
-	dateNowFormatted := dateNow.Format("2006-01-02 15:04:05-07:00")
-	yesterdayFormatted := yesterday.Format("2006-01-02 15:04:05-07:00")
-
+	dbManager, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return DailyEmailOutcome{}, err
+	}
+	now := time.Now().UTC().Truncate(time.Minute)
 	own := ownNamespacesForReport(context, tenant.Id)
-	queryRequest := prepareDailyTroubleshootCountsQuery(tenant.Id, yesterdayFormatted, dateNowFormatted, accountIds, own)
-	response, err := executeReportQuery(context, queryRequest)
+	attention, err := buildEventsAttention(dbManager.Db, tenant, infos, own, now, config.Config.BaseUrl, branding.ProductName())
+	if errors.Is(err, errAttentionTooLarge) {
+		// Retrying cannot shrink the counts, so record why and move on.
+		context.GetLogger().Warn("events summary skipped: issue counts too large", "tenant", tenant.Id)
+		return skippedEmail(ReportDailyEventsSummary, skipTooManyIssues), nil
+	}
 	if err != nil {
-		return DailyEmailOutcome{}, fmt.Errorf("querying event counts: %w", err)
+		return DailyEmailOutcome{}, err
+	}
+	if !attention.shouldSend() {
+		return skippedEmail(ReportDailyEventsSummary, skipNothingNeedsAttention), nil
 	}
 
-	dailyEventCounts := map[string]interface{}{
-		"data": map[string]interface{}{
-			"event_groupings": map[string]interface{}{
-				"rows": response.Rows,
-			},
-		},
-	}
-
-	queryRequest = prepareTroubleshootSummaryQuery(tenant.Id, yesterdayFormatted, dateNowFormatted, accountIds, own)
-	response, err = executeReportQuery(context, queryRequest)
+	// The fields the previous layout reads stay in the message for one
+	// release, so a notifications-server that predates the attention layout
+	// still renders an email.
+	legacyCounts, legacySummarised, accountList, err := legacyEventsSummaryData(context, tenant.Id, now, k8sIds, own)
 	if err != nil {
-		return DailyEmailOutcome{}, fmt.Errorf("querying event summary: %w", err)
+		// Only an older notifications-server reads these; the current layout
+		// does not, so a failure here must not stop the email.
+		context.GetLogger().Warn("events summary: previous layout data unavailable", "tenant", tenant.Id, "error", err)
+		legacyCounts, legacySummarised, accountList, _ = legacyEventsSummaryData(context, tenant.Id, now, nil, own)
 	}
-	dailyEventSummarised := map[string]interface{}{
-		"data": map[string]interface{}{
-			"event_groupings": map[string]interface{}{
-				"rows": response.Rows,
-			},
-		},
-	}
-
-	accountList, err := fetchK8sAccountList(tenant.Id)
-	if err != nil {
-		return DailyEmailOutcome{}, fmt.Errorf("listing accounts: %w", err)
-	}
-
-	totalEvents, totalHigh, accountCount := computeEventsSummaryStats(accountList, dailyEventCounts)
-	message := prepareEventsSummaryEmailMessage(emails, dailyEventCounts, dailyEventSummarised, accountList, tenant, totalEvents, totalHigh, accountCount)
-	// The extractors fail only on the shape of the message built above, which a
-	// retry cannot change, so a failure counts as nothing to send.
-	eventCountRows, err := ExtractEventsSummarisedRows(message, "parameters")
-	if err != nil {
-		context.GetLogger().Warn("could not extract summarised rows", "tenant", tenant.Id, "error", err)
-	}
-	eventSummarizedRows, err := ExtractEventCountRows(message, "parameters")
-	if err != nil {
-		context.GetLogger().Warn("could not extract event count rows", "tenant", tenant.Id, "error", err)
-	}
-	if len(eventCountRows) == 0 || len(eventSummarizedRows) == 0 {
-		return skippedEmail(ReportDailyEventsSummary, skipNoEvents), nil
+	totalEvents, totalHigh, accountCount := computeEventsSummaryStats(accountList, legacyCounts)
+	message := prepareEventsSummaryEmailMessage(emails, legacyCounts, legacySummarised, accountList, tenant, totalEvents, totalHigh, accountCount)
+	attention.Subject = opts.prefixed(attention.Subject)
+	if params, ok := message["parameters"].(map[string]interface{}); ok {
+		params["attention"] = attention
 	}
 	opts.apply(message)
 	context.GetLogger().Debug("Message payload prepared", "payload", message)
@@ -909,6 +896,33 @@ func sendDailyEventsSummary(context *security.RequestContext, tenant models.Tena
 		return DailyEmailOutcome{}, fmt.Errorf("queueing daily events summary email: %w", err)
 	}
 	return queuedEmail(ReportDailyEventsSummary), nil
+}
+
+// legacyEventsSummaryData builds the fields the previous email layout reads,
+// for Kubernetes accounts only, as it always did.
+func legacyEventsSummaryData(context *security.RequestContext, tenantId string, now time.Time, k8sIds []string, own map[string][]string) (map[string]interface{}, map[string]interface{}, common.GqlResponse, error) {
+	wrap := func(rows interface{}) map[string]interface{} {
+		return map[string]interface{}{"data": map[string]interface{}{"event_groupings": map[string]interface{}{"rows": rows}}}
+	}
+	if len(k8sIds) == 0 {
+		empty := []interface{}{}
+		return wrap(empty), wrap(empty), common.GqlResponse{Data: map[string]any{"accounts": []any{}}}, nil
+	}
+	end := now.Format("2006-01-02 15:04:05-07:00")
+	start := now.AddDate(0, 0, -1).Format("2006-01-02 15:04:05-07:00")
+	counts, err := executeReportQuery(context, prepareDailyTroubleshootCountsQuery(tenantId, start, end, k8sIds, own))
+	if err != nil {
+		return nil, nil, common.GqlResponse{}, fmt.Errorf("querying event counts: %w", err)
+	}
+	summarised, err := executeReportQuery(context, prepareTroubleshootSummaryQuery(tenantId, start, end, k8sIds, own))
+	if err != nil {
+		return nil, nil, common.GqlResponse{}, fmt.Errorf("querying event summary: %w", err)
+	}
+	accountList, err := fetchK8sAccountList(tenantId)
+	if err != nil {
+		return nil, nil, common.GqlResponse{}, fmt.Errorf("listing accounts: %w", err)
+	}
+	return wrap(counts.Rows), wrap(summarised.Rows), accountList, nil
 }
 
 func prepareEventsSummaryEmailMessage(emails []string, dailyEventCounts any, dailyEventSummarised any, accountList any, tenant models.Tenant, totalEvents, totalHigh int64, accountCount int) map[string]interface{} {
@@ -977,110 +991,6 @@ func computeEventsSummaryStats(accountList common.GqlResponse, dailyEventCounts 
 		}
 	}
 	return totalEvents, totalHigh, accountCount
-}
-
-func ExtractEventCountRows(root map[string]interface{}, parameter string) ([]interface{}, error) {
-	paramsRaw, ok := root[parameter]
-	if !ok {
-		return nil, errors.New(`ExtractEventCountRows: missing "parameters"`)
-	}
-	params, ok := paramsRaw.(map[string]interface{})
-	if !ok {
-		return nil, errors.New("ExtractEventCountRows: missing parameters")
-	}
-
-	ecRaw, ok := params["event_counts"]
-	if !ok {
-		return nil, errors.New(`ExtractEventCountRows: missing "event_counts" under parameters`)
-	}
-	ecMap, ok := ecRaw.(map[string]interface{})
-	if !ok {
-		return nil, errors.New(`ExtractEventCountRows: "event_counts", want map[string]interface{}`)
-	}
-
-	dataRaw, ok := ecMap["data"]
-	if !ok {
-		return nil, errors.New(`ExtractEventCountRows: missing "data" under event_counts`)
-	}
-	data, ok := dataRaw.(map[string]interface{})
-	if !ok {
-		return nil, errors.New(`ExtractEventCountRows: "data", want map[string]interface{}`)
-	}
-
-	egRaw, ok := data["event_groupings"]
-	if !ok {
-		return nil, errors.New(`ExtractEventCountRows: missing "event_groupings" under data`)
-	}
-	egMap, ok := egRaw.(map[string]interface{})
-	if !ok {
-		return nil, errors.New(`ExtractEventCountRows: "event_groupings", want map[string]interface{}`)
-	}
-
-	rowsRaw, ok := egMap["rows"]
-	if !ok {
-		return nil, errors.New(`ExtractEventCountRows: missing "rows" under event_groupings`)
-	}
-	if typedRows, ok := rowsRaw.([]query.QueryRow); ok {
-		row := make([]interface{}, len(typedRows))
-		for i, r := range typedRows {
-			row[i] = r
-		}
-		return row, nil
-
-	}
-	return nil, nil
-}
-
-func ExtractEventsSummarisedRows(root map[string]interface{}, parameter string) ([]interface{}, error) {
-	paramsRaw, ok := root[parameter]
-	if !ok {
-		return nil, errors.New(`ExtractEventsSummarisedRows: missing "parameters"`)
-	}
-	params, ok := paramsRaw.(map[string]interface{})
-	if !ok {
-		return nil, errors.New(`ExtractEventsSummarisedRows: "parameters", want map[string]interface{}`)
-	}
-
-	esRaw, ok := params["events_summarised"]
-	if !ok {
-		return nil, errors.New(`ExtractEventsSummarisedRows: missing "events_summarised" under parameters`)
-	}
-	esMap, ok := esRaw.(map[string]interface{})
-	if !ok {
-		return nil, errors.New(`ExtractEventsSummarisedRows: "events_summarised", want map[string]interface{}`)
-	}
-
-	dataRaw, ok := esMap["data"]
-	if !ok {
-		return nil, errors.New(`ExtractEventsSummarisedRows: missing "data" under events_summarised`)
-	}
-	data, ok := dataRaw.(map[string]interface{})
-	if !ok {
-		return nil, errors.New(`ExtractEventsSummarisedRows: "data", want map[string]interface{}`)
-	}
-
-	egRaw, ok := data["event_groupings"]
-	if !ok {
-		return nil, errors.New(`ExtractEventsSummarisedRows: missing "event_groupings" under data`)
-	}
-	egMap, ok := egRaw.(map[string]interface{})
-	if !ok {
-		return nil, errors.New(`ExtractEventsSummarisedRows: "event_groupings", want map[string]interface{}`)
-	}
-
-	rowsRaw, ok := egMap["rows"]
-	if !ok {
-		return nil, errors.New(`ExtractEventsSummarisedRows: missing "rows" under event_groupings`)
-	}
-	if typedRows, ok := rowsRaw.([]query.QueryRow); ok {
-		row := make([]interface{}, len(typedRows))
-		for i, r := range typedRows {
-			row[i] = r
-		}
-		return row, nil
-	}
-
-	return nil, nil
 }
 
 type Account struct {

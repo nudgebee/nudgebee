@@ -6,6 +6,8 @@ import FilterDropdown from '@ui/FilterDropdown';
 import { Label } from '@ui/Label';
 import apiAskNudgebee from '@api1/ask-nudgebee';
 import apiUsers from '@api1/user';
+import RefreshButton from '@shared/buttons/RefreshButton';
+import useRefresh from '@hooks/useRefresh';
 import CustomTable from '@shared/tables/CustomTable';
 import { Link } from '@ui/Link';
 import { fillBrandTokens } from '@hooks/useTenantBranding';
@@ -67,6 +69,7 @@ const UserFeedbackTab = ({ accountId, stickyTable = false }) => {
     { label: 'No', value: 'false' },
   ];
   const [loading, setLoading] = useState(false);
+  const { refreshKey, refresh, beginRequest } = useRefresh();
   const [dateRange, setDateRange] = useState(() => ({
     startTime: Date.now() - DEFAULT_DATE_RANGE_MS,
     endTime: Date.now(),
@@ -97,17 +100,22 @@ const UserFeedbackTab = ({ accountId, stickyTable = false }) => {
     if (!isTenantWide) query.cloud_account_id = accountId;
     if (selectedModule) query.module = selectedModule;
     if (selectedUseful) query.useful = selectedUseful === 'true';
+    // Module, usefulness and the date range are all user-driven, so a slow
+    // response must not land on top of a newer one.
+    const req = beginRequest('feedback');
     setLoading(true);
     apiAskNudgebee
       .listAiFeedback(query)
       .then((res) => {
+        if (req.superseded) return;
         setFeedbackRows(res?.data?.data?.llm_conversation_feedback?.rows || []);
         setLoading(false);
       })
       .catch(() => {
+        if (req.superseded) return;
         setLoading(false);
       });
-  }, [selectedModule, selectedUseful, accountId, dateRange, isTenantWide]);
+  }, [selectedModule, selectedUseful, accountId, dateRange, isTenantWide, refreshKey, beginRequest]);
 
   const tableData = useMemo(
     () =>
@@ -167,14 +175,17 @@ const UserFeedbackTab = ({ accountId, stickyTable = false }) => {
           </Box>
         }
         actions={
-          <CustomDateTimeRangePicker
-            passedSelectedDateTime={dateRange}
-            onChange={({ selection }) => {
-              setDateRange({ startTime: selection.startTime, endTime: selection.endTime });
-              setResetPageKey(`dateTime-[${selection.startTime}-${selection.endTime}]`);
-            }}
-            minDate={dayjs().subtract(6, 'month')}
-          />
+          <>
+            <CustomDateTimeRangePicker
+              passedSelectedDateTime={dateRange}
+              onChange={({ selection }) => {
+                setDateRange({ startTime: selection.startTime, endTime: selection.endTime });
+                setResetPageKey(`dateTime-[${selection.startTime}-${selection.endTime}]`);
+              }}
+              minDate={dayjs().subtract(6, 'month')}
+            />
+            <RefreshButton id='user-feedback-refresh' onRefresh={refresh} loading={loading} />
+          </>
         }
       >
         <FilterDropdown

@@ -14,8 +14,10 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"nudgebee/llm/budget"
 	"nudgebee/llm/common"
 	"nudgebee/llm/events"
+	llmruntime "nudgebee/llm/llms/runtime"
 	"nudgebee/llm/security"
 	"nudgebee/llm/security/egressfilter"
 )
@@ -112,6 +114,7 @@ func runPlaybookFolds() error {
 	} else if n > 0 {
 		slog.Info("alert playbook: dropped stale folds", "count", n)
 	}
+	queueVoteFolds(ctx, dbManager.Db)
 	keys, err := events.DuePlaybookKeys(ctx, dbManager.Db, playbookKeysPerTick)
 	if err != nil {
 		return fmt.Errorf("alert_playbook_folds: %w", err)
@@ -141,7 +144,21 @@ func foldPlaybookKey(db *sqlx.DB, ref events.PlaybookKeyRef) {
 		return
 	}
 	defer cancel()
-	foldPlaybookKeyWith(ctx, db, ref)
+	// The writer is part of investigating the alert, so it spends the investigation budget. Over the budget the
+	// folds stay queued and are merged once there is budget again.
+	tenant := ctx.GetSecurityContext().GetTenantId()
+	if exceeded, reason := budget.CheckBudgetLimitsForReply(tenant, ref.AccountId, budget.ModuleInvestigation, ctx.GetLogger()); exceeded {
+		ctx.GetLogger().Info("alert playbook: investigation budget reached, folds left queued", "reason", reason,
+			"account_id", ref.AccountId, "key", ref.Key)
+		return
+	}
+	foldPlaybookKeyWith(llmruntime.WithUsageLink(ctx, llmruntime.UsageLink{TenantID: tenant, SessionID: playbookSessionID(ref.Key)}), db, ref)
+}
+
+// playbookSessionID is the session the writer's calls are charged under; its event- prefix puts them in the
+// investigation budget (budget.ModuleForSession).
+func playbookSessionID(key string) string {
+	return events.SessionIdPrefixEvent + "playbook-" + key
 }
 
 // foldPlaybookKeyWith merges the alert's due folds under ctx, a batch at a time.
@@ -353,7 +370,7 @@ func changesFor(changes []appliedChange, i int) []appliedChange {
 // sizePlaybookBatch keeps the oldest runs whose writer input fits playbookWriterInputBudget with the playbook; a
 // single run over the budget is cut further (fewer calls, shorter text) rather than dropped.
 func sizePlaybookBatch(doc *playbookDoc, items []foldItem) ([]foldItem, []foldItem) {
-	base, _ := json.Marshal(writerPlaybookView(doc))
+	base, _ := json.Marshal(writerPlaybookView(doc, batchWorkloads(items)))
 	used := len(base) + 200
 	var batch []foldItem
 	for i, it := range items {
@@ -484,7 +501,10 @@ func loadFoldItems(ctx *security.RequestContext, db *sqlx.DB, folds []events.Pla
 func loadFoldItem(ctx *security.RequestContext, db *sqlx.DB, f events.PlaybookFold) (foldItem, string, error) {
 	rctx, cancel := context.WithTimeout(ctx.GetContext(), playbookDBTimeout)
 	defer cancel()
-	it := foldItem{Fold: f, EventId: f.EventId, Workload: f.Workload, Arm: f.Arm, Source: f.Source, OwnCalls: map[string]bool{}, AllCalls: map[string]bool{}}
+	it := foldItem{Fold: f, EventId: f.EventId, Workload: normalizePlaybookWorkload(f.Workload), Arm: f.Arm, Source: f.Source, OwnCalls: map[string]bool{}, AllCalls: map[string]bool{}}
+	if f.Source == events.FoldSourceVote {
+		return loadVoteFoldItem(rctx, db, it)
+	}
 	var msg struct {
 		Message  string `db:"message"`
 		Response string `db:"response"`
@@ -545,9 +565,13 @@ func loadFoldItem(ctx *security.RequestContext, db *sqlx.DB, f events.PlaybookFo
 		if playbookNonDataTools[c.Tool] && !isCited {
 			continue
 		}
+		responseChars := playbookCallResponseChars
+		if isCited {
+			responseChars = playbookCitedCallResponseChars
+		}
 		fc := foldCall{Id: c.Id, Tool: c.Tool, Status: c.Status, Cited: isCited,
 			Params:   truncateRunesTo(redactCallText(c.Params), playbookCallParamChars),
-			Response: truncateRunesTo(redactCallText(c.Response), playbookCallResponseChars)}
+			Response: truncateRunesTo(redactCallText(c.Response), responseChars)}
 		// Live evidence is a call that read the environment: not the alert's own payload, not a file in the workspace.
 		live := isCited && c.Status == "success" && !playbookNonDataTools[c.Tool] && !workspaceFileRead(c.Params)
 		picked = append(picked, ranked{i, fc, live})

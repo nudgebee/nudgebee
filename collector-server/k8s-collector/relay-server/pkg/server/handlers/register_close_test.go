@@ -141,7 +141,7 @@ func TestReadAgentMessageSkipsOversizedMessage(t *testing.T) {
 		}
 		defer ws.Close() // nolint:errcheck
 		for range messages {
-			raw, over, err := readAgentMessage(ws, limit)
+			raw, over, err := readAgentMessage(ws, limit, nil)
 			results <- result{raw, over, err}
 			if err != nil {
 				return

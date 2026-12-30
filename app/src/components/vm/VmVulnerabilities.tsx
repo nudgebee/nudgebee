@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Box, Typography } from '@mui/material';
 import CustomTable from '@shared/tables/CustomTable';
 import ListingLayout from '@ui/ListingLayout';
+import SearchInput from '@ui/SearchInput';
 import FilterDropdown from '@ui/FilterDropdown';
 import SeverityIcon from '@ui/SeverityIcon';
 import ThreeDotsMenu from '@ui/ThreeDotsMenu';
@@ -9,6 +10,7 @@ import { Chip } from '@ui/Chip';
 import { Label } from '@ui/Label';
 import Datetime from '@shared/format/Datetime';
 import { ToggleGroup } from '@ui/ToggleGroup';
+import { Switch } from '@ui/Switch';
 import DownloadButton from '@shared/buttons/DownloadButton';
 import TicketLink from '@shared/links/TicketLink';
 import { useTenantBranding } from '@hooks/useTenantBranding';
@@ -124,8 +126,26 @@ const STATUS_OPTIONS = [
   { label: 'Dismissed / snoozed', value: 'Dismissed' },
 ];
 
-/** Markdown body for a ticket raised off one CVE finding. */
-const ticketDescription = (finding: VmVulnerability) => {
+/**
+ * Absolute link back to one finding: the Vulnerabilities tab of the finding's
+ * own account, narrowed to its VM and CVE. Built from the finding's account,
+ * not the table's — on the cross-account Security tab that prop is a list.
+ * A link to another tenant's account is handled by /vm's AccountGuard.
+ */
+export const findingHref = (finding: VmVulnerability, origin = typeof window === 'undefined' ? '' : window.location.origin) => {
+  const query = new URLSearchParams({ accountId: finding.account_id });
+  if (finding.resource_id) query.set('vmId', finding.resource_id);
+  if (finding.recommendation?.vuln_id) query.set('vulnId', finding.recommendation.vuln_id);
+  return `${origin}/vm?${query.toString()}#vulnerabilities`;
+};
+
+/**
+ * Markdown body for a ticket raised off one CVE finding. The link back is a bare
+ * URL: Jira gets the body as wiki markup and ServiceNow as plain text, where a
+ * markdown [text](url) would show literally. GitHub and Jira auto-link a bare
+ * URL, and ServiceNow keeps it intact.
+ */
+export const ticketDescription = (finding: VmVulnerability) => {
   const payload = finding.recommendation || {};
   const lines = [
     `**Vulnerability**: ${payload.vuln_id || '-'}`,
@@ -137,6 +157,7 @@ const ticketDescription = (finding: VmVulnerability) => {
   if (payload.cvss_v3_score != null) lines.push(`**CVSS v3**: ${payload.cvss_v3_score}`);
   if (payload.kev) lines.push('**Known exploited vulnerability**: yes');
   if (payload.description) lines.push(`\n${payload.description}`);
+  if (finding.account_id) lines.push(`\n**View finding**: ${findingHref(finding)}`);
   return lines.join('\n');
 };
 
@@ -147,10 +168,17 @@ interface VmVulnerabilitiesProps {
   cloudResourceId?: string;
   /** Scope to a single CVE. Set by the Vulnerability grouping's expanded row. */
   vulnId?: string;
+  /**
+   * The top-level search text, passed to a grouped row's drill-down. Without
+   * it, a VM row counted for one CVE would expand to every finding on that VM.
+   */
+  vulnSearch?: string;
   /** Scope to a single package. Set by the Package grouping's expanded row. */
   packageName?: string;
   /** Embedded in an expandable row: drops the card chrome, tabs, and VM subtext. */
   embedded?: boolean;
+  /** Embedded only: list just the findings that have a released fix. Inherited from the parent's toggle so group counts and rows agree. */
+  fixableOnly?: boolean;
   /** Severity to open with. Set when a summary card links in pre-filtered. */
   initialSeverity?: string;
   /**
@@ -192,8 +220,10 @@ const VmVulnerabilities = ({
   accountId,
   cloudResourceId,
   vulnId,
+  vulnSearch,
   packageName,
   embedded = false,
+  fixableOnly = false,
   initialSeverity,
   scopeLabel,
   onClearScope,
@@ -207,6 +237,10 @@ const VmVulnerabilities = ({
   const [total, setTotal] = useState(0);
   const [severity, setSeverity] = useState<string | null>(initialSeverity || null);
   const [statusFilter, setStatusFilter] = useState<string>('Open');
+  // Findings with no released fix cannot be acted on, so they start hidden. A link that
+  // arrives scoped (a CVE, package, severity or VM from a count that includes them)
+  // starts with them shown, or it would land on a list smaller than the number clicked.
+  const [showUnfixed, setShowUnfixed] = useState(!embedded && Boolean(vulnId || packageName || cloudResourceId || initialSeverity));
   const [grouping, setGrouping] = useState<VmVulnerabilityGrouping | 'all'>('all');
   const [ticketFinding, setTicketFinding] = useState<VmVulnerability | null>(null);
   // Flat findings had no detail view at all — the scan already stores a
@@ -219,6 +253,10 @@ const VmVulnerabilities = ({
   const [packageFilter, setPackageFilter] = useState<string | null>(packageName || null);
   const [vmOptions, setVmOptions] = useState<Array<{ label: string; value: string }>>([]);
   const [packageOptions, setPackageOptions] = useState<Array<{ label: string; value: string }>>([]);
+  // What is typed vs what the table is filtered by: the search runs on Enter,
+  // as on the Packages and Virtual Machines tabs.
+  const [searchInput, setSearchInput] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
   const { page, rowsPerPage, changePage, setPage } = usePagination(embedded ? 5 : 10);
   const beginRequest = useLatestRequest();
   const { assistantName } = useTenantBranding();
@@ -235,10 +273,13 @@ const VmVulnerabilities = ({
 
   // Embedded instances never show the tabs, so grouping stays 'all' for them.
   const isGrouped = grouping !== 'all';
+  // Dismissed and snoozed findings are mostly the ones with no fix, so the filter is for the Open view only.
+  const hideUnfixed = embedded ? fixableOnly : !showUnfixed && statusFilter !== 'Dismissed';
   // Embedded scope comes from the row that opened it and cannot be changed;
   // everywhere else the dropdowns own it.
   const vmScope = (embedded ? cloudResourceId : vmFilter) || undefined;
   const packageScope = (embedded ? packageName : packageFilter) || undefined;
+  const searchScope = (embedded ? vulnSearch : appliedSearch) || undefined;
   // One table id per scope: the id is what DownloadButton exports and what the
   // DOM node is keyed by, and several of these render at once (one per expanded
   // group row).
@@ -259,9 +300,11 @@ const VmVulnerabilities = ({
     const filters = {
       cloudResourceId: vmScope,
       vulnId,
+      vulnSearch: searchScope,
       packageName: packageScope,
       severity: severity || undefined,
       status: statusFilter === 'Dismissed' ? ['Dismissed'] : undefined,
+      hasFix: hideUnfixed ? true : undefined,
     };
     const request =
       grouping === 'all'
@@ -288,7 +331,7 @@ const VmVulnerabilities = ({
       .finally(() => {
         if (isLatest()) setLoading(false);
       });
-  }, [accountId, vmScope, vulnId, packageScope, severity, statusFilter, grouping, page, rowsPerPage, beginRequest]);
+  }, [accountId, vmScope, vulnId, searchScope, packageScope, severity, statusFilter, hideUnfixed, grouping, page, rowsPerPage, beginRequest]);
 
   useEffect(() => {
     fetchRows();
@@ -303,8 +346,19 @@ const VmVulnerabilities = ({
     let cancelled = false;
     apiVm
       .listVulnerabilityGroups({ accountId, grouping: 'vm', limit: FILTER_OPTION_LIMIT, offset: 0, includeTotal: false, orderBy: 'count' })
-      .then((vms) => {
-        if (!cancelled) setVmOptions(vms.rows.map((group) => ({ label: group.label || group.key, value: group.key })));
+      .then(async (vms) => {
+        const options = vms.rows.map((group) => ({ label: group.label || group.key, value: group.key }));
+        // A VM linked in from its Packages table may have no findings, so it is
+        // not among the options. Name it anyway, or the filter the link arrived
+        // with would read as a bare id (or not show at all).
+        if (cloudResourceId && typeof accountId === 'string' && !options.some((option) => option.value === cloudResourceId)) {
+          const linked = await apiVm
+            .listVms({ accountId, resourceIds: [cloudResourceId], limit: 1, offset: 0 })
+            .then(({ rows: vmRows }) => vmRows[0])
+            .catch(() => undefined);
+          options.unshift({ label: linked?.name || linked?.resourse_id || cloudResourceId, value: cloudResourceId });
+        }
+        if (!cancelled) setVmOptions(options);
       })
       .catch((error) => {
         if (!cancelled) console.error('Failed to load VM vulnerability filter options:', error);
@@ -312,7 +366,7 @@ const VmVulnerabilities = ({
     return () => {
       cancelled = true;
     };
-  }, [accountId, embedded]);
+  }, [accountId, embedded, cloudResourceId]);
 
   // Packages follow the VM filter: with a VM picked, a package that VM does not
   // have could only match nothing. They follow the status view too, so the
@@ -338,8 +392,10 @@ const VmVulnerabilities = ({
         setPackageOptions(options);
         // Picking a VM that lacks the selected package drops that package rather
         // than leave a filter that empties the table. Only when the list is
-        // complete: past the cap, a missing package proves nothing.
-        if (vmFilter && packages.rows.length < FILTER_OPTION_LIMIT) {
+        // complete: past the cap, a missing package proves nothing. Not for the
+        // VM a link arrived with — there "this package has nothing on this VM"
+        // is the answer the link asked for, not a filter to tidy away.
+        if (vmFilter && vmFilter !== cloudResourceId && packages.rows.length < FILTER_OPTION_LIMIT) {
           setPackageFilter((current) => (current && !options.some((option) => option.value === current) ? null : current));
         }
       })
@@ -349,7 +405,18 @@ const VmVulnerabilities = ({
     return () => {
       cancelled = true;
     };
-  }, [accountId, embedded, vmFilter, packageOptionStatus]);
+  }, [accountId, embedded, vmFilter, packageOptionStatus, cloudResourceId]);
+
+  // A package linked in from the Packages tab may have no findings, so it is not
+  // among the options; keep it listed while it is the filter, or the dropdown
+  // (absent when there are no options) would hide what the table is narrowed to.
+  const packageChoices = useMemo(
+    () =>
+      packageFilter && !packageOptions.some((option) => option.value === packageFilter)
+        ? [{ label: packageFilter, value: packageFilter }, ...packageOptions]
+        : packageOptions,
+    [packageFilter, packageOptions]
+  );
 
   const dismissal = useRecommendationDismissal(() => {
     setPanelFinding(null);
@@ -368,9 +435,11 @@ const VmVulnerabilities = ({
   // one VM (the inventory row's drill-down) it is not worth a line at all. Under
   // a CVE it belongs beside the CVE — that drill-down's question is "which
   // machines", and the package column varies too. Otherwise it rides under the
-  // package, where a finding reads as "this package on this machine".
-  const vmUnderVulnerability = Boolean(vulnId) && !cloudResourceId;
-  const showVm = !cloudResourceId;
+  // package, where a finding reads as "this package on this machine". Keyed on
+  // the live VM scope, not the prop: a link that arrived on one VM can have that
+  // filter cleared, and the rows then span machines again.
+  const vmUnderVulnerability = Boolean(vulnId) && !vmScope;
+  const showVm = !vmScope;
 
   const tableData = useMemo(
     () =>
@@ -457,7 +526,22 @@ const VmVulnerabilities = ({
   // CustomTable's showUpdatedEmptyData path can't tell apart on its own. An
   // embedded table has no toolbar: its scope is the row it opened from, and an
   // empty VM row means that VM has no findings yet — not a filter to clear.
-  const isFiltered = !embedded && Boolean(severity || vmFilter || packageFilter || scopeLabel || statusFilter === 'Dismissed');
+  const isFiltered = !embedded && Boolean(severity || vmFilter || packageFilter || appliedSearch || scopeLabel || statusFilter === 'Dismissed');
+  // Narrowed to a package (and maybe a VM) with nothing else that could hide its
+  // findings, an empty list answers "is this package vulnerable?" — the question
+  // a Packages row link asks — so it says so in those words.
+  const answersPackage = !embedded && Boolean(packageFilter) && !severity && !vulnId && !appliedSearch && statusFilter !== 'Dismissed';
+  const vmLabel = vmFilter ? vmOptions.find((option) => option.value === vmFilter)?.label || 'this VM' : undefined;
+  const emptyHeading = answersPackage
+    ? `No open vulnerabilities in ${packageFilter}${vmLabel ? ` on ${vmLabel}` : ''}`
+    : isFiltered
+    ? 'No vulnerabilities match these filters'
+    : 'No open vulnerabilities';
+  const emptySubHeading = answersPackage
+    ? 'No open CVE finding is recorded for this package. Clear the Package filter to see the other findings.'
+    : isFiltered
+    ? 'Try adjusting or clearing the search, or the Severity, Status, VM, or Package filters.'
+    : 'Findings appear here after a VM package scan matches installed packages against the CVE database.';
 
   const groupData = groups.map((group) => {
     const groupSeverity = severityFromWeight(group.max_severity_weight);
@@ -495,19 +579,22 @@ const VmVulnerabilities = ({
                   value: 0,
                   key: `vm-vulnerability-group-${grouping}`,
                   componentFn: (_option: any, group: VmVulnerabilityGroup) => (
-                    <VmVulnerabilities accountId={accountId} accountsById={accountsById} embedded {...groupScope(group)} />
+                    <VmVulnerabilities
+                      accountId={accountId}
+                      accountsById={accountsById}
+                      embedded
+                      fixableOnly={hideUnfixed}
+                      vulnSearch={appliedSearch || undefined}
+                      {...groupScope(group)}
+                    />
                   ),
                 },
               ],
             }
           : undefined
       }
-      emptyHeading={isFiltered ? 'No vulnerabilities match these filters' : 'No open vulnerabilities'}
-      emptySubHeading={
-        isFiltered
-          ? 'Try adjusting or clearing the Severity, Status, VM, or Package filters.'
-          : 'Findings appear here after a VM package scan matches installed packages against the CVE database.'
-      }
+      emptyHeading={emptyHeading}
+      emptySubHeading={emptySubHeading}
       showUpdatedEmptyData={true}
     />
   );
@@ -602,6 +689,30 @@ const VmVulnerabilities = ({
           }
         >
           {leadingFilters}
+          <SearchInput
+            id='vm-vulnerability-search'
+            label='Search By Vulnerability ID'
+            value={searchInput}
+            onChange={(next: string) => {
+              // Emptying the box by hand drops an applied search, as the clear
+              // button does. Text that was never applied leaves the page alone.
+              if (appliedSearch !== '' && next === '') {
+                setAppliedSearch('');
+                setPage(0);
+              }
+              setSearchInput(next);
+            }}
+            onEnterPress={() => {
+              // A pasted id often carries a stray space, which would match nothing.
+              setAppliedSearch(searchInput.trim());
+              setPage(0);
+            }}
+            onClear={() => {
+              setSearchInput('');
+              setAppliedSearch('');
+              setPage(0);
+            }}
+          />
           <FilterDropdown
             id='vm-vulnerability-severity'
             label='Severity'
@@ -637,15 +748,26 @@ const VmVulnerabilities = ({
               }}
             />
           )}
-          {packageOptions.length > 0 && (
+          {packageChoices.length > 0 && (
             <FilterDropdown
               id='vm-vulnerability-package'
               label='Package'
               value={packageFilter}
-              options={packageOptions}
+              options={packageChoices}
               onSelect={(event: any) => {
                 setPage(0);
                 setPackageFilter(event?.target?.value || null);
+              }}
+            />
+          )}
+          {!embedded && statusFilter !== 'Dismissed' && (
+            <Switch
+              size='sm'
+              label='Show findings with no fix'
+              checked={showUnfixed}
+              onChange={(_event, checked) => {
+                setPage(0);
+                setShowUnfixed(checked);
               }}
             />
           )}
@@ -656,6 +778,7 @@ const VmVulnerabilities = ({
           ) : null}
           <Typography sx={{ fontSize: ds.text.caption, color: ds.gray[500], alignSelf: 'center' }}>
             {statusFilter === 'Dismissed' ? 'Dismissed or snoozed findings only' : 'Open findings only'}
+            {hideUnfixed ? ', fix available' : ''}
           </Typography>
         </ListingLayout.Toolbar>
         <ListingLayout.Body>{table}</ListingLayout.Body>

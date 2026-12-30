@@ -7,6 +7,7 @@ import (
 	"net/url"
 
 	"github.com/nudgebee/logparser"
+	"github.com/prometheus/prometheus/util/strutil"
 
 	"nudgebee/services/common"
 	"nudgebee/services/eventrule/playbooks"
@@ -233,6 +234,10 @@ func processBinaryLabelSelectors(binary map[string]map[query.BinaryWhereClauseTy
 				return nil, err
 			}
 			if selector.field != "" {
+				// The field is written bare into the stream selector.
+				if !isLokiLabelName(selector.field) {
+					return nil, fmt.Errorf("invalid label name %q", selector.field)
+				}
 				selectors = append(selectors, selector)
 			}
 		}
@@ -261,10 +266,11 @@ func buildLabelSelector(field string, op query.BinaryWhereClauseType, val any) (
 		if err != nil {
 			return labelSelector{}, fmt.Errorf("expected array for 'in' operator on field %s: %w", field, err)
 		}
-		// Escape each value for regex
+		// Escape each value for regex, then make sure it reads as a LogQL string
 		escaped := make([]string, len(arr))
 		for i, v := range arr {
-			escaped[i] = escapeRegexValue(v)
+			regexValue := escapeRegexValue(v)
+			escaped[i] = lokiStringBody(regexValue, func() string { return escapePromQLString(regexValue) })
 		}
 		return labelSelector{field: field, operator: "=~", value: strings.Join(escaped, "|")}, nil
 	case query.NotIn:
@@ -272,10 +278,11 @@ func buildLabelSelector(field string, op query.BinaryWhereClauseType, val any) (
 		if err != nil {
 			return labelSelector{}, fmt.Errorf("expected array for 'not in' operator on field %s: %w", field, err)
 		}
-		// Escape each value for regex
+		// Escape each value for regex, then make sure it reads as a LogQL string
 		escaped := make([]string, len(arr))
 		for i, v := range arr {
-			escaped[i] = escapeRegexValue(v)
+			regexValue := escapeRegexValue(v)
+			escaped[i] = lokiStringBody(regexValue, func() string { return escapePromQLString(regexValue) })
 		}
 		return labelSelector{field: field, operator: "!~", value: strings.Join(escaped, "|")}, nil
 	case query.Contains:
@@ -482,14 +489,37 @@ func convertLiteralToRegexValues(literalValues []string) string {
 	for i, v := range literalValues {
 		// Unescape literal quotes first, then escape for regex
 		unescaped := strings.ReplaceAll(v, `\"`, `"`)
-		regexValues[i] = escapeRegexValue(unescaped)
+		regexValues[i] = lokiStringBody(escapeRegexValue(unescaped), func() string {
+			literal, _ := strutil.Unquote(`"` + v + `"`) // v is a valid string body
+			return escapePromQLString(escapeRegexValue(literal))
+		})
 	}
 	return strings.Join(regexValues, "|")
 }
 
-// escapeLabelValue escapes quotes in label values
+// escapeLabelValue escapes a value for a double-quoted LogQL string.
 func escapeLabelValue(s string) string {
-	return strings.ReplaceAll(s, `"`, `\"`)
+	return lokiStringBody(strings.ReplaceAll(s, `"`, `\"`), func() string { return escapePromQLString(s) })
+}
+
+// lokiStringBody returns the text to write between the double quotes of a
+// LogQL string. sent is the text this code has always written there. Loki reads
+// "…" with Go string rules, so sent is kept whenever it reads as one string:
+// queries that work keep their exact meaning. When it does not (a regex escape
+// such as \. or \d, a backslash before a quote that would end the string, a
+// line break), Loki rejected the query or the value ended early, and full()
+// is used instead: the value with backslashes, then quotes, escaped.
+func lokiStringBody(sent string, full func() string) string {
+	if _, err := strutil.Unquote(`"` + sent + `"`); err == nil {
+		return sent
+	}
+	return full()
+}
+
+// isLokiLabelName reports whether name is a valid Loki stream label name.
+// Loki label names follow Prometheus's, without the colon.
+func isLokiLabelName(name string) bool {
+	return promqlLabelNameRe.MatchString(name) && !strings.Contains(name, ":")
 }
 
 // escapeRegexValue escapes regex metacharacters in values
@@ -521,10 +551,12 @@ func convertSQLLikeToRegex(pattern string) string {
 	// For backslash: need to double-escape for regex (SQL \\ → regex \\\\)
 	pattern = strings.ReplaceAll(pattern, "<<<PERCENT>>>", "%")
 	pattern = strings.ReplaceAll(pattern, "<<<UNDERSCORE>>>", "_")
+	regexPattern := strings.ReplaceAll(pattern, "<<<BACKSLASH>>>", `\\`)
 	pattern = strings.ReplaceAll(pattern, "<<<BACKSLASH>>>", `\\\\`)
 
-	// Step 5: Escape quotes to prevent LogQL injection
-	pattern = escapeLabelValue(pattern)
+	// Step 5: Escape quotes to prevent LogQL injection. When that text is not
+	// a valid LogQL string, escape the plain regex fully instead.
+	pattern = lokiStringBody(strings.ReplaceAll(pattern, `"`, `\"`), func() string { return escapePromQLString(regexPattern) })
 
 	// Step 6: Add anchors for full string match (SQL LIKE semantics)
 	return fmt.Sprintf("^%s$", pattern)

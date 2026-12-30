@@ -75,6 +75,13 @@ function sanitizeForSlack(input: string): string {
     .replace(/>/g, "&gt;");
 }
 
+// The app's own reason for a failed operation, so the error says why it failed and not only which one did.
+function failureReason(f: CapturedResponse): string {
+  const gqlErrors = Array.isArray(f.body?.errors) ? f.body.errors.map((e: any) => e?.message).filter(Boolean) : [];
+  const reason = (f.errorMessage || gqlErrors.join("; ")).replace(/\s+/g, " ").trim();
+  return reason ? `: ${reason.slice(0, 300)}` : "";
+}
+
 async function sendSlackAlert(
   options: GraphQLValidationOptions,
   failures: CapturedResponse[],
@@ -333,6 +340,13 @@ export async function waitForGraphQLAndValidate(
         try {
           fullBody = await response.json();
         } catch (e) {
+          // A reload or navigation throws away bodies not read yet. That says nothing about the API,
+          // and the new page sends its own requests, so leave this response out.
+          if (status === 200 && /navigated away from|No resource with given identifier/.test(String(e))) {
+            const names = queries.map((q: any) => q?.operationName).filter(Boolean).join(", ");
+            console.log(`[GraphQLWatcher] Skipped ${names}: the page navigated before its response was read`);
+            return;
+          }
           parseError = `JSON parse failed: ${e}`;
         }
 
@@ -426,7 +440,7 @@ export async function waitForGraphQLAndValidate(
             );
           } else {
             console.log(
-              `[GraphQLWatcher] ${isFailure ? "❌" : "✅"} ${query.operationName} (${status})`
+              `[GraphQLWatcher] ${isFailure ? "❌" : "✅"} ${query.operationName} (${status})${parseError ? ` — ${parseError}` : ""}`
             );
           }
 
@@ -477,13 +491,11 @@ export async function waitForGraphQLAndValidate(
     }
 
     if (isAutoMode) {
-      // Cap auto-capture wait to 5 s — callers who need longer should provide
-      // explicit operationNames so the targeted-mode polling is used instead.
-      const autoWait = Math.min(timeoutMs, 5000);
-      if (timeoutMs > 5000) {
+      const autoWait = Math.min(timeoutMs, 10000);
+      if (timeoutMs > 10000) {
         console.warn(
           `[GraphQLWatcher] Auto mode: timeoutMs (${timeoutMs}ms) exceeds the ` +
-            `5 s auto-capture window. Only waiting ${autoWait}ms. ` +
+            `10 s auto-capture window. Only waiting ${autoWait}ms. ` +
             `Provide operationNames to wait the full timeout for specific operations.`
         );
       }
@@ -586,7 +598,7 @@ export async function waitForGraphQLAndValidate(
     }
     if (failures.length > 0) {
       errorParts.push(
-        `Failed: ${failures.map(f => `${f.operationName}(${f.status})`).join(", ")}`
+        `Failed: ${failures.map(f => `${f.operationName}(${f.status})${failureReason(f)}`).join(", ")}`
       );
     }
 

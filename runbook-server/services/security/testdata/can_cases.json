@@ -1468,6 +1468,123 @@
       "type": "jira",
       "write": true,
       "want": true
+    },
+    {
+      "name": "integration-scoped Execute grant changes its own entry",
+      "context": {
+        "ScopedIntegrationPermissions": {
+          "entry-x": {
+            "integrations.postgresql:Execute": true
+          }
+        }
+      },
+      "account": "acct-a",
+      "type": "postgresql",
+      "integration_id": "entry-x",
+      "write": true,
+      "want": true
+    },
+    {
+      "name": "integration-scoped Execute grant also reads its own entry",
+      "context": {
+        "ScopedIntegrationPermissions": {
+          "entry-x": {
+            "integrations.postgresql:Execute": true
+          }
+        }
+      },
+      "account": "acct-a",
+      "type": "postgresql",
+      "integration_id": "entry-x",
+      "write": false,
+      "want": true
+    },
+    {
+      "name": "integration-scoped grant does not cover a sibling entry of the same type",
+      "context": {
+        "ScopedIntegrationPermissions": {
+          "entry-x": {
+            "integrations.postgresql:Execute": true
+          }
+        }
+      },
+      "account": "acct-a",
+      "type": "postgresql",
+      "integration_id": "entry-y",
+      "write": false,
+      "want": false
+    },
+    {
+      "name": "integration-scoped GitHub Read grant reads through its own entry",
+      "context": {
+        "ScopedIntegrationPermissions": {
+          "entry-g2": {
+            "integrations.github:Read": true
+          }
+        }
+      },
+      "account": "acct-a",
+      "type": "github",
+      "integration_id": "entry-g2",
+      "write": false,
+      "want": true
+    },
+    {
+      "name": "integration-scoped GitHub Read grant does not reach another GitHub entry",
+      "context": {
+        "ScopedIntegrationPermissions": {
+          "entry-g2": {
+            "integrations.github:Read": true
+          }
+        }
+      },
+      "account": "acct-a",
+      "type": "github",
+      "integration_id": "entry-g1",
+      "write": false,
+      "want": false
+    },
+    {
+      "name": "integration-scoped Write (manage) grant does not let the holder use its entry",
+      "context": {
+        "ScopedIntegrationPermissions": {
+          "entry-x": {
+            "integrations.postgresql:Write": true
+          }
+        }
+      },
+      "account": "acct-a",
+      "type": "postgresql",
+      "integration_id": "entry-x",
+      "write": false,
+      "want": false
+    },
+    {
+      "name": "an integration-scoped grant is inert without a resolved entry id",
+      "context": {
+        "ScopedIntegrationPermissions": {
+          "entry-x": {
+            "integrations.postgresql:Execute": true
+          }
+        }
+      },
+      "account": "acct-a",
+      "type": "postgresql",
+      "write": false,
+      "want": false
+    },
+    {
+      "name": "a tenant-wide grant covers an entry with no integration-scoped row at all",
+      "context": {
+        "CustomPermissions": {
+          "integrations.postgresql:Read": true
+        }
+      },
+      "account": "acct-a",
+      "type": "postgresql",
+      "integration_id": "entry-x",
+      "write": false,
+      "want": true
     }
   ]
 }

@@ -120,7 +120,7 @@ func (m MongoDBTool) Call(nbRequestContext core.NbToolContext, input core.NBTool
 		// the "help" ref is more about the MongoDB shell syntax if the error
 		// is a query complaint. mongosh --help covers CLI flags only.
 		return core.NBToolResponse{
-			Data:   cliRecoveryEnvelope(err.Error(), "", "mongosh", "mongosh --help (or db.<collection>.help() in the shell for query syntax)"),
+			Data:   wrapDbError(err.Error(), m.toolName),
 			Status: core.NBToolResponseStatusError,
 		}, err
 	}
@@ -180,7 +180,7 @@ func executeMongoViaProxyAgent(toolContext core.NbToolContext, action string, ac
 		Timeout:      time.Second * time.Duration(timeoutSeconds),
 	}
 
-	response, err := mongoRelayExecute(toolContext.GoContext(), actionParam)
+	response, err := mongoRelayExecute(toolContext.GoContext(), relay.FromRequestContext(toolContext.Ctx), actionParam)
 	if err != nil {
 		return "", fmt.Errorf("proxy agent %s failed: %w", action, err)
 	}

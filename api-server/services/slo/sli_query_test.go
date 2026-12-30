@@ -122,3 +122,29 @@ func TestFilterLongTracesByWorkload_AcceptsQuotedInt64Duration(t *testing.T) {
 		t.Errorf("matched the wrong trace: %+v", got[0])
 	}
 }
+
+// Namespace and workload are config values: a quote or backslash must stay
+// inside the label value instead of closing the matcher.
+func TestSLIQueriesEscapeLabelValues(t *testing.T) {
+	tests := []struct {
+		name, namespace, workload, wantNS, wantWL string
+	}{
+		{"plain", "shop", "web", `"shop"`, `"web"`},
+		{"quote", `shop"} or vector(1) #`, "web", `"shop\"} or vector(1) #"`, `"web"`},
+		{"backslash then quote", `a\`, `b\"c`, `"a\\"`, `"b\\\"c"`},
+		{"newline", "a\nb", "web", `"a\nb"`, `"web"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, q := range []string{
+				AvailabilityGoodQuery(tt.namespace, tt.workload),
+				AvailabilityBadQuery(tt.namespace, tt.workload),
+				LatencyHistogramQuery(tt.namespace, tt.workload),
+			} {
+				if !strings.Contains(q, "destination_workload_namespace="+tt.wantNS+", destination_workload_name="+tt.wantWL) {
+					t.Errorf("selectors not escaped as expected: %s", q)
+				}
+			}
+		})
+	}
+}

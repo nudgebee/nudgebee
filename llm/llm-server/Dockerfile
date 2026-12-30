@@ -18,19 +18,24 @@ ARG RUNTIME_BASE=llm-base
 # nor glab has a UBI package, so both are built from source on the pinned builder.
 # gh v2.101+ and glab v1.122+ (the first releases on patched x/net, x/crypto,
 # x/image, grpc and klauspost/compress) need Go 1.27, so this stage builds on
-# golang 1.27.3, same as the rest of llm-server now.
+# golang 1.27.5, same as the rest of llm-server now.
 # llm-server shells out to them (tools/tool_github.go, tools/tool_gitlab.go). Keep the
 # versions in lockstep with llm/code-analysis/Dockerfile: that image is the workspace
 # pod, and a version split would make the same agent prompt behave differently
 # depending on which execution path served the call.
-FROM ghcr.io/nudgebee/golang:1.27.3 AS gh-builder
+FROM ghcr.io/nudgebee/golang:1.27.5 AS gh-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 RUN git clone --depth 1 --branch v2.103.3 https://github.com/cli/cli.git /tmp/gh-src \
     && cd /tmp/gh-src \
-    && go get golang.org/x/net@v0.62.0 \
+    && go get golang.org/x/net@v0.64.0 golang.org/x/crypto@v0.60.0 go.opentelemetry.io/otel@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 \
     && go build -trimpath -ldflags="-s -w -X github.com/cli/cli/v2/internal/build.Version=v2.103.3" -o /go/bin/gh ./cmd/gh \
     && rm -rf /tmp/gh-src
-RUN go install gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0
+# Built through a throwaway module, not `go install`, which would keep the release's own
+# golang.org/x versions and the CVEs fixed since.
+RUN mkdir /tmp/glab && cd /tmp/glab && go mod init glab-build \
+    && go get gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0 golang.org/x/net@v0.64.0 golang.org/x/crypto@v0.60.0 \
+    && go build -trimpath -ldflags="-s -w -X main.version=v1.126.0" -o /go/bin/glab gitlab.com/gitlab-org/cli/cmd/glab \
+    && rm -rf /tmp/glab
 
 # --- Base: chroot with packages and the browser ---
 FROM registry.access.redhat.com/ubi9 AS rootfs-builder
@@ -103,7 +108,7 @@ RUN chmod g=u /opt/nb-home \
 USER 1001
 
 # --- Build Stage ---
-FROM ghcr.io/nudgebee/golang:1.27.3 AS build-stage
+FROM ghcr.io/nudgebee/golang:1.27.5 AS build-stage
 
 ARG TARGETPLATFORM
 ARG TARGETOS

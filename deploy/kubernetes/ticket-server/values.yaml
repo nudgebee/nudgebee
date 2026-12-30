@@ -20,7 +20,8 @@ global:
   # `helm test` connection pod (templates/tests/test-connection.yaml). Full ref,
   # like initImages above: a third-party image a private-registry install has to
   # mirror under whatever name that registry uses.
-  testImage: 'ghcr.io/nudgebee/busybox:1.37.0'
+  testImage: 'registry.access.redhat.com/ubi9/ubi-minimal:9.8-1794186349'
+  testCommand: ['curl', '-fsS', '-o', '/dev/null', '--max-time', '30']
 
 nameOverride: ""
 fullnameOverride: ""

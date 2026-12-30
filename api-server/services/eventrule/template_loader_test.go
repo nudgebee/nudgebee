@@ -11,16 +11,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Action parameters are rendered as one template; they must not be able to
-// read files from the server.
+// Action parameters are rendered as templates; they must not be able to read
+// files from the server.
 func TestEvaluateRawParamsTemplates_CannotLoadFiles(t *testing.T) {
 	const marker = "eventrule-loader-marker-3b7e"
 	path := filepath.Join(t.TempDir(), "secret.txt")
 	require.NoError(t, os.WriteFile(path, []byte(marker), 0o600))
 
 	for name, param := range map[string]string{
-		// Single quotes: the params are JSON-encoded before rendering, so a
-		// double quote would reach the template as \" and fail to parse anyway.
 		"include": `{% include '` + path + `' %}`,
 		"import":  `{% import '` + path + `' as x %}`,
 		"extends": `{% extends '` + path + `' %}`,

@@ -207,8 +207,16 @@ func recordDecline(ctx *security.RequestContext, request RemediationExecuteReque
 	if reason != "" {
 		message += ": " + reason
 	}
-	return recordStepDecision(ctx, request, userId, stored, events.RunStatusDeclined,
+	answer := recordStepDecision(ctx, request, userId, stored, events.RunStatusDeclined,
 		map[string]any{"slot": RemediationSlotDecline, "reason": reason}, message)
+	if answer.Code == 200 {
+		step := strings.TrimSpace(request.Command)
+		if step == "" {
+			step = strings.TrimSpace(request.Action)
+		}
+		recordFixDeclineInPlaybook(request.AccountId, request.EventId, step, reason, personName(ctx))
+	}
+	return answer
 }
 
 // recordStepDecision records a decision that runs nothing ("I ran this", Decline) on the plan step the

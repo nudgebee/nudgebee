@@ -10,6 +10,7 @@ from notifications_server import sync_engine, slack_app
 from notifications_server.routers.common import verify_action_token
 from notifications_server.services.common import CommonService, extract_event_fingerprint
 from notifications_server.services.events import Events
+from notifications_server.services.ms_teams import remediation_thread as teams_remediation_thread
 from notifications_server.services.cache import Cache
 from notifications_server.models.models import MessagingPlatform
 from notifications_server.utils.feature_flag_utils import is_feature_enabled
@@ -57,6 +58,10 @@ async def get_cached_or_fallback_entry(
 ) -> tuple[Dict[str, Any], str, str, Optional[str], Optional[str]]:
     conversation_id = payload.conversation_id
 
+    teams_thread = teams_remediation_thread.parse_reply_ref(payload.reply_ref)
+    if teams_thread and conversation_id.startswith("event-"):
+        return await _teams_alert_thread_entry(payload, teams_thread)
+
     channel_id, thread_ts, team_id, account_id = await asyncio.to_thread(
         _parse_conversation, common_service, conversation_id, payload
     )
@@ -95,6 +100,27 @@ async def get_cached_or_fallback_entry(
         cached_entry.get("team_id"),
         cached_entry.get("account_id"),
     )
+
+
+async def _teams_alert_thread_entry(payload: LLMResponse, conversation_id: str):
+    """The cache entry of the alert's Teams thread an answer names by its reply reference. A lost entry is rebuilt
+    from the stored alert card, never through the Slack lookup below: a Teams thread can't be answered from Slack's
+    fallback. A thread that can't be rebuilt (its team is no longer connected) is not found."""
+    cached_entry = await event_cache.aio.get_event_entry(conversation_id)
+    if cached_entry and payload.tenant_id and str(cached_entry.get("tenant_id")) != str(payload.tenant_id):
+        cached_entry = None  # another workspace's entry for this thread is never answered into
+    if not cached_entry and payload.tenant_id:
+        cached_entry = await asyncio.to_thread(teams_remediation_thread.alert_entry, payload.tenant_id, conversation_id)
+        if cached_entry:
+            await event_cache.aio.cache_event_entry(conversation_id, cached_entry)
+    if not cached_entry or cached_entry.get("platform") != teams_remediation_thread.PLATFORM:
+        LOG.warning(
+            "No Teams thread for a reply reference: conversation_id=%s, tenant_id=%s",
+            payload.conversation_id,
+            payload.tenant_id,
+        )
+        raise HTTPException(status_code=404, detail="Session not found in cache")
+    return cached_entry, None, conversation_id, None, cached_entry.get("account_id")
 
 
 def _parse_conversation(common_service: CommonService, conversation_id: str, payload: LLMResponse):

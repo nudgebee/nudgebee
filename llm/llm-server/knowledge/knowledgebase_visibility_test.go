@@ -188,7 +188,7 @@ func TestReadersQueryVisibleOrganisationKBs(t *testing.T) {
 		mock.ExpectQuery(`WHERE \(\(kb.account_id = \$1 OR kb.id = ANY\(\$3::uuid\[\]\)\) AND kb.kb_type <> 'alert_playbook'\)\s+AND kb.id = ANY\(\$2::uuid\[\]\)`).
 			WithArgs("account-a", sqlmock.AnyArg(), sqlmock.AnyArg()).
 			WillReturnError(errors.New("stop"))
-		_, _, err := LoadAgentSkillContentsByIDs(sc, "account-a", []string{"org-kb"})
+		_, _, err := LoadAgentSkillContentsByIDs(sc, "account-a", []string{"org-kb"}, "ai_kbs")
 		require.Error(t, err)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})

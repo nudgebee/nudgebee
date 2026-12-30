@@ -2,7 +2,6 @@ package tools
 
 import (
 	"errors"
-	"os"
 	"strings"
 	"testing"
 
@@ -11,15 +10,6 @@ import (
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
 )
-
-// TestMain runs the package with cross-account access on, as a tenant with no
-// flag row has it; tests of the turned-off path stub it themselves.
-func TestMain(m *testing.M) {
-	restore := common.StubCrossAccountReader(func(string) (bool, error) { return true, nil })
-	code := m.Run()
-	restore()
-	os.Exit(code)
-}
 
 // stubCrossAccount sets the tenant's cross-account access for one test.
 func stubCrossAccount(t *testing.T, allowed bool) {

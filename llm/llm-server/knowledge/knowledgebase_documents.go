@@ -87,14 +87,24 @@ type ragKBDocument struct {
 	SourceId      *string `json:"source_id"`
 }
 
+// What reading a knowledge base's documents refuses with, as values a caller can
+// tell apart with errors.Is. The text is unchanged, so the API's status mapping
+// still applies.
+var (
+	ErrKBAccountIDRequired = errors.New(errKBAccountIDRequired)
+	ErrKBUnauthorized      = errors.New(errKBUnauthorized)
+	ErrKBNotFound          = errors.New(errKBNotFound)
+	ErrKBDocumentNotFound  = errors.New(errKBDocumentNotFound)
+)
+
 // kbDocumentsCollection authorizes read access and resolves the KB's name and
 // rag-server collection.
 func kbDocumentsCollection(sc *security.RequestContext, accountId, kbId string) (name, collection string, err error) {
 	if accountId == "" || kbId == "" {
-		return "", "", errors.New(errKBAccountIDRequired)
+		return "", "", ErrKBAccountIDRequired
 	}
 	if !sc.GetSecurityContext().CanReadAccountData(accountId, kbModule) {
-		return "", "", errors.New(errKBUnauthorized)
+		return "", "", ErrKBUnauthorized
 	}
 	dbms, err := knowledgeDatabase(common.Metastore)
 	if err != nil {
@@ -109,7 +119,7 @@ func kbDocumentsCollection(sc *security.RequestContext, accountId, kbId string) 
 	err = dbms.Db.GetContext(sc.GetContext(), &kbMeta, "SELECT name, kb_type, integration_id FROM llm_knowledgebases WHERE id = $1 AND "+scope, append([]any{kbId, accountId}, scopeArgs...)...)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", "", errors.New(errKBNotFound)
+			return "", "", ErrKBNotFound
 		}
 		return "", "", fmt.Errorf("kb: failed to fetch knowledgebase: %w", err)
 	}
@@ -553,7 +563,7 @@ func GetKBDocument(sc *security.RequestContext, accountId, kbId, documentId stri
 		return nil, err
 	}
 	if !found {
-		return nil, errors.New(errKBDocumentNotFound)
+		return nil, ErrKBDocumentNotFound
 	}
 	key := ragDocumentKey(collection, doc)
 	var category string

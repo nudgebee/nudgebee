@@ -7,7 +7,7 @@
 # patches. Same PostgreSQL version and base.
 
 # Stage 1: rebuild gosu on a patched Go toolchain.
-FROM ghcr.io/nudgebee/golang:1.26.10-alpine AS gosu
+FROM ghcr.io/nudgebee/golang:1.26.12-alpine AS gosu
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 RUN go install github.com/tianon/gosu@1.19
 

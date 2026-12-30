@@ -243,7 +243,9 @@ func ExecuteEntityQuery(ctx *security.RequestContext, req EntityQueryRequest) (*
 		q.Where.And = append(q.Where.And, clause)
 	}
 
-	resp, err := query.ExecuteQuery(ctx, q)
+	// The panel's columns are the caller's choice, so its rows can be as wide as a
+	// table query's: the same RPC byte budget applies (#44642).
+	resp, err := query.ExecuteQueryWithBudget(ctx, q, query.MaxResponseBytes())
 	if err != nil {
 		return nil, err
 	}
@@ -304,9 +306,7 @@ func accountColumn(table string) (string, error) {
 timeRangeClause expresses the dashboard's window as the engine's `_between`.
 
 `_between` takes a MAP of bound operators — `{"_gte": from, "_lte": to}` — not a
-[from, to] pair. Passing a list panics the SQL generator on an unchecked type
-assertion (query/sql.go, `value.(map[string]any)`), which surfaces as a 500 with
-an empty body rather than an error message.
+[from, to] pair; the SQL generator refuses a list.
 
 Returns false when the panel opted out of the time range, or when the caller
 sent no window at all.

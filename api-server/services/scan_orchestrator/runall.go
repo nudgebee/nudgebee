@@ -89,9 +89,10 @@ func RunAllForAccount(ctx *security.RequestContext, account ScanAccount) {
 	// Direct-K8s-API scanners aren't Job-based (Robusta ran them in-process
 	// via the Python K8s client). Each fetches via the agent's get_resource
 	// primitive, parses, persists. They go through runDirectAPIScanner so the
-	// cron takes the same claim as the heartbeat and UI routes. Errors don't
-	// block the others — just logged. Each call has its own recover so a panic
-	// in one direct-API scanner doesn't stop the others from running.
+	// cron takes the same claim as the heartbeat and UI routes. A failure doesn't
+	// block the others; it is stamped FAILED, as runOne does for the Job-based
+	// scanners above. Each call has its own recover so a panic in one direct-API
+	// scanner doesn't stop the others from running.
 	for scanner := range DirectAPIScanners {
 		func() {
 			defer func() {
@@ -99,9 +100,7 @@ func RunAllForAccount(ctx *security.RequestContext, account ScanAccount) {
 					logger.Error("scan_orchestrator: direct-API scanner panicked", "scanner", scanner, "panic", r)
 				}
 			}()
-			if err := runDirectAPIScanner(ctx, account, scanner); err != nil && !errors.Is(err, ErrScanInProgress) {
-				logger.Error("scan_orchestrator: direct-API scanner failed", "scanner", scanner, "error", err)
-			}
+			recordDirectAPIScanResult(ctx, account, scanner, runDirectAPIScanner(ctx, account, scanner), logger.With("scanner", scanner))
 		}()
 	}
 	logger.Info("scan_orchestrator: RunAllForAccount complete")
@@ -145,10 +144,12 @@ func runOneAndPersist(ctx *security.RequestContext, account ScanAccount, scanner
 		// retries on the short window. Only image_scanner is per-image.
 		if scannerName == "image_scanner" {
 			status := imageScanStatusFailed
+			var detail summaryDetail
 			if isImagePullFailure(err) {
 				status = imageScanStatusUnscannable
+				detail.pullFailure = classifyPullFailure(err)
 			}
-			if sErr := upsertImageScanSummary(ctx, account, status, nil, err); sErr != nil {
+			if sErr := upsertImageScanSummary(ctx, account, status, nil, err, detail); sErr != nil {
 				logger.Error("scan_orchestrator: image scan summary persist error", "image", account.TargetImage, "status", status, "error", sErr)
 			}
 		}
@@ -169,7 +170,7 @@ func runOneAndPersist(ctx *security.RequestContext, account ScanAccount, scanner
 		if len(recs) > 0 {
 			status = imageScanStatusVulnerable
 		}
-		if sErr := upsertImageScanSummary(ctx, account, status, recs, nil); sErr != nil {
+		if sErr := upsertImageScanSummary(ctx, account, status, recs, nil, summaryDetail{}); sErr != nil {
 			logger.Error("scan_orchestrator: image scan summary persist error", "image", account.TargetImage, "error", sErr)
 		}
 	}
@@ -188,7 +189,7 @@ func runOne(ctx *security.RequestContext, account ScanAccount, scannerName strin
 		recs, err := RunScan(ctx, account, scannerName, nil)
 		if err != nil {
 			logger.Error("scan_orchestrator: RunScan failed", "error", err)
-			UpsertScheduleJobFailure(ctx, account, scannerName)
+			UpsertScheduleJobFailure(ctx, account, scannerName, err)
 			return nil
 		}
 		if !c.stillHeld() {

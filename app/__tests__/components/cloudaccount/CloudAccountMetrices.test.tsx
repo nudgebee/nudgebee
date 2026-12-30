@@ -102,11 +102,6 @@ jest.mock('@ui/ThreeDotsMenu', () => ({
   ),
 }));
 
-jest.mock('@components/k8s/common/RecommendationJobDetails', () => ({
-  __esModule: true,
-  default: ({ jobName }: any) => <div data-testid='job-details'>{jobName}</div>,
-}));
-
 jest.mock('@ui/ListingLayout', () => {
   const ListingLayout: any = ({ children, id }: any) => (
     <div data-testid='listing-layout' id={id}>
@@ -330,11 +325,6 @@ describe('CloudAccountMetrices (integration)', () => {
     render(<CloudAccountMetrices accountId='acc-1' serviceName='AmazonRDS' heading='' />);
     await waitFor(() => expect(screen.getByTestId('row-0-expandable')).toBeInTheDocument());
     expect(screen.getByTestId('optimize-summary').textContent).toBe('acc-1/i-1234-id/AmazonEC2');
-  });
-
-  it('renders RecommendationJobDetails with krr_scan job', async () => {
-    render(<CloudAccountMetrices accountId='acc-1' serviceName='AmazonEC2' heading='' />);
-    await waitFor(() => expect(screen.getByTestId('job-details')).toHaveTextContent('krr_scan'));
   });
 
   it('passes accountId through to useMetricCloudFilter hook', async () => {

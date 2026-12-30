@@ -28,9 +28,30 @@ const (
 
 func init() {
 	core.RegisterIntegration(SolarWinds{})
+	// SolarWinds has no URL field: the base is the data center's REST API.
+	core.RegisterForagerAuthType(IntegrationSolarWinds, core.ForagerAuthEntry{
+		BaseURL:     solarWindsForagerBaseURL,
+		BaseURLKeys: []string{SolarWindsConfigDataCenter},
+		AuthTypes:   map[string]core.ForagerAuth{"": {Type: "bearer", TokenKey: SolarWindsConfigAPIToken}},
+		// What the direct-mode validation checks, so an Ingestion token is refused too.
+		Probe: &core.ForagerProbe{Path: "/v1/metrics?pageSize=1"},
+	})
 }
 
 type SolarWinds struct{}
+
+// solarWindsForagerBaseURL is the proxy agent's datasource base URL: the data
+// center's REST API that every request is built against.
+func solarWindsForagerBaseURL(values map[string]string) (string, error) {
+	dataCenter := values[SolarWindsConfigDataCenter]
+	if dataCenter == "" {
+		dataCenter = SolarWindsDataCenterNA01 // as GetSolarWindsConfigs defaults it
+	}
+	if !isValidSolarWindsDataCenter(dataCenter) {
+		return "", fmt.Errorf("invalid data center %q, must be one of: na-01, na-02, eu-01, ap-01", dataCenter)
+	}
+	return SolarWindsAPIBaseURL(dataCenter), nil
+}
 
 func (m SolarWinds) Name() string {
 	return IntegrationSolarWinds
@@ -92,6 +113,7 @@ func (m SolarWinds) ConfigSchema() core.IntegrationSchema {
 				AutoGenerateFunc: "",
 				Priority:         24,
 			},
+			ConnectionModeKey: connectionModeProperty("SolarWinds"),
 		},
 	}
 }
@@ -116,8 +138,27 @@ func (m SolarWinds) ValidateConfig(secCtx *security.SecurityContext, integration
 		}
 	}
 
+	if IsViaForager(integrationConfig) {
+		// Through the proxy agent the save path's agent-side test probes
+		// SolarWinds; this process must not dial it.
+		if err := checkSolarWindsConfig(apiToken, dataCenter); err != nil {
+			return []error{fmt.Errorf("solarwinds config validation failed: %w", err)}
+		}
+		return nil
+	}
 	if err := ValidateSolarWindsConfig(apiToken, dataCenter); err != nil {
 		return []error{fmt.Errorf("solarwinds config validation failed: %w", err)}
+	}
+	return nil
+}
+
+// checkSolarWindsConfig checks the config's shape without calling SolarWinds.
+func checkSolarWindsConfig(apiToken, dataCenter string) error {
+	if apiToken == "" {
+		return errors.New("api token must not be empty")
+	}
+	if !isValidSolarWindsDataCenter(dataCenter) {
+		return fmt.Errorf("invalid data center %q, must be one of: na-01, na-02, eu-01, ap-01", dataCenter)
 	}
 	return nil
 }
@@ -125,15 +166,12 @@ func (m SolarWinds) ValidateConfig(secCtx *security.SecurityContext, integration
 // ValidateSolarWindsConfig tests the API token against the metrics list endpoint.
 // A 200 response confirms the token is valid and has API Access (not just Ingestion) permissions.
 func ValidateSolarWindsConfig(apiToken, dataCenter string) error {
-	if apiToken == "" {
-		return errors.New("api token must not be empty")
-	}
-	if !isValidSolarWindsDataCenter(dataCenter) {
-		return fmt.Errorf("invalid data center %q, must be one of: na-01, na-02, eu-01, ap-01", dataCenter)
+	if err := checkSolarWindsConfig(apiToken, dataCenter); err != nil {
+		return err
 	}
 
 	baseURL := SolarWindsAPIBaseURL(dataCenter)
-	_, statusCode, err := DoSolarWindsGET(apiToken, baseURL, "/v1/metrics", map[string]string{"pageSize": "1"})
+	_, statusCode, err := DoSolarWindsGET(SolarWindsAuth{Token: apiToken}, baseURL, "/v1/metrics", map[string]string{"pageSize": "1"})
 	if err != nil {
 		return fmt.Errorf("failed to connect to SolarWinds API: %w", err)
 	}
@@ -149,18 +187,42 @@ func ValidateSolarWindsConfig(apiToken, dataCenter string) error {
 	}
 }
 
+// SolarWindsAuth authenticates one integration's SolarWinds REST calls: its
+// API token, sent as a bearer, or — through the proxy agent — the agent's
+// transport, which applies the token itself, so none is sent from here.
+type SolarWindsAuth struct {
+	Token string
+
+	// ViaForager records connection_mode=vm_agent. Transport is that path;
+	// without one a request is refused, never dialled directly.
+	ViaForager bool
+	Transport  http.RoundTripper
+	// integrationID scopes OrgKey when there is no token to scope it by.
+	integrationID string
+}
+
+// OrgKey identifies the SolarWinds organisation this auth reaches, for
+// per-organisation caches: the token, or through the proxy agent the
+// integration. Callers hash it rather than keep it.
+func (a SolarWindsAuth) OrgKey() string {
+	if a.ViaForager {
+		return "forager:" + a.integrationID
+	}
+	return a.Token
+}
+
 // GetSolarWindsConfigs retrieves and decrypts the SolarWinds configuration for an account.
-// Returns (apiToken, dataCenter, error).
-func GetSolarWindsConfigs(sc *security.RequestContext, accountId string) (string, string, error) {
+// Returns (auth, dataCenter, error).
+func GetSolarWindsConfigs(sc *security.RequestContext, accountId string) (SolarWindsAuth, string, error) {
 	apiToken := ""
 	dataCenter := SolarWindsDataCenterNA01
 
 	swIntegrations, err := core.ListIntegrationConfigs(sc, accountId, IntegrationSolarWinds)
 	if err != nil {
-		return apiToken, dataCenter, fmt.Errorf("failed to list SolarWinds integration configs: %w", err)
+		return SolarWindsAuth{}, dataCenter, fmt.Errorf("failed to list SolarWinds integration configs: %w", err)
 	}
 	if len(swIntegrations) == 0 {
-		return apiToken, dataCenter, fmt.Errorf("solarWinds integration not found for account: %s", accountId)
+		return SolarWindsAuth{}, dataCenter, fmt.Errorf("solarWinds integration not found for account: %s", accountId)
 	}
 
 	// Use the first configured integration, consistent with other provider GetXxxConfigs functions
@@ -174,7 +236,7 @@ func GetSolarWindsConfigs(sc *security.RequestContext, accountId string) (string
 				var err error
 				apiToken, err = common.Decrypt(config.Value)
 				if err != nil {
-					return apiToken, dataCenter, fmt.Errorf("failed to decrypt SolarWinds API token: %w", err)
+					return SolarWindsAuth{}, dataCenter, fmt.Errorf("failed to decrypt SolarWinds API token: %w", err)
 				}
 			}
 		case SolarWindsConfigDataCenter:
@@ -182,7 +244,13 @@ func GetSolarWindsConfigs(sc *security.RequestContext, accountId string) (string
 		}
 	}
 
-	return apiToken, dataCenter, nil
+	auth := SolarWindsAuth{Token: apiToken, ViaForager: IsViaForager(swIntegration.Configs), integrationID: swIntegration.Id}
+	if auth.ViaForager {
+		if auth.Transport, err = ForagerTransportFor("solarwinds", swIntegration.Id, swIntegration.Configs, accountId, SolarWindsAPIBaseURL(dataCenter)); err != nil {
+			return SolarWindsAuth{}, dataCenter, err
+		}
+	}
+	return auth, dataCenter, nil
 }
 
 // SolarWindsAPIBaseURL returns the base REST API URL for the given data center.
@@ -193,23 +261,29 @@ func SolarWindsAPIBaseURL(dataCenter string) string {
 
 // DoSolarWindsGET performs an authenticated GET request to the SolarWinds REST API.
 // Returns (body, httpStatusCode, error).
-func DoSolarWindsGET(apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+func DoSolarWindsGET(auth SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), solarWindsDefaultGETTimeout)
 	defer cancel()
-	return DoSolarWindsGETWithContext(ctx, apiToken, baseURL, path, params)
+	return DoSolarWindsGETWithContext(ctx, auth, baseURL, path, params)
 }
 
 // DoSolarWindsGETWithContext is DoSolarWindsGET with caller-supplied context, so
 // a cancelled/timed-out request aborts the in-flight HTTP call instead of running
 // to completion. DoSolarWindsGET remains as a context.Background() wrapper for
 // callers without a request context.
-func DoSolarWindsGETWithContext(ctx context.Context, apiToken, baseURL, path string, params map[string]string) ([]byte, int, error) {
+func DoSolarWindsGETWithContext(ctx context.Context, auth SolarWindsAuth, baseURL, path string, params map[string]string) ([]byte, int, error) {
 	url := baseURL + path
-	headers := map[string]string{
-		"Authorization": "Bearer " + apiToken,
-		"Accept":        "application/json",
+	headers := map[string]string{"Accept": "application/json"}
+	if !auth.ViaForager {
+		// Through the proxy agent the agent applies its own token.
+		headers["Authorization"] = "Bearer " + auth.Token
 	}
-	resp, err := common.HttpGet(url, common.HttpWithHeaders(headers), common.HttpWithQueryParams(params), common.HttpWithContext(ctx))
+	clientOpts, err := foragerHTTPOptions(auth.ViaForager, auth.Transport, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	resp, err := common.HttpGet(url, append([]common.HttpOption{common.HttpWithHeaders(headers), common.HttpWithQueryParams(params),
+		common.HttpWithContext(ctx)}, clientOpts...)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("request to SolarWinds API failed: %w", err)
 	}

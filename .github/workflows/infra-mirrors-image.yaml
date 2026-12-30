@@ -123,6 +123,10 @@ jobs:
           # Same upstream versions, with the Go binaries rebuilt from source.
           - { image: trivy,             context: deploy/kubernetes/nudgebee-mirrors/trivy,             tag: 0.76.1-nb3 }
           - { image: kube-bench,        context: deploy/kubernetes/nudgebee-mirrors/kube-bench,        tag: v0.16.0-nb2 }
+          # The App Security Scan task agent's scanner and crawler, built from their release
+          # tags; nuclei carries a pinned nuclei-templates release, so a scan needs no internet.
+          - { image: nuclei,            context: deploy/kubernetes/nudgebee-mirrors/nuclei,            tag: v3.11.1-templates-10.5.5-nb1 }
+          - { image: katana,            context: deploy/kubernetes/nudgebee-mirrors/katana,            tag: v1.9.0-nb1 }
           # kubectl + /bin/sh only, for the rag-server migration hook. Replaces the
           # alpine/k8s toolbox clone; same kubectl source tag, rebuilt on a patched Go.
           - { image: kubectl,           context: deploy/kubernetes/nudgebee-mirrors/kubectl,           tag: 1.32.13-nb2 }
@@ -139,7 +143,7 @@ jobs:
           # (Red Hat chart certification; same upstream versions). Red Hat certifies
           # a digest, so these tags, like Qdrant's and Temporal's above, are never
           # overwritten (see `immutable` in merge).
-          - { image: clickhouse,        context: deploy/kubernetes/nudgebee-mirrors/clickhouse-ubi,         tag: 26.10.4-ubi9-nb-2 }
+          - { image: clickhouse,        context: deploy/kubernetes/nudgebee-mirrors/clickhouse-ubi,         tag: 26.12.5-ubi9-nb-1 }
           - { image: opentelemetry-collector-contrib, context: deploy/kubernetes/nudgebee-mirrors/otel-collector-contrib, tag: 0.164.0-nb2 }
         plat:
           - { arch: amd64, platform: linux/amd64, runner: ubuntu-latest }
@@ -206,6 +210,8 @@ jobs:
           - { image: nginx,             tag: stable-alpine3.24-slim-nb1 }
           - { image: trivy,             tag: 0.76.1-nb3 }
           - { image: kube-bench,        tag: v0.16.0-nb2 }
+          - { image: nuclei,            tag: v3.11.1-templates-10.5.5-nb1 }
+          - { image: katana,            tag: v1.9.0-nb1 }
           - { image: kubectl,           tag: 1.32.13-nb2 }
           - { image: temporal-server,      tag: 1.31.4-nb3, immutable: true }
           - { image: temporal-admin-tools, tag: 1.31.4-nb2, immutable: true }
@@ -213,7 +219,7 @@ jobs:
           - { image: redis,                tag: 7.2.17-ubi9-nb1, immutable: true }
           # immutable: an existing tag is left alone and the rebuild is published as
           # <tag>-<date>-<run>, to be certified before a chart moves to it.
-          - { image: clickhouse,        tag: 26.10.4-ubi9-nb-2, immutable: true }
+          - { image: clickhouse,        tag: 26.12.5-ubi9-nb-1, immutable: true }
           - { image: opentelemetry-collector-contrib, tag: 0.164.0-nb2, immutable: true }
     steps:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0

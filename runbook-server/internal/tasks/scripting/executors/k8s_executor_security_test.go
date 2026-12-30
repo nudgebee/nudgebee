@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,6 +147,58 @@ func TestKubernetesExecutorJobHasNoAmbientCredentials(t *testing.T) {
 	require.NotEmpty(t, pod.Containers[0].EnvFrom)
 	require.NotNil(t, pod.Containers[0].EnvFrom[0].SecretRef)
 	require.NotEmpty(t, pod.Containers[0].EnvFrom[0].SecretRef.Name)
+}
+
+var errStopAtJob = errors.New("stopped at job creation")
+
+// envSizeRun runs Execute with env against a fake cluster that stops at Job
+// creation, and reports whether any ConfigMap or Secret was created.
+func envSizeRun(t *testing.T, env map[string]string) (bool, error) {
+	t.Helper()
+	client := fake.NewSimpleClientset()
+	client.PrependReactor("create", "jobs", func(action ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errStopAtJob
+	})
+	executor := &executors.KubernetesExecutor{Client: client, Namespace: "nudgebee"}
+	ctx := testutils.NewTestTaskContext("tenant", "account", "user", slog.Default())
+	_, err := executor.Execute(ctx, executors.ExecutionConfig{Script: "echo ok", Language: "bash", Env: env})
+
+	cms, listErr := client.CoreV1().ConfigMaps("nudgebee").List(ctx.GetContext(), metav1.ListOptions{})
+	require.NoError(t, listErr)
+	secrets, listErr := client.CoreV1().Secrets("nudgebee").List(ctx.GetContext(), metav1.ListOptions{})
+	require.NoError(t, listErr)
+	return len(cms.Items) > 0 || len(secrets.Items) > 0, err
+}
+
+func TestKubernetesExecutorEnvVarSizeLimit(t *testing.T) {
+	const limit = 128 * 1024 // MAX_ARG_STRLEN, counting "KEY=VALUE" and its NUL
+	key := "BIG_VAR"
+	atLimit := strings.Repeat("a", limit-len(key)-2)
+
+	// Exactly at the limit: the run proceeds to Job creation.
+	_, err := envSizeRun(t, map[string]string{key: atLimit})
+	require.ErrorIs(t, err, errStopAtJob)
+
+	// One byte over: refused before anything is created, naming the variable.
+	created, err := envSizeRun(t, map[string]string{key: atLimit + "a"})
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errStopAtJob)
+	require.Contains(t, err.Error(), `"BIG_VAR"`)
+	require.Contains(t, err.Error(), "131073 bytes")
+	require.False(t, created, "no ConfigMap or Secret is created for a refused run")
+}
+
+func TestKubernetesExecutorEnvTotalSizeLimit(t *testing.T) {
+	// Each variable fits, but together they exceed a Secret's 1 MiB.
+	env := map[string]string{}
+	for i := 0; i < 9; i++ {
+		env[fmt.Sprintf("VAR_%d", i)] = strings.Repeat("a", 120*1024)
+	}
+	created, err := envSizeRun(t, env)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errStopAtJob)
+	require.Contains(t, err.Error(), "environment variables total")
+	require.False(t, created)
 }
 
 // OpenShift refuses an owner reference that sets blockOwnerDeletion unless the

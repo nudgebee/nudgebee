@@ -9,14 +9,18 @@ name: nudgebee-debug image
 # (deploy/kubernetes/nudgebee-debug/VERSION) and no Helm chart. It is pinned by a
 # literal tag in the api-server / llm-server / runbook-server configs
 # (LLM_SERVER_TOOL_SHELL_IMAGE = ghcr.io/<owner>/nudgebee-debug:<VERSION>), so it
-# must build on changes to the image dir, decoupled from the v*-tag release.
+# is built and published on its own, decoupled from the v*-tag release.
 #
 # Behaviour:
 #   - PR touching the image dir      -> build BOTH arches, validate only (no push).
 #     Catches build breakage (e.g. a new apt package that doesn't resolve on the
 #     base, or an arch-specific failure) before it lands on main.
-#   - push to main / manual dispatch -> build each arch on its native runner,
+#   - manual dispatch               -> build each arch on its native runner,
 #     push per-arch images, then stitch a multi-arch manifest.
+#   - push to main                  -> nothing. The enterprise pipeline publishes
+#     this package from the same sources, so a publish on every merge would
+#     overwrite a live tag. A manual run needs this repo to have write access to
+#     the nudgebee-debug package (package settings -> Manage Actions access).
 #
 # Runners mirror release.yaml: amd64 on ubuntu-latest, arm64 on ubuntu-24.04-arm
 # (native, no QEMU — the debug image's large apt install is slow/flaky emulated).
@@ -31,11 +35,6 @@ name: nudgebee-debug image
 
 on:
   workflow_dispatch:
-  push:
-    branches: ["main"]
-    paths:
-      - deploy/kubernetes/nudgebee-debug/**
-      - .github/workflows/nudgebee-debug.yaml
   pull_request:
     branches: ["main"]
     paths:
@@ -73,7 +72,7 @@ jobs:
           # Publish at ghcr.io/<owner>/nudgebee-debug. repository_owner (not
           # github.repository) keeps the path flat, matching release.yaml.
           ns="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
-          # PRs validate only; main / manual dispatch push.
+          # PRs validate only; manual dispatch pushes.
           if [ "${{ github.event_name }}" = "pull_request" ]; then push=false; else push=true; fi
           {
             echo "version=$v"
@@ -114,6 +113,8 @@ jobs:
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: ${{ env.CONTEXT }}
+          # The Dockerfile copies the repo's LICENSE, which is outside its own context.
+          build-contexts: repo=.
           push: ${{ needs.prepare.outputs.push == 'true' }}
           platforms: ${{ matrix.platform }}
           tags: ${{ env.REGISTRY }}/${{ needs.prepare.outputs.namespace }}/${{ env.IMAGE }}:${{ needs.prepare.outputs.version }}-${{ matrix.arch }}

@@ -1,12 +1,14 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"nudgebee/services/common"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/relay"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +41,27 @@ var dualModeProxyMapping = map[string]struct {
 	"prometheus": {ProxyType: "http-proxy", DbType: ""},
 	"loki":       {ProxyType: "http-proxy", DbType: ""},
 	"signoz":     {ProxyType: "http-proxy", DbType: ""},
+	// Forager-auth types (forager_seal.go): pushed only from the sealed
+	// forager_datasource value, never from their plaintext config.
+	"grafana_tempo":     {ProxyType: "http-proxy", DbType: ""},
+	"jaeger":            {ProxyType: "http-proxy", DbType: ""},
+	"es":                {ProxyType: "http-proxy", DbType: ""},
+	"splunk_enterprise": {ProxyType: "http-proxy", DbType: ""},
+	"openobserve":       {ProxyType: "http-proxy", DbType: ""},
+	"pinot":             {ProxyType: "http-proxy", DbType: ""},
+	"cubeapm":           {ProxyType: "http-proxy", DbType: ""},
+	"chronosphere":      {ProxyType: "http-proxy", DbType: ""},
+	"loggly":            {ProxyType: "http-proxy", DbType: ""},
+	"solarwinds":        {ProxyType: "http-proxy", DbType: ""},
+	"datadog":           {ProxyType: "http-proxy", DbType: ""},
+	"newrelic":          {ProxyType: "http-proxy", DbType: ""},
+	"dynatrace":         {ProxyType: "http-proxy", DbType: ""},
+	// Splunk Observability Cloud: the api.<realm> host only.
+	"splunk_observability_platform": {ProxyType: "http-proxy", DbType: ""},
+	// The login-flow hybrid: the datasource holds no credentials; the server
+	// logs in and sends the short-lived token per request.
+	"observe":            {ProxyType: "http-proxy", DbType: ""},
+	"azure_app_insights": {ProxyType: "http-proxy", DbType: ""},
 }
 
 // singleInstanceDualModeTypes are dual-mode types that keep the one-per-account
@@ -48,9 +71,25 @@ var dualModeProxyMapping = map[string]struct {
 // per-row target, and two of them would make the user-row pick ambiguous. Only
 // vm_agent rows (IsProxyIntegration) are proxy integrations.
 var singleInstanceDualModeTypes = map[string]bool{
-	"prometheus": true,
-	"loki":       true,
-	"signoz":     true,
+	"prometheus":                    true,
+	"loki":                          true,
+	"signoz":                        true,
+	"grafana_tempo":                 true,
+	"jaeger":                        true,
+	"es":                            true,
+	"splunk_enterprise":             true,
+	"openobserve":                   true,
+	"pinot":                         true,
+	"cubeapm":                       true,
+	"chronosphere":                  true,
+	"loggly":                        true,
+	"solarwinds":                    true,
+	"datadog":                       true,
+	"newrelic":                      true,
+	"dynatrace":                     true,
+	"splunk_observability_platform": true,
+	"observe":                       true,
+	"azure_app_insights":            true,
 }
 
 // prometheusProxyAuthTypes maps the integration's auth_type values to the
@@ -250,6 +289,51 @@ func TriggerProxyConfigPush(accountID string) {
 	relay.PushProxyConfig(accountID, datasources)
 }
 
+// queryProxyDatasourcesFn is queryProxyDatasources, swappable in tests.
+var queryProxyDatasourcesFn = queryProxyDatasources
+
+// pushProxyConfigSyncFn is relay.PushProxyConfigSync, swappable in tests.
+var pushProxyConfigSyncFn = relay.PushProxyConfigSync
+
+// pushAndConfirm pushes each account's datasource list and waits for its
+// forager's ack. It returns an error naming the forager's reason when the
+// forager did not apply integrationID. The integration is saved by then; the
+// error tells the user it is not serving, and the next save or reconnect
+// pushes it again.
+func pushAndConfirm(integrationID string, accountIDs []string) error {
+	var problems []string
+	for _, acc := range accountIDs {
+		datasources, err := queryProxyDatasourcesFn(acc)
+		if err != nil {
+			return fmt.Errorf("integrations: read proxy datasources of account %s: %w", acc, err)
+		}
+		if !slices.ContainsFunc(datasources, func(d relay.ProxyDatasourceConfig) bool { return d.ID == integrationID }) {
+			// Left out of the push (the builders log why): the proxy agent
+			// would never hear of it, so the save must not read as applied.
+			problems = append(problems, fmt.Sprintf("account %s: it was not sent to the proxy agent (its credentials are not sealed or stored for this account yet)", acc))
+			continue
+		}
+		failed, queued, err := pushProxyConfigSyncFn(acc, datasources)
+		switch {
+		case err != nil:
+			problems = append(problems, fmt.Sprintf("account %s: the push to the proxy agent failed: %v", acc, err))
+		case queued:
+			slog.Info("integrations: proxy agent offline; the datasource is applied on reconnect",
+				"integration_id", integrationID, "account_id", acc)
+		default:
+			for _, f := range failed {
+				if f.ID == integrationID {
+					problems = append(problems, fmt.Sprintf("account %s: the proxy agent did not apply it (%s): %s", acc, f.ErrorCode, f.Error))
+				}
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("integration saved, but it is not serving: %s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
 // BuildSingleDatasourceConfig constructs a ProxyDatasourceConfig from integration
 // config values, without querying the database. Used for pre-save connectivity testing.
 // Values must already be decrypted (caller is responsible for decryption).
@@ -269,7 +353,8 @@ func BuildSingleDatasourceConfig(integrationType string, configValues []Integrat
 		case "username", "password", "bearer_token", "custom_header_name", "custom_header_value",
 			"private_key", "passphrase", "sasl_username", "sasl_password":
 			credentials[v.Name] = v.Value
-		case "account_id", "integration_config_name", "connection_mode", "k8s_secret", "vm_agent_config_id":
+		case "account_id", "integration_config_name", "connection_mode", "k8s_secret", "vm_agent_config_id",
+			ForagerDatasourceConfigName:
 			// Skip meta fields
 		default:
 			configMap[v.Name] = coerceConfigValue(v.Name, v.Value)
@@ -307,6 +392,102 @@ func BuildSingleDatasourceConfig(integrationType string, configValues []Integrat
 		CredentialSource: credentialSource,
 		CredentialRef:    credentialRef,
 	}, nil
+}
+
+// BuildTestDatasourceConfig is the datasource the pre-save connection test
+// sends to accountID's forager. For a forager-auth type the credentials are
+// sealed to that forager for datasource id "" — the id a test datasource has
+// on the forager — so the test never carries them in the clear; it fails
+// with a ForagerNotReadyError when the account has no forager that can take
+// them. Other types are built as BuildSingleDatasourceConfig builds them.
+// Values must already be decrypted.
+func BuildTestDatasourceConfig(integrationType, accountID string, configValues []IntegrationConfigValue) (relay.ProxyDatasourceConfig, error) {
+	entry, ok := foragerAuthTypes[strings.ToLower(integrationType)]
+	if !ok {
+		return BuildSingleDatasourceConfig(integrationType, configValues)
+	}
+	config, creds, err := buildForagerConfig(integrationType, entry, configValueMap(configValues))
+	if err != nil {
+		return relay.ProxyDatasourceConfig{}, err
+	}
+	agent, err := foragerForAccount(accountID)
+	if err != nil {
+		return relay.ProxyDatasourceConfig{}, err
+	}
+	if !foragerSealingEnabled() {
+		return relay.ProxyDatasourceConfig{
+			Type: integrationType, ProxyType: "http-proxy", Config: config,
+			CredentialSource: "cloud_push", Credentials: creds,
+		}, nil
+	}
+	blob, keyID, err := sealForForager(agent.EncPublicKey, "", foragerHost(config), creds)
+	if err != nil {
+		return relay.ProxyDatasourceConfig{}, err
+	}
+	return relay.ProxyDatasourceConfig{
+		Type:             integrationType,
+		ProxyType:        "http-proxy",
+		Config:           config,
+		CredentialSource: "cloud_push",
+		CredentialsEnc:   blob,
+		EncKeyID:         keyID,
+	}, nil
+}
+
+// foragerAuthDatasource is the pushed datasource of a forager-auth
+// integration for accountID, built only from its sealed forager_datasource
+// value. ok is false when the integration has no value, it does not parse,
+// or it holds nothing sealed for this account — the datasource is then left
+// out of the push rather than built from plaintext.
+func foragerAuthDatasource(integrationID, integrationType, integrationName, accountID, raw string) (relay.ProxyDatasourceConfig, bool) {
+	if raw == "" {
+		slog.Warn("integrations: forager-auth integration has no sealed datasource; not pushed",
+			"integration_id", integrationID, "type", integrationType, "account_id", accountID)
+		return relay.ProxyDatasourceConfig{}, false
+	}
+	v, err := parseForagerDatasource(raw)
+	if err != nil {
+		slog.Error("integrations: unreadable sealed datasource; not pushed",
+			"integration_id", integrationID, "account_id", accountID, "error", err)
+		return relay.ProxyDatasourceConfig{}, false
+	}
+	ds := relay.ProxyDatasourceConfig{
+		ID: integrationID, Type: integrationType, ProxyType: "http-proxy", Name: integrationName,
+		Config: v.Config, CredentialSource: "cloud_push",
+	}
+	sealed, ok := v.Accounts[accountID]
+	if !ok || sealed.Blob == "" {
+		if v.Creds == "" {
+			if _, auth := v.Config["auth_type"]; !auth {
+				// A datasource the forager adds no auth to (Tempo with
+				// auth "none", Jaeger without a token) has no credentials
+				// to seal or store; it is pushed as it is.
+				return ds, true
+			}
+			slog.Warn("integrations: nothing sealed or stored for this account yet; not pushed",
+				"integration_id", integrationID, "account_id", accountID)
+			return relay.ProxyDatasourceConfig{}, false
+		}
+		// Sealing off (v1): the credentials go over TLS, as for Prometheus.
+		creds, err := openAtRestCreds(v)
+		if err != nil {
+			slog.Error("integrations: forager credentials unreadable; not pushed",
+				"integration_id", integrationID, "account_id", accountID, "error", err)
+			return relay.ProxyDatasourceConfig{}, false
+		}
+		ds.Credentials = creds
+		return ds, true
+	}
+	return relay.ProxyDatasourceConfig{
+		ID:               integrationID,
+		Type:             integrationType,
+		ProxyType:        "http-proxy",
+		Name:             integrationName,
+		Config:           v.Config,
+		CredentialSource: "cloud_push",
+		CredentialsEnc:   sealed.Blob,
+		EncKeyID:         sealed.KeyID,
+	}, true
 }
 
 // queryProxyDatasources retrieves all proxy integration configs for an account,
@@ -357,7 +538,9 @@ func queryProxyDatasources(accountID string) ([]relay.ProxyDatasourceConfig, err
 		AND (
 			i.type IN (%s)
 			OR (
-				i.type IN (%s)
+				-- lower(): types are keyed lower-case here, but some are stored
+				-- otherwise (Elasticsearch is "ES").
+				lower(i.type) IN (%s)
 				AND EXISTS (
 					SELECT 1 FROM integration_config_values icv
 					WHERE icv.integration_id = i.id
@@ -414,7 +597,7 @@ func queryProxyDatasources(accountID string) ([]relay.ProxyDatasourceConfig, err
 		// Query config values for this integration
 		configMap := map[string]any{}
 		credentials := map[string]string{}
-		var proxyType, credentialSource, credentialRef string
+		var proxyType, credentialSource, credentialRef, foragerDS string
 
 		if err := func() error {
 			configRows, err := dbms.Db.Queryx(`
@@ -443,6 +626,7 @@ func queryProxyDatasources(accountID string) ([]relay.ProxyDatasourceConfig, err
 				if isEncrypted && value != "" {
 					decrypted, err := common.Decrypt(value)
 					if err != nil {
+						common.MetricsDecryptFailed(context.Background(), "integration_config_values")
 						slog.Error("integrations: failed to decrypt config value",
 							"integration_id", integrationID, "name", name, "error", err)
 						continue
@@ -458,6 +642,8 @@ func queryProxyDatasources(accountID string) ([]relay.ProxyDatasourceConfig, err
 					credentialSource = value
 				case "secret_ref":
 					credentialRef = value
+				case ForagerDatasourceConfigName:
+					foragerDS = value
 				case "username", "password", "bearer_token", "custom_header_name", "custom_header_value",
 					"private_key", "passphrase", "sasl_username", "sasl_password":
 					credentials[name] = value
@@ -473,6 +659,15 @@ func queryProxyDatasources(accountID string) ([]relay.ProxyDatasourceConfig, err
 			return nil
 		}(); err != nil {
 			slog.Error("integrations: failed to query config values", "integration_id", integrationID, "error", err)
+			continue
+		}
+
+		// A forager-auth integration is pushed only from its sealed value, so
+		// its plaintext credentials never leave this process.
+		if IsForagerAuthType(integrationType) || foragerDS != "" {
+			if ds, ok := foragerAuthDatasource(integrationID, integrationType, integrationName, accountID, foragerDS); ok {
+				datasources = append(datasources, ds)
+			}
 			continue
 		}
 

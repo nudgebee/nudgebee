@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"nudgebee/llm/common"
 	"nudgebee/llm/events"
 	"nudgebee/llm/security"
 	"nudgebee/llm/services_server"
@@ -609,6 +610,7 @@ func firingWords(h firingHistory) string {
 		if h.clock.weekdays {
 			on, days = " on weekdays", "weekdays"
 		}
+		// nosemgrep: nb-time-utc-suffix -- a recurring time of day, not one instant: it has no date to localize
 		s := fmt.Sprintf("It fires around %s UTC%s (on %d of the last %d %s, %d firings in 30 days in all); next around %s.",
 			h.clock.usual.Format("15:04"), on, h.clock.days, h.clock.of, days, h.count, firingWhen(h.next))
 		if h.overdue {
@@ -784,8 +786,9 @@ func joinOutlookLines(lines ...string) string {
 // outlookLineRe matches an outlook line the agent or an earlier run wrote.
 var outlookLineRe = regexp.MustCompile(`(?m)^[ \t]*[-*][ \t]+\*\*(Getting worse|Will it happen again):\*\*.*\n?`)
 
-// outlookAsOfRe reads the time an outlook line was computed for.
-var outlookAsOfRe = regexp.MustCompile(`\*\*Will it happen again:\*\*.*\(as of (\w+ \d+ \d\d:\d\d) UTC\)`)
+// outlookAsOfRe reads the time an outlook line was computed for: "(as of Nov 18, 2026 06:14:00 UTC)" (group 1), or
+// "(as of Nov 18 06:14 UTC)" (group 2) in a report stored before #44561.
+var outlookAsOfRe = regexp.MustCompile(`\*\*Will it happen again:\*\*.*\(as of (?:(\w+ \d\d, \d{4} \d\d:\d\d:\d\d UTC)|(\w+ \d+ \d\d:\d\d) UTC)\)`)
 
 // outlookLineCurrent reports whether report already has an outlook line
 // computed at or after the firing that started at startsAt: then a re-poll, or
@@ -800,12 +803,16 @@ func outlookLineCurrent(report string, startsAt *time.Time) bool {
 		return true
 	}
 	start := startsAt.UTC()
-	asOf, err := time.Parse("2006 Jan 2 15:04", fmt.Sprintf("%d %s", start.Year(), m[1]))
+	if m[1] != "" {
+		asOf, err := time.Parse(common.PresentationTimeLayout, m[1])
+		return err == nil && !asOf.Before(start.Truncate(time.Second))
+	}
+	asOf, err := time.Parse("2006 Jan 2 15:04", fmt.Sprintf("%d %s", start.Year(), m[2]))
 	if err != nil {
 		return false
 	}
-	// The line carries no year: put it in the year that keeps it nearest the
-	// firing, across a new year either way.
+	// A line stored before #44561 carries no year: put it in the year that keeps
+	// it nearest the firing, across a new year either way.
 	if d := asOf.Sub(start); d > 180*24*time.Hour {
 		asOf = asOf.AddDate(-1, 0, 0)
 	} else if d < -180*24*time.Hour {
@@ -913,7 +920,7 @@ func closedSpan(d time.Duration) string {
 }
 
 func firingWhen(t time.Time) string {
-	return t.UTC().Format("Jan 2 15:04 UTC")
+	return common.PresentationTime(t)
 }
 
 func fmtPct(v float64) string {

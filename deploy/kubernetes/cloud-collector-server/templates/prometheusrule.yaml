@@ -1,0 +1,67 @@
+{{- if and .Values.prometheusRule.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule") }}
+{{- $ns := printf "namespace=%q" .Release.Namespace }}
+# Alerts on requests for customer cloud credentials (#43751).
+#
+# nb_cloud_collector_access_total counts every credential and command request
+# by route, claimed caller, whether it named an automation run, and outcome.
+# The collector creates the cli_credentials / run="false" series at zero on
+# start, so the first request is visible to increase() and an absent series
+# means the metrics are not reaching Prometheus. A series that still first
+# appears with a non-zero value (a request before the first export) is caught
+# by the `unless max_over_time(... offset 15m)` term, as in relay-server.
+#
+# The caller and run are what the caller claims; the shared collector token is
+# all that authenticates it. The audit table row and the "cloud access" log
+# line carry the tenant, account and user for the alert's follow-up.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "cloud-collector-server.fullname" . }}-cloud-access
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cloud-collector-server.labels" . | nindent 4 }}
+    {{- with .Values.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: cloud-collector-cloud-access.rules
+      interval: 1m
+      rules:
+        # Credential requests that named no automation run in the last 15m, by
+        # caller and trigger. The `unless` term counts a series that first
+        # appears non-zero: increase() needs two samples to see it.
+        - record: nb:cloud_credentials_without_run:new15m
+          expr: sum by (caller, trigger) (increase(nb_cloud_collector_access_total{ {{- $ns -}},route="cli_credentials",run="false"}[15m]) > 0 or (nb_cloud_collector_access_total{ {{- $ns -}},route="cli_credentials",run="false"} > 0 unless max_over_time(nb_cloud_collector_access_total{ {{- $ns -}},route="cli_credentials",run="false"}[1h] offset 15m)))
+
+    - name: cloud-collector-cloud-access
+      interval: 1m
+      rules:
+        - alert: CloudCollectorAccessMetricsMissing
+          expr: absent(nb_cloud_collector_access_total{ {{- $ns -}},route="cli_credentials"})
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: Cloud collector access metrics are missing in {{ .Release.Namespace }}
+            description: No nb_cloud_collector_access_total series for 30m. CloudCredentialsWithoutRun cannot fire until the collector's OTLP metrics export is back.
+
+        - alert: CloudCredentialsWithoutRun
+          expr: sum by (caller) (nb:cloud_credentials_without_run:new15m{trigger="other"}) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: '{{ `Cloud credentials requested without an automation run by {{ $labels.caller }}` }}'
+            description: '{{ `{{ printf "%.0f" $value }} requests for customer cloud credentials in the last 15m named no automation run and were not a step run by hand. Only runbook-server script steps should ask for credentials, and they name their run or the task runner. Find the request in the audit table (event_type CLI_CREDENTIALS) or the collector logs ("cloud access", route=cli_credentials).` }}'
+
+        # A person running a script step by hand ("Run Task" tester, MCP tool
+        # path) gets credentials with no run. Expected, but the trigger is a
+        # claim like the run id, so it is still surfaced at low severity.
+        - alert: CloudCredentialsTaskRunner
+          expr: sum by (caller) (nb:cloud_credentials_without_run:new15m{trigger="task_runner"}) > 0
+          labels:
+            severity: info
+          annotations:
+            summary: '{{ `Cloud credentials requested for a hand-run task by {{ $labels.caller }}` }}'
+            description: '{{ `{{ printf "%.0f" $value }} requests for customer cloud credentials in the last 15m came from a task run by hand outside any automation run. Check the audit table (event_type CLI_CREDENTIALS, trigger task_runner) for who ran it on which account.` }}'
+{{- end }}

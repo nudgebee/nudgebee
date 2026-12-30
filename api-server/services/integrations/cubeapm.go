@@ -19,9 +19,29 @@ import (
 
 func init() {
 	core.RegisterIntegration(CubeAPM{})
+	// The query API only, at the base URL the queries are built against (the
+	// default port applied). The admin API is a second host the proxy agent
+	// does not reach, so alert rules are refused in vm_agent mode.
+	core.RegisterForagerAuthType(IntegrationCubeAPM, core.ForagerAuthEntry{
+		BaseURL:     cubeAPMForagerBaseURL,
+		BaseURLKeys: []string{"cubeapm_url"},
+		// The query port is unauthenticated by default; a token is optional.
+		AuthTypes: map[string]core.ForagerAuth{"": {Type: "bearer", TokenKey: "cubeapm_token", Optional: true}},
+		Probe:     &core.ForagerProbe{Path: "/api/metrics/api/v1/labels"},
+	})
 }
 
 const IntegrationCubeAPM = "cubeapm"
+
+// cubeAPMForagerBaseURL is the proxy agent's datasource base URL: the query
+// API base GetCubeAPMConfigs builds every query against.
+func cubeAPMForagerBaseURL(values map[string]string) (string, error) {
+	base := normalizeCubeAPMURL(values["cubeapm_url"], CubeAPMDefaultQueryPort)
+	if base == "" {
+		return "", fmt.Errorf("cubeapm_url is required")
+	}
+	return base, nil
+}
 
 // CubeAPM splits its HTTP surface across two ports on the same host: the query
 // APIs (logs, metrics, traces) answer on 3140, while alert-rule management lives
@@ -127,6 +147,7 @@ func (m CubeAPM) ConfigSchema() core.IntegrationSchema {
 				Default:     false,
 				Priority:    13,
 			},
+			ConnectionModeKey: connectionModeProperty("CubeAPM"),
 		},
 	}
 }
@@ -197,6 +218,11 @@ func (m CubeAPM) TestConnection(sc *security.RequestContext, config []core.Integ
 	url = normalizeCubeAPMURL(url, CubeAPMDefaultQueryPort)
 	if url == "" {
 		return fmt.Errorf("cubeapm_url is required")
+	}
+	if IsViaForager(config) {
+		// The proxy agent runs this check (the save path's agent-side test);
+		// this process must not dial CubeAPM.
+		return ErrForagerTransportMissing
 	}
 
 	form := neturl.Values{}
@@ -319,6 +345,10 @@ const cubeAPMAdminProbeTimeout = 5 * time.Second
 // is internal by default and an operator who has not exposed it has not made a
 // mistake.
 func (m CubeAPM) ConnectionNotes(sc *security.RequestContext, config []core.IntegrationConfigValue, accountId string) []string {
+	if IsViaForager(config) {
+		// The admin API is a second host; the proxy agent reaches only the query API.
+		return []string{"Alert-rule management is not available through the proxy agent yet."}
+	}
 	var queryURL, adminURL, adminToken string
 	for _, c := range config {
 		switch c.Name {
@@ -493,6 +523,26 @@ type CubeAPMConfig struct {
 	// telemetry carrying no explicit env. Metrics deliberately ignore it (see the
 	// schema description).
 	Env string
+
+	// ViaForager records connection_mode=vm_agent: the query API is reached
+	// through the account's proxy agent, which applies the token. Transport
+	// is that path; without one the config refuses to connect.
+	ViaForager bool
+	Transport  http.RoundTripper
+}
+
+// HTTPOptions are the client options every CubeAPM query request uses.
+func (c CubeAPMConfig) HTTPOptions() ([]common.HttpOption, error) {
+	return foragerHTTPOptions(c.ViaForager, c.Transport, false)
+}
+
+// RequestHeaders are the headers of a query API request. Through the proxy
+// agent no token is added: the agent applies its own.
+func (c CubeAPMConfig) RequestHeaders(contentType string) map[string]string {
+	if c.ViaForager {
+		return CubeAPMRequestHeaders("", contentType)
+	}
+	return CubeAPMRequestHeaders(c.Token, contentType)
 }
 
 // GetCubeAPMConfigs retrieves and decrypts CubeAPM configuration for an account.
@@ -548,6 +598,11 @@ func GetCubeAPMConfigs(sc *security.RequestContext, accountId string) (CubeAPMCo
 		cfg.AdminURL = deriveCubeAPMAdminURL(cfg.URL)
 	}
 
+	if cfg.ViaForager = IsViaForager(cubeIntegrations[0].Configs); cfg.ViaForager {
+		if cfg.Transport, err = ForagerTransportFor("cubeapm", cubeIntegrations[0].Id, cubeIntegrations[0].Configs, accountId, cfg.URL); err != nil {
+			return cfg, err
+		}
+	}
 	return cfg, nil
 }
 

@@ -58,6 +58,11 @@ func runAgentProbeUnredacted(accountID string, p agentProbe) error {
 		TimeoutSeconds: int(agentProbeTimeout.Seconds()),
 	})
 	if err != nil {
+		// The agent answered and the probe failed on its side: its envelope says why.
+		var agentErr *AgentError
+		if errors.As(err, &agentErr) {
+			return agentProbeReplyError(resp, p)
+		}
 		if err.Error() == errMsgAgentNotConnected {
 			return fmt.Errorf("the Nudgebee agent for this cluster is not connected, so its %s "+
 				"cannot be reached — check that the nudgebee-agent pods are running and can reach Nudgebee", p.datasource)

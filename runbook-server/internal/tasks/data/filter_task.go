@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"nudgebee/runbook/internal/tasks/types"
 
-	jsonata "github.com/xiatechs/jsonata-go"
+	jsonata "nudgebee/runbook/internal/jsonata"
 )
 
 // FilterTask implements the Task interface for filtering lists using JSONata.
@@ -68,13 +68,12 @@ func (t *FilterTask) Execute(taskCtx types.TaskContext, params map[string]any) (
 
 	var result any // Declare result here
 
-	jsonataResult, err := expr.Eval(data)
+	ctx, cancel := inlineScriptContext(taskCtx)
+	defer cancel()
+	// An undefined value (nothing matched) comes back as (nil, nil).
+	jsonataResult, err := expr.Eval(ctx, data)
 	if err != nil {
-		if err.Error() == "no results found" {
-			result = []any{}
-		} else {
-			return nil, fmt.Errorf("failed to evaluate filter expression: %w", err)
-		}
+		return nil, fmt.Errorf("failed to evaluate filter expression: %w", err)
 	} else {
 		// Ensure the result is always an array for consistency with filtering a list.
 		// JSONata can return a single item if only one matches.

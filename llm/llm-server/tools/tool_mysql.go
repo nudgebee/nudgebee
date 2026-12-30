@@ -84,38 +84,13 @@ func (m MySQLExecuteTool) Call(nbRequestContext core.NbToolContext, input core.N
 	if nbRequestContext.ToolConfig.Name == "" {
 		return core.NBToolResponse{}, fmt.Errorf("no tool configs found for - %s, please configure", m.Name())
 	}
-	query := input.Command
-	database := ""
-	if input.Arguments != nil && input.Arguments["database"] != nil {
-		database = input.Arguments["database"].(string)
+	query, database, err := extractSqlCallArgs(input)
+	if err != nil {
+		nbRequestContext.Ctx.GetLogger().Error("mysql: unable to parse mysql query", "error", err.Error(), "query", input.Command)
+		return core.NBToolResponse{}, fmt.Errorf("unable to parse mysql query")
 	}
 
-	//json
-	if strings.HasPrefix(query, "{") {
-		jsonCommand := map[string]any{}
-		err := common.UnmarshalJson([]byte(query), &jsonCommand)
-		if err != nil {
-			nbRequestContext.Ctx.GetLogger().Error("postgres: unable to parse postgres query", "error", err.Error, "query", query)
-			return core.NBToolResponse{}, fmt.Errorf("unable to parse postgres query")
-		}
-		if command, ok := jsonCommand["command"]; ok {
-			if command1, ok := command.(string); ok {
-				query = command1
-			}
-		} else if command, ok := jsonCommand["query"]; ok {
-			if command1, ok := command.(string); ok {
-				query = command1
-			}
-		}
-		if database1, ok := jsonCommand["database"]; ok {
-			if database1, ok := database1.(string); ok {
-				database = database1
-			}
-		}
-
-	}
-
-	err := sqlValidateReadOnly(query, "")
+	err = sqlValidateReadOnly(query, "")
 	if err != nil {
 		return core.NBToolResponse{}, err
 	}
@@ -139,7 +114,7 @@ func (m MySQLExecuteTool) Call(nbRequestContext core.NbToolContext, input core.N
 		// mysql CLI uses --help for flags but its interactive help is \h;
 		// the model rarely runs the CLI directly, so lean on the SQL side.
 		return core.NBToolResponse{
-			Data:   cliRecoveryEnvelope(response, "", "mysql", `mysql --help (or \h in interactive mode for SQL syntax)`),
+			Data:   wrapDbError(response, m.Name()),
 			Status: core.NBToolResponseStatusError,
 		}, err
 	}

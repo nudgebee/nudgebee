@@ -63,10 +63,10 @@ func TestSqlExecuteQueryCannotEscapeReadOnly(t *testing.T) {
 		return n
 	}
 
-	data, _, err := sqlExecuteQuery(ctx, "select id from events order by id", account, "events", "", 0)
+	data, _, err := sqlExecuteQuery(ctx, "select id from events order by id", account, "events", "", "", 0)
 	require.NoError(t, err, "a plain select still runs")
 	assert.Len(t, data, 2)
-	data, _, err = sqlExecuteQuery(ctx, "select id from events limit 1;", account, "events", "", 0)
+	data, _, err = sqlExecuteQuery(ctx, "select id from events limit 1;", account, "events", "", "", 0)
 	require.NoError(t, err, "a trailing semicolon is still one statement")
 	assert.Len(t, data, 1)
 
@@ -76,12 +76,12 @@ func TestSqlExecuteQueryCannotEscapeReadOnly(t *testing.T) {
 		"select * from events; commit; delete from events",
 		"select * from events limit 1; commit; drop table events",
 	} {
-		_, _, err := sqlExecuteQuery(ctx, q, account, "events", "", 0)
+		_, _, err := sqlExecuteQuery(ctx, q, account, "events", "", "", 0)
 		assert.Error(t, err, q)
 		assert.Equal(t, 2, count(), "rows must survive %q", q)
 	}
 
-	_, _, err = sqlExecuteQuery(ctx, "with d as (delete from events returning *) select * from events", account, "events", "", 0)
+	_, _, err = sqlExecuteQuery(ctx, "with d as (delete from events returning *) select * from events", account, "events", "", "", 0)
 	assert.Error(t, err, "DML in a CTE is still refused by the read-only transaction")
 	assert.Equal(t, 2, count())
 }
@@ -155,7 +155,7 @@ func TestMetastoreSQLToolsScopedRole_DB(t *testing.T) {
 	// Every tool view runs as the role: each column and table it reads exists
 	// in nb_llm_tools.
 	for _, tc := range scopedToolViewCases(a) {
-		_, _, err := sqlExecuteQuery(ctx, tc.query, a, tc.table, tc.view, 0)
+		_, _, err := sqlExecuteQuery(ctx, tc.query, a, tc.table, tc.view, tc.projection, 0)
 		assert.NoError(t, err, tc.name)
 	}
 
@@ -163,7 +163,7 @@ func TestMetastoreSQLToolsScopedRole_DB(t *testing.T) {
 
 	// With no account filter in the SQL at all, the database still returns
 	// only account a's rows.
-	data, _, err := sqlExecuteQuery(ctx, "SELECT name FROM anomaly", a, "anomaly", "", 0)
+	data, _, err := sqlExecuteQuery(ctx, "SELECT name FROM anomaly", a, "anomaly", "", "", 0)
 	require.NoError(t, err)
 	if assert.Len(t, data, 1) {
 		assert.Equal(t, "anomaly-of-"+a, data[0]["name"])
@@ -197,20 +197,20 @@ func TestMetastoreSQLToolsScopedRole_DB(t *testing.T) {
 	assert.Equal(t, []string{a}, accounts, "the scoped views hold account a only")
 }
 
-type scopedToolViewCase struct{ name, query, table, view, probeColumn string }
+type scopedToolViewCase struct{ name, query, table, view, projection, probeColumn string }
 
 // scopedToolViewCases is every view a metastore SQL tool binds, as the tool binds it.
 func scopedToolViewCases(a string) []scopedToolViewCase {
 	return []scopedToolViewCase{
-		{"events_execute", "SELECT * FROM events", "events", resolveEventsViewPlaceholders(eventsViewWithRanking, a, false), "id"},
-		{"events by id", "SELECT * FROM events", "events", byIDView(a, "SELECT * FROM events WHERE id = '"+uuid.NewString()+"'"), "id"},
-		{"list_events", "SELECT id, title, event_count, evidences FROM events ORDER BY starts_at DESC", "events", buildListEventsView(a, []string{"starts_at >= now() - interval '1 day'"}, 10), "id"},
-		{"aggregate_events", "SELECT priority, count(*) AS count FROM events GROUP BY priority", "events", resolveEventsViewPlaceholders(eventsViewWithId, a, true), "id"},
-		{"anomaly_execute", "SELECT * FROM anomaly", "anomaly", strings.NewReplacer("__ACCOUNT_ID__", a, "__DATE_FILTER__", "2000-01-01").Replace(anomalyView), "id"},
-		{"recommendation_execute", "SELECT * FROM recommendation_view", "recommendation_view", recommendationViewFor(a), "id"},
-		{"recommendation_resolution_execute", "SELECT * FROM recommendation_resolution_view", "recommendation_resolution_view", recommendationResolutionView, "id"},
-		{"security_execute", "SELECT * FROM security_view", "security_view", SecurityView, "id"},
-		{"security_execute cis", "SELECT * FROM security_view", "security_view", cisScanView, "status"},
+		{"events_execute", "SELECT * FROM events", "events", resolveEventsViewPlaceholders(eventsViewWithRanking, a, false), "", "id"},
+		{"events by id", "SELECT * FROM events", "events", byIDView(a, "SELECT * FROM events WHERE id = '"+uuid.NewString()+"'"), "", "id"},
+		{"list_events", "SELECT id, title, event_count, evidences FROM events ORDER BY starts_at DESC", "events", buildListEventsView(a, []string{"starts_at >= now() - interval '1 day'"}, 10), "", "id"},
+		{"aggregate_events", "SELECT priority, count(*) AS count FROM events GROUP BY priority", "events", resolveEventsViewPlaceholders(eventsViewWithId, a, true), "", "id"},
+		{"anomaly_execute", "SELECT * FROM anomaly", "anomaly", strings.NewReplacer("__ACCOUNT_ID__", a, "__DATE_FILTER__", "2000-01-01").Replace(anomalyView), "", "id"},
+		{"recommendation_execute", "SELECT * FROM recommendation_view", "recommendation_view", recommendationViewFor(a), "", "id"},
+		{"recommendation_resolution_execute", "SELECT * FROM recommendation_resolution_view", "recommendation_resolution_view", recommendationResolutionView, "", "id"},
+		{"security_execute", "SELECT * FROM security_view", "security_view", SecurityView, securityViewProjection, "id"},
+		{"security_execute cis", "SELECT * FROM security_view", "security_view", cisScanView, "", "status"},
 	}
 }
 
@@ -229,7 +229,7 @@ func assertModelFilterStaysAboveFence(t *testing.T, db *sqlx.DB, account string)
 		query := fmt.Sprintf("SELECT * FROM %s WHERE %s::text <> '%s'", tc.table, tc.probeColumn, fenceProbeMarker)
 		for _, fenced := range []bool{true, false} {
 			config.Config.LlmServerAgentSqlScopedRole = fenced
-			bound, source, err := sqlBindTable(query, account, tc.table, tc.view)
+			bound, source, err := sqlBindTable(query, account, tc.table, tc.view, tc.projection)
 			config.Config.LlmServerAgentSqlScopedRole = true
 			require.NoError(t, err, tc.name)
 
@@ -251,7 +251,12 @@ func assertModelFilterStaysAboveFence(t *testing.T, db *sqlx.DB, account string)
 			require.NotEmpty(t, nodes, "%s (fenced=%v): the probe filter is missing from the plan", tc.name, fenced)
 			atFence := true
 			for _, n := range nodes {
-				if n["Node Type"] != "Subquery Scan" || n["Alias"] != tc.table {
+				// A projection sits on the fence, so the fenced scan carries its alias.
+				alias := tc.table
+				if tc.projection != "" {
+					alias = "tool_row"
+				}
+				if n["Node Type"] != "Subquery Scan" || n["Alias"] != alias {
 					atFence = false
 				}
 			}

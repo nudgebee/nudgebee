@@ -26,6 +26,7 @@ func TestLLMEnvKeysAreRegisteredWithViper(t *testing.T) {
 
 	for _, key := range []string{
 		"llm_disable_thinking",
+		"llm_bedrock_converse_enabled",
 		"rabbit_mq_memory_maintenance_queue",
 		"llm_memory_maintenance_concurrency",
 		"llm_auth_type",
@@ -42,15 +43,21 @@ func TestLLMEnvKeysAreRegisteredWithViper(t *testing.T) {
 		"llm_server_history_scrub_mode",
 
 		"llm_server_cli_pipeline_status_enabled",
+		"llm_server_workspace_read_only_token",
 		"llm_server_remediation_followup_max_runs",
 		"llm_server_watch_max_origin_per_tenant",
 		"llm_server_watch_max_origin_duration_sec",
 		"llm_server_relay_max_output_bytes",
+		"llm_server_cloud_collector_request_timeout_seconds",
 		"llm_kb_rerank_max_kept",
 		"llm_server_fetch_logs_count_mode_enabled",
 		"llm_server_agent_sql_scoped_role",
 		"llm_server_alert_playbook_excluded_keys",
-		"llm_server_alert_playbook_excluded_namespaces",
+		"llm_server_work_queue_sources",
+		"llm_server_work_queue_background_reserve_slots",
+		"llm_server_work_queue_investigation_deadline_minutes",
+		"llm_server_work_queue_poll_seconds",
+		"llm_server_work_queue_tenant_overrides",
 	} {
 		assert.True(t, known[key],
 			"%s has no viper.SetDefault, so its environment variable will never reach Config", key)
@@ -66,12 +73,9 @@ var unregisteredKeys = map[string]bool{
 	"otel_exporter_otlp_traces_endpoint":               true,
 	"otel_metrics_exporter":                            true,
 	"otel_exporter_otlp_metrics_endpoint":              true,
-	"otel_logs_exporter":                               true,
 	"llm_server_log_provider_override":                 true,
 	"llm_model_lite_name":                              true,
 	"llm_server_fetch_logs_wall_clock_timeout_seconds": true,
-	"llm_server_image_max_per_message":                 true,
-	"llm_server_image_max_size_mb":                     true,
 	"llm_server_security_mode":                         true,
 	"llm_server_skill_selection_top_k":                 true,
 	"llm_server_scratchpad_summary_max_len":            true,

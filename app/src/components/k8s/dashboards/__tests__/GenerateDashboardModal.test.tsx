@@ -14,6 +14,7 @@ jest.mock('@api1/dashboards', () => ({
   __esModule: true,
   default: { generateDashboard: jest.fn(), saveDashboard: jest.fn() },
   KUBERNETES_ACCOUNT_KIND: 'kubernetes',
+  isCommandDatasource: (d: string) => ['redis', 'rabbitmq', 'postgresql', 'kubectl'].includes(d),
 }));
 jest.mock('@api1/observability', () => ({ __esModule: true, default: { metricsQuery: jest.fn() } }));
 jest.mock('@hooks/useTenantBranding', () => ({ useTenantBranding: () => ({ assistantName: 'Nubi', baseTitle: 'Brand' }) }));
@@ -263,6 +264,41 @@ describe('GenerateDashboardModal', () => {
     expect(draft.definition.variables).toEqual(variables);
     expect(draft.definition.panels[0].targets[0].expr).toBe('sum(mem{namespace=~"$namespace"})');
     expect(draft.definition.panels[0].options).toEqual({ thresholds });
+  });
+
+  it('says in the preview which dropdown it removes when its only panel failed, and opens without it', async () => {
+    const namespace = { name: 'namespace', type: 'query', query: 'kube_pod_info{__CLUSTER__}', label_key: 'namespace' };
+    const phase = { name: 'phase', type: 'custom', values: ['Running', 'Pending'] };
+    finishedConversation = completed(
+      JSON.stringify({
+        title: 'Workloads',
+        definition: {
+          variables: [namespace, phase],
+          panels: [
+            { ...DRAFT.definition.panels[0], targets: [{ ref_id: 'A', expr: 'sum(up{namespace=~"$namespace"})' }] },
+            {
+              ...DRAFT.definition.panels[2],
+              title: 'Pods by phase',
+              targets: [{ ref_id: 'A', expr: 'bad(kube_pod_status_phase{phase=~"$phase"})' }],
+            },
+          ],
+        },
+      })
+    );
+    metricsQuery.mockImplementation(async ({ queries }: { queries: Record<string, string> }) =>
+      queries.A.startsWith('bad(')
+        ? { data: { data: { metrics_list: { results: [{ query_key: 'A', error: 'unknown function bad' }] } } } }
+        : { data: { data: { metrics_list: { results: [{ query_key: 'A', payload: [{ value: 1 }] }] } } } }
+    );
+    const onDraft = renderModal();
+    describeDashboard('workloads');
+    fireEvent.click(screen.getByTestId('generate-dashboard-submit-btn'));
+
+    await waitFor(() => expect(screen.getByTestId('generate-dashboard-open-btn')).toBeEnabled());
+    expect(screen.getByTestId('generate-dashboard-warnings')).toHaveTextContent('Removed the $phase dropdown: no panel left in the draft uses it.');
+    fireEvent.click(screen.getByTestId('generate-dashboard-open-btn'));
+
+    expect(onDraft.mock.calls[0][0].definition.variables).toEqual([namespace]);
   });
 
   it('sends the preview back to Generate when the account changes', async () => {

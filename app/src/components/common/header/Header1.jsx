@@ -121,6 +121,26 @@ const Header1 = ({ showBorder = false }) => {
   const { assistantName, baseTitle, nubiIconUrl } = useTenantBranding();
   const { selectedCluster, allCluster } = useData();
   const selectedClusterRef = useRef(selectedCluster);
+  // The header is sticky at the top of the scroll, so anything else that wants to stick
+  // has to start below it -- and its height is not a constant (the search row reflows,
+  // and a tenant's branding can change the logo's size). Publish the measured height as
+  // --app-header-height for those callers; they fall back to 0px, which only means they
+  // stick flush with the top instead of under the header.
+  const stickyHeaderRef = useRef(null);
+  useEffect(() => {
+    const el = stickyHeaderRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') {
+      return undefined;
+    }
+    const publish = () => document.documentElement.style.setProperty('--app-header-height', `${Math.round(el.offsetHeight)}px`);
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      document.documentElement.style.removeProperty('--app-header-height');
+    };
+  }, []);
   selectedClusterRef.current = selectedCluster;
   const isAlertOpen = useRef(false);
 
@@ -810,6 +830,7 @@ const Header1 = ({ showBorder = false }) => {
 
       <Box
         id='app-sticky-header'
+        ref={stickyHeaderRef}
         sx={{
           zIndex: 20,
           boxShadow: `0px ${ds.space[0]} ${ds.space[5]} ${ds.space[0]} ${ds.gray.alpha[100]}`,

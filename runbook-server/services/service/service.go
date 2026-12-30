@@ -1291,6 +1291,10 @@ type AuthoredEvidence struct {
 	JsonData string   `json:"json_data,omitempty"`
 	Headers  []string `json:"headers,omitempty"`
 	Rows     string   `json:"rows,omitempty"`
+	// Group and Variant are optional: cards an automation writes with the same
+	// Group on one event are shown as one card with a switch between Variants.
+	Group   string `json:"group,omitempty"`
+	Variant string `json:"variant,omitempty"`
 }
 
 // AddAuthoredEventEvidence attaches one authored card to an existing event.

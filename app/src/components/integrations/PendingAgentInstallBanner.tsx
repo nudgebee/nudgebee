@@ -6,6 +6,8 @@ import { toast } from '@ui/Toast';
 import apiAccount from '@api1/account';
 import apiKubernetes1 from '@api1/kubernetes1';
 import { hasWriteAccess } from '@lib/auth';
+import { whenBrandingReady } from '@hooks/useTenantBranding';
+import { resolveInstallSources } from '@lib/agentInstallSources';
 import { buildK8sInstallCommand } from './k8sInstallCommand';
 import {
   AGENT_CONNECTED,
@@ -197,7 +199,10 @@ const PendingAgentInstallBanner = () => {
         toast.error('Could not renew the token. Try "Re-new Token" from the account menu in Integrations.');
         return;
       }
-      const command = buildK8sInstallCommand(token.access_key, token.access_secret);
+      // Read the chart once the server config has loaded, so a click before it
+      // arrives cannot copy the public default on a self-hosted install.
+      const { agentChart } = resolveInstallSources((await whenBrandingReady()) || {});
+      const command = buildK8sInstallCommand(token.access_key, token.access_secret, agentChart);
       try {
         await navigator.clipboard.writeText(command);
       } catch {

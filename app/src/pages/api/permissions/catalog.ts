@@ -1,7 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { authenticateRequest } from '@lib/rpcGateway';
 import { loadRpcRoutes } from '@lib/rpcRoutes';
-import { buildCatalog, withRunTimeGrants, type CatalogEntry, type PermissionClass } from '@lib/permissionCatalog';
+import { buildCatalog, withRunTimeGrants, type CatalogAction, type CatalogEntry, type PermissionClass } from '@lib/permissionCatalog';
 import { deriveSystemRoleGrants, DERIVED_SYSTEM_ROLE_KEYS, SYSTEM_ROLE_LABELS } from '@lib/systemRoleGrants';
 import { providerGrantCatalogEntries } from '@lib/integrationProviderGrants';
 
@@ -22,7 +22,11 @@ import { providerGrantCatalogEntries } from '@lib/integrationProviderGrants';
 // something an admin picks or inspects in the UI.
 const HIDDEN_SYSTEM_ROLE_KEYS = new Set<string>(['k8s_namespace_admin', 'k8s_namespace_admin_readonly']);
 
-type SystemRoleView = { systemKey: string; label: string; permissions: Array<{ module: string; class: PermissionClass }> };
+type SystemRoleView = {
+  systemKey: string;
+  label: string;
+  permissions: Array<{ module: string; class: PermissionClass; actions: CatalogAction[] }>;
+};
 type CatalogResponse = { catalog: CatalogEntry[]; systemRoles: SystemRoleView[] };
 
 let cache: CatalogResponse | null = null;
@@ -33,25 +37,26 @@ function getCatalog(): CatalogResponse {
   const actionNames = Object.keys(routes);
   // Adapt routes → ActionDef[] (each route's allowedRoles are the action's
   // permitted built-in roles), then derive each system role's grant set.
+  // Feed the yaml `comment:` through so each grant can be explained in the
+  // editor and the built-in-role viewer; buildCatalog/deriveSystemRoleGrants
+  // fall back to the action name where none exists. Integration grants and
+  // run-time classes are not derived from action names, so they are added
+  // here — and only here: the token catalog must not offer them.
+  const comments = Object.fromEntries(actionNames.map((name) => [name, routes[name].comment]));
   const actions = actionNames.map((name) => ({
     name,
+    comment: comments[name],
     permissions: [...routes[name].allowedRoles].map((role) => ({ role })),
   }));
   const rows = deriveSystemRoleGrants(actions);
-  const byKey = new Map<string, Array<{ module: string; class: PermissionClass }>>();
+  const byKey = new Map<string, Array<{ module: string; class: PermissionClass; actions: CatalogAction[] }>>();
   for (const k of DERIVED_SYSTEM_ROLE_KEYS) byKey.set(k, []);
-  for (const r of rows) byKey.get(r.systemKey)?.push({ module: r.module, class: r.class });
+  for (const r of rows) byKey.get(r.systemKey)?.push({ module: r.module, class: r.class, actions: r.actions });
   const systemRoles: SystemRoleView[] = DERIVED_SYSTEM_ROLE_KEYS.filter((k) => !HIDDEN_SYSTEM_ROLE_KEYS.has(k)).map((k) => ({
     systemKey: k,
     label: SYSTEM_ROLE_LABELS[k] ?? k,
     permissions: byKey.get(k) ?? [],
   }));
-  // Feed the yaml `comment:` through so each grant can be explained in the
-  // editor; buildCatalog falls back to the action name where none exists.
-  // Integration grants and run-time classes are not derived from action names,
-  // so they are added here — and only here: the token catalog must not offer
-  // them.
-  const comments = Object.fromEntries(actionNames.map((name) => [name, routes[name].comment]));
   cache = {
     catalog: [
       ...withRunTimeGrants(buildCatalog(actionNames.map((name) => ({ name, comment: comments[name] })))),

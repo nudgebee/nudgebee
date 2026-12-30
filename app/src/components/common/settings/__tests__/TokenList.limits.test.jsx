@@ -1,4 +1,10 @@
-import { limitsText } from '../TokenList';
+import { limitsText, USAGE_HEADER, usageText } from '../TokenList';
+
+it('labels spend with its UTC month window and shows 3 decimals like the gateway Keys view', () => {
+  expect(USAGE_HEADER).toBe('This month (UTC)');
+  expect(usageText({ cost_usd: 51.1456, requests: 12 })).toBe('$51.146 · 12 reqs');
+  expect(usageText(null)).toBe('—');
+});
 
 it('shows a cost limit in dollars and keeps the unit word for counts', () => {
   const limits = [

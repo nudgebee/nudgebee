@@ -157,17 +157,16 @@ func (m DatadogWebhook) MergeEventWebhooks(sc *security.RequestContext, previous
 	return new, nil
 }
 
-func getDatadogEvent(sc *security.RequestContext, apiKey, appKey, site, eventId string) (map[string]any, event.EventEvidence, error) {
-	url := fmt.Sprintf("https://%s/api/v1/events/%s", site, eventId)
+func getDatadogEvent(sc *security.RequestContext, dd DatadogConfig, eventId string) (map[string]any, event.EventEvidence, error) {
+	url := fmt.Sprintf("%s/api/v1/events/%s", dd.BaseURL(), eventId)
 
 	sc.GetLogger().Info("datadog_webhook.getDatadogEvent event url", "url", url)
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+	opts, err := dd.RequestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, event.EventEvidence{}, err
 	}
 
-	body, err := common.HttpGet(url, common.HttpWithHeaders(headers))
+	body, err := common.HttpGet(url, opts...)
 	if err != nil {
 		return nil, event.EventEvidence{}, fmt.Errorf("failed to make request to datadog events api: %w", err)
 	}
@@ -216,17 +215,16 @@ func getDatadogEvent(sc *security.RequestContext, apiKey, appKey, site, eventId 
 	return eventDetails, evidence, nil
 }
 
-func getDatadogIncidentDetails(sc *security.RequestContext, apiKey, appKey, site, incidentId string) (map[string]any, event.EventEvidence, error) {
-	url := fmt.Sprintf("https://%s/api/v2/incidents/%s", site, incidentId)
+func getDatadogIncidentDetails(sc *security.RequestContext, dd DatadogConfig, incidentId string) (map[string]any, event.EventEvidence, error) {
+	url := fmt.Sprintf("%s/api/v2/incidents/%s", dd.BaseURL(), incidentId)
 
 	sc.GetLogger().Info("datadog_webhook.getDatadogIncidentDetails incident url", "url", url)
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+	opts, err := dd.RequestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, event.EventEvidence{}, err
 	}
 
-	body, err := common.HttpGet(url, common.HttpWithHeaders(headers), common.HttpWithTimeout(60*time.Second))
+	body, err := common.HttpGet(url, append(opts, common.HttpWithTimeout(60*time.Second))...)
 	if err != nil {
 		return nil, event.EventEvidence{}, fmt.Errorf("failed to make request to datadog incidents api: %w", err)
 	}
@@ -273,17 +271,16 @@ func getDatadogIncidentDetails(sc *security.RequestContext, apiKey, appKey, site
 	return incidentDetails, evidence, nil
 }
 
-func getDatadogMonitorDetails(sc *security.RequestContext, apiKey, appKey, site, monitorId string) (map[string]any, event.EventEvidence, error) {
-	url := fmt.Sprintf("https://%s/api/v1/monitor/%s", site, monitorId)
+func getDatadogMonitorDetails(sc *security.RequestContext, dd DatadogConfig, monitorId string) (map[string]any, event.EventEvidence, error) {
+	url := fmt.Sprintf("%s/api/v1/monitor/%s", dd.BaseURL(), monitorId)
 
 	sc.GetLogger().Info("datadog_webhook.getDatadogMonitorDetails monitor url", "url", url)
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+	opts, err := dd.RequestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, event.EventEvidence{}, err
 	}
 
-	body, err := common.HttpGet(url, common.HttpWithHeaders(headers))
+	body, err := common.HttpGet(url, opts...)
 	if err != nil {
 		return nil, event.EventEvidence{}, fmt.Errorf("failed to make request to datadog monitors api: %w", err)
 	}
@@ -350,19 +347,18 @@ func getDatadogEventPayload(sc *security.RequestContext, eventPayload map[string
 	return eventPayload, evidence, nil
 }
 
-func getDatadogTraces(sc *security.RequestContext, apiKey, appKey, site string, tracesQueryParams DatadogQueryParams, datadogPayload DatadogPayload) (map[string]any, event.EventEvidence, error) {
+func getDatadogTraces(sc *security.RequestContext, dd DatadogConfig, tracesQueryParams DatadogQueryParams, datadogPayload DatadogPayload) (map[string]any, event.EventEvidence, error) {
 	url := fmt.Sprintf(
-		"https://%s/api/v2/spans/events?filter[query]=%s&filter[from]=%d&filter[to]=%d&page[limit]=%d",
-		site, tracesQueryParams.TraceQuery, tracesQueryParams.TraceFromTs, tracesQueryParams.TraceToTs, 1000,
+		"%s/api/v2/spans/events?filter[query]=%s&filter[from]=%d&filter[to]=%d&page[limit]=%d",
+		dd.BaseURL(), tracesQueryParams.TraceQuery, tracesQueryParams.TraceFromTs, tracesQueryParams.TraceToTs, 1000,
 	)
 
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+	opts, err := dd.RequestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, event.EventEvidence{}, err
 	}
 
-	body, err := common.HttpGet(url, common.HttpWithHeaders(headers))
+	body, err := common.HttpGet(url, opts...)
 	if err != nil {
 		return nil, event.EventEvidence{}, fmt.Errorf("failed to make request to datadog traces api: %w", err)
 	}
@@ -421,17 +417,16 @@ func getDatadogTraces(sc *security.RequestContext, apiKey, appKey, site string, 
 	return eventTraces, evidence, nil
 }
 
-func getDatadogMetrics(sc *security.RequestContext, apiKey, appKey, site string, logsQueryParams DatadogQueryParams) (OutputMetricQuery, event.EventEvidence, error) {
+func getDatadogMetrics(sc *security.RequestContext, dd DatadogConfig, logsQueryParams DatadogQueryParams) (OutputMetricQuery, event.EventEvidence, error) {
 	encodedQuery := url.QueryEscape(logsQueryParams.MetricsQuery)
-	url := fmt.Sprintf("https://%s/api/v1/query?from=%d&to=%d&query=%s", site, logsQueryParams.MetricsFromTs, logsQueryParams.MetricsToTs, encodedQuery)
+	url := fmt.Sprintf("%s/api/v1/query?from=%d&to=%d&query=%s", dd.BaseURL(), logsQueryParams.MetricsFromTs, logsQueryParams.MetricsToTs, encodedQuery)
 
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+	opts, err := dd.RequestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return OutputMetricQuery{}, event.EventEvidence{}, err
 	}
 
-	body, err := common.HttpGet(url, common.HttpWithHeaders(headers))
+	body, err := common.HttpGet(url, opts...)
 	if err != nil {
 		return OutputMetricQuery{}, event.EventEvidence{}, fmt.Errorf("datadog_webhook.getDatadogMetrics failed to make request to datadog metrics api for query %q: %w", logsQueryParams.MetricsQuery, err)
 	}
@@ -516,23 +511,25 @@ func datadogMapToOutputMetricWithKey(bodyBytes []byte, queryKey string) (OutputM
 	return OutputMetricQuery{Results: []QueryResult{qr}}, nil
 }
 
-func getDatadogErrorTrackingIssueDetails(sc *security.RequestContext, apiKey, appKey, site, issueId string) (map[string]any, event.EventEvidence, error) {
+func getDatadogErrorTrackingIssueDetails(sc *security.RequestContext, dd DatadogConfig, issueId string) (map[string]any, event.EventEvidence, error) {
+	base := dd.BaseURL()
 	sources := []struct {
 		apiType string
 		url     string
 		query   string
 	}{
-		{apiType: "logs", url: fmt.Sprintf("https://%s/api/v2/logs/events", site), query: fmt.Sprintf("issue.id:%s", issueId)},
-		{apiType: "traces", url: fmt.Sprintf("https://%s/api/v2/spans/events", site), query: fmt.Sprintf("@issue.id:%s", issueId)},
-		{apiType: "rum", url: fmt.Sprintf("https://%s/api/v2/rum/events", site), query: fmt.Sprintf("issue.id:%s", issueId)},
+		{apiType: "logs", url: fmt.Sprintf("%s/api/v2/logs/events", base), query: fmt.Sprintf("issue.id:%s", issueId)},
+		{apiType: "traces", url: fmt.Sprintf("%s/api/v2/spans/events", base), query: fmt.Sprintf("@issue.id:%s", issueId)},
+		{apiType: "rum", url: fmt.Sprintf("%s/api/v2/rum/events", base), query: fmt.Sprintf("issue.id:%s", issueId)},
 	}
 
+	opts, err := dd.RequestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, event.EventEvidence{}, err
+	}
+	// Full slice expression: each request's append copies rather than writing into opts.
+	opts = opts[:len(opts):len(opts)]
 	for _, s := range sources {
-		headers := map[string]string{
-			"Content-Type":       "application/json",
-			"DD-API-KEY":         apiKey,
-			"DD-APPLICATION-KEY": appKey,
-		}
 
 		requestBody := map[string]any{
 			"filter": map[string]string{
@@ -544,14 +541,13 @@ func getDatadogErrorTrackingIssueDetails(sc *security.RequestContext, apiKey, ap
 		}
 
 		var body *http.Response
-		var err error
 
 		if s.apiType == "traces" || s.apiType == "logs" {
 			query := map[string]string{"filter[query]": s.query}
 			query["filter[from]"] = fmt.Sprintf("%d", time.Now().UTC().UnixMilli()-24*60*60*1000)
-			body, err = common.HttpGet(s.url, common.HttpWithHeaders(headers), common.HttpWithQueryParams(query), common.HttpWithContext(sc.GetContext()))
+			body, err = common.HttpGet(s.url, append(opts, common.HttpWithQueryParams(query), common.HttpWithContext(sc.GetContext()))...)
 		} else {
-			body, err = common.HttpPost(s.url, common.HttpWithHeaders(headers), common.HttpWithJsonBody(requestBody))
+			body, err = common.HttpPost(s.url, append(opts, common.HttpWithJsonBody(requestBody))...)
 		}
 		if err != nil {
 			sc.GetLogger().Error("failed to make request to datadog api", "error", err, "api_type", s.apiType)
@@ -1197,7 +1193,7 @@ func parseMetricFromMonitorQuery(monitorQuery string) (string, error) {
 // backfill (see webhook_subject_mappings.go); the applicationNames argument is
 // ignored — the agent sources the running services itself, server-side and cached.
 func CallChatCompletionAPI(sc *security.RequestContext, accountId, title, applicationNames string) string {
-	return core.ResolveSubjectNameViaAgent(sc, accountId, title, "", "", map[string]string{})
+	return core.ResolveSubjectNameViaAgent(sc, accountId, "", title, "", "", map[string]string{})
 }
 
 func (m DatadogWebhook) ProcessEventWebook(sc *security.RequestContext, settings []core.IntegrationConfigValue, accountId, webhookPayloadString string) ([]core.EventIncomingWebhook, error) {
@@ -1312,7 +1308,7 @@ func (m DatadogWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 	if eventURL == "" && p.Event.EventURL != "" {
 		eventURL = p.Event.EventURL
 	}
-	apiKey, appKey, site, err := GetDatadogConfigs(sc, accountId)
+	dd, err := GetDatadogConfigs(sc, accountId)
 	if err != nil {
 		sc.GetLogger().Error("datadogwebhook: failed to get datadog configs", "error", err)
 	}
@@ -1325,18 +1321,18 @@ func (m DatadogWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 
 	// Get additional event details from Datadog Events API
 	eventDetails := make(map[string]any)
-	if apiKey != "" && p.Incident.IncidentPublicID == "" {
+	if dd.APIKey != "" && p.Incident.IncidentPublicID == "" {
 		const (
 			maxRetries = 3
 			retryDelay = 5 * time.Second
 		)
 		time.Sleep(retryDelay)
-		eventDetails1, evidence1, err := getDatadogEvent(sc, apiKey, appKey, site, p.ID)
+		eventDetails1, evidence1, err := getDatadogEvent(sc, dd, p.ID)
 		attempts := 1
 		for i := 1; i <= maxRetries && err != nil; i++ {
 			sc.GetLogger().Warn("Failed to get Datadog event details, retrying...", "attempt", i, "error", err)
 			time.Sleep(retryDelay)
-			eventDetails1, evidence1, err = getDatadogEvent(sc, apiKey, appKey, site, p.ID)
+			eventDetails1, evidence1, err = getDatadogEvent(sc, dd, p.ID)
 			attempts++
 		}
 		if err != nil {
@@ -1490,7 +1486,7 @@ func (m DatadogWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 
 	if p.Incident.IncidentUUID != "" {
 		labels["incident_uuid"] = p.Incident.IncidentUUID
-		incidentDetails, evidence5, err := getDatadogIncidentDetails(sc, apiKey, appKey, site, p.Incident.IncidentPublicID)
+		incidentDetails, evidence5, err := getDatadogIncidentDetails(sc, dd, p.Incident.IncidentPublicID)
 		if err != nil {
 			sc.GetLogger().Error("Failed to get Datadog incident details", "error", err)
 		} else {
@@ -1553,7 +1549,7 @@ func (m DatadogWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 					labels["monitor_id"] = matches[1]
 
 					// Fetch monitor details from Datadog API
-					monitorDetails, monitorEvidence, monitorErr := getDatadogMonitorDetails(sc, apiKey, appKey, site, matches[1])
+					monitorDetails, monitorEvidence, monitorErr := getDatadogMonitorDetails(sc, dd, matches[1])
 					if monitorErr != nil {
 						sc.GetLogger().Error("Failed to get Datadog monitor details", "monitorId", matches[1], "error", monitorErr)
 					} else {
@@ -1604,7 +1600,7 @@ func (m DatadogWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 
 	if issueId != "" {
 		sc.GetLogger().Info("fetching issue details from datadog", "issue_id", issueId)
-		data, errTrackingEvidence, err := getDatadogErrorTrackingIssueDetails(sc, apiKey, appKey, site, issueId)
+		data, errTrackingEvidence, err := getDatadogErrorTrackingIssueDetails(sc, dd, issueId)
 		if err != nil {
 			sc.GetLogger().Error("failed to get datadog error tracking issue details", "error", err, "issue_id", issueId)
 		} else {
@@ -1944,11 +1940,11 @@ func (m DatadogWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 		}
 	}
 
-	if apiKey != "" {
+	if dd.APIKey != "" {
 		for _, qp := range queryParams {
 			if qp.TraceQuery != "" {
 				sc.GetLogger().Info("datadog trace details", "queryParam", qp)
-				_, evidence2, err := getDatadogTraces(sc, apiKey, appKey, site, qp, p)
+				_, evidence2, err := getDatadogTraces(sc, dd, qp, p)
 				if err != nil {
 					sc.GetLogger().Error("failed to get datadog trace details", "error", err)
 				}
@@ -1958,7 +1954,7 @@ func (m DatadogWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 			}
 			if qp.MetricsQuery != "" {
 				sc.GetLogger().Info("datadog metric details", "queryParam", qp)
-				_, evidence4, err := getDatadogMetrics(sc, apiKey, appKey, site, qp)
+				_, evidence4, err := getDatadogMetrics(sc, dd, qp)
 				if err != nil {
 					sc.GetLogger().Error("failed to get datadog metrics data of actions", "error", err, "query", qp.MetricsQuery)
 				} else if evidence4.Type != "" {
@@ -2228,7 +2224,7 @@ func (m DatadogWebhook) ProcessEventWebook(sc *security.RequestContext, settings
 			// The webhook_subject_name_extractor agent owns the running-services and
 			// historical context (fetched + cached server-side), so we send only the
 			// alert and receive the matched service name.
-			serviceName := core.ResolveSubjectNameViaAgent(sc, accountId, cleanTitle, p.Body, "", labels)
+			serviceName := core.ResolveSubjectNameViaAgent(sc, accountId, findingId, cleanTitle, p.Body, "", labels)
 			sc.GetLogger().Info("LLM returned service name", "service_name", serviceName, "title", cleanTitle)
 			resolutionResult := "not_found"
 			if serviceName != "" {

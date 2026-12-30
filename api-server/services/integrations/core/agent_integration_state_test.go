@@ -39,7 +39,7 @@ func TestAgentIntegrationState(t *testing.T) {
 // heartbeat, so the marker is written and removed together with the status.
 func TestUpdateIntegrationConfigStatus_AgentRowMarker(t *testing.T) {
 	const integrationId = "0b9d2f6e-1111-4111-8111-000000000001"
-	matchLookup := `(?s)SELECT id, source\s+FROM integrations.*AND \(\$4 = '' OR source = \$4\)`
+	matchLookup := `(?s)SELECT id, source\s+FROM integrations.*AND lower\(source\) = lower\(\$4\)`
 	matchStatus := `UPDATE integrations set status = \$2`
 	matchEnableConflict := `(?s)SELECT ca\.account_name, i\.name.*AND i\.status = 'enabled'`
 

@@ -49,6 +49,8 @@ type waitingApproval struct {
 	FollowupMessageId string
 	Waiting           bool
 	ConfirmationKey   string
+	// Context is the follow-up message's request context, which names where the approval was asked (approvalOrigin).
+	Context string
 }
 
 // approvalOfAgent reads the follow-up agentId of accountId waits on: its conversation, that conversation's session
@@ -70,11 +72,12 @@ var approvalOfAgent = func(ctx context.Context, accountId, agentId string) (wait
 		FollowupMessageId string `db:"followup_message_id"`
 		Waiting           bool   `db:"waiting"`
 		Config            string `db:"config"`
+		Context           string `db:"context"`
 	}
 	err = dbManager.Db.GetContext(readCtx, &row, `SELECT a.conversation_id::text AS conversation_id, COALESCE(c.session_id, '') AS session_id,
 		       COALESCE(m.message_config, '') LIKE '%"followupType":"tool_confirmation"%' AS confirmation,
 		       COALESCE(m.id::text, '') AS followup_message_id, COALESCE(m.status::text, '') = 'WAITING' AS waiting,
-		       COALESCE(m.message_config, '') AS config
+		       COALESCE(m.message_config, '') AS config, COALESCE(m.message_context, '') AS context
 		  FROM llm_conversation_agent a
 		  JOIN llm_conversations c ON c.id = a.conversation_id
 		  LEFT JOIN llm_conversation_messages m ON m.id = a.followup_message_id AND m.message_type = 'followup'
@@ -90,7 +93,7 @@ var approvalOfAgent = func(ctx context.Context, accountId, agentId string) (wait
 	}
 	_ = json.Unmarshal([]byte(row.Config), &config)
 	return waitingApproval{Found: true, ConversationId: row.ConversationId, SessionId: row.SessionId, Confirmation: row.Confirmation,
-		FollowupMessageId: row.FollowupMessageId, Waiting: row.Waiting, ConfirmationKey: config.ConfirmationKey}, nil
+		FollowupMessageId: row.FollowupMessageId, Waiting: row.Waiting, ConfirmationKey: config.ConfirmationKey, Context: row.Context}, nil
 }
 
 // refuseReadOnlyAlertApproval answers 403 and reports true when request answers a tool confirmation in an alert's

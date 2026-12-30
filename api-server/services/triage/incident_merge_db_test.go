@@ -170,13 +170,61 @@ func TestIncidentMerge_UnknownCauseMergesNothing(t *testing.T) {
 func TestIncidentMerge_ClosedLongAgoIsOutOfReach(t *testing.T) {
 	m := newMergeCase(t)
 	stubIncidentChat(t, func(req llm.ConversationApiRequest) string {
-		_, err := m.db.Exec(`UPDATE incidents SET status = 'closed', closed_at = $2 WHERE id = $1`, m.b, time.Now().UTC().Add(-7*time.Hour))
+		_, err := m.db.Exec(`UPDATE incidents SET status = 'closed', closed_at = $2 WHERE id = $1`, m.b, time.Now().UTC().Add(-incidentClosedReach-time.Hour))
 		require.NoError(t, err)
 		return mergeAnswer("same_problem", "I")(req)
 	})
 	m.run(t, m.a)
 	assert.Equal(t, "closed", m.status(t, m.b))
 	assert.Equal(t, 2, m.members(t, m.a))
+}
+
+// An outage that pauses for most of a working day and comes back is still one incident.
+func TestIncidentMerge_ClosedTenHoursAgoIsInReach(t *testing.T) {
+	m := newMergeCase(t)
+	stubIncidentChat(t, func(req llm.ConversationApiRequest) string {
+		_, err := m.db.Exec(`UPDATE incidents SET status = 'closed', closed_at = $2 WHERE id = $1`, m.b, time.Now().UTC().Add(-10*time.Hour))
+		require.NoError(t, err)
+		return mergeAnswer("same_problem", "I")(req)
+	})
+	m.run(t, m.a)
+	assert.Equal(t, "merged", m.status(t, m.b))
+}
+
+// On a busy account the earlier incident of a paused outage is closed and quiet, so
+// ordering by activity alone would cut it; sharing an alert with this incident keeps it in.
+func TestIncidentCandidates_SharedAlertBeatsBusierIncidents(t *testing.T) {
+	m := newMergeCase(t)
+	m.close(t, m.b)
+	_, err := m.db.Exec(`UPDATE incidents SET closed_at = now() - interval '8 hours' WHERE id = $1`, m.b)
+	require.NoError(t, err)
+	_, err = m.db.Exec(`UPDATE incident_members SET last_seen_at = now() - interval '9 hours' WHERE incident_id = $1`, m.b)
+	require.NoError(t, err)
+	// b held the alert a now holds.
+	_, err = m.db.Exec(`
+		INSERT INTO incident_members (incident_id, cloud_account_id, member_key, alert_name, title, subject, is_chronic, is_open, first_seen_at, last_seen_at, last_started_at)
+		SELECT $1, cloud_account_id, member_key, alert_name, title, subject, false, false, now() - interval '10 hours', now() - interval '9 hours', now() - interval '10 hours'
+		FROM incident_members WHERE incident_id = $2 LIMIT 1`, m.b, m.a)
+	require.NoError(t, err)
+	for i := 0; i < incidentMergeMaxCandidates+1; i++ {
+		var id string
+		require.NoError(t, m.db.Get(&id, `INSERT INTO incidents (tenant, cloud_account_id, title, started_at) VALUES ($1, $2, 'busy', now()) RETURNING id`, m.tenant, m.account))
+		_, err := m.db.Exec(`
+			INSERT INTO incident_members (incident_id, cloud_account_id, member_key, alert_name, title, subject, is_chronic, first_seen_at, last_seen_at, last_started_at)
+			VALUES ($1, $2, $3, 'Busy', 'busy', 'busy', false, now(), now(), now())`, id, m.account, "busy|prod|w"+id)
+		require.NoError(t, err)
+	}
+
+	var c incidentClaim
+	require.NoError(t, m.db.Get(&c, `SELECT id, tenant, cloud_account_id, title, started_at FROM incidents WHERE id = $1`, m.a))
+	out, err := loadIncidentCandidates(context.Background(), m.db, c, nil)
+	require.NoError(t, err)
+	var ids []string
+	for _, i := range out.Incidents {
+		ids = append(ids, i.ID)
+	}
+	assert.Len(t, ids, incidentMergeMaxCandidates)
+	assert.Contains(t, ids, m.b)
 }
 
 func (m mergeCase) close(t *testing.T, id string) {

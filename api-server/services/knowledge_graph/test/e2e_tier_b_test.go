@@ -88,7 +88,7 @@ func TestE2E_TierB_ReadAPIs(t *testing.T) {
 }
 
 func tierBAssertCompleteGraph(t *testing.T, svc *core.Service, reqCtx *security.RequestContext, nodes []*core.DbNode, edges []*core.DbEdge) {
-	g, err := svc.GetCompleteGraphFromDatabaseWithFilters(reqCtx, e2eTierBTenant, nil)
+	g, err := svc.GetCompleteGraphFromDatabaseWithFilters(reqCtx, e2eTierBTenant, nil, 0)
 	if err != nil {
 		t.Fatalf("GetCompleteGraphFromDatabaseWithFilters: %v", err)
 	}
@@ -102,7 +102,7 @@ func tierBAssertCompleteGraph(t *testing.T, svc *core.Service, reqCtx *security.
 
 func tierBAssertTypeFilter(t *testing.T, svc *core.Service, reqCtx *security.RequestContext) {
 	filters := &core.GraphFilters{NodeTypes: []core.NodeType{core.NodeTypePod}}
-	g, err := svc.GetCompleteGraphFromDatabaseWithFilters(reqCtx, e2eTierBTenant, filters)
+	g, err := svc.GetCompleteGraphFromDatabaseWithFilters(reqCtx, e2eTierBTenant, filters, 0)
 	if err != nil {
 		t.Fatalf("filtered graph: %v", err)
 	}

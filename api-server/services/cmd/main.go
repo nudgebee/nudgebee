@@ -258,6 +258,9 @@ func main() {
 		} else {
 			go integrationhealth.RunRefreshLoop(healthCtx, dbms.Db)
 		}
+		// Keeps sealed forager credentials matched to each account's forager key
+		// (#44486); stopped with the health loop.
+		go core.RunForagerResealLoop(healthCtx)
 	}
 
 	// Encrypt secret config values still stored in plaintext, or flagged wrong.

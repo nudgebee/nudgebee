@@ -8,7 +8,7 @@ This document defines the runtime meaning of knowledge bases and skills in `llm-
 | --- | --- |
 | Knowledge base (KB) | The account-owned record in `llm_knowledgebases`. It may contain manual content or describe an external integration. |
 | Knowledge document | A searchable RAG document. For an integration KB, this is usually one Confluence, ServiceNow, or similar article. |
-| Knowledge candidate | A compact, turn-scoped search result shown to a ReAct planner. It has an opaque `knowledge:<hash>` ID, title, source, and short snippet. |
+| Knowledge candidate | A compact, conversation-scoped search result shown to a ReAct planner. It has an opaque `knowledge:<hash>` ID, title, source, and short snippet. |
 | Skill | The planner-facing use of knowledge as expert instructions. `load_skills` loads a candidate or, for compatibility, a KB by name. A skill is not a separate storage model. |
 | Agent mapping | A legacy association between a KB and an agent name. It is retained for UI/backward compatibility and legacy-document attribution, but it does not limit what an agent may discover. |
 
@@ -27,7 +27,7 @@ the policy permits automatic discovery and the agent declares a knowledge mode:
 
 1. The executor builds a search query from the original user question, the current delegated task, and useful resource identifiers.
 2. RAG searches active knowledge across the account. In parallel, a small relevance-selected set of KBs mapped to the executing agent receives reserved collection-level retrieval capacity.
-3. The two result pools are merged, deduplicated, and converted to turn-scoped candidates. Mapped results lead the merged list so a specialist runbook cannot be crowded out by a large integration KB.
+3. The two result pools are merged, deduplicated, and converted to conversation-scoped candidates. Mapped results lead the merged list so a specialist runbook cannot be crowded out by a large integration KB.
 4. Consumption depends on the planner type.
 
 ### ReAct and orchestrating agents
@@ -40,9 +40,9 @@ The planner decides whether a candidate is useful and calls:
 {"skill_name":"knowledge:<hash>"}
 ```
 
-`load_skills` resolves the ID from the turn-scoped cache and returns the bounded document content. It also accepts an exact, case-insensitive active KB name within the account, without requiring an agent mapping. Unknown names are reported as missing: the loader never substitutes substring matches or nearest-neighbour RAG results. Known integration KB records retain their content-retrieval path.
+`load_skills` resolves the ID from the conversation-scoped cache (30-minute TTL) and returns the bounded document content. A handle stays valid in later turns of the same conversation because it remains in the history; manual KB handles are rechecked against the active KB row on every load and RAG handles are pinned to their content SHA-256. A RAG handle whose integration KB is disabled or hidden mid-conversation remains loadable until the TTL expires. An expired handle returns an error telling the model to call `search_skills` with the document's title from the earlier result and load the fresh handle. It also accepts an exact, case-insensitive active KB name within the account, without requiring an agent mapping. Unknown names return an error that points the model to a `knowledge:` handle from `search_skills`: the loader never substitutes substring matches or nearest-neighbour RAG results. Known integration KB records retain their content-retrieval path.
 
-`search_skills` remains an explicit fallback tool for follow-up discovery. It returns exact names for manual KBs and cached candidate IDs for RAG documents, with compact previews. Load those IDs in the same turn. It is not required for the automatic first-pass candidate search. Search ranking can still return weak matches; discovery results do not prove relevance or count as loaded knowledge. An optional `id` (e.g. a ServiceNow KB number) is matched exactly against document metadata first, because an ID is never in the embedded text.
+`search_skills` remains an explicit fallback tool for follow-up discovery. It returns exact names for manual KBs and cached candidate IDs for RAG documents, with compact previews. Those IDs remain loadable for the rest of the conversation, up to the cache TTL. It is not required for the automatic first-pass candidate search. Search ranking can still return weak matches; discovery results do not prove relevance or count as loaded knowledge. An optional `id` (e.g. a ServiceNow KB number) is matched exactly against document metadata first, because an ID is never in the embedded text.
 
 ### Custom-planner agents
 
@@ -203,9 +203,8 @@ knowledge adherence. ReAct agents retain dynamic search/load after timeouts;
 custom auto-chunk planners have no such fallback, so their retention rate needs
 separate validation. Do not claim a successful empty retrieval proves quality.
 
-Pending algorithm work: scope/access/freshness-safe parent and follow-up reuse
-(reissue message-scoped candidate IDs), richer intent signals on the existing
-classification path, a whole-preparation deadline, and explicit tool-loop support
+Pending algorithm work: KB-status rechecks for RAG handles reused across turns, parent-result reuse,
+richer intent signals on the existing classification path, a whole-preparation deadline, and explicit tool-loop support
 for code-backed planners. Do not reuse by KB name alone or infer that two tasks
 share an environment from their wording.
 
@@ -273,7 +272,7 @@ The consolidated post-PR tracker is [`skills-follow-up-plan.md`](skills-follow-u
 
 - Account-wide, question-relevant candidate listing without requiring mappings;
   bounded mapped retrieval preserves specialist guidance.
-- Compact candidate menus and exact, turn-scoped document loading instead of
+- Compact candidate menus and exact, conversation-scoped document loading instead of
   eager full-KB injection. Unknown names no longer trigger substitute searches.
 - Shared discovery for declarative agents and delegates, with loader injection
   respecting explicit tool restrictions; opted-in code-backed planners receive
@@ -339,7 +338,7 @@ successful canary run as proof of operational correctness.
 - `agents/core/executor.go` — selects the planner-aware knowledge mode and runs discovery.
 - `agents/core/kb_prestep.go` — builds the combined query, searches/reranks, and creates candidate menus.
 - `agents/core/interface.go` — knowledge modes and request fields.
-- `knowledge/knowledge_candidates.go` — turn-scoped candidate cache.
+- `knowledge/knowledge_candidates.go` — conversation-scoped candidate cache.
 - `tools/skills.go` — exact candidate/name loading, search candidate creation, and known integration-KB retrieval.
 - `agents/core/planner_callback_handler.go` — reference persistence for loaded knowledge.
 

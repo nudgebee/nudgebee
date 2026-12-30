@@ -181,7 +181,7 @@ func TestExtractLabelSelectors(t *testing.T) {
 					},
 				},
 			},
-			expected: `app=~"test\.prod|test\*dev"`,
+			expected: `app=~"test\\.prod|test\\*dev"`,
 			wantErr:  false,
 		},
 		{
@@ -248,7 +248,7 @@ func TestExtractLabelSelectors(t *testing.T) {
 					"app": {query.In: []string{"api.v1", "api.v2"}},
 				},
 			},
-			expected: `app=~"api\.v1|api\.v2"`,
+			expected: `app=~"api\\.v1|api\\.v2"`,
 			wantErr:  false,
 		},
 		// === CONTAINS Tests ===
@@ -269,7 +269,7 @@ func TestExtractLabelSelectors(t *testing.T) {
 					"host": {query.Contains: "test.com"},
 				},
 			},
-			expected: `host=~".*test\.com.*"`, // Dot is escaped
+			expected: `host=~".*test\\.com.*"`, // Dot is escaped
 			wantErr:  false,
 		},
 		{
@@ -380,7 +380,7 @@ func TestExtractLabelSelectors(t *testing.T) {
 					"value": {query.Like: `test.log`},
 				},
 			},
-			expected: `value=~"^test\.log$"`, // Dot is escaped (literal .)
+			expected: `value=~"^test\\.log$"`, // Dot is escaped (literal .)
 			wantErr:  false,
 		},
 		// === ILIKE Tests ===
@@ -528,7 +528,7 @@ func TestExtractLabelSelectors(t *testing.T) {
 					"host": {query.IContains: "test.com"},
 				},
 			},
-			expected: `host=~"(?i).*test\.com.*"`, // Dot is escaped
+			expected: `host=~"(?i).*test\\.com.*"`, // Dot is escaped
 			wantErr:  false,
 		},
 		{
@@ -684,6 +684,16 @@ func TestEscapeLabelValue(t *testing.T) {
 			name:     "Empty string",
 			input:    "",
 			expected: "",
+		},
+		{
+			name:     "Trailing backslash",
+			input:    `a\`,
+			expected: `a\\`,
+		},
+		{
+			name:     "Backslash before quote",
+			input:    `a\"} or {x="`,
+			expected: `a\\\"} or {x=\"`,
 		},
 	}
 
@@ -1034,7 +1044,7 @@ func TestBuildWhere(t *testing.T) {
 					"log": {query.IContains: "test.com"},
 				},
 			},
-			expected: `|~ "(?i).*test\.com.*"`,
+			expected: `|~ "(?i).*test\\.com.*"`,
 		},
 		{
 			name: "IContains with quotes (escaped)",
@@ -1142,7 +1152,7 @@ func TestBuildWhere(t *testing.T) {
 					{Binary: map[string]map[query.BinaryWhereClauseType]interface{}{"log": {query.IContains: "conn"}}},
 				},
 			},
-			expected: `|~ "(?i:.*time\.out.*)|(?i:.*conn.*)"`,
+			expected: `|~ "(?i:.*time\\.out.*)|(?i:.*conn.*)"`,
 		},
 		{
 			// Three branches, exercising > 2 alternation.
@@ -1164,7 +1174,7 @@ func TestBuildWhere(t *testing.T) {
 					{Binary: map[string]map[query.BinaryWhereClauseType]interface{}{"log": {query.Regex: "4\\d\\d"}}},
 				},
 			},
-			expected: `|~ "5\d\d|4\d\d"`,
+			expected: `|~ "5\\d\\d|4\\d\\d"`,
 		},
 		{
 			// OR mixing operators: a literal Contains branch with a case-insensitive
@@ -1187,7 +1197,7 @@ func TestBuildWhere(t *testing.T) {
 					{Binary: map[string]map[query.BinaryWhereClauseType]interface{}{"log": {query.IContains: "timeout"}}},
 				},
 			},
-			expected: `|~ "5\d\d|(?i:.*timeout.*)"`,
+			expected: `|~ "5\\d\\d|(?i:.*timeout.*)"`,
 		},
 		{
 			// OR mixing a literal Contains branch with a raw Regex branch.
@@ -1198,7 +1208,7 @@ func TestBuildWhere(t *testing.T) {
 					{Binary: map[string]map[query.BinaryWhereClauseType]interface{}{"log": {query.Regex: `4\d\d`}}},
 				},
 			},
-			expected: `|~ "OOMKilled|4\d\d"`,
+			expected: `|~ "OOMKilled|4\\d\\d"`,
 		},
 		{
 			// Pure label-level OR (app=A OR app=B) is handled by the label-selector
@@ -2860,4 +2870,46 @@ func TestScopedLabelValuesSources(t *testing.T) {
 	assert.False(t, ok)
 	_, ok = MetricSource(&DatadogMetricSource{}).(ScopedMetricLabelValuesSource)
 	assert.False(t, ok)
+}
+
+// Every value written into a quoted LogQL matcher stays inside it, and label
+// names, which are written bare, must be valid.
+func TestExtractLabelSelectors_EscapesValuesAndNames(t *testing.T) {
+	binary := func(field string, op query.BinaryWhereClauseType, val any) query.QueryWhereClause {
+		return query.QueryWhereClause{Binary: map[string]map[query.BinaryWhereClauseType]interface{}{field: {op: val}}}
+	}
+	testCases := []struct {
+		name     string
+		where    query.QueryWhereClause
+		expected string
+		wantErr  bool
+	}{
+		{"Eq with backslash", binary("app", query.Eq, `a\`), `app="a\\"`, false},
+		{"In with quote", binary("app", query.In, []any{`a"b`, "c"}), `app=~"a\"b|c"`, false},
+		{"NotIn with quote and backslash", binary("app", query.NotIn, []any{`a\"`}), `app!~"a\\\\\"", app=~".+"`, false},
+		{
+			name: "Eq values merged by OR keep their quotes escaped",
+			where: query.QueryWhereClause{Or: []query.QueryWhereClause{
+				binary("app", query.Eq, `a"b`),
+				binary("app", query.Eq, "c.d"),
+			}},
+			expected: `app=~"a\"b|c\\.d"`,
+		},
+		{"Label name with a brace", binary(`app"} or {x`, query.Eq, "a"), "", true},
+		{"Label name with a comment", binary("app #", query.Eq, "a"), "", true},
+		{"Label name starting with a digit", binary("1app", query.Eq, "a"), "", true},
+		{"Label name with a colon", binary("a:b", query.Eq, "a"), "", true},
+		{"Valid label name", binary("_app_1", query.Eq, "a"), `_app_1="a"`, false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := extractLabelSelectors(tc.where)
+			if tc.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, result)
+		})
+	}
 }

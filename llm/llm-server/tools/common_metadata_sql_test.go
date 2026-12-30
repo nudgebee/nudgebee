@@ -125,13 +125,13 @@ func TestBuildLimitedQuery(t *testing.T) {
 }
 
 func TestSqlBindTable_InvalidUUID(t *testing.T) {
-	_, _, err := sqlBindTable("SELECT * FROM recommendation_view", "not-a-uuid", "recommendation_view", "VIEW")
+	_, _, err := sqlBindTable("SELECT * FROM recommendation_view", "not-a-uuid", "recommendation_view", "VIEW", "")
 	assert.Error(t, err)
 }
 
 func TestSqlBindTable_FiltersViewsByAccount(t *testing.T) {
 	withScopedRole(t, false)
-	q, src, err := sqlBindTable("SELECT id FROM recommendation_view WHERE status = 'Open'", "550e8400-e29b-41d4-a716-446655440000", "recommendation_view", "VIEW")
+	q, src, err := sqlBindTable("SELECT id FROM recommendation_view WHERE status = 'Open'", "550e8400-e29b-41d4-a716-446655440000", "recommendation_view", "VIEW", "")
 	require.NoError(t, err)
 	assert.Equal(t, "SELECT id FROM "+sqlTablePlaceholder+" WHERE status = 'Open'", q)
 	assert.Equal(t, "(select * from (VIEW) as tv where cloud_account_id = '550e8400-e29b-41d4-a716-446655440000') as recommendation_view", src)
@@ -141,7 +141,7 @@ func TestSqlBindTable_FiltersViewsByAccount(t *testing.T) {
 func TestSqlBindTable_EventsAndAnomalyUseTheViewAsIs(t *testing.T) {
 	withScopedRole(t, false)
 	for _, table := range []string{"events", "anomaly"} {
-		_, src, err := sqlBindTable("SELECT * FROM "+table, "550e8400-e29b-41d4-a716-446655440000", table, "VIEW")
+		_, src, err := sqlBindTable("SELECT * FROM "+table, "550e8400-e29b-41d4-a716-446655440000", table, "VIEW", "")
 		require.NoError(t, err)
 		assert.Equal(t, "(VIEW) as "+table, src)
 	}
@@ -150,7 +150,7 @@ func TestSqlBindTable_EventsAndAnomalyUseTheViewAsIs(t *testing.T) {
 // Only the FROM item is replaced: a literal or a column naming the table is
 // left alone, and the view keeps the table's name so those still resolve.
 func TestSqlBindTable_ReplacesOnlyTheFromItem(t *testing.T) {
-	q, _, err := sqlBindTable("SELECT events.id, row_to_json(events) FROM events WHERE subject_name ILIKE '%payflow-events%'", "550e8400-e29b-41d4-a716-446655440000", "events", "VIEW")
+	q, _, err := sqlBindTable("SELECT events.id, row_to_json(events) FROM events WHERE subject_name ILIKE '%payflow-events%'", "550e8400-e29b-41d4-a716-446655440000", "events", "VIEW", "")
 	require.NoError(t, err)
 	assert.Equal(t, "SELECT events.id, row_to_json(events) FROM "+sqlTablePlaceholder+" WHERE subject_name ILIKE '%payflow-events%'", q)
 }
@@ -158,7 +158,7 @@ func TestSqlBindTable_ReplacesOnlyTheFromItem(t *testing.T) {
 // A "from" inside a literal before the real FROM is not taken for the keyword.
 func TestSqlBindTable_IgnoresFromInsideLiterals(t *testing.T) {
 	withScopedRole(t, false)
-	q, src, err := sqlBindTable("SELECT 'event from system' AS src, id FROM events WHERE title = 'x where y'", "550e8400-e29b-41d4-a716-446655440000", "events", "VIEW")
+	q, src, err := sqlBindTable("SELECT 'event from system' AS src, id FROM events WHERE title = 'x where y'", "550e8400-e29b-41d4-a716-446655440000", "events", "VIEW", "")
 	require.NoError(t, err)
 	assert.Equal(t, "SELECT 'event from system' AS src, id FROM "+sqlTablePlaceholder+" WHERE title = 'x where y'", q)
 	assert.Equal(t, "(VIEW) as events", src)
@@ -166,7 +166,7 @@ func TestSqlBindTable_IgnoresFromInsideLiterals(t *testing.T) {
 
 func TestSqlBindTable_KeepsUserAlias(t *testing.T) {
 	withScopedRole(t, false)
-	q, src, err := sqlBindTable("select e.id from Events e where e.priority = 'HIGH'", "550e8400-e29b-41d4-a716-446655440000", "events", "VIEW")
+	q, src, err := sqlBindTable("select e.id from Events e where e.priority = 'HIGH'", "550e8400-e29b-41d4-a716-446655440000", "events", "VIEW", "")
 	require.NoError(t, err)
 	assert.Equal(t, "select e.id from "+sqlTablePlaceholder+" e where e.priority = 'HIGH'", q)
 	assert.Equal(t, "(VIEW)", src)
@@ -176,14 +176,28 @@ func TestSqlBindTable_KeepsUserAlias(t *testing.T) {
 // stays above it and never runs on rows the views' account filter drops.
 func TestSqlBindTable_FencesTheViewWhenScoped(t *testing.T) {
 	withScopedRole(t, true)
-	q, src, err := sqlBindTable("SELECT id FROM recommendation_view WHERE status = 'Open'", "550e8400-e29b-41d4-a716-446655440000", "recommendation_view", "VIEW")
+	q, src, err := sqlBindTable("SELECT id FROM recommendation_view WHERE status = 'Open'", "550e8400-e29b-41d4-a716-446655440000", "recommendation_view", "VIEW", "")
 	require.NoError(t, err)
 	assert.Equal(t, "SELECT id FROM "+sqlTablePlaceholder+" WHERE status = 'Open'", q)
 	assert.Equal(t, "(select * from (select * from (VIEW) as tv where cloud_account_id = '550e8400-e29b-41d4-a716-446655440000') as tool_view offset 0) as recommendation_view", src)
 
-	_, src, err = sqlBindTable("select e.id from events e", "550e8400-e29b-41d4-a716-446655440000", "events", "VIEW")
+	_, src, err = sqlBindTable("select e.id from events e", "550e8400-e29b-41d4-a716-446655440000", "events", "VIEW", "")
 	require.NoError(t, err)
 	assert.Equal(t, "(select * from (VIEW) as tool_view offset 0)", src)
+}
+
+// A projection goes above the fence: it is computed only for the rows the
+// model's WHERE keeps, and the WHERE still never runs below the account filter.
+func TestSqlBindTable_ProjectsAboveTheFence(t *testing.T) {
+	withScopedRole(t, true)
+	_, src, err := sqlBindTable("SELECT id FROM security_view WHERE severity = 'High'", "550e8400-e29b-41d4-a716-446655440000", "security_view", "VIEW", "id, raw || '{}' as body")
+	require.NoError(t, err)
+	assert.Equal(t, "(select id, raw || '{}' as body from (select * from (select * from (VIEW) as tv where cloud_account_id = '550e8400-e29b-41d4-a716-446655440000') as tool_view offset 0) as tool_row) as security_view", src)
+
+	withScopedRole(t, false)
+	_, src, err = sqlBindTable("SELECT id FROM security_view", "550e8400-e29b-41d4-a716-446655440000", "security_view", "VIEW", "id")
+	require.NoError(t, err)
+	assert.Equal(t, "(select id from (select * from (VIEW) as tv where cloud_account_id = '550e8400-e29b-41d4-a716-446655440000') as tool_row) as security_view", src)
 }
 
 func TestSqlValidateReadOnly(t *testing.T) {
@@ -447,7 +461,7 @@ func TestSqlExecuteQueryCapsOnTheCallersSQL(t *testing.T) {
 	expectToolQuery(mock, `^select \* from \(SELECT id FROM \(.*LIMIT 1.*\) as events\) as ql limit 11;$`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
-	_, _, err := sqlExecuteQuery(ctx, "SELECT id FROM events", "550e8400-e29b-41d4-a716-446655440000", "events", view, 0)
+	_, _, err := sqlExecuteQuery(ctx, "SELECT id FROM events", "550e8400-e29b-41d4-a716-446655440000", "events", view, "", 0)
 	require.NoError(t, err)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
@@ -464,7 +478,7 @@ func TestSqlExecuteQueryRunsReadOnlyWithTimeoutAndWorkMem(t *testing.T) {
 	mock.ExpectPrepare("select").WillBeClosed().ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("evt-1"))
 	mock.ExpectRollback()
 
-	data, _, err := sqlExecuteQuery(ctx, "SELECT id FROM events", "550e8400-e29b-41d4-a716-446655440000", "events", "", 0)
+	data, _, err := sqlExecuteQuery(ctx, "SELECT id FROM events", "550e8400-e29b-41d4-a716-446655440000", "events", "", "", 0)
 	require.NoError(t, err)
 	assert.Len(t, data, 1)
 	assert.NoError(t, mock.ExpectationsWereMet())
@@ -500,7 +514,7 @@ func TestSqlExecuteQueryRefusesWhenScopedRoleMissing(t *testing.T) {
 	expectScope(mock, false)
 	mock.ExpectRollback()
 
-	data, _, err := sqlExecuteQuery(ctx, "SELECT id FROM events", "550e8400-e29b-41d4-a716-446655440000", "events", "", 0)
+	data, _, err := sqlExecuteQuery(ctx, "SELECT id FROM events", "550e8400-e29b-41d4-a716-446655440000", "events", "", "", 0)
 	require.ErrorIs(t, err, errSqlScopedRoleUnavailable)
 	assert.Nil(t, data)
 	assert.NoError(t, mock.ExpectationsWereMet())
@@ -520,7 +534,7 @@ func TestSqlExecuteQueryScopedRoleSwitchedOff(t *testing.T) {
 	mock.ExpectPrepare("select").WillBeClosed().ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("evt-1"))
 	mock.ExpectRollback()
 
-	data, _, err := sqlExecuteQuery(ctx, "SELECT id FROM events", "550e8400-e29b-41d4-a716-446655440000", "events", "", 0)
+	data, _, err := sqlExecuteQuery(ctx, "SELECT id FROM events", "550e8400-e29b-41d4-a716-446655440000", "events", "", "", 0)
 	require.NoError(t, err)
 	assert.Len(t, data, 1)
 	assert.NoError(t, mock.ExpectationsWereMet())

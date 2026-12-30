@@ -86,9 +86,15 @@ describe('permissionCatalog', () => {
     'customroles_update_group_assignments',
     'customroles_update_group_account_assignments',
     'customroles_update_user_account_assignments',
+    'customroles_update_group_integration_assignments',
+    'customroles_update_user_integration_assignments',
     // tenant_list_all: cross-tenant enumeration, super-admin only. Excluded by
     // name (its module `tenants` stays grantable for tenant-scoped reads).
     'tenant_list_all',
+    // featureflags_list: tenant_agnostic in actions.yaml (every role's
+    // hasFeatureAccess bootstrap call), so no grant is needed and none should
+    // be advertised. `tenants` stays grantable for features_list/featureflag_upsert.
+    'featureflags_list',
     // webhook: rewrites the tenant-wide subject-mapping table that decides which
     // subject every future alert is attributed to. Tenant-admin / super-admin
     // operations work, not a delegable grant — non-grantable by module.
@@ -198,6 +204,8 @@ describe('permissionCatalog', () => {
       'customroles_update_group_assignments',
       'customroles_update_group_account_assignments',
       'customroles_update_user_account_assignments',
+      'customroles_update_group_integration_assignments',
+      'customroles_update_user_integration_assignments',
       // A write added later is refused by its class, not by being listed.
       'customroles_create_something_new',
     ]) {
@@ -246,11 +254,13 @@ describe('permissionCatalog', () => {
     }
   });
 
-  // Feature flags are tenant settings, not their own domain. The reads every
-  // role has to make land on tenants:Read; the one write must NOT — folding a
-  // mutation into a Read grant would let a read-only role toggle flags.
+  // Feature flags are tenant settings, not their own domain. The admin-facing
+  // read (the flag catalog) lands on tenants:Read; the write must NOT — folding
+  // a mutation into a Read grant would let a read-only role toggle flags.
+  // featureflags_list (every role's hasFeatureAccess bootstrap call) is
+  // tenant_agnostic instead, so it classifies to null, not tenants:Read.
   it('folds the featureflags module into tenants, keeping the write on tenants:Write', () => {
-    expect(classifyAction('featureflags_list')).toEqual({ module: 'tenants', class: 'Read' });
+    expect(classifyAction('featureflags_list')).toBeNull();
     expect(classifyAction('features_list')).toEqual({ module: 'tenants', class: 'Read' });
     expect(classifyAction('featureflag_upsert')).toEqual({ module: 'tenants', class: 'Write' });
     expect(new Set(buildCatalog(ACTION_NAMES).map((e) => e.module)).has('featureflags')).toBe(false);

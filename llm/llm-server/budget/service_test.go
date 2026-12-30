@@ -2,6 +2,7 @@ package budget
 
 import (
 	"fmt"
+	"regexp"
 	"testing"
 
 	"nudgebee/llm/common"
@@ -454,4 +455,29 @@ func TestGetEntityConversationCount_ModulePartition(t *testing.T) {
 		assert.Equal(t, 7, count)
 		assert.NoError(t, mock.ExpectationsWereMet())
 	})
+	// Triage and the subject lookup spend investigation money but are not investigations: a count limit of a few
+	// investigations a day must not be used up by them.
+	t.Run("investigation count leaves out triage and subject sessions", func(t *testing.T) {
+		dm, mock := newMockMetastoreDM(t)
+		mock.ExpectQuery(regexp.QuoteMeta("c.session_id NOT LIKE '" + events.SessionIdPrefixEventTriage + "%' AND c.session_id NOT LIKE '" + events.SessionIdPrefixEventSubject + "%'")).
+			WithArgs("acc-1").
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
+
+		count, err := getEntityConversationCount(dm, "account", "acc-1", ModuleInvestigation, "day")
+
+		require.NoError(t, err)
+		assert.Equal(t, 3, count)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestCostOnlySession(t *testing.T) {
+	assert.True(t, CostOnlySession(events.SessionIdPrefixEventTriage+"e1"))
+	assert.True(t, CostOnlySession(events.SessionIdPrefixEventSubject+"a1"))
+	assert.False(t, CostOnlySession(events.SessionIdPrefixEvent+"fp"))
+	assert.False(t, CostOnlySession(events.SessionIdPrefixEventRCA+"fp"))
+	assert.False(t, CostOnlySession(""))
+	// Still charged to investigation: only the count is skipped.
+	assert.Equal(t, ModuleInvestigation, ModuleForSession(events.SessionIdPrefixEventTriage+"e1"))
+	assert.Equal(t, ModuleInvestigation, ModuleForSession(events.SessionIdPrefixEventSubject+"a1"))
 }

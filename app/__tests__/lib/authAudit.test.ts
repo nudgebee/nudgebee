@@ -102,6 +102,19 @@ describe('requestMetaFrom', () => {
   });
 });
 
+describe('requestMetaFrom behind Cloudflare', () => {
+  // #44724: with the default hop count, prod's chain (client, Cloudflare edge,
+  // traefik, then the sidecar on loopback) resolved to the Cloudflare edge.
+  it('records the client Cloudflare reports, not the edge', () => {
+    delete process.env.AUTH_AUDIT_TRUSTED_PROXY_HOPS;
+    const meta = requestMetaFrom({
+      headers: { 'x-forwarded-for': '203.0.113.9, 162.158.235.10, 172.31.39.9', 'cf-connecting-ip': '203.0.113.9' },
+      socket: { remoteAddress: '127.0.0.1' },
+    });
+    expect(meta.ip).toBe('203.0.113.9');
+  });
+});
+
 describe('sendAuthAudit', () => {
   it('files a sign-in under the given user and tenant with the request address', async () => {
     await runWithAuthRequest({ headers: { 'x-forwarded-for': '203.0.113.7, 10.0.1.5' }, socket: { remoteAddress: '127.0.0.1' } }, () =>

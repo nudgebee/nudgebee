@@ -23,7 +23,8 @@ global:
   # `helm test` connection pod (templates/tests/test-connection.yaml). Full ref,
   # like initImages above: a third-party image a private-registry install has to
   # mirror under whatever name that registry uses.
-  testImage: 'ghcr.io/nudgebee/busybox:1.37.0'
+  testImage: 'registry.access.redhat.com/ubi9/ubi-minimal:9.8-1794186349'
+  testCommand: ['curl', '-fsS', '-o', '/dev/null', '--max-time', '30']
 nameOverride: ''
 fullnameOverride: ''
 
@@ -166,6 +167,23 @@ affinity: {}
 
 annotations: {}
 
+# Splits a RabbitMQ queue by tenant so one tenant's burst stops delaying the
+# others. Rendered as JSON into MQ_SHARDING on the API and worker pods, which
+# must agree. Empty = not sharded. An invalid value stops the pods at startup.
+# Before rolling back to an image without sharding, move every queue to the
+# retired_* fields and wait for them to drain: see
+# docs/ee/tenant-sharded-alert-queues-spec.md.
+#   mqSharding:
+#     event_enrich:
+#       shards: 1                 # hashed shared queues
+#       dedicated: [<tenant-id>]  # tenants with a queue of their own
+#       dedicated_workers: 4      # per pod, per dedicated queue
+#       shared_workers: 2         # per pod, per shared queue (default: today's ÷ shards)
+#       # workers per pod in total must stay under APP_DATABASE_MAX_CONNECTION, or the pod won't start
+#       retired_shards: 0         # old shard count after a decrease
+#       retired_dedicated: []     # former dedicated tenants, drained then deleted
+mqSharding: {}
+
 # Scanner images for scan_orchestrator. Tags live here — bump in a PR or let
 # CI resolve them. trivy/kube-bench are upstream Aqua images republished under
 # ghcr.io/nudgebee; popeye is our fork. Nova is published by
@@ -178,10 +196,18 @@ annotations: {}
 # Bumping trivy or kube-bench requires re-validating the scan_orchestrator
 # parser_*.go against the new output schema.
 env:
-  NOVA_IMAGE: 'ghcr.io/nudgebee/nova:2026-11-18T11-12-50_61d38c02d15ce03f7c09d22891e7fc2193a8b139'
-  TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb2'
-  POPEYE_IMAGE: 'ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.2'
+  NOVA_IMAGE: 'ghcr.io/nudgebee/nova:2026-12-14T05-41-35_ea3dbd7f7dd96d6e583d7d4c755c9f13bdffaedf'
+  TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb3'
+  POPEYE_IMAGE: 'ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.3'
   KUBE_BENCH_IMAGE: 'ghcr.io/nudgebee/kube-bench:v0.16.0-nb2'
+  # Image scans download the Trivy vulnerability DB from here, our copy of
+  # ghcr.io/aquasecurity/trivy-db refreshed every 6 hours, never from Trivy's
+  # public default. The registry overlay moves it with the images. It must be
+  # pullable without credentials. Set the _INSECURE flag when the registry's
+  # certificate is from a private CA: scans run inside the scanned image, which
+  # does not trust it.
+  TRIVY_DB_REPOSITORY: 'ghcr.io/nudgebee/trivy-db:2'
+  # TRIVY_DB_REPOSITORY_INSECURE: 'true'
   # Support diagnostics bundle (Settings > Diagnostics).
   # Self-hosted only; the install chart sets it in the shared secret.
   # DIAGNOSTICS_ENABLED: 'true'
@@ -194,6 +220,10 @@ env:
 # Read-only Role on this namespace's pods, pod logs and events, used by the
 # support diagnostics bundle. Without it the bundle still generates; its pods
 # and logs sections report a permission error.
+# Off by default: the feature is off by default (DIAGNOSTICS_ENABLED), and the
+# Role lets the API server's token read every pod's logs. The self-hosted
+# install chart (deploy/kubernetes/nudgebee) turns it on; turn it off there
+# together with DIAGNOSTICS_ENABLED.
 diagnostics:
   rbac:
-    create: true
+    create: false

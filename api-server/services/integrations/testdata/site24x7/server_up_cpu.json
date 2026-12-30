@@ -1,0 +1,180 @@
+{
+ "PARENT_MONITORS_NAME": "",
+ "TOP_PROCESS_BY_MEMORY": [
+  {
+   "Path": "/opt/solarwinds/uamsclient/var/plugins/uams-otel-collector-plugin/1.14.145/uams-otel-collector-plugin",
+   "Avg. CPU Usage(%)": 0.5,
+   "Avg. Memory Usage(MB)": "4.8",
+   "CPU Usage(%)": 0.25,
+   "Process Id": "1874",
+   "Command Line Arguments": "/opt/solarwinds/uamsclient/var/plugins/uams-otel-collector-plugin/1.14.145/uams-otel-collector-plugin start -port=45075 -plugin-id=uams-otel-collector-plugin -instance-id=hostmetrics-monitoring -log-file=/var/log/solarwinds/uamsclient/plugins/uams-otel-collector-plugin/hostmetrics-monitoring/log.txt -log-level=info -storage-dir=/opt/solarwinds/uamsclient/var/plugin-storage/uams-otel-collector-plugin",
+   "Handle Count": "13",
+   "Memory Usage(MB)": "4.8",
+   "Process Name": "uams-otel-colle",
+   "Thread Count": "12"
+  },
+  {
+   "Path": "/opt/site24x7/monagent/lib/MonitoringAgent",
+   "Avg. CPU Usage(%)": 0.5,
+   "Avg. Memory Usage(MB)": "2.5",
+   "CPU Usage(%)": 0.25,
+   "Process Id": "1198",
+   "Command Line Arguments": "/opt/site24x7/monagent/lib/MonitoringAgent",
+   "Handle Count": "37",
+   "Memory Usage(MB)": "2.5",
+   "Process Name": "MonitoringAgent",
+   "Thread Count": "32"
+  },
+  {
+   "Path": "/lib/systemd/systemd-journald",
+   "Avg. CPU Usage(%)": 0,
+   "Avg. Memory Usage(MB)": "2.0",
+   "CPU Usage(%)": 0,
+   "Process Id": "145",
+   "Command Line Arguments": "/lib/systemd/systemd-journald",
+   "Handle Count": "37",
+   "Memory Usage(MB)": "2.0",
+   "Process Name": "systemd-journal",
+   "Thread Count": "1"
+  },
+  {
+   "Path": "/opt/site24x7/monagent/lib/applog/Site24x7Applog",
+   "Avg. CPU Usage(%)": 1,
+   "Avg. Memory Usage(MB)": "1.8",
+   "CPU Usage(%)": 0.5,
+   "Process Id": "1455",
+   "Command Line Arguments": "/opt/site24x7/monagent/lib/applog/Site24x7Applog",
+   "Handle Count": "14",
+   "Memory Usage(MB)": "1.8",
+   "Process Name": "Site24x7Applog",
+   "Thread Count": "8"
+  },
+  {
+   "Path": "/opt/solarwinds/uamsclient/sbin/uamsclient",
+   "Avg. CPU Usage(%)": 0.5,
+   "Avg. Memory Usage(MB)": "1.4",
+   "CPU Usage(%)": 0.25,
+   "Process Id": "1429",
+   "Command Line Arguments": "/opt/solarwinds/uamsclient/sbin/uamsclient start -config /opt/solarwinds/uamsclient/etc/config.yaml -dynamic-config /opt/solarwinds/uamsclient/etc/dynamic_config.yaml -work-dir /opt/solarwinds/uamsclient/var -pid-file /var/run/solarwinds/uamsclient/uamsclient.pid -log-dir /var/log/solarwinds/uamsclient",
+   "Handle Count": "27",
+   "Memory Usage(MB)": "1.4",
+   "Process Name": "uamsclient",
+   "Thread Count": "9"
+  }
+ ],
+ "OUTAGE_DURATION": "3 Mins 59 Secs",
+ "INCIDENT_TIME_ISO": "2026-11-22T17:45:09+0530",
+ "OS_TYPE": "LINUX",
+ "IPv6": [],
+ "INCIDENT_TIME": "22 November 2026, 5:45 pm IST",
+ "IPv4": [
+  "10.0.0.4"
+ ],
+ "STATUS": "UP",
+ "ct": "1795349709933",
+ "ALERT_TIME": "1795349709933",
+ "TIMEZONE": "Asia/Kolkata",
+ "MONITOR_ID": 91234000000007007,
+ "INCIDENT_REASON": "CPU Usage exceeds 90 % (Resolved) ",
+ "ALERT_TIME_ISO": "2026-11-22T17:45:09+0530",
+ "MONITORNAME": "web-portal-01",
+ "ALERT_TIME_IN_TEXT": "22 November 2026, 5:45 pm IST",
+ "MONITOR_DASHBOARD_LINK": "https://www.site24x7.in/app/client#/home/monitors/91234000000007007/Summary",
+ "MONITORTYPE": "SERVER",
+ "STATUS_ID": 1,
+ "POLLFREQUENCY": 1,
+ "TOP_PROCESS_BY_CPU": [
+  {
+   "Path": "/usr/bin/python3",
+   "Avg. CPU Usage(%)": 0.5,
+   "Avg. Memory Usage(MB)": "0.7",
+   "CPU Usage(%)": 0.25,
+   "Process Id": "671",
+   "Command Line Arguments": "/usr/bin/python3 -u /usr/sbin/waagent -daemon",
+   "Handle Count": "3",
+   "Memory Usage(MB)": "0.7",
+   "Process Name": "python3",
+   "Thread Count": "1"
+  },
+  {
+   "Path": "/opt/site24x7/monagent/lib/MonitoringAgent",
+   "Avg. CPU Usage(%)": 0.5,
+   "Avg. Memory Usage(MB)": "2.5",
+   "CPU Usage(%)": 0.25,
+   "Process Id": "1198",
+   "Command Line Arguments": "/opt/site24x7/monagent/lib/MonitoringAgent",
+   "Handle Count": "36",
+   "Memory Usage(MB)": "2.5",
+   "Process Name": "MonitoringAgent",
+   "Thread Count": "32"
+  },
+  {
+   "Path": "/opt/solarwinds/uamsclient/var/plugins/uams-otel-collector-plugin/1.14.145/uams-otel-collector-plugin",
+   "Avg. CPU Usage(%)": 0.5,
+   "Avg. Memory Usage(MB)": "4.8",
+   "CPU Usage(%)": 0.25,
+   "Process Id": "1874",
+   "Command Line Arguments": "/opt/solarwinds/uamsclient/var/plugins/uams-otel-collector-plugin/1.14.145/uams-otel-collector-plugin start -port=45075 -plugin-id=uams-otel-collector-plugin -instance-id=hostmetrics-monitoring -log-file=/var/log/solarwinds/uamsclient/plugins/uams-otel-collector-plugin/hostmetrics-monitoring/log.txt -log-level=info -storage-dir=/opt/solarwinds/uamsclient/var/plugin-storage/uams-otel-collector-plugin",
+   "Handle Count": "13",
+   "Memory Usage(MB)": "4.8",
+   "Process Name": "uams-otel-colle",
+   "Thread Count": "12"
+  },
+  {
+   "Path": "/sbin/init",
+   "Avg. CPU Usage(%)": 0,
+   "Avg. Memory Usage(MB)": "0.3",
+   "CPU Usage(%)": 0,
+   "Process Id": "1",
+   "Command Line Arguments": "/sbin/init",
+   "Handle Count": "92",
+   "Memory Usage(MB)": "0.3",
+   "Process Name": "systemd",
+   "Thread Count": "1"
+  },
+  {
+   "Path": "[kthreadd]",
+   "Avg. CPU Usage(%)": 0,
+   "Avg. Memory Usage(MB)": "0.0",
+   "CPU Usage(%)": 0,
+   "Process Id": "2",
+   "Command Line Arguments": "[kthreadd]",
+   "Handle Count": "0",
+   "Memory Usage(MB)": "0.0",
+   "Process Name": "kthreadd",
+   "Thread Count": "1"
+  }
+ ],
+ "MONITORURL": "web-portal-01",
+ "MONITOR_ID_IN_TEXT": "91234000000007007",
+ "JSON_TAGS": [
+  {
+   "name": "owner:platform-team"
+  },
+  {
+   "name": "sr_role:Web Server"
+  },
+  {
+   "name": "sr_category:mid-tier-server"
+  }
+ ],
+ "TAGS": [
+  "owner:platform-team",
+  "sr_role:Web Server",
+  "sr_category:mid-tier-server"
+ ],
+ "OUTAGE_TIME_UNIX_FORMAT": "1795349470075",
+ "STATUS_CHANGE_ATTRIBUTES": [
+  {
+   "attributeid": "26",
+   "alertType": "1",
+   "attributeName": "CPUUSEDPERCENT",
+   "reason": "CPU Usage exceeds 90 % (Resolved)",
+   "poll_value": "1.0",
+   "unit": "%",
+   "status": "ok"
+  }
+ ],
+ "ALARM_CATEGORY": "cpu_alerts",
+ "ATTRIBUTE_NAMES": "CPUUSEDPERCENT"
+}

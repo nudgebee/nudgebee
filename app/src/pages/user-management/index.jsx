@@ -17,7 +17,7 @@ import { AuditIcon, NotificationIcon1, User1, UserGroupIcon, IntegrationsIcon, S
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/router';
 import { userManagementFilters } from '@lib/authHooks';
-import { hasAdminSurfaceAccess, missingPermissionMessage, isUiFeatureEnabled } from '@lib/auth';
+import { hasAdminSurfaceAccess, hasAnyIntegrationGrant, missingPermissionMessage, isUiFeatureEnabled } from '@lib/auth';
 import Loader from '@shared/Loader';
 import { ds } from '@utils/colors';
 import { useBrandingConfig } from '@hooks/useTenantBranding';
@@ -96,8 +96,7 @@ const baseFilters = (baseTitle) => [
         icon: UserGroupIcon,
         Body: UserGroup,
         module: 'usergroups',
-        description:
-          'Bundle users into groups and assign roles at the group level — scoped to an account or namespace — instead of granting access user by user.',
+        description: 'Bundle users into groups and assign roles at the group level — scoped to an account — instead of granting access user by user.',
       },
       {
         id: 'ownership',
@@ -227,8 +226,17 @@ export default function UserManagement() {
   const filterOptions = React.useMemo(() => {
     const roles = session?.roles ?? [];
     const isAdmin = roles.includes('tenant_admin') || roles.includes('tenant_admin_readonly') || !!session?.isSuperAdmin;
-    // Dynamic-RBAC grants ("<module>:<class>") the signed-in user holds.
-    const perms = session?.permissions ?? [];
+    // Dynamic-RBAC grants ("<module>:<class>") the signed-in user holds. A
+    // type-level or entry-level integrations.<type> grant (no bare
+    // integrations:Read) still opens the Integrations tab this file gates on
+    // that bare module — see hasAnyIntegrationGrant — so it's synthesized in
+    // here once rather than special-cased at every module check below. Passed
+    // session.permissions explicitly (not the no-arg global-userData form):
+    // this whole block is inside useMemo, which only reacts to `session` —
+    // reading the global userData instead can compute once against a stale
+    // value and never re-run (see hasAnyIntegrationGrant's doc comment).
+    const sessionPerms = session?.permissions ?? [];
+    const perms = hasAnyIntegrationGrant(sessionPerms) ? [...sessionPerms, 'integrations:Read'] : sessionPerms;
     // userManagementFilters(session) already applies each entry's own
     // shouldShow(session) — an entry is simply absent when it fails (OSS build,
     // or e.g. CUSTOM_ROLES off for this tenant), not present-but-disabled. Roles
@@ -325,30 +333,52 @@ export default function UserManagement() {
     });
   }, [session, baseTitle, bcortexEnabled]);
 
+  // hasAdminSurfaceAccess() (not hasReadAccess()) — any one admin-module
+  // grant passes this; per-tab gating above then hides the rest.
+  const pageAccessible = hasAdminSurfaceAccess();
+
+  // Forces every tab disabled when access is fully denied — Overview has no
+  // `module`, so the per-tab gating above never catches it on its own.
+  const visibleFilterOptions = React.useMemo(() => {
+    if (pageAccessible) return filterOptions;
+    return filterOptions.map((opt) => ({
+      ...opt,
+      disabled: true,
+      tabOptions: opt.tabOptions?.map((sub) => ({ ...sub, disabled: true })),
+    }));
+  }, [filterOptions, pageAccessible]);
+
   const [selectedFilter, setSelectedFilter] = React.useState(null);
   // Which sub-tab is active within the selected top-level filter, when it has
   // tabOptions (only Access & Users today). Meaningless — and ignored — otherwise.
   const [selectedSubFilter, setSelectedSubFilter] = React.useState(0);
 
   // Given a resolved top-level tab, picks its active sub-tab from the URL's
-  // child fragment (the part after `/`, e.g. `ownership` in `#groups/ownership`),
-  // falling back to the first enabled sub-tab if the requested one is missing,
-  // disabled, or absent (bare `#groups` lands on sub-tab 0, "Groups" itself).
-  const resolveSubFilter = (tab, subFragment) => {
+  // child fragment (the part after `/`, e.g. `ownership` in `#groups/ownership`).
+  //
+  // A sub-tab named directly in the URL wins even when disabled -- its content
+  // area renders a permission-denied placeholder (see isSelectedDisabled
+  // below) rather than silently swapping to another sub-tab. An absent child
+  // fragment defaults to sub-tab 0 and stays there even when it's disabled:
+  // sub-tab 0 conventionally carries `fragment: ''` (Users, Agents), so its
+  // own canonical URL (getTabUrl) already omits the child segment -- "no child
+  // fragment" IS that tab's explicit address, not an ambiguous one to route
+  // around. `steerToEnabled` opts into the older "pick whatever the viewer can
+  // actually open" behavior, reserved for the one caller below that already
+  // failed to match ANYTHING in the hash and is choosing a fallback top-level
+  // tab too -- there, defaulting to a guaranteed-disabled sub-tab 0 would
+  // defeat the point of steering at all.
+  const resolveSubFilter = (tab, subFragment, { steerToEnabled = false } = {}) => {
     if (!tab?.tabOptions) return 0;
-    // A sub-tab named directly in the URL wins even when disabled -- its
-    // content area renders a permission-denied placeholder (see
-    // isSelectedDisabled below) rather than silently swapping to another
-    // sub-tab. Only a missing/unmatched fragment falls back to the first
-    // enabled sub-tab.
     const requested = subFragment ? tab.tabOptions.find((opt) => opt.fragment === subFragment || opt.id === subFragment) : null;
     if (requested) return requested.value;
+    if (!steerToEnabled) return 0;
     const firstEnabledSub = tab.tabOptions.find((opt) => !opt.disabled);
     return firstEnabledSub ? firstEnabledSub.value : 0;
   };
 
   useEffect(() => {
-    if (!filterOptions.length) return;
+    if (!visibleFilterOptions.length) return;
     const syncFromHash = () => {
       const hashRaw =
         (typeof window !== 'undefined' && window.location.hash) || (router.asPath.includes('#') ? `#${router.asPath.split('#')[1]}` : '');
@@ -364,7 +394,7 @@ export default function UserManagement() {
       // instead of this effect silently steering the user elsewhere. Only a
       // hash that matches nothing at all falls through to the "steer to the
       // first reachable tab" branch below.
-      const current = filterOptions.find((opt) => opt.fragment === fragment);
+      const current = visibleFilterOptions.find((opt) => opt.fragment === fragment);
       if (current) {
         setSelectedFilter(current.value);
         setSelectedSubFilter(resolveSubFilter(current, subFragment));
@@ -374,14 +404,14 @@ export default function UserManagement() {
       // the user can actually open (e.g. an Audit-Read-only user lands on Audit
       // Log, not a disabled default) and sync the hash, so AnchorComponent's
       // highlight follows the body instead of sitting on the disabled default.
-      const firstEnabled = filterOptions.find((opt) => !opt.disabled);
+      const firstEnabled = visibleFilterOptions.find((opt) => !opt.disabled);
       if (!firstEnabled) {
         setSelectedFilter(0);
         setSelectedSubFilter(0);
         return;
       }
       setSelectedFilter(firstEnabled.value);
-      setSelectedSubFilter(resolveSubFilter(firstEnabled, undefined));
+      setSelectedSubFilter(resolveSubFilter(firstEnabled, undefined, { steerToEnabled: true }));
       if (firstEnabled.fragment && fragment !== firstEnabled.fragment) {
         const [pathWithQuery] = router.asPath.split('#');
         // Swallow the "Cancel rendering route" rejection Next.js emits when this
@@ -394,17 +424,9 @@ export default function UserManagement() {
     syncFromHash();
     window.addEventListener('hashchange', syncFromHash);
     return () => window.removeEventListener('hashchange', syncFromHash);
-  }, [filterOptions, router.asPath]);
+  }, [visibleFilterOptions, router.asPath]);
 
-  // Same gate the sidebar's own "Admin" nav item uses (layout/index.jsx) — a
-  // user who can't see that nav entry shouldn't be able to reach any of its
-  // tabs (Access & Users — Users/Groups/Roles/Ownership/Audit Log — Notification
-  // Rules, Integrations, Tenant Settings) via a typed/bookmarked URL either.
-  // hasAdminSurfaceAccess() (not hasReadAccess()) is what the sidebar uses, so a custom-role holder with a grant on an
-  // Admin-page module (e.g. audits:Read) can open the page — the per-section
-  // disabled-tab gating above then hides sections they lack Read on.
-
-  const selectedOption = filterOptions[selectedFilter];
+  const selectedOption = visibleFilterOptions[selectedFilter];
   const activeSubOption = selectedOption?.tabOptions?.[selectedSubFilter];
   const SelectedBody = activeSubOption?.Body ?? selectedOption?.Body;
   const activeDescription = activeSubOption?.description ?? selectedOption?.description;
@@ -414,16 +436,12 @@ export default function UserManagement() {
     return <Loader />;
   }
 
-  if (!hasAdminSurfaceAccess()) {
-    return <PermissionDeniedContent />;
-  }
-
   return (
     <>
       <AnchorComponent
         manageRoute={true}
         options={selectedOption?.options || []}
-        filterOptions={filterOptions}
+        filterOptions={visibleFilterOptions}
         onChangeFilter={(val, subVal) => {
           setSelectedFilter(val);
           setSelectedSubFilter(subVal ?? 0);

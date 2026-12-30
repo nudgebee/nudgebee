@@ -108,7 +108,7 @@ func TestExistingLogsKBInventory(t *testing.T) {
 	}
 	kbs, err := knowledge.ListKnowledgebases(sc, account)
 	require.NoError(t, err)
-	mappings, err := knowledge.ListKBAgentMappings(sc, account)
+	mappings, err := knowledge.ListKBAgentMappings(sc, account, "ai_kbs")
 	require.NoError(t, err)
 	for _, listed := range kbs {
 		if _, ok := wanted[listed.Name]; !ok {

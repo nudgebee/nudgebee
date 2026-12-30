@@ -40,7 +40,7 @@ const apiVm = require('@api1/vm').default;
 const NONE = 'No open vulnerabilities';
 const NONE_HINT = 'Findings appear here after a VM package scan matches installed packages against the CVE database.';
 const NO_MATCH = 'No vulnerabilities match these filters';
-const NO_MATCH_HINT = 'Try adjusting or clearing the Severity, Status, VM, or Package filters.';
+const NO_MATCH_HINT = 'Try adjusting or clearing the search, or the Severity, Status, VM, or Package filters.';
 
 describe('VmVulnerabilities empty state', () => {
   beforeEach(() => {

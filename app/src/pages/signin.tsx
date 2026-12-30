@@ -220,11 +220,14 @@ export default function SignInV2({ providers, samlEnabled, tier }: any) {
         // NextAuth's email request step passes the Error itself, so a suspended
         // user's error reads "Error: User Account is suspended".
         const suspended = result.error.includes('User Account is suspended');
+        // 'TooManyRequests' comes from the magic-link throttle (@lib/signInThrottle).
         const errorMessage =
           result.error === 'AccessDenied'
             ? 'Unable to find user.'
             : suspended
             ? 'This account has been suspended. Please contact your administrator.'
+            : result.error.includes('TooManyRequests')
+            ? 'Too many sign-in links requested. Wait a few minutes, then try again.'
             : 'Unable to send email. Please try again later or contact your administrator.';
         setHelperText((prev) => ({
           ...prev,
@@ -309,8 +312,11 @@ export default function SignInV2({ providers, samlEnabled, tier }: any) {
   // Provider filters
   const iconProviders = ['Google', 'Okta', 'OneLogin', 'Auth0', 'Azure Active Directory', 'Azure Active Directory B2C'];
 
-  // Handle case when no providers available
-  if (providers == undefined || providers == null || Object.values(providers).length == 0) {
+  // Handle case when no providers available. SAML is not a NextAuth provider (it
+  // has its own /api/auth/saml routes), so a SAML-only install has an empty map
+  // and must still render the SSO button.
+  const providerList = Object.values(providers ?? {});
+  if (providerList.length === 0 && !samlEnabled) {
     return (
       <>
         <Head>
@@ -339,11 +345,11 @@ export default function SignInV2({ providers, samlEnabled, tier }: any) {
   }
 
   // Separate providers by type
-  const emailProvider = Object.values(providers).find((p: any) => p.name === 'Email');
-  const ldapProvider = Object.values(providers).find((p: any) => p.id === 'ldap');
-  const teleportProvider = Object.values(providers).find((p: any) => p.name === 'Teleport');
-  const credentialsProvider = Object.values(providers).find((p: any) => p.name === 'Credentials');
-  const otherIconProviders = Object.values(providers).filter((provider: any) => iconProviders.includes(provider.name));
+  const emailProvider = providerList.find((p: any) => p.name === 'Email');
+  const ldapProvider = providerList.find((p: any) => p.id === 'ldap');
+  const teleportProvider = providerList.find((p: any) => p.name === 'Teleport');
+  const credentialsProvider = providerList.find((p: any) => p.name === 'Credentials');
+  const otherIconProviders = providerList.filter((provider: any) => iconProviders.includes(provider.name));
   const hasMethodList = !!(emailProvider || ldapProvider || teleportProvider || credentialsProvider);
   // The SSO slot draws its own "or" above the SSO button when provider buttons sit above it
   const ssoSlotDrawsDivider = samlEnabled && otherIconProviders.length > 0;

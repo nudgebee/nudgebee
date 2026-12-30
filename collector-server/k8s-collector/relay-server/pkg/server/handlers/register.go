@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -95,10 +97,17 @@ var envelopeRequestIDAtEnd = regexp.MustCompile(`"request_id"\s*:\s*"([^"\\]*)"(
 // why this does not use the connection's SetReadLimit: gorilla answers a
 // message over that limit by closing the connection, which fails every other
 // request in flight to the agent, not just the one with the huge reply.
-func readAgentMessage(ws *websocket.Conn, limit int64) ([]byte, *oversizedMessage, error) {
+//
+// onProgress, if set, runs each time part of the message arrives. The caller
+// uses it to push the read deadline out, so the deadline bounds silence on
+// the socket rather than how long a large message takes to arrive.
+func readAgentMessage(ws *websocket.Conn, limit int64, onProgress func()) ([]byte, *oversizedMessage, error) {
 	_, r, err := ws.NextReader()
 	if err != nil {
 		return nil, nil, err
+	}
+	if onProgress != nil {
+		r = progressReader{r: r, onProgress: onProgress}
 	}
 	head, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
@@ -121,6 +130,41 @@ func readAgentMessage(ws *websocket.Conn, limit int64) ([]byte, *oversizedMessag
 		}
 	}
 	return nil, &oversizedMessage{RequestID: id, Size: int64(len(head)) + rest}, nil
+}
+
+// progressReader calls onProgress after every read that returned data.
+type progressReader struct {
+	r          io.Reader
+	onProgress func()
+}
+
+func (p progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.onProgress()
+	}
+	return n, err
+}
+
+// legacyReadTimeout is the read timeout for agents older than 0.1.0, and for
+// every session until its greeting says which agent it is. Those agents' ping
+// handling is not known to keep up with a short timeout, so they keep the
+// value the relay always had.
+const legacyReadTimeout = 40 * time.Second
+
+// readTimeoutFor picks the read timeout for a session from the agent version
+// its greeting reported. 0.1.0 and later (the Go k8s agent, and every proxy
+// agent) answer pings from their own reader goroutine while requests run, so
+// they get the configured timeout.
+func readTimeoutFor(agentType, version string, configured time.Duration) time.Duration {
+	if agentType == db.AgentTypeProxy {
+		return configured
+	}
+	v := strings.TrimPrefix(strings.TrimSpace(version), "v")
+	if v == "" || strings.HasPrefix(v, "0.0.") {
+		return legacyReadTimeout
+	}
+	return configured
 }
 
 // oversizedReply is the reply handed to the request whose agent reply was
@@ -175,8 +219,8 @@ const relaySessionHeartbeatInterval = 10 * time.Minute
 // request was raised by this process at all. Those differ when the local caller
 // has already timed out, and the distinction matters: the reply is then owed to
 // nobody, because the request named us as its publisher and correlation IDs are
-// unique per publisher, not globally — NewRequestHandler mints them from
-// time.Now().UnixNano() when the caller supplies none. Republishing such a reply
+// unique per publisher, not globally — a caller may supply its own request_id,
+// and the RPC client refuses only a duplicate within this process. Republishing such a reply
 // would send it to our own reply queue for our own consumer to discard.
 //
 // That per-publisher scoping is also why the handover is only attempted when
@@ -241,22 +285,43 @@ func RegisterHandler(
 		// per-account queue, as before.
 		sessionQueues := sessionQueueNames(accountID, agentType, agentID)
 		sharedQueue := mq.RelayQueueName(accountID, agentType)
+
+		// syncQueue is this session's own copy of the account's datasource
+		// config syncs (proxy agents only). A forager may run as several
+		// replicas of one agent, each with its own session, possibly on other
+		// relay pods, and every replica must apply every sync — while the
+		// request queues above hand each message to just one of them. So each
+		// session binds a queue of its own to the sync exchange, and
+		// POST /proxy/config/push publishes there (see mq.SyncExchangeName).
+		// Its deliveries take the same path as requests below.
+		var syncQueue string
+		syncKey := mq.SyncRoutingKey(accountID, agentType)
+		syncExchange := mq.SyncExchangeName(exchange)
+		consumedQueues := sessionQueues
+		if agentType == db.AgentTypeProxy {
+			syncQueue = mq.SyncQueueName(accountID, agentType, uuid.NewString())
+			consumedQueues = append(slices.Clone(sessionQueues), syncQueue)
+		}
+
 		// ensureQueue declares a session queue; per-agent queues expire once
 		// no session has consumed them for a while (see mq.EnsureAgentQueue).
 		ensureQueue := func(ctx context.Context, q string) error {
-			if q == sharedQueue {
+			switch q {
+			case sharedQueue:
 				return topo.EnsureQueue(ctx, q)
+			case syncQueue:
+				return topo.EnsureSyncQueue(ctx, q, syncKey)
 			}
 			return topo.EnsureAgentQueue(ctx, q)
 		}
-		logger.Info("[Register] starting session", "account", accountID, "agent_type", agentType, "agent_id", agentID, "queues", sessionQueues)
+		logger.Info("[Register] starting session", "account", accountID, "agent_type", agentType, "agent_id", agentID, "queues", consumedQueues)
 
 		// A session that has gone away is not a stuck session. Without this the
 		// last failure of a disconnecting agent would keep the relay unhealthy
 		// forever and restart the pod over a tenant that simply left.
-		for _, q := range sessionQueues {
+		for _, q := range consumedQueues {
 			defer healthTracker.SessionEnded(q)
-			if q != sharedQueue {
+			if q != sharedQueue && q != syncQueue {
 				// Stop this replica routing to the per-agent queue the moment
 				// its consumer goes away, rather than trusting a cached
 				// "has consumers" answer for a few more seconds.
@@ -265,6 +330,8 @@ func RegisterHandler(
 		}
 
 		sessionStart := time.Now()
+		// Orders as a string: a per-agent write from an older session loses.
+		agentSession := sessionStart.UTC().Format("2006-01-02T15:04:05.000000000Z")
 		if metrics.AsyncMetricsInstance != nil {
 			metrics.AsyncMetricsInstance.IncWSSessions(metrics.AttrAccount(accountID))
 			defer func() {
@@ -281,11 +348,13 @@ func RegisterHandler(
 		}
 		defer ws.Close() // nolint:errcheck
 
-		const (
-			writeWait = 10 * time.Second
-			pongWait  = 40 * time.Second
-		)
-		ws.SetReadDeadline(time.Now().Add(pongWait)) // nolint:errcheck
+		const writeWait = 10 * time.Second
+		// Until the greeting names the agent, assume an old one.
+		pongWait := legacyReadTimeout
+		extendReadDeadline := func() {
+			ws.SetReadDeadline(time.Now().Add(pongWait)) // nolint:errcheck
+		}
+		extendReadDeadline()
 
 		// wsMu serializes all writes (WriteMessage + WriteControl) to the
 		// websocket connection.  gorilla/websocket requires that callers
@@ -295,7 +364,7 @@ func RegisterHandler(
 		// 1) Handle client pings: reset deadline & reply with Pong
 		ws.SetPingHandler(func(appData string) error {
 			// reset our read deadline
-			ws.SetReadDeadline(time.Now().Add(pongWait)) // nolint:errcheck
+			extendReadDeadline()
 			// send back a Pong frame with the same payload
 			wsMu.Lock()
 			defer wsMu.Unlock()
@@ -306,9 +375,9 @@ func RegisterHandler(
 			)
 		})
 
-		// 2) (Optional) If you ever send pings to the client, keep this to reset on their Pong:
+		// 2) The agent's pongs to our pings (see the pinger) refresh it too.
 		ws.SetPongHandler(func(string) error {
-			ws.SetReadDeadline(time.Now().Add(pongWait)) // nolint:errcheck
+			extendReadDeadline()
 			return nil
 		})
 		ws.SetCloseHandler(func(code int, text string) error {
@@ -319,7 +388,7 @@ func RegisterHandler(
 
 		// —— initial greeting ——
 		maxMessageBytes := cfg.WS.MaxMessageBytes
-		greet, over, err := readAgentMessage(ws, maxMessageBytes)
+		greet, over, err := readAgentMessage(ws, maxMessageBytes, extendReadDeadline)
 		if err != nil {
 			logger.Error("greeting read failed", "err", err)
 			return
@@ -339,7 +408,9 @@ func RegisterHandler(
 			AgentBuildTime  string `json:"agent_build_time"`
 			ProtocolVersion string `json:"protocol_version"`
 			Version         string `json:"version"` // legacy single-field form
+			agentFacts
 		}
+		greetedVersion := ""
 		if err := json.Unmarshal(greet, &greeting); err != nil {
 			logger.Warn("greeting parse failed, skipping version persistence", "err", err)
 		} else {
@@ -347,6 +418,7 @@ func RegisterHandler(
 			if version == "" {
 				version = greeting.Version
 			}
+			greetedVersion = version
 			if err := store.UpdateAgentVersion(ctx, accountID, agentType, version, greeting.AgentCommit, greeting.AgentBuildTime, greeting.ProtocolVersion); err != nil {
 				logger.Error("failed to persist agent version from greeting", "err", err, "account", accountID, "agent_type", agentType)
 			} else if version != "" || greeting.AgentCommit != "" {
@@ -358,7 +430,13 @@ func RegisterHandler(
 					"protocol_version", greeting.ProtocolVersion,
 				)
 			}
+			persistAgentCapabilities(ctx, store, accountID, agentType, agentID, agentSession, greeting.agentFacts, logger)
 		}
+
+		// The reader goroutine below is the only one that reads pongWait after
+		// this point; the handlers run inside its reads.
+		pongWait = readTimeoutFor(agentType, greetedVersion, cfg.WS.ReadTimeout)
+		extendReadDeadline()
 
 		// —— update relay connection status when agent connects successfully ——
 		connTransitioned, connTenant, connectedAt, cerr := store.UpdateRelayConnectionStatus(ctx, accountID, agentType, true, sessionStart)
@@ -392,7 +470,7 @@ func RegisterHandler(
 		}
 
 		// —— ensure tenant topology ——
-		for _, q := range sessionQueues {
+		for _, q := range consumedQueues {
 			if err := ensureQueue(ctx, q); err != nil {
 				logger.Error("ensure tenant failed", "err", err, "agent_type", agentType, "queue", q)
 				return
@@ -464,6 +542,10 @@ func RegisterHandler(
 				case <-egCtx.Done():
 					return egCtx.Err()
 				case <-ticker.C:
+					// Per-agent liveness rides the same tick: a forager with no
+					// datasources sends no health reports, and would otherwise
+					// look gone 25 minutes after it connected.
+					touchAgentLiveness(egCtx, store, accountID, agentType, agentID, agentSession, logger)
 					if err := store.TouchRelaySession(egCtx, accountID, agentType); err != nil && egCtx.Err() == nil {
 						// Not fatal to the session: the socket is fine and the
 						// next tick retries. Only the cron's view goes stale.
@@ -477,8 +559,7 @@ func RegisterHandler(
 
 		// —— pinger: send periodic pings to keep the connection alive through LBs ——
 		eg.Go(func() error {
-			const pingInterval = 30 * time.Second
-			ticker := time.NewTicker(pingInterval)
+			ticker := time.NewTicker(cfg.WS.PingInterval)
 			defer ticker.Stop()
 			for {
 				select {
@@ -554,9 +635,14 @@ func RegisterHandler(
 		// —— reader: demultiplex replies from client, handle unsolicited agent messages ——
 		eg.Go(func() error {
 			var dispatch datasourceDispatch
+			// Health updates are saved by one goroutine per connection; a tick that
+			// arrives while one is being saved replaces any tick still waiting, so
+			// the newest state is saved next and a burst costs no extra goroutines.
+			var healthBusy atomic.Bool
+			var healthNext atomic.Pointer[[]byte]
 			for {
-				ws.SetReadDeadline(time.Now().Add(pongWait)) // nolint:errcheck
-				raw, over, err := readAgentMessage(ws, maxMessageBytes)
+				extendReadDeadline()
+				raw, over, err := readAgentMessage(ws, maxMessageBytes, extendReadDeadline)
 				if err != nil {
 					if ce, ok := err.(*websocket.CloseError); ok {
 						logger.Info("ws read closed", "code", ce.Code)
@@ -586,9 +672,30 @@ func RegisterHandler(
 					continue
 				}
 
-				// Handle unsolicited agent messages (no request_id, has action)
+				// Handle unsolicited agent messages (no request_id, has action).
+				// Only proxy agents report datasources; from any other agent the
+				// message is ignored.
+				if isDatasourceAction(msg.Action) && agentType != db.AgentTypeProxy {
+					logger.Warn("ignoring datasource message from a non-proxy agent", "account_id", accountID, "agent_type", agentType, "action", msg.Action)
+					continue
+				}
 				if msg.Action == "datasource_health_update" {
-					go handleDatasourceHealthUpdate(egCtx, store, accountID, agentType, raw, logger)
+					healthNext.Store(&raw)
+					if healthBusy.CompareAndSwap(false, true) {
+						go func() {
+							for {
+								for next := healthNext.Swap(nil); next != nil; next = healthNext.Swap(nil) {
+									handleDatasourceHealthUpdate(egCtx, store, accountID, agentType, agentID, agentSession, *next, logger)
+								}
+								healthBusy.Store(false)
+								// A tick stored after the last Swap but before the Store
+								// above found the flag still set; take it here.
+								if healthNext.Load() == nil || !healthBusy.CompareAndSwap(false, true) {
+									return
+								}
+							}
+						}()
+					}
 					continue
 				}
 				if msg.Action == "datasource_inventory" {
@@ -637,11 +744,74 @@ func RegisterHandler(
 			})
 		}
 
+		// pushFullConfigSync sends this session's agent every proxy datasource
+		// of the account and waits (bounded) for its ack. It runs when the
+		// session starts and again whenever the session's sync queue is
+		// consumed anew after a broker channel drop: the queue is auto-delete,
+		// so syncs published while it was gone reached the other replicas but
+		// not this one.
+		pushFullConfigSync := func(reason string) {
+			datasources, err := store.QueryProxyDatasources(egCtx, accountID)
+			if err != nil {
+				if egCtx.Err() == nil { // not just the session ending
+					logger.Error("failed to query proxy datasources for config sync", "account_id", accountID, "reason", reason, "err", err)
+				}
+				return
+			}
+			if len(datasources) == 0 && reason == "initial" {
+				logger.Info("no proxy datasources to sync on connect", "account_id", accountID)
+				return
+			}
+
+			reqID := uuid.NewString()
+			pushMsg := map[string]any{
+				"action":      "datasource_config_sync",
+				"request_id":  reqID,
+				"account_id":  accountID,
+				"datasources": datasources,
+			}
+			payload, err := json.Marshal(pushMsg)
+			if err != nil {
+				logger.Error("failed to marshal config sync", "reason", reason, "err", err)
+				return
+			}
+
+			// Register to wait for ack
+			ch, release := replies.register(reqID)
+			defer release()
+
+			payload = signPayload(payload, signer, logger)
+			safeSend(payload)
+			logger.Info("sent full config sync to proxy agent",
+				"account_id", accountID,
+				"reason", reason,
+				"datasource_count", len(datasources),
+				"request_id", reqID,
+			)
+
+			select {
+			case <-ch:
+				logger.Info("proxy agent acknowledged full config sync", "account_id", accountID, "reason", reason, "request_id", reqID)
+			case <-time.After(30 * time.Second):
+				logger.Warn("proxy agent did not ack full config sync within timeout", "account_id", accountID, "reason", reason, "request_id", reqID)
+			case <-egCtx.Done():
+			}
+		}
+
 		// —— consumer + dispatch with auto‐reconnect, one per session queue ——
-		for qi, queue := range sessionQueues {
+		for qi, queue := range consumedQueues {
 			consumerTag := fmt.Sprintf("reg-%s-%d-%d", accountID, time.Now().UnixNano(), qi)
 			eg.Go(func() error {
-				return consumeSessionQueue(egCtx, connMgr, topo, healthTracker, ensureQueue, queue, consumerTag, cfg.RabbitMQ.PrefetchCount, logger,
+				var reattached func()
+				if queue == syncQueue {
+					reattached = func() {
+						eg.Go(func() error {
+							pushFullConfigSync("sync queue re-attached")
+							return nil
+						})
+					}
+				}
+				return consumeSessionQueue(egCtx, connMgr, topo, healthTracker, ensureQueue, queue, consumerTag, cfg.RabbitMQ.PrefetchCount, logger, reattached,
 					func(_ *amqp.Channel, d amqp.Delivery) {
 						// dispatch each delivery in its own goroutine
 						eg.Go(func() error {
@@ -677,6 +847,12 @@ func RegisterHandler(
 								"action", actionName,
 								"account", accountID,
 							)
+
+							// A config sync fanned out to every session of the
+							// account (see syncQueue). The caller settles on all
+							// their answers (mq.RPCClient.CallFanout); one that
+							// comes after that finds it already settled.
+							fanout := d.Exchange == syncExchange
 
 							deliveryLogger.Info("processing action")
 							// A redelivery of a request this session is still
@@ -736,8 +912,13 @@ func RegisterHandler(
 							// expires. Watching it releases the prefetch slot at
 							// the caller's real abort instead of holding it for
 							// the remainder of a wait nobody is left for.
+							//
+							// Not for a fanned-out sync: once the caller has
+							// settled (another session reported a failure, say),
+							// this agent still has to apply the sync, and its
+							// answer is the only sign it has.
 							var abandoned <-chan struct{}
-							if instance, _ := d.Headers[mq.HeaderRelayInstance].(string); rpcClient != nil && instance == rpcClient.InstanceID() {
+							if instance, _ := d.Headers[mq.HeaderRelayInstance].(string); !fanout && rpcClient != nil && instance == rpcClient.InstanceID() {
 								abandoned = rpcClient.AbandonCh(d.CorrelationId)
 							}
 
@@ -761,9 +942,19 @@ func RegisterHandler(
 								// for our own consumer to discard.
 								if delivered, isLocal := deliverReplyLocally(rpcClient, d, reply); isLocal {
 									route := "local"
-									if delivered {
+									switch {
+									case delivered:
 										deliveryLogger.Info("reply delivered in-process")
-									} else {
+									case fanout:
+										route = "dropped"
+										// The caller already settled; a failure from this
+										// replica is still worth seeing (it did not apply the sync).
+										if mq.FanoutReplyFailed(reply) {
+											deliveryLogger.Warn("a local replica answered after another and reported a failure", "body", string(reply))
+										} else {
+											deliveryLogger.Debug("config sync already answered by another session, dropping reply")
+										}
+									default:
 										route = "dropped"
 										deliveryLogger.Warn("local caller gone, dropping reply")
 									}
@@ -781,11 +972,16 @@ func RegisterHandler(
 									metrics.WS_MessageErrors.Add(ctx, 1, metric.WithAttributes(
 										metrics.AttrAccount(accountID), attribute.String("reason", "over_broker_limit")))
 								}
+								var replyHeaders amqp.Table
+								if fanout {
+									replyHeaders = amqp.Table{mq.HeaderRelayFanout: true}
+								}
 								err := replyCh.publish(d.ReplyTo, amqp.Publishing{
 									ContentType:   "application/json",
 									Body:          reply,
 									CorrelationId: d.CorrelationId,
 									Timestamp:     time.Now(),
+									Headers:       replyHeaders,
 								})
 								if err != nil {
 									deliveryLogger.Error("publish failed in register", "err", err)
@@ -851,49 +1047,7 @@ func RegisterHandler(
 				case <-egCtx.Done():
 					return egCtx.Err()
 				}
-
-				datasources, err := store.QueryProxyDatasources(egCtx, accountID)
-				if err != nil {
-					logger.Error("failed to query proxy datasources for initial sync", "account_id", accountID, "err", err)
-					return nil
-				}
-				if len(datasources) == 0 {
-					logger.Info("no proxy datasources to sync on connect", "account_id", accountID)
-					return nil
-				}
-
-				reqID := uuid.NewString()
-				pushMsg := map[string]any{
-					"action":      "datasource_config_sync",
-					"request_id":  reqID,
-					"account_id":  accountID,
-					"datasources": datasources,
-				}
-				payload, err := json.Marshal(pushMsg)
-				if err != nil {
-					logger.Error("failed to marshal initial config sync", "err", err)
-					return nil
-				}
-
-				// Register to wait for ack
-				ch, release := replies.register(reqID)
-				defer release()
-
-				payload = signPayload(payload, signer, logger)
-				safeSend(payload)
-				logger.Info("sent initial config sync to proxy agent",
-					"account_id", accountID,
-					"datasource_count", len(datasources),
-					"request_id", reqID,
-				)
-
-				select {
-				case <-ch:
-					logger.Info("proxy agent acknowledged initial config sync", "account_id", accountID, "request_id", reqID)
-				case <-time.After(30 * time.Second):
-					logger.Warn("proxy agent did not ack initial config sync within timeout", "account_id", accountID, "request_id", reqID)
-				case <-egCtx.Done():
-				}
+				pushFullConfigSync("initial")
 				return nil
 			})
 		}
@@ -910,6 +1064,10 @@ func RegisterHandler(
 		} else {
 			logger.Info("register session ended cleanly", "account", accountID)
 		}
+
+		// This proxy agent's own record: its session ended, whatever the
+		// account-level status below says about the account's other agents.
+		markAgentDisconnected(context.Background(), store, accountID, agentType, agentID, agentSession, logger)
 
 		// —— mark agent as disconnected (only if no newer session has connected) ——
 		discTransitioned, discTenant, _, derr := store.UpdateRelayConnectionStatus(context.Background(), accountID, agentType, false, sessionMark)
@@ -934,6 +1092,16 @@ func RegisterHandler(
 			}
 		}
 	}
+}
+
+// isDatasourceAction reports whether action is one of the unsolicited messages
+// in which a proxy agent reports its datasources.
+func isDatasourceAction(action string) bool {
+	switch action {
+	case "datasource_health_update", "datasource_inventory", "datasource_metadata":
+		return true
+	}
+	return false
 }
 
 // datasourceDispatch orders each kind of message and makes metadata wait for
@@ -983,15 +1151,20 @@ func runAfterDatasourceMessages(ctx context.Context, handle func(), previous ...
 // update, pod restart, network flap) opens a new websocket session, which re-fires
 // the greeting and re-captures the version. Writing the same value every tick would
 // just add churn to a hot row.
-func handleDatasourceHealthUpdate(ctx context.Context, store db.AgentStore, accountID, agentType string, raw []byte, logger *slog.Logger) {
+func handleDatasourceHealthUpdate(ctx context.Context, store db.AgentStore, accountID, agentType, agentID, session string, raw []byte, logger *slog.Logger) {
 	var msg struct {
 		Action      string         `json:"action"`
 		Datasources map[string]any `json:"datasources"`
+		agentFacts
 	}
 	if err := json.Unmarshal(raw, &msg); err != nil {
 		logger.Error("failed to parse datasource health update", "err", err)
 		return
 	}
+
+	// The facts ride on every tick so the relay's record cannot go stale;
+	// the store short-circuits when nothing changed.
+	persistAgentCapabilities(ctx, store, accountID, agentType, agentID, session, msg.agentFacts, logger)
 
 	if len(msg.Datasources) == 0 {
 		return
@@ -1003,6 +1176,86 @@ func handleDatasourceHealthUpdate(ctx context.Context, store db.AgentStore, acco
 	}
 
 	logger.Info("datasource health updated", "account_id", accountID, "datasource_count", len(msg.Datasources))
+}
+
+// agentFacts are the fields a forager reports about itself in its greeting
+// and repeats on every health tick: whether it rejects unsigned messages,
+// the key credentials must be sealed to, and its capability map. Legacy
+// agents send only the capability map, or nothing.
+type agentFacts struct {
+	SigningEnforced       *bool           `json:"signing_enforced"`
+	SecretRefAllowlistSet *bool           `json:"secret_ref_allowlist_set"`
+	EncPublicKey          string          `json:"enc_public_key"`
+	EncKeyID              string          `json:"enc_key_id"`
+	Capabilities          map[string]bool `json:"capabilities"`
+}
+
+// capabilities converts the reported facts to the stored record. A legacy
+// agent that reports none still gets a record (liveness only), so api-server
+// can tell "connected but too old" from "not connected".
+func (f agentFacts) capabilities() db.AgentCapabilities {
+	return db.AgentCapabilities{
+		SigningEnforced:       f.SigningEnforced,
+		SecretRefAllowlistSet: f.SecretRefAllowlistSet,
+		EncPublicKey:          f.EncPublicKey,
+		EncKeyID:              f.EncKeyID,
+		Features:              f.Capabilities,
+	}
+}
+
+// persistAgentCapabilities records that the proxy agent agentID is connected
+// now, with what it reported about itself, on its own agent row. Only proxy
+// agents carry a per-agent record; the k8s agent's status stays per account.
+func persistAgentCapabilities(ctx context.Context, store db.AgentStore, accountID, agentType, agentID, session string, facts agentFacts, logger *slog.Logger) {
+	if agentID == "" || agentType != db.AgentTypeProxy {
+		return
+	}
+	caps := facts.capabilities()
+	stampLiveness(&caps, session)
+	if err := store.UpdateAgentCapabilities(ctx, accountID, agentType, agentID, caps); err != nil {
+		logger.Error("failed to persist agent capabilities", "err", err, "account", accountID, "agent_id", agentID)
+		return
+	}
+	if err := store.TouchAgentSession(ctx, accountID, agentType, agentID, session); err != nil {
+		logger.Error("failed to record agent session liveness", "err", err, "account", accountID, "agent_id", agentID)
+	}
+	logger.Debug("agent capabilities recorded", "account", accountID, "agent_id", agentID, "enc_key_id", caps.EncKeyID)
+}
+
+// touchAgentLiveness refreshes only connected/last_seen, leaving the facts
+// the agent reported as they are.
+func touchAgentLiveness(ctx context.Context, store db.AgentStore, accountID, agentType, agentID, session string, logger *slog.Logger) {
+	if agentID == "" || agentType != db.AgentTypeProxy {
+		return
+	}
+	var caps db.AgentCapabilities
+	stampLiveness(&caps, session)
+	if err := store.UpdateAgentCapabilities(ctx, accountID, agentType, agentID, caps); err != nil && ctx.Err() == nil {
+		logger.Warn("failed to refresh agent liveness", "err", err, "account", accountID, "agent_id", agentID)
+	}
+	// The record above is dropped when a newer replica session wrote last;
+	// this per-session entry is not, so every replica keeps the agent live.
+	if err := store.TouchAgentSession(ctx, accountID, agentType, agentID, session); err != nil && ctx.Err() == nil {
+		logger.Warn("failed to refresh agent session liveness", "err", err, "account", accountID, "agent_id", agentID)
+	}
+}
+
+func stampLiveness(caps *db.AgentCapabilities, session string) {
+	connected := true
+	caps.Connected = &connected
+	caps.LastSeen = time.Now().UTC().Format(time.RFC3339)
+	caps.Session = session
+}
+
+// markAgentDisconnected records that proxy agent agentID's session ended —
+// only if no newer session of the same agent has written since.
+func markAgentDisconnected(ctx context.Context, store db.AgentStore, accountID, agentType, agentID, session string, logger *slog.Logger) {
+	if agentID == "" || agentType != db.AgentTypeProxy {
+		return
+	}
+	if err := store.MarkAgentDisconnected(ctx, accountID, agentType, agentID, session); err != nil {
+		logger.Error("failed to record agent disconnect", "err", err, "account", accountID, "agent_id", agentID)
+	}
 }
 
 // handleDatasourceInventory processes inventory messages from proxy agents

@@ -6,7 +6,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { withErrorBoundary } from '@shared/ErrorBoundary';
 import MetricQueryInfo from '@shared/MetricQueryInfo';
 import { ds, resolveColor } from 'src/utils/colors';
-import { axisTimeFormatter, fullTimeLabel, parseAxisTimestamps } from './timeAxis';
+import { axisTimeFormatter, fullTimeLabel, hourlyTickLabel, parseAxisTimestamps } from './timeAxis';
 import { chipsLegendPlugin } from './legendChips';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Colors);
@@ -66,6 +66,9 @@ const escapeHtml = (str) => {
  * `yAxisRange` (opt-in) pins the y-axis bounds, leaving the rest of the axis as it is.
  * Give it when the scale is known (a percentage runs 0–100), so a flat 12% line is not
  * stretched across the whole chart and charts side by side can be compared.
+ *
+ * `emptyMessage` (opt-in) says why the chart is empty, under "No data to display".
+ * Give it when the cause is known (the metrics source does not provide this data).
  */
 const Charts = ({
   data = [],
@@ -94,8 +97,13 @@ const Charts = ({
   timeAxis = true,
   formatValue = undefined,
   yAxisRange = undefined,
+  emptyMessage = '',
 }) => {
   const uniqueId = id || uuidv4();
+  // Read by the empty-state plugin at draw time, so a reason that arrives after the
+  // chart was created is still drawn.
+  const emptyMessageRef = useRef(emptyMessage);
+  emptyMessageRef.current = emptyMessage;
   const legendContainerId = `legend-container-${uniqueId}`;
   const chartContainerRef = useRef(null);
   const chartRef = useRef(null);
@@ -176,12 +184,15 @@ const Charts = ({
     },
   };
 
-  // For scrollable (fixed-width) charts, show one tick per hour instead of auto-skipped ticks.
+  // For scrollable (fixed-width) charts, show one tick per hour instead of auto-skipped ticks. Given the instants
+  // (`timestamps`), ticks and tooltip read them in the viewer's zone; a raw label only shows the digits it carries.
+  const fixedWidthInstants = fixedWidth && timestamps?.length && timestamps.length === labels?.length ? timestamps : null;
   if (fixedWidth) {
     localOptions.scales.x.ticks = {
       autoSkip: false,
       maxRotation: 0,
       callback: function (value, index) {
+        if (fixedWidthInstants) return hourlyTickLabel(fixedWidthInstants, index);
         const label = String(labels[index] || '');
         if (!/[T ]\d{2}:00:00/.test(label)) return null;
         const normalized = label.replace('T', ' ');
@@ -308,10 +319,33 @@ const Charts = ({
         let ctx = chart.ctx;
         let width = chart.width;
         let height = chart.height;
+        ctx.save();
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.font = '30px Arial';
-        ctx.fillText('No data to display', width / 2, height / 2);
+        const reason = emptyMessageRef.current;
+        ctx.fillText('No data to display', width / 2, reason ? height / 2 - 16 : height / 2);
+        if (reason) {
+          // The reason, word-wrapped to the chart's width, under the heading.
+          ctx.font = '14px Arial';
+          ctx.fillStyle = resolveColor(ds.gray[500]);
+          const maxWidth = Math.max(120, width - 48);
+          const lines = [];
+          let line = '';
+          for (const word of String(reason).split(/\s+/)) {
+            const next = line ? `${line} ${word}` : word;
+            if (line && ctx.measureText(next).width > maxWidth) {
+              lines.push(line);
+              line = word;
+            } else {
+              line = next;
+            }
+          }
+          if (line) lines.push(line);
+          const shown = lines.slice(0, 3);
+          if (lines.length > 3) shown[2] = `${shown[2]}…`;
+          shown.forEach((l, i) => ctx.fillText(l, width / 2, height / 2 + 16 + i * 18));
+        }
         ctx.restore();
       }
     },
@@ -494,7 +528,8 @@ const Charts = ({
       shownPoints
         .map((dataPoint) => {
           const datasetLabel = dataPoint.dataset.label || '';
-          const rawValue = dataPoint.raw || dataPoint.parsed?.y || 0;
+          // A null point is a gap (no data), shown as '-', not as 0.
+          const rawValue = dataPoint.raw ?? dataPoint.parsed?.y ?? null;
 
           // Extract unit from label (e.g., "Memory (MB)" -> "MB")
           // Limit capture group length to prevent ReDoS
@@ -502,7 +537,14 @@ const Charts = ({
           // A caller-supplied formatter already carries the unit.
           const unit = unitMatch && !formatValue ? ` ${unitMatch[1]}` : '';
 
-          const value = typeof rawValue === 'number' ? (formatValue ? formatValue(rawValue) : rawValue.toFixed(2) + unit) : rawValue;
+          const value =
+            typeof rawValue === 'number'
+              ? Number.isFinite(rawValue)
+                ? formatValue
+                  ? formatValue(rawValue)
+                  : rawValue.toFixed(2) + unit
+                : '-'
+              : rawValue ?? '-';
           const color = dataPoint.dataset.backgroundColor || dataPoint.dataset.borderColor || ds.gray[300];
 
           const metrics = chartDataMetrices[datasetLabel] || {};
@@ -651,7 +693,12 @@ const Charts = ({
     }
 
     let seriesData = isSingleDataPoint ? series?.data?.slice(1, -1) : series?.data;
-    let sortedSeries = seriesData?.filter((item) => item !== '').sort((a, b) => a - b) ?? [];
+    // Gaps (null / '') are not values: an all-gap series gets '-' stats, not 0.
+    let sortedSeries =
+      seriesData
+        ?.filter((item) => item !== '' && item !== null && item !== undefined && Number.isFinite(Number(item)))
+        .map(Number)
+        .sort((a, b) => a - b) ?? [];
 
     let min = sortedSeries[0];
     let max = sortedSeries[sortedSeries.length - 1];
@@ -734,6 +781,13 @@ const Charts = ({
     };
     localOptions.plugins.tooltip.callbacks = {
       title: (items) => fullTimeLabel(axisTimestamps[items?.[0]?.dataIndex]),
+    };
+  }
+
+  if (fixedWidthInstants) {
+    localOptions.plugins.tooltip.callbacks = {
+      ...(localOptions.plugins.tooltip.callbacks || {}),
+      title: (items) => fullTimeLabel(fixedWidthInstants[items?.[0]?.dataIndex]),
     };
   }
 
@@ -958,6 +1012,7 @@ Charts.propTypes = {
   timeAxis: PropTypes.bool,
   formatValue: PropTypes.func,
   yAxisRange: PropTypes.shape({ min: PropTypes.number, max: PropTypes.number, suggestedMax: PropTypes.number }),
+  emptyMessage: PropTypes.string,
 };
 
 export default withErrorBoundary(Charts);

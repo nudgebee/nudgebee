@@ -47,6 +47,8 @@ func TestUserAuthsValidator_KeyPolicy_DB(t *testing.T) {
 		kind text NOT NULL DEFAULT 'gateway', status text NOT NULL DEFAULT 'active',
 		expires_at timestamp, token_sha256 text)`)
 	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE users (id uuid PRIMARY KEY, status text NOT NULL)`)
+	require.NoError(t, err)
 	migration, err := filepath.Glob("../../../api-server/migrations/migrations/app/*_V985_create_llm_gateway_access_policies.up.sql")
 	require.NoError(t, err)
 	require.Len(t, migration, 1)
@@ -63,6 +65,8 @@ func TestUserAuthsValidator_KeyPolicy_DB(t *testing.T) {
 	require.NoError(t, err)
 
 	const tenant, otherTenant, user = "aaaaaaaa-0000-4000-8000-000000000001", "aaaaaaaa-0000-4000-8000-000000000002", "bbbbbbbb-0000-4000-8000-000000000001"
+	_, err = db.Exec(`INSERT INTO users (id, status) VALUES ($1, 'active')`, user)
+	require.NoError(t, err)
 	addKey := func(raw string) string {
 		var id string
 		require.NoError(t, db.QueryRowx(`INSERT INTO user_auths (tenant_id, "user", name, token_sha256)
@@ -109,6 +113,20 @@ func TestUserAuthsValidator_KeyPolicy_DB(t *testing.T) {
 	assert.False(t, id.UserPolicy.Restricted(), "tenant A's user rules do not follow the owner into tenant B")
 	assert.False(t, id.Access.Suspended, "nor does tenant A's suspension")
 
+	// Suspending the account refuses every key the user owns; reinstating them brings the keys back.
+	checkAccountStatus := func() {
+		t.Helper()
+		for _, status := range []string{"suspended", "inactive", "active"} {
+			_, err := db.Exec(`UPDATE users SET status = $1 WHERE id = $2`, status, user)
+			require.NoError(t, err)
+			for _, raw := range []string{"raw-restricted", "raw-unrestricted"} {
+				_, ok := v.Validate(raw)
+				assert.Equal(t, status == "active", ok, "%s with a %s owner", raw, status)
+			}
+		}
+	}
+	checkAccountStatus()
+
 	// A gateway deployed before V1004 still serves keys (and their key and user rules).
 	_, err = db.Exec(`DROP TABLE llm_gateway_user_access`)
 	require.NoError(t, err)
@@ -116,4 +134,5 @@ func TestUserAuthsValidator_KeyPolicy_DB(t *testing.T) {
 	require.True(t, ok, "missing access table falls back instead of refusing every key")
 	assert.Equal(t, []string{"gpt-4o-mini"}, id.Policy.Models)
 	assert.False(t, id.Access.Suspended)
+	checkAccountStatus() // the fallback lookup checks the owner too
 }

@@ -9,7 +9,26 @@ import (
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
 	tenantpkg "nudgebee/services/tenant"
+	"slices"
 )
+
+// CanManageAwsOrg mirrors the gateway's gate for aws_org_refresh_token
+// (actions.yaml: tenant_admin, account_admin) plus the dynamic-RBAC grant
+// that admits it there — a tenant-wide aws:Execute grant (a scoped grant
+// alone can't reach this non-account_enforced custom handler, so the gateway
+// already falls through to the role check for it; see rpcGateway.ts
+// actionHasCustomGrant). Re-verified here against the fresh per-request
+// security context so a revoked grant/role is refused on the very next
+// request, not only once the gateway's own cache catches up (#43863).
+func CanManageAwsOrg(sc *security.SecurityContext) bool {
+	if sc == nil {
+		return false
+	}
+	if sc.IsTenantAdmin() || slices.Contains(sc.GetRoles(), security.AUTH_ACCOUNT_ADMIN_ROLE) {
+		return true
+	}
+	return sc.HasPermission("aws", "Execute")
+}
 
 // AwsOrgOnboard initiates AWS Organization onboarding for a tenant.
 // It stores org metadata in tenant_attrs, generates a verification token, and

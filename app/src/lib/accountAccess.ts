@@ -28,8 +28,11 @@ const CACHE_MAX_ENTRIES = 10000;
 type CacheEntry = { value: boolean; expiresAt: number };
 const accessCache = new Map<string, CacheEntry>();
 
-function cacheKey(userId: string, tenantId: string, accountId: string): string {
-  return `${tenantId}::${userId}::${accountId}`;
+// 'update' is how validate_access spells write access to an account.
+export type AccountPermission = 'read' | 'update';
+
+function cacheKey(userId: string, tenantId: string, accountId: string, permission: AccountPermission): string {
+  return `${tenantId}::${userId}::${accountId}::${permission}`;
 }
 
 function cacheGet(key: string): boolean | undefined {
@@ -54,7 +57,13 @@ function cacheSet(key: string, value: boolean): void {
   accessCache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
 }
 
-export async function hasAccountAccess(userId: string, tenantId: string, accountId: string, traceParent: string): Promise<boolean> {
+export async function hasAccountAccess(
+  userId: string,
+  tenantId: string,
+  accountId: string,
+  traceParent: string,
+  permission: AccountPermission = 'read'
+): Promise<boolean> {
   // Fail-fast guard: empty identifiers can only ever produce a denial from the
   // api-server, so short-circuit the HTTP roundtrip. Also documents the
   // invariant that all three are required for an authz decision.
@@ -62,7 +71,7 @@ export async function hasAccountAccess(userId: string, tenantId: string, account
     return false;
   }
 
-  const key = cacheKey(userId, tenantId, accountId);
+  const key = cacheKey(userId, tenantId, accountId, permission);
   const cached = cacheGet(key);
   if (cached !== undefined) {
     return cached;
@@ -84,7 +93,7 @@ export async function hasAccountAccess(userId: string, tenantId: string, account
         access: [
           {
             tenant_id: tenantId,
-            permission: 'read',
+            permission,
             category: 'ACCOUNTS',
             args: { account_id: accountId },
           },

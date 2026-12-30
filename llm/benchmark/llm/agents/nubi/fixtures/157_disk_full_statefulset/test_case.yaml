@@ -6,6 +6,10 @@ expected_output:
 tags:
   - storage
 before_test: |
+  # Leftovers from an earlier run: the namespace (its PVC pins the PV), then
+  # the PV itself, which is never rebound once Released.
+  kubectl delete namespace app-157 --ignore-not-found --wait=true --timeout=120s
+  kubectl delete pv data-storage-app-157 --ignore-not-found --wait=true --timeout=60s
   kubectl create namespace app-157 || true
   kubectl label namespace app-157 benchmark=true --overwrite || true
   kubectl apply -f manifest.yaml -n app-157

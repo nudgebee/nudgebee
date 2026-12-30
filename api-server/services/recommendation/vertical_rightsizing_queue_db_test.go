@@ -96,6 +96,17 @@ func TestVerticalRightsizingAccountQueries_DB(t *testing.T) {
 	require.NoError(t, db.Select(&byID, `SELECT cloud_account_id FROM (`+verticalRightsizingAccountsByIdQuery+`) q`,
 		pq.Array([]string{longSession, silent, disconnected})))
 	assert.Equal(t, []string{longSession}, byID, "naming an account narrows selection, it does not bypass it")
+
+	// The account lookup ignores the agent, so a provider's refusal can be reported for an
+	// account without one, and still requires an active Kubernetes account.
+	const agentless = "00000000-0000-0000-0000-000000000009"
+	_, err := db.Exec(`INSERT INTO cloud_accounts (id, tenant, cloud_provider, status) VALUES ($1, $2, 'K8s', 'active')`, agentless, tenant)
+	require.NoError(t, err)
+	for id, want := range map[string]bool{agentless: true, disconnected: true, inactive: false, notK8s: false} {
+		var found []VerticalRightsizingAccount
+		require.NoError(t, db.Select(&found, verticalRightsizingAccountQuery, id))
+		assert.Equal(t, want, len(found) == 1, id)
+	}
 }
 
 func TestVerticalRightsizingAccountsQueryTakesTenantsInTurn_DB(t *testing.T) {

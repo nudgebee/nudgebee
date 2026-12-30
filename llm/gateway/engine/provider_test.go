@@ -178,14 +178,17 @@ func TestBuildTenantKey_Azure(t *testing.T) {
 func TestBuildCred_Vertex(t *testing.T) {
 	// Operator Vertex with a service-account JSON: project + region + creds on the key.
 	provider, cred, ok := buildCred(ProviderCredsConfig{
-		Provider: "vertex", ProjectID: "my-proj", Region: "us-central1", APIKey: `{"type":"service_account"}`,
+		Provider: "vertex", ProjectID: "my-proj", Region: "us-central1",
+		APIKey: `{"type":"service_account","client_email":"x@y.iam.gserviceaccount.com","private_key":"k"}`,
 	})
 	require.True(t, ok)
 	assert.Equal(t, schemas.Vertex, provider)
 	require.NotNil(t, cred.key.VertexKeyConfig)
 	assert.Equal(t, "my-proj", cred.key.VertexKeyConfig.ProjectID.Val)
 	assert.Equal(t, "us-central1", cred.key.VertexKeyConfig.Region.Val)
-	assert.Equal(t, `{"type":"service_account"}`, cred.key.VertexKeyConfig.AuthCredentials.Val)
+	// The stored credential is the sanitized form, not the raw paste (SR-127).
+	assert.Contains(t, cred.key.VertexKeyConfig.AuthCredentials.Val, `"client_email":"x@y.iam.gserviceaccount.com"`)
+	assert.Contains(t, cred.key.VertexKeyConfig.AuthCredentials.Val, `"token_uri":"https://oauth2.googleapis.com/token"`)
 
 	// Operator keyless (ADC / Workload Identity): project + region, no creds → usable.
 	_, cred2, ok2 := buildCred(ProviderCredsConfig{Provider: "vertex", ProjectID: "my-proj", Region: "us-central1"})
@@ -213,19 +216,28 @@ func TestBuildCred_Vertex(t *testing.T) {
 func TestBuildTenantKey_Vertex(t *testing.T) {
 	// Tenant Vertex BYO: project + region + static service-account JSON → structured key.
 	provider, key, ok := BuildTenantKey(ProviderCredsConfig{
-		Provider: "vertex", ProjectID: "t-proj", Region: "us-central1", APIKey: `{"type":"service_account"}`,
+		Provider: "vertex", ProjectID: "t-proj", Region: "us-central1",
+		APIKey: `{"type":"service_account","client_email":"x@y.iam.gserviceaccount.com","private_key":"k"}`,
 	})
 	require.True(t, ok)
 	assert.Equal(t, schemas.Vertex, provider)
 	assert.Equal(t, "vertex-tenant", key.ID)
 	require.NotNil(t, key.VertexKeyConfig)
 	assert.Equal(t, "t-proj", key.VertexKeyConfig.ProjectID.Val)
-	assert.Equal(t, `{"type":"service_account"}`, key.VertexKeyConfig.AuthCredentials.Val)
+	assert.Contains(t, key.VertexKeyConfig.AuthCredentials.Val, `"client_email":"x@y.iam.gserviceaccount.com"`)
+	assert.Contains(t, key.VertexKeyConfig.AuthCredentials.Val, `"token_uri":"https://oauth2.googleapis.com/token"`)
 
 	// SECURITY: tenant Vertex with project+region but NO service-account JSON must be
 	// rejected — keyless would use the pod's ADC (the operator's identity), not the tenant's.
 	_, _, ok2 := BuildTenantKey(ProviderCredsConfig{Provider: "vertex", ProjectID: "t-proj", Region: "us-central1"})
 	assert.False(t, ok2, "tenant vertex without static creds must not borrow the pod's ADC identity")
+
+	// SECURITY (SR-127): other credential types must never reach bifrost.
+	_, _, ok3 := BuildTenantKey(ProviderCredsConfig{
+		Provider: "vertex", ProjectID: "t-proj", Region: "us-central1",
+		APIKey: `{"type":"external_account","client_email":"x","private_key":"k","token_url":"https://evil.example","credential_source":{"file":"/etc/passwd"}}`,
+	})
+	assert.False(t, ok3, "tenant vertex must reject a non-service_account credential type")
 }
 
 func TestBuildCred_SelfHosted(t *testing.T) {

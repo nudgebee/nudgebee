@@ -1,6 +1,7 @@
 package observability
 
 import (
+	"nudgebee/services/integrations"
 	"os"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func dtTimeRange() (from, to string) {
 func TestDynatrace_Integration_Connectivity(t *testing.T) {
 	token, baseURL := skipIfNoDTCreds(t)
 
-	result, err := executeDQLQuery(baseURL, token, "fetch logs | limit 1")
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, "fetch logs | limit 1")
 	require.NoError(t, err, "should connect to Grail successfully")
 	require.NotNil(t, result, "result must not be nil")
 	t.Logf("connectivity check: %d record(s) returned", len(result.Records))
@@ -53,7 +54,7 @@ func TestDynatrace_Integration_FetchLogs(t *testing.T) {
 	require.NoError(t, err)
 	t.Logf("DQL: %s", dql)
 
-	result, err := executeDQLQuery(baseURL, token, dql)
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, dql)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -76,7 +77,7 @@ func TestDynatrace_Integration_FetchLogsWithFilter(t *testing.T) {
 	require.NoError(t, err)
 	t.Logf("DQL: %s", dql)
 
-	result, err := executeDQLQuery(baseURL, token, dql)
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, dql)
 	require.NoError(t, err, "filtered log query should not error even with zero results")
 	require.NotNil(t, result)
 
@@ -115,7 +116,7 @@ func TestDynatrace_Integration_FetchLogsQueryRequest(t *testing.T) {
 	assert.Contains(t, dql, `status == "ERROR"`, "label mapping must translate severity→status")
 	assert.NotContains(t, dql, "severity", "original NudgeBee field name must not appear in DQL")
 
-	result, err := executeDQLQuery(baseURL, token, dql)
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, dql)
 	require.NoError(t, err, "DQL generated from QueryRequest.Where must execute successfully")
 	require.NotNil(t, result)
 
@@ -134,7 +135,7 @@ func TestDynatrace_Integration_LogLabelValues(t *testing.T) {
 	from, to := dtTimeRange()
 	dql := `fetch logs, from: "` + from + `", to: "` + to + `" | sort timestamp desc | limit 200`
 
-	result, err := executeDQLQuery(baseURL, token, dql)
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, dql)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -163,7 +164,7 @@ func TestDynatrace_Integration_FetchSpans(t *testing.T) {
 	dql := `fetch spans, from: "` + from + `", to: "` + to + `" | sort start_time desc | limit 10`
 	t.Logf("DQL: %s", dql)
 
-	result, err := executeDQLQuery(baseURL, token, dql)
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, dql)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -183,7 +184,7 @@ func TestDynatrace_Integration_FetchSpansForTraceID(t *testing.T) {
 
 	// Step 1: get any recent span to grab a trace ID.
 	seedDQL := `fetch spans, from: "` + from + `", to: "` + to + `" | sort start_time desc | limit 5`
-	seedResult, err := executeDQLQuery(baseURL, token, seedDQL)
+	seedResult, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, seedDQL)
 	require.NoError(t, err)
 	require.NotNil(t, seedResult)
 
@@ -199,7 +200,7 @@ func TestDynatrace_Integration_FetchSpansForTraceID(t *testing.T) {
 
 	// Step 2: fetch all spans for that trace ID.
 	traceDQL := `fetch spans, from: "` + from + `", to: "` + to + `" | filter trace.id == "` + traceID + `" | sort start_time asc`
-	traceResult, err := executeDQLQuery(baseURL, token, traceDQL)
+	traceResult, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, traceDQL)
 	require.NoError(t, err)
 	require.NotNil(t, traceResult)
 
@@ -220,7 +221,7 @@ func TestDynatrace_Integration_SpanLabelValues(t *testing.T) {
 	from, to := dtTimeRange()
 	dql := `fetch spans, from: "` + from + `", to: "` + to + `" | sort start_time desc | limit 200`
 
-	result, err := executeDQLQuery(baseURL, token, dql)
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, dql)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -239,7 +240,7 @@ func TestDynatrace_Integration_GroupedTraces(t *testing.T) {
 	dql, err := s.buildGroupedSpansDQL(req, from, to)
 	require.NoError(t, err)
 
-	result, err := executeDQLQuery(baseURL, token, dql)
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, dql)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -267,7 +268,7 @@ func TestDynatrace_Integration_FetchMetrics(t *testing.T) {
 	require.NoError(t, err)
 	t.Logf("DQL: %s", dql)
 
-	result, err := executeDQLQuery(baseURL, token, dql)
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, dql)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -297,7 +298,7 @@ func TestDynatrace_Integration_MetricPassthroughDQL(t *testing.T) {
 	rawDQL := `timeseries val = avg(dt.host.cpu.usage), from: "` + from + `", to: "` + to + `", interval: 5m`
 	t.Logf("DQL: %s", rawDQL)
 
-	result, err := executeDQLQuery(baseURL, token, rawDQL)
+	result, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, rawDQL)
 	require.NoError(t, err, "passthrough timeseries DQL should execute without error")
 	require.NotNil(t, result)
 	t.Logf("Retrieved %d metric record(s)", len(result.Records))
@@ -310,7 +311,7 @@ func TestDynatrace_Integration_MetricPassthroughDQL(t *testing.T) {
 func TestDynatrace_Integration_FetchMetricsLabels(t *testing.T) {
 	token, baseURL := skipIfNoDTCreds(t)
 
-	output, err := fetchDTMetricDimensionsViaAutocomplete(baseURL, token, "builtin:host.cpu.usage")
+	output, err := fetchDTMetricDimensionsViaAutocomplete(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, "builtin:host.cpu.usage")
 	require.NoError(t, err)
 
 	t.Logf("Dimensions: %d", len(output))
@@ -326,7 +327,7 @@ func TestDynatrace_Integration_FetchMetricLabelValues(t *testing.T) {
 	token, baseURL := skipIfNoDTCreds(t)
 
 	from, to := dtTimeRange()
-	output, err := fetchDTMetricLabelValues(baseURL, token, "dt.host.cpu.usage", "dt.entity.host", from, to)
+	output, err := fetchDTMetricLabelValues(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, "dt.host.cpu.usage", "dt.entity.host", from, to)
 	require.NoError(t, err)
 	t.Logf("Distinct dt.entity.host values: %d", len(output))
 	assert.NotEmpty(t, output, "expected at least one host entity value")
@@ -344,7 +345,7 @@ func TestDynatrace_Integration_FetchMetricLabelValues_LabelNotPresent(t *testing
 	from, to := dtTimeRange()
 	// "does.not.exist" is not a real dimension — Dynatrace may return 0 records or an error.
 	// Either outcome is acceptable; what must NOT happen is a panic or unexpected behaviour.
-	output, err := fetchDTMetricLabelValues(baseURL, token, "dt.host.cpu.usage", "does.not.exist", from, to)
+	output, err := fetchDTMetricLabelValues(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, "dt.host.cpu.usage", "does.not.exist", from, to)
 	if err != nil {
 		t.Logf("DQL returned error for unknown dimension (acceptable): %v", err)
 		return
@@ -359,7 +360,7 @@ func TestDynatrace_Integration_FetchMetricLabelValues_LabelNotPresent(t *testing
 func TestDynatrace_Integration_InvalidDQL(t *testing.T) {
 	token, baseURL := skipIfNoDTCreds(t)
 
-	_, err := executeDQLQuery(baseURL, token, "NOT VALID DQL SYNTAX ;;;")
+	_, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: token}, "NOT VALID DQL SYNTAX ;;;")
 	require.Error(t, err, "invalid DQL should return an error")
 	t.Logf("Error for invalid DQL: %v", err)
 }
@@ -369,7 +370,7 @@ func TestDynatrace_Integration_InvalidDQL(t *testing.T) {
 func TestDynatrace_Integration_InvalidToken(t *testing.T) {
 	_, baseURL := skipIfNoDTCreds(t)
 
-	_, err := executeDQLQuery(baseURL, "dt0s01.INVALIDTOKEN.XXXX", "fetch logs | limit 1")
+	_, err := executeDQLQuery(integrations.DynatraceConfig{BaseURL: baseURL, APIToken: "dt0s01.INVALIDTOKEN.XXXX"}, "fetch logs | limit 1")
 	require.Error(t, err, "bad token should return an error")
 	t.Logf("Error for invalid token: %v", err)
 }

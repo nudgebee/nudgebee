@@ -707,7 +707,7 @@ func kbListMappings(c *gin.Context, context *security.RequestContext, payload ma
 		return
 	}
 
-	resp, err := knowledge.ListKBAgentMappings(context, request.AccountId)
+	resp, err := knowledge.ListKBAgentMappings(context, request.AccountId, moduleAiKbs)
 	if err != nil {
 		slog.Error("kb: failed to list KB-agent mappings", "error", err)
 		c.JSON(500, BuildApiResponse(nil, []error{
@@ -882,7 +882,8 @@ func kbGenerateDocumentPlan(c *gin.Context, context *security.RequestContext, pa
 }
 
 // kbGetDocumentPlan returns the state of a document's latest review: running,
-// done with the plan, failed with its message, or none (#44600).
+// done with the plan, failed with its message, or none (#44600). A finished
+// review is stored, so it is still there when the document is reopened (#44657).
 func kbGetDocumentPlan(c *gin.Context, context *security.RequestContext, payload map[string]any) {
 	var request kbDocumentsRequest
 	if err := common.DecodeMapToStruct(payload, &request); err != nil {
@@ -898,7 +899,40 @@ func kbGetDocumentPlan(c *gin.Context, context *security.RequestContext, payload
 		c.JSON(403, BuildApiResponse(nil, []error{common.Error{Message: errorKBUserAccessMessage}}))
 		return
 	}
-	c.JSON(200, BuildApiResponse(knowledge.GetKBDocumentReview(request.AccountId, request.KbId, request.DocumentId), nil))
+	state, err := knowledge.GetKBDocumentReview(context, request.AccountId, request.KbId, request.DocumentId)
+	if err != nil {
+		// Not "none": that would offer a new, paid review of a document that has one.
+		context.GetLogger().Error("kb: failed to read document review", "error", err, "kb_id", request.KbId)
+		c.JSON(500, BuildApiResponse(nil, []error{common.Error{Message: "kb: the document's review could not be read; try again"}}))
+		return
+	}
+	c.JSON(200, BuildApiResponse(state, nil))
+}
+
+// kbListSOPReviews lists every SOP in the account's knowledge bases with its
+// coverage from the latest stored review, under a summary of them (#44658).
+func kbListSOPReviews(c *gin.Context, context *security.RequestContext, payload map[string]any) {
+	var request kbDocumentsRequest
+	if err := common.DecodeMapToStruct(payload, &request); err != nil {
+		c.JSON(400, BuildApiResponse(nil, []error{common.Error{Message: err.Error()}}))
+		return
+	}
+	if request.AccountId == "" {
+		c.JSON(400, BuildApiResponse(nil, []error{errors.New("kb: account_id is required")}))
+		return
+	}
+	if !context.GetSecurityContext().HasAccountAccess(request.AccountId, security.SecurityAccessTypeRead) &&
+		!granted(context.GetSecurityContext(), request.AccountId, moduleAiKbs, "Read", "Write") {
+		c.JSON(403, BuildApiResponse(nil, []error{common.Error{Message: errorKBUserAccessMessage}}))
+		return
+	}
+	list, err := knowledge.ListSOPReviews(context, request.AccountId)
+	if err != nil {
+		context.GetLogger().Error("kb: failed to list SOP reviews", "error", err)
+		c.JSON(kbDocumentsStatus(err), BuildApiResponse(nil, []error{common.Error{Message: err.Error()}}))
+		return
+	}
+	c.JSON(200, BuildApiResponse(list, nil))
 }
 
 // kbDocumentPlanMessage is the text a failed review shows the user. An
@@ -1247,6 +1281,9 @@ func handleKnowledgebaseApis(r *gin.Engine, tracer trace.Tracer, meter metric.Me
 		case "ai_get_kb_document_plan":
 			common.MetricsApiRequestsTotal("kb_get_document_plan")
 			kbGetDocumentPlan(c, context, payload)
+		case "ai_list_sop_reviews":
+			common.MetricsApiRequestsTotal("kb_list_sop_reviews")
+			kbListSOPReviews(c, context, payload)
 		case "ai_list_kb_run_documents":
 			common.MetricsApiRequestsTotal("kb_list_run_documents")
 			kbListRunDocuments(c, context, payload)

@@ -1424,6 +1424,83 @@ func GetK8sAccountsForTenant(tenantID string, cloudAccountIDs []string) ([]K8sAc
 	return k8sAccounts, nil
 }
 
+// GetActiveK8sAccountsForTenant retrieves every active K8s account for a tenant,
+// whatever its agent's connection state. Optionally filters by specific cloud
+// account IDs.
+//
+// Use this for a flow source whose data does NOT arrive through the agent — one
+// that reads the customer's own observability backend (Elasticsearch, a trace
+// provider) and only needs graph nodes to attach its edges to. Those nodes can
+// come from inventory the agent wrote earlier, or from nodes a user declared by
+// hand (see Manual Nodes & Dependencies), neither of which requires the agent to
+// be connected right now.
+//
+// GetK8sAccountsForTenant, which additionally requires agent.status = 'CONNECTED',
+// stays the right call for a flow source fed BY the agent (ebpf): with no agent
+// there is nothing for it to read.
+//
+// Why this exists: a transient agent disconnect used to blank every behavioural
+// edge an account had. The flow source returned before querying its backend, so
+// the graph silently kept serving the last edges it built — stale, and
+// indistinguishable from live ones. Gating on live agent state punished sources
+// that never needed the agent for their data.
+func GetActiveK8sAccountsForTenant(tenantID string, cloudAccountIDs []string) ([]K8sAccount, error) {
+	dbManager, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get database manager: %w", err)
+	}
+
+	query := `
+		SELECT ca.id as cloud_account_id, ca.account_name as name, ca.tenant as tenant
+		FROM cloud_accounts ca
+		WHERE ca.cloud_provider = 'K8s'
+		  AND ca.status = 'active'
+		  AND ca.tenant = ?`
+
+	args := []interface{}{tenantID}
+
+	if len(cloudAccountIDs) > 0 {
+		query += `
+		  AND ca.id IN (?)`
+		args = append(args, cloudAccountIDs)
+	}
+
+	// No GROUP BY: unlike GetK8sAccountsForTenant there is no join here, so a
+	// cloud account cannot produce more than one row.
+
+	var queryErr error
+	query, args, queryErr = sqlx.In(query, args...)
+	if queryErr != nil {
+		return nil, fmt.Errorf("failed to expand query with IN clause: %w", queryErr)
+	}
+
+	query = dbManager.Db.Rebind(query)
+
+	rows, err := dbManager.Db.Queryx(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query active K8s accounts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var k8sAccounts []K8sAccount
+	for rows.Next() {
+		var account K8sAccount
+		// Fail rather than skip. A swallowed scan error here drops accounts from
+		// the list, which is exactly the silent empty-account-list failure this
+		// change exists to remove — a flow source would do nothing and say
+		// nothing. Both callers surface the error and count it.
+		if err := rows.StructScan(&account); err != nil {
+			return nil, fmt.Errorf("failed to scan K8s account row: %w", err)
+		}
+		k8sAccounts = append(k8sAccounts, account)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating K8s account rows: %w", err)
+	}
+
+	return k8sAccounts, nil
+}
+
 // GCPAccount represents an active GCP cloud account for a tenant.
 type GCPAccount struct {
 	CloudAccountID string `db:"cloud_account_id"`

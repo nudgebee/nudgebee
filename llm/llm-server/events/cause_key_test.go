@@ -69,7 +69,8 @@ func TestAlertFingerprintOfSession(t *testing.T) {
 	fp, ok := AlertFingerprintOfSession("event-fp-1")
 	assert.True(t, ok)
 	assert.Equal(t, "fp-1", fp)
-	for _, s := range []string{"event-rca-fp-1", "C1-1700000000.1", "event-", "event-archived-fp-1-1700000000000"} {
+	// Triage and subject-lookup calls carry the event- prefix for the budget but are not an alert's conversation.
+	for _, s := range []string{"event-rca-fp-1", "C1-1700000000.1", "event-", "event-triage-e1", "event-subject-a1", "event-archived-fp-1-1700000000000"} {
 		_, ok := AlertFingerprintOfSession(s)
 		assert.False(t, ok, s)
 	}

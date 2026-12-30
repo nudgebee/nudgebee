@@ -71,6 +71,12 @@ type SecurityContext struct {
 	// scPub.ScopedCustomPermissions wire field — hand-kept in sync (see wire
 	// test). See HasScopedPermission. Additive; never widens data scope.
 	scopedCustomPermissions map[string]map[string]bool
+	// scopedIntegrationPermissions holds integration-entry-scoped custom-role
+	// grants (integrations.id -> "<module>:<class>" -> true). Mirrors
+	// api-server's scPub.ScopedIntegrationPermissions wire field — hand-kept
+	// in sync (see wire test). See HasIntegrationScopedPermission. Additive;
+	// never widens data scope.
+	scopedIntegrationPermissions map[string]map[string]bool
 	// isServerInternal marks contexts constructed by NewSecurityContextForSuperAdmin
 	// for synthetic server-side calls. Set only inside this package — never
 	// derived from a user's role string — so a user assigned a stray role
@@ -79,32 +85,34 @@ type SecurityContext struct {
 }
 
 type scPub struct {
-	TenantId                string
-	AccountIds              []string
-	UserId                  string
-	Roles                   []string
-	ScopedEntityIds         map[string][]string
-	K8sUser                 map[string]string
-	K8sGroup                map[string][]string
-	K8sNamespaces           map[string][]string
-	CustomPermissions       map[string]bool
-	ScopedCustomPermissions map[string]map[string]bool
-	IsServerInternal        bool
+	TenantId                     string
+	AccountIds                   []string
+	UserId                       string
+	Roles                        []string
+	ScopedEntityIds              map[string][]string
+	K8sUser                      map[string]string
+	K8sGroup                     map[string][]string
+	K8sNamespaces                map[string][]string
+	CustomPermissions            map[string]bool
+	ScopedCustomPermissions      map[string]map[string]bool
+	ScopedIntegrationPermissions map[string]map[string]bool
+	IsServerInternal             bool
 }
 
 func (sc *SecurityContext) MarshalJSON() ([]byte, error) {
 	data := scPub{
-		TenantId:                sc.tenantId,
-		AccountIds:              sc.accountIds,
-		UserId:                  sc.userId,
-		Roles:                   sc.roles,
-		ScopedEntityIds:         sc.scopedEntityIds,
-		K8sUser:                 sc.k8sUser,
-		K8sGroup:                sc.k8sGroup,
-		K8sNamespaces:           sc.k8sNamespaces,
-		CustomPermissions:       sc.customPermissions,
-		ScopedCustomPermissions: sc.scopedCustomPermissions,
-		IsServerInternal:        sc.isServerInternal,
+		TenantId:                     sc.tenantId,
+		AccountIds:                   sc.accountIds,
+		UserId:                       sc.userId,
+		Roles:                        sc.roles,
+		ScopedEntityIds:              sc.scopedEntityIds,
+		K8sUser:                      sc.k8sUser,
+		K8sGroup:                     sc.k8sGroup,
+		K8sNamespaces:                sc.k8sNamespaces,
+		CustomPermissions:            sc.customPermissions,
+		ScopedCustomPermissions:      sc.scopedCustomPermissions,
+		ScopedIntegrationPermissions: sc.scopedIntegrationPermissions,
+		IsServerInternal:             sc.isServerInternal,
 	}
 
 	j, err := common.MarshalJson(data)
@@ -130,6 +138,7 @@ func (sc *SecurityContext) UnmarshalJSON(data []byte) error {
 	sc.k8sNamespaces = scPub1.K8sNamespaces
 	sc.customPermissions = scPub1.CustomPermissions
 	sc.scopedCustomPermissions = scPub1.ScopedCustomPermissions
+	sc.scopedIntegrationPermissions = scPub1.ScopedIntegrationPermissions
 	sc.isServerInternal = scPub1.IsServerInternal
 
 	return nil
@@ -212,6 +221,28 @@ func (sc *SecurityContext) HasScopedPermission(accountId string, module string, 
 		return false
 	}
 	return perAccount[module+":"+class]
+}
+
+// HasIntegrationScopedPermission reports whether the holder has a custom-role
+// grant for (module, class) that applies to this integration entry — a
+// tenant-global grant (HasPermission) OR an integration-scoped grant for
+// integrationId. Mirrors HasScopedPermission, but keyed by integrations.id
+// rather than account id: unlike accounts, the context carries no "every
+// integration in the tenant" list, so this does not re-check tenant
+// membership for the tenant-global branch — callers must resolve
+// integrationId through a tenant-scoped lookup first.
+func (sc *SecurityContext) HasIntegrationScopedPermission(integrationId string, module string, class string) bool {
+	if sc.HasPermission(module, class) {
+		return true
+	}
+	if sc.scopedIntegrationPermissions == nil {
+		return false
+	}
+	perIntegration, ok := sc.scopedIntegrationPermissions[integrationId]
+	if !ok {
+		return false
+	}
+	return perIntegration[module+":"+class]
 }
 
 // GetAccountIds returns every account id in the caller's tenant (the tenant
@@ -315,7 +346,12 @@ func IntegrationModule(integrationType string) string {
 // right to manage the integration and does not let the holder use it. A bee
 // holds no built-in role, so for a bee only its grants count. The llm-server helper of the same name
 // answers the same (testdata/can_cases.json).
-func (sc *SecurityContext) MayUseIntegration(accountId string, integrationType string, write bool) bool {
+//
+// integrationId narrows the grant to one entry (integrations.id) when the
+// caller has already resolved which row the step uses; "" when it hasn't (the
+// reference is an unresolved template) — in that case only the account-scoped
+// and tenant-wide grants are checked, exactly as before this parameter existed.
+func (sc *SecurityContext) MayUseIntegration(accountId string, integrationType string, integrationId string, write bool) bool {
 	if sc == nil {
 		return false
 	}
@@ -330,7 +366,16 @@ func (sc *SecurityContext) MayUseIntegration(accountId string, integrationType s
 	if sc.HasScopedPermission(accountId, module, "Execute") {
 		return true
 	}
-	return !write && sc.HasScopedPermission(accountId, module, "Read")
+	if !write && sc.HasScopedPermission(accountId, module, "Read") {
+		return true
+	}
+	if integrationId == "" {
+		return false
+	}
+	if sc.HasIntegrationScopedPermission(integrationId, module, "Execute") {
+		return true
+	}
+	return !write && sc.HasIntegrationScopedPermission(integrationId, module, "Read")
 }
 
 // HasScopedRole reports whether the user holds `role` scoped to `entityId`

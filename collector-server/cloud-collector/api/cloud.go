@@ -210,6 +210,22 @@ type validateCredentialsRequest struct {
 	CurS3Bucket   string `json:"cur_s3_bucket,omitempty"`
 }
 
+// withCaller fills in who the request says it comes from and which automation
+// run it belongs to.
+func withCaller(c *gin.Context, a audit.CloudAccess) audit.CloudAccess {
+	a.Caller = c.GetHeader(audit.HeaderSource)
+	a.WorkflowID = c.GetHeader(audit.HeaderWorkflowID)
+	a.WorkflowRunID = c.GetHeader(audit.HeaderWorkflowRunID)
+	a.Trigger = c.GetHeader(audit.HeaderTrigger)
+	return a
+}
+
+// recordCloudAccess records a request for an account's credentials or for
+// commands run in it (#43751).
+func recordCloudAccess(c *gin.Context, ctx *security.RequestContext, a audit.CloudAccess) {
+	audit.RecordCloudAccess(ctx, withCaller(c, a))
+}
+
 func buildContextFromGin(c *gin.Context, logger *slog.Logger, tracer *trace.Tracer, meter *metric.Meter, account string) (*security.RequestContext, context.CancelFunc, error) {
 	return buildContextFromGinWithTimeout(c, logger, tracer, meter, account, time.Duration(config.Config.CloudCollectorRequestTimeoutSeconds)*time.Second)
 }
@@ -816,6 +832,7 @@ func handleCloudProviderApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.
 			defer cancel()
 		}
 		resp, err := account.ExecuteCliCommand(ctx, request.AccountId, request.Command)
+		recordCloudAccess(c, ctx, audit.CloudAccess{Route: audit.RouteExecuteCli, AccountID: request.AccountId, Commands: []string{request.Command}, Err: err})
 		if err != nil {
 			c.JSON(executeCliErrorStatus(c.Request.Context(), err), buildApiResponse(nil, err))
 			return
@@ -850,6 +867,7 @@ func handleCloudProviderApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.
 		}
 
 		credentials, err := account.CliCredentials(ctx, request.AccountId, time.Duration(request.DurationSeconds)*time.Second)
+		recordCloudAccess(c, ctx, audit.CloudAccess{Route: audit.RouteCliCredentials, AccountID: request.AccountId, DurationSeconds: request.DurationSeconds, Err: err})
 		if err != nil {
 			c.JSON(500, buildApiResponse(nil, err))
 			return
@@ -884,6 +902,7 @@ func handleCloudProviderApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.
 			defer cancel()
 		}
 		result, err := executeCliCommandV2(ctx, request.AccountId, request.Command)
+		recordCloudAccess(c, ctx, audit.CloudAccess{Route: audit.RouteExecuteCliV2, AccountID: request.AccountId, Commands: []string{request.Command}, Err: err})
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, buildApiResponse(nil, err))
 			return
@@ -957,7 +976,12 @@ func handleCloudProviderApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.
 			auditStatus = audit.EventStatusFailure
 		}
 
-		if auditErr := audit.LogCliBatchCommand(ctx, request.AccountId, request.RecommendationId, request.ResolutionId, results, auditStatus); auditErr != nil {
+		access := withCaller(c, audit.CloudAccess{Route: audit.RouteExecuteCliBatch, AccountID: request.AccountId, Commands: request.Commands})
+		if !allSuccess {
+			access.Err = errors.New("a command in the batch failed")
+		}
+		audit.RecordCloudAccess(ctx, access)
+		if auditErr := audit.LogCliBatchCommand(ctx, request.AccountId, request.RecommendationId, request.ResolutionId, results, auditStatus, access); auditErr != nil {
 			ctx.GetLogger().Warn("failed to log batch audit record for execute_cli_batch", "error", auditErr)
 		}
 
@@ -1598,7 +1622,7 @@ func executeCliErrorStatus(requestCtx context.Context, err error) int {
 	// rather than a typed timeout; both mean it ran out of time.
 	case errors.As(err, &timeoutErr), errors.Is(err, context.DeadlineExceeded):
 		return http.StatusGatewayTimeout
-	case common.IsCommandOutcome(err):
+	case common.IsCommandOutcome(err), account.IsAuthFailure(err):
 		return http.StatusUnprocessableEntity
 	case requestCtx.Err() != nil:
 		return statusClientClosedRequest

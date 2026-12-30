@@ -3,7 +3,9 @@ package knowledge
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,6 +29,13 @@ func ResolveKnowledgeSelection(ctx *security.RequestContext, accountID, name, id
 	var integration *string
 	scope, scopeArgs := KBAccountScope("", 1, 4, VisibleOrgKnowledgebaseIDs(ctx.GetContext(), accountID))
 	err = db.Db.QueryRowContext(ctx.GetContext(), `SELECT id, name, COALESCE(kb_type,'manual'), integration_id, md5(COALESCE(data,'')), octet_length(COALESCE(data,'')), COALESCE(note_category,''), COALESCE(data_format,'') FROM llm_knowledgebases WHERE `+scope+` AND status='active' AND enabled AND (($2 <> '' AND id::text=$2) OR ($2='' AND LOWER(BTRIM(name))=LOWER(BTRIM($3)))) ORDER BY id LIMIT 1`, append([]any{accountID, id, name}, scopeArgs...)...).Scan(&c.KBID, &c.Title, &kbType, &integration, &c.Version, &c.Bytes, &category, &format)
+	if errors.Is(err, sql.ErrNoRows) && id == "" {
+		// The model often passes a document or alert title here; say what it accepts.
+		return c, "", fmt.Errorf("no knowledge base or skill is named %q; pass a knowledge: handle from search_skills, or run search_skills to find the document", name)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, "", fmt.Errorf("this knowledge base is no longer active or visible; run search_skills again")
+	}
 	if err != nil {
 		return c, "", fmt.Errorf("knowledge is unavailable: %w", err)
 	}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"nudgebee/services/internal/database"
@@ -98,12 +99,106 @@ func startFollowupRunInTable(dbms *database.DatabaseManager, table, id string) (
 
 // heartbeatFollowupRunInTable stamps a live run. Matching on the token means a
 // poller whose row was taken over stops refreshing a run it no longer owns.
-func heartbeatFollowupRunInTable(dbms *database.DatabaseManager, table, id, token string) error {
+// prDone reports that the PR was closed or merged since the run started: the
+// webhook or dispatch check retires the row but leaves the run's token alone, so
+// the run is the one to see it and stop.
+func heartbeatFollowupRunInTable(dbms *database.DatabaseManager, table, id, token string) (prDone bool, err error) {
 	dbCtx, cancel := context.WithTimeout(context.Background(), prDBOpTimeout)
 	defer cancel()
-	_, err := dbms.Db.ExecContext(dbCtx, fmt.Sprintf(
-		`UPDATE %s SET run_heartbeat_at = now() WHERE id = $1 AND run_token = $2::uuid`, table), id, token)
-	return err
+	err = dbms.Db.QueryRowContext(dbCtx, fmt.Sprintf(
+		`UPDATE %s SET run_heartbeat_at = now() WHERE id = $1 AND run_token = $2::uuid
+		RETURNING pr_lifecycle_state IN ('closed', 'merged')`, table), id, token).Scan(&prDone)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return prDone, err
+}
+
+// prDoneInTable reports whether the row's PR is closed or merged. An error reads
+// as not done, so a lookup failure never keeps a run from starting.
+func prDoneInTable(dbms *database.DatabaseManager, table, id string) bool {
+	dbCtx, cancel := context.WithTimeout(context.Background(), prDBOpTimeout)
+	defer cancel()
+	var prDone bool
+	if err := dbms.Db.QueryRowContext(dbCtx, fmt.Sprintf(
+		`SELECT pr_lifecycle_state IN ('closed', 'merged') FROM %s WHERE id = $1`, table), id).Scan(&prDone); err != nil {
+		return false
+	}
+	return prDone
+}
+
+// followupRunStopper stops a run's conversation once its PR is closed or merged,
+// so the agent does not keep working, in the account's shared workspace, on a PR
+// that can no longer take a change. Closing a batch of PRs with a comment each
+// starts one run per PR from the comment webhook, a second before the close
+// lands; without this they all ran to the end and the workspace ran out of
+// memory (#44485).
+type followupRunStopper struct {
+	tenantCtx *security.RequestContext
+	accountID string
+	logKey    string
+	logID     any
+
+	mu             sync.Mutex
+	conversationID string
+	stopped        bool
+	finished       bool
+}
+
+// finish marks the run as having its answer. llm-server's stop relabels even a
+// COMPLETED conversation as TERMINATED, so a late heartbeat must not send one.
+func (s *followupRunStopper) finish() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.finished = true
+}
+
+func (s *followupRunStopper) setConversation(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.conversationID = id
+}
+
+// stop ends the conversation once. Before the run has submitted one there is
+// nothing to stop yet; the check made right after submitting covers that window.
+func (s *followupRunStopper) stop() {
+	s.mu.Lock()
+	conversationID := s.conversationID
+	if s.stopped || s.finished || conversationID == "" {
+		s.mu.Unlock()
+		return
+	}
+	s.stopped = true
+	s.mu.Unlock()
+
+	s.tenantCtx.GetLogger().Info("pr_lifecycle: PR closed or merged during the run, stopping its conversation",
+		s.logKey, s.logID, "conversation_id", conversationID)
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(s.tenantCtx.GetContext()), llm.StopConversationTimeout+5*time.Second)
+	defer cancel()
+	sc := security.NewRequestContext(stopCtx, s.tenantCtx.GetSecurityContext(),
+		s.tenantCtx.GetLogger(), s.tenantCtx.GetTracer(), s.tenantCtx.GetMeter())
+	if err := llm.StopConversation(sc, s.accountID, conversationID); err != nil {
+		s.tenantCtx.GetLogger().Warn("pr_lifecycle: could not stop the conversation of a closed PR",
+			s.logKey, s.logID, "conversation_id", conversationID, "error", err)
+		s.mu.Lock()
+		s.stopped = false
+		s.mu.Unlock()
+	}
+}
+
+// checkPRDone stamps the run once and stops it if its PR is already done.
+func checkPRDone(dbms *database.DatabaseManager, id, token string, stopper *followupRunStopper) {
+	if token == "" || stopper == nil {
+		return
+	}
+	prDone, err := heartbeatFollowupRunInTable(dbms, prFollowupTable, id, token)
+	if err != nil {
+		stopper.tenantCtx.GetLogger().Warn("pr_lifecycle: followup heartbeat failed", "followup_id", id, "error", err)
+		return
+	}
+	if prDone {
+		stopper.stop()
+	}
 }
 
 // saveRunConversationInTable records the conversation the run is polling, so a
@@ -118,8 +213,9 @@ func saveRunConversationInTable(dbms *database.DatabaseManager, table, id, token
 }
 
 // startFollowupHeartbeat stamps the run every followupRunHeartbeatInterval until
-// ctx ends. It does nothing without a token (the run is unguarded).
-func startFollowupHeartbeat(ctx context.Context, tenantCtx *security.RequestContext, dbms *database.DatabaseManager, id, token string) {
+// ctx ends, and stops the run's conversation once its PR is closed or merged. It
+// does nothing without a token (the run is unguarded).
+func startFollowupHeartbeat(ctx context.Context, dbms *database.DatabaseManager, id, token string, stopper *followupRunStopper) {
 	if token == "" {
 		return
 	}
@@ -131,9 +227,7 @@ func startFollowupHeartbeat(ctx context.Context, tenantCtx *security.RequestCont
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if err := heartbeatFollowupRunInTable(dbms, prFollowupTable, id, token); err != nil {
-					tenantCtx.GetLogger().Warn("pr_lifecycle: followup heartbeat failed", "followup_id", id, "error", err)
-				}
+				checkPRDone(dbms, id, token, stopper)
 			}
 		}
 	}()
@@ -293,7 +387,10 @@ func resumeFollowupRun(ctx *security.RequestContext, dbms *database.DatabaseMana
 
 		bgCtx, cancel := context.WithTimeout(context.Background(), followupRunBound)
 		defer cancel()
-		startFollowupHeartbeat(bgCtx, tenantCtx, dbms, run.ID, run.Token)
+		stopper := &followupRunStopper{tenantCtx: tenantCtx, accountID: meta.AccountID,
+			logKey: "pr_url", logID: run.PRURL, conversationID: run.ConversationID}
+		checkPRDone(dbms, run.ID, run.Token, stopper)
+		startFollowupHeartbeat(bgCtx, dbms, run.ID, run.Token, stopper)
 		boundedCtx := security.NewRequestContext(bgCtx, tenantCtx.GetSecurityContext(),
 			tenantCtx.GetLogger(), tenantCtx.GetTracer(), tenantCtx.GetMeter())
 
@@ -301,6 +398,7 @@ func resumeFollowupRun(ctx *security.RequestContext, dbms *database.DatabaseMana
 			ConversationId: run.ConversationID,
 			AccountId:      meta.AccountID,
 		})
+		stopper.finish()
 		finishFollowupRun(tenantCtx, dbms, run.PRURL, run.ID, run.Token, candidates, maxRedispatchChain, response, err)
 	}()
 }

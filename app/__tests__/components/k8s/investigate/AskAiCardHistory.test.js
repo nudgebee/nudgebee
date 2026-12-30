@@ -5,7 +5,7 @@ import AskAiCard from '@components/k8s/investigate/cards/AskAiCard';
 
 jest.mock('@api1/kubernetes', () => ({
   __esModule: true,
-  default: { generateAiRecommendation: jest.fn() },
+  default: { generateAiRecommendation: jest.fn(), getAlertPlaybook: jest.fn().mockResolvedValue(null) },
 }));
 
 jest.mock('@api1/ask-nudgebee', () => ({
@@ -36,7 +36,7 @@ jest.mock('@ui/Select', () => ({
 jest.mock('@hooks/useConversationSuggestions', () => ({
   useConversationSuggestions: () => ({ suggestions: [], fetchSuggestions: jest.fn(), clearSuggestions: jest.fn() }),
 }));
-jest.mock('@hooks/useTenantBranding', () => ({ getNubiIconUrl: () => '/nubi.svg' }));
+jest.mock('@hooks/useTenantBranding', () => ({ getNubiIconUrl: () => '/nubi.svg', getAssistantLabel: () => 'Nubi' }));
 jest.mock('@shared/viewers/SimpleDiffViewer', () => () => null);
 jest.mock('@components/recommendations/KubernetesRightSizingUpdateForm', () => () => null);
 jest.mock('@components/k8s/investigate/cards/EventRaisePrPanel', () => () => null);

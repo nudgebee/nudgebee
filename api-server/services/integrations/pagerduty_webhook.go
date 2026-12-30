@@ -437,6 +437,14 @@ func (m PagerDutyWebhook) ConfigSchema() core.IntegrationSchema {
 				AutoGenerateFunc: "",
 				Priority:         70,
 			},
+			WebhookConfigSigningSecret: {
+				Type: core.ToolSchemaTypeString,
+				Description: "Optional. The signing secret PagerDuty shows for this webhook subscription. " +
+					"Once saved, deliveries without a matching X-PagerDuty-Signature are rejected.",
+				Default:     "",
+				IsEncrypted: true,
+				Priority:    65,
+			},
 		},
 	}
 }
@@ -4147,7 +4155,7 @@ func resolveSubjectUsingLLM(sc *security.RequestContext, parsedPayload *core.Eve
 	}
 	tenantId := sc.GetSecurityContext().GetTenantId()
 
-	name := core.ResolveSubjectNameViaAgent(sc, accountId,
+	name := core.ResolveSubjectNameViaAgent(sc, accountId, parsedPayload.EventId,
 		parsedPayload.EventTitle, parsedPayload.EventDescription,
 		parsedPayload.Investigation.SourceUrl, parsedPayload.Investigation.Labels)
 	if name == "" {

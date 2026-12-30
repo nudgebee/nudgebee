@@ -10,6 +10,7 @@ import { Box, Typography } from '@mui/material';
 import { Input } from '@ui/Input';
 import { Button } from '@ui/Button';
 import { Modal } from '@ui/Modal';
+import { Label } from '@ui/Label';
 import {
   workflowMessagingIcon,
   workflowSubWorkflowIcon,
@@ -674,6 +675,11 @@ const ActionNode = ({ id, data, isConnectable, selected, onTestTask, accountId, 
                   >
                     Deprecated
                   </Box>
+                )}
+                {data.runsWithoutApproval && (
+                  <Label tone='info' id={`action-node-runs-without-approval-${id}`}>
+                    Runs without approval
+                  </Label>
                 )}
               </Box>
               <Typography sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-600)', mt: -0.5 }}>{data.label}</Typography>

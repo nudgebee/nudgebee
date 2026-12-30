@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"nudgebee/services/common"
 	"nudgebee/services/config"
 	"nudgebee/services/internal/database"
@@ -16,7 +17,17 @@ import (
 	"github.com/samber/lo"
 )
 
+// ExecuteQuery runs a table query with no response byte budget. Internal Go
+// callers use it; the RPC entries use ExecuteQueryWithBudget.
 func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryResponse, error) {
+	return ExecuteQueryWithBudget(context, query, 0)
+}
+
+// ExecuteQueryWithBudget runs a table query and refuses it with
+// ErrResponseTooLarge once its rows come to more than maxResponseBytes (0 means
+// no budget; see MaxResponseBytes). The budget is an argument rather than a
+// QueryRequest field so that decoding a request body can never set it.
+func ExecuteQueryWithBudget(context *security.RequestContext, query QueryRequest, maxResponseBytes int) (QueryResponse, error) {
 	startTime := time.Now()
 	var sourceType database.DatabaseManagerType
 	var tableDef TableDefinition
@@ -95,10 +106,29 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 				// this table's module (dynamic RBAC). A Read grant — or Write, which
 				// implies Read — authorizes a tenant-wide read (the tenant_id filter
 				// above is the only restriction), so it skips this account-restriction
-				// block entirely. Everyone else must hold an account/namespace role to
-				// read a subset.
+				// block entirely. Everyone else must hold an account/namespace role or
+				// a scoped grant to read a subset — or, for a table with its own
+				// ScopedRowFilter fallback (see below, needs no account column at
+				// all), or for a TenantWideOpenToAll table, falls back to its
+				// tenant-wide rows instead of being denied.
 				accountIdColumnName := tableDef.AccountIdColumnName
-				if accountIdColumnName == "" {
+				// A scoped custom-role grant only restricts a read by account for a
+				// module AccountScopableModules actually recognizes as having one —
+				// e.g. "integrations" owns no account column on any of its tables
+				// (an entry relates to accounts via a junction table, never a
+				// column), so an account-scoped integrations grant is inert here
+				// exactly as it already is for writes (canManageIntegrationProvider).
+				// Its real scoping is tenant-wide or per-entry, via ScopedRowFilter.
+				scopedAccountIds := context.GetSecurityContext().ScopedAccountIdsForModule(tableDef.PermissionModule)
+				if !AccountScopableModules()[tableDef.PermissionModule] {
+					scopedAccountIds = nil
+				}
+				needsAccountColumn := slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_ACCOUNT_ADMIN_ROLE) ||
+					slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_ACCOUNT_READ_ADMIN_ROLE) ||
+					slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_K8S_NAMESPACE_ADMIN_ROLE) ||
+					slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_K8S_NAMESPACE_READ_ADMIN_ROLE) ||
+					len(scopedAccountIds) > 0
+				if accountIdColumnName == "" && needsAccountColumn {
 					return QueryResponse{
 						Errors: []common.Error{
 							common.ErrorBadRequest(fmt.Sprintf("account id column not found in table %s", query.Table)),
@@ -107,10 +137,10 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 					}, nil
 				}
 
-				// A built-in account/namespace role reads its accounts PLUS the
-				// accounts the caller's grants for this table's module are bound to:
-				// account_admin on A and a grant bound to B reads both (#43860).
 				if slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_ACCOUNT_ADMIN_ROLE) || slices.Contains(context.GetSecurityContext().GetRoles(), security.AUTH_ACCOUNT_READ_ADMIN_ROLE) {
+					// A built-in account/namespace role reads its accounts PLUS the
+					// accounts the caller's grants for this table's module are bound to:
+					// account_admin on A and a grant bound to B reads both (#43860).
 					accountIds := context.GetSecurityContext().ListAccountIdsWithGrants(tableDef.PermissionModule)
 					if tableDef.AccountScope != nil {
 						accountScope = tableAccountScope(tableDef, accountIds)
@@ -135,7 +165,7 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 						return queryResponse, err
 					}
 					query = queryWithNamespace
-				} else if scopedAccountIds := context.GetSecurityContext().ScopedAccountIdsForModule(tableDef.PermissionModule); len(scopedAccountIds) > 0 {
+				} else if len(scopedAccountIds) > 0 {
 					// Account-scoped custom-role grant (V778 scope-on-grant): the
 					// caller holds no built-in account/namespace role but has a
 					// scoped grant for this table's module. Restrict the read to
@@ -156,6 +186,25 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 						})
 					}
 					accountScope = withExtraAccountScope(accountScope, tableDef, scopedAccountIds, context.GetSecurityContext().GetUserId())
+				} else if tableDef.ScopedRowFilter != nil {
+					if clause, ok := tableDef.ScopedRowFilter(context); ok {
+						query.Where.And = append(query.Where.And, clause)
+					} else {
+						return QueryResponse{
+							Errors: []common.Error{
+								common.ErrorUnauthorized("Access Denied"),
+							},
+							ExecutionTimeMs: time.Since(startTime).Milliseconds(),
+						}, nil
+					}
+				} else if tableDef.TenantWideOpenToAll {
+					// No account access of any kind on this table's module: fall
+					// back to its tenant-wide (account_id IS NULL) rows rather than
+					// denying outright — the same resolution accountScopeClause
+					// gives an account-scoped role with zero accounts. A caller
+					// with real account access (the branches above) still sees
+					// that account's own rows too.
+					query.Where.And = append(query.Where.And, accountScopeClause(accountIdColumnName, nil, tableDef.TenantWideReadable))
 				} else {
 					return QueryResponse{
 						Errors: []common.Error{
@@ -262,8 +311,20 @@ func ExecuteQuery(context *security.RequestContext, query QueryRequest) (QueryRe
 
 	context.GetLogger().Info(fmt.Sprintf("Query To Execute %s", queryText))
 
-	rowsMap, err := executeSqlQuery(context.GetContext(), sourceType, queryText, queryArgs, overfetchQuery.Limit)
+	rowsMap, err := executeSqlQueryWithBudget(context.GetContext(), sourceType, queryText, queryArgs, overfetchQuery.Limit, maxResponseBytes)
 	if err != nil {
+		if errors.Is(err, ErrResponseTooLarge) {
+			// The request is too broad, not broken: a client error that says how
+			// to narrow it, logged at Warn so oversized callers can be found.
+			context.GetLogger().Warn("query refused: response byte budget exceeded",
+				"table", query.Table, "limit", effectiveLimit, "budget_bytes", maxResponseBytes, "detail", err.Error())
+			return QueryResponse{
+				Errors: []common.Error{
+					{Code: http.StatusBadRequest, Message: ResponseTooLargeMessage(maxResponseBytes)},
+				},
+				ExecutionTimeMs: time.Since(startTime).Milliseconds(),
+			}, ErrResponseTooLarge
+		}
 		if errors.Is(err, ErrQueryCancelled) {
 			// The caller left before the answer was ready. Reported as its own
 			// outcome, at Info, so an abandoned page does not read as a failed query.

@@ -23,7 +23,7 @@ import CloudProviderIcon from '@shared/icons/CloudIcon';
 import ThreeDotsMenu from '@ui/ThreeDotsMenu';
 import { Modal } from '@ui/Modal';
 import { toast as snackbar } from '@ui/Toast';
-import { hasWriteAccess, hasPermission, missingPermissionMessage, getUserSession } from '@lib/auth';
+import { canOnAccount, hasWriteAccess, hasGrantOnAccount, missingPermissionMessage, getUserSession } from '@lib/auth';
 import { renderSlot } from '@lib/slots';
 import { readPersistedFilters, writePersistedFilters } from '@hooks/usePersistedFilters';
 import { readPersistedAccounts, writePersistedAccounts } from './utils/accountFilterPersistence';
@@ -39,7 +39,8 @@ import CreateWorkflowOptionsModal from './components/CreateWorkflowOptionsModal'
 import WorkflowTemplatesModal from './components/WorkflowTemplatesModal';
 import { getAutomationToggleAction } from './automationMenu';
 import { findWorkflowSavedBySession, parseConversationPollResult } from './aiBuildSession';
-import { buildWorkflowExportJson, buildWorkflowShareUrl, sanitizeWorkflowDefinitionForExport } from './workflowExport';
+import { buildAutomationListExportJson, buildWorkflowExportJson, buildWorkflowShareUrl, sanitizeWorkflowDefinitionForExport } from './workflowExport';
+import { collectCalledAutomations } from './automationImport';
 import {
   manualTriggerIcon,
   SettingsIcon,
@@ -127,6 +128,14 @@ const readAccountFilterFromQuery = (query: Record<string, any>): string[] => {
 
 const renderAccountGroupIcon = (provider: string) => <CloudProviderIcon cloud_provider={provider} width='14px' height='14px' />;
 
+// Running/pausing/resuming/cancelling an execution is authorized server-side
+// on workflows:Execute (ExecuteWorkflow / PauseWorkflow / ResumeWorkflow /
+// CancelWorkflowExecution in runbook-server) -- not Write. A Write-only grant
+// doesn't satisfy those RPCs, so this is checked independently of
+// canOnAccount('workflows', 'Write', ...), which is still correct for Edit /
+// Duplicate / Create (workflow_update / workflow_create, Write-class).
+const canExecuteWorkflowOn = (accountId?: string): boolean => hasWriteAccess(accountId) || hasGrantOnAccount('workflows', 'Execute', accountId);
+
 // Multi-line tooltip content for the Created/Updated-by byline: name and
 // email, one per line — so two people sharing a display name are still
 // distinguishable on hover.
@@ -163,12 +172,43 @@ interface WorkflowActionsCellProps {
 const WorkflowActionsCell: React.FC<WorkflowActionsCellProps> = ({ workflow, accountId, onStop, onEdit, getMenuItems, onMenuClick }) => {
   const liveStatuses = useContext(LiveExecutionStatusContext);
   if (!accountId) return <></>;
+  // canOnAccount also admits a tenant-wide or this-account-bound workflows:Write
+  // custom grant -- hasWriteAccess alone only recognizes a built-in account role.
+  const canWrite = canOnAccount('workflows', 'Write', accountId);
+  // Cancelling a running execution (CancelWorkflowExecution) is authorized on
+  // workflows:Execute, not Write -- checked independently so an Execute-only
+  // grant holder (no Write) still gets the Cancel button, and a Write-only
+  // grant holder (no Execute) doesn't see one that would just 403.
+  const canExecute = canExecuteWorkflowOn(accountId);
+  const liveStatus = liveStatuses[workflow.id]?.status;
+  // Prefer live status from active polling so the Cancel button stays in
+  // sync mid-execution; fall back to the listing's last_execution_status.
+  const effectiveStatus = (liveStatus || workflow.last_execution_status || '').toUpperCase();
+  const isRunning = ['RUNNING', 'IN_PROGRESS'].includes(effectiveStatus);
+  const tooltipStatus = liveStatus || effectiveStatus;
+  const cancelTooltip = tooltipStatus ? `Execution status: ${formatExecutionStatus(tooltipStatus)}` : 'Cancel running execution';
+  const cancelButton = isRunning && canExecute && (
+    <Tooltip title={cancelTooltip} arrow placement='top'>
+      <span>
+        <DsButton
+          id={`workflow-stop-btn-${workflow.id}`}
+          tone='secondary'
+          size='xs'
+          icon={<StopCircleOutlined sx={{ fontSize: 'var(--ds-text-body-lg)', color: 'var(--ds-red-600)' }} />}
+          onClick={() => onStop(workflow)}
+        >
+          Cancel
+        </DsButton>
+      </span>
+    </Tooltip>
+  );
   // Read-only users get a "View" affordance that opens the workflow in
   // execution-view mode, plus a 3-dots menu carrying only the read-only
   // share/export items (getMenuItems gates the mutating ones on write access).
-  if (!hasWriteAccess(accountId)) {
+  if (!canWrite) {
     return (
       <Box sx={{ display: 'flex', justifyContent: 'flex-end', mr: 'var(--ds-space-2)', gap: 'var(--ds-space-1)' }}>
+        {cancelButton}
         <DsButton
           id={`workflow-view-btn-${workflow.id}`}
           tone='secondary'
@@ -188,30 +228,9 @@ const WorkflowActionsCell: React.FC<WorkflowActionsCellProps> = ({ workflow, acc
       </Box>
     );
   }
-  const liveStatus = liveStatuses[workflow.id]?.status;
-  // Prefer live status from active polling so the Cancel button stays in
-  // sync mid-execution; fall back to the listing's last_execution_status.
-  const effectiveStatus = (liveStatus || workflow.last_execution_status || '').toUpperCase();
-  const isRunning = ['RUNNING', 'IN_PROGRESS'].includes(effectiveStatus);
-  const tooltipStatus = liveStatus || effectiveStatus;
-  const cancelTooltip = tooltipStatus ? `Execution status: ${formatExecutionStatus(tooltipStatus)}` : 'Cancel running execution';
   return (
     <Box sx={{ display: 'flex', justifyContent: 'flex-end', mr: 'var(--ds-space-2)', gap: 'var(--ds-space-1)' }}>
-      {isRunning && (
-        <Tooltip title={cancelTooltip} arrow placement='top'>
-          <span>
-            <DsButton
-              id={`workflow-stop-btn-${workflow.id}`}
-              tone='secondary'
-              size='xs'
-              icon={<StopCircleOutlined sx={{ fontSize: 'var(--ds-text-body-lg)', color: 'var(--ds-red-600)' }} />}
-              onClick={() => onStop(workflow)}
-            >
-              Cancel
-            </DsButton>
-          </span>
-        </Tooltip>
-      )}
+      {cancelButton}
       <DsButton
         id={`workflow-edit-btn-${workflow.id}`}
         tone='secondary'
@@ -480,8 +499,9 @@ const WorkflowListing: React.FC = () => {
     const MENU_ITEMS: { label: string; id: string; action: string; icon: any; disabled?: boolean }[] = [];
     const isRunning = ['RUNNING', 'IN_PROGRESS'].includes(workflow?.last_execution_status?.toUpperCase());
 
-    if (workflow?.account_id && hasWriteAccess(workflow.account_id)) {
-      // Add trigger option for all workflows
+    // Manual run triggers an execution (ExecuteWorkflow) -- authorized on
+    // workflows:Execute, not Write, so it's gated separately from Duplicate.
+    if (workflow?.account_id && canExecuteWorkflowOn(workflow.account_id)) {
       MENU_ITEMS.push({
         label: 'Manual run',
         id: `workflow-row-action-manual-run-${workflow.id}`,
@@ -489,7 +509,9 @@ const WorkflowListing: React.FC = () => {
         icon: manualTriggerIcon,
         disabled: isRunning,
       });
+    }
 
+    if (workflow?.account_id && canOnAccount('workflows', 'Write', workflow.account_id)) {
       MENU_ITEMS.push({
         label: 'Duplicate',
         id: `workflow-row-action-duplicate-${workflow.id}`,
@@ -516,11 +538,12 @@ const WorkflowListing: React.FC = () => {
       });
     }
 
-    if (workflow?.account_id && hasWriteAccess(workflow.account_id)) {
-      // State-aware toggle (see getAutomationToggleAction): Active -> Pause,
-      // Paused -> Activate, anything else (e.g. INACTIVE) -> neither. Status is
-      // the only input — deliberately not gated on trigger type, see
-      // automationMenu.ts.
+    // State-aware toggle (see getAutomationToggleAction): Active -> Pause,
+    // Paused -> Activate, anything else (e.g. INACTIVE) -> neither. Status is
+    // the only input — deliberately not gated on trigger type, see
+    // automationMenu.ts. PauseWorkflow/ResumeWorkflow are authorized on
+    // workflows:Execute, not Write -- same reasoning as Manual run above.
+    if (workflow?.account_id && canExecuteWorkflowOn(workflow.account_id)) {
       const toggleAction = getAutomationToggleAction(workflow.status);
       if (toggleAction === 'pause') {
         MENU_ITEMS.push({
@@ -630,8 +653,33 @@ const WorkflowListing: React.FC = () => {
         return;
       }
 
-      await navigator.clipboard.writeText(buildWorkflowExportJson(fullWorkflow));
-      snackbar.success('Automation JSON copied to clipboard');
+      // The automations it calls go along: without them it cannot be created
+      // where they do not exist yet. Create from Code takes the list.
+      // If they cannot be read, the automation is still copied on its own, as before.
+      let readError = '';
+      const { called, missing } = await collectCalledAutomations(workflowAccountId, fullWorkflow).catch((err) => {
+        readError = err?.message || 'unknown error';
+        return { called: [] as any[], missing: [] as string[] };
+      });
+      await navigator.clipboard.writeText(
+        called.length > 0 ? buildAutomationListExportJson([fullWorkflow, ...called]) : buildWorkflowExportJson(fullWorkflow)
+      );
+      const copied =
+        called.length > 0
+          ? `Copied "${fullWorkflow.name}" and the ${called.length} automation${called.length === 1 ? '' : 's'} it calls`
+          : 'Automation JSON copied to clipboard';
+      if (readError) {
+        snackbar.warning(`Copied "${fullWorkflow.name}" without the automations it calls, which could not be read: ${readError}`);
+      } else if (missing.length > 0) {
+        const names = missing.map((name) => `"${name}"`).join(', ');
+        snackbar.warning(
+          `${copied}. It also calls ${names}, which ${missing.length === 1 ? 'does' : 'do'} not exist here, so the copy leaves ${
+            missing.length === 1 ? 'it' : 'them'
+          } out.`
+        );
+      } else {
+        snackbar.success(copied);
+      }
     } catch (error) {
       console.error('Error copying workflow JSON:', error);
       snackbar.error(`Failed to copy JSON for "${workflow.name}"`);
@@ -1672,17 +1720,18 @@ const WorkflowListing: React.FC = () => {
   // the user can write to — the read-only accounts that legitimately appear in
   // the filter above would only fail at submit time.
   //
-  // Writable means the built-in account write role OR a tenant-global
-  // workflows:Write custom grant, which is exactly the union runbook-server's
-  // CreateWorkflow authorizes (HasAccountAccess(Create) || canWriteWorkflows) and
-  // the same expression WorkflowBuilderNotebook already uses for `canEdit`. Without
-  // the grant half, a read-only tenant admin holding workflows:Write had every
-  // account filtered out and lost the Create button entirely, even though both the
-  // gateway and the service would have allowed the create.
+  // Writable means the built-in account write role, a tenant-global
+  // workflows:Write custom grant, or one bound to this account -- canOnAccount
+  // is exactly the union runbook-server's CreateWorkflow authorizes
+  // (HasAccountAccess(Create) || canWriteWorkflows) and the same expression
+  // WorkflowBuilderNotebook already uses for `canEdit`. Without the grant half,
+  // a read-only tenant admin holding workflows:Write had every account filtered
+  // out and lost the Create button entirely, even though both the gateway and
+  // the service would have allowed the create.
   const writableAccountOptions = useMemo(
     () =>
       Object.entries(accounts)
-        .filter(([id]) => hasWriteAccess(id) || hasPermission('workflows', 'Write'))
+        .filter(([id]) => canOnAccount('workflows', 'Write', id))
         .map(([id, info]) => ({ value: id, label: info.name || id, group: (info.cloud_provider || '').toUpperCase() || 'Other' })),
     [accounts]
   );
@@ -2012,8 +2061,8 @@ const WorkflowListing: React.FC = () => {
           onPollConversation={handlePollWorkflowConversation}
           onApproveOrRespond={handleApproveOrRespondWorkflow}
           onWorkflowCompleted={handleWorkflowCompleted}
-          onRunNow={hasWriteAccess(createAccountId) ? handleRunBuiltWorkflow : undefined}
-          onActivate={hasWriteAccess(createAccountId) ? handleActivateBuiltWorkflow : undefined}
+          onRunNow={canExecuteWorkflowOn(createAccountId) ? handleRunBuiltWorkflow : undefined}
+          onActivate={canExecuteWorkflowOn(createAccountId) ? handleActivateBuiltWorkflow : undefined}
           loading={aiGenerateLoading}
         />
 

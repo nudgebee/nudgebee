@@ -474,6 +474,13 @@ func listCloudwatchAlarmEvents(ctx providers.CloudProviderContext, svc cloudwatc
 			if firing != nil {
 				recordAlarmFiring(firing, alarm.AlarmArn, alarm.StateTransitionedTimestamp)
 			}
+			// Only the poll of what is in ALARM drops a muted alarm: a listing
+			// of every state is the resource inventory's AlarmDetails, where a
+			// muted alarm still exists. Recorded as on above, so a firing
+			// stored before the alarm was muted is not ended (see alarmMuted).
+			if firing != nil && alarmMuted(alarm.ActionsEnabled) {
+				continue
+			}
 			event := metricAlarmEvent(ctx, alarm, cfg, account, region, mfCache)
 			// The firing's identity is the alarm's ARN and the time it changed
 			// state, set through setAlarmFiring so that it is the same one the push

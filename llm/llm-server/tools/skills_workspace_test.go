@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,8 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
@@ -156,7 +159,7 @@ func TestKnowledgeWorkspaceToolRoundTrip(t *testing.T) {
 	config.Config.LlmServerWorkspaceLocalUrl = ws.URL
 	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: "account", ConversationId: "conv", MessageId: t.Name()}
 	c := knowledge.KnowledgeCandidate{ID: "knowledge:large", Title: "Article", ReferenceID: "https://source/article", Collection: "docs", DocumentID: "point", Version: version, Bytes: int64(len(body))}
-	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, c))
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, c))
 	call := func() core.NBToolResponse {
 		resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": c.ID, "keyword": "FINAL-CANARY"}})
 		require.NoError(t, err)
@@ -168,7 +171,7 @@ func TestKnowledgeWorkspaceToolRoundTrip(t *testing.T) {
 	require.Len(t, first.References, 2)
 	// The reference carries the page from its start, not the keyword's numbered read window.
 	require.Equal(t, body[:min(len(body), knowledge.MaxKnowledgeReferenceBytes)], first.References[0].Snippet)
-	cached, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, c.ID)
+	cached, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, c.ID)
 	require.True(t, ok)
 	require.Empty(t, cached.Content)
 	require.NotEmpty(t, cached.Path)
@@ -219,7 +222,7 @@ func TestKnowledgeIdenticalExcerptsRetainDistinctHandles(t *testing.T) {
 	require.Len(t, ids, 2)
 	require.NotEqual(t, ids[0][1], ids[1][1])
 	for _, id := range ids {
-		candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id[1])
+		candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, id[1])
 		require.True(t, ok)
 		require.Empty(t, candidate.KBID)
 	}
@@ -233,12 +236,56 @@ func TestKnowledgeSmallManualHandleRejectsChangedVersion(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: t.Name(), ConversationId: "conv", MessageId: "msg"}
 	c := knowledge.KnowledgeCandidate{ID: "knowledge:manual", KBID: "manual", Version: "old", FileSHA256: strings.Repeat("a", 64), Content: "old body"}
-	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, c))
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, c))
 	mock.ExpectQuery(`SELECT id, name, COALESCE`).WithArgs(ctx.AccountId, "manual", c.ID).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "kb_type", "integration_id", "md5", "bytes", "note_category", "data_format"}).AddRow("manual", "Manual", "manual", nil, "new", 8, "sop", ""))
 	resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": c.ID}})
 	require.NoError(t, err)
 	require.Equal(t, core.NBToolResponseStatusError, resp.Status)
 	require.Contains(t, resp.Data, "changed")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A handle from search_skills stays in the history, so the next user message
+// must still resolve it instead of failing with "candidate expired".
+func TestKnowledgeHandleResolvesInLaterMessage(t *testing.T) {
+	db, mock := skillFetchingDB(t)
+	defer func() { _ = db.Close() }()
+	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: t.Name(), ConversationId: "conv", MessageId: "first"}
+	c := knowledge.KnowledgeCandidate{ID: "knowledge:manual", KBID: "manual", Version: "old", FileSHA256: strings.Repeat("a", 64), Content: "old body"}
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, c))
+	ctx.MessageId = "second"
+	mock.ExpectQuery(`SELECT id, name, COALESCE`).WithArgs(ctx.AccountId, "manual", c.ID).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "kb_type", "integration_id", "md5", "bytes", "note_category", "data_format"}).AddRow("manual", "Manual", "manual", nil, "new", 8, "sop", ""))
+	resp, err := (LoadSkillsTool{}).callWorkspaceKnowledge(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": c.ID}}, c.ID)
+	require.NoError(t, err)
+	require.NotContains(t, resp.Data, "expired")
+	require.Contains(t, resp.Data, "changed", "the cached handle was found and its KB row rechecked")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// An expired handle must tell the model how to get a fresh one: search by
+// the title shown next to the handle in the earlier result.
+func TestKnowledgeExpiredHandleExplainsRecovery(t *testing.T) {
+	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: t.Name(), ConversationId: "conv", MessageId: "msg"}
+	resp, err := (LoadSkillsTool{}).callWorkspaceKnowledge(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": "knowledge:0123456789abcdef"}}, "knowledge:0123456789abcdef")
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusError, resp.Status)
+	require.Contains(t, resp.Data, "knowledge:0123456789abcdef has expired")
+	require.Contains(t, resp.Data, "search_skills with the document's title")
+}
+
+// Models pass alert or document titles as skill_name; the error must point
+// them at a search_skills handle rather than surface "sql: no rows".
+func TestKnowledgeUnknownNameExplainsHandles(t *testing.T) {
+	db, mock := skillFetchingDB(t)
+	defer func() { _ = db.Close() }()
+	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: t.Name(), ConversationId: "conv", MessageId: "msg"}
+	mock.ExpectQuery(`SELECT id, name, COALESCE`).WithArgs(ctx.AccountId, "", "Kube Pod Not Ready").WillReturnError(sql.ErrNoRows)
+	resp, err := (LoadSkillsTool{}).callWorkspaceKnowledge(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": "Kube Pod Not Ready"}}, "Kube Pod Not Ready")
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusError, resp.Status)
+	require.Contains(t, resp.Data, `"Kube Pod Not Ready"`)
+	require.Contains(t, resp.Data, "search_skills")
+	require.NotContains(t, resp.Data, "no rows")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -267,7 +314,7 @@ func TestKnowledgeLocalServices(t *testing.T) {
 	require.Contains(t, resp.Data, "PAY-ESC-2")
 	require.Less(t, len(fmt.Sprint(resp.Data)), config.Config.LlmServerKnowledgeReadBytes)
 	require.Len(t, resp.References, 2)
-	cached, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id)
+	cached, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, id)
 	require.True(t, ok)
 	require.Empty(t, cached.Content)
 	again, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": id, "start_line": 150001}})
@@ -399,7 +446,7 @@ func TestKnowledgeWorkspaceRefreshesManualPurpose(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: t.Name(), ConversationId: "conv", MessageId: "msg"}
 	c := knowledge.KnowledgeCandidate{ID: "knowledge:purpose", KBID: "manual", Version: "same-body", Path: "knowledge/existing.txt", FileSHA256: digest, Purpose: knowledge.KnowledgePurposeReference}
-	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, c))
+	require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, c))
 	for _, category := range []string{"sop", "fact"} {
 		mock.ExpectQuery(`SELECT id, name, COALESCE`).WithArgs(ctx.AccountId, "manual", c.ID).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "kb_type", "integration_id", "md5", "bytes", "note_category", "data_format"}).AddRow("manual", "Manual", "manual", nil, "same-body", len(body), category, ""))
 		resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": c.ID}})
@@ -443,20 +490,99 @@ func TestKnowledgePDFNamedLoadPreservesPurpose(t *testing.T) {
 			mock.ExpectQuery(`SELECT id, name, .*LEFT.* FROM llm_knowledgebases`).WithArgs(ctx.AccountId, sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "data_format", "note_category"}).AddRow("pdf-test", "PDF guide", "", "pdf", category))
 			rag := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `[{"document":"Last page scope","metadata":{"collection":"kb_pdf-test","retrieval_id":"page-6","content_sha256":"abc","content_bytes":15},"similarity_score":0.9}]`)
+				// Indexed one document per page (before #43237): several documents, so a menu.
+				_, _ = io.WriteString(w, `[{"document":"Last page scope","metadata":{"collection":"kb_pdf-test","retrieval_id":"page-6","content_sha256":"abc","content_bytes":15},"similarity_score":0.9},{"document":"First page","metadata":{"collection":"kb_pdf-test","retrieval_id":"page-1","content_sha256":"def","content_bytes":10},"similarity_score":0.8}]`)
 			}))
 			defer rag.Close()
 			config.Config.RAGServerUrl = rag.URL + "/"
 			resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": "PDF guide"}})
 			require.NoError(t, err)
 			require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, fmt.Sprint(resp.Data))
+			require.Contains(t, fmt.Sprint(resp.Data), "Select an exact indexed document")
 			require.Contains(t, fmt.Sprint(resp.Data), knowledge.KnowledgePurposeGuidance(knowledge.KnowledgePurpose("manual", category)))
 			id := regexp.MustCompile(`knowledge:[a-f0-9]+`).FindString(fmt.Sprint(resp.Data))
-			candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id)
+			candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, id)
 			require.True(t, ok)
 			require.Equal(t, knowledge.KnowledgePurpose("manual", category), candidate.Purpose)
 			require.Empty(t, candidate.KBID)
 			require.Equal(t, "page-6", candidate.DocumentID)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+// A PDF is indexed as one document (#43237), so naming it, with or without a
+// trailing slash, reads that document whole like its handle does, not a menu
+// with one excerpt (#44592). A large PDF still reads within the read window.
+func TestKnowledgePDFNamedLoadReadsTheWholeDocument(t *testing.T) {
+	chunk := "Page 2: flush the warm-up key, then restart the zebra-sync sidecar."
+	small := "Page 1: Zebra runbook.\n\n" + chunk + "\n\nPage 3: escalation code CHARLIE-THREE-7731.\n"
+	large := "Page 1: Zebra runbook.\n\n" + chunk + "\n\n" + strings.Repeat("filler line\n", 2000) + "Page 3: escalation code CHARLIE-THREE-7731.\n"
+	for _, tc := range []struct {
+		name, skill, pdf string
+		whole            bool
+	}{
+		{"exact name", "qa_zebra_runbook", small, true},
+		{"trailing slash", "qa_zebra_runbook/", small, true},
+		{"larger than the read window", "qa_zebra_runbook", large, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old, oldGet := config.Config, getSkillFolderFn
+			t.Cleanup(func() { config.Config, getSkillFolderFn = old, oldGet })
+			config.Config.LlmServerKnowledgeWorkspaceEnabled = true
+			getSkillFolderFn = func(*security.RequestContext, string, string) (*knowledge.SkillFolder, error) { return nil, nil }
+			db, mock := skillFetchingDB(t)
+			defer func() { _ = db.Close() }()
+			ctx := core.NbToolContext{Ctx: security.NewRequestContextForSuperAdmin(), AccountId: t.Name(), ConversationId: "conv", MessageId: "msg", Query: "what is the escalation code?"}
+			mock.ExpectQuery(`SELECT id, name, COALESCE`).WithArgs(ctx.AccountId, "", "qa_zebra_runbook").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "kb_type", "integration_id", "md5", "bytes", "note_category", "data_format"}).AddRow("pdf-test", "qa_zebra_runbook", "manual", nil, "version", 100, "sop", "pdf"))
+			mock.ExpectQuery(`SELECT id, name, .*LEFT.* FROM llm_knowledgebases`).WithArgs(ctx.AccountId, sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "data", "data_format", "note_category"}).AddRow("pdf-test", "qa_zebra_runbook", "", "pdf", "sop"))
+			var requests []map[string]any
+			document := ragDocumentServer(t, chunk, tc.pdf, true, &requests)
+			defer document.Close()
+			rag := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "knowledge/document") {
+					document.Config.Handler.ServeHTTP(w, r)
+					return
+				}
+				var search map[string]any
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&search))
+				// The reranker's cutoff could drop the only hit of a named PDF.
+				require.Equal(t, false, search["use_reranking"])
+				require.Equal(t, true, search["restrict_to_collection"])
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `[{"document":%q,"metadata":{"collection":"kb_pdf-test","retrieval_id":"chunk-2","content_sha256":"%x","content_bytes":%d},"similarity_score":0.9}]`, chunk, sha256.Sum256([]byte(chunk)), len(chunk))
+			}))
+			defer rag.Close()
+			config.Config.RAGServerUrl = rag.URL + "/"
+			var saved string
+			ws := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					var body map[string]string
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					saved = body["content"]
+					_, _ = io.WriteString(w, `{}`)
+					return
+				}
+				_, _ = io.WriteString(w, saved)
+			}))
+			defer ws.Close()
+			config.Config.LlmServerWorkspaceLocalUrl = ws.URL
+
+			resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": tc.skill}})
+			require.NoError(t, err)
+			data := fmt.Sprint(resp.Data)
+			require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, data)
+			require.NotContains(t, data, "Select an exact indexed document")
+			require.Contains(t, data, "Page 1: Zebra runbook.")
+			require.Contains(t, data, knowledge.KnowledgePurposeGuidance(knowledge.KnowledgePurpose("manual", "sop")))
+			require.Equal(t, true, requests[len(requests)-1]["whole_document"])
+			if tc.whole {
+				require.Contains(t, data, "CHARLIE-THREE-7731")
+			} else {
+				require.Equal(t, tc.pdf, saved, "the whole PDF is saved to the workspace")
+				require.NotContains(t, data, "CHARLIE-THREE-7731")
+				require.Contains(t, data, "Continue this document with start_byte=")
+			}
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
@@ -609,4 +735,104 @@ func TestKnowledgeReadBytesIsConfigurable(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, text, "a longer procedure step", "a tiny setting still returns content")
 	require.LessOrEqual(t, len(text), minKnowledgeReadBytes)
+}
+
+func TestKnowledgeWorkspaceToolRoundTripWithRunScope(t *testing.T) {
+	old := config.Config
+	t.Cleanup(func() { config.Config = old })
+	config.Config.LlmServerKnowledgeWorkspaceEnabled = true
+	body := strings.Repeat("reference text\n", 1000) + "FINAL-CANARY\n"
+	version := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	downloads := 0
+	rag := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		w.Header().Set("X-Content-SHA256", version)
+		if req["validate_only"] == true {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		downloads++
+		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+		_, _ = io.WriteString(w, body)
+	}))
+	defer rag.Close()
+	config.Config.RAGServerUrl = rag.URL + "/"
+
+	wsFiles := map[string]string{}
+	ws := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			require.Equal(t, "/api/v1/files/save", r.URL.Path)
+			var req map[string]string
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			wsFiles[req["path"]] = req["content"]
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
+		require.Equal(t, "/api/v1/files/content", r.URL.Path)
+		p := r.URL.Query().Get("path")
+		content, ok := wsFiles[p]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"File not found"}`)
+			return
+		}
+		_, _ = io.WriteString(w, content)
+	}))
+	defer ws.Close()
+	config.Config.LlmServerWorkspaceLocalUrl = ws.URL
+
+	c := knowledge.KnowledgeCandidate{ID: "knowledge:scoped", Title: "Article", ReferenceID: "https://source/article", Collection: "docs", DocumentID: "point", Version: version, Bytes: int64(len(body))}
+	require.NoError(t, knowledge.StoreKnowledgeCandidate("account", "conv-scoped", c))
+
+	// Run 1: materialized and read inside runs/msg-run-1/ without 404.
+	reqCtx1 := security.NewRequestContextForSuperAdmin()
+	reqCtx1.SetContext(workspace.WithRunScope(reqCtx1.GetContext(), "msg-run-1"))
+	ctx1 := core.NbToolContext{Ctx: reqCtx1, AccountId: "account", ConversationId: "conv-scoped", MessageId: "msg-run-1"}
+	resp1, err := (LoadSkillsTool{}).Call(ctx1, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": c.ID, "keyword": "FINAL-CANARY"}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp1.Status, resp1.Data)
+	require.Contains(t, fmt.Sprint(resp1.Data), "FINAL-CANARY")
+	cached, ok := knowledge.LoadKnowledgeCandidate(reqCtx1.GetContext(), "account", "conv-scoped", c.ID)
+	require.True(t, ok)
+	require.Regexp(t, `^knowledge/[a-f0-9]{64}\.txt$`, cached.Path)
+	require.Contains(t, wsFiles, "runs/msg-run-1/"+cached.Path)
+
+	// Run 2: reusing the cached handle in a different run scope sees 404 in
+	// runs/msg-run-2/ and transparently re-materializes into the new run scope.
+	reqCtx2 := security.NewRequestContextForSuperAdmin()
+	reqCtx2.SetContext(workspace.WithRunScope(reqCtx2.GetContext(), "msg-run-2"))
+	ctx2 := core.NbToolContext{Ctx: reqCtx2, AccountId: "account", ConversationId: "conv-scoped", MessageId: "msg-run-2"}
+	resp2, err := (LoadSkillsTool{}).Call(ctx2, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": c.ID, "keyword": "FINAL-CANARY"}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp2.Status, resp2.Data)
+	require.Contains(t, fmt.Sprint(resp2.Data), "FINAL-CANARY")
+	require.Contains(t, wsFiles, "runs/msg-run-2/"+cached.Path)
+	require.Equal(t, 2, downloads)
+}
+
+func TestIsWorkspaceFileMissingError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "status 404", err: errors.New(`status 404: {"error":"File not found"}`), want: true},
+		{name: "local status 404", err: errors.New(`local workspace stream returned status 404: {"error":"File not found"}`), want: true},
+		{name: "pod missing", err: errors.New(`failed to get pod info: pods "workspace-acct" not found`), want: true},
+		{name: "k8s proxy missing", err: errors.New(`proxy stream failed: the server could not find the requested resource`), want: true},
+		{name: "pod not ready", err: errors.New(`workspace pod is not ready: pod IP is not assigned yet`), want: false},
+		{name: "k8s NotFound", err: k8serrors.NewNotFound(schema.GroupResource{Resource: "pods"}, "workspace-acct"), want: true},
+		{name: "500 internal error", err: errors.New(`status 500: internal server error`), want: false},
+		{name: "500 with 404 digits", err: errors.New(`status 500: request id 404123 failed`), want: false},
+		{name: "connection reset", err: errors.New(`connection reset by peer`), want: false},
+		{name: "knowledge base not found", err: errors.New(`knowledge base not found`), want: false},
+		{name: "conversation not found", err: errors.New(`conversation not found`), want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, isWorkspaceFileMissingError(tc.err))
+		})
+	}
 }

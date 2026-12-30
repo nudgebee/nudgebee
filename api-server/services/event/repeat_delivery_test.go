@@ -1,8 +1,10 @@
 package event
 
 import (
+	"database/sql/driver"
 	"nudgebee/services/common"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -135,5 +137,38 @@ func TestInvestigateEvent_RepeatThatCannotResolveTheNodeKeepsTheStoredSubject(t 
 	id, err := InvestigateEvent(resolveTestContext(), e, "")
 	require.NoError(t, err)
 	assert.Equal(t, resolveTestEventID, id)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// labelsWithout matches the marshalled labels argument when it lacks key.
+type labelsWithout string
+
+func (k labelsWithout) Match(v driver.Value) bool {
+	s, ok := v.(string)
+	if b, isBytes := v.([]byte); isBytes {
+		s, ok = string(b), true
+	}
+	return ok && strings.Contains(s, `"pod"`) && !strings.Contains(s, string(k))
+}
+
+// Only the investigation-completed consumer sets nb_investigation_skipped. A
+// repeat's labels are merged into the row, so a sender's copy is dropped.
+func TestInvestigateEvent_RepeatDropsTheInvestigationSkippedLabel(t *testing.T) {
+	mock, _ := setupResolveTest(t)
+	e := automationEvent(EventStatusFiring, "error-rate-1", "")
+	e.SubjectName = ""
+	e.SubjectOwner = "api"
+	e.Labels = map[string]string{"pod": "api-7", "namespace": "payments", "nb_investigation_skipped": "too_late"}
+
+	mock.ExpectQuery(regexp.QuoteMeta(workloadCloudResourceSQL)).
+		WithArgs(resolveTestTenant, resolveTestAccount, "payments", "api").
+		WillReturnRows(sqlmock.NewRows([]string{"cloud_resource_id"}))
+	mock.ExpectQuery(findingLookupSQL).WillReturnRows(existingRow("automation"))
+	mock.ExpectExec(labelUpdateSQL).
+		WithArgs(sqlmock.AnyArg(), resolveTestEventID, labelsWithout("nb_investigation_skipped"), "HIGH", "api-7", "payments", "", nil, "api", "").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	_, err := InvestigateEvent(resolveTestContext(), e, "")
+	require.NoError(t, err)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }

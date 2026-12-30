@@ -26,6 +26,7 @@ from notifications_server.models.models import (
     IntegrationConfigValue,
 )
 from notifications_server.utils.datetime_utils import utc_now
+from notifications_server.message_templates.slack.generic import MAX_SLACK_BLOCK_LENGTH, _chunk_into_sections
 from notifications_server.utils.transformer import Transformer
 from notifications_server.services import delivery_records
 from notifications_server.services.delivery_errors import google_chat_failure, slack_failure
@@ -1297,7 +1298,11 @@ class CommonService:
         self, channel_id, team_id, message_ts, message, transform_to_markdown=True, unfurl_links=False
     ):
         bot = self.get_slack_installation(team_id)
-        if transform_to_markdown:
+        if transform_to_markdown and len(message) > MAX_SLACK_BLOCK_LENGTH:
+            # Several sections rather than one cut at Slack's limit: a long answer must not lose its end (each time in
+            # it is a <!date> token about 50 characters longer than the text it replaced).
+            output_blocks = _chunk_into_sections(message)
+        elif transform_to_markdown:
             output_blocks = Transformer.to_slack(MarkdownBlock(text=message))
         else:
             output_blocks = message

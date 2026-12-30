@@ -194,6 +194,17 @@ func (v *FixVerifier) Verify(ctx context.Context, workspaceDir string, buildCfg 
 	if err != nil {
 		return VerificationResult{Status: VerificationUnverified, Reason: fmt.Sprintf("could not determine changed files: %v", err)}
 	}
+	return v.verifyChanged(ctx, workspaceDir, changed)
+}
+
+// VerifyFiles is Verify for an explicit file set (repo-relative) instead of
+// everything dirty in the working tree, so unrelated dirty files neither get
+// built nor fail the verdict. Build modules come from repository facts only.
+func (v *FixVerifier) VerifyFiles(ctx context.Context, workspaceDir string, changed []string) VerificationResult {
+	return v.verifyChanged(ctx, workspaceDir, changed)
+}
+
+func (v *FixVerifier) verifyChanged(ctx context.Context, workspaceDir string, changed []string) VerificationResult {
 	if len(changed) == 0 {
 		return VerificationResult{Status: VerificationUnverified, Reason: "no changed files detected in the workspace"}
 	}

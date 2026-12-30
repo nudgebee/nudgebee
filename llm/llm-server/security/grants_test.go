@@ -14,14 +14,15 @@ import (
 const grantCasesPath = "../../../runbook-server/services/security/testdata/can_cases.json"
 
 type grantCase struct {
-	Name    string         `json:"name"`
-	Context map[string]any `json:"context"`
-	Account string         `json:"account"`
-	Module  string         `json:"module"`
-	Class   string         `json:"class"`
-	Type    string         `json:"type"`
-	Write   bool           `json:"write"`
-	Want    bool           `json:"want"`
+	Name          string         `json:"name"`
+	Context       map[string]any `json:"context"`
+	Account       string         `json:"account"`
+	Module        string         `json:"module"`
+	Class         string         `json:"class"`
+	Type          string         `json:"type"`
+	IntegrationId string         `json:"integration_id"`
+	Write         bool           `json:"write"`
+	Want          bool           `json:"want"`
 }
 
 func readGrantCases(t *testing.T) (cases, useCases []grantCase) {
@@ -61,7 +62,7 @@ func TestCanCases(t *testing.T) {
 func TestMayUseIntegrationCases(t *testing.T) {
 	_, useCases := readGrantCases(t)
 	for _, c := range useCases {
-		assert.Equal(t, c.Want, caseContext(t, c.Context).MayUseIntegration(c.Account, c.Type, c.Write), c.Name)
+		assert.Equal(t, c.Want, caseContext(t, c.Context).MayUseIntegration(c.Account, c.Type, c.IntegrationId, c.Write), c.Name)
 	}
 }
 
@@ -84,10 +85,10 @@ func TestToolPathChecksHonourGrantsForPeopleWithoutABuiltInRole(t *testing.T) {
 		assert.False(t, ToolPathAccountAccess(ctx, "acct-a", "", SecurityAccessTypeRead), name+": a tool with no module needs a built-in role")
 
 		// Integration use needs its own grant.
-		err := CheckIntegrationUse(ctx, "acct-a", "jira", false)
+		err := CheckIntegrationUse(ctx, "acct-a", "jira", "", false)
 		require.Error(t, err, name)
 		assert.Contains(t, err.Error(), "integrations.jira:Read on account acct-a")
-		err = CheckIntegrationUse(ctx, "acct-a", "", false)
+		err = CheckIntegrationUse(ctx, "acct-a", "", "", false)
 		require.Error(t, err, name)
 		assert.Contains(t, err.Error(), "integration type is unknown")
 	}
@@ -102,8 +103,8 @@ func TestGrantChecksFailClosedWithoutAContext(t *testing.T) {
 	} {
 		assert.True(t, IsGrantCheckedRun(ctx, "acct-a"), name)
 		assert.False(t, ToolPathAccountAccess(ctx, "acct-a", "k8s", SecurityAccessTypeRead), name)
-		assert.Error(t, CheckIntegrationUse(ctx, "acct-a", "jira", false), name)
-		assert.Error(t, CheckIntegrationUse(ctx, "acct-a", "", false), name)
+		assert.Error(t, CheckIntegrationUse(ctx, "acct-a", "jira", "", false), name)
+		assert.Error(t, CheckIntegrationUse(ctx, "acct-a", "", "", false), name)
 	}
 }
 
@@ -119,14 +120,14 @@ func TestToolPathChecksUnchangedForABuiltInRole(t *testing.T) {
 	assert.False(t, IsGrantCheckedRun(admin, "acct-a"))
 	assert.True(t, ToolPathAccountAccess(admin, "acct-a", "k8s", SecurityAccessTypeCreate))
 	assert.True(t, ToolPathAccountAccess(admin, "acct-a", "", SecurityAccessTypeRead))
-	assert.NoError(t, CheckIntegrationUse(admin, "acct-a", "jira", true))
-	assert.NoError(t, CheckIntegrationUse(admin, "acct-a", "", true))
+	assert.NoError(t, CheckIntegrationUse(admin, "acct-a", "jira", "", true))
+	assert.NoError(t, CheckIntegrationUse(admin, "acct-a", "", "", true))
 }
 
 func TestGrantChecksRefuseANilContext(t *testing.T) {
 	var sc *SecurityContext
 	assert.False(t, sc.Can("acct-a", "k8s", "Read"))
-	assert.False(t, sc.MayUseIntegration("acct-a", "jira", false))
+	assert.False(t, sc.MayUseIntegration("acct-a", "jira", "", false))
 }
 
 func TestIsTenantWideReader(t *testing.T) {

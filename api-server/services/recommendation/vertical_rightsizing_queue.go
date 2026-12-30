@@ -24,6 +24,15 @@ const verticalRightsizingEligibleAccounts = `
 	AND a.status = 'CONNECTED'
 	AND ` + database.AgentAliveWithinDay
 
+// verticalRightsizingAccountQuery finds the account itself, agent or not, so a scan its
+// metrics provider cannot serve is refused with that reason rather than an agent one.
+const verticalRightsizingAccountQuery = `
+	SELECT ca.id::varchar as cloud_account_id, ca.tenant::varchar as tenant
+	FROM cloud_accounts ca
+	WHERE ca.cloud_provider = 'K8s'
+	AND ca.status = 'active'
+	AND ca.id = $1::uuid`
+
 const (
 	// Tenants take turns: every tenant's first account, then every tenant's second, and
 	// so on, so one tenant's accounts cannot fill the scan queue ahead of everyone else.
@@ -76,7 +85,7 @@ var (
 func checkRightsizingProvider(ctx *security.RequestContext, accountId, provider string) error {
 	switch provider {
 	case "datadog":
-		_, _, _, err := integrations.GetDatadogConfigs(ctx, accountId)
+		_, err := integrations.GetDatadogConfigs(ctx, accountId)
 		return err
 	case "ES":
 		return observability.CheckElasticsearchRightsizing(ctx, accountId)
@@ -109,16 +118,25 @@ func EligibleVerticalRightsizingAccounts(accountIds []string) ([]VerticalRightsi
 // The caller settles access to the account first: the reads here run as the account's
 // tenant, so they do not depend on what the caller's role can see.
 //
+// The metrics provider is checked before the agent. An account whose provider cannot
+// serve rightsizing (ScienceLogic SL1) is told so whether or not it has an agent; one
+// whose provider can still needs a live agent, because the workloads a scan reads come
+// from the tables the agent fills.
+//
 // An empty provider with no error is not a lookup failure. Only the agent can serve the
 // account, and an agent with a working Prometheus and no linked integration row resolves
 // that way.
 func QueueVerticalRightsizing(ctx *security.RequestContext, scan VerticalRightsizingScan, onLookupFailure LookupFailurePolicy) error {
-	accounts, err := EligibleVerticalRightsizingAccounts([]string{scan.AccountId})
+	dbms, err := database.GetDatabaseManager(database.Metastore)
 	if err != nil {
 		return err
 	}
+	var accounts []VerticalRightsizingAccount
+	if err := dbms.Db.Select(&accounts, verticalRightsizingAccountQuery, scan.AccountId); err != nil {
+		return err
+	}
 	if len(accounts) == 0 {
-		return common.ErrorBadRequest("vertical rightsizing: account is not an active Kubernetes account with a connected agent")
+		return common.ErrorBadRequest("vertical rightsizing: account is not an active Kubernetes account")
 	}
 	acc := accounts[0]
 
@@ -139,6 +157,14 @@ func QueueVerticalRightsizing(ctx *security.RequestContext, scan VerticalRightsi
 	}
 	if err := checkAccountRightsizing(tenantCtx, acc.AccountId, metricsProvider); err != nil {
 		return common.ErrorBadRequest(fmt.Sprintf("vertical rightsizing: account cannot be scanned: %v", err))
+	}
+
+	withAgent, err := EligibleVerticalRightsizingAccounts([]string{acc.AccountId})
+	if err != nil {
+		return err
+	}
+	if len(withAgent) == 0 {
+		return common.ErrorBadRequest("vertical rightsizing: account has no connected agent")
 	}
 
 	_, err = ml.TriggerVerticalRightsizing(tenantCtx, ml.VerticalRightsizingRequest{

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"nudgebee/services/integrations"
 	"nudgebee/services/internal/database"
 	"strings"
 	"time"
@@ -197,6 +198,10 @@ func ParseAPMGraphResponse(body []byte) (*APMGraphData, error) {
 // This is the recommended function to use as it returns complete graph data including edges
 func FetchDatadogAPMGraphData(config *DatadogAPIConfig, params APMEntitiesGraphParams) (*APMGraphData, error) {
 	domain := strings.TrimPrefix(config.Site, "api.")
+	if config.ViaForager {
+		// The proxy agent's datasource is https://<site>; stay on that host.
+		domain = config.Site
+	}
 
 	// Construct URL with appropriate scheme
 	var url string
@@ -267,13 +272,21 @@ func FetchDatadogAPMGraphData(config *DatadogAPIConfig, params APMEntitiesGraphP
 
 	req.URL.RawQuery = q.Encode()
 
-	// Set headers
-	req.Header.Set("DD-API-KEY", config.APIKey)
-	req.Header.Set("DD-APPLICATION-KEY", config.ApplicationKey)
+	// Set headers. Through the proxy agent it adds the keys itself.
+	if !config.ViaForager {
+		req.Header.Set("DD-API-KEY", config.APIKey)
+		req.Header.Set("DD-APPLICATION-KEY", config.ApplicationKey)
+	}
 	req.Header.Set("Accept", "application/json")
 
 	client := &http.Client{
 		Timeout: 30 * time.Second,
+	}
+	if config.ViaForager {
+		if config.Transport == nil {
+			return nil, integrations.ErrForagerTransportMissing
+		}
+		client.Transport = config.Transport
 	}
 
 	resp, err := client.Do(req)
@@ -316,6 +329,11 @@ type DatadogAPIConfig struct {
 	APIKey         string
 	ApplicationKey string
 	Site           string // e.g., "datadoghq.com", "datadoghq.eu", "us5.datadoghq.com"
+
+	// ViaForager: Datadog is reached through the account's proxy agent, over
+	// Transport, which applies the keys; without a Transport it refuses.
+	ViaForager bool
+	Transport  http.RoundTripper
 }
 
 // NewDatadogAPIConfig creates a new Datadog API configuration

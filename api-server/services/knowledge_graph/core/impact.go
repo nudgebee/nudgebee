@@ -1311,6 +1311,56 @@ func (s *ImpactSummary) RetainDirectDependents() {
 // seed, restating that distance as their hop count. Order is preserved: the
 // list is already sorted on application hops first (sortImpactedServices), so
 // dropping entries cannot disturb it.
+// RetainNodes drops every listed node keep rejects and recounts what is left,
+// like RetainDirectDependents. Truncated is left alone. A summary keep rejects
+// nothing from is not touched.
+func (s *ImpactSummary) RetainNodes(keep func(nodeID string) bool) {
+	if s == nil {
+		return
+	}
+	dropped := false
+	// Copies a list only once it loses a node; the common case drops nothing.
+	filter := func(in []ImpactedService) []ImpactedService {
+		for i, d := range in {
+			if keep(d.NodeID) {
+				continue
+			}
+			dropped = true
+			out := append(make([]ImpactedService, 0, len(in)-1), in[:i]...)
+			for _, rest := range in[i+1:] {
+				if keep(rest.NodeID) {
+					out = append(out, rest)
+				}
+			}
+			return out
+		}
+		return in
+	}
+	s.Dependents = filter(s.Dependents)
+	s.DownstreamDependencies = filter(s.DownstreamDependencies)
+	s.InfrastructureDependents = filter(s.InfrastructureDependents)
+	s.HostedWorkloads = filter(s.HostedWorkloads)
+	if !dropped {
+		return
+	}
+	s.DependentCount = len(s.Dependents)
+	s.DownstreamCount = len(s.DownstreamDependencies)
+	s.InfrastructureCount = len(s.InfrastructureDependents)
+	s.HostedWorkloadCount = len(s.HostedWorkloads)
+	s.ProductionDependents = 0
+	byType := map[NodeType]int{}
+	for _, d := range s.Dependents {
+		if isProdEnv(d.Environment) {
+			s.ProductionDependents++
+		}
+		byType[d.NodeType]++
+	}
+	for _, d := range s.InfrastructureDependents {
+		byType[d.NodeType]++
+	}
+	s.DependentsByType = byType
+}
+
 func directDependentsOnly(deps []ImpactedService) []ImpactedService {
 	out := make([]ImpactedService, 0, len(deps))
 	for _, d := range deps {

@@ -3,10 +3,10 @@ set -e
 
 # Clean up the restricted access resources
 kubectl delete clusterrole test-clusterrole-28 --ignore-not-found
-kubectl delete secret restricted-Nubi-sa-token -n 28-test --ignore-not-found
-kubectl delete clusterrolebinding restricted-Nubi-binding-28 --ignore-not-found
-kubectl delete clusterrole restricted-Nubi-role-28 --ignore-not-found
-kubectl delete serviceaccount restricted-Nubi-sa -n 28-test --ignore-not-found
+kubectl delete secret restricted-nubi-sa-token -n 28-test --ignore-not-found
+kubectl delete clusterrolebinding restricted-nubi-binding-28 --ignore-not-found
+kubectl delete clusterrole restricted-nubi-role-28 --ignore-not-found
+kubectl delete serviceaccount restricted-nubi-sa -n 28-test --ignore-not-found
 
 # Delete the test namespace
 kubectl delete namespace 28-test --ignore-not-found

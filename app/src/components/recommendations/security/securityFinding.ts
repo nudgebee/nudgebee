@@ -51,6 +51,8 @@ export interface SecurityFinding {
   image?: string;
   /** Image layer digest that introduced the package. image_scan only. */
   layer?: string;
+  /** Files in the image a language package was found in (a binary, lock file, site-packages entry). image_scan only. */
+  paths?: string[];
   namespace?: string;
   workloadName?: string;
   /** Workload kind (Deployment, StatefulSet, …). image_scan only. */
@@ -139,8 +141,10 @@ export const fromImageScanRow = (row: any): SecurityFinding => {
 
     packageName: payload.PkgName,
     packageId: payload.PkgID || row?.package_id,
+    packageType: payload.Type,
     image: row?.image || payload.image_name,
     layer: payload.Layer?.DiffID || payload.Layer?.Digest,
+    paths: asArray(payload.Paths),
     namespace: row?.namespace,
     workloadName: row?.workload_name,
     workloadType: row?.workload_type,

@@ -40,7 +40,7 @@ func RunK8sVersionUpgrade(ctx *security.RequestContext, account ScanAccount) err
 
 	pods, err := fetchKubeSystemPods(account.AccountID)
 	if err != nil {
-		return fmt.Errorf("k8s_version_upgrade: fetch kube-system pods: %w", err)
+		return withReason(reasonResourcesNotRead, fmt.Errorf("k8s_version_upgrade: fetch kube-system pods: %w", err))
 	}
 	kpVersion := extractKubeProxyVersion(pods)
 	if kpVersion == "" {
@@ -53,7 +53,7 @@ func RunK8sVersionUpgrade(ctx *security.RequestContext, account ScanAccount) err
 
 	nodes, err := fetchClusterNodes(account.AccountID)
 	if err != nil {
-		return fmt.Errorf("k8s_version_upgrade: fetch nodes: %w", err)
+		return withReason(reasonResourcesNotRead, fmt.Errorf("k8s_version_upgrade: fetch nodes: %w", err))
 	}
 	kubeletVersion := extractKubeletVersion(nodes)
 	if kubeletVersion == "" {

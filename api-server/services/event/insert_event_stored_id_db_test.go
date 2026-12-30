@@ -26,6 +26,7 @@ func insertEventTestDB(t *testing.T) *sqlx.DB {
 		cluster text, starts_at timestamp, labels jsonb, updated_at timestamp, ends_at timestamp,
 		cloud_resource_id uuid, category text, created_at timestamp, urgency text,
 		subject_owner text, subject_owner_kind text, nb_status text, principal text,
+		last_seen_at timestamp,
 		UNIQUE (tenant, cloud_account_id, finding_id))`)
 	require.NoError(t, err)
 	_, err = db.Exec(postProcessStateTestDDL)

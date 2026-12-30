@@ -1,8 +1,8 @@
 import observability from '@api1/observability';
 import type { DashboardVariable, Panel } from '@api1/dashboards';
 import { panelStep } from './panelBounds';
-import { variableValues } from './dashboardVariables';
-import { renderTemplate } from './templating';
+import { variableUses, variableValues } from './dashboardVariables';
+import { referencedVariables, renderTemplate } from './templating';
 
 /**
  * Pieces of the "Generate with AI" option that do not need React: reading the
@@ -212,4 +212,40 @@ export async function checkPanels(
   };
   await Promise.all(Array.from({ length: Math.min(CHECK_CONCURRENCY, panels.length) }, worker));
   return results;
+}
+
+/** The panels a preview opens: every one whose check did not fail, without the queries that did. */
+export function panelsToOpen(panels: Panel[], checks: Record<number, PanelCheckResult>): Panel[] {
+  return panels
+    .filter((panel) => checks[panel.id]?.status !== 'error')
+    .map((panel) => {
+      const failed = checks[panel.id]?.failedRefIds;
+      return failed?.length ? { ...panel, targets: (panel.targets || []).filter((t) => !failed.includes(t.ref_id)) } : panel;
+    });
+}
+
+/**
+ * Splits the draft's variables into those the opened panels still use and those
+ * they do not. The agent drops unused ones, but a panel left out by the check can
+ * take the last use of one with it, and a dropdown that filters nothing reads as
+ * a broken one. A use is what the Variables form counts (`variableUses`), so a
+ * command panel, which refuses `$`, is not one. A variable another kept
+ * variable's query uses is kept too, and so on down the chain.
+ */
+export function splitUsedVariables(variables: DashboardVariable[], panels: Panel[]): { kept: DashboardVariable[]; removed: DashboardVariable[] } {
+  const reaches = (name: string) => variableUses(panels, name).some((u) => u.kind === 'works' || u.kind === 'partial');
+  const used = new Set(variables.filter((v) => reaches(v.name)).map((v) => v.name));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const v of variables) {
+      if (!used.has(v.name)) continue;
+      for (const name of referencedVariables(v.query || '')) {
+        if (!used.has(name)) {
+          used.add(name);
+          grew = true;
+        }
+      }
+    }
+  }
+  return { kept: variables.filter((v) => used.has(v.name)), removed: variables.filter((v) => !used.has(v.name)) };
 }

@@ -200,7 +200,7 @@ type incidentMapping struct {
 func SyncWebhookSubjectMappingsFromDatadog(sc *security.RequestContext, request WebhookSubjectMappingsSyncRequest) (*WebhookSubjectMappingsSyncResponse, error) {
 	tenantId := sc.GetSecurityContext().GetTenantId()
 
-	apiKey, appKey, site, err := GetDatadogConfigs(sc, request.AccountId)
+	dd, err := GetDatadogConfigs(sc, request.AccountId)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get datadog configs: %w", err)
 	}
@@ -218,7 +218,7 @@ func SyncWebhookSubjectMappingsFromDatadog(sc *security.RequestContext, request 
 	accountMapping := core.ParseAccountMapping(webhookSettings, sc.GetLogger())
 
 	// Fetch resolved incidents with all fields (including env)
-	incidents, err := fetchDatadogResolvedIncidentsWithFields(sc, apiKey, appKey, site, days)
+	incidents, err := fetchDatadogResolvedIncidentsWithFields(sc, dd, days)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch datadog incidents: %w", err)
 	}
@@ -348,22 +348,23 @@ func normalizeDatadogServicesFieldValue(v string) string {
 
 // fetchDatadogResolvedIncidentsWithFields fetches resolved incidents from Datadog
 // and extracts all field values as labels.
-func fetchDatadogResolvedIncidentsWithFields(sc *security.RequestContext, apiKey, appKey, site string, days int) ([]incidentWithFields, error) {
-	headers := map[string]string{
-		"Content-Type":       "application/json",
-		"DD-API-KEY":         apiKey,
-		"DD-APPLICATION-KEY": appKey,
+func fetchDatadogResolvedIncidentsWithFields(sc *security.RequestContext, dd DatadogConfig, days int) ([]incidentWithFields, error) {
+	opts, err := dd.RequestOptions(map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, err
 	}
 
 	var allIncidents []incidentWithFields
 	pageSize := 100
 	// Datadog Incidents API v2 uses cursor-based pagination via next URL
-	nextURL := fmt.Sprintf("https://%s/api/v2/incidents?filter[status]=resolved&page[size]=%d",
-		site, pageSize)
+	nextURL := fmt.Sprintf("%s/api/v2/incidents?filter[status]=resolved&page[size]=%d",
+		dd.BaseURL(), pageSize)
 	totalFetched := 0
 
+	// Full slice expression: the append copies rather than writing into opts.
+	opts = append(opts[:len(opts):len(opts)], common.HttpWithTimeout(60*time.Second))
 	for nextURL != "" {
-		resp, err := common.HttpGet(nextURL, common.HttpWithHeaders(headers), common.HttpWithTimeout(60*time.Second))
+		resp, err := common.HttpGet(nextURL, opts...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch datadog incidents: %w", err)
 		}
@@ -458,6 +459,13 @@ func fetchDatadogResolvedIncidentsWithFields(sc *security.RequestContext, apiKey
 		if links, ok := result["links"].(map[string]any); ok {
 			if next, ok := links["next"].(string); ok && next != "" {
 				nextURL = next
+				if dd.ViaForager {
+					// The proxy agent reaches only the base URL's host; keep
+					// Datadog's page path and query on it.
+					if nextURL, err = datadogOnBase(dd, next); err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
 

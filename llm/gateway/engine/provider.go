@@ -180,7 +180,13 @@ func buildKey(provider schemas.ModelProvider, cfg ProviderCredsConfig, allowKeyl
 			Region:    schemas.SecretVar{Val: region},
 		}
 		if !keyless {
-			vk.AuthCredentials = schemas.SecretVar{Val: creds} // service-account JSON
+			// Bifrost's own loader accepts file-reading credential types, so sanitize first (SR-127).
+			clean, err := SanitizeVertexServiceAccountJSON(creds)
+			if err != nil {
+				slog.Warn("engine: vertex service-account key rejected", "error", err)
+				return schemas.Key{}, false
+			}
+			vk.AuthCredentials = schemas.SecretVar{Val: clean} // sanitized service-account JSON
 		}
 		key.VertexKeyConfig = vk
 	case schemas.Ollama, schemas.VLLM, schemas.SGL:

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"nudgebee/services/common"
+	"nudgebee/services/integrations"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/security"
 	"sort"
@@ -125,6 +126,12 @@ type ElasticsearchConfig struct {
 	TraceSchema   ESTraceSchema
 	TLSSkipVerify bool   // user-configured opt-in for self-signed certs
 	IntegrationID string // the integration this config was read from; empty when built from raw values
+
+	// ViaForager records connection_mode=vm_agent: the cluster is reached
+	// through the account's proxy agent, which applies the credentials.
+	// Transport is that path; without one esRequestCtx refuses to connect.
+	ViaForager bool
+	Transport  http.RoundTripper
 }
 
 // BuildElasticsearchConfigFromValues maps already-decrypted config values into an
@@ -171,6 +178,7 @@ func BuildElasticsearchConfigFromValues(values []core.IntegrationConfigValue) *E
 	if cfg.AuthType == "" {
 		cfg.AuthType = "basic"
 	}
+	cfg.ViaForager = integrations.IsViaForager(values)
 	return cfg
 }
 
@@ -273,6 +281,15 @@ func GetElasticsearchConfig(ctx *security.RequestContext, accountId string) (*El
 		cfg.AuthType = "basic"
 	}
 
+	if cfg.ViaForager {
+		if cfg.AuthType == "cognito" {
+			// Cognito signs each request on our side; the proxy agent cannot.
+			return nil, fmt.Errorf("elasticsearch: cognito auth cannot be used through the proxy agent")
+		}
+		if cfg.Transport, err = integrations.ForagerTransportFor(integrations.Elasticsearch{}.Name(), integration.Id, integration.Configs, accountId, cfg.Url); err != nil {
+			return nil, err
+		}
+	}
 	return cfg, nil
 }
 
@@ -395,6 +412,14 @@ func esRequestCtx(ctx context.Context, method, rawURL, body string, cfg *Elastic
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+
+	if cfg.ViaForager {
+		// The proxy agent applies its own credentials.
+		if cfg.Transport == nil {
+			return nil, integrations.ErrForagerTransportMissing
+		}
+		return (&http.Client{Transport: cfg.Transport, Timeout: esVerifyClient.Timeout}).Do(req)
+	}
 
 	switch cfg.AuthType {
 	case "cognito":

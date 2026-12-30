@@ -3,7 +3,9 @@ package scan_orchestrator
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 
 	"nudgebee/services/internal/database/models"
 )
@@ -82,6 +84,13 @@ func parseImageScanImpl(stdout string, account ScanAccount) ([]Recommendation, e
 		return nil, fmt.Errorf("image_scan: parse json: %w", err)
 	}
 	out := make([]Recommendation, 0)
+	// bodies[i] is out[i]'s recommendation payload, encoded once every result
+	// has been read: the same (image, PkgID, CVE) can turn up in several files
+	// (a Go module in the service binary and in a bundled CLI), and the persist
+	// path keeps only the first row per key, so later copies add their path to
+	// that row instead of becoming rows of their own.
+	bodies := make([]map[string]any, 0)
+	rowByKey := map[string]int{}
 	// The rootfs-scan path runs `trivy rootfs /`, so report.ArtifactName is "/" rather than
 	// the image ref. The orchestrator carries the real image on account.TargetImage;
 	// prefer it. (Falls back to ArtifactName for the legacy `trivy image` shape and
@@ -104,6 +113,25 @@ func parseImageScanImpl(stdout string, account ScanAccount) ([]Recommendation, e
 				// such entries into one row per package and silently hides them.
 				continue
 			}
+			if pkgID == "" && result.Type == "jar" {
+				// Trivy reports Java archives without a PkgID, and the row key
+				// below is (image, PkgID, CVE): every JAR sharing a CVE would
+				// collapse into one row and keep whichever package came last.
+				// Key them by name@version, the shape OS packages' PkgID has.
+				// Only jar: JARs were never scanned before, so no existing row
+				// (or its dismissal) changes key.
+				if name := stringField(v, "PkgName"); name != "" {
+					pkgID = name + "@" + stringField(v, "InstalledVersion")
+				}
+			}
+			objectID := formatImageScanObjectID(image, pkgID, vulnID)
+			path := imageScanPackagePath(result, v)
+			if i, seen := rowByKey[objectID]; seen {
+				if paths, _ := bodies[i]["Paths"].([]string); path != "" && !slices.Contains(paths, path) {
+					bodies[i]["Paths"] = append(paths, path)
+				}
+				continue
+			}
 			vuln := buildImageScanVulnerabilityRow(v, result.Type, vulnID, sev)
 
 			// recommendation.recommendation carries the per-image fields:
@@ -119,35 +147,81 @@ func parseImageScanImpl(stdout string, account ScanAccount) ([]Recommendation, e
 			// VulnerabilityId; readers get the full legacy shape back via the
 			// vulnerabilities join at query time (see metadata.go's
 			// recommendations_v2/recommendation_security_v2).
+			//
+			// Class / Type / Paths say where in the image the package is:
+			// os-pkgs come with the base image; for lang-pkgs Paths lists the
+			// files it was found in (the Go binary, the lock file, the
+			// site-packages entry), so a fix can go to the service's own
+			// manifest, a bundled tool, or the base image.
 			bodyFields := map[string]any{
 				"image_name":       image,
 				"FixedVersion":     stringField(v, "FixedVersion"),
 				"InstalledVersion": stringField(v, "InstalledVersion"),
+				"Class":            result.Class,
+				"Type":             result.Type,
+			}
+			if path != "" {
+				bodyFields["Paths"] = []string{path}
 			}
 			for _, k := range []string{"PkgID", "PkgIdentifier", "Layer"} {
 				if val, ok := v[k]; ok && val != nil {
 					bodyFields[k] = val
 				}
 			}
-			body, err := json.Marshal(bodyFields)
-			if err != nil {
-				return nil, fmt.Errorf("image_scan: encode recommendation: %w", err)
+			if existing, _ := bodyFields["PkgID"].(string); existing == "" && pkgID != "" {
+				bodyFields["PkgID"] = pkgID
 			}
+			rowByKey[objectID] = len(out)
+			bodies = append(bodies, bodyFields)
 			out = append(out, Recommendation{
 				CloudAccountID:       account.AccountID,
 				TenantID:             account.TenantID,
 				Category:             "Security",
 				RuleName:             ImageScanRuleName,
 				RecommendationAction: "Modify",
-				Recommendation:       string(body),
 				Severity:             trivySeverity(sev),
 				Status:               "Open",
-				AccountObjectID:      formatImageScanObjectID(image, pkgID, vulnID),
+				AccountObjectID:      objectID,
 				Vulnerability:        vuln,
 			})
 		}
 	}
+	for i := range out {
+		body, err := json.Marshal(bodies[i])
+		if err != nil {
+			return nil, fmt.Errorf("image_scan: encode recommendation: %w", err)
+		}
+		out[i].Recommendation = string(body)
+	}
 	return out, nil
+}
+
+// imageScanAggregatedTypes are the package types Trivy reports as one result
+// per language rather than one per file (its aggregatingTypes).
+var imageScanAggregatedTypes = map[string]bool{
+	"python-pkg": true, "conda-pkg": true, "gemspec": true, "node-pkg": true, "jar": true,
+}
+
+// imageScanPackagePath is the file in the image a language package was found
+// in, or "" when it isn't known — OS packages come with the base image, and
+// their Target is the image and distro, not a file. Trivy puts the file in
+// PkgPath for installed packages (JAR, site-packages, node_modules, gems), and
+// groups those results under the language name ("Java", "Python"), so their
+// Target is never a path. Binaries and lock files are one result per file, and
+// the file is the Target (usr/bin/gh, app/poetry.lock). `trivy rootfs /`
+// reports both relative to /, so they are made absolute.
+func imageScanPackagePath(result imageScanResults, v map[string]any) string {
+	if result.Class != "lang-pkgs" {
+		return ""
+	}
+	path := stringField(v, "PkgPath")
+	if path == "" && !imageScanAggregatedTypes[result.Type] {
+		path = result.Target
+	}
+	if path == "" || strings.HasPrefix(path, "/") {
+		return path
+	}
+	return "/" + path
 }
 
 // formatImageScanObjectID matches the collector's get_vulnerability_id

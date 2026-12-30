@@ -20,6 +20,7 @@ import logging
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Tuple
@@ -35,6 +36,7 @@ from notifications_server import slack_app, sync_engine
 from notifications_server.configs.settings import settings
 from notifications_server.message_templates.slack.generic import _build_buttons, _chunk_into_sections
 from notifications_server.models.models import SentNotifications
+from notifications_server.repositories.user_repository import SUSPENDED_USER_STATUS
 from notifications_server.services import delivery_records
 from notifications_server.services.cache import Cache
 from notifications_server.services.common import latest_slack_notification
@@ -284,12 +286,12 @@ def blocks(post: Post) -> list:
     return out
 
 
-def deliver(req: Posts) -> str:
+def deliver(req: Posts, teams: bool = True) -> str:
     """Post req in the alert's thread: "posted", "already" (its key is posted or being posted), "pending" (no
     thread yet), or "failed" (Slack took none of its posts). A send of keyed messages may also be "busy" (another
     send for the thread is being posted: retry it) or "stale" (the thread shows a newer state)."""
     if any(p.key for p in req.posts):
-        return deliver_keyed(req)
+        return deliver_keyed(req) if teams else deliver_keyed_slack(req)
     claim = f"remediation-thread:{req.tenant_id}:{req.key}" if req.key else None
     cache = Cache()
     token = cache.claim_owned(claim, CLAIM_SECONDS) if claim else ""
@@ -466,17 +468,78 @@ def _content_hash(post: Post, req: Posts) -> str:
     return hashlib.sha256(body.encode()).hexdigest()
 
 
-def thread_claim(tenant_id, fingerprint) -> str:
-    """One send at a time per alert thread, so edits land in the order of their state."""
-    return f"remediation-thread:{tenant_id}:fp:{fingerprint}"
+def thread_claim(tenant_id, fingerprint, account_id) -> str:
+    """One send at a time per alert thread, so edits land in the order of their state. Two accounts of a workspace can
+    report the same alert (fingerprints carry no account), and each has its own thread."""
+    return f"remediation-thread:{tenant_id}:{account_id}:fp:{fingerprint}"
+
+
+def state_pending_key(prefix, fingerprint, account_id) -> str:
+    """The waiting row of an alert thread's newest state, per account (see thread_claim)."""
+    return f"{prefix}{fingerprint}:{account_id}:{STATE_PENDING}"
+
+
+def waiting_states(session, tenant_id, prefix, fingerprint, account_id) -> list:
+    """The waiting state rows of one account's thread, as (row, send): its own row, and a row written before the
+    account was part of the key when that row's send is this account's. Another account's row is never returned."""
+    rows = (
+        session.query(SentNotifications)
+        .filter(
+            SentNotifications.tenant_id == _uuid(tenant_id),
+            SentNotifications.fingerprint.in_(
+                [state_pending_key(prefix, fingerprint, account_id), f"{prefix}{fingerprint}:{STATE_PENDING}"]
+            ),
+        )
+        .filter(delivery_records.of_kind(delivery_records.REMEDIATION_PENDING))
+        .all()
+    )
+    out = []
+    for row in rows:
+        try:
+            send = Posts.model_validate_json(row.slack_metadata or "{}")
+        except ValueError:
+            send = None
+        if send is None or str(send.account_id) == str(account_id):
+            out.append((row, send))
+    return out
+
+
+# Teams sends run beside Slack's in this pool, so one send to both threads stays within llm-server's wait for it.
+TEAMS_SENDS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="remediation-teams")
+# How long a send waits for its Teams thread, counted from when both start, before it answers "busy" (llm-server
+# waits 15 s for a send).
+TEAMS_WAIT_SECONDS = 12
 
 
 def deliver_keyed(req: Posts) -> str:
-    """Post or edit req's keyed messages in the alert's thread, under the thread's claim: "posted" (something went
-    to Slack), "already" (nothing changed), "stale" (the thread shows a newer state), "busy" (another send for the
+    """Draw req's keyed messages in each thread the alert has, Slack and Microsoft Teams, at the same time. The
+    answer is the worse of the two (ms_teams.remediation_thread.worst), so llm-server's retry is harmless where the
+    send already went."""
+    from notifications_server.services.ms_teams import remediation_thread as teams_thread
+
+    if not teams_thread.wanted(req):
+        return deliver_keyed_slack(req)  # a tenant with no Teams team never waits on Teams
+    started = time.monotonic()
+    teams = TEAMS_SENDS.submit(teams_thread.deliver, req)
+    slack = deliver_keyed_slack(req)
+    try:
+        teams_outcome = teams.result(timeout=max(0.5, TEAMS_WAIT_SECONDS - (time.monotonic() - started)))
+    except FuturesTimeout:
+        teams_outcome = "busy"  # still drawing: llm-server's retry finds it done, or waits behind its claim
+    except Exception:
+        LOG.warning("remediation teams thread for %s: the send failed", req.event_id, exc_info=True)
+        teams_outcome = "failed"
+    if teams_outcome == "pending":
+        teams_outcome = "already"  # kept for the alert's Teams card: nothing for llm-server to retry
+    return teams_thread.worst(slack, teams_outcome)
+
+
+def deliver_keyed_slack(req: Posts) -> str:
+    """Post or edit req's keyed messages in the alert's Slack thread, under the thread's claim: "posted" (something
+    went to Slack), "already" (nothing changed), "stale" (the thread shows a newer state), "busy" (another send for the
     thread holds the claim: retry), "pending" (no thread yet) or "failed" (Slack took none of it)."""
     cache = Cache()
-    claim = thread_claim(req.tenant_id, req.fingerprint)
+    claim = thread_claim(req.tenant_id, req.fingerprint, req.account_id)
     token = cache.claim_owned(claim, CLAIM_SECONDS)
     if token is None:
         if req.state_seq is not None:
@@ -499,23 +562,15 @@ def deliver_keyed(req: Posts) -> str:
 DRAIN_LIMIT = 5
 
 
-def _take_newer_state(tenant_id, fingerprint, shown_seq) -> Optional[Posts]:
+def _take_newer_state(tenant_id, fingerprint, account_id, shown_seq) -> Optional[Posts]:
     """Takes the thread's waiting state send (stored while another send held the claim, or before the thread
-    existed) when it is newer than shown_seq; a waiting send no newer is dropped."""
+    existed) when it is newer than shown_seq; a waiting send no newer is dropped. Only this account's."""
     with Session(sync_engine) as session:
-        row = (
-            session.query(SentNotifications)
-            .filter_by(tenant_id=_uuid(tenant_id), fingerprint=f"{PENDING_PREFIX}{fingerprint}:{STATE_PENDING}")
-            .filter(delivery_records.of_kind(delivery_records.REMEDIATION_PENDING))
-            .first()
-        )
-        if row is None:
-            return None
-        try:
-            waiting = Posts.model_validate_json(row.slack_metadata or "{}")
-        except ValueError:
-            waiting = None
-        session.delete(row)
+        waiting = None
+        for row, send in waiting_states(session, tenant_id, PENDING_PREFIX, fingerprint, account_id):
+            if send is not None and (waiting is None or (send.state_seq or 0) > (waiting.state_seq or 0)):
+                waiting = send
+            session.delete(row)
         session.commit()
     if waiting is None or waiting.state_seq is None or (shown_seq is not None and waiting.state_seq <= shown_seq):
         return None
@@ -526,7 +581,7 @@ def _drain_newer_state(req: Posts) -> None:
     """Under the claim, after req: draws the newer states that arrived for the thread while it was posting."""
     shown = req.state_seq
     for _ in range(DRAIN_LIMIT):
-        newer = _take_newer_state(req.tenant_id, req.fingerprint, shown)
+        newer = _take_newer_state(req.tenant_id, req.fingerprint, req.account_id, shown)
         if newer is None:
             return
         try:
@@ -547,20 +602,13 @@ def _store_pending(session, req: Posts) -> None:
     tenant = _uuid(req.tenant_id)
     queued = req.model_copy(update={"queued_at": req.queued_at or time.time()})
     if req.state_seq is not None:
-        fingerprint = f"{PENDING_PREFIX}{req.fingerprint}:{STATE_PENDING}"
-        row = (
-            session.query(SentNotifications)
-            .filter_by(tenant_id=tenant, fingerprint=fingerprint)
-            .filter(delivery_records.of_kind(delivery_records.REMEDIATION_PENDING))
-            .first()
-        )
+        fingerprint = state_pending_key(PENDING_PREFIX, req.fingerprint, req.account_id)
+        waiting_rows = waiting_states(session, req.tenant_id, PENDING_PREFIX, req.fingerprint, req.account_id)
+        row = next((r for r, _ in waiting_rows if r.fingerprint == fingerprint), None)
+        waiting = next((w for r, w in waiting_rows if r.fingerprint == fingerprint), None)
+        if any(w is not None and (w.state_seq or 0) > req.state_seq for _, w in waiting_rows):
+            return  # a newer state already waits
         if row is not None:
-            try:
-                waiting = Posts.model_validate_json(row.slack_metadata or "{}")
-            except ValueError:
-                waiting = None
-            if waiting is not None and (waiting.state_seq or 0) > req.state_seq:
-                return  # a newer state already waits
             row.slack_metadata = queued.model_copy(
                 update={"queued_at": (waiting.queued_at if waiting else None) or queued.queued_at}
             ).model_dump_json()
@@ -590,7 +638,7 @@ def _note_episode(session, req: Posts, team_id) -> None:
     if not main or main == req.fingerprint:
         return
     tenant = _uuid(req.tenant_id)
-    fingerprint = EPISODE_PREFIX + req.fingerprint
+    fingerprint = f"{EPISODE_PREFIX}{req.fingerprint}:{req.account_id}"
     row = (
         session.query(SentNotifications)
         .filter_by(tenant_id=tenant, fingerprint=fingerprint)
@@ -621,19 +669,31 @@ def _note_episode(session, req: Posts, team_id) -> None:
         session.rollback()
 
 
-def episode_main(session, tenant_id, fingerprint) -> Optional[str]:
-    """The main alert of the episode a duplicate's thread belongs to, as the last state send said; None for a main
-    alert's own thread or one never synced."""
+def episode_main(session, tenant_id, fingerprint, account_id) -> Optional[str]:
+    """The main alert of the episode a duplicate's thread belongs to, as the last state send of that account said;
+    None for a main alert's own thread or one never synced. A marker written before the account was part of its key
+    counts only when it names this account."""
     if not (tenant_id and fingerprint):
         return None
-    row = (
-        session.query(SentNotifications.slack_metadata)
-        .filter_by(tenant_id=_uuid(tenant_id), fingerprint=EPISODE_PREFIX + str(fingerprint))
+    rows = (
+        session.query(SentNotifications.fingerprint, SentNotifications.slack_metadata)
+        .filter(
+            SentNotifications.tenant_id == _uuid(tenant_id),
+            SentNotifications.fingerprint.in_(
+                [f"{EPISODE_PREFIX}{fingerprint}:{account_id}", EPISODE_PREFIX + str(fingerprint)]
+            ),
+        )
         .filter(SentNotifications.kind == delivery_records.REMEDIATION_MARKER)
-        .first()
+        .all()
     )
-    main = _marker_state(row).get("main_fingerprint") if row else None
-    return main if main and main != fingerprint else None
+    states = sorted(rows, key=lambda r: r.fingerprint != f"{EPISODE_PREFIX}{fingerprint}:{account_id}")
+    for row in states:
+        state = _marker_state(row)
+        if row.fingerprint == EPISODE_PREFIX + str(fingerprint) and str(state.get("account_id")) != str(account_id):
+            continue
+        main = state.get("main_fingerprint")
+        return main if main and main != fingerprint else None
+    return None
 
 
 def _deliver_keyed(req: Posts) -> str:
@@ -851,7 +911,8 @@ def flush_pending(tenant_id, fingerprint) -> int:
                 req = req.model_copy(update={"queued_at": created_at.replace(tzinfo=timezone.utc).timestamp()})
             queued_at = datetime.fromtimestamp(req.queued_at, timezone.utc).replace(tzinfo=None)
             # A plan that waited a day for its thread is stale: dropped, not posted.
-            outcome = "expired" if queued_at < oldest else deliver(req)
+            # Slack's waiting rows go to Slack only: Teams keeps its own (ms_teams/remediation_thread.py).
+            outcome = "expired" if queued_at < oldest else deliver(req, teams=False)
         except Exception as e:
             LOG.warning("remediation thread for %s: a waiting send failed: %s", fingerprint, e)
             continue
@@ -866,15 +927,19 @@ def flush_pending(tenant_id, fingerprint) -> int:
 
 def linked_user(session, tenant_id, slack_user_id) -> Optional[str]:
     """The user Identity Sync linked to this Slack user id in this tenant. Keyed on Slack's user id, which a
-    workspace member can't change, not on the profile email, which can be edited."""
+    workspace member can't change, not on the profile email, which can be edited. None for a suspended user: the
+    newest link decides, so they are never taken for the user of an older one."""
     row = session.execute(
-        text("""SELECT mapped_user_id FROM integration_user_accounts
-                WHERE tenant_id = :tenant AND integration_type = 'slack' AND external_user_id = :slack_user
-                  AND is_active AND mapped_user_id IS NOT NULL
-                ORDER BY updated_at DESC LIMIT 1"""),
+        text("""SELECT a.mapped_user_id, u.status FROM integration_user_accounts a
+                JOIN users u ON u.id = a.mapped_user_id
+                WHERE a.tenant_id = :tenant AND a.integration_type = 'slack' AND a.external_user_id = :slack_user
+                  AND a.is_active
+                ORDER BY a.updated_at DESC LIMIT 1"""),
         {"tenant": str(tenant_id), "slack_user": str(slack_user_id)},
     ).first()
-    return str(row[0]) if row and row[0] else None
+    if not row or row[1] == SUSPENDED_USER_STATUS:
+        return None
+    return str(row[0])
 
 
 @dataclass

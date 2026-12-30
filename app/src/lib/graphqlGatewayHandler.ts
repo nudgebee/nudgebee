@@ -1,7 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import crypto from 'crypto';
 import { context, propagation, trace, SpanStatusCode } from '@opentelemetry/api';
-import { authenticateRequest, staleTabTenant, tryBypassGraphQL } from '@lib/rpcGateway';
+import { authenticateRequest, buildSessionVariables, staleTabTenant, tryBypassGraphQL } from '@lib/rpcGateway';
 import { TENANT_CHANGED_CODE, TENANT_CHANGED_MESSAGE } from '@lib/tabTenant';
 import { checkIdentityRateLimit, checkPreAuthRateLimit } from '@lib/rateLimitHooks';
 
@@ -25,7 +25,7 @@ function sendThrottled(res: NextApiResponse, retryAfterSec: number) {
 // NextAuth puts the user id in `sub`; bearer-synthesized JWTs carry the same
 // shape. Fall back through the fields that identify a caller, and return an
 // empty string when none is present — the limiter decides the fallback.
-function jwtSubject(jwt: Record<string, unknown> | null | undefined): string {
+export function jwtSubject(jwt: Record<string, unknown> | null | undefined): string {
   if (!jwt) {
     return '';
   }
@@ -86,6 +86,9 @@ export async function handleGatewayRequest(req: NextApiRequest, res: NextApiResp
         : (req.headers['x-request-id'] as string) || traceParent;
 
     const timing: Record<string, number> = {};
+    // Who made the call, for the per-request log line: lets an alert count
+    // calls per user or tenant, and shows which calls came from an API key.
+    const caller = { auth: 'none', user_id: '', tenant_id: '' };
 
     try {
       const body = req.body;
@@ -93,7 +96,7 @@ export async function handleGatewayRequest(req: NextApiRequest, res: NextApiResp
       // --- Step 0: Throttle before authentication ---
       // authenticateRequest decrypts a bearer token or verifies a session
       // cookie on every call; an unauthenticated flood should not get that far.
-      const preAuthCheck = await checkPreAuthRateLimit(req);
+      const preAuthCheck = await checkPreAuthRateLimit(req, 'graphql');
       if (!preAuthCheck.allowed) {
         span.setAttribute('ratelimit.denied', preAuthCheck.deniedBy ?? 'preauth');
         sendThrottled(res, preAuthCheck.retryAfterSec);
@@ -136,12 +139,17 @@ export async function handleGatewayRequest(req: NextApiRequest, res: NextApiResp
       authSpan.setStatus({ code: SpanStatusCode.OK });
       authSpan.end();
       timing.auth_total_ms = Math.round(performance.now() - t0);
+      // A bearer is only ever an `sk-nb-` API key here; the browser sends a cookie.
+      caller.auth = auth.token ? 'api_key' : 'session';
+      const sessionVariables = buildSessionVariables(auth.jwt);
+      caller.user_id = sessionVariables.user_id;
+      caller.tenant_id = sessionVariables.tenant_id;
 
       // --- Step 1b: Per-caller budget ---
       // Passes the authenticated subject and lets the registered limiter
       // decide what to key on (and what to fall back to when there is none),
       // so no identity derivation lives on this side of the hook.
-      const userCheck = await checkIdentityRateLimit(req, jwtSubject(auth.jwt));
+      const userCheck = await checkIdentityRateLimit(req, jwtSubject(auth.jwt), 'graphql');
       if (!userCheck.allowed) {
         span.setAttribute('ratelimit.denied', userCheck.deniedBy ?? 'user');
         sendThrottled(res, userCheck.retryAfterSec);
@@ -231,6 +239,8 @@ export async function handleGatewayRequest(req: NextApiRequest, res: NextApiResp
             operationName,
             totalMs,
             trace_id: traceId,
+            status: res.statusCode,
+            ...caller,
             timing,
           })
         );
@@ -243,6 +253,8 @@ export async function handleGatewayRequest(req: NextApiRequest, res: NextApiResp
             operationName,
             totalMs,
             trace_id: traceId,
+            status: res.statusCode,
+            ...caller,
             timing,
           })
         );

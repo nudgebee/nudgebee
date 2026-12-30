@@ -51,6 +51,18 @@ export function isAccessDenied(input: unknown): boolean {
   return extractGraphQLErrors(input).some(isForbiddenError);
 }
 
+/**
+ * True when EVERY error in a queryGraphQL response is access-denied — unlike
+ * isAccessDenied (which only needs one), this is for a caller tolerating a
+ * denied field in a multi-alias query: it must still fail on an unrelated
+ * error (a timeout, say) sitting alongside the denial, not just on a denial
+ * mixed with nothing else. False on an empty errors[] — nothing to classify.
+ */
+export function isOnlyAccessDenied(input: unknown): boolean {
+  const errors = extractGraphQLErrors(input);
+  return errors.length > 0 && errors.every(isForbiddenError);
+}
+
 // ---------------------------------------------------------------------------
 // Consolidated, deduped toast batcher.
 // ---------------------------------------------------------------------------

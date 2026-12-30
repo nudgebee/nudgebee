@@ -2773,8 +2773,10 @@ func (s *Service) refreshAccountMappings(tenantID string) (map[string]string, er
 }
 
 // GetCompleteGraphFromDatabase retrieves the complete knowledge graph from the database
-// This retrieves all previously saved nodes and edges for a given tenant and cloud account
-func (s *Service) GetCompleteGraphFromDatabase(reqCtx *security.RequestContext, tenantID string) (KnowledgeGraph, error) {
+// This retrieves all previously saved nodes and edges for a given tenant and cloud account.
+// With maxNodes > 0, a tenant with more nodes than that returns ErrNodeLimitExceeded
+// before any edge is read; maxNodes <= 0 reads every node.
+func (s *Service) GetCompleteGraphFromDatabase(reqCtx *security.RequestContext, tenantID string, maxNodes int) (KnowledgeGraph, error) {
 	if tenantID == "" {
 		return KnowledgeGraph{}, fmt.Errorf("tenant_id is required")
 	}
@@ -2789,14 +2791,17 @@ func (s *Service) GetCompleteGraphFromDatabase(reqCtx *security.RequestContext, 
 	}
 
 	// Get all nodes for this tenant using local method
-	dbNodes, err := s.GetNodesByTenant(tenantID)
+	dbNodes, err := s.GetNodesByTenant(tenantID, maxNodes)
 	if err != nil {
-		s.logger.Error("failed to get nodes from database", "error", err)
+		if !errors.Is(err, ErrNodeLimitExceeded) {
+			s.logger.Error("failed to get nodes from database", "error", err)
+		}
 		return KnowledgeGraph{}, fmt.Errorf("failed to retrieve nodes: %w", err)
 	}
 
-	// Get all edges for this tenant using local method
-	dbEdges, err := s.GetEdgesByTenant(tenantID)
+	// Only the edges between the returned nodes: an edge to a node that is not in
+	// the answer (inferred, inactive) cannot be drawn or listed.
+	dbEdges, err := s.fetchEdgesBetweenNodes(nodeIDsOf(dbNodes))
 	if err != nil {
 		s.logger.Error("failed to get edges from database", "error", err)
 		return KnowledgeGraph{}, fmt.Errorf("failed to retrieve edges: %w", err)
@@ -2818,15 +2823,16 @@ func (s *Service) GetCompleteGraphFromDatabase(reqCtx *security.RequestContext, 
 
 // GetCompleteGraphFromDatabaseWithFilters retrieves the knowledge graph with optional filters
 // Filters are applied with AND logic: account_id AND type AND labels AND label_keys, where type
-// is node_type OR specific_type (see nodeTypeFilterSQL)
-func (s *Service) GetCompleteGraphFromDatabaseWithFilters(reqCtx *security.RequestContext, tenantID string, filters *GraphFilters) (KnowledgeGraph, error) {
+// is node_type OR specific_type (see nodeTypeFilterSQL). maxNodes is as for
+// GetCompleteGraphFromDatabase and counts the nodes that pass every filter.
+func (s *Service) GetCompleteGraphFromDatabaseWithFilters(reqCtx *security.RequestContext, tenantID string, filters *GraphFilters, maxNodes int) (KnowledgeGraph, error) {
 	if tenantID == "" {
 		return KnowledgeGraph{}, fmt.Errorf("tenant_id is required")
 	}
 
 	// If no filters provided, use the regular method
 	if filters == nil || (len(filters.AccountIDs) == 0 && len(filters.NodeTypes) == 0 && len(filters.SpecificTypes) == 0 && len(filters.Labels) == 0 && len(filters.LabelKeys) == 0 && len(filters.Attributes) == 0 && len(filters.AttributeKeys) == 0 && len(filters.OntologyAttributes) == 0 && len(filters.OntologyAttributeKeys) == 0) {
-		return s.GetCompleteGraphFromDatabase(reqCtx, tenantID)
+		return s.GetCompleteGraphFromDatabase(reqCtx, tenantID, maxNodes)
 	}
 
 	s.logger.Info("retrieving filtered knowledge graph from database",
@@ -2846,21 +2852,21 @@ func (s *Service) GetCompleteGraphFromDatabaseWithFilters(reqCtx *security.Reque
 	}
 
 	// Get nodes with SQL-level filtering for account_id and node_type
-	dbNodes, err := s.GetNodesByTenantWithFilters(tenantID, filters)
+	dbNodes, err := s.GetNodesByTenantWithFilters(tenantID, filters, maxNodes)
 	if err != nil {
-		s.logger.Error("failed to get filtered nodes from database", "error", err)
+		if !errors.Is(err, ErrNodeLimitExceeded) {
+			s.logger.Error("failed to get filtered nodes from database", "error", err)
+		}
 		return KnowledgeGraph{}, fmt.Errorf("failed to retrieve filtered nodes: %w", err)
 	}
 
-	// Get all edges for this tenant
-	dbEdges, err := s.GetEdgesByTenant(tenantID)
+	// Only edges where both source and destination nodes are in the filtered set,
+	// selected in SQL rather than by reading every edge of the tenant.
+	filteredEdges, err := s.fetchEdgesBetweenNodes(nodeIDsOf(dbNodes))
 	if err != nil {
 		s.logger.Error("failed to get edges from database", "error", err)
 		return KnowledgeGraph{}, fmt.Errorf("failed to retrieve edges: %w", err)
 	}
-
-	// Filter edges: only include edges where both source and destination nodes are in the filtered set
-	filteredEdges := s.filterEdgesByNodes(dbEdges, dbNodes)
 
 	s.logger.Info("successfully retrieved filtered knowledge graph from database",
 		"tenant_id", tenantID,
@@ -2904,8 +2910,10 @@ func (s *Service) filterGraphByNodeType(graph *Graph, nodeType NodeType) *Graph 
 	return filtered
 }
 
-// GetNodesByTenant retrieves all nodes for a specific tenant and cloud account from the database
-func (s *Service) GetNodesByTenant(tenantID string) ([]*DbNode, error) {
+// GetNodesByTenant retrieves all nodes for a specific tenant and cloud account from the database.
+// With maxNodes > 0 it reads at most maxNodes+1 rows and returns ErrNodeLimitExceeded when the
+// tenant has more than maxNodes; maxNodes <= 0 reads every node.
+func (s *Service) GetNodesByTenant(tenantID string, maxNodes int) ([]*DbNode, error) {
 	if s.dbManager == nil {
 		return nil, fmt.Errorf("database manager not initialized")
 	}
@@ -2916,8 +2924,13 @@ func (s *Service) GetNodesByTenant(tenantID string) ([]*DbNode, error) {
 		WHERE tenant_id = $1 AND level = 'Tenant' AND (NOT jsonb_exists(properties, 'inferred') OR properties->>'inferred' = 'false') AND is_active = true
 		ORDER BY created_at DESC
 	`
+	args := []interface{}{tenantID}
+	if maxNodes > 0 {
+		query += " LIMIT $2"
+		args = append(args, maxNodes+1)
+	}
 
-	rows, err := s.dbManager.Query(query, tenantID)
+	rows, err := s.dbManager.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query nodes: %w", err)
 	}
@@ -2976,6 +2989,9 @@ func (s *Service) GetNodesByTenant(tenantID string) ([]*DbNode, error) {
 		}
 
 		nodes = append(nodes, node)
+		if maxNodes > 0 && len(nodes) > maxNodes {
+			return nil, fmt.Errorf("tenant has more than %d nodes: %w", maxNodes, ErrNodeLimitExceeded)
+		}
 	}
 
 	if err := rows.Err(); err != nil {
@@ -2985,73 +3001,12 @@ func (s *Service) GetNodesByTenant(tenantID string) ([]*DbNode, error) {
 	return nodes, nil
 }
 
-// GetEdgesByTenant retrieves all edges for a specific tenant and cloud account from the database
-func (s *Service) GetEdgesByTenant(tenantID string) ([]*DbEdge, error) {
-	if s.dbManager == nil {
-		return nil, fmt.Errorf("database manager not initialized")
-	}
-
-	query := `
-		SELECT
-			e.id, e.created_at, e.updated_at, e.relationship_type, e.properties,
-			e.cloud_account_id, e.tenant_id, e.source_node_id, e.destination_node_id, e.level
-		FROM knowledge_graph_edge e
-		WHERE e.tenant_id = $1 AND e.level = 'Tenant' AND e.is_active = true
-		ORDER BY e.created_at DESC
-	`
-
-	rows, err := s.dbManager.Query(query, tenantID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query edges: %w", err)
-	}
-	defer func() {
-		if closeErr := rows.Close(); closeErr != nil {
-			slog.Warn("Failed to close rows", "error", closeErr)
-		}
-	}()
-
-	var edges []*DbEdge
-	for rows.Next() {
-		edge := &DbEdge{}
-		var propertiesJSON []byte
-		var relationshipType string
-
-		err := rows.Scan(
-			&edge.ID,
-			&edge.CreatedAt,
-			&edge.UpdatedAt,
-			&relationshipType,
-			&propertiesJSON,
-			&edge.CloudAccountID,
-			&edge.TenantID,
-			&edge.SourceNodeID,      // Actually unique_key from join
-			&edge.DestinationNodeID, // Actually unique_key from join
-			&edge.Level,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("failed to scan edge: %w", err)
-		}
-
-		// Parse properties JSON
-		if err := json.Unmarshal(propertiesJSON, &edge.Properties); err != nil {
-			return nil, fmt.Errorf("failed to unmarshal edge properties: %w", err)
-		}
-
-		edge.RelationshipType = RelationshipType(relationshipType)
-		edges = append(edges, edge)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating edge rows: %w", err)
-	}
-
-	return edges, nil
-}
-
 // GetNodesByTenantWithFilters retrieves nodes for a tenant with optional filtering
 // Filters are applied with AND logic for account_id, type, labels, and label_keys; the type
-// filter itself ORs node_types with specific_types (see nodeTypeFilterSQL)
-func (s *Service) GetNodesByTenantWithFilters(tenantID string, filters *GraphFilters) ([]*DbNode, error) {
+// filter itself ORs node_types with specific_types (see nodeTypeFilterSQL). With maxNodes > 0
+// it stops once more than maxNodes nodes have passed every filter and returns
+// ErrNodeLimitExceeded; maxNodes <= 0 reads every match.
+func (s *Service) GetNodesByTenantWithFilters(tenantID string, filters *GraphFilters, maxNodes int) ([]*DbNode, error) {
 	if s.dbManager == nil {
 		return nil, fmt.Errorf("database manager not initialized")
 	}
@@ -3082,6 +3037,13 @@ func (s *Service) GetNodesByTenantWithFilters(tenantID string, filters *GraphFil
 	}
 
 	query += " ORDER BY created_at DESC"
+	// A SQL LIMIT is exact only when SQL applies every filter. Label, attribute and
+	// ontology filters are matched in Go below, so with any of them the scan stops
+	// on the matched count instead.
+	if maxNodes > 0 && !filters.hasInMemoryFilters() {
+		query += fmt.Sprintf(" LIMIT $%d", len(args)+1)
+		args = append(args, maxNodes+1)
+	}
 
 	rows, err := s.dbManager.Query(query, args...)
 	if err != nil {
@@ -3147,6 +3109,9 @@ func (s *Service) GetNodesByTenantWithFilters(tenantID string, filters *GraphFil
 		}
 
 		nodes = append(nodes, node)
+		if maxNodes > 0 && len(nodes) > maxNodes {
+			return nil, fmt.Errorf("filters match more than %d nodes: %w", maxNodes, ErrNodeLimitExceeded)
+		}
 	}
 
 	if err := rows.Err(); err != nil {
@@ -3232,25 +3197,6 @@ func (s *Service) matchesFilters(node *DbNode, filters *GraphFilters) bool {
 	}
 
 	return true
-}
-
-// filterEdgesByNodes filters edges to only include those where both source and destination nodes are in the provided node set
-func (s *Service) filterEdgesByNodes(edges []*DbEdge, nodes []*DbNode) []*DbEdge {
-	// Create a set of node IDs for quick lookup
-	nodeIDSet := make(map[string]bool, len(nodes))
-	for _, node := range nodes {
-		nodeIDSet[node.ID] = true
-	}
-
-	// Filter edges where both source and destination are in the node set
-	filteredEdges := make([]*DbEdge, 0)
-	for _, edge := range edges {
-		if nodeIDSet[edge.SourceNodeID] && nodeIDSet[edge.DestinationNodeID] {
-			filteredEdges = append(filteredEdges, edge)
-		}
-	}
-
-	return filteredEdges
 }
 
 // GetNodeNeighbors retrieves a node and all its neighboring nodes with their connecting edges
@@ -3680,8 +3626,19 @@ func (s *Service) getSynthPodNeighbors(tenantID, nodeID string) (KnowledgeGraph,
 // false, only edges that connect consecutive BFS layers are returned — i.e. a spanning forest
 // rooted at nodeIDs, suitable for tree-style rendering.
 func (s *Service) GetMultipleNodeNeighbors(reqCtx *security.RequestContext, nodeIDs []string, levels int, nodeTypes []NodeType, subgraph bool) (KnowledgeGraph, error) {
+	return s.GetMultipleNodeNeighborsCapped(reqCtx, nodeIDs, levels, nodeTypes, subgraph, 0)
+}
+
+// GetMultipleNodeNeighborsCapped is GetMultipleNodeNeighbors with a node limit. With
+// maxNodes > 0 it returns ErrNodeLimitExceeded when the answer would hold more than
+// maxNodes nodes: checked on the walk's node ids before any node row is read, and
+// again on the final count once synthesized pods are added. maxNodes <= 0 is no limit.
+func (s *Service) GetMultipleNodeNeighborsCapped(reqCtx *security.RequestContext, nodeIDs []string, levels int, nodeTypes []NodeType, subgraph bool, maxNodes int) (KnowledgeGraph, error) {
 	if len(nodeIDs) == 0 {
 		return KnowledgeGraph{}, fmt.Errorf("at least one node_id is required")
+	}
+	if maxNodes > 0 && len(nodeIDs) > maxNodes {
+		return KnowledgeGraph{}, fmt.Errorf("%d node ids requested, more than %d: %w", len(nodeIDs), maxNodes, ErrNodeLimitExceeded)
 	}
 
 	if s.dbManager == nil {
@@ -3791,6 +3748,9 @@ func (s *Service) GetMultipleNodeNeighbors(reqCtx *security.RequestContext, node
 	if len(discoveredNodeIDs) == 0 && len(seedSynthPods) == 0 {
 		return KnowledgeGraph{}, fmt.Errorf("no nodes found with provided ids")
 	}
+	if maxNodes > 0 && len(discoveredNodeIDs)+len(seedSynthPods) > maxNodes {
+		return KnowledgeGraph{}, fmt.Errorf("walk reached %d nodes, more than %d: %w", len(discoveredNodeIDs)+len(seedSynthPods), maxNodes, ErrNodeLimitExceeded)
+	}
 
 	// Step 2: Fetch all discovered nodes
 	allNodes, err := s.fetchNodesByIDs(tenantID, discoveredNodeIDs)
@@ -3882,6 +3842,9 @@ func (s *Service) GetMultipleNodeNeighbors(reqCtx *security.RequestContext, node
 
 	if len(allNodes) == 0 {
 		return KnowledgeGraph{}, fmt.Errorf("no nodes found with provided ids")
+	}
+	if maxNodes > 0 && len(allNodes) > maxNodes {
+		return KnowledgeGraph{}, fmt.Errorf("%d nodes with synthesized pods, more than %d: %w", len(allNodes), maxNodes, ErrNodeLimitExceeded)
 	}
 
 	// Use first node's cloud_account_id for graph metadata. tenantID is already

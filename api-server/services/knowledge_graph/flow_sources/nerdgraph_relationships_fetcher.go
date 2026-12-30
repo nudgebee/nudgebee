@@ -62,6 +62,25 @@ var defaultNerdGraphHTTPDoer nerdGraphHTTPDoer = func(url, apiKey, query string)
 	)
 }
 
+// nerdGraphDoerFor is the doer for one account's config: through the proxy
+// agent (connection_mode=vm_agent) the request goes to the agent's transport
+// with no API key of ours, since the agent applies its own.
+func nerdGraphDoerFor(cfg integrations.NewRelicConfig) nerdGraphHTTPDoer {
+	if !cfg.ViaForager {
+		return defaultNerdGraphHTTPDoer
+	}
+	return func(url, _, query string) (*http.Response, error) {
+		clientOpts, err := cfg.HTTPOptions()
+		if err != nil {
+			return nil, err
+		}
+		return common.HttpPost(url, append([]common.HttpOption{
+			common.HttpWithHeaders(cfg.Headers()),
+			common.HttpWithJsonBody(map[string]string{"query": query}),
+		}, clientOpts...)...)
+	}
+}
+
 func init() {
 	common.CacheCreateNamespace(nerdGraphRelCacheNamespace,
 		common.CacheNamespaceWithExpiration(1*time.Hour),
@@ -88,10 +107,10 @@ func init() {
 // THIRD_PARTY_SERVICE_ENTITY in NR yet" — the caller decides whether to
 // fall back to NRQL.
 func fetchNerdGraphRelationships(
-	apiKey, nrAccountID, region, tenantID string,
+	cfg integrations.NewRelicConfig, tenantID string,
 	logger *slog.Logger,
 ) ([]NerdGraphRelationship, error) {
-	return fetchNerdGraphRelationshipsWith(apiKey, nrAccountID, region, tenantID, logger, defaultNerdGraphHTTPDoer)
+	return fetchNerdGraphRelationshipsWith(cfg.APIKey, cfg.AccountID, cfg.Region, tenantID, logger, nerdGraphDoerFor(cfg))
 }
 
 // fetchNerdGraphRelationshipsWith is the testable seam — accepts an HTTP doer.

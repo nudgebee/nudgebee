@@ -375,10 +375,14 @@ func cubeAPMStringList(cfg integrations.CubeAPMConfig, endpoint string) ([]strin
 // cubeAPMGet issues an authenticated GET and returns the body, mapping the status
 // codes that mean something specific onto actionable errors.
 func cubeAPMGet(cfg integrations.CubeAPMConfig, endpoint string, timeout time.Duration) ([]byte, error) {
-	resp, err := common.HttpGet(endpoint,
-		common.HttpWithHeaders(integrations.CubeAPMRequestHeaders(cfg.Token, "")),
+	clientOpts, err := cfg.HTTPOptions()
+	if err != nil {
+		return nil, fmt.Errorf("cubeapm: %w", err)
+	}
+	resp, err := common.HttpGet(endpoint, append([]common.HttpOption{
+		common.HttpWithHeaders(cfg.RequestHeaders("")),
 		common.HttpWithTimeout(timeout),
-	)
+	}, clientOpts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("CubeAPM request failed: %w", err)
 	}
@@ -401,11 +405,15 @@ func cubeAPMGet(cfg integrations.CubeAPMConfig, endpoint string, timeout time.Du
 
 // cubeAPMPostForm issues an authenticated form POST and returns the body.
 func cubeAPMPostForm(cfg integrations.CubeAPMConfig, endpoint string, form neturl.Values, timeout time.Duration) ([]byte, error) {
-	resp, err := common.HttpPost(endpoint,
-		common.HttpWithHeaders(integrations.CubeAPMRequestHeaders(cfg.Token, "application/x-www-form-urlencoded")),
+	clientOpts, err := cfg.HTTPOptions()
+	if err != nil {
+		return nil, fmt.Errorf("cubeapm: %w", err)
+	}
+	resp, err := common.HttpPost(endpoint, append([]common.HttpOption{
+		common.HttpWithHeaders(cfg.RequestHeaders("application/x-www-form-urlencoded")),
 		common.HttpWithBody(io.NopCloser(bytes.NewReader([]byte(form.Encode())))),
 		common.HttpWithTimeout(timeout),
-	)
+	}, clientOpts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("CubeAPM request failed: %w", err)
 	}

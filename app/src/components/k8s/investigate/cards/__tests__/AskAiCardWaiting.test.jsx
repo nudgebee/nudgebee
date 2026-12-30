@@ -5,7 +5,10 @@ import AskAiCard from '../AskAiCard';
 // With the remediation loop on, the alert has one conversation: the investigation's stages and the remediation's
 // approvals are in it together (#40734). The investigation card shows only the investigation's own question.
 
-jest.mock('@api1/kubernetes', () => ({ __esModule: true, default: { generateAiRecommendation: jest.fn() } }));
+jest.mock('@api1/kubernetes', () => ({
+  __esModule: true,
+  default: { generateAiRecommendation: jest.fn(), getAlertPlaybook: jest.fn().mockResolvedValue(null) },
+}));
 jest.mock('@api1/ask-nudgebee', () => ({
   __esModule: true,
   default: { llmConversationHistoryForInvestigation: jest.fn(), getLlmConversation: jest.fn() },

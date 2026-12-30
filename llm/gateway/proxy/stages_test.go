@@ -2,10 +2,15 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"nudgebee/llm-gateway/auth"
+	"nudgebee/llm-gateway/common"
 	"nudgebee/llm-gateway/metering"
 	"nudgebee/llm-gateway/ratelimit"
 	"nudgebee/llm-gateway/routing"
@@ -88,6 +93,39 @@ func TestRatelimitStage_ScopesToAPIKeyAndRequestedModel(t *testing.T) {
 	stopOtherModel, err := s.Handle(rcOtherModel)
 	require.NoError(t, err)
 	assert.False(t, stopOtherModel, "a different requested model must not be limited by the gpt-5 cap")
+}
+
+// #44561: the refusal names the reset as a presentation time, the one shape the page shows in each reader's own zone.
+func TestRatelimitStage_RefusalNamesTheResetAsAPresentationTime(t *testing.T) {
+	s := ratelimitStage{limiter: ratelimit.New(ratelimit.NewMemStore(), fakeLimitSource{[]ratelimit.Limit{
+		{TenantID: "t", Metric: ratelimit.MetricRequests, Period: ratelimit.PeriodMonth, Value: 1, Enabled: true},
+	}})}
+	id := auth.Identity{TenantID: "t"}
+	stop, err := s.Handle(newRateLimitTestContext(id, "gpt-5"))
+	require.NoError(t, err)
+	require.False(t, stop, "the first request is under the cap")
+
+	rec := httptest.NewRecorder()
+	rc := newRateLimitTestContext(id, "gpt-5")
+	rc.Gin, _ = gin.CreateTestContext(rec)
+	rc.Gin.Request = httptest.NewRequest(http.MethodPost, "/anthropic/v1/messages", nil)
+	before := ratelimit.ResetAt(ratelimit.PeriodMonth, time.Now())
+	stop, err = s.Handle(rc)
+	after := ratelimit.ResetAt(ratelimit.PeriodMonth, time.Now())
+	require.NoError(t, err)
+	require.True(t, stop)
+	require.Equal(t, http.StatusTooManyRequests, rec.Code)
+	var body struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	want := func(reset time.Time) string {
+		return fmt.Sprintf("requests limit exceeded for tenant (month window); resets at %s", common.PresentationTime(reset))
+	}
+	// A month boundary between the two reads moves the reset; either side is right.
+	assert.Contains(t, []string{want(before), want(after)}, body.Error.Message)
 }
 
 // A routing rule rewrites rc.Model to the resolved model before this stage runs; the

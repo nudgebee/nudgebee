@@ -45,14 +45,22 @@ func TestApprovalAnswerRecordedOnTheFollowup_DB(t *testing.T) {
 	assert.Equal(t, waitingApproval{Found: true, ConversationId: conv, SessionId: "event-fp-note", Confirmation: true,
 		FollowupMessageId: followup, Waiting: true, ConfirmationKey: key}, approval)
 
-	require.NoError(t, writeApprovalAnswer(ctx, account, followup, approvalAnswer{Note: "too risky before the freeze", AnsweredFrom: ApprovalOriginSlack}))
+	// Bound to a step, the write is made only while that step's confirmation still waits.
+	written, err := writeApprovalAnswer(ctx, account, followup, "run_step:v-hash:2:apply", approvalAnswer{Note: "other step", AnsweredFrom: ApprovalOriginTeams})
+	require.NoError(t, err)
+	assert.False(t, written, "another step's key")
+	written, err = writeApprovalAnswer(ctx, account, followup, key, approvalAnswer{Note: "too risky before the freeze", AnsweredFrom: ApprovalOriginSlack})
+	require.NoError(t, err)
+	assert.True(t, written)
 	assert.Equal(t, approvalAnswer{Note: "too risky before the freeze", AnsweredFrom: ApprovalOriginSlack}, approvalAnswerOf(ctx, account, followup))
 	assert.Equal(t, approvalAnswer{}, approvalAnswerOf(ctx, uuid.NewString(), followup), "another account's message is not read")
 
 	// Answered (no), the follow-up is no longer written, and the denial lists the note.
 	_, err = db.Exec(`UPDATE llm_conversation_messages SET status = 'COMPLETED', response = 'no', updated_at = LOCALTIMESTAMP WHERE id = $1`, followup)
 	require.NoError(t, err)
-	require.NoError(t, writeApprovalAnswer(ctx, account, followup, approvalAnswer{Note: "changed", AnsweredFrom: ApprovalOriginWeb}))
+	written, err = writeApprovalAnswer(ctx, account, followup, "", approvalAnswer{Note: "changed", AnsweredFrom: ApprovalOriginWeb})
+	require.NoError(t, err)
+	assert.False(t, written, "answered: not written")
 	assert.Equal(t, "too risky before the freeze", approvalAnswerOf(ctx, account, followup).Note)
 	approval, err = approvalOfAgent(ctx, account, agent)
 	require.NoError(t, err)

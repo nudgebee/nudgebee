@@ -58,6 +58,7 @@ spec:
             - secretRef:
                 name: {{ include "nudgebee.secretName" . | quote }}
           env:
+            {{- include "nudgebee.encryptionKeyEnv" . | nindent 12 }}
             {{- range $key, $value := .Values.env }}
             - name: {{ $key }}
               value: {{ $value | quote }}
@@ -144,14 +145,22 @@ spec:
               port: http
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if .Values.awsWebIdentity.enabled }}
           volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          {{- if .Values.awsWebIdentity.enabled }}
             - name: aws-web-identity-token
               mountPath: {{ .Values.awsWebIdentity.mountPath }}
               readOnly: true
           {{- end }}
-      {{- if .Values.awsWebIdentity.enabled }}
       volumes:
+        # Scratch space for ZIP cost reports, spooled to disk instead of memory (#44888),
+        # and short-lived credential files. Bounded so parallel syncs of large accounts
+        # cannot fill the node's disk; exceeding the limit evicts the pod.
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ default "4Gi" .Values.tmpSizeLimit | quote }}
+      {{- if .Values.awsWebIdentity.enabled }}
         # Token issued by the kubelet for this pod's service account, audience-bound to AWS
         # STS. It is a file, not a network endpoint, so a request-forgery bug cannot fetch it.
         # Readable by the pod's fsGroup only, never world-readable, so a process running

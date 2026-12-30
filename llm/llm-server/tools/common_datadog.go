@@ -181,12 +181,27 @@ func unwrapJSONQuery(query string) string {
 	return query
 }
 
+// errDatadogViaProxyAgent refuses a Datadog tool whose integration is reached
+// through the proxy agent (connection_mode=vm_agent). Only the logs and traces
+// tools go through api-server, which reaches the agent; every tool that calls
+// Datadog itself — metrics included — is refused, so the message must not
+// send the model to any of them.
+var errDatadogViaProxyAgent = errors.New("datadog: this integration is reached through the proxy agent, which this tool cannot use yet; " +
+	"use the Datadog logs or traces tools instead")
+
 func getDataDogConfigs(ctx core.NbToolContext) (string, string, string, error) {
 	var err error
 	apiKey := ""
 	appKey := ""
 	site := "api.datadoghq.com"
 
+	for _, cfgValue := range ctx.ToolConfig.Values {
+		if strings.EqualFold(cfgValue.Name, "connection_mode") && strings.TrimSpace(cfgValue.Value) == "vm_agent" {
+			// The integration is reached through the customer's proxy agent,
+			// which llm-server has no route to; never dial Datadog directly.
+			return "", "", "", errDatadogViaProxyAgent
+		}
+	}
 	for _, cfgValue := range ctx.ToolConfig.Values {
 		if strings.EqualFold(cfgValue.Name, "site") && cfgValue.Value != "" {
 			site = cfgValue.Value

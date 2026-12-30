@@ -1,6 +1,9 @@
 package core
 
-import "strings"
+import (
+	"path"
+	"strings"
+)
 
 // This file is the single, exported source of truth for "does this remote
 // command only observe, or can it change something" — used by two callers
@@ -31,8 +34,8 @@ import "strings"
 //
 // Deliberately absent: `date` (-s sets the clock), `hostname` (can set the
 // name), `top` (interactive, can renice/kill), and `env` — which runs
-// whatever follows it, so it is read-only only when bare (see
-// remoteCommandIsReadOnly).
+// whatever follows it, and bare prints the environment, the container's
+// database and API credentials included.
 var ReadOnlyRemoteCommands = map[string]bool{
 	"df": true, "ls": true, "cat": true, "ps": true, "free": true,
 	"stat": true, "wc": true, "head": true, "tail": true, "id": true,
@@ -128,7 +131,7 @@ func ExecRemoteCommandIsReadOnly(fields []string) bool {
 
 // remoteCommandIsReadOnly classifies a tokenized remote command (the payload
 // after `kubectl exec ... --` or an SSM `commands=` entry) by its first
-// word, giving binaries that CAN mutate or exfiltrate (curl, wget, nc, env,
+// word, giving binaries that CAN mutate or exfiltrate (curl, wget, nc,
 // rabbitmqctl) a check of their arguments instead of a blind allowlist entry.
 // Anything not listed asks.
 func remoteCommandIsReadOnly(fields []string) bool {
@@ -137,7 +140,7 @@ func remoteCommandIsReadOnly(fields []string) bool {
 	}
 	// One simple command only: no chaining, redirection or substitution.
 	for _, f := range fields {
-		if strings.ContainsAny(f, ";&|<>`$\n") {
+		if strings.ContainsAny(f, ";&|<>`$\n") || readsProcessEnvironment(f) {
 			return false
 		}
 	}
@@ -148,15 +151,23 @@ func remoteCommandIsReadOnly(fields []string) bool {
 		return IsReadOnlyWgetCommand(fields)
 	case "nc":
 		return IsReadOnlyNcCommand(fields)
-	case "env":
-		// `env` execs whatever follows it (`env rm -rf /`); only bare `env`,
-		// which prints the environment, is a read.
-		return len(fields) == 1
 	case "rabbitmqctl":
 		return isReadOnlyRabbitmqctl(fields[1:])
 	default:
 		return ReadOnlyRemoteCommands[fields[0]]
 	}
+}
+
+// readsProcessEnvironment reports a /proc path that names a process's
+// environment (/proc/1/environ, /proc/self/environ), or a /proc glob that
+// could expand to one. Like bare `env`, it prints the credentials the
+// container was started with.
+func readsProcessEnvironment(field string) bool {
+	p := path.Clean(field)
+	if !strings.HasPrefix(p, "/proc/") && !strings.HasPrefix(p, "proc/") && !strings.Contains(p, "/proc/") {
+		return false
+	}
+	return strings.Contains(p, "environ") || strings.ContainsAny(p, "*?[")
 }
 
 // rabbitmqctlFlagsWithValue are the global options that take a separate value,

@@ -57,8 +57,16 @@ func TestBuildAzureMetricKql_RawWithExistingTimeFilterUntouched(t *testing.T) {
 }
 
 func TestEscapeKqlValue(t *testing.T) {
-	assert.Equal(t, "it''s", escapeKqlValue("it's"))
-	assert.Equal(t, "a b", escapeKqlValue("a\nb"))
+	tests := []struct{ in, want string }{
+		{"plain", "plain"},
+		{"it's", `it\'s`},
+		{"a\nb", "a b"},
+		{`a\`, `a\\`},
+		{`x\' or 1==1 //`, `x\\\' or 1==1 //`},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, escapeKqlValue(tt.in), "input %q", tt.in)
+	}
 }
 
 func TestAzureMetricsStepMinutes(t *testing.T) {

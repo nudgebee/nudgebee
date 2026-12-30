@@ -22,10 +22,67 @@ import (
 var checkRelayReplicaWrite = hpa.CheckReplicaWrite
 
 // allowedRelayActions is the set of relay actions the proxy is permitted to forward.
+// The gateway routes relay_forward_request to /v1/relay/request only.
 var allowedRelayActions = map[string]bool{
-	"request":             true,
-	"grafana":             true,
-	"jaeger_query_traces": true,
+	"request": true,
+}
+
+// relayProxyActionNames are the agent action_names this proxy forwards: the ones
+// the UI sends. Anything else — pod_script_run_enricher, pod_bash_enricher,
+// pod_profiler, scanners — let an account admin run any image with any Secret
+// mounted through a Nudgebee role (#43748). Backend services reach those actions
+// through their own relay clients, not this proxy. Add a name here only together
+// with the UI call that sends it.
+var relayProxyActionNames = map[string]bool{
+	"get_resource":             true,
+	"get_resource_yaml":        true,
+	"gke_logs":                 true,
+	"logs_enricher":            true,
+	"service_map":              true,
+	"kubectl_command_executor": true,
+	"delete_pod":               true,
+	"replace_workload":         true,
+	"create_workload":          true,
+	"rollout_restart":          true,
+	"replica_rightsizing":      true,
+	"delete_workload":          true,
+}
+
+// relayCreatableKinds are the kinds the UI creates through create_workload
+// (Karpenter node pools and node classes). The agent creates whatever
+// action_params.kind names and overwrites the body's kind with it, so that
+// field is the one checked; a body that names a different kind is refused too.
+var relayCreatableKinds = map[string]bool{"nodepool": true, "ec2nodeclass": true, "aksnodeclass": true}
+
+// refuseRelayProxyAction refuses action_names outside relayProxyActionNames and
+// create_workload for kinds the UI does not create.
+func refuseRelayProxyAction(action, actionName string, reqPayload *relayProxyRequest) error {
+	if action != "request" {
+		return nil
+	}
+	if !relayProxyActionNames[actionName] {
+		return fmt.Errorf("action %q is not available through Nudgebee", actionName)
+	}
+	if actionName != "create_workload" {
+		return nil
+	}
+	params, _ := reqPayload.Body["action_params"].(map[string]any)
+	kind, _ := params["kind"].(string)
+	if !relayCreatableKinds[strings.ToLower(kind)] {
+		return fmt.Errorf("creating %q through Nudgebee is not supported", kind)
+	}
+	// The manifest rides under a per-kind field, under "body", or is params itself
+	// (whose kind is the one checked above).
+	for _, v := range params {
+		manifest, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		if bodyKind, ok := manifest["kind"].(string); ok && !strings.EqualFold(bodyKind, kind) {
+			return fmt.Errorf("manifest kind %q does not match %q", bodyKind, kind)
+		}
+	}
+	return nil
 }
 
 // validActionPattern ensures the action contains only safe alphanumeric/underscore/hyphen characters.
@@ -391,6 +448,15 @@ func handleRelayApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Meter, l
 			"account_id", accountId)
 
 		reqCtx := security.NewRequestContext(c.Request.Context(), securityContext, childLogger, tracer, meter)
+		if err := refuseRelayProxyAction(action, actionName, &reqPayload); err != nil {
+			childLogger.Warn("relay: refused proxy action", "error", err,
+				"enforced", config.Config.RelayProxyAllowlistEnforced)
+			if config.Config.RelayProxyAllowlistEnforced {
+				common.MetricsApiRequestsFailedTotal(c.Request.Context(), metricName, "action_not_allowed")
+				c.JSON(http.StatusOK, gin.H{"data": gin.H{"success": false, "msg": err.Error()}})
+				return
+			}
+		}
 		if err := refuseRelaySecretResource(action, actionName, &reqPayload); err != nil {
 			c.JSON(http.StatusOK, gin.H{"data": gin.H{"success": false, "msg": err.Error()}})
 			return

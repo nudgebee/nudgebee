@@ -367,7 +367,7 @@ func TestRepoSetupResultNote(t *testing.T) {
 		"Repository setup script (.nudgebee/setup.sh on the default branch) has already been run. The tools it installed are on PATH for commands run in this repository.",
 		(&RepoSetupResult{Status: RepoSetupCached}).Note())
 	assert.Equal(t,
-		"Repository setup script (.nudgebee/setup.sh on the default branch) failed (exit code 7), so the tools it installs are not available. It will be run again after 10:30 UTC. Last output: curl: (6) Could not resolve host",
+		"Repository setup script (.nudgebee/setup.sh on the default branch) failed (exit code 7), so the tools it installs are not available. It will be run again after Jan 02, 2026 10:30:00 UTC. Last output: curl: (6) Could not resolve host",
 		(&RepoSetupResult{
 			Status:   RepoSetupFailed,
 			ExitCode: 7,

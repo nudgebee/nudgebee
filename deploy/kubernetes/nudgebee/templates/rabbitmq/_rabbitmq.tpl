@@ -3,7 +3,7 @@ RabbitMQ, rendered by this chart instead of the Bitnami subchart (rabbitmq
 12.6.1) it replaces. The StatefulSet's frozen fields (name, selector,
 serviceName, podManagementPolicy, volumeClaimTemplates), the node name and the
 data path are reproduced exactly, so `helm upgrade` from a Bitnami-based
-release rolls the pod onto the official image on the same data. Rollback to
+release rolls the pod onto the new image on the same data. Rollback to
 the Bitnami 3.13 image is not possible (RabbitMQ 3.13 cannot read data a 4.x
 node has run on). See docs/security/rabbitmq-official-image-spec.md.
 */ -}}
@@ -18,7 +18,7 @@ image:
   pullPolicy: IfNotPresent
   pullSecrets: []
   digest: ''
-  flavor: official
+  flavor: redhat
 auth:
   username: user
   password: ''

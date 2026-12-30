@@ -1590,3 +1590,23 @@ func TestSQLGen_RealTable_SecurityGroupings_LightPath_CrossAccountPushdown(t *te
 	assert.Contains(t, sql, "cr.cloud_account_id IN ('acc-1','acc-2')")
 	assert.Contains(t, sql, "cr.tenant_id = 't1'")
 }
+
+// The Triage Inbox's "waiting to investigate": an uncorrelated IN, read once per
+// query, only for rows that never started.
+func TestSQLGen_EventGroupings_InvestigationQueued(t *testing.T) {
+	req := QueryRequest{
+		Table: "event_groupings_v2",
+		Columns: []QueryColumn{
+			{Name: "fingerprint"},
+			{Name: "investigation_queued"},
+		},
+		Where:   QueryWhereClause{Binary: BinaryWhereClause{"tenant_id": {Eq: "t1"}}},
+		GroupBy: []string{"fingerprint"},
+	}
+	sql := eventGroupingsSQL(t, req, "")
+	assert.Contains(t, sql, "coalesce(bool_or((events.cloud_account_id, events.id::text) IN ( SELECT account_id, ref_id FROM llm_work_queue WHERE ref_type = 'event' AND source = 'investigation' AND status = 'waiting' AND claimed_at IS NULL)), false)")
+	assert.NotContains(t, sql, "JOIN llm_work_queue")
+	// A group whose analysis is already running is not shown as waiting.
+	assert.Contains(t, sql, "AS is_running")
+	assert.Contains(t, sql, "AND NOT coalesce(bool_or(eia.is_running), false)")
+}

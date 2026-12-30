@@ -421,13 +421,17 @@ query CloudAccRDSSummary(
 export const CLOUD_ACC_S3_SUMMARY = `
 query CloudAccS3Summary(
   $s3Where: CloudResourceGroupingsWhereRequest,
-  $recWhere: RecommendationGroupingWhereRequest
+  $recWhere: RecommendationGroupingWhereRequest,
+  $eventsWhere: EventGroupingsWhereRequest
 ) {
   s3_count: cloud_resource_groupings_v2(where: $s3Where) {
     rows { count }
   }
   recommendation_aggregate: recommendation_groupings_v2(where: $recWhere) {
     rows { count sum_estimated_savings }
+  }
+  events_aggregate: event_groupings_v2(where: $eventsWhere) {
+    rows { event_count }
   }
 }
 `;
@@ -1171,16 +1175,20 @@ const apiCloudAccount = {
   /**
    * Fetch live CPU/memory metrics directly from cloud provider APIs.
    * Uses 5-min window + 300s step for a single data point per metric (instant query pattern).
-   * Returns a map: { [cloud_resource_id]: { cpu: { value, timestamp }, memory: { value, timestamp } } }
+   * Returns `metrics`: { [cloud_resource_id]: { cpu: { value, timestamp }, memory: { value, timestamp } } },
+   * plus `error` when the provider refused the read (bad credentials, missing role,
+   * spent quota). The caller must show that error: without it a refused read looks
+   * exactly like an instance that reports no utilization, which is how a GCP
+   * credential failure sat behind a `-` CPU column unnoticed (#43824).
    */
   getLiveMetricsForResources: async function (data: {
     account_id: string;
     service_name: string;
     resources: { resourse_id: string; region: string; meta?: any }[];
-  }): Promise<Record<string, Record<string, { value: number; timestamp: string }>>> {
+  }): Promise<{ metrics: Record<string, Record<string, { value: number; timestamp: string }>>; error?: string }> {
     try {
       if (!data.resources.length || data.account_id === 'demo') {
-        return {};
+        return { metrics: {} };
       }
 
       const CPU_NAMES = ['cpu/utilization', 'CPUUtilization', 'Percentage CPU'];
@@ -1261,8 +1269,17 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
 
       const responses = await Promise.all(regionPromises);
       const result: Record<string, Record<string, { value: number; timestamp: string }>> = {};
+      // The gateway answers HTTP 200 with an `errors` array for a backend failure,
+      // so a refused read arrives here as a resolved response and never reaches the
+      // catch below. Keep the first message and still read every region's items: one
+      // region's refusal must not drop another's series.
+      let error: string | undefined;
 
       for (const resp of responses) {
+        const respError = resp?.data?.errors?.[0]?.message;
+        if (respError && !error) {
+          error = respError;
+        }
         const items = resp?.data?.data?.cloud_list_metrics?.items || [];
         for (const item of items) {
           if (!item.resource_id || !item.values?.length) {
@@ -1306,10 +1323,14 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
         }
       }
 
-      return result;
+      return { metrics: result, error };
     } catch (error) {
+      // Only a thrown failure lands here — a network break, or the cancellation
+      // queryGraphQL rethrows when this request is superseded. Neither is the
+      // provider refusing the read, and a superseded request must not leave an
+      // error on screen, so this stays silent as before.
       console.log('failed to fetch live metrics-', error);
-      return {};
+      return { metrics: {} };
     }
   },
   /**
@@ -1648,6 +1669,23 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
   cloudAccountS3Summary: async function (accountId: string, data: any = null) {
     if (accountId === 'demo') return null;
     try {
+      const startDate = data?.start_date || getLast7Days().toISOString();
+      const endDate = data?.end_date || getEndOfDay().toISOString();
+
+      // Deliberately no `source` filter, unlike the EC2/RDS/ECS tiles. This tile's
+      // drill-down is the Events tab (`#s3/events`), which ships with its source
+      // filter empty, so narrowing here would make the tile disagree with the list
+      // it links to — the mismatch class of #38364. Leaving it off is also what
+      // makes the count work for Azure Blob and GCP Cloud Storage, whose real event
+      // sources are absent from the hardcoded list the sibling tiles still use.
+      const eventsWhere: any = {
+        account_id: { _eq: accountId },
+        _and: [{ starts_at: { _gte: startDate } }, { starts_at: { _lte: endDate } }],
+      };
+      if (data?.serviceName) {
+        eventsWhere.subject_namespace = { _eq: data.serviceName };
+      }
+
       const [response, spend] = await Promise.all([
         queryGraphQL(CLOUD_ACC_S3_SUMMARY, 'CloudAccS3Summary', {
           s3Where: {
@@ -1657,6 +1695,7 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
             type: { _eq: data.storageType },
           },
           recWhere: { account_id: { _eq: accountId }, resource_cloud_service: { _eq: data.serviceName }, status: { _in: ['Open', 'Assigned'] } },
+          eventsWhere,
         }),
         loadSpendWindow(accountId, data.serviceName),
       ]);
@@ -1671,6 +1710,7 @@ mutation CloudMetrics($request: CloudMetricsRequestInput!) {
             sum: { estimated_savings: d?.recommendation_aggregate?.rows?.[0]?.sum_estimated_savings },
           },
         },
+        events_aggregate: { aggregate: { count: d?.events_aggregate?.rows?.[0]?.event_count || 0 } },
         spend_window: spend.window,
         spend_unavailable: spend.unavailable,
       };

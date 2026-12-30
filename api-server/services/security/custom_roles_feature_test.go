@@ -1,7 +1,10 @@
 package security
 
 import (
+	"nudgebee/services/internal/database"
 	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
 )
 
 // The deployment-level kill switch must be answerable without a database — it is
@@ -61,5 +64,83 @@ func TestGatesReduceToBuiltInRolesWithoutGrants(t *testing.T) {
 	}
 	if len(accountRead.GetCustomPermissions()) != 0 || len(accountRead.GetScopedPermissionKeys()) != 0 {
 		t.Fatal("no grant keys may be baked into the session with no resolved grants")
+	}
+}
+
+// Account-scoped and integration-scoped assignment rows must land in their
+// own, separate maps — not a shared map keyed blindly by entity_id regardless
+// of entity_type, which would make an integration-scoped grant invisible to
+// HasIntegrationScopedPermission (and, by accident of id-space overlap,
+// visible to HasScopedPermission instead). An unrecognized entity_type must
+// grant nothing rather than landing in either map.
+func TestResolveCustomGrants_SplitsByEntityType(t *testing.T) {
+	db, mock, err := mockPg()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	const acctId = "22222222-2222-2222-2222-222222222222"
+	const integrationId = "33333333-3333-3333-3333-333333333333"
+	mock.ExpectQuery("select crp.module").WillReturnRows(sqlmock.NewRows([]string{"module", "class", "etype", "eid", "integration_type"}).
+		AddRow("integrations.postgresql", "Write", "", "", "").
+		AddRow("integrations.postgresql", "Read", RBAC_ENTITY_TYPE_ACCOUNT, acctId, "").
+		AddRow("integrations.postgresql", "Execute", RBAC_ENTITY_TYPE_INTEGRATION, integrationId, "postgresql").
+		AddRow("notifications", "Write", "k8s_namespace", "some-namespace", ""))
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	perms, scoped, scopedIntegration, err := resolveCustomGrants(dbms, "t1", "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !perms["integrations.postgresql:Write"] {
+		t.Fatal("the tenant-global row must resolve as tenant-global")
+	}
+	if !scoped[acctId]["integrations.postgresql:Read"] {
+		t.Fatal("the account-scoped row must land in the account map")
+	}
+	if scoped[acctId]["integrations.postgresql:Execute"] || scoped[integrationId] != nil {
+		t.Fatal("the integration-scoped row must NOT land in the account map")
+	}
+	if !scopedIntegration[integrationId]["integrations.postgresql:Execute"] {
+		t.Fatal("the integration-scoped row must land in the integration map")
+	}
+	if scopedIntegration[acctId] != nil {
+		t.Fatal("the account-scoped row must NOT land in the integration map")
+	}
+	if len(perms) != 1 || len(scoped) != 1 || len(scopedIntegration) != 1 {
+		t.Fatalf("an unrecognized entity_type must grant nothing: perms=%v scoped=%v scopedIntegration=%v", perms, scoped, scopedIntegration)
+	}
+}
+
+// Only the entry's own type's grant lands in scopedIntegrationPermissions —
+// an unrelated module (k8s:Write, bare integrations:Write) on the same
+// binding does not.
+func TestResolveCustomGrants_IntegrationScopeIgnoresUnrelatedModules(t *testing.T) {
+	db, mock, err := mockPg()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	const integrationId = "33333333-3333-3333-3333-333333333333"
+	mock.ExpectQuery("select crp.module").WillReturnRows(sqlmock.NewRows([]string{"module", "class", "etype", "eid", "integration_type"}).
+		AddRow("integrations.datadog", "Write", RBAC_ENTITY_TYPE_INTEGRATION, integrationId, "datadog").
+		AddRow("k8s", "Write", RBAC_ENTITY_TYPE_INTEGRATION, integrationId, "datadog").
+		AddRow("integrations", "Write", RBAC_ENTITY_TYPE_INTEGRATION, integrationId, "datadog").
+		AddRow("integrations.postgresql", "Write", RBAC_ENTITY_TYPE_INTEGRATION, integrationId, "datadog"))
+	dbms, err := database.GetDatabaseManager(database.Metastore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, scopedIntegration, err := resolveCustomGrants(dbms, "t1", "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !scopedIntegration[integrationId]["integrations.datadog:Write"] {
+		t.Fatal("the entry's own type grant must land in the integration map")
+	}
+	if len(scopedIntegration[integrationId]) != 1 {
+		t.Fatalf("k8s:Write, bare integrations:Write and another type's grant must NOT land in the integration map, got %v", scopedIntegration[integrationId])
 	}
 }

@@ -126,6 +126,11 @@ export const getSortedFieldKeys = (config, formValues) => {
   });
 };
 
+// True when a form value counts as not filled in. A whitespace-only string is blank,
+// so a required name of only spaces is refused instead of saved as an empty name.
+export const isBlankFormValue = (value) =>
+  value === null || value === undefined || (typeof value === 'string' && value.trim() === '') || (Array.isArray(value) && value.length === 0);
+
 // Per-field "has a saved value" flags for an integrations_list row's config
 // values. The list API blanks every secret value to '' and sends has_value
 // instead, so a secret can only be judged by the flag. Rows without the flag

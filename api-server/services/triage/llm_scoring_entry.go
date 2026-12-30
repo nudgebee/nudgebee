@@ -92,7 +92,12 @@ func ComputeScoreLLM(ctx context.Context, db *sqlx.DB, event *models.Event, corr
 	recurrenceCount := getOccurrenceCount(ctx, db, event.Id)
 	tier := resolveEventCriticality(ctx, db, event)
 
-	score, priority, factors := computeVerdictScore(verdict, envCategory, recurrenceCount, tier)
+	rf := recurrenceFacts{count: recurrenceCount, priorWeekRepeats: -1, calibrated: config.Config.FeatureTriageScoringCalibrationEnabled}
+	// Only an escalating repeat can be limited, so only it pays for the history read.
+	if rf.calibrated && recurrenceCount > 1 && strings.EqualFold(verdict.RecurrenceSemantics, "escalating") {
+		rf.priorWeekRepeats = getPriorWeekRepeats(ctx, db, event)
+	}
+	score, priority, factors := computeVerdictScoreWith(verdict, envCategory, rf, tier)
 	factors["class_key"] = classKey
 	factors["verdict_lookup"] = lookup
 	if len(guardrails) > 0 {
@@ -169,6 +174,42 @@ func getOccurrenceCount(ctx context.Context, db *sqlx.DB, eventID string) int {
 	}
 	if n < 1 {
 		return 1
+	}
+	return n
+}
+
+// getPriorWeekRepeats counts firings of the same alert (fingerprint, the unit occurrence_number
+// uses) that started between 8 days and 24 hours before this one, stopping at
+// RecurrencePriorWeekThreshold. The created_at prefilter keeps the events join to recent rows:
+// a duplicate row is never inserted before its event fired, and a backfilled row (re-inserted
+// later) passes it and is then judged on starts_at. -1 when unknown — callers treat that as
+// not chronic, which is today's behaviour.
+func getPriorWeekRepeats(ctx context.Context, db *sqlx.DB, event *models.Event) int {
+	if db == nil || event == nil || event.Fingerprint == nil || *event.Fingerprint == "" ||
+		event.CloudAccountId == nil || event.StartsAt == nil {
+		return -1
+	}
+	// Both columns are timestamp without time zone, stored in UTC.
+	start := event.StartsAt.UTC()
+	var n int
+	err := db.GetContext(ctx, &n, `
+		SELECT count(*) FROM (
+			SELECT 1
+			FROM event_duplicates d
+			JOIN events e ON e.id = d.event_id
+			WHERE d.fingerprint = $1
+			  AND d.cloud_account_id = $2
+			  AND d.created_at >= $3
+			  AND e.starts_at >= $4
+			  AND e.starts_at < $5
+			LIMIT $6
+		) x`,
+		*event.Fingerprint, *event.CloudAccountId,
+		start.Add(-9*24*time.Hour), start.Add(-8*24*time.Hour), start.Add(-24*time.Hour),
+		RecurrencePriorWeekThreshold)
+	if err != nil {
+		slog.WarnContext(ctx, "Failed to count prior-week repeats", "error", err, "event_id", event.Id)
+		return -1
 	}
 	return n
 }
@@ -425,6 +466,7 @@ func mintSignalVerdict(ctx context.Context, db *sqlx.DB, event *models.Event) (*
 		Query:     classificationPrompt(event, facts),
 		AccountId: accountID,
 		UserId:    systemUserID,
+		SessionId: triageSessionID(event.Id),
 		Async:     false,
 		Source:    "triage_classification",
 	})
@@ -435,6 +477,16 @@ func mintSignalVerdict(ctx context.Context, db *sqlx.DB, event *models.Event) (*
 		return nil, fmt.Errorf("empty classify response")
 	}
 	return parseVerdict(resp.Response[0])
+}
+
+// triageSessionID is the session a classification runs in. Its event-triage- prefix charges the call to the
+// investigation budget's cost, without counting it as an investigation (llm-server budget.CostOnlySession).
+// Without an event id the llm-server picks a fresh session, as before.
+func triageSessionID(eventID string) string {
+	if eventID == "" {
+		return ""
+	}
+	return "event-triage-" + eventID
 }
 
 // classificationPrompt builds the single-shot `@event_triage` query: the validated

@@ -37,7 +37,19 @@ func MaxResponseBytes() int64 {
 	return 4 * config.Config.LlmServerRelayMaxOutputBytes
 }
 
-func Execute(ctx context.Context, body ActionExecuteBody) (map[string]any, error) {
+// Execute sends one action to the account's agent through the relay. scope
+// says on whose behalf (see Scope); a zero scope is refused before anything
+// is sent.
+func Execute(ctx context.Context, scope Scope, body ActionExecuteBody) (map[string]any, error) {
+	headers := map[string]string{
+		"Content-Type": "application/json",
+		"Accept":       "application/json",
+		"X-SECRET-KEY": config.Config.RelayServerSecretKey,
+	}
+	if err := scope.apply(headers); err != nil {
+		slog.Error("relay: refusing unscoped request", "account_id", body.AccountID, "action", body.ActionName)
+		return map[string]any{}, err
+	}
 
 	relayRequest := RelayExecuteRequest{
 		Body:    body,
@@ -90,11 +102,6 @@ func Execute(ctx context.Context, body ActionExecuteBody) (map[string]any, error
 	// At least 1: 0 would read as "no timeout" at the relay.
 	relayRequest.TimeoutSeconds = max(1, int(math.Ceil(wait.Seconds())))
 
-	headers := map[string]string{
-		"Content-Type": "application/json",
-		"Accept":       "application/json",
-		"X-SECRET-KEY": config.Config.RelayServerSecretKey,
-	}
 	if body.AgentType != "" {
 		headers["X-NB-Agent-Type"] = body.AgentType
 	}

@@ -50,6 +50,24 @@ describe('/api/public/app_config', () => {
     process.env = origEnv;
   });
 
+  it('serves the agent install sources from the environment, empty when unset', async () => {
+    mockResolveBranding.mockReturnValue({});
+    delete process.env.FORAGER_DOWNLOAD_URL;
+    delete process.env.AGENT_CHART;
+    process.env.FORAGER_IMAGE = 'registry.example.com/nb/forager:0.1.5';
+    process.env.FORAGER_CHART = 'oci://registry.example.com/nb/charts/forager';
+
+    const res = makeRes();
+    await handler(makeReq(), res);
+
+    expect(res.body).toMatchObject({
+      foragerDownloadUrl: '',
+      foragerImage: 'registry.example.com/nb/forager:0.1.5',
+      foragerChart: 'oci://registry.example.com/nb/charts/forager',
+      agentChart: '',
+    });
+  });
+
   it('reports pwaEnabled: false by default when ENABLE_PWA is unset', async () => {
     delete process.env.ENABLE_PWA;
     delete process.env.NEXT_PUBLIC_ENABLE_PWA;

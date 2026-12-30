@@ -7,6 +7,7 @@ refusing anything that would cost the scrape more than the picture is worth.
 """
 
 import base64
+import io
 
 import pytest
 
@@ -223,12 +224,101 @@ def test_a_relative_src_resolves_against_the_instance_url():
     assert fetch("download/a.png") == body
 
 
-def test_an_absolute_src_is_left_alone():
+@pytest.mark.parametrize(
+    "src",
+    [
+        "https://wiki.example.com/a.png",
+        "https://WIKI.example.com:443/a.png",
+    ],
+)
+def test_an_absolute_src_on_the_instance_is_fetched(src):
     body = _image()
-    session = FakeSession({"https://other.example.com/a.png": FakeResponse(body=body)})
+    session = FakeSession({src: FakeResponse(body=body)})
     fetch = page_figures.default_fetcher(session, "https://wiki.example.com")
 
-    assert fetch("https://other.example.com/a.png") == body
+    assert fetch(src) == body
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "https://other.example.com/a.png",
+        "//other.example.com/a.png",
+        "/\t/other.example.com/a.png",
+        "https://wiki.example.com.other.example/a.png",
+        "https://wiki.example.com@other.example.com/a.png",
+        # urlparse reads the instance as the host here; the request goes to the other one.
+        "https://other.example.com\\@wiki.example.com/a.png",
+        "https://wiki.example.com:8443/a.png",
+        "http://wiki.example.com/a.png",
+        "http://169.254.169.254/latest/meta-data/",
+        "ftp://wiki.example.com/a.png",
+        "https://[broken/a.png",
+    ],
+)
+def test_an_image_outside_the_instance_is_never_requested(src):
+    # The session sends the customer's login with every request it makes.
+    session = FakeSession()
+    fetch = page_figures.default_fetcher(session, "https://wiki.example.com")
+
+    assert fetch(src) is None
+    assert session.calls == []
+
+
+@pytest.mark.parametrize("base_url", ["", "wiki.example.com", "ftp://wiki.example.com"])
+def test_nothing_is_requested_when_the_instance_address_is_unusable(base_url):
+    session = FakeSession()
+    fetch = page_figures.default_fetcher(session, base_url)
+
+    assert fetch("https://wiki.example.com/a.png") is None
+    assert fetch("a.png") is None
+    assert session.calls == []
+
+
+@pytest.mark.parametrize("saved_url", ["https://example.service-now.com/", "example.service-now.com"])
+def test_a_servicenow_sync_sends_the_login_only_to_the_instance(monkeypatch, saved_url):
+    """The whole sync with the real client, stopped at the network."""
+    import requests
+
+    from rag.core.documents import scraper
+
+    sent = []
+
+    class Adapter(requests.adapters.BaseAdapter):
+        def send(self, request, **kwargs):
+            sent.append((request.url, "Authorization" in request.headers))
+            response = requests.Response()
+            response.status_code = 404
+            response.raw = io.BytesIO(b"")
+            response.request, response.url = request, request.url
+            return response
+
+        def close(self):
+            pass
+
+    real_client = scraper.pysnow.Client
+
+    def client(**kwargs):
+        built = real_client(**kwargs)
+        built.session.mount("https://", Adapter())
+        built.session.mount("http://", Adapter())
+        return built
+
+    def collect(snow_client, base_url, sources=None):
+        images = ("https://other.example.com/a.png", "//other.example.com/a.png", "/sys_attachment.do?sys_id=1")
+        sources.append({"source_id": "KB1", "content": "".join(f'<img src="{src}">' for src in images)})
+        return [], 0
+
+    monkeypatch.setattr(scraper.pysnow, "Client", client)
+    monkeypatch.setattr(scraper, "collect_servicenow_kb_documents", collect)
+    monkeypatch.setattr(scraper, "update_integration_kb_load_result", lambda *a, **k: None)
+
+    config = {"url": saved_url, "username": "user", "password": "password"}
+    scraper._process_servicenow_integration(
+        {"integration_id": "int-1", "config": config}, "tenant-1", None, account_id="acct-1"
+    )
+
+    assert sent == [("https://example.service-now.com/sys_attachment.do?sys_id=1", True)]
 
 
 def test_a_dead_link_is_asked_about_once_per_run():

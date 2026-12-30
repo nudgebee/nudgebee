@@ -2194,7 +2194,8 @@ func labelValuesProviderParams(provider, metric, filter, esIndex string) map[str
 	} else if metric != "" {
 		params["metric_name"] = metric
 	}
-	if strings.EqualFold(provider, "sciencelogic") && filter != "" {
+	// Site24x7 likewise filters its monitor list itself.
+	if (strings.EqualFold(provider, "sciencelogic") || strings.EqualFold(provider, "site24x7")) && filter != "" {
 		params["filter"] = filter
 	}
 	return params

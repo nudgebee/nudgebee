@@ -161,6 +161,10 @@ func newRelayFallback(relayEndpoint, relayToken string) (http.Handler, error) {
 			if relayToken != "" {
 				pr.Out.Header.Set("X-SECRET-KEY", relayToken)
 			}
+			// OpenCost's queries act for no tenant: a named platform call to
+			// the relay. Drop any inbound tenant header so the scope stays ours.
+			pr.Out.Header.Del("X-TENANT-ID")
+			pr.Out.Header.Set("X-NB-PLATFORM-CALLER", "cost-server/opencost")
 		},
 	}, nil
 }

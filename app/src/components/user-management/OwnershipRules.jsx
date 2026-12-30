@@ -15,6 +15,7 @@ import apiOwnership from '@api1/ownership';
 import apiUserManagement from '@api1/user';
 import useOwnerDirectory from '@components/ownership/useOwnerDirectory';
 import OwnershipRuleModal from '@components/ownership/OwnershipRuleModal';
+import RefreshButton from '@shared/buttons/RefreshButton';
 
 const RULE_MENU_ITEMS = [
   { id: 'edit', label: 'Edit' },
@@ -207,11 +208,14 @@ export default function OwnershipRules() {
       <ListingLayout.Toolbar
         title='Ownership rules'
         actions={
-          canWrite ? (
-            <DsButton id='add-rule' tone='primary' size='md' onClick={openAdd}>
-              Add rule
-            </DsButton>
-          ) : undefined
+          <>
+            <RefreshButton id='ownership-rules-refresh' size='md' onRefresh={fetchRules} loading={loading} />
+            {canWrite ? (
+              <DsButton id='add-rule' tone='primary' size='md' onClick={openAdd}>
+                Add rule
+              </DsButton>
+            ) : undefined}
+          </>
         }
       />
       <ListingLayout.Body>

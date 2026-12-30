@@ -120,6 +120,7 @@ func (m SplunkEnterprise) ConfigSchema() core.IntegrationSchema {
 				Default:     "",
 				Priority:    100,
 			},
+			ConnectionModeKey: connectionModeProperty("Splunk"),
 			core.AccountId: {
 				Type:             core.ToolSchemaTypeArray,
 				Description:      "Associated account(s) for this integration.",
@@ -324,6 +325,11 @@ func (m SplunkEnterprise) TestConnection(sc *security.RequestContext, config []c
 	cfg, err := splunkEnterpriseConfigFromValues(config)
 	if err != nil {
 		return err
+	}
+	if cfg.ViaForager {
+		// The proxy agent runs this check (the save path's agent-side test);
+		// this process must not dial Splunk.
+		return ErrForagerTransportMissing
 	}
 
 	resp, err := common.HttpGet(cfg.URL+SplunkEnterpriseServerInfoPath,
@@ -583,10 +589,26 @@ type SplunkEnterpriseConfig struct {
 	// SplunkEnterpriseDefaultApp.
 	App                string
 	InsecureSkipVerify bool
+
+	// ViaForager records connection_mode=vm_agent: Splunk is reached through
+	// the account's proxy agent, which applies the credentials. Transport is
+	// that path; without one the config refuses to connect.
+	ViaForager bool
+	Transport  http.RoundTripper
+}
+
+// HTTPOptions are the client options every Splunk request uses: the proxy
+// agent's transport, or TLS verification as configured.
+func (c SplunkEnterpriseConfig) HTTPOptions() ([]common.HttpOption, error) {
+	return foragerHTTPOptions(c.ViaForager, c.Transport, c.InsecureSkipVerify)
 }
 
 // AuthHeaders returns the headers every Splunk REST call needs.
 func (c SplunkEnterpriseConfig) AuthHeaders() map[string]string {
+	if c.ViaForager {
+		// The proxy agent applies its own credentials.
+		return map[string]string{}
+	}
 	if c.AuthType == SplunkEnterpriseAuthBasic {
 		return map[string]string{
 			"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte(c.Username+":"+c.Password)),
@@ -626,6 +648,7 @@ func splunkEnterpriseConfigFromValues(config []core.IntegrationConfigValue) (Spl
 		cfg.App = app
 	}
 	cfg.InsecureSkipVerify = strings.EqualFold(strings.TrimSpace(values[SplunkEnterpriseConfigInsecure].Value), "true")
+	cfg.ViaForager = IsViaForager(config)
 
 	token, err := splunkEnterpriseSecret(values[SplunkEnterpriseConfigToken])
 	if err != nil {
@@ -693,5 +716,12 @@ func GetSplunkEnterpriseConfig(sc *security.RequestContext, accountId string) (S
 	if len(integrationConfigs) == 0 {
 		return SplunkEnterpriseConfig{}, fmt.Errorf("splunk enterprise integration not found for account: %s", accountId)
 	}
-	return splunkEnterpriseConfigFromValues(integrationConfigs[0].Configs)
+	cfg, err := splunkEnterpriseConfigFromValues(integrationConfigs[0].Configs)
+	if err != nil || !cfg.ViaForager {
+		return cfg, err
+	}
+	if cfg.Transport, err = ForagerTransportFor(IntegrationSplunkEnterprise, integrationConfigs[0].Id, integrationConfigs[0].Configs, accountId, cfg.URL); err != nil {
+		return SplunkEnterpriseConfig{}, err
+	}
+	return cfg, nil
 }

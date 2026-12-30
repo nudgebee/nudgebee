@@ -250,7 +250,7 @@ func TestRejectedBasicCredentialsAreHeld(t *testing.T) {
 		var httpErr *HTTPError
 		require.True(t, errors.As(err, &httpErr))
 		assert.Equal(t, http.StatusUnauthorized, httpErr.Status)
-		assert.Contains(t, err.Error(), "Not retried until")
+		assert.Contains(t, err.Error(), "Not retried until Jan 15, 2027 08:10:00 UTC,")
 	}
 	assert.Equal(t, 1, *hits, "one failed login per hold, however many callers")
 

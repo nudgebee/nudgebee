@@ -67,6 +67,9 @@ var (
 	metricsEventProcessingFailed    metric.Int64Counter
 	metricsEventEnrichmentDuration  metric.Float64Histogram
 	metricsEventEnrichQueueWait     metric.Float64Histogram
+	metricsMqShardPublished         metric.Int64Counter
+	metricsMqShardFallback          metric.Int64Counter
+	metricsMqShardDeclareFailed     metric.Int64Counter
 	metricsPlaybookBudgetExhausted  metric.Int64Counter
 	metricsEventPostProcessState    metric.Int64Counter
 	metricsPlaybookActionDuration   metric.Float64Histogram
@@ -83,6 +86,7 @@ var (
 	metricsPRFollowupReclaimedTotal metric.Int64Counter
 	metricsPRFollowupWebhookTotal   metric.Int64Counter
 	metricsReplicaBroadcastTotal    metric.Int64Counter
+	metricsDecryptFailed            metric.Int64Counter
 )
 
 // Histogram bucket boundaries for event and playbook processing.
@@ -176,6 +180,22 @@ func InitMetrics() {
 		eventProcessingBuckets,
 	)
 
+	metricsMqShardPublished = mustCreateInt64Counter(
+		meter,
+		"nb_services_mq_shard_published",
+		"Publishes routed to a tenant shard queue, by queue and shard kind",
+	)
+	metricsMqShardFallback = mustCreateInt64Counter(
+		meter,
+		"nb_services_mq_shard_fallback",
+		"Publishes sent to the legacy queue because the tenant's shard queue was not declared on this pod",
+	)
+	metricsMqShardDeclareFailed = mustCreateInt64Counter(
+		meter,
+		"nb_services_mq_shard_declare_failed",
+		"Failed declares of a tenant shard queue",
+	)
+
 	metricsPlaybookBudgetExhausted = mustCreateInt64Counter(
 		meter,
 		"nb_services_playbook_budget_exhausted",
@@ -241,6 +261,12 @@ func InitMetrics() {
 		meter,
 		"nb_services_kg_build_aborted",
 		"Knowledge graph builds aborted before saving, by tenant and reason (too_large: the graph exceeded kg_build_max_nodes or kg_build_max_edges)",
+	)
+
+	metricsDecryptFailed = mustCreateInt64Counter(
+		meter,
+		"nb_services_decrypt_failed",
+		"Stored secrets that no configured encryption key could decrypt, by service and store, at sites that carry on without the value",
 	)
 
 	metricsKGRoute53Unmatched = mustCreateInt64Counter(
@@ -482,12 +508,14 @@ func MetricsEventEnrichmentDuration(ctx context.Context, duration float64, event
 
 // MetricsEventEnrichQueueWait records how long one enrichment delivery waited in
 // queue before a worker picked it up.
-func MetricsEventEnrichQueueWait(ctx context.Context, wait float64, queue, tenantId, accountId string) {
+// queueKind is legacy, shared or dedicated (see MqShardKind).
+func MetricsEventEnrichQueueWait(ctx context.Context, wait float64, queue, queueKind, tenantId, accountId string) {
 	if metricsEventEnrichQueueWait == nil {
 		return
 	}
 	metricsEventEnrichQueueWait.Record(ctx, wait, metric.WithAttributes(
 		attribute.String("queue", queue),
+		attribute.String("queue_kind", queueKind),
 		attribute.String(MetricKeyTenantID, tenantId),
 		attribute.String(MetricKeyAccountID, accountId),
 	))
@@ -696,4 +724,47 @@ func MetricsCronRun(ctx context.Context, job, outcome string) {
 		attribute.String("cron_job", job),
 		attribute.String(MetricKeyOutcome, outcome),
 	))
+}
+
+// MetricsDecryptFailed counts one stored secret that neither
+// NUDGEBEE_ENCRYPTION_KEY nor NUDGEBEE_ENCRYPTION_KEY_PREVIOUS could decrypt.
+// store is the table the value came from. It should stay at zero through a key
+// rotation; a rise means a pod is missing a key.
+func MetricsDecryptFailed(ctx context.Context, store string) {
+	if metricsDecryptFailed == nil {
+		return
+	}
+	metricsDecryptFailed.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("service", config.SERVICE_NAME),
+		attribute.String("store", store),
+	))
+}
+
+// MetricsMqShardPublished counts a publish routed to a shard queue.
+func MetricsMqShardPublished(ctx context.Context, queue, kind string) {
+	if metricsMqShardPublished == nil {
+		return
+	}
+	metricsMqShardPublished.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("queue", queue),
+		attribute.String("kind", kind),
+	))
+}
+
+// MetricsMqShardFallback counts a sharded publish that went to the legacy queue
+// because its shard queue was not declared on this pod. Non-zero for more than a
+// few seconds after startup means a declare is failing.
+func MetricsMqShardFallback(ctx context.Context, queue string) {
+	if metricsMqShardFallback == nil {
+		return
+	}
+	metricsMqShardFallback.Add(ctx, 1, metric.WithAttributes(attribute.String("queue", queue)))
+}
+
+// MetricsMqShardDeclareFailed counts a failed shard queue declare.
+func MetricsMqShardDeclareFailed(ctx context.Context, queue string) {
+	if metricsMqShardDeclareFailed == nil {
+		return
+	}
+	metricsMqShardDeclareFailed.Add(ctx, 1, metric.WithAttributes(attribute.String("queue", queue)))
 }

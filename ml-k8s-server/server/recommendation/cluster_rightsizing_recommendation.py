@@ -232,7 +232,7 @@ class ClusterRightSizingRecommendation:
             """SELECT resource_type, resource_region, resource_cost, resource_capacity ->> 'memory_gb' AS memory,
              resource_capacity ->> 'cpu_virtual' AS cpu, resource_cost, attributes FROM cloud_resource_details
              WHERE service_type = 'Compute' AND cloud_provider = :provider AND resource_region = :region
-             AND resource_cost > 0"""
+             AND pricing_model = 'on_demand' AND resource_cost > 0"""
         )
         with self.engine.connect() as conn:
             result_data = conn.execute(query, {"provider": provider, "region": region})
@@ -452,6 +452,35 @@ class ClusterRightSizingRecommendation:
                 raise MissingClusterMetadata("Cloud Region not found")
         return result_data[0][0]
 
+    def _price_current_nodes(self, current_node, instances) -> tuple[float, list]:
+        # The same cheapest on-demand price the recommendation is solved with, so the
+        # two costs compare like for like (#47538).
+        cheapest: dict[str, InstanceMeta] = {}
+        for instance in instances:
+            known = cheapest.get(instance.instance_type)
+            if known is None or instance.cost < known.cost:
+                cheapest[instance.instance_type] = instance
+        cost = 0.0
+        network_profile = []
+        unpriced: dict[str, int] = {}
+        for node in current_node:
+            flavor = node.get("node_flavor")
+            instance = cheapest.get(flavor)
+            if instance is None:
+                unpriced[str(flavor)] = unpriced.get(str(flavor), 0) + 1
+                continue
+            cost += instance.cost
+            network_profile.append(self.classify_network_performance(instance.network_performance))
+        if unpriced:
+            logger.warning(
+                f"No on-demand price for {sum(unpriced.values())} of {len(current_node)} nodes of account "
+                f"{self.account_id}; current cost is not reported: {unpriced}"
+            )
+            # A partial total would make the optimized plan look more expensive; the
+            # card shows a zero cost as "-".
+            return 0.0, network_profile
+        return cost, network_profile
+
     def generate_recommendation(self, request: ClusterRightsizingRequest) -> ClusterRightSizingResponse:
         provider = self.get_cloud_provider()
         node_region = self.get_cloud_region()
@@ -504,18 +533,12 @@ class ClusterRightSizingRecommendation:
         region: str = ""
         total_memory: float = 0
         total_cpu: float = 0
-        cost = 0
-        network_profile = []
         for node in current_node:
             current_instances.append(node.get("node_flavor"))
             region = node.get("node_region")
             total_memory += float(node.get("memory_capacity"))
             total_cpu += float(node.get("cpu_capacity"))
-            for instance in instances:
-                if instance.instance_type == node.get("node_flavor"):
-                    cost += instance.cost
-                    network_profile.append(self.classify_network_performance(instance.network_performance))
-                    break
+        cost, network_profile = self._price_current_nodes(current_node, instances)
         current_node_list = InstanceTypeRecommendation(
             instance_types=current_instances,
             region=region,

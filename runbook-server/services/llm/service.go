@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"nudgebee/runbook/common"
 	"nudgebee/runbook/config"
 	"nudgebee/runbook/services/security"
@@ -18,6 +19,14 @@ import (
 // core.ConversationSourceAutomation on llm-server (separate Go module — the enum
 // cannot be imported, so the string is the cross-service contract).
 const conversationSourceAutomation = "Automation"
+
+// The bee that asked travels in these headers, not in the request body: llm-server takes a bee only from
+// them, and the app gateway never forwards a client's headers, so a chat or API caller cannot name a bee.
+const (
+	beeHeader            = "X-NB-Bee"
+	beeDisplayNameHeader = "X-NB-Bee-Display-Name"
+	beeRunIdHeader       = "X-NB-Bee-Run-Id"
+)
 
 type LLMRequest struct {
 	Message   string `json:"message" validate:"required"`
@@ -43,6 +52,13 @@ type LLMRequest struct {
 	// contexts, and audit rows trace back to a single workflow run. Empty for
 	// non-workflow callers.
 	ExecutionId string `json:"execution_id,omitempty"`
+	// Bee, BeeDisplayName and BeeRunId name the Worker Bee whose run asked for
+	// this request (the bee's own agent, or one of its automations), forwarded
+	// into NBQueryConfig so a pull request the code agent opens says which bee
+	// asked and links to that run. Empty when no bee asked.
+	Bee            string `json:"bee,omitempty"`
+	BeeDisplayName string `json:"bee_display_name,omitempty"`
+	BeeRunId       string `json:"bee_run_id,omitempty"`
 	// Labels is an optional traceability bag forwarded into NBQueryConfig.Labels
 	// on llm-server. Use for arbitrary per-run metadata that doesn't deserve a
 	// typed slot (e.g. task_id, workflow_name).
@@ -228,6 +244,12 @@ func StartChat(ctx *security.RequestContext, request LLMRequest) (string, error)
 	headersMap := llmHeaders(ctx)
 	for name, value := range request.Headers {
 		headersMap[name] = value
+	}
+	if request.BeeRunId != "" {
+		headersMap[beeHeader] = request.Bee
+		headersMap[beeRunIdHeader] = request.BeeRunId
+		// A display name may hold any character; a header value may not.
+		headersMap[beeDisplayNameHeader] = url.QueryEscape(request.BeeDisplayName)
 	}
 
 	var capabilities map[string]any

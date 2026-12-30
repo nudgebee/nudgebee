@@ -490,7 +490,7 @@ func buildApprovalRequest(ao *model.AutoOptimize, a model.AutoOptimizeApproval, 
 	if more := len(parked) - len(shown); more > 0 {
 		fmt.Fprintf(&b, "  …and %d more\n", more)
 	}
-	fmt.Fprintf(&b, "\nApprove or reject by %s UTC.\n", a.Attributes.ExpiresAt.UTC().Format("2006-01-02 15:04"))
+	fmt.Fprintf(&b, "\nApprove or reject by %s.\n", common.PresentationTime(a.Attributes.ExpiresAt))
 	fmt.Fprintf(&b, "\n%s", formatLink(platform, approvalsDeepLink(ao), "Review in Nudgebee"))
 	return b.String()
 }

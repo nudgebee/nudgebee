@@ -5,6 +5,10 @@ import apiTickets from '@api1/tickets';
 import RemediationLoopPanel, { answerApproval } from '../RemediationLoopPanel';
 import RemediationResolutionCard from '../../RemediationResolutionCard';
 import { PR_REPLY_ASK, clockOnly, loopNeedsPoll } from '../../remediationLoop';
+import { localizeUtcTimes } from '@utils/localTime';
+
+// The panel shows a server-written UTC time in the reader's zone; here, the runner's.
+const CLOSED_AT = localizeUtcTimes('2026-10-22 19:20 UTC');
 
 jest.mock('@api1/kubernetes', () => ({
   __esModule: true,
@@ -229,6 +233,14 @@ describe('A. Where it stands', () => {
     expect(headline()).toHaveTextContent('Approve in Slack');
     expect(screen.queryByTestId('remediation-loop-approve')).toBeNull();
     expect(screen.getByRole('link', { name: /Open Slack thread/ })).toHaveAttribute('href', 'https://example.slack.com/archives/C1/p1');
+  });
+
+  it('approval from Microsoft Teams: no buttons, answered in its thread, no link', () => {
+    renderPanel({ ...v6, loop: { ...ready, pending_approvals: [{ ...webApproval, origin: 'ms_teams' }] } });
+    expect(headline()).toHaveTextContent('Approve in Microsoft Teams');
+    expect(screen.getByText(/asked from the alert’s Microsoft Teams thread/)).toBeInTheDocument();
+    expect(screen.queryByTestId('remediation-loop-approve')).toBeNull();
+    expect(screen.queryByRole('link', { name: /Open Slack thread/ })).toBeNull();
   });
 
   it('fixing: checking, then verifying until followup.hold_until, else "Verifying it holds"', () => {
@@ -1596,8 +1608,8 @@ describe('Round 16 add-on: nothing to change, re-check label', () => {
       loop: { ...ready, firings },
     });
     expect(headline()).toHaveTextContent('Nubi found nothing to change');
-    expect(where()).not.toHaveTextContent('Closed on its own at 2026-10-22 19:20 UTC.');
-    expect(screen.getAllByText(/closed on its own at 2026-10-22 19:20 UTC/i)).toHaveLength(1);
+    expect(where()).not.toHaveTextContent(`Closed on its own at ${CLOSED_AT}.`);
+    expect(screen.getAllByText(new RegExp(`closed on its own at ${CLOSED_AT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i'))).toHaveLength(1);
     expect(screen.getByTestId('remediation-loop-timeline-column')).toBeInTheDocument();
   });
 
@@ -1947,7 +1959,7 @@ describe('Round 17: code fixes, PRs and changes a person makes', () => {
       summary: 'Closed on its own at 2026-10-22 19:20 UTC. The alert closed on its own at 2026-10-22 19:20 UTC. The cause is in code.',
       loop: ready,
     });
-    expect(where()).toHaveTextContent('Closed on its own at 2026-10-22 19:20 UTC. The cause is in code.');
+    expect(where()).toHaveTextContent(`Closed on its own at ${CLOSED_AT}. The cause is in code.`);
     expect(where()).not.toHaveTextContent('The alert closed on its own');
   });
 });

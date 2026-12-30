@@ -242,7 +242,7 @@ func TestDavisEvent_DQLEnrichment_Live(t *testing.T) {
 
 	// First fetch a recent DAVIS_EVENT to get a real event.id.
 	recentQuery := `fetch dt.davis.events | limit 1 | fields event.id, event.name, event.type, event.status`
-	records, err := runDynatraceDQL(baseURL, token, recentQuery)
+	records, err := runDynatraceDQL(DynatraceConfig{BaseURL: baseURL, APIToken: token}, recentQuery)
 	require.NoError(t, err, "DQL fetch dt.davis.events should succeed")
 
 	if len(records) == 0 {
@@ -254,7 +254,7 @@ func TestDavisEvent_DQLEnrichment_Live(t *testing.T) {
 	require.NotEmpty(t, eventID, "event.id must be present in DQL record")
 	t.Logf("Testing DQL enrichment with event.id: %s", eventID)
 
-	details, err := getDynatraceDavisEventDetails(baseURL, token, eventID)
+	details, err := getDynatraceDavisEventDetails(DynatraceConfig{BaseURL: baseURL, APIToken: token}, eventID)
 	require.NoError(t, err)
 	require.NotNil(t, details, "details should not be nil for a known event.id")
 
@@ -270,7 +270,7 @@ func TestDavisEvent_DQLEnrichment_SamplePayload_Live(t *testing.T) {
 	}
 
 	const sampleEventID = "-8050061476469882796_1776146040754"
-	details, err := getDynatraceDavisEventDetails(baseURL, token, sampleEventID)
+	details, err := getDynatraceDavisEventDetails(DynatraceConfig{BaseURL: baseURL, APIToken: token}, sampleEventID)
 	require.NoError(t, err)
 
 	if details == nil {
@@ -289,7 +289,7 @@ func TestDavisEvent_FetchRecentEvents_Live(t *testing.T) {
 	}
 
 	query := `fetch dt.davis.events | sort timestamp desc | limit 5 | fields event.id, event.name, event.type, event.status, event.kind, k8s.cluster.name, host.name`
-	records, err := runDynatraceDQL(baseURL, token, query)
+	records, err := runDynatraceDQL(DynatraceConfig{BaseURL: baseURL, APIToken: token}, query)
 	require.NoError(t, err, "DQL fetch should succeed with valid credentials")
 
 	t.Logf("Found %d recent DAVIS_EVENT records", len(records))

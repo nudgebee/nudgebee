@@ -297,6 +297,8 @@ func TestDecisionModeFor(t *testing.T) {
 	assert.Equal(t, decisionModeOn, decisionModeFor(ctx, pilotTask()), "the builder defaults to on")
 	assert.Equal(t, decisionModeOn, decisionModeFor(ctx, approvalTask()), "the approval check defaults to on")
 	assert.Equal(t, decisionModeOff, decisionModeFor(ctx, intentTask()), "a decision not listed is off")
+	turnType := ClassificationTask{Name: "chat_turn_type", Options: []ClassificationOption{{Label: "investigation"}, {Label: "query"}}}
+	assert.Equal(t, decisionModeOff, decisionModeFor(ctx, turnType), "the turn-type comparison is off by default")
 	multi := pilotTask()
 	multi.Multi = true
 	assert.Equal(t, decisionModeOff, decisionModeFor(ctx, multi), "decision models answer single-choice questions only")

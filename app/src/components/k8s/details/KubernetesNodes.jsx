@@ -14,6 +14,7 @@ import Datetime from '@shared/format/Datetime';
 import { Button } from '@ui/Button';
 import CustomLabels from '@shared/widgets/CustomLabels';
 import ProgressBar from '@shared/widgets/ProgressBar';
+import ValueWithPercentage from '@components/k8s/common/ValueWithPercentage';
 import { getLast30Days } from '@lib/datetime';
 import { StackedLineChartOutlined } from '@mui/icons-material';
 import { Box, Divider, Grid, Typography } from '@mui/material';
@@ -27,6 +28,37 @@ import KubernetesTable2, { KubernetesCostCharts } from '@components/k8s/common/K
 import { SummaryBlock } from '@components/k8s/KubernetesClusterSummary';
 import { KubernetesNodesTrends } from './KubernetesNodesTrends';
 import apiKubernetes1 from '@api1/kubernetes1';
+
+// A node's requested CPU / memory is the sum of its pods' requests, which the agent
+// reports as meta.cpu_allocated (cores) / meta.memory_allocated (MiB). allocatable is
+// what the node can hand out, not what was requested. A metrics store with no per-node
+// requests (ScienceLogic SL1) leaves them unset, so the value is null, never 0.
+export const nodeRequested = (meta, key) => {
+  const raw = meta?.[key];
+  const value = raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
+  return Number.isFinite(value) ? value : null;
+};
+
+const RequestedBar = ({ value, max }) =>
+  value === null ? (
+    <Box display={'flex'} justifyContent={'space-between'} alignItems={'center'}>
+      <ValueWithPercentage value='Requested' noPercentage />
+      <ValueWithPercentage value='-' noPercentage />
+    </Box>
+  ) : (
+    <ProgressBar
+      blueVarient={true}
+      capacity={max || 0}
+      value={Number(value.toFixed(2))}
+      largeVariant={true}
+      tooltipRequired={true}
+      showCapacity={false}
+      label='Requested'
+      width={'100%'}
+      showParentheses
+    />
+  );
+RequestedBar.propTypes = { value: PropTypes.number, max: PropTypes.number };
 
 const KubernetesNodesTable = ({ accountId, heading = 'All Nodes' }) => {
   const router = useRouter();
@@ -175,7 +207,8 @@ const KubernetesNodesTable = ({ accountId, heading = 'All Nodes' }) => {
                 cpu_request: item.meta?.cpu_allocated,
                 memory_capacity: item?.memory_capacity,
                 memory_limit: (item?.memory_limits ?? 0) * 1024 * 1024,
-                memory_request: (item.meta?.memory_allocatable ?? 0) * 1024 * 1024,
+                memory_request:
+                  nodeRequested(item.meta, 'memory_allocated') === null ? undefined : nodeRequested(item.meta, 'memory_allocated') * 1024 * 1024,
                 internalIp: item?.internal_ip || item?.meta?.internal_ip,
                 nodeIp: item?.internal_ip || item?.meta?.internal_ip || '',
                 data: item,
@@ -447,20 +480,9 @@ const KubernetesNodesTable = ({ accountId, heading = 'All Nodes' }) => {
                           width={'100%'}
                           showParentheses
                         />
-                        <ProgressBar
-                          blueVarient={true}
-                          capacity={dataItem[0].drilldownQuery?.cpu_capacity ? `${dataItem[0].drilldownQuery?.cpu_capacity}` : 0}
-                          value={Number(
-                            (
-                              (dataItem?.[0]?.drilldownQuery?.data?.cpu_capacity ?? 0) - (dataItem?.[0]?.drilldownQuery?.data?.cpu_allocatable ?? 0)
-                            ).toFixed(2)
-                          )}
-                          largeVariant={true}
-                          tooltipRequired={true}
-                          showCapacity={false}
-                          label='Requested'
-                          width={'100%'}
-                          showParentheses
+                        <RequestedBar
+                          value={nodeRequested(dataItem?.[0]?.drilldownQuery?.data?.meta, 'cpu_allocated')}
+                          max={Number(dataItem?.[0]?.drilldownQuery?.cpu_capacity) || 0}
                         />
                       </Box>
                     ),
@@ -498,21 +520,14 @@ const KubernetesNodesTable = ({ accountId, heading = 'All Nodes' }) => {
                           label='Used'
                           showParentheses
                         />
-                        <ProgressBar
-                          blueVarient={true}
-                          capacity={dataItem[0].drilldownQuery?.memory_capacity ? (dataItem[0].drilldownQuery?.memory_capacity / 1024).toFixed(2) : 0}
-                          value={Number(
-                            (
-                              ((dataItem?.[0]?.drilldownQuery?.data?.memory_capacity ?? 0) -
-                                (dataItem?.[0]?.drilldownQuery?.data?.memory_allocatable ?? 0)) /
-                                1024 || 0
-                            ).toFixed(2)
+                        <RequestedBar
+                          value={(() => {
+                            const mib = nodeRequested(dataItem?.[0]?.drilldownQuery?.data?.meta, 'memory_allocated');
+                            return mib === null ? null : Number((mib / 1024).toFixed(2));
+                          })()}
+                          max={Number(
+                            dataItem?.[0]?.drilldownQuery?.memory_capacity ? (dataItem?.[0]?.drilldownQuery?.memory_capacity / 1024).toFixed(2) : 0
                           )}
-                          largeVariant={true}
-                          tooltipRequired={true}
-                          showCapacity={false}
-                          label='Requested'
-                          showParentheses
                         />
                       </Box>
                     ),

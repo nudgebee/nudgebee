@@ -228,12 +228,19 @@ func (a *FetchLogsAgent) executeCanonicalPlan(ctx *security.RequestContext, requ
 	if err != nil {
 		return resp, err
 	}
-	if !shouldFallbackToKubectl(resp, provider, canonicalQuery) {
+	finalEmpty := isFinalEmptyResult(resp, provider, canonicalQuery)
+	if !finalEmpty && !shouldFallbackToKubectl(resp, provider, canonicalQuery) {
 		return resp, nil
 	}
 	if diagnosis := backendDiagnosis(resp); diagnosis != "" && logDiagnoses.take(logDiagnosisKey(request), canonicalQuery, time.Now()) {
 		ctx.GetLogger().Info("fetch_logs_direct: returning the backend's diagnosis to the planner instead of kubectl", "provider", provider.Provider)
 		return resp, nil
+	}
+	if finalEmpty {
+		// No diagnosis, or the planner already had its retries: the empty result is the
+		// answer, and kubectl is not read.
+		ctx.GetLogger().Info("fetch_logs_direct: empty result is the answer, kubectl not read", "provider", provider.Provider)
+		return withEnvelopeField(resp, "empty_result_note", authoritativeEmptyResultNote), nil
 	}
 	if resp.Status == core.ConversationStatusFailed {
 		// kubectl's answer replaces the error, so this line is where a refused query (our
@@ -2462,7 +2469,8 @@ func (s LogFileShape) Describe() string {
 // Resilience: when the services-server path errors OR returns no logs,
 // ExecuteDirect falls back to kubectl (kubectlFallback) so a misconfigured label
 // mapping or a backend gap still yields logs when the workload is reachable
-// in-cluster.
+// in-cluster. An empty result the backend says is authoritative is the answer
+// instead (emptyResultVerdictFor).
 
 // defaultFetchLogsWallClockTimeout is the fallback when
 // LlmServerFetchLogsWallClockTimeoutSeconds is 0 or unset. 300s picks a
@@ -2631,11 +2639,84 @@ func shouldFallbackToKubectl(resp core.NBAgentResponse, provider services_server
 	if !fetchResponseIsEmpty(resp) {
 		return false
 	}
+	switch emptyResultVerdictFor(emptyResultFields(resp)) {
+	case emptyResultFinal:
+		return false
+	case emptyResultReadKubectl:
+		return true
+	}
 	// An authoritative empty result for a window kubectl cannot cover is a real answer.
 	// Replacing it with a few minutes of buffered output would not answer the question
 	// asked, and would look like it had.
 	return !queryRequestsWindowBeyondKubectl(canonicalQuery)
 }
+
+// emptyResultVerdict is what an empty line read leads to, decided from the fields
+// services-server sets on it (emptyResultVerdictFor), never from the provider's name.
+type emptyResultVerdict int
+
+const (
+	// emptyResultDefault: the backend said nothing decisive (an older services-server,
+	// no diagnosis, an unknown label): the window rule in shouldFallbackToKubectl decides.
+	emptyResultDefault emptyResultVerdict = iota
+	// emptyResultFinal: the source holds every workload's logs and nothing matched, so
+	// the empty result is the answer and kubectl is not read.
+	emptyResultFinal
+	// emptyResultReadKubectl: the source never stored the stream asked for, so kubectl
+	// is the only place its lines can be, whatever the window.
+	emptyResultReadKubectl
+)
+
+// emptyResultVerdictFor maps an empty result's reason and authority to a verdict.
+func emptyResultVerdictFor(reason string, authoritative bool) emptyResultVerdict {
+	switch {
+	case reason == toolcore.LogEmptyStreamUnknown:
+		return emptyResultReadKubectl
+	case reason == toolcore.LogEmptyNoMatch && authoritative:
+		return emptyResultFinal
+	default:
+		return emptyResultDefault
+	}
+}
+
+// emptyResultFields reads empty_reason and empty_is_authoritative from a fetch_logs
+// response; zero values when the response carries no such payload.
+func emptyResultFields(resp core.NBAgentResponse) (string, bool) {
+	if len(resp.Response) == 0 {
+		return "", false
+	}
+	var env struct {
+		Logs string `json:"logs"`
+	}
+	if json.Unmarshal([]byte(resp.Response[0]), &env) != nil {
+		return "", false
+	}
+	var doc struct {
+		EmptyReason          string `json:"empty_reason"`
+		EmptyIsAuthoritative bool   `json:"empty_is_authoritative"`
+	}
+	// Decode only the leading payload: notes may follow it as bracketed text.
+	if json.NewDecoder(strings.NewReader(env.Logs)).Decode(&doc) != nil {
+		return "", false
+	}
+	return doc.EmptyReason, doc.EmptyIsAuthoritative
+}
+
+// isFinalEmptyResult reports whether resp is an empty line read (not a failure, not a
+// count) the backend says is the answer. executeCanonicalPlan still hands a backend
+// diagnosis back to the planner first, within its budget; after that the result goes
+// out with authoritativeEmptyResultNote instead of a kubectl read.
+func isFinalEmptyResult(resp core.NBAgentResponse, provider services_server.ObservabilityProvider, canonicalQuery string) bool {
+	return resp.Status != core.ConversationStatusFailed && !requestsLogCount(provider, canonicalQuery) &&
+		fetchResponseIsEmpty(resp) && emptyResultVerdictFor(emptyResultFields(resp)) == emptyResultFinal
+}
+
+// authoritativeEmptyResultNote goes on an authoritative empty result in place of the
+// kubectl answer, so the model reports the empty result instead of reading the pod.
+const authoritativeEmptyResultNote = "No log lines matched this query in this window. " +
+	"The log source holds every workload's logs for this cluster, so kubectl was not read: " +
+	"report that no matching logs were found. If logs were expected, check the query's label names and values, " +
+	"the window, and whether the log collector is running on that pod's node."
 
 // fetchFailureKind is why the primary log fetch failed, to the extent it can be told
 // from the response. NBAgentResponse carries only the error text, so this reads that
@@ -2895,6 +2976,12 @@ func truncateFallbackReason(reason string) string {
 // expected JSON envelope (e.g. an error string) — never blocks the fallback
 // response on a marshal failure.
 func withFallbackNote(resp core.NBAgentResponse, note string) core.NBAgentResponse {
+	return withEnvelopeField(resp, "fallback_note", note)
+}
+
+// withEnvelopeField sets one string field on a fetch_logs response envelope,
+// best-effort: resp comes back unchanged when its body is not that JSON envelope.
+func withEnvelopeField(resp core.NBAgentResponse, key, value string) core.NBAgentResponse {
 	if len(resp.Response) == 0 {
 		return resp
 	}
@@ -2902,7 +2989,7 @@ func withFallbackNote(resp core.NBAgentResponse, note string) core.NBAgentRespon
 	if err := json.Unmarshal([]byte(resp.Response[0]), &envelope); err != nil {
 		return resp
 	}
-	envelope["fallback_note"] = note
+	envelope[key] = value
 	body, err := json.Marshal(envelope)
 	if err != nil {
 		return resp

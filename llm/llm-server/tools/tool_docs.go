@@ -269,6 +269,8 @@ func getConfluenceIntegrationConfig(accountId string) (map[string]string, error)
 		if name == "token" {
 			if dec, derr := common.Decrypt(value); derr == nil {
 				value = dec
+			} else {
+				common.MetricsDecryptFailed("integration_config_values")
 			}
 		}
 		if _, ok := allconfig[id]; !ok {

@@ -1,4 +1,4 @@
-import { axisTimeFormatter, fullTimeLabel, parseAxisTimestamps } from '../timeAxis';
+import { axisTimeFormatter, fullTimeLabel, hourlyTickLabel, parseAxisTimestamps } from '../timeAxis';
 import { convertNumberToTimestamp, convertNumberToTimestampPromFormat } from '@utils/common';
 
 const MINUTE = 60 * 1000;
@@ -108,5 +108,30 @@ describe('fullTimeLabel', () => {
   it('is empty for a missing instant', () => {
     expect(fullTimeLabel(undefined)).toBe('');
     expect(fullTimeLabel(null)).toBe('');
+  });
+});
+
+describe('hourlyTickLabel', () => {
+  const clock = (ts: number) => `${String(new Date(ts).getHours()).padStart(2, '0')}:${String(new Date(ts).getMinutes()).padStart(2, '0')}`;
+  // Points every 5 minutes from 22:00 UTC on 17 Nov; the whole hours are the ticks.
+  const start = Date.UTC(2026, 10, 17, 22);
+  const points = axis(start, 5 * MINUTE, 36);
+
+  it('ticks only the whole hours of the data, in the viewer zone', () => {
+    expect(hourlyTickLabel(points, 1)).toBeNull();
+    const hour = points[12];
+    expect(hourlyTickLabel(points, 12)).toMatch(new RegExp(`${clock(hour)}$`));
+  });
+
+  it('dates the first tick of each local day', () => {
+    const ticks = points.map((_t, i) => hourlyTickLabel(points, i)).filter((t): t is string => t !== null);
+    const dated = ticks.filter((t) => / /.test(t));
+    const days = new Set(points.filter((t) => t % HOUR === 0).map((t) => new Date(t).getDate()));
+    // Every local day the axis enters after its first point gets one dated tick.
+    expect(dated.length).toBe(days.size - (new Date(start - HOUR).getDate() === new Date(start).getDate() ? 1 : 0));
+  });
+
+  it('is null for a missing instant', () => {
+    expect(hourlyTickLabel([null, undefined], 0)).toBeNull();
   });
 });

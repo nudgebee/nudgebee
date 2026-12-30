@@ -191,6 +191,7 @@ func TestRejectedConfirmationContinuesResumedPlannerTurn(t *testing.T) {
 	assert.Equal(t, ToolStatusFailure, planner.steps[0].Status)
 	assert.Contains(t, planner.steps[0].Observation, "User rejected approval")
 	assert.Contains(t, planner.steps[0].Observation, "not executed")
+	assert.True(t, planner.steps[0].ApprovalDenied)
 }
 
 func TestRejectedWriteRetryRemainsToolFailure(t *testing.T) {
@@ -211,6 +212,7 @@ func TestRejectedWriteRetryRemainsToolFailure(t *testing.T) {
 	assert.Nil(t, finish)
 	assert.Equal(t, ToolStatusFailure, step.Status)
 	assert.Contains(t, step.Observation, "not executed")
+	assert.True(t, step.ApprovalDenied)
 }
 
 // A bare-string `commands` must still produce the full card, DESTRUCTIVE warning included.
@@ -307,6 +309,7 @@ func TestApprovalWithoutAPersonIsNotUsed(t *testing.T) {
 			require.NoError(t, err)
 			assert.Nil(t, finish)
 			assert.Equal(t, ToolStatusFailure, step.Status)
+			assert.False(t, step.ApprovalDenied, "an authorization refusal is not a user denial")
 			assert.Contains(t, step.Observation, "without a signed-in user")
 			assert.Contains(t, step.Observation, "not executed")
 		})

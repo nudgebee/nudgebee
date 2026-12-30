@@ -545,6 +545,15 @@ func (e *WorkflowExecutor) ExecuteWorkflowInternal(ctx workflow.Context, wf *mod
 
 	logger.Info("Starting workflow", "workflowId", wf.ID, "tenantID", wf.TenantID, "accountID", wf.AccountID, "isChild", isChildWorkflow)
 
+	// Which approval steps of this definition may answer from a mark (#44556),
+	// judged on the definition this run executes. Only the run sets these, and
+	// none for a run the AI assistant (or another run) started.
+	wf.ApprovalSkipTargets = nil
+	if runMayAnswerFromMarks(info.Memo, e.dataConverter) {
+		wf.ApprovalSkipTargets = approvalSkipTargets(wf)
+	}
+	wf.ApprovalSkipDemotions = nil
+
 	// Explicitly upsert critical system search attributes for visibility
 	var systemSearchAttrs []temporal.SearchAttributeUpdate
 	systemSearchAttrs = append(systemSearchAttrs, temporal.NewSearchAttributeKeyKeyword(model.SearchAttrTenantID).ValueSet(wf.TenantID))
@@ -778,6 +787,7 @@ func (e *WorkflowExecutor) ExecuteWorkflowInternal(ctx workflow.Context, wf *mod
 
 	if workflowError != nil {
 		logger.Info("Workflow execution failed because of error", "workflowId", wf.ID, "error", logsafe.ScrubSecretValues(workflowError.Error(), secretValues))
+		wf.ApprovalSkipDemotions = approvalSkipDemotions(wf, templateContext, workflowError)
 		if !isChildWorkflow {
 			updateFinalWorkflowStatusAndExecuteHooks(ctx, wf, lastExecTarget, inputs, logger, workflowError, secretValues, "")
 		} else if !wf.DryRun {
@@ -910,9 +920,14 @@ func (e *WorkflowExecutor) ExecuteWorkflowInternal(ctx workflow.Context, wf *mod
 				}
 			}
 		}
+		wf.ApprovalSkipDemotions = approvalSkipDemotions(wf, templateContext, nil)
 		updateFinalWorkflowStatusAndExecuteHooks(ctx, wf, lastExecTarget, inputs, logger, nil, secretValues, failedStepsStatusMessage(failedSteps))
 	} else if !wf.DryRun {
 		// As on the failure path: status on the callee's row, no hooks or tags.
+		// No approval-skip demotions here: a child run's id is "inline-…", so
+		// approvalSkipTargets gave it none and none of its approvals answered
+		// from a mark. (core.call-workflow's top-level fallback is not a child,
+		// and runMayAnswerFromMarks gives it none either.)
 		setLastExecutionStatus(ctx, wf, lastExecTarget, model.WorkflowExecutionStatusCompleted, failedStepsStatusMessage(failedSteps), logger)
 	}
 
@@ -1364,6 +1379,11 @@ func processTaskLoop(
 				// And only the run's own approval gate is marked as one.
 				if task.ID == model.ApprovalGateTaskID && wf.ApprovalGate != "" {
 					paramMap[tasks.ParamApprovalGate] = wf.ApprovalGate
+				}
+				// And only the run says an approval may answer from a mark.
+				delete(paramMap, tasks.ParamApprovalSkip)
+				if skip := approvalSkipParam(wf, task); skip != nil {
+					paramMap[tasks.ParamApprovalSkip] = skip
 				}
 				// Intentionally do NOT attach the full template Vars (tplCtx.Vars) to the
 				// activity input. Params are already rendered above via ProcessValue, and
@@ -2027,6 +2047,8 @@ func setInternalTaskParams(params map[string]any, wf *model.Workflow, eventID st
 	}
 	// Only the run's own approval gate is marked as one; a step sets it after this.
 	delete(params, tasks.ParamApprovalGate)
+	// Likewise the approval-skip target: the run sets it on the step after this.
+	delete(params, tasks.ParamApprovalSkip)
 	// Likewise the tier ceiling comes from the definition only.
 	delete(params, tasks.ParamMaxTier)
 	if wf.Definition.MaxTier > 0 {

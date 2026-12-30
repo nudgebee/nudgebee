@@ -181,6 +181,9 @@ func listClearedAlarmFirings(ctx providers.CloudProviderContext, client alarmHis
 			gone++
 			continue
 		}
+		if alarmMuted(alarm.ActionsEnabled) {
+			continue
+		}
 		event := metricAlarmEvent(ctx, alarm, cfg, account, region, mfCache)
 		setAlarmFiring(&event, aws.ToString(alarm.AlarmArn), f.start)
 		if listed[event.FiringFindingID()] {

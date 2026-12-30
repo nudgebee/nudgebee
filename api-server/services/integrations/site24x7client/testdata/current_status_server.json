@@ -1,0 +1,84 @@
+{
+ "code": 0,
+ "message": "success",
+ "data": {
+  "monitors_count": {
+   "total": 3,
+   "up": 1,
+   "suspended": 1,
+   "down": 1
+  },
+  "monitors": [
+   {
+    "monitor_id": "91234000000007007",
+    "name": "web-portal-01",
+    "monitor_type": "SERVER",
+    "status": 1,
+    "last_polled_time": "2026-11-22T23:30:11+0530",
+    "check_frequency": "5",
+    "unit": "%",
+    "attribute_key": "cpu_used",
+    "attributeName": "CPUUSEDPERCENT",
+    "attributes": [
+     {
+      "unit": "%",
+      "attribute_label": "global.servercpu",
+      "attribute_key": "cpu",
+      "attribute_value": 6.5
+     },
+     {
+      "unit": "%",
+      "attribute_label": "global.servermemory",
+      "attribute_key": "mem",
+      "attribute_value": 19.01
+     },
+     {
+      "unit": "%",
+      "attribute_label": "Disk",
+      "attribute_key": "disk",
+      "attribute_value": 13.51
+     }
+    ],
+    "server_type": "LINUX"
+   },
+   {
+    "monitor_id": "91234000000013002",
+    "name": "db-claims-01",
+    "monitor_type": "SERVER",
+    "status": 5,
+    "server_type": "LINUX"
+   },
+   {
+    "monitor_id": 91234000000099001,
+    "name": "batch-01",
+    "monitor_type": "SERVER",
+    "status": 0,
+    "last_polled_time": "2026-11-22T22:00:00+0530",
+    "attributes": [
+     {
+      "attribute_key": "cpu",
+      "attribute_value": ""
+     }
+    ]
+   },
+   {
+    "monitor_id": "91234000000099002",
+    "name": "down-01",
+    "monitor_type": "SERVER",
+    "status": 0,
+    "last_polled_time": "2026-11-23T01:25:10+0530",
+    "attributes": [
+     {
+      "attribute_key": "cpu",
+      "attribute_value": "-"
+     },
+     {
+      "attribute_key": "mem",
+      "attribute_value": "-"
+     }
+    ],
+    "down_reason": "Server shutdown has been initiated."
+   }
+  ]
+ }
+}

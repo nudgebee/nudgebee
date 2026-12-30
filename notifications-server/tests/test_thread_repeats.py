@@ -152,6 +152,12 @@ class _Result:
 class _Session:
     """Returns rows in stored order unless the query asks for newest first."""
 
+    new = dirty = deleted = ()
+    info = {}
+
+    def in_transaction(self):
+        return False
+
     def __init__(self, rows):
         self._rows = rows
 

@@ -38,7 +38,9 @@ describe('PendingAgentInstallBanner — Renew and copy command', () => {
 
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     expect(generateAgentToken).toHaveBeenCalledWith('acc-1');
-    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('bash installation.sh -a "key1:secret1"'));
+    expect(writeText).toHaveBeenCalledWith(
+      expect.stringContaining('bash installation.sh -a "key1:secret1" -R "oci://ghcr.io/nudgebee/charts/nudgebee-agent"')
+    );
     expect(toast.success).toHaveBeenCalled();
   });
 

@@ -36,7 +36,9 @@ func newMongoToolContext() core.NbToolContext {
 func withFakeRelay(t *testing.T, fake func(context.Context, relay.ActionExecuteBody) (map[string]any, error), fn func()) {
 	t.Helper()
 	orig := mongoRelayExecute
-	mongoRelayExecute = fake
+	mongoRelayExecute = func(ctx context.Context, _ relay.Scope, body relay.ActionExecuteBody) (map[string]any, error) {
+		return fake(ctx, body)
+	}
 	defer func() { mongoRelayExecute = orig }()
 	fn()
 }

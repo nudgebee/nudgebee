@@ -34,6 +34,23 @@ type secretEnvRef struct {
 	Source    string // "env" | "env_from"
 }
 
+// secretEnvPodFields and secretEnvReplicaSetFields are what
+// IdentifySecretEnvExposures reads. Keep them in step with it
+// (TestSecretEnvFieldsCoverWhatIsRead).
+var (
+	secretEnvPodFields = []string{
+		"metadata.ownerReferences",
+		"status.phase",
+		"spec.containers.name",
+		"spec.containers.env",
+		"spec.containers.envFrom",
+		"spec.initContainers.name",
+		"spec.initContainers.env",
+		"spec.initContainers.envFrom",
+	}
+	secretEnvReplicaSetFields = []string{"metadata.ownerReferences"}
+)
+
 // IdentifySecretEnvExposures walks every pod spec for Secrets consumed as
 // environment variables — `env[].valueFrom.secretKeyRef` and
 // `envFrom[].secretRef`, across containers and initContainers — and rolls the

@@ -258,6 +258,17 @@ const PLAN = {
 
 // The review runs in the background: starting it returns its state, done here unless a test polls.
 const reviewed = (plan) => ({ data: { status: 'done', plan }, errors: [] });
+// A review kept from earlier, with who ran it and the version of the document it was made from.
+const STORED = { reviewed_by: 'Asha Rao', reviewed_at: '2026-11-18T09:00:00Z', version: '3f9a1c' };
+const stored = (status, extra = {}) => ({ data: { status, plan: PLAN, ...STORED, ...extra }, errors: [] });
+
+const openPlanTab = async (user) => {
+  renderModal({ canEdit: true });
+  await user.click(await toggle(RUNBOOK.title));
+  const body = await screen.findByTestId('kb-document-detail-body');
+  await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+  return body;
+};
 
 describe('KBDocumentsModal automation plan', () => {
   it('reviews the page on request and shows coverage, who acts on each step and what is not in the catalog', async () => {
@@ -311,6 +322,158 @@ describe('KBDocumentsModal automation plan', () => {
     expect(coverage).toHaveTextContent('100% automatable');
     expect(coverage).toHaveTextContent('1 assistant reasoning');
     expect(body).toHaveTextContent('Agent tool · pass_through · read-only');
+  });
+
+  it('says what to connect for a step the account cannot run, and what each tool does', async () => {
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue(
+      reviewed({
+        ...PLAN,
+        steps: [
+          {
+            number: 1,
+            title: 'Check the checkout error rate',
+            excerpt: 'check the error rate in Datadog',
+            excerpt_found: true,
+            step_type: 'check',
+            capability: 'datadog_metrics_execute',
+            surface: 'agent_tool',
+            scope: 'pass_through',
+            effect: 'read',
+            operation: 'read',
+            missing_integration: 'Datadog',
+            bucket: 'no_integration',
+          },
+          {
+            number: 2,
+            title: 'Delete the stuck pod',
+            excerpt: 'kubectl delete pod checkout-7d9',
+            excerpt_found: true,
+            step_type: 'command',
+            capability: 'kubectl_execute',
+            surface: 'agent_tool',
+            scope: 'pass_through',
+            effect: 'write',
+            operation: 'delete',
+            bucket: 'needs_approval',
+          },
+        ],
+        coverage: { total: 2, needs_approval: 1, no_integration: 1, informational: 0, automatable_percent: 50 },
+      })
+    );
+    const user = userEvent.setup();
+    renderModal({ canEdit: true });
+    await user.click(await toggle(RUNBOOK.title));
+    const body = await screen.findByTestId('kb-document-detail-body');
+    await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+    await user.click(within(body).getByTestId('kb-document-plan-generate'));
+
+    const coverage = await within(body).findByTestId('kb-document-plan-coverage');
+    expect(coverage).toHaveTextContent('50% automatable');
+    expect(coverage).toHaveTextContent('1 no integration');
+    const datadog = within(body).getByText('Check the checkout error rate').closest('tr');
+    expect(datadog).toHaveTextContent('No integration: connect Datadog');
+    expect(within(datadog).getByTestId('kb-document-plan-operation')).toHaveTextContent('Read');
+    const pod = within(body).getByText('Delete the stuck pod').closest('tr');
+    expect(within(pod).getByTestId('kb-document-plan-operation')).toHaveTextContent('Delete');
+    // The operation replaces the model's own read/write caption.
+    expect(pod).not.toHaveTextContent('changes the system');
+  });
+
+  it('labels a rule the SOP sets as a rule, not as information only', async () => {
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue(
+      reviewed({
+        ...PLAN,
+        steps: [
+          {
+            number: 1,
+            title: 'Never restart checkout',
+            excerpt: 'Do not restart checkout',
+            excerpt_found: true,
+            step_type: 'prose',
+            constraint: true,
+            bucket: 'informational',
+          },
+          { number: 2, title: 'Background', excerpt: 'Checkout serves carts', excerpt_found: true, step_type: 'prose', bucket: 'informational' },
+        ],
+        coverage: { total: 2, informational: 2, automatable_percent: 0 },
+      })
+    );
+    const user = userEvent.setup();
+    renderModal({ canEdit: true });
+    await user.click(await toggle(RUNBOOK.title));
+    const body = await screen.findByTestId('kb-document-detail-body');
+    await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+    await user.click(within(body).getByTestId('kb-document-plan-generate'));
+    const rule = (await within(body).findByText('Never restart checkout')).closest('tr');
+    expect(within(rule).getByText('Rule')).toBeInTheDocument();
+    const background = within(body).getByText('Background').closest('tr');
+    expect(within(background).getByText('Info only')).toBeInTheDocument();
+  });
+
+  it('shows what each step should find, a step too vague to check with its rewrite, and the pages it points at', async () => {
+    apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue(
+      reviewed({
+        ...PLAN,
+        steps: [
+          {
+            number: 1,
+            title: 'Check the rollout',
+            excerpt: 'all pods Running',
+            excerpt_found: true,
+            step_type: 'check',
+            bucket: 'automatic',
+            expected: 'all pods Running',
+            expected_source: 'document',
+          },
+          {
+            number: 2,
+            title: 'Check the logs',
+            excerpt: 'check the logs',
+            excerpt_found: true,
+            step_type: 'check',
+            bucket: 'no_capability',
+            expected: 'no ERROR lines',
+            expected_source: 'suggested',
+            vague: true,
+            suggested_rewrite: 'Read the last 15 minutes of checkout logs and go on only if there are no ERROR lines.',
+          },
+          {
+            number: 3,
+            title: 'Roll back',
+            excerpt: 'see the Deployment runbook',
+            excerpt_found: true,
+            step_type: 'prose',
+            bucket: 'informational',
+            references: [
+              { text: 'Deployment runbook', status: 'missing' },
+              { text: 'Escalation policy', status: 'found', document_title: 'Escalation Policy' },
+              { text: 'Release notes', status: 'unchecked' },
+            ],
+          },
+        ],
+      })
+    );
+    const user = userEvent.setup();
+    renderModal({ canEdit: true });
+    await user.click(await toggle(RUNBOOK.title));
+    const body = await screen.findByTestId('kb-document-detail-body');
+    await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
+    await user.click(within(body).getByTestId('kb-document-plan-generate'));
+
+    const rollout = (await within(body).findByText('Check the rollout')).closest('tr');
+    expect(rollout).toHaveTextContent('Should find: all pods Running');
+    expect(rollout).not.toHaveTextContent('(suggested)');
+    const logs = within(body).getByText('Check the logs').closest('tr');
+    expect(logs).toHaveTextContent('Should find: no ERROR lines (suggested)');
+    expect(within(logs).getByTestId('kb-document-plan-vague')).toHaveTextContent(
+      'Too vagueSuggested: Read the last 15 minutes of checkout logs and go on only if there are no ERROR lines.'
+    );
+    const rollBack = within(body).getByText('Roll back').closest('tr');
+    expect(within(rollBack).getByTestId('kb-document-plan-reference-missing')).toHaveTextContent(
+      'Reference missing“Deployment runbook” is not in any knowledge base'
+    );
+    expect(rollBack).toHaveTextContent('Refers to “Escalation Policy”, in the knowledge base');
+    expect(rollBack).toHaveTextContent('Refers to “Release notes”; the knowledge bases could not be checked');
   });
 
   it('shows 0% rather than undefined% when the coverage has no percentage', async () => {
@@ -384,6 +547,21 @@ describe('KBDocumentsModal automation plan', () => {
       expect(apiKnowledgeBase.generateKBDocumentPlan).not.toHaveBeenCalled();
     });
 
+    it('keeps the stored plan in view while reviewing again, and shows a failure above it', async () => {
+      apiKnowledgeBase.getKBDocumentPlan.mockResolvedValueOnce(stored('done'));
+      apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: { status: 'running' }, errors: [] });
+      apiKnowledgeBase.getKBDocumentPlan.mockResolvedValueOnce(stored('failed', { error: 'kb: the model could not produce a plan' }));
+      const body = await openPlanTab(userEvent.setup({ advanceTimers: jest.advanceTimersByTime }));
+      await within(body).findByTestId('kb-document-plan-coverage');
+      await act(async () => within(body).getByTestId('kb-document-plan-generate').click());
+      expect(await within(body).findByTestId('kb-document-plan-running')).toBeInTheDocument();
+      expect(within(body).getByTestId('kb-document-plan-reviewed')).toHaveTextContent('version 3f9a1c');
+      await nextPoll();
+      expect(await within(body).findByText('kb: the model could not produce a plan')).toBeInTheDocument();
+      expect(within(body).getByTestId('kb-document-plan-coverage')).toHaveTextContent('33% automatable');
+      expect(within(body).getByTestId('kb-document-plan-reviewed')).toHaveTextContent('Reviewed by Asha Rao');
+    });
+
     it('shows why a review failed, and says so when a review is lost', async () => {
       apiKnowledgeBase.generateKBDocumentPlan.mockResolvedValue({ data: { status: 'running' }, errors: [] });
       // The first read is the plan tab opening, before any review.
@@ -420,6 +598,26 @@ describe('KBDocumentsModal automation plan', () => {
     expect(apiKnowledgeBase.generateKBDocumentPlan).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the stored plan with who reviewed it and which version when the plan tab opens, without a review', async () => {
+    apiKnowledgeBase.getKBDocumentPlan.mockResolvedValue(stored('done'));
+    const body = await openPlanTab(userEvent.setup());
+    expect(await within(body).findByTestId('kb-document-plan-coverage')).toHaveTextContent('33% automatable');
+    const line = within(body).getByTestId('kb-document-plan-reviewed');
+    expect(line).toHaveTextContent('Reviewed by Asha Rao');
+    expect(line).toHaveTextContent('18 Nov 2026');
+    expect(line).toHaveTextContent('version 3f9a1c');
+    expect(within(body).getByTestId('kb-document-plan-generate')).toHaveTextContent('Review again');
+    expect(apiKnowledgeBase.generateKBDocumentPlan).not.toHaveBeenCalled();
+  });
+
+  it('shows the stored plan when the last review of the document failed', async () => {
+    apiKnowledgeBase.getKBDocumentPlan.mockResolvedValue(stored('failed', { error: 'kb: the model could not produce a plan' }));
+    const body = await openPlanTab(userEvent.setup());
+    expect(await within(body).findByTestId('kb-document-plan-coverage')).toHaveTextContent('33% automatable');
+    expect(within(body).getByTestId('kb-document-plan-reviewed')).toHaveTextContent('version 3f9a1c');
+    expect(within(body).queryByText('kb: the model could not produce a plan')).not.toBeInTheDocument();
+  });
+
   it('does not let a read-only user start a review', async () => {
     const user = userEvent.setup();
     renderModal({ canEdit: false });
@@ -427,6 +625,31 @@ describe('KBDocumentsModal automation plan', () => {
     const body = await screen.findByTestId('kb-document-detail-body');
     await user.click(within(body).getByRole('tab', { name: /Automation plan/ }));
     expect(within(body).getByTestId('kb-document-plan-generate')).toBeDisabled();
+  });
+});
+
+describe('KBDocumentsModal opened on one document (the SOP list)', () => {
+  it("loads the listing as usual, then opens that document's plan", async () => {
+    apiKnowledgeBase.getKBDocumentPlan.mockResolvedValue(reviewed(PLAN));
+    renderModal({ focusDocument: { id: SECOND.id, title: SECOND.title, document_key: SECOND.document_key } });
+
+    const body = await screen.findByTestId('kb-document-detail-body');
+    expect(await within(body).findByTestId('kb-document-plan-coverage')).toBeInTheDocument();
+    expect(apiKnowledgeBase.getKBDocuments).toHaveBeenCalledWith('acct-1', 'kb-1');
+    expect(apiKnowledgeBase.getKBDocumentPlan).toHaveBeenCalledWith('acct-1', 'kb-1', SECOND.id);
+    expect(screen.getAllByTestId('kb-document-row')).toHaveLength(3);
+  });
+
+  it('puts a document past the first page at the top, with the mark the list read for it', async () => {
+    const later = { id: 'p9', title: 'Disk full runbook', url: 'https://wiki.example.com/p9', document_key: KEY(9), note_category: 'sop' };
+    renderModal({ focusDocument: later, canEdit: false });
+
+    await screen.findByTestId('kb-document-detail-body');
+    const rows = screen.getAllByTestId('kb-document-row');
+    expect(rows).toHaveLength(4);
+    expect(within(rows[0]).getByText(later.title)).toBeInTheDocument();
+    expect(within(rows[0]).getByText('SOP')).toBeInTheDocument();
+    expect(apiKnowledgeBase.getKBDocumentPlan).toHaveBeenCalledWith('acct-1', 'kb-1', 'p9');
   });
 });
 
@@ -495,6 +718,24 @@ describe('sopAutomationBrief', () => {
         { number: 3, title: 'Correlate', step_type: 'analysis', bucket: 'agent' },
         { number: 4, title: 'Escalate to the orders team', step_type: 'human_action', bucket: 'human', human_reason: 'Needs a ticket and Slack.' },
         { number: 5, title: 'Background', step_type: 'prose', bucket: 'informational' },
+        {
+          number: 6,
+          title: 'Never purge the DLQ',
+          excerpt: 'Do not purge orders-dlq',
+          excerpt_found: true,
+          step_type: 'prose',
+          bucket: 'informational',
+          constraint: true,
+        },
+        {
+          number: 7,
+          title: 'Never scale the consumers',
+          excerpt: 'Never scale the orders consumers',
+          excerpt_found: false,
+          step_type: 'prose',
+          bucket: 'informational',
+          constraint: true,
+        },
       ],
     });
     expect(brief).toContain('Build an automation from the reviewed SOP "Orders backlog". Drain the orders queue.');
@@ -507,6 +748,70 @@ describe('sopAutomationBrief', () => {
     expect(brief).toContain('3. Correlate: an AI step');
     expect(brief).toContain('4. Escalate to the orders team: a person must do this');
     expect(brief).not.toContain('Background');
+    expect(brief).toContain('The SOP sets these rules. Keep them: never add a step that breaks one.\n- Do not purge orders-dlq');
+    expect(brief).not.toContain('6.'); // a rule is not a step to build
+    // A rule whose quote isn't in the document may be the model's paraphrase, so it isn't passed on.
+    expect(brief).not.toContain('orders consumers');
+    expect(brief).not.toContain('Never scale');
     expect(brief).toContain('stop the run when an approval is rejected');
+  });
+  it('tells the builder a step needs an integration the account has not connected', () => {
+    const brief = sopAutomationBrief({
+      title: 'Checkout errors',
+      summary: '',
+      steps: [
+        {
+          number: 1,
+          title: 'Check the error rate',
+          step_type: 'check',
+          bucket: 'no_integration',
+          capability: 'datadog_metrics_execute',
+          surface: 'agent_tool',
+          missing_integration: 'Datadog',
+        },
+      ],
+    });
+    expect(brief).toContain(
+      '1. Check the error rate: using datadog_metrics_execute (agent tool). It needs Datadog, which this account has not connected, so notify a person to do it and continue when they confirm.'
+    );
+  });
+  it('passes what each step should find as its success condition, and the pages no knowledge base holds', () => {
+    const brief = sopAutomationBrief({
+      title: 'Checkout deploy',
+      summary: '',
+      steps: [
+        {
+          number: 1,
+          title: 'Check the rollout',
+          step_type: 'check',
+          bucket: 'automatic',
+          capability: 'kubectl_execute',
+          expected: 'all pods Running',
+          expected_source: 'document',
+        },
+        { number: 2, title: 'Check the error rate', step_type: 'check', bucket: 'no_capability', expected: 'under 1%', expected_source: 'suggested' },
+        { number: 3, title: 'Check the logs', step_type: 'check', bucket: 'no_capability', vague: true },
+        {
+          number: 4,
+          title: 'Roll back',
+          step_type: 'prose',
+          bucket: 'informational',
+          references: [
+            { text: 'Deployment runbook', status: 'missing' },
+            { text: 'Escalation policy', status: 'found', document_title: 'Escalation policy' },
+            { text: 'Release notes', status: 'unchecked' },
+          ],
+        },
+      ],
+    });
+    expect(brief).toContain('It only reads, so it can run without approval. Success condition: all pods Running.');
+    expect(brief).toContain('Success condition (suggested by the review, not in the SOP): under 1%.');
+    expect(brief).toContain('3. Check the logs: no platform capability does this yet');
+    expect(brief).toContain('The SOP does not say what this step should find, so ask me what counts as success.');
+    expect(brief).toContain('The SOP points to these pages, which are not in any knowledge base.');
+    expect(brief).toContain('- Deployment runbook');
+    // Only a page verified missing is passed on as missing.
+    expect(brief).not.toContain('Escalation policy');
+    expect(brief).not.toContain('Release notes');
   });
 });

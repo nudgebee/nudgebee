@@ -76,7 +76,7 @@ func doRefresh(b *bytes.Buffer) error {
 }
 
 func TestRecordReplay(t *testing.T) {
-	t.Parallel()
+	// Cannot run in parallel because it modifies global record flag
 	dir := t.TempDir()
 	file := dir + "/rr"
 

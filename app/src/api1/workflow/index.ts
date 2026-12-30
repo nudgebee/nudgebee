@@ -11,6 +11,8 @@ import type {
   WorkflowCompleteApprovalRequest,
   WorkflowValidateRequest,
   AccountExecutionListRequest,
+  ApprovalSkip,
+  ApprovalSkipCheck,
   ExecutionAggregateRequest,
 } from './types';
 
@@ -130,6 +132,16 @@ query GetWorkflowById($accountId:String!, $workflowId:String!) {
     ai_invocable
     ai_auto_approve
     description
+    approval_skips {
+      task_id
+      gated_task_id
+      answer
+      undo
+      clean_runs
+      allowed_by
+      allowed_by_name
+      allowed_at
+    }
   }
 }
 `;
@@ -363,6 +375,50 @@ mutation DeleteWorkflowVersion($accountId: String!, $workflowId: String!, $versi
   workflows_delete_version(request: {account_id: $accountId, id: $workflowId, version_number: $versionNumber}) {
     deleted
     version_number
+  }
+}
+`;
+
+const APPROVAL_SKIP_FIELDS = `
+      task_id
+      gated_task_id
+      answer
+      undo
+      clean_runs
+      allowed_by
+      allowed_by_name
+      allowed_at`;
+
+export const CHECK_APPROVAL_SKIP = `
+query CheckApprovalSkip($accountId: String!, $workflowId: String!, $taskId: String!) {
+  workflows_check_approval_skip(request: {account_id: $accountId, id: $workflowId, task_id: $taskId}) {
+    task_id
+    gated_task_id
+    answer
+    clean_runs
+    required_runs
+    eligible
+    reasons
+    skip {${APPROVAL_SKIP_FIELDS}
+    }
+    change {
+      step_id
+      kind
+      namespace
+      name
+      direction
+      change_by
+      change_to
+      limit
+      pull_request
+    }
+  }
+}
+`;
+
+export const UPDATE_APPROVAL_SKIP = `
+mutation UpdateApprovalSkip($accountId: String!, $workflowId: String!, $taskId: String!, $enabled: Boolean!, $undo: String) {
+  workflows_update_approval_skip(request: {account_id: $accountId, id: $workflowId, task_id: $taskId, enabled: $enabled, undo: $undo}) {${APPROVAL_SKIP_FIELDS}
   }
 }
 `;
@@ -1622,6 +1678,32 @@ const apiWorkflow = {
       };
     } catch (error) {
       console.error('Failed to update workflow version metadata:', error);
+      return { data: null, errors: [error] };
+    }
+  },
+  /** Whether an approval step may run without asking, counting its clean runs. Account admins only. */
+  async checkApprovalSkip(accountId: string, workflowId: string, taskId: string): Promise<{ data: ApprovalSkipCheck | null; errors?: any[] }> {
+    try {
+      const response = await queryGraphQL(CHECK_APPROVAL_SKIP, 'CheckApprovalSkip', { accountId, workflowId, taskId });
+      return { data: response?.data?.data?.workflows_check_approval_skip ?? null, errors: response?.data?.errors };
+    } catch (error) {
+      console.error('Failed to check approval skip:', error);
+      return { data: null, errors: [error] };
+    }
+  },
+  /** Mark an approval step to run without asking (enabled, with an undo note), or remove the mark. */
+  async updateApprovalSkip(
+    accountId: string,
+    workflowId: string,
+    taskId: string,
+    enabled: boolean,
+    undo = ''
+  ): Promise<{ data: ApprovalSkip | null; errors?: any[] }> {
+    try {
+      const response = await queryGraphQL(UPDATE_APPROVAL_SKIP, 'UpdateApprovalSkip', { accountId, workflowId, taskId, enabled, undo });
+      return { data: response?.data?.data?.workflows_update_approval_skip ?? null, errors: response?.data?.errors };
+    } catch (error) {
+      console.error('Failed to update approval skip:', error);
       return { data: null, errors: [error] };
     }
   },

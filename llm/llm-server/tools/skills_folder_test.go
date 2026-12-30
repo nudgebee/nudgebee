@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -35,7 +36,10 @@ func (w *skillFolderWorkspace) CallAPIOrLazyCreate(_ *security.RequestContext, _
 	return []byte(`{}`), nil
 }
 
-func (w *skillFolderWorkspace) ReadFile(_ *security.RequestContext, _, conversationId, path string) ([]byte, error) {
+func (w *skillFolderWorkspace) ReadFile(ctx *security.RequestContext, _, conversationId, path string) ([]byte, error) {
+	if ctx != nil {
+		path = workspace.ScopedPath(ctx.GetContext(), path)
+	}
 	if c, ok := w.files[path]; ok && conversationId == "conv-1" {
 		return []byte(c), nil
 	}
@@ -128,9 +132,13 @@ func TestLoadSkillsCopiesASkillFolderOnce(t *testing.T) {
 	}
 	folder.SkillName = "PromQL Helper"
 
+	// Without a synced folder, "<name>/" loads the skill named <name>.
+	db, mock := skillFetchingDB(t)
+	defer func() { _ = db.Close() }()
+	mock.ExpectQuery(`SELECT id, name, COALESCE`).WithArgs(ctx.AccountId, "", "unknown").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	resp = call("unknown/")
 	assert.Equal(t, core.NBToolResponseStatusError, resp.Status)
-	assert.Contains(t, resp.Data, `no skill synced from a repository is named "unknown"`)
+	assert.Contains(t, resp.Data, `no knowledge base or skill is named "unknown"`)
 
 	config.Config.LlmServerKnowledgeWorkspaceEnabled = false
 	resp = call("PromQL Helper/")
@@ -169,6 +177,9 @@ func TestShellCommandRunsCode(t *testing.T) {
 		"cat a 1<> b", "x=1", "ls &", "time ls", "[[ -f a ]] && ls", "f() { ls; }; f", "cat 'unterminated",
 		// sed only reads when it prints a line range with -n.
 		"sed -n '1,5p;e id' a.py", "sed -n '1w out' a.py", "sed -n 1,5p -i a.py", "sed -n 1p a.txt > skills/foo/scripts/run.py", "sed -n 1p a.txt >x.py", "sed -i 's/a/b/' a.py", "sed '1,5p' a.py",
+		// Package installs: nothing is installed at run time without approval (#42414).
+		"pip install requests", "pip3 install -r scripts/requirements.txt", "python3 -m pip install jinja2",
+		"uv pip install boto3", "npm install left-pad", "pnpm add x", "yarn add x", "npx some-tool",
 	} {
 		assert.True(t, ShellCommandRunsCode(c), c)
 	}
@@ -215,4 +226,60 @@ func TestShellConfirmationQuestionForSkillScripts(t *testing.T) {
 	} {
 		assert.Empty(t, ShellTool{}.ConfirmationQuestion(other), other)
 	}
+}
+
+func TestLoadSkillsCopiesASkillFolderInsideRunScope(t *testing.T) {
+	oldEnabled := config.Config.LlmServerKnowledgeWorkspaceEnabled
+	oldGet, oldWS, oldRecorded := getSkillFolderFn, newSkillWorkspace, skillScriptsRecordedFn
+	t.Cleanup(func() {
+		config.Config.LlmServerKnowledgeWorkspaceEnabled = oldEnabled
+		getSkillFolderFn, newSkillWorkspace, skillScriptsRecordedFn = oldGet, oldWS, oldRecorded
+	})
+	config.Config.LlmServerKnowledgeWorkspaceEnabled = true
+	folder := &knowledge.SkillFolder{
+		SkillID: "kb-1", SkillName: "PromQL Helper", SkillMD: "Use scripts/check.py.", ContentSHA: "v1",
+		Files: map[string]string{"scripts/check.py": "print(42)"},
+	}
+	getSkillFolderFn = func(_ *security.RequestContext, account, skill string) (*knowledge.SkillFolder, error) {
+		if account == "acct-1" && skill == "PromQL Helper" {
+			return folder, nil
+		}
+		return nil, nil
+	}
+	ws := &skillFolderWorkspace{files: map[string]string{}}
+	newSkillWorkspace = func() workspace.WorkspaceManager { return ws }
+	skillScriptsRecordedFn = func(_, _ string) bool { return true }
+
+	reqCtx := security.NewRequestContextForSuperAdmin()
+	reqCtx.SetContext(workspace.WithRunScope(reqCtx.GetContext(), "msg-run-1"))
+	ctx := core.NbToolContext{Ctx: reqCtx, AccountId: "acct-1", ConversationId: "conv-1", MessageId: "msg-run-1"}
+
+	resp, err := LoadSkillsTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": "PromQL Helper/"}})
+	require.NoError(t, err)
+	require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+	assert.Equal(t, map[string]string{
+		"runs/msg-run-1/skills/promql-helper/SKILL.md":         "Use scripts/check.py.",
+		"runs/msg-run-1/skills/promql-helper/scripts/check.py": "print(42)",
+		"runs/msg-run-1/skills/promql-helper/.skill-version":   "v1",
+	}, ws.files)
+
+	// Re-checking .skill-version must match the scoped path on the next call.
+	ws.saves = nil
+	resp, err = LoadSkillsTool{}.Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": "PromQL Helper/"}})
+	require.NoError(t, err)
+	assert.Contains(t, resp.Data, "Already up to date:")
+	assert.Empty(t, ws.saves)
+
+	// A separate run scope must not see msg-run-1's marker and must copy into
+	// its own runs/msg-run-2/ directory.
+	reqCtx2 := security.NewRequestContextForSuperAdmin()
+	reqCtx2.SetContext(workspace.WithRunScope(reqCtx2.GetContext(), "msg-run-2"))
+	ctx2 := core.NbToolContext{Ctx: reqCtx2, AccountId: "acct-1", ConversationId: "conv-1", MessageId: "msg-run-2"}
+	resp2, err := LoadSkillsTool{}.Call(ctx2, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": "PromQL Helper/"}})
+	require.NoError(t, err)
+	assert.Contains(t, resp2.Data, "Copied skill PromQL Helper")
+	assert.Equal(t, "Use scripts/check.py.", ws.files["runs/msg-run-2/skills/promql-helper/SKILL.md"])
+	assert.Equal(t, "print(42)", ws.files["runs/msg-run-2/skills/promql-helper/scripts/check.py"])
+	assert.Equal(t, "v1", ws.files["runs/msg-run-2/skills/promql-helper/.skill-version"])
+	assert.Len(t, ws.saves, 3)
 }

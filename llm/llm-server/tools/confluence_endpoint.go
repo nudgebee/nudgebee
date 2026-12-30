@@ -50,6 +50,25 @@ func confluenceAPIBase(host, mode string) string {
 	return base + "/wiki/rest/api"
 }
 
+// confluencePageRequest is the request that reads one page's rendered body: by ID, or by space and title when pageID is
+// empty, which answers with a results list. Atlassian is removing the v1 content endpoints from Cloud (HTTP 410), so
+// Cloud reads a page from v2. The v1 CQL search stays, and v2 cannot find a page by title and render it in one request.
+func confluencePageRequest(host, mode, pageID, space, title string) (string, map[string]string) {
+	v1 := confluenceAPIBase(host, mode)
+	switch {
+	case pageID != "" && confluenceIsCloud(mode):
+		return strings.TrimSuffix(v1, "/rest/api") + "/api/v2/pages/" + pageID, map[string]string{"body-format": "view"}
+	case pageID != "":
+		return v1 + "/content/" + pageID, map[string]string{"expand": "body.view"}
+	case confluenceIsCloud(mode):
+		quote := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+		cql := fmt.Sprintf(`type=page AND space="%s" AND title="%s"`, quote.Replace(space), quote.Replace(title))
+		return v1 + "/content/search", map[string]string{"cql": cql, "expand": "body.view", "limit": "1"}
+	default:
+		return v1 + "/content", map[string]string{"spaceKey": space, "title": title, "expand": "body.view", "limit": "1"}
+	}
+}
+
 // confluenceSiteBase is the browser-facing base URL. Only used as a fallback
 // when a Confluence response omits _links.base.
 func confluenceSiteBase(host, mode string) string {

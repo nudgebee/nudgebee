@@ -5,7 +5,7 @@ import k8sApi from '@api1/kubernetes';
 import TicketCreatePopupForm from '@components/tickets/TicketCreatePopupForm';
 import Currency from '@shared/format/Currency';
 import Text from '@shared/format/Text';
-import Datetime from '@shared/format/Datetime';
+import Datetime, { parseDateValue } from '@shared/format/Datetime';
 import PropTypes from 'prop-types';
 import Chart from '@ui/Chart';
 import { useRouter } from 'next/router';
@@ -52,8 +52,10 @@ const renderAccountGroupIcon = (provider) => <CloudProviderIcon cloud_provider={
 const KubernetesReplicaRightSizingDrilldown = (props) => {
   const loading = !props.data?.recommendation?.recommendation;
 
+  // The ML service writes allocated/recommended points as zone-less UTC ("2026-11-18 06:00:00"); new Date() read them
+  // as the viewer's own time.
   function formatTime(t) {
-    let d = new Date(t);
+    let d = parseDateValue(t);
     return timeFormatIn24Hours(d.getTime());
   }
 

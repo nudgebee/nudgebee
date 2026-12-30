@@ -1,0 +1,18 @@
+[
+  { "name": "openssl", "source_name": "openssl", "source_version": "3.0.2-0ubuntu1.18", "want": "openssl" },
+  { "name": "libssl3", "source_name": "openssl", "source_version": "3.0.2-0ubuntu1.18", "want": "openssl" },
+  { "name": "openssl-libs", "source_name": "openssl", "source_version": "3.0.7-27.el9", "want": "openssl" },
+  { "name": "kernel-core", "source_name": "kernel", "source_version": "5.14.0-503.14.1.el9_5", "want": "kernel" },
+  { "name": "kernel-tools", "source_name": "Kernel", "source_version": "5.14.0-503.14.1.el9_5", "want": "kernel" },
+  { "name": "linux-image-6.8.0-1015-aws", "source_name": "linux-signed-aws-6.8", "source_version": "6.8.0-1015.16", "want": "linux" },
+  { "name": "linux-modules-6.8.0-1015-aws", "source_name": "linux-aws-6.8", "source_version": "6.8.0-1015.16", "want": "linux" },
+  { "name": "linux-headers-generic", "source_name": "linux-meta", "source_version": "6.8.0-45.45", "want": "linux-meta" },
+  { "name": "linux-image-lowlatency", "source_name": "linux-lowlatency-hwe-6.8", "source_version": "6.8.0-45.45", "want": "linux" },
+  { "name": "linux-image-nvidia", "source_name": "linux-nvidia-6.8", "source_version": "6.8.0-1012.12", "want": "linux" },
+  { "name": "linux-image-kvm", "source_name": "linux-kvm", "source_version": "5.15.0-1063.68", "want": "linux" },
+  { "name": "linux-firmware", "source_name": "linux-firmware", "source_version": "20220329.git681281e4-0ubuntu3.36", "want": "linux-firmware" },
+  { "name": "linux-base", "source_name": "linux-base", "source_version": "4.5ubuntu9", "want": "linux-base" },
+  { "name": "openssh-client", "source_name": " openssh ", "source_version": "1:8.9p1-3ubuntu0.10", "want": "openssh" },
+  { "name": "nspr", "source_name": "nss", "source_version": "", "want": "nspr" },
+  { "name": "busybox", "source_name": "", "source_version": "", "want": "busybox" }
+]

@@ -57,10 +57,15 @@ func LoadCronTriggers() ([]CronTrigger, error) {
 // configured. These triggers are the only thing that uses this resolver, so the
 // override reaches every services-server cron without editing the YAML, and a
 // trigger added later is covered automatically.
+//
+// {{ML_SERVICE_URL}} exists because the ML server's Service name differs by
+// install (ml-k8s-server:9999 on our clusters, ml-server on Helm installs); a
+// hardcoded host fails DNS on every install that names it the other way.
 func resolveTemplateVars(s string) string {
 	replacements := map[string]string{
 		"{{SERVICE_API_SERVER_URL}}":     serviceCronEndpoint(),
 		"{{CLOUD_COLLECTOR_SERVER_URL}}": config.Config.CloudCollectorServerUrl,
+		"{{ML_SERVICE_URL}}":             mlServiceEndpoint(),
 	}
 	for placeholder, value := range replacements {
 		s = strings.ReplaceAll(s, placeholder, value)
@@ -78,6 +83,16 @@ func resolveEnvVar(envName string) string {
 	default:
 		return os.Getenv(envName)
 	}
+}
+
+// mlServiceEndpoint is the ML server's base URL, falling back to the default when
+// ML_SERVICE_URL is blank: an empty value would leave a relative webhook that
+// fails every run.
+func mlServiceEndpoint() string {
+	if u := strings.TrimRight(strings.TrimSpace(config.Config.MlServiceUrl), "/"); u != "" {
+		return u
+	}
+	return config.DefaultMlServiceUrl
 }
 
 // serviceCronEndpoint is where scheduled services-server crons are sent: the

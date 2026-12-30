@@ -68,7 +68,11 @@ export default function handler(req: NextApiRequest, res: NextApiResponse) {
     ts: clean(b.ts, 40),
     ip: clean(req.headers['x-forwarded-for'] ?? req.socket?.remoteAddress, 64),
   };
-  console.error(JSON.stringify(record));
+  if (record.status === 429) {
+    console.warn(JSON.stringify(record));
+  } else {
+    console.error(JSON.stringify(record));
+  }
 
   return res.status(204).end();
 }

@@ -31,6 +31,14 @@ type TemporalTaskContext struct {
 	// sourceWorkflowID is the saved automation a dry run was started from, if any.
 	sourceWorkflowID string
 	dryRun           bool
+	// trigger says what started a task run outside any automation run.
+	trigger string
+}
+
+// SetTrigger marks a context built for a task run outside any automation run,
+// such as security.TriggerTaskRunner.
+func (t *TemporalTaskContext) SetTrigger(trigger string) {
+	t.trigger = trigger
 }
 
 func (t *TemporalTaskContext) GetContext() context.Context {
@@ -94,11 +102,15 @@ func (t *TemporalTaskContext) GetStore() model.WorkflowStore {
 }
 
 func (t *TemporalTaskContext) GetNewRequestContext() *security.RequestContext {
-	return security.NewRequestContextForTenantAccountAdmin(t.GetTenantID(), t.GetUserID(), []string{t.GetAccountID()})
+	return security.NewRequestContextForTenantAccountAdmin(t.GetTenantID(), t.GetUserID(), []string{t.GetAccountID()}).
+		WithWorkflowRun(t.GetWorkflowID(), t.GetWorkflowRunID()).
+		WithTrigger(t.trigger)
 }
 
 func (t *TemporalTaskContext) GetNewRequestContextForAccount(accountId string) *security.RequestContext {
-	return security.NewRequestContextForTenantAccountAdmin(t.GetTenantID(), t.GetUserID(), []string{accountId})
+	return security.NewRequestContextForTenantAccountAdmin(t.GetTenantID(), t.GetUserID(), []string{accountId}).
+		WithWorkflowRun(t.GetWorkflowID(), t.GetWorkflowRunID()).
+		WithTrigger(t.trigger)
 }
 
 func (t *TemporalTaskContext) IsDryRun() bool {

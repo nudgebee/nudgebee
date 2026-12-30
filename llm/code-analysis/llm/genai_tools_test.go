@@ -848,3 +848,9 @@ func TestInvalidatedSuffixPct(t *testing.T) {
 		})
 	}
 }
+
+func TestGeminiClientConfigPinsV1beta(t *testing.T) {
+	if got := geminiClientConfig("k").HTTPOptions.APIVersion; got != "v1beta" {
+		t.Fatalf("APIVersion = %q, want v1beta", got)
+	}
+}

@@ -3,6 +3,7 @@ import { Box, Typography } from '@mui/material';
 import { Chip } from '@ui/Chip';
 import MarkDowns from '@shared/viewers/MarkDowns';
 import { ds } from '@utils/colors';
+import { formatClock } from '@shared/format/Datetime';
 import React from 'react';
 
 class DatadogError {
@@ -85,8 +86,9 @@ class DatadogError {
     addProp('Issue ID', attributes.custom?.issue?.id, true);
     addProp('Trace ID', attributes.trace_id, true);
     addProp('Span ID', attributes.span_id, true);
-    addProp('Start Time', attributes.start_timestamp ? new Date(attributes.start_timestamp).toUTCString() : null);
-    addProp('First Seen', attributes.custom?.issue?.first_seen ? new Date(attributes.custom.issue.first_seen).toUTCString() : null);
+    // In the reader's zone, as the rest of the page: "11:40 GMT+5:30, 18-Nov-2026".
+    addProp('Start Time', formatClock(attributes.start_timestamp) || null);
+    addProp('First Seen', formatClock(attributes.custom?.issue?.first_seen) || null);
 
     if (attributes.tags && attributes.tags.length > 0) {
       props.push({ key: 'Tags', value: attributes.tags, isTags: true });

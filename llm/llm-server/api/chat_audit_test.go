@@ -115,3 +115,24 @@ func TestChatAuditApplies(t *testing.T) {
 		assert.True(t, chatAuditApplies(audit.EventTypeChatToolConfirmationRespond, source), source)
 	}
 }
+
+// The audit of an approval keeps what the card's assessment told the approver, apart from the
+// command, with credentials masked like the command's.
+func TestFollowupAuditStateRecordsTheReviewShown(t *testing.T) {
+	const secret = "Qv7rTx2mWp9z"
+	info := &core.PendingFollowupInfo{
+		FollowupType:       "tool_confirmation",
+		IsToolConfirmation: true,
+		ToolName:           "kubectl_execute",
+		Command:            "kubectl scale deploy/checkout --replicas=5 -n shop",
+		Review:             &core.WriteCardReview{Impact: "checkout goes to 5 pods", Undo: "PGPASSWORD=" + secret + " psql -c 'select 1'", Reversible: core.ReviewReversibleYes},
+	}
+	state := followupAuditState(info, "yes")
+	assert.Equal(t, "checkout goes to 5 pods", state["shown_impact"])
+	assert.NotContains(t, state["shown_undo"], secret)
+	assert.Equal(t, core.ReviewReversibleYes, state["shown_reversible"])
+	assert.Equal(t, false, state["shown_prior_state_seen"])
+
+	_, recorded := followupAuditState(&core.PendingFollowupInfo{FollowupType: "tool_confirmation", IsToolConfirmation: true}, "yes")["shown_undo"]
+	assert.False(t, recorded, "no review, nothing recorded")
+}

@@ -16,6 +16,7 @@ jest.mock('@api1/ask-nudgebee', () => ({
   // existing mockGetConversation.mockResolvedValue API.
   createConversationFetcher: jest.fn(() => ({
     fetch: jest.fn((args) => fetcherDelegate(args)),
+    loadOlder: jest.fn((args) => mockLoadOlder(args)),
     reset: jest.fn(),
   })),
 }));
@@ -27,8 +28,8 @@ jest.mock('@api1/workflow', () => ({
   },
 }));
 
-jest.mock('@ui/Toast', () => ({
-  toast: { success: jest.fn(), error: jest.fn() },
+jest.mock('@shared/snackbarService', () => ({
+  snackbar: { success: jest.fn(), error: jest.fn() },
 }));
 
 jest.mock('src/utils/common', () => ({
@@ -53,11 +54,12 @@ jest.mock('@lib/auth', () => ({
 jest.mock('uuid', () => ({ v4: jest.fn(() => 'test-session-id') }));
 
 import apiAskNudgebee from '@api1/ask-nudgebee';
-import { toast as snackbar } from '@ui/Toast';
+import { snackbar } from '@shared/snackbarService';
 
 // The mock's createConversationFetcher closes over this delegate so tests can
 // drive the fetcher's responses by calling mockGetConversation.mockResolvedValue.
 const fetcherDelegate = (args) => apiAskNudgebee.getLlmConversation(args);
+const mockLoadOlder = jest.fn();
 
 const mockListModels = apiAskNudgebee.listModels;
 const mockGetConversation = apiAskNudgebee.getLlmConversation;
@@ -613,6 +615,69 @@ describe('useLLMInvestigationControl', () => {
 
       const pending = result.current.messages.filter((m) => m.isOptimistic && m.text === 'Pending question');
       expect(pending).toHaveLength(1);
+    });
+  });
+
+  // Older pages (#44652): the fetcher merges a page and returns the whole envelope again.
+  describe('earlier runs', () => {
+    const envelope = (messages, olderRunsBefore) => ({
+      data: {
+        data: {
+          llm_conversations: [{ id: 'conv-1', title: 'Alert', status: 'COMPLETED', llm_conversation_messages: messages }],
+          older_runs_omitted: Boolean(olderRunsBefore),
+          older_runs_before: olderRunsBefore,
+        },
+        errors: [],
+      },
+    });
+    const run = (id, message, createdAt, status = 'COMPLETED') => ({
+      id,
+      message,
+      created_at: createdAt,
+      status,
+      message_type: 'generation',
+      user: { display_name: 'Alice' },
+    });
+    const latest = run('m-new', 'Latest firing', '2026-11-17T10:00:00Z');
+    const questions = (result) => result.current.messages.filter((m) => m.type === 'question').map((m) => m.text);
+
+    it('offers earlier runs while the server has a cursor, and puts a page first in the thread', async () => {
+      mockGetConversation.mockResolvedValue(envelope([latest], 'c1'));
+      // The older run was left in progress. Reading a page leaves the conversation's status alone; a later
+      // poll reads every loaded run, as it does for the newest ones.
+      mockLoadOlder.mockResolvedValue(envelope([run('m-old', 'First firing', '2026-11-01T10:00:00Z', 'IN_PROGRESS'), latest], null));
+      const { result } = renderHook(() => useLLMInvestigationControl('acc-1'));
+      await act(async () => {
+        await result.current.fetchConversation('sess-1', null, 'direct', false);
+      });
+      expect(result.current.hasEarlierRuns).toBe(true);
+
+      act(() => {
+        result.current.setMessages((prev) => [...prev, { id: 'optimistic-1', text: 'Pending', type: 'question', isOptimistic: true }]);
+      });
+      await act(async () => {
+        await result.current.loadEarlierRuns();
+      });
+      expect(questions(result)).toEqual(['First firing', 'Latest firing', 'Pending']);
+      expect(result.current.hasEarlierRuns).toBe(false);
+      expect(result.current.isLoadingEarlierRuns).toBe(false);
+      expect(result.current.conversationStatus).toBe('COMPLETED');
+    });
+
+    it('says so when a page cannot be read, and keeps the button', async () => {
+      mockGetConversation.mockResolvedValue(envelope([latest], 'c1'));
+      mockLoadOlder.mockRejectedValue(new Error('boom'));
+      const { result } = renderHook(() => useLLMInvestigationControl('acc-1'));
+      await act(async () => {
+        await result.current.fetchConversation('sess-1', null, 'direct', false);
+      });
+      await act(async () => {
+        await result.current.loadEarlierRuns();
+      });
+      expect(snackbar.error).toHaveBeenCalledWith('Could not load earlier runs. Try again.');
+      expect(result.current.hasEarlierRuns).toBe(true);
+      expect(result.current.isLoadingEarlierRuns).toBe(false);
+      expect(questions(result)).toEqual(['Latest firing']);
     });
   });
 

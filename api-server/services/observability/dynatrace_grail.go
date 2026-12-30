@@ -23,8 +23,8 @@ type grailMetricMeta = integrations.GrailMetricMeta
 
 // executeDQLQuery runs an async Dynatrace Grail DQL query and returns the
 // full result (Records + Metadata).  Delegates to integrations.ExecuteDQLQuery.
-func executeDQLQuery(baseURL, bearerToken, query string) (*grailResult, error) {
-	return integrations.ExecuteDQLQuery(baseURL, bearerToken, query)
+func executeDQLQuery(cfg integrations.DynatraceConfig, query string) (*grailResult, error) {
+	return integrations.ExecuteDQLQuery(cfg, query)
 }
 
 // grailStr safely extracts a string value from a Grail DQL record map.

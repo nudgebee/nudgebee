@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"testing"
 
+	"nudgebee/llm/common"
 	"nudgebee/llm/security"
 	toolcore "nudgebee/llm/tools/core"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -248,4 +250,98 @@ func TestReadGrantMissingEdges(t *testing.T) {
 	assert.Equal(t, "", TargetReadGrantMissing(onlyA, prom, "acct-a", ""), "no target: the dispatch check covered it")
 	assert.Equal(t, "", TargetReadGrantMissing(onlyA, prom, "acct-a", "acct-a"))
 	assert.Equal(t, "metrics:Read", TargetReadGrantMissing(onlyA, prom, "acct-a", "acct-b"))
+}
+
+// githubTool is a GitHub CLI tool whose integrations are the tenant's GitHub
+// entries; it records the context it ran with.
+type githubTool struct {
+	capturingTool
+	ran bool
+}
+
+func (*githubTool) Name() string { return "github_execute" }
+func (*githubTool) ConfigSchema(*security.RequestContext) toolcore.ToolConfigSchema {
+	return toolcore.ToolConfigSchema{ConfigSource: toolcore.ToolConfigSourceTicket, ConfigType: "github"}
+}
+func (g *githubTool) Call(ctx toolcore.NbToolContext, req toolcore.NBToolCallRequest) (toolcore.NBToolResponse, error) {
+	g.ran = true
+	return g.capturingTool.Call(ctx, req)
+}
+
+// A bee given Read on one of the tenant's two GitHub integrations (G2) uses
+// that one: the chooser has a single entry to pick, the call runs on it, and
+// nothing it can be pushed to makes it use G1.
+func TestBeeUsesTheGrantedOfTwoGitHubIntegrations(t *testing.T) {
+	const account = "acct-gh-entries"
+	schema := (&githubTool{}).ConfigSchema(nil)
+	data, err := common.MarshalJson([]toolcore.ToolConfig{
+		{Id: "entry-g1", Name: "gh-one", Schema: schema},
+		{Id: "entry-g2", Name: "gh-two", Schema: schema},
+	})
+	require.NoError(t, err)
+	key := "list_tool_configs:" + account + ":github_execute"
+	require.NoError(t, common.CacheSet(toolcore.CacheNamespaceLlmToolConfig, key, data))
+	t.Cleanup(func() { _ = common.CacheDelete(toolcore.CacheNamespaceLlmToolConfig, key) })
+
+	withGrants := func(fields map[string]any) *security.RequestContext {
+		fields["TenantId"], fields["UserId"], fields["AccountIds"] = "t", "bee", []string{account}
+		raw, err := json.Marshal(fields)
+		require.NoError(t, err)
+		var sc security.SecurityContext
+		require.NoError(t, json.Unmarshal(raw, &sc))
+		return security.NewRequestContext(t.Context(), &sc, nil, nil, nil)
+	}
+	entryOnG2 := map[string]any{"ScopedIntegrationPermissions": map[string]any{"entry-g2": map[string]bool{"integrations.github:Read": true}}}
+	bee := security.WithGrantScopedRun(WithReadOnlyRun(withGrants(entryOnG2)))
+	request := func(queryConfig toolcore.NBQueryConfig) NBAgentRequest {
+		return NBAgentRequest{AccountId: account, UserId: "bee", ConversationId: "conversation", MessageId: "message", AgentId: uuid.NewString(), QueryConfig: queryConfig}
+	}
+	call := func(ctx *security.RequestContext, tool *githubTool, req NBAgentRequest) toolcore.NBToolResponse {
+		resp, err := callNbTool(ctx, req, "bee", tool, `{"command":"gh search code x --repo o/r"}`, nil, "", "tool-call-1", "", toolcore.ToolRequestTypeRead)
+		require.NoError(t, err)
+		return resp
+	}
+
+	// The chooser sees only G2, so it is the sole choice.
+	tool := &githubTool{}
+	e := plannerExecutor{ctx: bee, agent: &MockAgent{SupportedTools: []toolcore.NBTool{tool}}, agentRequest: request(toolcore.NBQueryConfig{Bee: "sql_dba"})}
+	steps, finish, err := e.followupForMultipleToolConfigs(tool, NBAgentPlannerToolAction{Tool: tool.Name(), ToolID: "c1"})
+	require.NoError(t, err)
+	require.Empty(t, steps)
+	require.Nil(t, finish)
+	assert.Equal(t, "gh-two", e.agentRequest.QueryConfig.ToolConfigs[tool.Name()])
+	assert.Equal(t, "sole_config", e.agentRequest.QueryConfig.ToolConfigMetadata[tool.Name()].(map[string]any)["strategy"])
+
+	// The call runs on G2.
+	resp := call(bee, tool, e.agentRequest)
+	assert.Equal(t, toolcore.NBToolResponseStatusSuccess, resp.Status, resp.Data)
+	assert.Equal(t, "entry-g2", tool.got.ToolConfig.Id)
+
+	// Pushed to G1, nothing runs: the bee may not use that entry.
+	tool = &githubTool{}
+	resp = call(bee, tool, request(toolcore.NBQueryConfig{Bee: "sql_dba", ToolConfigs: map[string]string{"github_execute": "gh-one"}}))
+	assert.Equal(t, toolcore.NBToolResponseStatusError, resp.Status)
+	assert.False(t, tool.ran)
+	assert.ErrorContains(t, security.CheckIntegrationUse(bee, account, "github", "entry-g1", false), "permission denied")
+
+	// The bee is not asked to choose, and a person sees both.
+	asked, err := FollowupRequestForMultipleToolConfigs(bee, request(toolcore.NBQueryConfig{Bee: "sql_dba"}), &MockAgent{SupportedTools: []toolcore.NBTool{tool}}, NBAgentPlannerToolAction{Tool: tool.Name(), ToolID: "c2"})
+	require.NoError(t, err)
+	assert.Empty(t, asked.Question)
+	asked, err = FollowupRequestForMultipleToolConfigs(withGrants(entryOnG2), request(toolcore.NBQueryConfig{}), &MockAgent{SupportedTools: []toolcore.NBTool{tool}}, NBAgentPlannerToolAction{Tool: tool.Name(), ToolID: "c3"})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"gh-one", "gh-two"}, asked.FollowupOptions, "people's choices are unchanged")
+
+	// A bee with no grant on either entry is told so, not to configure one.
+	noGrant := security.WithGrantScopedRun(WithReadOnlyRun(withGrants(map[string]any{})))
+	e = plannerExecutor{ctx: noGrant, agent: &MockAgent{SupportedTools: []toolcore.NBTool{tool}}, agentRequest: request(toolcore.NBQueryConfig{Bee: "sql_dba"})}
+	steps, _, err = e.followupForMultipleToolConfigs(tool, NBAgentPlannerToolAction{Tool: tool.Name(), ToolID: "c4"})
+	require.NoError(t, err)
+	require.Len(t, steps, 1)
+	assert.Contains(t, steps[0].Observation, "this bee has no grant for any github integration on account "+account)
+	assert.NotContains(t, steps[0].Observation, "configure")
+	tool = &githubTool{}
+	resp = call(noGrant, tool, request(toolcore.NBQueryConfig{Bee: "sql_dba"}))
+	assert.Contains(t, resp.Data, "this bee has no grant for any github integration")
+	assert.False(t, tool.ran)
 }

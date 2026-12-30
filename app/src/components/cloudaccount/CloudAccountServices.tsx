@@ -3,7 +3,7 @@ import { Box } from '@mui/material';
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/router';
 import dayjs from 'dayjs';
-import apiResources from '@api1/resources';
+import apiResources, { type IServiceRecommendationTotals } from '@api1/resources';
 import { useCurrencySymbol } from '@hooks/useCurrencySymbol';
 import { ListingLayout } from '@ui/ListingLayout';
 import FilterDropdown from '@ui/FilterDropdown';
@@ -42,8 +42,9 @@ interface IResourceGrouping {
   resource_service_name: string;
   count_resource?: number | null;
   sum_spend_amount?: number | null;
-  sum_recommendation_estimated_savings?: number | null;
-  count_recommendation?: number | null;
+  // No recommendation columns: this table's Recommendations and Estimated Savings
+  // come from recommendation_groupings_v2 instead (#39707), so the query no longer
+  // asks resource_groupings_v2 for them.
   // Add any other fields that 'item' might have and are used or passed to child components
 }
 
@@ -70,6 +71,17 @@ const CloudAccountServices = (props: {
 
   // Previous-period costs for trend calculation
   const [prevPeriodCosts, setPrevPeriodCosts] = useState<Record<string, number>>({});
+
+  // Recommendation count + savings per service, read from recommendation_groupings_v2 —
+  // the same view each service's Summary and the Optimize tabs use. The row's own
+  // count_recommendation / sum_recommendation_estimated_savings disagree with those
+  // screens (#39707); see apiResources.getServiceRecommendationGroupings for why.
+  const [serviceRecommendations, setServiceRecommendations] = useState<Record<string, IServiceRecommendationTotals>>({});
+  // Tracked separately from `loading` so the table waits for these totals on the
+  // loads that change them, and does not flash on a date-range change (which moves
+  // the cost columns only). Without it the Recommendations column renders '-' until
+  // the second query lands — the exact figure this screen is read for.
+  const [recommendationsLoading, setRecommendationsLoading] = useState(false);
 
   // Service name filter
   const [selectedServiceName, setSelectedServiceName] = useState<string | null>(null);
@@ -263,6 +275,35 @@ const CloudAccountServices = (props: {
     };
   }, [props?.accountId, selectedDateRange.startTime, selectedDateRange.endTime, selectedServiceName, selectedRegion, selectedTagKey]);
 
+  // Not keyed on the date range or the tag key: recommendations are not period-scoped,
+  // and recommendation_groupings_v2 carries no resource_tags column to scope them by.
+  useEffect(() => {
+    if (!props?.accountId) {
+      return;
+    }
+    let cancelled = false;
+    setRecommendationsLoading(true);
+
+    apiResources
+      .getServiceRecommendationGroupings(props.accountId, selectedRegion)
+      .then((totals) => {
+        if (!cancelled) {
+          setServiceRecommendations(totals);
+          setRecommendationsLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setServiceRecommendations({});
+          setRecommendationsLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [props?.accountId, selectedRegion]);
+
   useEffect(() => {
     if (!props?.accountId || !routerReady) {
       return;
@@ -288,40 +329,26 @@ const CloudAccountServices = (props: {
       filters.resource_tag_key = selectedTagKey;
     }
 
-    let sortField = 'sum_spend_amount';
-    if (sortObject.name === 'Estimated Savings') {
-      sortField = 'sum_recommendation_estimated_savings';
-    } else if (sortObject.name === 'Recommendations') {
-      sortField = 'count_recommendation';
-    }
-
+    // Every service in one page, not one table page at a time: two of the three
+    // sortable columns now come from a second query (serviceRecommendations above),
+    // so the sort and the slice have to happen here rather than in SQL. An account
+    // has tens of services — the same ceiling the filter-option queries above use.
     apiResources
       .getResourceGroupings(
-        rowsPerPage,
-        page * rowsPerPage,
+        1000,
+        0,
         filters,
         ['resource_service_name', 'account_id', 'tenant_id'],
-        [
-          'tenant_id',
-          'account_id',
-          'resource_service_name',
-          'count_resource',
-          'sum_spend_amount',
-          'sum_recommendation_estimated_savings',
-          'count_recommendation',
-        ],
-        {
-          name: sortField,
-          order: sortObject.order || 'desc',
-        }
+        ['tenant_id', 'account_id', 'resource_service_name', 'count_resource', 'sum_spend_amount']
       )
       .then((res: any) => {
         if (cancelled) {
           return;
         }
         setLoading(false);
-        setRawServices(res.data?.resource_groupings || []);
-        setServicesCount(res.data?.resource_groupings_aggregate?.aggregate?.count ?? 0);
+        const rows: IResourceGrouping[] = res.data?.resource_groupings || [];
+        setRawServices(rows);
+        setServicesCount(rows.length);
       })
       .catch(() => {
         if (cancelled) {
@@ -333,29 +360,44 @@ const CloudAccountServices = (props: {
     return () => {
       cancelled = true;
     };
-  }, [
-    props?.accountId,
-    page,
-    rowsPerPage,
-    selectedDateRange.startTime,
-    selectedDateRange.endTime,
-    selectedServiceName,
-    selectedRegion,
-    selectedTagKey,
-    sortObject,
-    routerReady,
-  ]);
+  }, [props?.accountId, selectedDateRange.startTime, selectedDateRange.endTime, selectedServiceName, selectedRegion, selectedTagKey, routerReady]);
 
   const services = useMemo<ICustomTableRow[][]>(() => {
-    return rawServices.map((item: IResourceGrouping) => {
+    // Nulls last whichever way the column is sorted, matching the `*_nulls_last`
+    // ordering the query used to ask for.
+    const sortValue = (item: IResourceGrouping): number | null => {
+      const totals = serviceRecommendations[item.resource_service_name];
+      if (sortObject.name === 'Recommendations') {
+        return totals?.count ?? null;
+      }
+      if (sortObject.name === 'Estimated Savings') {
+        return totals?.savings ?? null;
+      }
+      return item.sum_spend_amount ?? null;
+    };
+    const direction = sortObject.order === 'asc' ? 1 : -1;
+    const sorted = [...rawServices].sort((a, b) => {
+      const left = sortValue(a);
+      const right = sortValue(b);
+      if (left == null) {
+        return right == null ? 0 : 1;
+      }
+      if (right == null) {
+        return -1;
+      }
+      return (left - right) * direction;
+    });
+
+    return sorted.slice(page * rowsPerPage, (page + 1) * rowsPerPage).map((item: IResourceGrouping) => {
       const data: ICustomTableRow[] = [];
+      const recommendationTotals = serviceRecommendations[item.resource_service_name];
 
       data.push({
         component: <Text showAutoEllipsis value={item.resource_service_name} sx={{ marginRight: ds.space[1] }} />,
         drilldownQuery: { event: item },
       });
       data.push({ component: <Text value={item.count_resource ?? '-'} /> });
-      data.push({ component: <Text value={item.count_recommendation ?? '-'} /> });
+      data.push({ component: <Text value={recommendationTotals?.count ?? '-'} /> });
       // Raw numbers, not .toFixed(2): Currency prints '-' for 0, but the string
       // "0.00" slips past that check and renders as "<$1" (#41420).
       data.push({ component: <Currency prefix={currencySymbol} value={item.sum_spend_amount ?? '-'} /> });
@@ -372,7 +414,7 @@ const CloudAccountServices = (props: {
           ),
       });
 
-      data.push({ component: <Currency prefix='$' suffix='/mo' value={item.sum_recommendation_estimated_savings ?? '-'} /> });
+      data.push({ component: <Currency prefix='$' suffix='/mo' value={recommendationTotals?.savings ?? '-'} /> });
       data.push({
         component: (
           <Box display={'flex'} justifyContent={'flex-end'} alignItems={'center'}>
@@ -384,7 +426,7 @@ const CloudAccountServices = (props: {
       return data;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rawServices, prevPeriodCosts, currencySymbol]);
+  }, [rawServices, prevPeriodCosts, serviceRecommendations, currencySymbol, sortObject, page, rowsPerPage]);
 
   const handleDateRangeChange = (passedSelectedDateTime: any) => {
     setSelectedDateRange({
@@ -482,7 +524,7 @@ const CloudAccountServices = (props: {
             rowsPerPage={rowsPerPage}
             onPageChange={changePage}
             totalRows={servicesCount}
-            loading={loading}
+            loading={loading || recommendationsLoading}
             showExpandable={true}
             pageNumber={page + 1}
             tableHeadingCenter={props.tableHeadingCenter}

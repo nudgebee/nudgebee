@@ -3,6 +3,8 @@ package playbooks
 import (
 	"errors"
 	"fmt"
+
+	"k8s.io/apimachinery/pkg/fields"
 )
 
 // node_running_pods_enricher lists pods running on the node — used as
@@ -22,20 +24,12 @@ func (a *nodeRunningPodsAction) Execute(ctx PlaybookActionContext, rawParams map
 	if nodeName == "" {
 		return nil, errors.New("node_running_pods_enricher: node_name required")
 	}
-	data, _, err := getResourceViaRelay(ctx, map[string]any{
-		"resource_type":  "pods",
-		"group":          "",
-		"version":        "v1",
-		"namespace":      []string{},
-		"all_namespaces": true,
-		"name":           []string{},
-	})
+	data, _, err := getResourceViaRelay(ctx, nodeRunningPodsParams(nodeName))
 	if err != nil {
 		return nil, fmt.Errorf("node_running_pods_enricher: %w", err)
 	}
-	// Agent's get_resource doesn't honor field_selector — filter client-side
-	// on spec.node_name. Without the filter we'd render every pod in the
-	// cluster (~450 rows on the dev cluster).
+	// Agents that predate field_selector support return every pod in the
+	// cluster, so the node filter below stays.
 	arr, _ := data.([]any)
 	headers := []string{"Pod", "Namespace", "Phase", "Containers"}
 	rows := [][]any{}
@@ -71,4 +65,20 @@ func (a *nodeRunningPodsAction) Execute(ctx PlaybookActionContext, rawParams map
 		},
 		Insight: []PlaybookActionResponseInsight{},
 	}, nil
+}
+
+// nodeRunningPodsParams asks the agent for the pods on one node. The API
+// server applies the selector, so the reply holds that node's pods instead of
+// the whole cluster's (14.4 MB for 753 pods on the dev cluster, against
+// under 1 MB for one node).
+func nodeRunningPodsParams(nodeName string) map[string]any {
+	return map[string]any{
+		"resource_type":  "pods",
+		"group":          "",
+		"version":        "v1",
+		"namespace":      []string{},
+		"all_namespaces": true,
+		"name":           []string{},
+		"field_selector": fields.OneTermEqualSelector("spec.nodeName", nodeName).String(),
+	}
 }

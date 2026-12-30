@@ -65,6 +65,9 @@ type FollowupRequest struct {
 	// the UI; CrossAccount marks a target other than the conversation's own.
 	Target       *FollowupTarget `json:"target,omitempty"`
 	CrossAccount bool            `json:"crossAccount,omitempty"`
+	// Review is the assistant's assessment of a write, shown under a tool_confirmation's
+	// question (what it affects, how to undo it). Nil when there is none.
+	Review *WriteCardReview `json:"review,omitempty"`
 }
 
 // FollowupTarget is the cluster or account an approval's write lands on and
@@ -251,6 +254,14 @@ func FollowupRequestForMultipleToolConfigs(ctx *security.RequestContext, query N
 			continue
 		}
 		configs, err := toolcore.ListToolConfigs(ctx, query.AccountId, tool)
+		if err == nil {
+			// A bee's run is never offered an entry it may not use.
+			useAccount := query.AccountId
+			if target := query.QueryConfig.DelegatedTarget; target != nil && target.AccountID != "" {
+				useAccount = target.AccountID
+			}
+			configs, err = toolcore.UsableToolConfigs(ctx, useAccount, tool, configs)
+		}
 		if err != nil {
 			ctx.GetLogger().Error("followup: unable to list tool configs", "error", err, "tool", tool.Name())
 			return FollowupRequest{}, err
@@ -306,6 +317,8 @@ type PendingFollowupInfo struct {
 	ToolId             string
 	// Command is the operation the user is being asked to approve (tool-confirmation only), recorded so the audit shows what was accepted.
 	Command string
+	// Review is the assessment the approval card showed (tool-confirmation only), recorded so the audit shows what the approver read.
+	Review *WriteCardReview
 	// Query is the originating user question that raised the followup, recorded so an audit reader has the "why" behind the answer.
 	Query string
 }
@@ -365,6 +378,7 @@ func GetPendingFollowupInfo(agentId, accountId, conversationId string) (*Pending
 					command = command[idx+len("Command - "):]
 				}
 				info.Command = unwrapCommand(command)
+				info.Review = followupReq.Review
 			}
 		}
 	}
@@ -424,6 +438,9 @@ func followupMessageConfig(followupRequest FollowupRequest) map[string]any {
 		if followupRequest.CrossAccount {
 			cfg["crossAccount"] = true
 		}
+	}
+	if followupRequest.Review != nil {
+		cfg["review"] = followupRequest.Review
 	}
 	return cfg
 }

@@ -53,6 +53,15 @@ export const buildHeaderAuthValue = (format: HeaderAuthFormat, token: string): s
   return `Bearer ${token}`;
 };
 
+// A curl POST of a JSON body to a webhook URL with the token in the
+// Authorization header, for a sender the user writes (a script, a CI job).
+export const buildWebhookCurlExample = (url: string, token: string, body: string): string => {
+  return `curl -X POST '${url}' \\
+  -H 'Authorization: Bearer ${token}' \\
+  -H 'Content-Type: application/json' \\
+  -d '${body}'`;
+};
+
 // Alertmanager receiver that sends the token as `Authorization: Bearer` rather
 // than in the URL: Alertmanager logs the full webhook URL on every failed
 // delivery, but never http_config.authorization. A receiver alone receives

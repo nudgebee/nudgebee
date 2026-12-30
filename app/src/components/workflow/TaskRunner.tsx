@@ -11,7 +11,7 @@ import ListingLayout from '@ui/ListingLayout';
 import { Select } from '@ui/Select';
 import apiWorkflow from '@api1/workflow';
 import apiHome from '@api1/home';
-import { hasWriteAccess } from '@lib/auth';
+import { hasWriteAccess, hasGrantOnAccount } from '@lib/auth';
 import { parseHttpResponseBodyMessage } from 'src/utils/common';
 import { generateNodeCategories } from './constants/nodeCategories';
 import { renderCategoryOrTaskIcon } from './utils/taskIcon';
@@ -30,7 +30,13 @@ const matchesAnyAlias = (aliases: string[] | undefined, query: string): boolean 
 const TaskRunner: React.FC = () => {
   // Task definitions are tenant-wide, but running one targets a single account.
   // The Automations page no longer carries an account in the route, so the
-  // account is picked here — restricted to the ones the user can write to.
+  // account is picked here — restricted to the ones the user can run tasks on:
+  // the built-in account role, or a tenant-wide/account-bound workflows:Execute
+  // custom grant. ExecuteTask (runbook-server) authorizes on Execute only, not
+  // Write, so a Write-only grant doesn't belong here even though hasWriteAccess
+  // alone (the built-in-role-only check) also wrongly excluded a pure
+  // custom-role Execute holder, leaving them an empty picker even after the tab
+  // gate itself let them onto this page.
   const [accountId, setAccountId] = useState<string>('');
   const [accountOptions, setAccountOptions] = useState<Array<{ value: string; label: string }>>([]);
   const [taskDefinitions, setTaskDefinitions] = useState<TaskDefinition[]>([]);
@@ -45,8 +51,9 @@ const TaskRunner: React.FC = () => {
       .getCloudAccounts()
       .then((res: any) => {
         if (!Array.isArray(res)) return;
+        const canRunOn = (id: string): boolean => hasWriteAccess(id) || hasGrantOnAccount('workflows', 'Execute', id);
         const writable = res
-          .filter((a: any) => hasWriteAccess(a.id))
+          .filter((a: any) => canRunOn(a.id))
           .map((a: any) => ({ value: a.id, label: a.account_name || a.id, group: a.cloud_provider || 'Other' }));
         setAccountOptions(writable);
         // One writable account ⇒ no reason to make the user choose it.

@@ -264,7 +264,7 @@ func (t NudgebeeAgentHealthGetTool) Call(nbCtx core.NbToolContext, input core.NB
 		row["health_signal"] = map[string]any{
 			"kind":        nudgebeeHealthSignalKind(row["type"]),
 			"status":      nudgebeeHealthSignalStatus(row["type"], row["status"], synchronizationHealth),
-			"observed_at": nudgebeeHealthSignalObservedAt(row["type"], row["last_connected_at"], row["last_synced_at"]),
+			"observed_at": nudgebeeHealthSignalObservedAt(row["type"], row["last_connected_at"], row["last_synced_at"], connectionStatus["relayLastSeenAt"]),
 		}
 		featureHealth := nudgebeeFeatureHealthForModel(features, deploymentModel)
 		row["feature_health"] = featureHealth
@@ -359,7 +359,7 @@ func nudgebeeHealthSignalStatus(agentType, status any, synchronizationHealth map
 	return nudgebeeStatusVerdict(status)
 }
 
-func nudgebeeHealthSignalObservedAt(agentType, lastConnectedAt, lastSyncedAt any) any {
+func nudgebeeHealthSignalObservedAt(agentType, lastConnectedAt, lastSyncedAt, relayLastSeenAt any) any {
 	model := nudgebeeDeploymentModel(agentType)
 	if model == "agentless_cloud" {
 		return lastSyncedAt
@@ -367,7 +367,27 @@ func nudgebeeHealthSignalObservedAt(agentType, lastConnectedAt, lastSyncedAt any
 	if model == "unknown" {
 		return nil
 	}
+	// last_connected_at is when the relay session started and does not move while it
+	// stays up; the relay's heartbeat (relayLastSeenAt) is the later observation.
+	if nudgebeeLaterTime(relayLastSeenAt, lastConnectedAt) {
+		return relayLastSeenAt
+	}
 	return lastConnectedAt
+}
+
+// nudgebeeLaterTime reports whether a is an RFC 3339 time after b, or b is not one.
+func nudgebeeLaterTime(a, b any) bool {
+	as, ok := a.(string)
+	if !ok {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, as)
+	if err != nil {
+		return false
+	}
+	bs, _ := b.(string)
+	bt, err := time.Parse(time.RFC3339Nano, bs)
+	return err != nil || at.After(bt)
 }
 
 func nudgebeeStatusVerdict(value any) string {

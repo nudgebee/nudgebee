@@ -8,6 +8,7 @@ import { ds } from 'src/utils/colors';
 import CopyButton from '@shared/buttons/CopyButton';
 import { useBrandingConfig } from '@hooks/useTenantBranding';
 import { docsUrl } from '@lib/externalUrls';
+import { resolveInstallSources } from '@lib/agentInstallSources';
 import { ProgressLinear } from '@ui/ProgressLinear';
 import apiKubernetes1 from '@api1/kubernetes1';
 import { AGENT_CONNECTED } from '@components/integrations/pendingAgentInstall';
@@ -18,7 +19,9 @@ const AGENT_POLL_MS = 10000;
 const CONNECTED_AUTO_CLOSE_MS = 2500;
 
 const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, accountId }) => {
-  const { relayUrl, signingPublicKey } = useBrandingConfig();
+  const brandingConfig = useBrandingConfig();
+  const { relayUrl, signingPublicKey } = brandingConfig;
+  const { foragerScriptBase, foragerDownloadUrl, foragerImage, foragerChart, foragerChartImageRepository } = resolveInstallSources(brandingConfig);
   const [deployMethod, setDeployMethod] = useState('script');
   // 'checking' → 'waiting' → 'connected', or 'shared' when the account already
   // had a connected agent. The relay records one connection status per account
@@ -81,29 +84,29 @@ const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, acco
 
   const deployScript =
     deployMethod === 'script'
-      ? `curl -fsSL https://registry.nudgebee.com/downloads/forager/latest/install.sh | \\\n  sudo NB_ACCESS_KEY=${accessKey} \\\n  NB_ACCESS_SECRET=${accessSecret} \\\n  NB_RELAY_URL=${relayUrl} \\\n${
+      ? `curl -fsSL ${foragerScriptBase}/install.sh | \\\n  sudo NB_ACCESS_KEY=${accessKey} \\\n  NB_ACCESS_SECRET=${accessSecret} \\\n  NB_RELAY_URL=${relayUrl} \\\n${
           signingPublicKey ? `  NB_SIGNING_PUBLIC_KEY=${signingPublicKey} \\\n` : ''
-        }  bash`
+        }${foragerDownloadUrl ? `  NB_DOWNLOAD_URL=${foragerDownloadUrl} \\\n` : ''}  bash`
       : deployMethod === 'macos'
-      ? `curl -fsSL https://registry.nudgebee.com/downloads/forager/latest/install-macos.sh | \\\n  sudo NB_ACCESS_KEY='${accessKey}' \\\n  NB_ACCESS_SECRET='${accessSecret}' \\\n  NB_RELAY_URL='${relayUrl}' \\\n${
+      ? `curl -fsSL ${foragerScriptBase}/install-macos.sh | \\\n  sudo NB_ACCESS_KEY='${accessKey}' \\\n  NB_ACCESS_SECRET='${accessSecret}' \\\n  NB_RELAY_URL='${relayUrl}' \\\n${
           signingPublicKey ? `  NB_SIGNING_PUBLIC_KEY='${signingPublicKey}' \\\n` : ''
-        }  bash`
+        }${foragerDownloadUrl ? `  NB_DOWNLOAD_URL='${foragerDownloadUrl}' \\\n` : ''}  bash`
       : deployMethod === 'windows'
       ? `powershell -ExecutionPolicy Bypass -Command "& { $env:NB_ACCESS_KEY='${accessKey}'; $env:NB_ACCESS_SECRET='${accessSecret}'; $env:NB_RELAY_URL='${relayUrl}'${
           signingPublicKey ? `; $env:NB_SIGNING_PUBLIC_KEY='${signingPublicKey}'` : ''
-        }; iwr -useb https://registry.nudgebee.com/downloads/forager/latest/install.ps1 | iex }"`
+        }${foragerDownloadUrl ? `; $env:NB_DOWNLOAD_URL='${foragerDownloadUrl}'` : ''}; iwr -useb ${foragerScriptBase}/install.ps1 | iex }"`
       : deployMethod === 'docker'
       ? `docker run -d --name nudgebee-forager \\\n  -e NB_ACCESS_KEY=${accessKey} \\\n  -e NB_ACCESS_SECRET=${accessSecret} \\\n  -e NB_RELAY_URL=${relayUrl} \\\n${
           signingPublicKey ? `  -e NB_SIGNING_PUBLIC_KEY=${signingPublicKey} \\\n` : ''
-        }  -v forager-data:/data \\\n  --restart unless-stopped \\\n  registry.nudgebee.com/nudgebee-forager:latest`
+        }  -v forager-data:/data \\\n  --restart unless-stopped \\\n  ${foragerImage}`
       : deployMethod === 'compose'
-      ? `# docker-compose.yaml\nservices:\n  forager:\n    image: registry.nudgebee.com/nudgebee-forager:latest\n    restart: unless-stopped\n    environment:\n      - NB_ACCESS_KEY=${accessKey}\n      - NB_ACCESS_SECRET=${accessSecret}\n      - NB_RELAY_URL=${relayUrl}${
+      ? `# docker-compose.yaml\nservices:\n  forager:\n    image: ${foragerImage}\n    restart: unless-stopped\n    environment:\n      - NB_ACCESS_KEY=${accessKey}\n      - NB_ACCESS_SECRET=${accessSecret}\n      - NB_RELAY_URL=${relayUrl}${
           signingPublicKey ? `\n      - NB_SIGNING_PUBLIC_KEY=${signingPublicKey}` : ''
         }\n      - NB_DATA_DIR=/data\n    volumes:\n      - forager-data:/data\n\nvolumes:\n  forager-data:`
       : deployMethod === 'helm'
-      ? `helm install nudgebee-forager \\\n  oci://registry.nudgebee.com/nudgebee-forager-chart \\\n  --set forager.accessKey=${accessKey} \\\n  --set forager.accessSecret=${accessSecret} \\\n  --set forager.relayURL=${relayUrl}${
+      ? `helm install nudgebee-forager \\\n  ${foragerChart} \\\n  --set forager.accessKey=${accessKey} \\\n  --set forager.accessSecret=${accessSecret} \\\n  --set forager.relayURL=${relayUrl}${
           signingPublicKey ? ` \\\n  --set forager.signingPublicKey=${signingPublicKey}` : ''
-        }`
+        }${foragerChartImageRepository ? ` \\\n  --set image.repository=${foragerChartImageRepository}` : ''}`
       : '';
 
   const credentials = (
@@ -177,7 +180,7 @@ const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, acco
             >
               {deployMethod === 'script' && (
                 <>
-                  {'curl -fsSL https://registry.nudgebee.com/downloads/forager/latest/install.sh | \\\n'}
+                  {`curl -fsSL ${foragerScriptBase}/install.sh | \\\n`}
                   {'  sudo '}
                   <span style={{ color: 'var(--ds-blue-300)' }}>{'NB_ACCESS_KEY'}</span>
                   {'='}
@@ -199,12 +202,20 @@ const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, acco
                       {' \\\n'}
                     </>
                   )}
+                  {foragerDownloadUrl && (
+                    <>
+                      <span style={{ color: 'var(--ds-blue-300)' }}>{'  NB_DOWNLOAD_URL'}</span>
+                      {'='}
+                      <span style={{ color: 'var(--ds-red-400)' }}>{foragerDownloadUrl}</span>
+                      {' \\\n'}
+                    </>
+                  )}
                   {'  bash'}
                 </>
               )}
               {deployMethod === 'macos' && (
                 <>
-                  {'curl -fsSL https://registry.nudgebee.com/downloads/forager/latest/install-macos.sh | \\\n'}
+                  {`curl -fsSL ${foragerScriptBase}/install-macos.sh | \\\n`}
                   {'  sudo '}
                   <span style={{ color: 'var(--ds-blue-300)' }}>{'NB_ACCESS_KEY'}</span>
                   {"='"}
@@ -223,6 +234,14 @@ const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, acco
                       <span style={{ color: 'var(--ds-blue-300)' }}>{'  NB_SIGNING_PUBLIC_KEY'}</span>
                       {"='"}
                       <span style={{ color: 'var(--ds-red-400)' }}>{signingPublicKey}</span>
+                      {"' \\\n"}
+                    </>
+                  )}
+                  {foragerDownloadUrl && (
+                    <>
+                      <span style={{ color: 'var(--ds-blue-300)' }}>{'  NB_DOWNLOAD_URL'}</span>
+                      {"='"}
+                      <span style={{ color: 'var(--ds-red-400)' }}>{foragerDownloadUrl}</span>
                       {"' \\\n"}
                     </>
                   )}
@@ -254,8 +273,16 @@ const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, acco
                       {"';\n"}
                     </>
                   )}
+                  {foragerDownloadUrl && (
+                    <>
+                      <span style={{ color: 'var(--ds-blue-300)' }}>{'  $env:NB_DOWNLOAD_URL'}</span>
+                      {"='"}
+                      <span style={{ color: 'var(--ds-red-400)' }}>{foragerDownloadUrl}</span>
+                      {"';\n"}
+                    </>
+                  )}
                   {'  iwr -useb '}
-                  <span style={{ color: 'var(--ds-teal-400)' }}>{'https://registry.nudgebee.com/downloads/forager/latest/install.ps1'}</span>
+                  <span style={{ color: 'var(--ds-teal-400)' }}>{`${foragerScriptBase}/install.ps1`}</span>
                   {' | iex'}
                   <span style={{ color: 'var(--ds-red-400)' }}>{' }"'}</span>
                 </>
@@ -285,7 +312,7 @@ const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, acco
                   )}
                   {'  -v forager-data:/data \\\n'}
                   {'  --restart unless-stopped \\\n'}
-                  <span style={{ color: 'var(--ds-teal-400)' }}>{'  registry.nudgebee.com/nudgebee-forager:latest'}</span>
+                  <span style={{ color: 'var(--ds-teal-400)' }}>{`  ${foragerImage}`}</span>
                 </>
               )}
               {deployMethod === 'compose' && (
@@ -298,7 +325,7 @@ const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, acco
                   <span style={{ color: 'var(--ds-blue-400)' }}>{'forager'}</span>
                   {':\n'}
                   {'    image: '}
-                  <span style={{ color: 'var(--ds-teal-400)' }}>{'registry.nudgebee.com/nudgebee-forager:latest'}</span>
+                  <span style={{ color: 'var(--ds-teal-400)' }}>{foragerImage}</span>
                   {'\n'}
                   {'    restart: unless-stopped\n'}
                   {'    environment:\n'}
@@ -330,7 +357,7 @@ const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, acco
                 <>
                   {'helm install nudgebee-forager \\\n'}
                   {'  '}
-                  <span style={{ color: 'var(--ds-teal-400)' }}>{'oci://registry.nudgebee.com/nudgebee-forager-chart'}</span>
+                  <span style={{ color: 'var(--ds-teal-400)' }}>{foragerChart}</span>
                   {' \\\n'}
                   {'  --set '}
                   <span style={{ color: 'var(--ds-blue-300)' }}>{'forager.accessKey'}</span>
@@ -353,6 +380,15 @@ const VmAgentCredentialsDialog = ({ open, onClose, accessKey, accessSecret, acco
                       <span style={{ color: 'var(--ds-blue-300)' }}>{'forager.signingPublicKey'}</span>
                       {'='}
                       <span style={{ color: 'var(--ds-red-400)' }}>{signingPublicKey}</span>
+                    </>
+                  )}
+                  {foragerChartImageRepository && (
+                    <>
+                      {' \\\n'}
+                      {'  --set '}
+                      <span style={{ color: 'var(--ds-blue-300)' }}>{'image.repository'}</span>
+                      {'='}
+                      <span style={{ color: 'var(--ds-red-400)' }}>{foragerChartImageRepository}</span>
                     </>
                   )}
                 </>

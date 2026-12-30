@@ -1,5 +1,6 @@
 import apiTrace, { type TraceWhereClause } from '@api1/kubernetes/trace';
 import { formatDurationInTrace } from 'src/utils/common';
+import { parseDateValue } from '@shared/format/Datetime';
 import type { PanelQueryResult } from '@api1/dashboards';
 import {
   coerceFilterValue,
@@ -126,6 +127,16 @@ export function normaliseTraceTimestamp(value: unknown): string {
   const text = String(value);
   const iso = text.replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1');
   return Number.isNaN(new Date(iso.endsWith('Z') ? iso : iso + 'Z').getTime()) ? text : iso;
+}
+
+/**
+ * A trace timestamp as a Date. The store's zone-less text is UTC, as `Datetime` reads it; `new Date()` on it read
+ * those UTC digits as the viewer's own time, so a span's clock time was off by the viewer's UTC offset.
+ */
+export function parseTraceTimestamp(value: unknown): Date {
+  if (typeof value === 'number' || value instanceof Date) return parseDateValue(value);
+  const parsed = parseDateValue(normaliseTraceTimestamp(value));
+  return Number.isNaN(parsed.getTime()) ? new Date(String(value)) : parsed;
 }
 
 /**

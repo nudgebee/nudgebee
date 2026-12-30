@@ -98,29 +98,29 @@ var ScannerCatalog = map[string]Scanner{
 		Name: "trivy_cis_scan",
 		BuildSpec: func(_ ScanAccount, _ map[string]any) JobSpec {
 			// Mirrors robusta/playbooks/nudgebee_playbooks/trivy_cis_scan.py:75-83.
-			// Stdout (no -o flag) so get_k8s_job_logs picks up the JSON directly
-			// without the pod-file-copy dance Robusta did.
-			return JobSpec{
-				NamePrefix: "trivy-cis-scan",
-				Image:      TrivyImage(),
-				Args: []string{
-					"k8s",
-					"--no-progress",
-					"--compliance=k8s-cis-1.23",
-					"--report=all",
-					"--format=json",
-					"--disable-node-collector",
-					"--skip-java-db-update",
-					"--skip-check-update",
-					// No request to check.trivy.dev from the customer's cluster,
-					// and no version notice printed after the JSON report.
-					"--skip-version-check",
-					"--disable-telemetry",
-					"--timeout=3600s",
-				},
+			// The report goes to the pod log gzipped (wrapInReportEnvelope): a
+			// large cluster's raw report outgrows the kubelet's log rotation size.
+			return wrapInReportEnvelope(JobSpec{
+				NamePrefix:         "trivy-cis-scan",
+				Image:              TrivyImage(),
 				ServiceAccount:     "{{SCANNER_SA}}",
 				TimeoutHintSeconds: 600,
-			}
+			},
+				"trivy",
+				"k8s",
+				"--no-progress",
+				"--compliance=k8s-cis-1.23",
+				"--report=all",
+				"--format=json",
+				"--disable-node-collector",
+				"--skip-java-db-update",
+				"--skip-check-update",
+				// No request to check.trivy.dev from the customer's cluster,
+				// and no version notice printed after the JSON report.
+				"--skip-version-check",
+				"--disable-telemetry",
+				"--timeout=3600s",
+			)
 		},
 		Parse:          ParseTrivyCIS,
 		RuleName:       TrivyCISRuleName,
@@ -132,17 +132,16 @@ var ScannerCatalog = map[string]Scanner{
 			// Mirrors robusta/playbooks/nudgebee_playbooks/kube_bench.py: needs
 			// HostPID + the eleven hostPath volumes kube-bench reads from the
 			// node, all read-only. No Privileged required (Robusta ran without).
-			return JobSpec{
+			// Gzipped into the pod log like trivy_cis: see wrapInReportEnvelope.
+			return wrapInReportEnvelope(JobSpec{
 				NamePrefix:         "kube-bench-scan",
 				Image:              KubeBenchImage(),
-				Command:            []string{"kube-bench"},
-				Args:               []string{"--json"},
 				HostPID:            true,
 				ServiceAccount:     "{{SCANNER_SA}}",
 				Volumes:            kubeBenchVolumes(),
 				VolumeMounts:       kubeBenchVolumeMounts(),
 				TimeoutHintSeconds: 300,
-			}
+			}, "kube-bench", "--json")
 		},
 		Parse:          ParseKubeBench,
 		RuleName:       KubeBenchRuleName,
@@ -203,6 +202,48 @@ var ScannerCatalog = map[string]Scanner{
 // imageScanVolumePath is the shared emptyDir mount where the init container
 // stages the trivy binary so the main container (the target image) can run it.
 const imageScanVolumePath = "/var/trivy-operator"
+
+// imageScanJavaDBCopy stages the empty Java DB that our trivy image ships at
+// /opt/nudgebee/java-db into trivy's cache dir (/tmp/trivy-cache). Without a
+// Java DB, trivy exits 1 on any image containing a JAR/WAR/EAR file; with the
+// empty one it identifies each archive from the pom.properties inside it and
+// matches it against the vulnerability DB. Archives without pom.properties
+// (which trivy would look up by SHA-1 in the full DB) go unidentified.
+//
+// Best effort: a TRIVY_IMAGE pinned to a build without the DB (older than
+// trivy:0.76.1-nb3) still gets every other image scanned; images with Java
+// archives fail to scan, where before this change they were scanned with the
+// archives skipped.
+//
+// Copies the directory's contents, so a retried init container (the /tmp
+// emptyDir outlives it) overwrites the files instead of nesting a second
+// java-db directory inside the first.
+// imageScanDBDownload runs in the init container — the trivy image, whose CA
+// bundle is current — and leaves the vulnerability DB in the cache dir on the
+// shared /tmp, where the scan reads it with --skip-db-update. The repository and
+// TLS opt-out come from trivyDBEnv, so no configured value is spliced into the
+// shell script. A failed download fails the init container, and with it the
+// scan, as a missing DB did before.
+const imageScanDBDownload = "/usr/local/bin/trivy image --download-db-only --cache-dir /tmp/trivy-cache --quiet"
+
+// trivyDBEnv configures imageScanDBDownload through trivy's own environment
+// variables. The DB comes from our mirror (or an air-gapped install's copy of
+// it), never Trivy's public default, and the download makes no other request
+// (no version check or telemetry to check.trivy.dev).
+func trivyDBEnv() []map[string]any {
+	env := []map[string]any{
+		{"name": "TRIVY_DB_REPOSITORY", "value": TrivyDBRepository()},
+		{"name": "TRIVY_SKIP_VERSION_CHECK", "value": "true"},
+		{"name": "TRIVY_DISABLE_TELEMETRY", "value": "true"},
+	}
+	if TrivyDBRepositoryInsecure() {
+		env = append(env, map[string]any{"name": "TRIVY_INSECURE", "value": "true"})
+	}
+	return env
+}
+
+const imageScanJavaDBCopy = "{ mkdir -p /tmp/trivy-cache/java-db && cp -r /opt/nudgebee/java-db/. /tmp/trivy-cache/java-db/; } " +
+	"|| echo 'this trivy image has no Java DB; images with JAR files will fail to scan'"
 
 // buildImageScanSpec produces the filesystem-scan JobSpec used by the legacy
 // agent's image scanner. Instead of `trivy image <ref>` (which pulls the image
@@ -270,20 +311,29 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 			"--list-all-pkgs=false",
 			"--cache-dir", "/tmp/trivy-cache",
 			"--format", "json", "--quiet", "--skip-java-db-update",
+			// The vulnerability DB is downloaded by the init container (see
+			// imageScanDBDownload) and is never fetched from inside the target
+			// image: that would use the target image's CA bundle, which old and
+			// minimal images (busybox, scratch, years-old bases) lack or have out
+			// of date, failing every scan of them with an x509 error.
+			"--skip-db-update",
+			// No other outbound request either: by default trivy calls
+			// check.trivy.dev on every run (version check + anonymous
+			// telemetry) and may look up unidentified dependencies remotely.
+			// From a customer's cluster that leaks a request to a third party,
+			// and where egress is silently dropped (air-gapped installs) it
+			// waits out a timeout on every scan.
+			"--skip-version-check", "--disable-telemetry", "--offline-scan",
 			"--skip-dirs", imageScanVolumePath,
 			"--skip-dirs", "/tmp",
 			"--skip-dirs", "/proc",
 			"--skip-dirs", "/sys",
 			"--skip-dirs", "/dev",
 			"--skip-dirs", "/run",
-			// `rootfs` (unlike `fs`) analyses JAR/WAR/EAR files and then needs the
-			// Java DB, but the Job starts with an empty cache and passes
-			// --skip-java-db-update, so trivy exits 1 on any image containing a
-			// JAR ("Unable to initialize the Java DB"). `fs` never read these
-			// files, so skipping them keeps the previous coverage.
-			"--skip-files", "**/*.jar",
-			"--skip-files", "**/*.war",
-			"--skip-files", "**/*.ear",
+			// JAR/WAR/EAR files are scanned: `rootfs` analyses them against the
+			// Java DB, and the init container stages the empty one shipped in the
+			// trivy image (see imageScanJavaDBCopy). --skip-java-db-update keeps
+			// trivy from downloading the ~1 GB upstream DB.
 			"/",
 		},
 		// Root so trivy can read every file in the scanned rootfs. Pointer literal
@@ -295,9 +345,11 @@ func buildImageScanSpec(account ScanAccount, _ map[string]any) JobSpec {
 				"name":            "trivy-get-binary",
 				"image":           TrivyImage(),
 				"imagePullPolicy": "IfNotPresent",
-				"command":         []string{"cp", "-v", "/usr/local/bin/trivy", imageScanVolumePath + "/trivy"},
+				"command":         []string{"sh", "-c", "cp -v /usr/local/bin/trivy " + imageScanVolumePath + "/trivy && " + imageScanDBDownload + " && { " + imageScanJavaDBCopy + "; }"},
+				"env":             trivyDBEnv(),
 				"volumeMounts": []map[string]any{
 					{"name": "scan-volume", "mountPath": imageScanVolumePath},
+					{"name": "tmp-volume", "mountPath": "/tmp"},
 				},
 			},
 		},

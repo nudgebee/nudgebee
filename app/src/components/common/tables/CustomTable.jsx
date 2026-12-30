@@ -8,7 +8,7 @@
  *   - `upperHeaders` (multi-row grouped column headers)
  *   - `expandable: { tabs, component }` (expandable rows with tabs inside)
  *   - `rowComponent` (caller-supplied custom row component)
- *   - `stickyColumnIndex` / `stickyFirstColumn` (sticky columns vs. only header)
+ *   - `stickyColumnIndex` / `stickyFirstColumn` / `stickyLastColumn` (sticky columns vs. only header)
  *   - `resizableColumns` (drag-resize)
  *   - `renderVertical` (pivot mode)
  *   - Built-in pagination + tabs + show-all link + custom empty-state strings
@@ -157,11 +157,13 @@ const buildCellAligns = (filteredHeaders, tableHeadingCenter, showUpdatedTable, 
   });
 
 // Builds the resize-enabled Table sx: fixed layout, horizontal overflow, and sticky
-// first/last columns (first-column sticky is opt-in via stickyFirstColumn).
+// first/last columns (first-column sticky is opt-in via stickyFirstColumn; last-column
+// sticky is opt-out via stickyLastColumn, for tables whose last column is data rather
+// than row actions — pinned, it covers the columns that scroll under it).
 // Exported for direct unit testing — jsdom's CSS engine can't reliably assert
 // `:has()`-matched cascade results via getComputedStyle, so tests check the
 // generated sx object's shape instead of rendered styles.
-export const buildResizeTableSx = ({ totalTableWidth, isResizing, stickyFirstColumn }) => ({
+export const buildResizeTableSx = ({ totalTableWidth, isResizing, stickyFirstColumn, stickyLastColumn = true }) => ({
   width: '100%',
   minWidth: totalTableWidth || '100%',
   tableLayout: 'fixed',
@@ -201,25 +203,27 @@ export const buildResizeTableSx = ({ totalTableWidth, isResizing, stickyFirstCol
       zIndex: 10,
     },
   }),
-  'thead tr th:last-of-type': {
-    position: 'sticky',
-    right: 0,
-    zIndex: 3,
-    // Match the header fill so the sticky last column doesn't expose a white
-    // strip while other columns scroll underneath.
-    background: `color-mix(in srgb, ${ds.teal[50]} 50%, var(--ds-background-100))`,
-  },
-  'tbody tr td:last-of-type': {
-    position: 'sticky',
-    right: 0,
-    zIndex: 1,
-    background: 'var(--ds-background-100)',
-  },
-  // See the stickyFirstColumn comment above — same fix for the last column,
-  // which is where ThreeDotsMenu/Action cells usually live.
-  'tbody tr:has(.MuiModal-root:not(.MuiModal-hidden)) td:last-of-type': {
-    zIndex: 10,
-  },
+  ...(stickyLastColumn && {
+    'thead tr th:last-of-type': {
+      position: 'sticky',
+      right: 0,
+      zIndex: 3,
+      // Match the header fill so the sticky last column doesn't expose a white
+      // strip while other columns scroll underneath.
+      background: ds.blue[100],
+    },
+    'tbody tr td:last-of-type': {
+      position: 'sticky',
+      right: 0,
+      zIndex: 1,
+      background: 'var(--ds-background-100)',
+    },
+    // See the stickyFirstColumn comment above — same fix for the last column,
+    // which is where ThreeDotsMenu/Action cells usually live.
+    'tbody tr:has(.MuiModal-root:not(.MuiModal-hidden)) td:last-of-type': {
+      zIndex: 10,
+    },
+  }),
 });
 
 // Builds the legacy (non-resize) Table sx: per-expandable sticky last column plus
@@ -582,6 +586,7 @@ const CustomTable = ({
   hideHeader = false,
   resizableColumns = false,
   stickyFirstColumn = false,
+  stickyLastColumn = true,
   stickyHeader = false,
   resetPage = '',
   expandAllInitially = false,
@@ -1095,7 +1100,7 @@ const CustomTable = ({
         <Table
           sx={{
             ...(resizeEnabled
-              ? buildResizeTableSx({ totalTableWidth, isResizing, stickyFirstColumn })
+              ? buildResizeTableSx({ totalTableWidth, isResizing, stickyFirstColumn, stickyLastColumn })
               : buildLegacyTableSx({ showExpandable, stickyColumnIndex })),
             // Redesigned Table: cells top-aligned so two-line content anchors to
             // the row top. Font and padding stay responsive below 1350px.
@@ -1211,7 +1216,7 @@ const CustomTable = ({
                   fontFamily: 'var(--ds-font-display)',
                   lineHeight: '17px',
                   color: ds.gray[700],
-                  background: ds.teal[50],
+                  background: ds.blue[100],
                   // Suppress MUI's default TableCell bottom border — the
                   // outline is painted via box-shadow below so it can follow
                   // the rounded corners (borders on td/th with
@@ -1462,6 +1467,7 @@ CustomTable.propTypes = {
   hideHeader: PropTypes.bool,
   resizableColumns: PropTypes.bool,
   stickyFirstColumn: PropTypes.bool,
+  stickyLastColumn: PropTypes.bool,
   stickyHeader: PropTypes.bool,
   linkToShowAll: PropTypes.string,
   resetPage: PropTypes.string,

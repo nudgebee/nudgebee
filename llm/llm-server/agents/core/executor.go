@@ -18,6 +18,7 @@ import (
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/knowledge"
+	"nudgebee/llm/llms/classify"
 	"nudgebee/llm/llms/googleai"
 	llmruntime "nudgebee/llm/llms/runtime"
 	nbprompts "nudgebee/llm/prompts"
@@ -355,6 +356,61 @@ func applyTaskTypeAttribution(ctx *security.RequestContext, request NBAgentReque
 	)
 }
 
+// chatTurnTypeTask asks a model what IsInvestigationRequestTask decides with keywords.
+// Its answer is only logged next to the rules' label, never used (#44078).
+var chatTurnTypeTask = classify.ClassificationTask{
+	Name: "chat_turn_type",
+	Instructions: "A user typed this message to an SRE assistant. Decide whether the user wants a problem investigated: " +
+		"finding out why something is broken, failing, slow, unhealthy or behaving unexpectedly, or checking whether something is wrong. " +
+		"Anything else is a plain request: fetching data or logs, counting, explaining a concept, looking up a document or runbook, " +
+		"running or changing something, or small talk.",
+	Options: []classify.ClassificationOption{
+		{Label: llmruntime.TaskTypeInvestigation, Description: "The user wants a problem diagnosed or a root cause found, or wants to know whether something is wrong."},
+		{Label: llmruntime.TaskTypeQuery, Description: "The user wants data fetched, a concept or document explained, an action performed, or a chat reply."},
+	},
+}
+
+// Swappable so tests can run the comparison synchronously and stub the classifier.
+var (
+	runTaskTypeCompare = func(f func()) { go f() }
+	classifyTurnType   = classify.Classify
+)
+
+// compareTaskType, when LLM_DECISION_MODE_CHAT_TURN_TYPE=on, classifies a first-run top-level user
+// chat turn in the background and logs it next to the rules' taskType. Log-only: "on" decides nothing here.
+func compareTaskType(ctx *security.RequestContext, request NBAgentRequest, taskType string) {
+	mode := strings.ToLower(strings.TrimSpace(config.Config.GetString("llm_decision_mode_chat_turn_type", "")))
+	if taskType == "" || request.TopLevelResume || mode != "on" ||
+		(request.ConversationSource != ConversationSourceUserInvestigation && request.ConversationSource != ConversationSourceUserInvestigationCLI) {
+		return
+	}
+	query := request.OriginalQuery
+	if query == "" {
+		query = request.Query
+	}
+	call := classify.ClassificationCall{UserId: request.UserId, AccountId: request.AccountId,
+		ConversationId: request.ConversationId, MessageId: request.MessageId, AgentId: request.AgentId}
+	bg := llmruntime.DetachedRequestContext(ctx)
+	runTaskTypeCompare(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				bg.GetLogger().Error("agentexecutor: chat turn type comparison panicked", "panic", r)
+			}
+		}()
+		d, err := classifyTurnType(bg, call, chatTurnTypeTask, query)
+		attrs := []any{"rules_label", taskType, "classify_label", d.Label(), "valid", d.Valid, "agree", d.Valid && d.Label() == taskType,
+			"backend", d.Backend, "fell_back", d.FellBack, "decision_answer", d.DecisionAnswer, "latency_ms", d.Latency.Milliseconds(),
+			"conversation_id", request.ConversationId, "message_id", request.MessageId}
+		if d.Confidence != nil {
+			attrs = append(attrs, "confidence", *d.Confidence)
+		}
+		if err != nil {
+			attrs = append(attrs, "error", err.Error())
+		}
+		bg.GetLogger().Info("chat_turn_type_compare", attrs...)
+	})
+}
+
 // orchestratorSkillScopeName returns the canonical orchestrator name whose KB
 // mappings a mode-variant handle should ALSO resolve, or "" for a non-variant name.
 // Orchestrators are registered under one canonical name (<cloud>_orchestrator) and
@@ -437,6 +493,9 @@ func executeAgent(ctx *security.RequestContext, agent NBAgent, request NBAgentRe
 	// writer can persist task_type for post-run tier/quality segmentation. Flag-free
 	// and side-effect-free — attribution only, does not change model or prompt.
 	ctx = applyTaskTypeAttribution(ctx, request)
+
+	// Log-only comparison of the keyword turn type with classify.Classify (#44078); off by default.
+	compareTaskType(ctx, request, llmruntime.TaskTypeFromContext(ctx))
 
 	// An agent bound to an extension runs only in that extension's runs; the
 	// run's policy then sets up (or refuses) the run.

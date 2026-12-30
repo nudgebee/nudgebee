@@ -182,6 +182,9 @@
     "recommendation_set_dismissal": [
       "recommendations"
     ],
+    "record_verdict": [
+      "events"
+    ],
     "remediation_execute": [
       "k8s"
     ],

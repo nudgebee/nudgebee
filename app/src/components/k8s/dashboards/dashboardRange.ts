@@ -10,6 +10,8 @@ export interface DashboardRange {
   endDate: number;
   /** Set when a shortcut was picked: a rolling window's length, or a calendar window's start-to-click distance. */
   shortcutClickTime: number;
+  /** Set when the range is the dashboard's saved one ("now-30d"): it rolls with the clock like a "Last N" shortcut. */
+  saved?: boolean;
 }
 
 /**
@@ -24,7 +26,7 @@ export interface DashboardRange {
 export function refreshedRange(range: DashboardRange, now: number): DashboardRange {
   const { startDate, endDate, shortcutClickTime } = range;
   if (!(shortcutClickTime > 0)) return range;
-  if (isRollingShortcut(shortcutClickTime)) return { ...range, startDate: now - shortcutClickTime, endDate: now };
+  if (range.saved || isRollingShortcut(shortcutClickTime)) return { ...range, startDate: now - shortcutClickTime, endDate: now };
   // A calendar window that ran to the instant it was picked is open-ended; one that ended before it is closed.
   if (endDate >= startDate + shortcutClickTime) return { ...range, endDate: now };
   return range;
@@ -56,4 +58,21 @@ export function panelQueryWindow(panel: Panel, startTime: number, endTime: numbe
   const days = table.minWindowDays;
   if (!days || endTime - startTime >= days * DAY_MS) return { startTime, endTime };
   return { startTime: endTime - days * DAY_MS, endTime, widened: { days, table: table.label } };
+}
+
+/** The longest range a dashboard opens on: the range picker's earliest date is two months back. */
+const SAVED_RANGE_MAX_MS = 60 * DAY_MS;
+
+const SAVED_UNIT_MS: Record<string, number> = { m: 60 * 1000, h: 60 * 60 * 1000, d: 24 * 60 * 60 * 1000, w: 7 * 24 * 60 * 60 * 1000 };
+
+/**
+ * The window a dashboard's saved `time_from` names, in ms: `now-30d` is 30 days. Only the
+ * relative form a dashboard saves (`now-<n><m|h|d|w>`) is read; anything else is undefined,
+ * and the dashboard opens on its default. A range longer than 60 days opens on 60 days.
+ */
+export function savedRangeMs(timeFrom?: string): number | undefined {
+  const m = /^now-(\d+)([mhdw])$/.exec((timeFrom ?? '').trim());
+  if (!m) return undefined;
+  const ms = Number(m[1]) * SAVED_UNIT_MS[m[2]];
+  return ms > 0 ? Math.min(ms, SAVED_RANGE_MAX_MS) : undefined;
 }

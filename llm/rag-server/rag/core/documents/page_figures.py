@@ -23,10 +23,12 @@ allows and reported, never silently truncated.
 import base64
 import hashlib
 import logging
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urljoin, urlparse
 
 from bs4 import BeautifulSoup
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
 
 logger = logging.getLogger(__name__)
 
@@ -142,13 +144,36 @@ def _decode_data_uri(src: str) -> Optional[bytes]:
         return None
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url: str) -> Optional[Tuple[str, str, int]]:
+    """The scheme, host and port a request for this URL really goes to, or None.
+
+    Parsed by urllib3 because requests builds the URL it sends with it. urlparse disagrees:
+    in ``https://other\\@instance/`` it reads the instance as the host, while the
+    request goes to ``other``.
+    """
+    try:
+        parsed = parse_url(url)
+    except LocationParseError:
+        return None
+    if parsed.scheme not in _DEFAULT_PORTS or not parsed.host:
+        return None
+    return parsed.scheme, parsed.host, parsed.port or _DEFAULT_PORTS[parsed.scheme]
+
+
 def default_fetcher(session: Any, base_url: str, failed: Optional[set] = None) -> Callable[[str], Optional[bytes]]:
     """Download one image with the session that is already authenticated for the page.
 
     Relative srcs are resolved against the instance's own base URL — the one
     Confluence reports in its responses — because reconstructing it from configured
     host gets Data Center's context path wrong.
+
+    Only images on that instance are requested. The session sends the customer's login
+    with every request, and a page can point an ``<img>`` at any address.
     """
+    instance = _origin(base_url)
 
     def fetch(src: str) -> Optional[bytes]:
         inline = _decode_data_uri(src)
@@ -165,7 +190,13 @@ def default_fetcher(session: Any, base_url: str, failed: Optional[set] = None) -
             # request can recover — urlparse calls "data" a scheme, so without this
             # the src is handed to the session as if it were a URL.
             return None
-        url = src if urlparse(src).scheme else urljoin(base_url, src)
+        try:
+            url = urljoin(base_url, src)
+        except ValueError:
+            return None
+        if instance is None or _origin(url) != instance:
+            logger.debug("page_figures: %s is not on the instance; skipped", src)
+            return None
         # One dead URL is embedded on many pages, and each retry costs a round trip
         # to learn the same thing. Remembered for the run, not across runs: a 404
         # today can be a real image tomorrow.

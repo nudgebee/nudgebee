@@ -13,6 +13,7 @@ import Select from '@ui/Select';
 import ToggleGroup from '@ui/ToggleGroup';
 import { ds } from '@utils/colors';
 import { describeCron, nextCronRuns, validateCron } from '@utils/cron';
+import { formatInstant } from '@utils/localTime';
 
 type BuilderMode = 'visual' | 'advanced';
 type Frequency = 'minutes' | 'hourly' | 'daily' | 'weekly' | 'monthly';
@@ -188,9 +189,10 @@ const SchedulePreview: React.FC<{ expression: string }> = ({ expression }) => {
       {upcoming.length > 0 && (
         <Typography component='div' sx={{ mt: 1, fontSize: 'var(--ds-text-caption)', color: ds.gray[400], lineHeight: 1.6 }}>
           Next runs:
+          {/* The schedule is set in UTC (above); the runs it makes are times, shown in the reader's zone. */}
           {upcoming.map((run) => (
             <Box key={run.toISOString()} component='span' sx={{ display: 'block' }}>
-              {run.toISOString().replace('T', ' ').slice(0, 16)} UTC
+              {formatInstant(run)}
             </Box>
           ))}
         </Typography>

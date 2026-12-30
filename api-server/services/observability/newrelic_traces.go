@@ -40,7 +40,7 @@ var newRelicTraceLabelMapping = map[string]string{
 
 // QueryTraces fetches spans from New Relic using NRQL
 func (s *NewRelicTraceSource) QueryTraces(ctx *security.RequestContext, req TracesV3Request) ([]common.OpenTelemetryTrace, error) {
-	apiKey, nrAccountId, region, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
+	nrCfg, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicTraceSource.QueryTraces: failed to get configs", "error", err)
 		return nil, fmt.Errorf("failed to get New Relic configs: %w", err)
@@ -58,7 +58,7 @@ func (s *NewRelicTraceSource) QueryTraces(ctx *security.RequestContext, req Trac
 	ctx.GetLogger().Info("NewRelic Trace Query", "query", nrqlQuery)
 
 	// Execute NRQL query
-	results, err := integrations.ExecuteNRQL(apiKey, nrAccountId, region, nrqlQuery)
+	results, err := integrations.ExecuteNRQL(nrCfg, nrqlQuery)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicTraceSource.QueryTraces: NRQL query failed", "query", nrqlQuery, "error", err)
 		return nil, fmt.Errorf("failed to execute NRQL span query: %w", err)
@@ -76,7 +76,7 @@ func (s *NewRelicTraceSource) GetQuery(ctx *security.RequestContext, req TracesV
 
 // CountTraces returns count of matching traces
 func (s *NewRelicTraceSource) CountTraces(ctx *security.RequestContext, req TracesV3Request) (common.OpenTelemetryTraceCount, error) {
-	apiKey, nrAccountId, region, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
+	nrCfg, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicTraceSource.CountTraces: failed to get configs", "error", err)
 		return common.OpenTelemetryTraceCount{}, fmt.Errorf("failed to get New Relic configs: %w", err)
@@ -100,7 +100,7 @@ func (s *NewRelicTraceSource) CountTraces(ctx *security.RequestContext, req Trac
 	}
 	fmt.Fprintf(&sb, " SINCE %d UNTIL %d", startTime, endTime)
 
-	results, err := integrations.ExecuteNRQL(apiKey, nrAccountId, region, sb.String())
+	results, err := integrations.ExecuteNRQL(nrCfg, sb.String())
 	if err != nil {
 		return common.OpenTelemetryTraceCount{}, fmt.Errorf("failed to execute count query: %w", err)
 	}
@@ -121,7 +121,7 @@ func (s *NewRelicTraceSource) CountTraces(ctx *security.RequestContext, req Trac
 func (s *NewRelicTraceSource) TraceLabelValuesAreComplete() {}
 
 func (s *NewRelicTraceSource) GetLabelValues(ctx *security.RequestContext, req TracesV3LabelValuesRequest) (common.OpenTelemetryTraceLabelValues, error) {
-	apiKey, nrAccountId, region, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
+	nrCfg, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicTraceSource.GetLabelValues: failed to get configs", "error", err)
 		return common.OpenTelemetryTraceLabelValues{}, fmt.Errorf("failed to get New Relic configs: %w", err)
@@ -182,7 +182,7 @@ func (s *NewRelicTraceSource) GetLabelValues(ctx *security.RequestContext, req T
 	}
 	fmt.Fprintf(&sb, " SINCE %d UNTIL %d", startTime, endTime)
 
-	results, err := integrations.ExecuteNRQL(apiKey, nrAccountId, region, sb.String())
+	results, err := integrations.ExecuteNRQL(nrCfg, sb.String())
 	if err != nil {
 		return common.OpenTelemetryTraceLabelValues{}, fmt.Errorf("failed to execute label values query: %w", err)
 	}
@@ -216,7 +216,7 @@ func (s *NewRelicTraceSource) GetLabelValues(ctx *security.RequestContext, req T
 
 // QueryGroupedTraces returns traces grouped by specified fields
 func (s *NewRelicTraceSource) QueryGroupedTraces(ctx *security.RequestContext, req TracesV3Request) ([]TraceGroupingValues, error) {
-	apiKey, nrAccountId, region, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
+	nrCfg, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicTraceSource.QueryGroupedTraces: failed to get configs", "error", err)
 		return nil, fmt.Errorf("failed to get New Relic configs: %w", err)
@@ -256,7 +256,7 @@ func (s *NewRelicTraceSource) QueryGroupedTraces(ctx *security.RequestContext, r
 	}
 	fmt.Fprintf(&sb, " LIMIT %d", limit)
 
-	results, err := integrations.ExecuteNRQL(apiKey, nrAccountId, region, sb.String())
+	results, err := integrations.ExecuteNRQL(nrCfg, sb.String())
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicTraceSource.QueryGroupedTraces: NRQL query failed", "error", err)
 		if strings.Contains(strings.ToLower(err.Error()), "timeout") {
@@ -273,7 +273,7 @@ func (s *NewRelicTraceSource) QueryGroupedTraces(ctx *security.RequestContext, r
 
 // QueryGroupedTracesCount returns count of grouped traces
 func (s *NewRelicTraceSource) QueryGroupedTracesCount(ctx *security.RequestContext, req TracesV3Request) (common.OpenTelemetryTraceGroupCount, error) {
-	apiKey, nrAccountId, region, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
+	nrCfg, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicTraceSource.QueryGroupedTracesCount: failed to get configs", "error", err)
 		return common.OpenTelemetryTraceGroupCount{}, fmt.Errorf("failed to get New Relic configs: %w", err)
@@ -299,7 +299,7 @@ func (s *NewRelicTraceSource) QueryGroupedTracesCount(ctx *security.RequestConte
 
 	fmt.Fprintf(&sb, " SINCE %d UNTIL %d", startTime, endTime)
 
-	results, err := integrations.ExecuteNRQL(apiKey, nrAccountId, region, sb.String())
+	results, err := integrations.ExecuteNRQL(nrCfg, sb.String())
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicTraceSource.QueryGroupedTracesCount: NRQL query failed", "error", err)
 		if strings.Contains(strings.ToLower(err.Error()), "timeout") {
@@ -323,7 +323,7 @@ func (s *NewRelicTraceSource) QueryGroupedTracesCount(ctx *security.RequestConte
 
 // QueryTracesHeatmap fetches trace heatmap data for a specific trace
 func (s *NewRelicTraceSource) QueryTracesHeatmap(ctx *security.RequestContext, req TracesHeatMapRequest) ([]common.OpenTelemetryTraceHeatMap, error) {
-	apiKey, nrAccountId, region, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
+	nrCfg, err := integrations.GetNewRelicConfigs(ctx, req.AccountId)
 	if err != nil {
 		ctx.GetLogger().Error("NewRelicTraceSource.QueryTracesHeatmap: failed to get configs", "error", err)
 		return nil, fmt.Errorf("failed to get New Relic configs: %w", err)
@@ -339,7 +339,7 @@ func (s *NewRelicTraceSource) QueryTracesHeatmap(ctx *security.RequestContext, r
 
 	ctx.GetLogger().Info("NewRelic Trace Heatmap Query", "query", nrqlQuery)
 
-	results, err := integrations.ExecuteNRQL(apiKey, nrAccountId, region, nrqlQuery)
+	results, err := integrations.ExecuteNRQL(nrCfg, nrqlQuery)
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute heatmap query: %w", err)
 	}

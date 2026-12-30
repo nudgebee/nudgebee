@@ -234,6 +234,23 @@ class MetricsServerConfigs:
         raise ValueError("RELAY_SERVER_SECRET_KEY environment variable not set")
 
 
+def relay_request_headers(tenant_id: str) -> dict:
+    """Headers for a relay request made for tenant_id.
+
+    The relay refuses the request when the tenant does not own the account. An
+    empty tenant is refused here: never fill it in from the target account,
+    which would make the relay's check always pass.
+    """
+    tenant_id = (tenant_id or "").strip()
+    if not tenant_id:
+        raise ValueError("relay: missing caller scope (tenant_id)")
+    return {
+        "Content-Type": "application/json",
+        "X-SECRET-KEY": MetricsServerConfigs.secret,
+        "X-TENANT-ID": tenant_id,
+    }
+
+
 class ApiServerMetricsConfigs:
     """api-server as the PromQL transport, so a query reaches whichever Prometheus the
     account actually has.

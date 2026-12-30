@@ -72,6 +72,7 @@ const (
 	PromptScratchpadSummarizer               = "scratchpad_summarizer"
 	PromptTitleGeneration                    = "title_generation"
 	PromptWatchCompletionSummary             = "watch_completion_summary"
+	PromptWriteCardReview                    = "write_card_review"
 )
 
 // promptCategories records which category directory each prompt lives in.
@@ -88,6 +89,7 @@ var promptCategories = map[string]PromptCategory{
 	PromptTimeHandlingRules:                  CategoryFragments,
 	PromptAnswerConfidence:                   CategoryUtilities,
 	PromptVoteSubject:                        CategoryUtilities,
+	PromptWriteCardReview:                    CategoryUtilities,
 	PromptUnifiedContextMemory:               CategoryFragments,
 	PromptAwsLean:                            CategoryAgents,
 	PromptAwsObservability:                   CategoryAgents,

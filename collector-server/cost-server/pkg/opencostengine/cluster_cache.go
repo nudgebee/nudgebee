@@ -94,6 +94,8 @@ func (pcc *NudgebeeClusterCache) executeK8sApi(resourceType, apiVersion, apiGrou
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-SECRET-KEY", pcc.relayAuthToken)
 	req.Header.Set("Authorization", "Bearer "+pcc.relayAuthToken)
+	// Cost computation acts for no tenant: a named platform call to the relay.
+	req.Header.Set("X-NB-PLATFORM-CALLER", "cost-server/opencost")
 
 	resp, err := pcc.httpClient.Do(req)
 	if err != nil {

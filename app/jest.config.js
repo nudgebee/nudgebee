@@ -68,6 +68,12 @@ module.exports = async () => {
   const allowGuard = `(?!(${allowAlt})/)(?!.*node_modules[\\\\/](${allowAlt})[\\\\/])`;
   return {
     ...baseConfig,
+    // next/jest maps .svg to a plain object; ours is a component, as SVGR makes them.
+    // First match wins, so it goes before next/jest's entry.
+    moduleNameMapper: {
+      '^.+\\.svg$': '<rootDir>/__mocks__/fileMock.js',
+      ...baseConfig.moduleNameMapper,
+    },
     transformIgnorePatterns: (baseConfig.transformIgnorePatterns ?? []).map((p) => {
       if (typeof p !== 'string' || !p.includes('node_modules')) return p;
       // Inject the allowlist guard right after the first `node_modules`

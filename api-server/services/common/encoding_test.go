@@ -88,3 +88,69 @@ func TestMapDecoding(t *testing.T) {
 		}
 	})
 }
+
+// A field tagged json:"-" is never filled from the input, as with encoding/json.
+// mapstructure v1.5.0 took "-" as the field's name, so a request body with a key
+// "-" set fields the server means to set itself.
+func TestUnmarshalMapToStructNeverFillsDashFields(t *testing.T) {
+	type inner struct {
+		Name   string `json:"name"`
+		Secret string `json:"-"`
+	}
+	type request struct {
+		Name     string            `json:"name"`
+		TenantID string            `json:"-"`
+		Timeout  time.Duration     `json:"-"`
+		Inner    inner             `json:"inner"`
+		Ptr      *inner            `json:"ptr"`
+		List     []inner           `json:"list"`
+		Labels   map[string]string `json:"labels"`
+	}
+
+	t.Run("at every level a struct is decoded", func(t *testing.T) {
+		in := map[string]any{
+			"name":   "a",
+			"-":      "tenant-b",
+			"inner":  map[string]any{"name": "i", "-": "s"},
+			"ptr":    map[string]any{"name": "p", "-": "s"},
+			"list":   []any{map[string]any{"name": "l", "-": "s"}},
+			"labels": map[string]any{"-": "keep", "app": "web"},
+		}
+		var got request
+		assert.NoError(t, UnmarshalMapToStruct(in, &got))
+		assert.Equal(t, "a", got.Name)
+		assert.Empty(t, got.TenantID)
+		assert.Equal(t, "i", got.Inner.Name)
+		assert.Empty(t, got.Inner.Secret)
+		if assert.NotNil(t, got.Ptr) {
+			assert.Empty(t, got.Ptr.Secret)
+		}
+		if assert.Len(t, got.List, 1) {
+			assert.Empty(t, got.List[0].Secret)
+		}
+		// In a map field "-" is data, not a field name: kept.
+		assert.Equal(t, map[string]string{"-": "keep", "app": "web"}, got.Labels)
+		// The caller's map is not changed.
+		assert.Contains(t, in, "-")
+	})
+
+	t.Run("a value no dash field could hold no longer fails the decode", func(t *testing.T) {
+		// Before, 3.6e12 filled Timeout (an hour) and a string failed it.
+		for _, v := range []any{3.6e12, "x"} {
+			var got request
+			assert.NoError(t, UnmarshalMapToStruct(map[string]any{"-": v}, &got))
+			assert.Zero(t, got.Timeout)
+			assert.Empty(t, got.TenantID)
+		}
+	})
+
+	t.Run("a typed map is handled the same way", func(t *testing.T) {
+		var got inner
+		assert.NoError(t, UnmarshalMapToStruct(map[string]any{"name": "n", "-": "s"}, &got))
+		var got2 struct {
+			Inner inner `json:"inner"`
+		}
+		assert.NoError(t, UnmarshalMapToStruct(map[string]any{"inner": map[string]string{"name": "n", "-": "s"}}, &got2))
+		assert.Equal(t, inner{Name: "n"}, got2.Inner)
+	})
+}

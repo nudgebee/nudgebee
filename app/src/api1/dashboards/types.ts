@@ -355,6 +355,8 @@ export interface Dashboard {
   version?: number;
   /** Display name of `updated_by`. Returned by get and save, not by list. */
   updated_by_name?: string;
+  /** First of this dashboard's panel accounts the caller cannot read, if any. Returned by list and get. */
+  restricted_accounts?: string[];
 }
 
 /** What a listing that only links to dashboards reads — see listDashboardsBrief. */

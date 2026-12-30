@@ -42,6 +42,34 @@ func recordWorkspaceAuth(ctx context.Context, route, audience string) {
 }
 
 var (
+	workspaceReadOnlyCounter     metric.Int64Counter
+	workspaceReadOnlyCounterOnce sync.Once
+)
+
+// recordWorkspaceReadOnly counts a read-only run's commands the proxy refused,
+// or would refuse in shadow mode, by tool, so enforcing can wait until the
+// shadow count holds no read that should have run.
+func recordWorkspaceReadOnly(ctx context.Context, tool, decision string) {
+	workspaceReadOnlyCounterOnce.Do(func() {
+		var err error
+		workspaceReadOnlyCounter, err = otel.Meter(config.SERVICE_NAME).Int64Counter(
+			"nb_llm_workspace_read_only_total",
+			metric.WithDescription("Read-only runs' workspace commands that are not known reads, by tool and decision"),
+		)
+		if err != nil {
+			slog.Error("workspace metrics: failed to create read-only counter", "error", err)
+		}
+	})
+	if workspaceReadOnlyCounter == nil {
+		return
+	}
+	workspaceReadOnlyCounter.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("tool", tool),
+		attribute.String("decision", decision),
+	))
+}
+
+var (
 	workspaceNbctlCounter     metric.Int64Counter
 	workspaceNbctlCounterOnce sync.Once
 )

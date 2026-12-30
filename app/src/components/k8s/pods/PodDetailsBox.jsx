@@ -8,7 +8,7 @@ import ContainerDetails from './ContainerDetails';
 import VolumeDetails from './VolumeDetails';
 import { ds } from 'src/utils/colors';
 import PropTypes from 'prop-types';
-import Datetime from '@shared/format/Datetime';
+import Datetime, { formatClock } from '@shared/format/Datetime';
 
 import { Link } from '@ui/Link';
 import CustomTable from '@shared/tables/CustomTable2';
@@ -371,7 +371,7 @@ const PodDetailsBox = ({ pod, wordBreak, accountId }) => {
                 maxWidth: ds.space.mul(0, 135),
               }}
             >
-              {pod?.created_at}
+              {formatClock(pod?.created_at)}
             </Typography>
           </Box>
           <Box sx={{ display: 'flex', flex: 1, marginBottom: 'var(--ds-space-2)' }}>

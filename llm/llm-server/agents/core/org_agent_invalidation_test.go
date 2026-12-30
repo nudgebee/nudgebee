@@ -14,8 +14,9 @@ import (
 // Saving an organisation agent touches every account of the tenant; it must
 // send one agent_config_changed per batch, not one per account.
 func TestInvalidateOrgAgentCaches_OneBroadcastPerBatch(t *testing.T) {
+	toolcore.WaitForTenantAccountWork()
 	orig := toolcore.TenantAccountIDs
-	t.Cleanup(func() { toolcore.TenantAccountIDs = orig })
+	t.Cleanup(func() { toolcore.WaitForTenantAccountWork(); toolcore.TenantAccountIDs = orig })
 	toolcore.TenantAccountIDs = func(string) []string { return []string{"a1", "a2", "a3"} }
 
 	var mu sync.Mutex

@@ -20,6 +20,8 @@ import (
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
 	"nudgebee/llm/workspace"
+
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // The existing JSON save API buffers each body. Bound concurrent materialization.
@@ -38,6 +40,11 @@ func (b *headBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// expiredKnowledgeHandle tells the model how to recover a handle the cache no
+// longer holds: the document's title sits next to the handle in the earlier
+// search result, so one search by that title issues a fresh handle.
+const expiredKnowledgeHandle = "knowledge handle %s has expired (handles last 30 minutes after the search that listed them). Call search_skills with the document's title or topic from that earlier result to get a fresh handle, then load_skills with it"
+
 func knowledgeFailure(err error) (core.NBToolResponse, error) {
 	return core.NBToolResponse{Status: core.NBToolResponseStatusError, Type: core.NBToolResponseTypeText, Data: fmt.Sprintf("Knowledge read failed: %s. No complete document was loaded.", common.TruncateHead(err.Error(), 1024))}, nil
 }
@@ -55,9 +62,9 @@ func (m LoadSkillsTool) callWorkspaceKnowledge(ctx core.NbToolContext, input cor
 	deadline, cancel := context.WithTimeout(ctx.Ctx.GetContext(), 90*time.Second)
 	defer cancel()
 	ctx.Ctx = security.NewRequestContext(deadline, ctx.Ctx.GetSecurityContext(), ctx.Ctx.GetLogger(), ctx.Ctx.GetTracer(), ctx.Ctx.GetMeter())
-	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, name)
+	c, found := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, name)
 	if strings.HasPrefix(name, "knowledge:") && !found {
-		return knowledgeFailure(fmt.Errorf("candidate expired; run search_skills again"))
+		return knowledgeFailure(fmt.Errorf(expiredKnowledgeHandle, name))
 	}
 	if !found || c.KBID != "" {
 		selected, kbType, err := knowledge.ResolveKnowledgeSelection(ctx.Ctx, ctx.AccountId, name, c.KBID)
@@ -73,8 +80,16 @@ func (m LoadSkillsTool) callWorkspaceKnowledge(ctx core.NbToolContext, input cor
 			if searchQuery == "" {
 				searchQuery = ctx.Query
 			}
-			docs := knowledge.QueryRAGCollectionReranked(searchCtx, ctx.UserId, ctx.AccountId, searchQuery, ragKBModule, selected.Collection, ragSkillTopK, ctx.ConversationId, ctx.MessageId, "", false)
-			docs = knowledge.JudgeKBResults(ctx.Ctx, ctx.AccountId, ctx.UserId, ctx.ConversationId, ctx.MessageId, searchQuery, docs, traceID)
+			// A PDF was named exactly; its search only finds a handle into it, so
+			// neither the reranker's cutoff nor the judge may drop the hit.
+			search := knowledge.QueryRAGCollectionReranked
+			if kbType == knowledge.KnowledgeKindIndexedOnly {
+				search = knowledge.QueryRAGCollectionUnranked
+			}
+			docs := search(searchCtx, ctx.UserId, ctx.AccountId, searchQuery, ragKBModule, selected.Collection, ragSkillTopK, ctx.ConversationId, ctx.MessageId, "", false)
+			if kbType == knowledge.KBTypeIntegration {
+				docs = knowledge.JudgeKBResults(ctx.Ctx, ctx.AccountId, ctx.UserId, ctx.ConversationId, ctx.MessageId, searchQuery, docs, traceID)
+			}
 			var scoped knowledge.RAGSearchResults
 			for _, doc := range docs {
 				if collection, _ := doc.Metadata["collection"].(string); collection == selected.Collection {
@@ -83,9 +98,14 @@ func (m LoadSkillsTool) callWorkspaceKnowledge(ctx core.NbToolContext, input cor
 			}
 			// PDF chunks need their account-owned category before handles are cached.
 			scoped = knowledge.ResolveManualKnowledge(ctx.Ctx, ctx.AccountId, scoped)
-			menu := cacheSearchKnowledgeCandidates(ctx, scoped)
+			menu, ids := cacheKnowledgeCandidates(ctx, scoped)
 			if len(menu) == 0 {
 				return knowledgeFailure(fmt.Errorf("no indexed documents found in this knowledge base"))
+			}
+			// A PDF is indexed as one document, so a single hit is that document:
+			// read it whole through its handle instead of offering a menu of one.
+			if kbType == knowledge.KnowledgeKindIndexedOnly && len(ids) == 1 {
+				return m.callWorkspaceKnowledge(ctx, input, ids[0])
 			}
 			data := "Select an exact indexed document with load_skills:\n" + withSearchGuidance(menu, "\n")
 			if note := searchSkillsOverflowNote(ragSkillUsable(scoped), false); note != "" {
@@ -114,13 +134,30 @@ func (m LoadSkillsTool) callWorkspaceKnowledge(ctx core.NbToolContext, input cor
 		}
 		_ = validation.Close()
 	}
-	if err := knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, c); err != nil {
+	if err := knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, c); err != nil {
 		return knowledgeFailure(err)
 	}
 	var reader io.ReadCloser
 	if c.Path != "" {
 		var err error
 		reader, err = wm.ReadFileStream(ctx.Ctx, ctx.AccountId, ctx.ConversationId, c.Path)
+		// A cached handle's Path may belong to a different run directory (or a
+		// workspace pod that restarted since materialization). Re-materialize
+		// into the current run scope before failing with a 404.
+		if err != nil && isWorkspaceFileMissingError(err) && canRematerializeKnowledge(c) {
+			c.Path = ""
+			if matErr := materializeKnowledge(ctx, wm, &c); matErr != nil {
+				return knowledgeFailure(matErr)
+			}
+			if storeErr := knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, c); storeErr != nil {
+				return knowledgeFailure(storeErr)
+			}
+			if c.Path != "" {
+				reader, err = wm.ReadFileStream(ctx.Ctx, ctx.AccountId, ctx.ConversationId, c.Path)
+			} else {
+				reader, err = io.NopCloser(strings.NewReader(c.Content)), nil
+			}
+		}
 		if err != nil {
 			return knowledgeFailure(fmt.Errorf("workspace file unavailable; search and select again: %w", err))
 		}
@@ -266,13 +303,34 @@ func materializeKnowledge(ctx core.NbToolContext, wm workspace.WorkspaceManager,
 	if int64(len(data)) != c.Bytes {
 		return fmt.Errorf("knowledge content size changed")
 	}
-	_, err = wm.CallAPIOrLazyCreate(ctx.Ctx, ctx.AccountId, "POST", "/api/v1/files/save", nil, map[string]string{"path": path, "conversation_id": ctx.ConversationId, "content": string(data)})
+	savePath := workspace.ScopedPath(ctx.Ctx.GetContext(), path)
+	_, err = wm.CallAPIOrLazyCreate(ctx.Ctx, ctx.AccountId, "POST", "/api/v1/files/save", nil, map[string]string{"path": savePath, "conversation_id": ctx.ConversationId, "content": string(data)})
 	if err != nil {
 		return fmt.Errorf("save knowledge workspace file: %w", err)
 	}
 	c.Path = path
 	c.Content = ""
 	return nil
+}
+
+func isWorkspaceFileMissingError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if k8serrors.IsNotFound(err) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "status 404") ||
+		strings.Contains(msg, "404:") ||
+		strings.Contains(msg, "404 not found") ||
+		strings.Contains(msg, "file not found") ||
+		strings.Contains(msg, "the server could not find the requested resource") ||
+		(strings.Contains(msg, "failed to get pod info") && strings.Contains(msg, "not found"))
+}
+
+func canRematerializeKnowledge(c knowledge.KnowledgeCandidate) bool {
+	return c.KBID != "" || (c.Collection != "" && c.DocumentID != "")
 }
 
 // Scan to EOF to verify integrity before releasing excerpts. Memory and output

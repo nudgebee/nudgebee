@@ -16,7 +16,7 @@ func GetRecommendation(context *security.RequestContext, query RecommendationReq
 		return RecommendationResponse{}, err
 	}
 
-	if !context.GetSecurityContext().HasAccountAccess(query.Account, security.SecurityAccessTypeRead) {
+	if !context.GetSecurityContext().CanAccessAccount(query.Account, security.SecurityAccessTypeRead) {
 		return RecommendationResponse{}, common.ErrorUnauthorized("unauthorized")
 	}
 

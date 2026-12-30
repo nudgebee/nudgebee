@@ -365,7 +365,16 @@ type IncidentAnalysis struct {
 	Confidence    string                   `json:"confidence"`
 	Members       []IncidentAnalysisMember `json:"members"`
 	OtherProblems []string                 `json:"other_problems"`
-	Conflicts     []string                 `json:"conflicts"`
+	// OtherProblemAlerts is OtherProblems with the alerts each one is about, so a reader sees
+	// the alerts under the problem rather than a bare line. Older analyses do not have it.
+	OtherProblemAlerts []IncidentOtherProblem `json:"other_problem_alerts,omitempty"`
+	Conflicts          []string               `json:"conflicts"`
+}
+
+// IncidentOtherProblem is a separate problem the analysis found among the incident's alerts.
+type IncidentOtherProblem struct {
+	Title      string   `json:"title"`
+	MemberKeys []string `json:"member_keys"`
 }
 
 // parseIncidentAnswer reads the model's JSON. It tolerates a markdown fence, nothing else.
@@ -445,7 +454,17 @@ func applyIncidentRules(out *incidentAgentOutput, input []incidentInputMember, o
 	// incidents and lone alerts it chose not to merge, which are not part of this one.
 	for _, p := range out.OtherProblems {
 		if t := strings.TrimSpace(p.Title); t != "" && allMemberRefs(p.Refs, byRef) {
-			result.OtherProblems = append(result.OtherProblems, readable.Replace(t))
+			title := readable.Replace(t)
+			result.OtherProblems = append(result.OtherProblems, title)
+			keys := make([]string, 0, len(p.Refs))
+			seen := make(map[string]bool, len(p.Refs))
+			for _, r := range p.Refs {
+				if k := byRef[r].Key; !seen[k] {
+					seen[k] = true
+					keys = append(keys, k)
+				}
+			}
+			result.OtherProblemAlerts = append(result.OtherProblemAlerts, IncidentOtherProblem{Title: title, MemberKeys: keys})
 		}
 	}
 	for _, c := range out.Conflicts {

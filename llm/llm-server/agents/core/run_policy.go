@@ -126,9 +126,10 @@ type AgentRunPolicy interface {
 	BudgetSpent(ctx *security.RequestContext) (used, limit int64, spent bool)
 	// FinishAnswer may rewrite agent's final answer in the run: every answer
 	// passes through it, a cut-short one (cutShort, budgetStopped: by the
-	// token budget, else by its turns) and a normal one alike. used and limit
-	// are the run's budget at that point.
-	FinishAnswer(ctx *security.RequestContext, agent NBAgent, answer string, used, limit int64, cutShort, budgetStopped bool) string
+	// token budget; else stopReason: by a loop brake, and why; else by its
+	// turns) and a normal one alike. used and limit are the run's budget at
+	// that point.
+	FinishAnswer(ctx *security.RequestContext, agent NBAgent, answer string, used, limit int64, cutShort, budgetStopped bool, stopReason string) string
 }
 
 // ToolCall is a tool call put to AgentRunPolicy.CheckTool.
@@ -146,9 +147,11 @@ type ToolCall struct {
 	// BoundIntegrationType is the stored type of the integration the call
 	// resolved (toolcore.BoundIntegrationType); set for StartToolCall only.
 	BoundIntegrationType string
-	// BoundIntegrationID is the integration the call resolved; set with
-	// BoundIntegrationType.
-	BoundIntegrationID string
+	// BoundIntegrationId is the integrations.id of the row the call resolved
+	// (toolContext.ToolConfig.Id), "" when the call resolved to no specific
+	// row (e.g. an MCP tool with no per-call config). Set for StartToolCall
+	// only, alongside BoundIntegrationType.
+	BoundIntegrationId string
 }
 
 // ToolVerdictKind is how a tool call goes ahead.
@@ -212,7 +215,7 @@ func (NoRunPolicy) BudgetSpent(*security.RequestContext) (int64, int64, bool)   
 func (NoRunPolicy) AgentTools(_ *security.RequestContext, _ NBAgent, configured []toolcore.NBTool) []toolcore.NBTool {
 	return configured
 }
-func (NoRunPolicy) FinishAnswer(_ *security.RequestContext, _ NBAgent, answer string, _, _ int64, _, _ bool) string {
+func (NoRunPolicy) FinishAnswer(_ *security.RequestContext, _ NBAgent, answer string, _, _ int64, _, _ bool, _ string) string {
 	return answer
 }
 

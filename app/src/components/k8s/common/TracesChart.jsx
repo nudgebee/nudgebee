@@ -11,6 +11,7 @@ import { Skeleton } from '@ui/Skeleton';
 import StarIcon from '@mui/icons-material/Star';
 import Text from '@shared/format/Text';
 import { ds } from 'src/utils/colors';
+import { parseTraceTimestamp } from '@components/k8s/dashboards/traceQuery';
 
 function convertSpansToTree(spans = []) {
   if (!Array.isArray(spans) || spans.length === 0) {
@@ -22,7 +23,7 @@ function convertSpansToTree(spans = []) {
       if (!span?.timestamp || !span?.duration_ns || !span?.span_name) {
         return null;
       }
-      const start = new Date(span.timestamp);
+      const start = parseTraceTimestamp(span.timestamp);
       const parsedSpanAttributes = (() => {
         if (span.span_attributes && typeof span.span_attributes === 'object') {
           return span.span_attributes;

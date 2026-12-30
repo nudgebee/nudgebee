@@ -177,8 +177,15 @@ export function useLiveResourceMetrics({
         const isGcp = resources.some((r) => /(?:^|\.)googleapis\.com\//.test(r.type || ''));
         const results = settled.flatMap((s) => (s.status === 'fulfilled' ? s.value?.data?.data?.metrics_list?.results || [] : []));
         setDataByMetric(buildChartsFromResults(results, idToName, isGcp));
-        if (results.length === 0 && settled.every((s) => s.status === 'rejected')) {
-          setError('Failed to fetch metrics');
+        // A backend failure comes back as HTTP 200 with a top-level `errors` array, so
+        // the promise is fulfilled, carries no results, and never reaches the catch
+        // below. Without reading it, a provider refusing the read (bad credentials,
+        // missing role, spent quota) renders as an empty chart (#43824).
+        const refusedMessage = settled
+          .map((s) => (s.status === 'fulfilled' ? s.value?.data?.errors?.[0]?.message : undefined))
+          .find((message): message is string => !!message);
+        if (results.length === 0 && (refusedMessage || settled.every((s) => s.status === 'rejected'))) {
+          setError(refusedMessage || 'Failed to fetch metrics');
         }
       } catch (err: unknown) {
         if (cancelled) return;

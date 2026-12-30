@@ -107,6 +107,8 @@ func TestLLMGateway_ValidateConfig(t *testing.T) {
 	assert.NotEmpty(t, g.ValidateConfig(nil, cv(map[string]string{"provider": "vertex", "service_account_json": validSA}), ""), "vertex without project/region must error")
 	assert.NotEmpty(t, g.ValidateConfig(nil, cv(map[string]string{"provider": "vertex", "project_id": "p", "region": "us-central1", "service_account_json": "not json"}), ""), "malformed SA JSON must error")
 	assert.NotEmpty(t, g.ValidateConfig(nil, cv(map[string]string{"provider": "vertex", "project_id": "p", "region": "us-central1", "service_account_json": `{"type":"service_account"}`}), ""), "SA JSON missing client_email/private_key must error")
+	// SR-127: only service_account keys may be saved.
+	assert.NotEmpty(t, g.ValidateConfig(nil, cv(map[string]string{"provider": "vertex", "project_id": "p", "region": "us-central1", "service_account_json": `{"type":"external_account","client_email":"a","private_key":"b","token_url":"https://evil.example","credential_source":{"file":"/etc/passwd"}}`}), ""), "non-service_account credential type must error")
 	// Edit flow: an unchanged SA JSON arrives as the redaction mask — must NOT fail format validation.
 	assert.Empty(t, g.ValidateConfig(nil, cv(map[string]string{"provider": "vertex", "project_id": "p", "region": "us-central1", "service_account_json": "*********************************"}), ""), "masked SA JSON must skip format validation")
 

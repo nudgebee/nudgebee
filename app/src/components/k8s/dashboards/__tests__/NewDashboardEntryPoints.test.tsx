@@ -41,13 +41,18 @@ jest.mock('next/router', () => {
   };
 });
 
+const PROD = { label: 'k8s-prod', value: 'k8s-1', cloud_provider: 'K8s', account_type: 'kubernetes', status: 'active' };
+const STAGING = { label: 'k8s-staging', value: 'k8s-2', cloud_provider: 'K8s', account_type: 'kubernetes', status: 'active' };
+const mockAccounts = { current: [PROD] };
+/** Accounts this user may write to; every account by default. */
+const mockWritable = { current: null as string[] | null };
 jest.mock('@context/DataContext', () => ({
-  useData: () => ({ allCluster: [{ label: 'k8s-prod', value: 'k8s-1', cloud_provider: 'K8s', account_type: 'kubernetes', status: 'active' }] }),
+  useData: () => ({ allCluster: mockAccounts.current }),
 }));
 jest.mock('@lib/auth', () => ({
   ...jest.requireActual('@lib/auth'),
   canManage: () => true,
-  hasWriteAccess: () => true,
+  hasWriteAccess: (id: string) => mockWritable.current === null || mockWritable.current.includes(id),
   isGrantsOnlyUser: () => false,
 }));
 jest.mock('@api1/observability', () => ({ __esModule: true, default: { metricsQuery: jest.fn(), fetchLogs: jest.fn() } }));
@@ -107,8 +112,8 @@ const GENERATED = {
     ],
   },
 };
-const finished = (dashboard: unknown) => ({
-  account_id: 'k8s-1',
+const finished = (dashboard: unknown, accountId = 'k8s-1') => ({
+  account_id: accountId,
   source: 'DashboardBuilder',
   status: 'COMPLETED',
   llm_conversation_messages: [{ response: JSON.stringify(dashboard), llm_conversation_agents: [] }],
@@ -123,6 +128,8 @@ const openChooser = async () => {
 describe('starting a new dashboard', () => {
   beforeEach(() => {
     mockRoute.current = { asPath: '/dashboards', query: {} };
+    mockAccounts.current = [PROD];
+    mockWritable.current = null;
     api.listDashboards.mockResolvedValue({ data: [] });
     sessionStorage.clear();
   });
@@ -195,5 +202,51 @@ describe('starting a new dashboard', () => {
     await waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining('was not found')));
     expect(inEditMode()).toBe(false);
     await act(async () => undefined);
+  });
+
+  it('opens a hand-off for an account the user can read but not write, as Generate on this page does', async () => {
+    // Save takes write access to some account plus read access to the panels'
+    // account; the hand-off holds the same line rather than a stricter one.
+    mockAccounts.current = [PROD, STAGING];
+    mockWritable.current = ['k8s-1'];
+    expect(stashGeneratedDashboard(finished(GENERATED, 'k8s-2'))).toBeNull();
+    mockRoute.current = { asPath: '/dashboards?draftFrom=nubi#list', query: { draftFrom: 'nubi' } };
+    render(<CustomDashboards />);
+
+    expect(await screen.findByTestId('preview-open-btn')).toHaveTextContent('k8s-2 Cluster health');
+  });
+
+  it('refuses a hand-off from a user who cannot write to any account', async () => {
+    const error = jest.spyOn(snackbar, 'error').mockImplementation(() => undefined as any);
+    mockWritable.current = [];
+    expect(stashGeneratedDashboard(finished(GENERATED))).toBeNull();
+    mockRoute.current = { asPath: '/dashboards?draftFrom=nubi#list', query: { draftFrom: 'nubi' } };
+    render(<CustomDashboards />);
+
+    await waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining('do not have permission')));
+    expect(screen.queryByTestId('generate-modal-open')).not.toBeInTheDocument();
+  });
+
+  it('refuses a hand-off for an account the user cannot see', async () => {
+    const error = jest.spyOn(snackbar, 'error').mockImplementation(() => undefined as any);
+    expect(stashGeneratedDashboard(finished(GENERATED, 'k8s-elsewhere'))).toBeNull();
+    mockRoute.current = { asPath: '/dashboards?draftFrom=nubi#list', query: { draftFrom: 'nubi' } };
+    render(<CustomDashboards />);
+
+    await waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining('not available to you')));
+    expect(screen.queryByTestId('generate-modal-open')).not.toBeInTheDocument();
+  });
+
+  // Loaded and empty is an answer, not "still loading": the draft is taken and
+  // refused, so it cannot reopen later from sessionStorage.
+  it('takes and refuses a hand-off once an empty account list has loaded', async () => {
+    const error = jest.spyOn(snackbar, 'error').mockImplementation(() => undefined as any);
+    mockAccounts.current = [];
+    expect(stashGeneratedDashboard(finished(GENERATED))).toBeNull();
+    mockRoute.current = { asPath: '/dashboards?draftFrom=nubi#list', query: { draftFrom: 'nubi' } };
+    render(<CustomDashboards />);
+
+    await waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining('do not have permission')));
+    expect(sessionStorage.length).toBe(0);
   });
 });

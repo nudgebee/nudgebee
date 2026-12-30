@@ -1,6 +1,10 @@
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import LogGroupsView, { RAW_LOG_LINE_LIMIT } from '@components/k8s/investigate/cards/LogGroupsView';
+import { localizeUtcTimes } from '@utils/localTime';
+
+// Times show in the runner's zone, as they do in the reader's; the conversion itself is pinned in localTime.test.ts.
+const local = (utc, day) => localizeUtcTimes(utc, { anchor: { at: Date.parse(day) } });
 
 // The raw viewer is exercised elsewhere; stub it so these assertions are about
 // which view the card picks.
@@ -35,7 +39,7 @@ describe('LogGroupsView', () => {
     expect(screen.getAllByTestId('log-groups-row')).toHaveLength(2);
     expect(screen.getByText('898')).toBeInTheDocument();
     expect(screen.getByText('Error when appending sample from OTLP: out of order sample')).toBeInTheDocument();
-    expect(screen.getByText('error · 00:03:04 – 00:03:25 UTC · combined_appender.go:181')).toBeInTheDocument();
+    expect(screen.getByText(`error · ${local('00:03:04 – 00:03:25 UTC', '2026-09-17')} · combined_appender.go:181`)).toBeInTheDocument();
     expect(screen.queryByTestId('raw-logs')).not.toBeInTheDocument();
   });
 
@@ -45,7 +49,7 @@ describe('LogGroupsView', () => {
     expect(screen.queryByText('WAL checkpoint complete')).not.toBeInTheDocument();
     fireEvent.click(screen.getByText('1 other line, each seen once'));
     expect(screen.getAllByTestId('log-groups-row')).toHaveLength(3);
-    expect(screen.getByText('info · 01:00:30 UTC')).toBeInTheDocument();
+    expect(screen.getByText(`info · ${local('01:00:30 UTC', '2026-09-17')}`)).toBeInTheDocument();
     expect(screen.getByText('Hide lines seen once')).toBeInTheDocument();
   });
 
@@ -80,7 +84,7 @@ describe('LogGroupsView', () => {
     };
     render(<LogGroupsView logs='raw text' additionalInfo={info} />);
 
-    expect(screen.getByText('error · 01:03:04 – 01:03:10 UTC')).toBeInTheDocument();
+    expect(screen.getByText(`error · ${local('01:03:04 – 01:03:10 UTC', '2026-09-17')}`)).toBeInTheDocument();
     expect(screen.getByText('error · Sep17 x')).toBeInTheDocument();
   });
 
@@ -91,7 +95,7 @@ describe('LogGroupsView', () => {
     };
     render(<LogGroupsView logs='raw text' additionalInfo={info} />);
 
-    expect(screen.getByText('error · 01:03:04 – 01:03:10 UTC')).toBeInTheDocument();
+    expect(screen.getByText(`error · ${local('01:03:04 – 01:03:10 UTC', '2026-09-17')}`)).toBeInTheDocument();
   });
 
   it('uses the card’s own row view in place of the plain-text viewer', () => {

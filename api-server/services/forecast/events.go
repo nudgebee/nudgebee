@@ -448,7 +448,7 @@ func summaryEvidence(res Result) eventtypes.EventEvidence {
 			trimFloat(first.ValuePct), first.Date, trimFloat(res.CurrentPct))
 	}
 	if res.ETAAt != nil {
-		fmt.Fprintf(&b, "- Projected breach: %s UTC\n", res.ETAAt.Format("2006-01-02 15:04"))
+		fmt.Fprintf(&b, "- Projected breach: %s\n", common.PresentationTime(*res.ETAAt))
 	}
 	resource := resourceOf(res.Condition)
 	noun := Presets[res.Condition].limitNoun()
@@ -521,8 +521,8 @@ func trendInsights(res Result) []eventtypes.EventEvidenceInsight {
 		}
 		insights = append(insights, eventtypes.EventEvidenceInsight{Message: msg, Severity: severity})
 	case res.ETAAt != nil && res.ETAHours != nil:
-		msg := fmt.Sprintf("Forecast: reaches the %s%% SLO around %s UTC (in ~%s)",
-			trimFloat(res.ThresholdPct), res.ETAAt.Format("2006-01-02 15:04"), humanHours(*res.ETAHours))
+		msg := fmt.Sprintf("Forecast: reaches the %s%% SLO around %s (in ~%s)",
+			trimFloat(res.ThresholdPct), common.PresentationTime(*res.ETAAt), humanHours(*res.ETAHours))
 		if len(projected) > 0 {
 			msg += "; projected daily mean: " + strings.Join(projected, ", ")
 		}

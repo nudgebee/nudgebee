@@ -49,33 +49,15 @@ const SecurityView = `
 					cr.workload_name,
 					cr.workload_type,
 					cr.namespace,
-					-- image_scan rows had VulnerabilityID/PkgName/Severity/CVSS/etc. trimmed
-					-- out of recommendation.recommendation once the vulnerabilities table
-					-- was introduced (see V867 migration) — those fields now live on the
-					-- linked vulnerabilities row. Reconstruct the legacy shape so this SQL
-					-- tool's callers (and the LLM) still see full CVE identity; rows the
-					-- migration's backfill couldn't link (v.id IS NULL) fall back to the
-					-- raw, un-reconstructed payload unchanged.
-					-- TODO(vulnerabilities-cleanup): this v.id IS NULL branch must outlive
-					-- V867. That migration is DDL only — it backfills nothing (a bulk
-					-- backfill would hold ACCESS EXCLUSIVE on recommendation for hours at
-					-- production scale), so every pre-existing finding starts unlinked.
-					-- Rescans converge live ones within ~a week; findings whose image or host
-					-- is gone never do, and V867 leaves recommendation.recommendation
-					-- untrimmed precisely so the raw payload stays their source. Do not remove.
-					(CASE WHEN v.id IS NULL THEN r.recommendation
-						ELSE r.recommendation || jsonb_build_object(
-							'VulnerabilityID', v.vuln_id, 'PkgID', COALESCE(r.recommendation->'PkgID', v.details->'pkg_id'), 'PkgName', v.package_name,
-							'Severity', v.severity, 'CVSS', v.details->'cvss', 'Title', v.details->'title',
-							'Description', v.description, 'CweIDs', v.details->'cwe_ids', 'VendorIDs', v.details->'vendor_ids',
-							'References', v.details->'references', 'PrimaryURL', v.details->'primary_url',
-							'DataSource', v.details->'data_source', 'PublishedDate', v.details->'published_date',
-							'LastModifiedDate', v.details->'last_modified_date', 'Status', v.details->'status',
-							'SeveritySource', v.details->'severity_source', 'VendorSeverity', v.details->'vendor_severity',
-							'PkgIdentifier', COALESCE(r.recommendation->'PkgIdentifier', v.details->'pkg_identifier'),
-							'Layer', COALESCE(r.recommendation->'Layer', v.details->'layer'))
-					END)::varchar as recommendation,
-					r.rule_name as category
+					r.rule_name as category,
+					-- What securityViewProjection rebuilds recommendation from.
+					r.recommendation as raw_finding,
+					v.id as raw_vuln_row_id,
+					v.vuln_id as raw_vuln_id,
+					v.package_name as raw_vuln_package_name,
+					v.severity as raw_vuln_severity,
+					v.description as raw_vuln_description,
+					v.details as raw_vuln_details
 			from
 					pod_container cr
 			right outer join recommendation r on
@@ -95,6 +77,43 @@ const SecurityView = `
 				and r.rule_name <> 'image_scan_summary'
 
 		`
+
+// securityViewProjection gives security_view its columns from SecurityView's
+// rows. It is applied above the tool's OFFSET 0 (sqlBindTable), so the
+// rebuilt recommendation is computed only for the rows a query keeps; built
+// inside the view, it was computed for every open finding of the account and
+// took most of a 10-20 s query on a large one (#44855).
+const securityViewProjection = `
+	id, cloud_account_id, severity, status, image, vulnerability_id, package_id,
+	created_at, updated_at, workload_name, workload_type, namespace,
+	-- image_scan rows had VulnerabilityID/PkgName/Severity/CVSS/etc. trimmed
+	-- out of recommendation.recommendation once the vulnerabilities table
+	-- was introduced (see V867 migration) — those fields now live on the
+	-- linked vulnerabilities row. Reconstruct the legacy shape so this SQL
+	-- tool's callers (and the LLM) still see full CVE identity; rows the
+	-- migration's backfill couldn't link (no vulnerabilities row) fall back to
+	-- the raw, un-reconstructed payload unchanged.
+	-- TODO(vulnerabilities-cleanup): this raw_vuln_row_id IS NULL branch must
+	-- outlive V867. That migration is DDL only — it backfills nothing (a bulk
+	-- backfill would hold ACCESS EXCLUSIVE on recommendation for hours at
+	-- production scale), so every pre-existing finding starts unlinked.
+	-- Rescans converge live ones within ~a week; findings whose image or host
+	-- is gone never do, and V867 leaves recommendation.recommendation
+	-- untrimmed precisely so the raw payload stays their source. Do not remove.
+	(CASE WHEN raw_vuln_row_id IS NULL THEN raw_finding
+		ELSE raw_finding || jsonb_build_object(
+			'VulnerabilityID', raw_vuln_id, 'PkgID', COALESCE(raw_finding->'PkgID', raw_vuln_details->'pkg_id'), 'PkgName', raw_vuln_package_name,
+			'Severity', raw_vuln_severity, 'CVSS', raw_vuln_details->'cvss', 'Title', raw_vuln_details->'title',
+			'Description', raw_vuln_description, 'CweIDs', raw_vuln_details->'cwe_ids', 'VendorIDs', raw_vuln_details->'vendor_ids',
+			'References', raw_vuln_details->'references', 'PrimaryURL', raw_vuln_details->'primary_url',
+			'DataSource', raw_vuln_details->'data_source', 'PublishedDate', raw_vuln_details->'published_date',
+			'LastModifiedDate', raw_vuln_details->'last_modified_date', 'Status', raw_vuln_details->'status',
+			'SeveritySource', raw_vuln_details->'severity_source', 'VendorSeverity', raw_vuln_details->'vendor_severity',
+			'PkgIdentifier', COALESCE(raw_finding->'PkgIdentifier', raw_vuln_details->'pkg_identifier'),
+			'Layer', COALESCE(raw_finding->'Layer', raw_vuln_details->'layer'))
+	END)::varchar as recommendation,
+	category`
+
 const cisScanView = `
 		SELECT
 			CAST(r.cloud_account_id AS TEXT) AS cloud_account_id,
@@ -185,7 +204,7 @@ func (m SecurityExecuteTool) Call(nbRequestContext core.NbToolContext, input cor
 		}
 		return resp, err
 	}
-	resp, _, err := sqlToolCall(nbRequestContext, input.Command, "security_view", SecurityView, 10, nil)
+	resp, _, err := sqlToolCallProjected(nbRequestContext, input.Command, "security_view", SecurityView, securityViewProjection, 10, nil)
 	if err == nil {
 		resp.References = []core.NBToolResponseReference{
 			core.GetNudgebeeUIReferenceForClusterDetails(nbRequestContext, []string{"security", "image-scan"}, "Image Scan Details", nil, ""),

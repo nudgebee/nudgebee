@@ -817,6 +817,11 @@ class Settings(BaseSettings):
     nudgebee_encryption_key: str = Field(
         "", validation_alias=AliasChoices("NUDGEBEE_ENCRYPTION_KEY", "nudgebee_encryption_key")
     )
+    # Optional second key decrypt() tries during key rotation; encrypt() never uses it.
+    nudgebee_encryption_key_previous: str = Field(
+        "",
+        validation_alias=AliasChoices("NUDGEBEE_ENCRYPTION_KEY_PREVIOUS", "nudgebee_encryption_key_previous"),
+    )
     action_api_server_token: str = Field(
         "", validation_alias=AliasChoices("ACTION_API_SERVER_TOKEN", "action_api_server_token")
     )
@@ -857,6 +862,19 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return v.lower() in ("true", "1", "yes")
         return bool(v)
+
+    @field_validator("nudgebee_encryption_key_previous")
+    @classmethod
+    def check_previous_encryption_key(cls, v: str) -> str:
+        """Refuse to start with a malformed rotation key rather than fail every decrypt later."""
+        if v:
+            try:
+                valid = len(bytes.fromhex(v)) == 32 and len(v) == 64
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ValueError("NUDGEBEE_ENCRYPTION_KEY_PREVIOUS must be 64 hex chars (32 bytes)")
+        return v
 
     # Computed properties (derived from other settings)
     @property

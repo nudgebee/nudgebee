@@ -50,6 +50,12 @@ class _Session:
     get_installed_platforms / load_integration_installations_async run against
     scripted rows (decrypt path included) without a live DB."""
 
+    new = dirty = deleted = ()
+    info = {}
+
+    def in_transaction(self):
+        return False
+
     def __init__(self, rows_by_entity):
         self._rows_by_entity = rows_by_entity
 

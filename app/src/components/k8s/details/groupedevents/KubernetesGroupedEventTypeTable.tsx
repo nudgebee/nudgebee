@@ -104,6 +104,8 @@ const KubernetesGroupedEventTypeTable: React.FC<KubernetesGroupedEventTypeTableP
       account_id: accountId,
       start_date: new Date(selectedDateRange.startDate),
       end_date: new Date(selectedDateRange.endDate),
+      // An alert firing since before the range is part of it (#44760).
+      active_in_range: true,
     };
     if (selectedPriority) query.priority = selectedPriority;
     if (selectedStatus) query.status = selectedStatus;

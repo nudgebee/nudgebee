@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"go.temporal.io/sdk/temporal"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -22,8 +23,19 @@ func (t *HorizontalRightsizeTask) GetName() string {
 }
 
 func (t *HorizontalRightsizeTask) GetDescription() string {
-	return "Scale the number of replicas for a Kubernetes workload up or down."
+	return "Scale the number of replicas for a Kubernetes workload up or down, by an amount (change_by) or to a count (change_to). " +
+		"Optional min and max are limits: a change that would take the workload past one is refused before anything changes, " +
+		"and the error names the limit. Outputs status, old_replicas, new_replicas, patch and description."
 }
+
+// ErrTypeReplicaLimitExceeded is the error type of a scale refused because it
+// would take the workload past the step's min or max. Callers that run the
+// task directly (auto-optimize) tell a limit holding apart from a failure by it.
+const ErrTypeReplicaLimitExceeded = "ReplicaLimitExceeded"
+
+// errTypeInvalidReplicaLimit is the error type of a min or max that is set but
+// is not a whole number of replicas.
+const errTypeInvalidReplicaLimit = "InvalidReplicaLimit"
 
 func (t *HorizontalRightsizeTask) GetDisplayName() string {
 	return "Horizontal Rightsize"
@@ -59,8 +71,14 @@ func (t *HorizontalRightsizeTask) Execute(taskCtx types.TaskContext, params map[
 
 	changeBy, changeByProvided := params["change_by"].(float64)
 	changeTo, changeToProvided := params["change_to"].(float64)
-	minReplicas, _ := params["min"].(float64)
-	maxReplicas, _ := params["max"].(float64)
+	minReplicas, err := replicaLimitParam(params, "min")
+	if err != nil {
+		return nil, err
+	}
+	maxReplicas, err := replicaLimitParam(params, "max")
+	if err != nil {
+		return nil, err
+	}
 
 	direction, _ := params["direction"].(string)
 	scaleUpVal, scaleUpProvided := params["scale_up"].(bool)
@@ -121,13 +139,23 @@ func (t *HorizontalRightsizeTask) Execute(taskCtx types.TaskContext, params map[
 		return nil, fmt.Errorf("unexpected type for replicas: %T", v)
 	}
 
+	// The limits are checked on the count asked for, before the direction and
+	// no-op checks, so a request past a limit is always refused naming it.
+	requested := int64(changeTo)
+	if !changeToProvided {
+		requested = rateTarget(currentReplicas, int64(changeBy), scaleUp)
+	}
+	if err := checkReplicaLimits(kind, namespace, name, currentReplicas, requested, minReplicas, maxReplicas); err != nil {
+		return nil, err
+	}
+
 	var newReplicas int64
 	changed := false
 
 	if changeToProvided {
 		newReplicas, changed, err = t.applyAbsoluteReplica(currentReplicas, int64(changeTo), scaleUp)
 	} else { // changeByProvided
-		newReplicas, changed, err = t.applyRateReplica(currentReplicas, int64(changeBy), scaleUp, int64(minReplicas), int64(maxReplicas))
+		newReplicas, changed, err = t.applyRateReplica(currentReplicas, int64(changeBy), scaleUp)
 	}
 
 	if err != nil {
@@ -272,29 +300,76 @@ func (t *HorizontalRightsizeTask) applyAbsoluteReplica(currentReplicas, changeTo
 	return changeTo, true, nil
 }
 
-func (t *HorizontalRightsizeTask) applyRateReplica(currentReplicas, changeBy int64, scaleUp bool, minReplicas, maxReplicas int64) (int64, bool, error) {
-	var newReplicas int64
-	if scaleUp {
-		newReplicas = currentReplicas + changeBy
-	} else {
-		newReplicas = currentReplicas - changeBy
-	}
-
-	if maxReplicas > 0 && newReplicas > maxReplicas {
-		return currentReplicas, false, fmt.Errorf("task skipped: replica cannot go above max replica of %d", maxReplicas)
-	}
-	if minReplicas > 0 && newReplicas < minReplicas {
-		return currentReplicas, false, fmt.Errorf("task skipped: replica cannot go below min replica of %d", minReplicas)
-	}
-
-	if newReplicas < 0 { // Replicas cannot be negative
-		newReplicas = 0
-	}
+func (t *HorizontalRightsizeTask) applyRateReplica(currentReplicas, changeBy int64, scaleUp bool) (int64, bool, error) {
+	newReplicas := rateTarget(currentReplicas, changeBy, scaleUp)
 	if currentReplicas == newReplicas {
 		return currentReplicas, false, errors.New("task skipped: current and new replica count are the same after calculation")
 	}
 
 	return newReplicas, true, nil
+}
+
+// rateTarget is the count change_by asks for; replicas cannot go below zero.
+func rateTarget(currentReplicas, changeBy int64, scaleUp bool) int64 {
+	newReplicas := currentReplicas - changeBy
+	if scaleUp {
+		newReplicas = currentReplicas + changeBy
+	}
+	if newReplicas < 0 {
+		return 0
+	}
+	return newReplicas
+}
+
+// checkReplicaLimits refuses a scale that would take the workload past the
+// step's max or min; 0 means no limit. Only a change that moves past a limit
+// is refused: scaling a workload already above max down toward it still runs.
+func checkReplicaLimits(kind, namespace, name string, current, requested, minReplicas, maxReplicas int64) error {
+	if maxReplicas > 0 && requested > maxReplicas && requested > current {
+		return temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("refused: scaling %s %s/%s from %d to %d replicas is above this step's max of %d", kind, namespace, name, current, requested, maxReplicas),
+			ErrTypeReplicaLimitExceeded, nil)
+	}
+	if minReplicas > 0 && requested < minReplicas && requested < current {
+		return temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("refused: scaling %s %s/%s from %d to %d replicas is below this step's min of %d", kind, namespace, name, current, requested, minReplicas),
+			ErrTypeReplicaLimitExceeded, nil)
+	}
+	return nil
+}
+
+// replicaLimitParam reads min or max. Absent, null or 0 is no limit (auto-optimize
+// sends both keys, null when its rule sets none). Anything else that is not a
+// whole, non-negative number is refused rather than read as no limit.
+func replicaLimitParam(params map[string]any, key string) (int64, error) {
+	var n float64
+	switch v := params[key].(type) {
+	case nil:
+		return 0, nil
+	case float64:
+		n = v
+	case int:
+		n = float64(v)
+	case int64:
+		n = float64(v)
+	case json.Number:
+		f, err := v.Float64()
+		if err != nil {
+			return 0, invalidReplicaLimit(key, v)
+		}
+		n = f
+	default:
+		return 0, invalidReplicaLimit(key, v)
+	}
+	if n < 0 || n != float64(int64(n)) {
+		return 0, invalidReplicaLimit(key, n)
+	}
+	return int64(n), nil
+}
+
+func invalidReplicaLimit(key string, v any) error {
+	return temporal.NewNonRetryableApplicationError(
+		fmt.Sprintf("refused: %s must be a whole number of replicas, got %v", key, v), errTypeInvalidReplicaLimit, nil)
 }
 
 func isValidHorizontalRightsizeKind(kind string) bool {
@@ -395,13 +470,13 @@ func (t *HorizontalRightsizeTask) InputSchema() *types.Schema {
 			"min": {
 				Type:        types.PropertyTypeNumber,
 				Title:       "Min",
-				Description: "Minimum replica count",
+				Description: "Lowest replica count this step may scale to. A change below it is refused, in either scaling mode. Empty or 0: no limit.",
 				Order:       9,
 			},
 			"max": {
 				Type:        types.PropertyTypeNumber,
 				Title:       "Max",
-				Description: "Maximum replica count",
+				Description: "Highest replica count this step may scale to. A change above it is refused, in either scaling mode. Empty or 0: no limit.",
 				Order:       10,
 			},
 			"gitops_config": {

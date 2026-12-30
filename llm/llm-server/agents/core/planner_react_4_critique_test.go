@@ -53,17 +53,29 @@ func TestReAct4_OrchestratorDeepThinking(t *testing.T) {
 func TestReAct4_ShouldCritique(t *testing.T) {
 	t.Run("explicit per-request enable wins regardless of topology", func(t *testing.T) {
 		o := &NBReActPlanner4{enableCritique: true, request: NBAgentRequest{AgentId: "child", ParentAgentId: "parent"}}
-		assert.True(t, o.shouldCritique())
+		assert.True(t, o.shouldCritique(nil))
 	})
 
 	t.Run("sub-agent is not automatically critiqued", func(t *testing.T) {
 		o := &NBReActPlanner4{enableCritique: false, request: NBAgentRequest{AgentId: "child", ParentAgentId: "parent", Query: "why is the pod crashing"}}
-		assert.False(t, o.shouldCritique())
+		assert.False(t, o.shouldCritique(nil))
 	})
 
 	t.Run("top-level investigation is automatically critiqued", func(t *testing.T) {
 		o := &NBReActPlanner4{enableCritique: false, request: NBAgentRequest{AgentId: "a1", Query: "why is the pod crashing"}}
-		assert.True(t, o.shouldCritique())
+		assert.True(t, o.shouldCritique(nil))
+	})
+
+	t.Run("explicitly denied write approval critiques a normal chat answer", func(t *testing.T) {
+		o := &NBReActPlanner4{enableCritique: false, request: NBAgentRequest{AgentId: "a1", Query: "Resume automation qa-42801-resume-check"}}
+		steps := []NBAgentPlannerToolActionStep{{Status: ToolStatusFailure, ApprovalDenied: true}}
+		assert.True(t, o.shouldCritique(steps))
+	})
+
+	t.Run("ordinary tool failure does not enable critique", func(t *testing.T) {
+		o := &NBReActPlanner4{enableCritique: false, request: NBAgentRequest{AgentId: "a1", Query: "Resume automation qa-42801-resume-check"}}
+		steps := []NBAgentPlannerToolActionStep{{Status: ToolStatusFailure}}
+		assert.False(t, o.shouldCritique(steps))
 	})
 
 	t.Run("database custom agent defaults off", func(t *testing.T) {
@@ -71,7 +83,8 @@ func TestReAct4_ShouldCritique(t *testing.T) {
 			nbAgent: &nbCustomAgent{agent: AgentDto{Config: map[string]any{}}},
 			request: NBAgentRequest{AgentId: "custom", Query: "why is the pod crashing"},
 		}
-		assert.False(t, o.shouldCritique())
+		steps := []NBAgentPlannerToolActionStep{{Status: ToolStatusFailure, ApprovalDenied: true}}
+		assert.False(t, o.shouldCritique(steps), "agent-level critique veto remains authoritative")
 	})
 
 	t.Run("database custom agent can opt in", func(t *testing.T) {
@@ -79,7 +92,7 @@ func TestReAct4_ShouldCritique(t *testing.T) {
 			nbAgent: &nbCustomAgent{agent: AgentDto{Config: map[string]any{"enable_shared_critiquer": true}}},
 			request: NBAgentRequest{AgentId: "custom", Query: "why is the pod crashing"},
 		}
-		assert.True(t, o.shouldCritique())
+		assert.True(t, o.shouldCritique(nil))
 	})
 }
 

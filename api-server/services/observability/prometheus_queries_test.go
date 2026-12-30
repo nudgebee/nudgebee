@@ -358,6 +358,18 @@ func TestBuildPrometheusWorkloadQueries_ClusterAggregationsWindowed(t *testing.T
 			expected: `max_over_time(sum(node_memory_MemTotal_bytes{__CLUSTER__} - node_memory_MemFree_bytes{__CLUSTER__} - node_memory_Buffers_bytes{__CLUSTER__} - node_memory_Cached_bytes{__CLUSTER__})[86400s:288s])`,
 		},
 		{
+			// A percentile over time of the cluster's memory. Across nodes at one instant is
+			// one node's memory, which the card shows as a share of the cluster's (#46886).
+			name:     "p90_mem sums first then quantile_over_time",
+			metric:   "p90_mem",
+			expected: `quantile_over_time(0.90, sum(node_memory_MemTotal_bytes{__CLUSTER__} - node_memory_MemAvailable_bytes{__CLUSTER__})[86400s:288s]) or quantile_over_time(0.90, sum(node_resources_memory_total_bytes{__CLUSTER__} - node_resources_memory_available_bytes{__CLUSTER__})[86400s:288s])`,
+		},
+		{
+			name:     "p50_mem sums first then quantile_over_time",
+			metric:   "p50_mem",
+			expected: `quantile_over_time(0.50, sum(node_memory_MemTotal_bytes{__CLUSTER__} - node_memory_MemAvailable_bytes{__CLUSTER__})[86400s:288s]) or quantile_over_time(0.50, sum(node_resources_memory_total_bytes{__CLUSTER__} - node_resources_memory_available_bytes{__CLUSTER__})[86400s:288s])`,
+		},
+		{
 			name:     "cpu_usage_trend is the instantaneous usage expression (short rate window)",
 			metric:   "cpu_usage_trend",
 			expected: `sum(rate(node_cpu_seconds_total{__CLUSTER__ mode!="idle"}[300s])) or sum(rate(node_resources_cpu_usage_seconds_total{__CLUSTER__ mode!="idle"}[300s]))`,

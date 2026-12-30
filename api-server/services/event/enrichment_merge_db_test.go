@@ -66,7 +66,8 @@ func enrichmentTestDB(t *testing.T) *sqlx.DB {
 		subject_name      text NOT NULL,
 		status            text NOT NULL DEFAULT 'FIRING',
 		ends_at           timestamp,
-		updated_at        timestamp
+		updated_at        timestamp,
+		last_seen_at      timestamp
 	)`)
 	require.NoError(t, err)
 

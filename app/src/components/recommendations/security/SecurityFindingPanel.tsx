@@ -374,6 +374,15 @@ const SecurityFindingPanel = ({
                           <Mono>{finding.image}</Mono>
                         </Field>
                       )}
+                      {!!finding.paths?.length && (
+                        <Field label='Found in'>
+                          {finding.paths.map((path) => (
+                            <Box key={path}>
+                              <Mono>{path}</Mono>
+                            </Box>
+                          ))}
+                        </Field>
+                      )}
                       {finding.layer && (
                         <Field label='Layer'>
                           <Mono>{finding.layer}</Mono>

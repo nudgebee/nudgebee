@@ -245,6 +245,10 @@ func handleAccountAction(actionPayload *ActionRequest, c *gin.Context, tracer *t
 		return
 
 	case "aws_org_refresh_token":
+		if !account.CanManageAwsOrg(ctx.GetSecurityContext()) {
+			c.JSON(403, common.ErrorActionForbidden("access denied for aws org"))
+			return
+		}
 		resp, err := account.AwsOrgRefreshToken(ctx)
 		if err != nil {
 			RespondError(c, err)

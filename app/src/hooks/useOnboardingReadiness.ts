@@ -26,6 +26,7 @@ import apiKnowledgeBase from '@api1/knowledge-base';
 import apiIntegrations from '@api1/integrations';
 import { AGENT_CONNECTED } from '@components/integrations/pendingAgentInstall';
 import { evaluateCloudFirstSync } from '@components/integrations/CloudFirstSync';
+import { accountHealthReason } from '@utils/accountHealthReason';
 import { ALERT_PROVIDERS, CHAT_PROVIDERS, ONBOARDING_CLOUD_PROVIDERS } from '@lib/onboarding/setupRegistry';
 import { chatDefaultChannelByType, type ChatIntegrationRow } from '@lib/onboarding/itemEvaluators';
 import {
@@ -202,13 +203,27 @@ export function useOnboardingReadiness(selectedModules: string[] = [], { enabled
     // model falls back to `status` alone rather than stranding every
     // agent-backed account at `partial`.
     let k8sAgentConnected: Record<string, boolean> | undefined;
-    const agentRows = (agentHealthResult as { data?: { data?: { agent?: Array<{ cloud_account_id?: string; status?: string }> } } })?.data?.data
-      ?.agent;
+    const agentRows = (
+      agentHealthResult as { data?: { data?: { agent?: Array<{ cloud_account_id?: string; status?: string; status_message?: string }> } } }
+    )?.data?.data?.agent;
     if (Array.isArray(agentRows)) {
       k8sAgentConnected = {};
       agentRows.forEach((row) => {
         if (!row?.cloud_account_id) return;
         k8sAgentConnected![row.cloud_account_id] = k8sAgentConnected![row.cloud_account_id] || row.status === AGENT_CONNECTED;
+      });
+    }
+
+    // Why an account row is not done, in the words its health page uses (#41126) —
+    // the same `accountHealthReason` Admin → Connections shows. Only for an agent-
+    // backed account whose agent has not connected; cloud accounts get theirs from
+    // the first-sync reduction below.
+    const accountReasons: Record<string, string> = {};
+    if (k8sAgentConnected) {
+      (data.all_accounts || []).forEach((a) => {
+        if (!a?.id || !agentCheckedAccountIds.includes(a.id) || k8sAgentConnected![a.id]) return;
+        const rows = agentRows!.filter((row) => row?.cloud_account_id === a.id);
+        accountReasons[a.id] = accountHealthReason({ cloudProvider: a.cloud_provider, agent: rows.find((row) => row?.status_message) ?? rows[0] });
       });
     }
 
@@ -237,6 +252,8 @@ export function useOnboardingReadiness(selectedModules: string[] = [], { enabled
       ids.forEach((id) => {
         const { allReported, issues } = evaluateCloudFirstSync([id], cloudSyncRows, 0);
         cloudSyncState[id] = !allReported ? 'waiting' : issues.length > 0 ? 'failed' : 'done';
+        // The sync's own error — the same text the account's health page shows.
+        if (cloudSyncState[id] === 'failed' && issues[0]?.message) accountReasons[id] = issues[0].message;
       });
     });
 
@@ -271,6 +288,7 @@ export function useOnboardingReadiness(selectedModules: string[] = [], { enabled
       messagingPlatforms: data.messaging_platforms,
       k8sAgentConnected,
       cloudSyncState,
+      accountReasons,
       hasKnowledgeBase,
       alertReceivedByType,
       chatDefaultChannel,

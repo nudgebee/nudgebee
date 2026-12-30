@@ -9,4 +9,7 @@
 DO $$
 BEGIN
   EXECUTE format('ALTER DATABASE %I SET idle_in_transaction_session_timeout = %L', current_database(), '5min');
+EXCEPTION WHEN insufficient_privilege THEN
+  -- ALTER DATABASE needs its owner. This is a tuning setting: skip it, do not block the upgrade.
+  RAISE NOTICE 'idle_in_transaction_session_timeout not set on database %: %', current_database(), SQLERRM;
 END $$;

@@ -250,17 +250,12 @@ func (s *AzureAppInsightsTraceSource) CountTraces(sc *security.RequestContext, t
 	if err != nil {
 		return common.OpenTelemetryTraceCount{}, err
 	}
-	headers, err := azureInsightsObj.GetHeader(azureConf, map[string]string{"Content-Type": "application/json"}, integrations.AppInsightsTokenResource(azureConf))
-	if err != nil {
-		sc.GetLogger().Error("CountTraces: failed to get azure headers", "error", err)
-		return common.OpenTelemetryTraceCount{}, err
-	}
 	query := fmt.Sprintf("%s | count", integrations.AppInsightsTable(azureConf, azureConf.TracesTableName))
 	traceApiRequest := map[string]string{
 		"query": query,
 	}
 
-	body, err := common.HttpPost(tracesAnalyticsURL, common.HttpWithHeaders(headers), common.HttpWithJsonBody(traceApiRequest))
+	body, err := azureInsightsObj.PostQuery(azureConf, integrations.AppInsightsTokenResource(azureConf), tracesAnalyticsURL, traceApiRequest)
 	if err != nil {
 		return common.OpenTelemetryTraceCount{}, fmt.Errorf("failed to make request to azure traces api: %w", err)
 	}
@@ -327,11 +322,6 @@ func (s *AzureAppInsightsTraceSource) GetLabelValues(sc *security.RequestContext
 	if err != nil {
 		return common.OpenTelemetryTraceLabelValues{}, err
 	}
-	headers, err := azureInsightsObj.GetHeader(azureConf, map[string]string{"Content-Type": "application/json"}, integrations.AppInsightsTokenResource(azureConf))
-	if err != nil {
-		sc.GetLogger().Error("GetLabelValues: failed to get azure headers", "error", err)
-		return common.OpenTelemetryTraceLabelValues{}, err
-	}
 	// Inject time range into where clause for KQL generator (mirrors injectTimeFilter for QueryTraces)
 	if tracesRequest.StartTime != 0 && tracesRequest.EndTime != 0 {
 		if tracesRequest.QueryRequest.Where.Binary == nil {
@@ -353,7 +343,7 @@ func (s *AzureAppInsightsTraceSource) GetLabelValues(sc *security.RequestContext
 		"query": fmt.Sprintf("%s | project nb_label = %s | distinct nb_label", partialQuery, azureTraceLabelExpr(azureConf, tracesRequest.Label)),
 	}
 
-	body, err := common.HttpPost(tracesAnalyticsURL, common.HttpWithHeaders(headers), common.HttpWithJsonBody(traceApiRequest))
+	body, err := azureInsightsObj.PostQuery(azureConf, integrations.AppInsightsTokenResource(azureConf), tracesAnalyticsURL, traceApiRequest)
 	if err != nil {
 		return common.OpenTelemetryTraceLabelValues{}, fmt.Errorf("failed to make request to azure traces api: %w", err)
 	}
@@ -464,11 +454,6 @@ func (s *AzureAppInsightsTraceSource) QueryTraces(sc *security.RequestContext, t
 	if err != nil {
 		return nil, err
 	}
-	headers, err := azureInsightsObj.GetHeader(azureConf, map[string]string{"Content-Type": "application/json"}, integrations.AppInsightsTokenResource(azureConf))
-	if err != nil {
-		sc.GetLogger().Error("QueryTraces: failed to get azure headers", "error", err)
-		return nil, err
-	}
 	s.injectTimeFilter(&tracesRequest)
 	query := ""
 	if tracesRequest.Query == "" {
@@ -489,7 +474,7 @@ func (s *AzureAppInsightsTraceSource) QueryTraces(sc *security.RequestContext, t
 		"query": query,
 	}
 
-	body, err := common.HttpPost(tracesAnalyticsURL, common.HttpWithHeaders(headers), common.HttpWithJsonBody(traceApiRequest))
+	body, err := azureInsightsObj.PostQuery(azureConf, integrations.AppInsightsTokenResource(azureConf), tracesAnalyticsURL, traceApiRequest)
 	if err != nil {
 		return nil, fmt.Errorf("failed to make request to azure traces api: %w", err)
 	}
@@ -679,17 +664,12 @@ func (s *AzureAppInsightsSource) convertAzureLogToLog(azureTraceLog map[string]a
 
 func (s *AzureAppInsightsSource) ExecuteQuery(ctx *security.RequestContext, azureConf integrations.AzureAppInsightsConfig, query string) (AzureResponse, error) {
 	azureInsightsObj := integrations.AzureAppInsights{}
-	headers, err := azureInsightsObj.GetHeader(azureConf, map[string]string{"Content-Type": "application/json"}, integrations.AzureAnalyticsURL)
-	if err != nil {
-		ctx.GetLogger().Error("ExecuteQuery: failed to get azure configs", "error", err)
-		return AzureResponse{}, err
-	}
 	logApiRequest := map[string]string{
 		"query": query,
 	}
 
 	logAnalyticsURL := "https://api.loganalytics.io/v1/workspaces/" + azureConf.LogsWorkbookID + "/query"
-	res, err := common.HttpPost(logAnalyticsURL, common.HttpWithHeaders(headers), common.HttpWithJsonBody(logApiRequest))
+	res, err := azureInsightsObj.PostQuery(azureConf, integrations.AzureAnalyticsURL, logAnalyticsURL, logApiRequest)
 	if err != nil {
 		return AzureResponse{}, fmt.Errorf("failed to make request to azure log api: %w", err)
 	}

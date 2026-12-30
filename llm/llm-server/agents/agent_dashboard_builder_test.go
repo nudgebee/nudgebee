@@ -726,3 +726,72 @@ func strconvQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+// #41919: "Running pods per node" grouped kube_pod_status_phase by instance,
+// which on kube-state-metrics series is kube-state-metrics itself, so the
+// panel showed one number for the whole cluster.
+func TestGroupsKubeStateMetricsByInstance(t *testing.T) {
+	flagged := []string{
+		`topk(10, count by (instance) (kube_pod_status_phase{__CLUSTER__ phase="Running"}))`,
+		`sum by (instance) (kube_pod_info{__CLUSTER__})`,
+		`sum by (instance, namespace) (kube_pod_container_status_running{__CLUSTER__} == 1)`,
+	}
+	for _, expr := range flagged {
+		assert.True(t, groupsKubeStateMetricsByInstance(expr), expr)
+	}
+	kept := []string{
+		// The node comes from kube_pod_info.
+		`sum by (node) ((kube_pod_status_phase{__CLUSTER__ phase="Running"} == 1) * on (namespace, pod) group_left(node) kube_pod_info{__CLUSTER__})`,
+		`sum by (node) ((kube_pod_container_status_running{__CLUSTER__} == 1) * on (namespace, pod) group_left(node) kube_pod_info{__CLUSTER__})`,
+		// On node-exporter and cAdvisor series, instance is the node.
+		`sum by (instance) (rate(node_cpu_seconds_total{__CLUSTER__ mode!="idle"}[5m]))`,
+		`topk(10, count by (instance) (container_cpu_usage_seconds_total{__CLUSTER__ container!=""}))`,
+		// kubelet_ and kubernetes_ are not kube_: on kubelet series instance is the node.
+		`sum by (instance) (kubelet_running_pods{__CLUSTER__})`,
+		`count by (instance) (kubernetes_build_info{__CLUSTER__})`,
+		// Mixed with node_* series, instance can be the node.
+		`sum by (instance) (kube_node_status_capacity{__CLUSTER__} * on (instance) group_left node_load1{__CLUSTER__})`,
+		`sum without (instance) (kube_pod_info{__CLUSTER__})`,
+		`sum by (node, instance) (kube_pod_info{__CLUSTER__})`,
+		`sum(kube_pod_status_phase{__CLUSTER__ phase="Running"})`,
+	}
+	for _, expr := range kept {
+		assert.False(t, groupsKubeStateMetricsByInstance(expr), expr)
+	}
+}
+
+func TestDashboardBuilderDropsKubeStateMetricsGroupedByInstance(t *testing.T) {
+	answer := `{"title": "Node pressure", "panels": [
+	  {"title": "Running Pods per Node", "type": "bar",
+	   "targets": [{"expr": "topk(10, count by (instance) (kube_pod_status_phase{__CLUSTER__ phase=\"Running\"}))"}]},
+	  {"title": "Pods per node", "type": "table",
+	   "targets": [{"expr": "sum by (node) ((kube_pod_status_phase{__CLUSTER__ phase=\"Running\"} == 1) * on (namespace, pod) group_left(node) kube_pod_info{__CLUSTER__})", "legend_format": "{{node}}"}]}
+	]}`
+
+	draft := decodeDraft(t, runDashboardBuilder(t, answer, nil))
+
+	require.Len(t, draft.Definition.Panels, 1)
+	kept := draft.Definition.Panels[0]
+	assert.Equal(t, "Pods per node", kept.Title)
+	assert.Equal(t, `sum by (node) ((kube_pod_status_phase{__CLUSTER__ phase="Running"} == 1) * on (namespace, pod) group_left(node) kube_pod_info{__CLUSTER__})`, kept.Targets[0].Expr, "a table is not capped and the join is left as written")
+	warnings := strings.Join(draft.Warnings, "\n")
+	assert.Contains(t, warnings, `"Running Pods per Node": dropped — dropped a query that groups kube_* series by instance`)
+}
+
+func TestDashboardWriterPromptTeachesNodeCounts(t *testing.T) {
+	writer := &dashboardWriterAgent{accountId: "acct"}
+	ctx := security.NewRequestContextForTenantAccountAdmin("tenant-1", "user-1", []string{"acct"})
+	prompt := writer.GetSystemPrompt(ctx, core.NBAgentRequest{AccountId: "acct"})
+	all := strings.Join(append(append([]string{}, prompt.Instructions...), prompt.Constraints...), "\n")
+
+	// The old blanket rule sent kube_* metrics to instance. The same words stay
+	// in the cAdvisor metrics' own usage notes, where instance is the node.
+	assert.NotContains(t, strings.Join(prompt.Instructions, "\n"), "Use 'instance' label for node filtering")
+	assert.Contains(t, all, "never group a `kube_*` metric by `instance`")
+	assert.Contains(t, all, "group_left(node) kube_pod_info{__CLUSTER__}")
+	assert.Contains(t, all, "`bar`: stacked bars over time")
+	// Both join metrics are in the list the writer may use without discovery.
+	assert.Contains(t, all, "- kube_pod_info (gauge)")
+	assert.Contains(t, all, "- kube_pod_container_status_running (gauge)")
+	assert.NotContains(t, all, "Value represents the phase numerically")
+}

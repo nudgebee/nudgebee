@@ -4,6 +4,9 @@
 {% block title %}Events Summary — {{ _brand_name }}{% endblock %}
 
 {% block content %}
+{% if attention %}
+  {% include "_events_summary_attention.html" %}
+{% else %}
   {# Define critical aggregator keys mapping #}
   {% set CRITICAL_KEYS = {
     "job_failure": "Job Failure",
@@ -257,4 +260,5 @@
       Set up &rarr;
     </a>
   </div>
+{% endif %}
 {% endblock %}

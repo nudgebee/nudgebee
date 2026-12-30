@@ -29,8 +29,8 @@ const agentConnectThresholdMinutes = 30
 // stale:
 //
 //   - last_connected_at — when the agent's current session STARTED (written by
-//     relay-server on connect/disconnect and when it records datasource health;
-//     the k8s runner's 60s telemetry post never writes it). It is not a liveness
+//     relay-server on connect/disconnect only; neither the k8s runner's 60s
+//     telemetry post nor the proxy agent's datasource health writes it). It is not a liveness
 //     signal on its own: a session that stays up for hours never moves it,
 //     which is how this cron used to retire perfectly healthy long-lived
 //     connections and fail every request routed through them
@@ -167,7 +167,8 @@ type AgentDetailsFeatures struct {
 	// connection_status -> 'schedule_jobs'. Repopulated by scan_orchestrator
 	// after each server-side scan run; existing UI parsers already understand
 	// the shape (job_id, runnable_params.action_func_name, scheduling_params,
-	// state.{exec_count, job_status, last_exec_time_sec}).
+	// state.{exec_count, job_status, last_exec_time_sec}, plus failure_reason on
+	// a FAILED entry).
 	ScheduleJobs []map[string]any `json:"schedule_jobs,omitempty" mapstructure:"schedule_jobs"`
 }
 

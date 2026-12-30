@@ -230,7 +230,7 @@
     timeout_seconds: 600
   comment: Check non-agent observability providers every 10 minutes
 - name: ML-Server Recommendation Refresh
-  webhook: http://ml-k8s-server:9999/update_recommendations
+  webhook: '{{ML_SERVICE_URL}}/update_recommendations'
   schedule: '0 */12 * * *'
   payload: {}
   headers:

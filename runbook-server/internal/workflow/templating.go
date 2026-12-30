@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"nudgebee/runbook/internal/gonjasafe"
 	"nudgebee/runbook/internal/model"
-	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -76,24 +75,13 @@ func NewTemplateContextWithEngine(inputs []model.Input, runtimeInputs map[string
 		inputMap[k] = v
 	}
 
-	secretsMap := make(map[string]any)
-	for _, env := range os.Environ() {
-		parts := strings.SplitN(env, "=", 2)
-		if len(parts) == 2 {
-			key := parts[0]
-			value := parts[1]
-			if strings.HasPrefix(key, "SECRET_") {
-				secretName := strings.TrimPrefix(key, "SECRET_")
-				secretsMap[secretName] = value
-			}
-		}
-	}
-
+	// Secrets start empty: they come only from the tenant's stored secret
+	// configs, which the caller merges in. The process environment is never read.
 	return &TemplateContext{
 		Inputs:         inputMap,
 		Tasks:          make(map[string]map[string]any),
 		Matrix:         make(map[string]any), // Initialize Matrix
-		Secrets:        secretsMap,
+		Secrets:        make(map[string]any),
 		Configs:        make(map[string]any),
 		Vars:           inputMap, // Initialize Vars with inputs
 		State:          make(map[string]any),

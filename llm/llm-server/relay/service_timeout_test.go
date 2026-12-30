@@ -56,7 +56,7 @@ func TestExecuteSendsCallerTimeout(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, tc.ctxWait)
 				defer cancel()
 			}
-			_, _ = Execute(ctx, ActionExecuteBody{AccountID: accountID, ActionName: "query_loki", Timeout: tc.timeout})
+			_, _ = Execute(ctx, Platform("test"), ActionExecuteBody{AccountID: accountID, ActionName: "query_loki", Timeout: tc.timeout})
 			if got := <-sent; got != tc.want {
 				t.Errorf("timeout_seconds = %v, want %v", got, tc.want)
 			}

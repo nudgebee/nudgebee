@@ -58,11 +58,14 @@ func NewKnowledgeCandidateID(accountID, conversationID, messageID, identity stri
 	return "knowledge:" + hex.EncodeToString(sum[:8])
 }
 
-func knowledgeCandidateCacheKey(accountID, conversationID, messageID, id string) string {
-	return fmt.Sprintf("candidate:%s:%s:%s:%s", accountID, conversationID, messageID, strings.ToLower(strings.TrimSpace(id)))
+// knowledgeCandidateCacheKey is conversation-scoped: a handle from search_skills
+// stays in the history, and later turns of the same conversation must still
+// resolve it.
+func knowledgeCandidateCacheKey(accountID, conversationID, id string) string {
+	return fmt.Sprintf("candidate:%s:%s:%s", accountID, conversationID, strings.ToLower(strings.TrimSpace(id)))
 }
 
-func StoreKnowledgeCandidate(accountID, conversationID, messageID string, candidate KnowledgeCandidate) error {
+func StoreKnowledgeCandidate(accountID, conversationID string, candidate KnowledgeCandidate) error {
 	if len(candidate.Content) > KnowledgeExcerptBytes {
 		return fmt.Errorf("knowledge content exceeds excerpt limit")
 	}
@@ -74,14 +77,14 @@ func StoreKnowledgeCandidate(accountID, conversationID, messageID string, candid
 		return fmt.Errorf("knowledge candidate exceeds %d bytes; narrow the retrieval query", MaxKnowledgeCandidateBytes)
 	}
 	return common.CacheSet(CacheNamespaceLlmKnowledgeCandidates,
-		knowledgeCandidateCacheKey(accountID, conversationID, messageID, candidate.ID), raw, common.CacheSetWithExpiration(30*time.Minute))
+		knowledgeCandidateCacheKey(accountID, conversationID, candidate.ID), raw, common.CacheSetWithExpiration(30*time.Minute))
 }
 
 // LoadKnowledgeCandidate reports a candidate whose document was marked excluded
 // after it was cached as missing, so no tool can read it from its cached handle.
-func LoadKnowledgeCandidate(ctx context.Context, accountID, conversationID, messageID, id string) (KnowledgeCandidate, bool) {
+func LoadKnowledgeCandidate(ctx context.Context, accountID, conversationID, id string) (KnowledgeCandidate, bool) {
 	raw, ok := common.CacheGet(CacheNamespaceLlmKnowledgeCandidates,
-		knowledgeCandidateCacheKey(accountID, conversationID, messageID, id))
+		knowledgeCandidateCacheKey(accountID, conversationID, id))
 	if !ok {
 		return KnowledgeCandidate{}, false
 	}

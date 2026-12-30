@@ -68,8 +68,10 @@ const H = {
   requests: <HeaderLabel label='Requests' info='Number of gateway requests in this session.' />,
   tokens: <HeaderLabel label='Tokens' secondary='(in/out)' info='Total input / output tokens across the session.' />,
   cost: <HeaderLabel label='Cost' info='Total cost of the session.' />,
-  started: <HeaderLabel label='Started' info='First request in the session (UTC).' />,
-  last: <HeaderLabel label='Last active' secondary='(span)' info='Most recent request in the session (UTC), with the elapsed span below.' />,
+  started: <HeaderLabel label='Started' info='First request in the session, in your time zone.' />,
+  last: (
+    <HeaderLabel label='Last active' secondary='(span)' info='Most recent request in the session, in your time zone, with the elapsed span below.' />
+  ),
 };
 
 const HEADERS = [
@@ -206,12 +208,15 @@ function toRow(s: GatewaySession, onDrill: (id: string) => void) {
         </Box>
       ),
     },
-    { align: 'right' as const, component: <Box sx={{ ...numCell, textAlign: 'right' }}>{dayjs.utc(s.first_seen).format('DD MMM HH:mm')}</Box> },
+    {
+      align: 'right' as const,
+      component: <Box sx={{ ...numCell, textAlign: 'right' }}>{dayjs.utc(s.first_seen).local().format('DD MMM HH:mm')}</Box>,
+    },
     {
       align: 'right' as const,
       component: (
         <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-          <Box sx={{ ...numCell }}>{dayjs.utc(s.last_seen).format('DD MMM HH:mm')}</Box>
+          <Box sx={{ ...numCell }}>{dayjs.utc(s.last_seen).local().format('DD MMM HH:mm')}</Box>
           <Box sx={{ fontSize: 'var(--ds-text-caption)', color: 'var(--ds-gray-500)', fontVariantNumeric: 'tabular-nums' }}>
             {spanMs > 0 ? fmtDuration(spanMs) : '—'}
           </Box>

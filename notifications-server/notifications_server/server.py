@@ -16,6 +16,7 @@ from notifications_server.configs.branding_overrides import build_refresher
 from notifications_server.processors.notification import NotificationProcessor
 from notifications_server.rabbitmq.message_consumer import Consumer
 from notifications_server.routers import tools, common, actions, llm_callbacks
+from notifications_server.security import secrets
 from notifications_server.services.channel_ingest import ChannelIngestService
 from notifications_server.tracing import setup_tracing
 
@@ -82,6 +83,7 @@ async def run_grouped_flush_sweeper(processor: NotificationProcessor):
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    secrets.log_key_fingerprints()
     if not settings.action_api_server_token:
         LOG.warning(
             "ACTION_API_SERVER_TOKEN is empty — all edge-forwarded webhooks "

@@ -1,8 +1,14 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,6 +16,16 @@ import (
 )
 
 const SERVICE_NAME = "relay-server"
+
+// Defaults for WS.PingInterval and WS.ReadTimeout. When an agent's connection
+// is cut on the internet side (a reset that never reaches the relay), the
+// session lives on, still taking the account's requests, until the read
+// timeout. Frequent pings keep a live session's reads well inside a short
+// timeout, so a dead one is found sooner.
+const (
+	DefaultWSPingInterval = 5 * time.Second
+	DefaultWSReadTimeout  = 15 * time.Second
+)
 
 // DefaultRabbitMQMaxMessageBytes is the default for RabbitMQ.MaxMessageBytes:
 // RabbitMQ 4's own default max_message_size.
@@ -33,6 +49,16 @@ type Config struct {
 		// llm-server already refuses relay replies over 32 MiB, so a reply past
 		// that is of no use to it.
 		MaxMessageBytes int64 `mapstructure:"max_message_bytes"`
+
+		// PingInterval is how often the relay pings each agent. The agent's
+		// pong refreshes the read deadline. Env: RELAY_WS_PING_INTERVAL.
+		PingInterval time.Duration `mapstructure:"ping_interval"`
+
+		// ReadTimeout ends a session that has sent nothing (no frame, no
+		// bytes of a message) for this long. Kept at least two ping
+		// intervals. Agents older than 0.1.0 always get the old 40s.
+		// Env: RELAY_WS_READ_TIMEOUT.
+		ReadTimeout time.Duration `mapstructure:"read_timeout"`
 	} `mapstructure:"ws"`
 
 	Health struct {
@@ -82,8 +108,15 @@ type Config struct {
 	Security struct {
 		// RELAY_SERVER_SECRET_KEY
 		SecretKey string `mapstructure:"secret_key"`
+		// RequireCallerScope refuses client requests that name neither a
+		// tenant (X-TENANT-ID) nor a platform caller (X-NB-PLATFORM-CALLER).
+		// Off until every caller sends one. Env: RELAY_REQUIRE_CALLER_SCOPE.
+		RequireCallerScope bool `mapstructure:"require_caller_scope"`
 		// NUDGEBEE_ENCRYPTION_KEY
 		EncryptionKey string `mapstructure:"encryption_key"`
+		// NUDGEBEE_ENCRYPTION_KEY_PREVIOUS - optional second key Decrypt tries
+		// during key rotation.
+		EncryptionKeyPrevious string `mapstructure:"encryption_key_previous"`
 		// RELAY_WORKSPACE_JWT_SECRET - shared with llm-server's LLM_SERVER_JWT_SECRET
 		WorkspaceJWTSecret string `mapstructure:"workspace_jwt_secret"`
 		// RELAY_PROXY_BLOCK_PRIVATE_TARGETS - when true, the generic /api/proxy
@@ -97,10 +130,17 @@ type Config struct {
 		// HTTPFallback lets an agent that reports agentWSEnabled=false be reached
 		// over plain HTTP at the agentUrl it reports, instead of over RabbitMQ.
 		// Both values come from the agent's own telemetry and the relay calls that
-		// URL with no address checks, so this is for self-hosted installs where the
-		// relay and the agent share a network whose websockets are blocked. Off by
-		// default and never on for SaaS (#43927). Env: RELAY_AGENT_HTTP_FALLBACK.
+		// URL, so this is for self-hosted installs where the relay and the agent share
+		// a network whose websockets are blocked. Internal addresses are refused
+		// unless listed in HTTPFallbackAllowedCIDRs. Off by default and never on
+		// for SaaS (#43927). Env: RELAY_AGENT_HTTP_FALLBACK.
 		HTTPFallback bool `mapstructure:"http_fallback"`
+		// HTTPFallbackAllowedCIDRs is a comma-separated list of networks the
+		// fallback may call even though they are private, e.g. the agent's pod
+		// or node network on a self-hosted install. Every other private,
+		// loopback, link-local or in-cluster address is refused.
+		// Env: RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS.
+		HTTPFallbackAllowedCIDRs string `mapstructure:"http_fallback_allowed_cidrs"`
 	} `mapstructure:"agent"`
 
 	Signing struct {
@@ -188,7 +228,9 @@ func Load() (*Config, error) {
 	// 3) Bind our special env vars
 	_ = v.BindEnv("postgres.dsn", "COLLECTOR_DB_URL")
 	_ = v.BindEnv("security.encryption_key", "NUDGEBEE_ENCRYPTION_KEY")
+	_ = v.BindEnv("security.encryption_key_previous", "NUDGEBEE_ENCRYPTION_KEY_PREVIOUS")
 	_ = v.BindEnv("security.secret_key", "RELAY_SERVER_SECRET_KEY")
+	_ = v.BindEnv("security.require_caller_scope", "RELAY_REQUIRE_CALLER_SCOPE")
 	_ = v.BindEnv("security.workspace_jwt_secret", "RELAY_WORKSPACE_JWT_SECRET")
 	_ = v.BindEnv("security.block_private_proxy_targets", "RELAY_PROXY_BLOCK_PRIVATE_TARGETS")
 	_ = v.BindEnv("workspace.shell_image", "RELAY_WORKSPACE_SHELL_IMAGE")
@@ -219,9 +261,12 @@ func Load() (*Config, error) {
 	_ = v.BindEnv("http.read_timeout", "RELAY_HTTP_READ_TIMEOUT")
 	_ = v.BindEnv("http.write_timeout", "RELAY_HTTP_WRITE_TIMEOUT")
 	_ = v.BindEnv("ws.max_message_bytes", "RELAY_WS_MAX_MESSAGE_BYTES")
+	_ = v.BindEnv("ws.ping_interval", "RELAY_WS_PING_INTERVAL")
+	_ = v.BindEnv("ws.read_timeout", "RELAY_WS_READ_TIMEOUT")
 	_ = v.BindEnv("health.session_probe_interval", "RELAY_SESSION_PROBE_INTERVAL")
 
 	_ = v.BindEnv("agent.http_fallback", "RELAY_AGENT_HTTP_FALLBACK")
+	_ = v.BindEnv("agent.http_fallback_allowed_cidrs", "RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS")
 	_ = v.BindEnv("signing.private_key", "SIGNING_PRIVATE_KEY")
 	_ = v.BindEnv("signing.key_id", "SIGNING_KEY_ID")
 	_ = v.BindEnv("signing.sign_k8s_enabled", "SIGNING_SIGN_K8S_ENABLED")
@@ -235,6 +280,7 @@ func Load() (*Config, error) {
 	_ = v.BindEnv("mcp.session_store", "MCP_SESSION_STORE")
 	// 4) Defaults
 	v.SetDefault("security.secret_key", "")
+	v.SetDefault("security.require_caller_scope", false)
 
 	v.SetDefault("http.port", 8080)
 	// Generous on purpose: well past any transient reconnect, so only a
@@ -244,6 +290,8 @@ func Load() (*Config, error) {
 	v.SetDefault("http.read_timeout", "180s")
 	v.SetDefault("http.write_timeout", "180s")
 	v.SetDefault("ws.max_message_bytes", DefaultWSMaxMessageBytes)
+	v.SetDefault("ws.ping_interval", DefaultWSPingInterval)
+	v.SetDefault("ws.read_timeout", DefaultWSReadTimeout)
 
 	// Per pod. Counts against Postgres max_connections with every other pool
 	// (docs/sizing-and-tiers.md, "Postgres connection budget").
@@ -291,14 +339,20 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
-	if cfg.RabbitMQ.MaxMessageBytes <= 0 {
-		cfg.RabbitMQ.MaxMessageBytes = DefaultRabbitMQMaxMessageBytes
-	}
-
 	// No way to turn the limit off: a zero or negative value is a mistake,
 	// not a request for unbounded reads.
 	if cfg.WS.MaxMessageBytes <= 0 {
 		cfg.WS.MaxMessageBytes = DefaultWSMaxMessageBytes
+	}
+	if cfg.WS.PingInterval <= 0 {
+		cfg.WS.PingInterval = DefaultWSPingInterval
+	}
+	// A timeout within two pings would end healthy sessions on one late pong.
+	if cfg.WS.ReadTimeout < 2*cfg.WS.PingInterval {
+		cfg.WS.ReadTimeout = max(DefaultWSReadTimeout, 3*cfg.WS.PingInterval)
+	}
+	if cfg.RabbitMQ.MaxMessageBytes <= 0 {
+		cfg.RabbitMQ.MaxMessageBytes = DefaultRabbitMQMaxMessageBytes
 	}
 
 	if cfg.Otel.ExporterOtlpEndpoint == "" {
@@ -324,26 +378,74 @@ func Load() (*Config, error) {
 	}
 	if cfg.RabbitMQ.URL == "" {
 		if cfg.RabbitMQ.Host != "" && cfg.RabbitMQ.Username != "" {
-			cfg.RabbitMQ.URL = fmt.Sprintf(
-				"amqp://%s:%s@%s:%d/",
-				cfg.RabbitMQ.Username,
-				cfg.RabbitMQ.Password,
-				cfg.RabbitMQ.Host,
-				cfg.RabbitMQ.Port,
-			)
+			cfg.RabbitMQ.URL = amqpURL(cfg.RabbitMQ.Username, cfg.RabbitMQ.Password, cfg.RabbitMQ.Host, cfg.RabbitMQ.Port)
 		} else {
 			// ultimate fallback
 			cfg.RabbitMQ.URL = "amqp://guest:guest@localhost:5672/"
 		}
 	}
 
-	// Insecure-default surfacing. Empty SecretKey makes sha256("") == sha256("")
-	// and any request without an X-SECRET-KEY header authenticates. The Helm chart
-	// auto-generates a secret; Docker Compose / bare deploys do not. Warn loudly
-	// so operators see it in logs, but don't refuse to boot.
-	if cfg.Security.SecretKey == "" {
-		slog.Warn("config: SECURITY — security.secret_key is empty; ClientAuthMiddleware authenticates ANY request without an X-SECRET-KEY header. Set RELAY_SERVER_SECRET_KEY to a strong random value before exposing this service.")
+	// An unset or public secret key would let any request through
+	// ClientAuthMiddleware, so the middleware refuses every client request
+	// instead. Say so at startup: agents stay connected but nothing can call
+	// them through the relay until the key is set.
+	if InsecureSecretKey(cfg.Security.SecretKey) {
+		slog.Error("config: SECURITY — RELAY_SERVER_SECRET_KEY is unset or the public default; every client request (/request, /ws, /grafana, /prometheus-v2, /api/proxy, /proxy/*) is refused until it is set to a strong random value (openssl rand -hex 32).")
+	}
+
+	if err := checkEncryptionKeys(cfg.Security.EncryptionKey, cfg.Security.EncryptionKeyPrevious); err != nil {
+		return nil, err
 	}
 
 	return &cfg, nil
+}
+
+// InsecureSecretKey reports whether a relay secret key is one anyone can know:
+// unset, or the "default" that llm-server and runbook-server fall back to.
+func InsecureSecretKey(secretKey string) bool {
+	k := strings.TrimSpace(secretKey)
+	return k == "" || strings.EqualFold(k, "default")
+}
+
+// checkEncryptionKeys fails when NUDGEBEE_ENCRYPTION_KEY_PREVIOUS is set but is
+// not 64 hex chars, and logs the fingerprints of the configured keys (never the
+// keys).
+func checkEncryptionKeys(primary, previous string) error {
+	if previous != "" {
+		if b, err := hex.DecodeString(previous); err != nil || len(b) != 32 {
+			return errors.New("NUDGEBEE_ENCRYPTION_KEY_PREVIOUS must be 64 hex chars (32 bytes)")
+		}
+	}
+	attrs := []any{"encryption_key_fp", keyFingerprint(primary)}
+	if previous != "" {
+		attrs = append(attrs, "encryption_key_previous_fp", keyFingerprint(previous))
+	}
+	slog.Info("encryption keys loaded", attrs...)
+	return nil
+}
+
+// keyFingerprint is the first 8 hex chars of sha256 over the decoded key bytes.
+func keyFingerprint(hexKey string) string {
+	if hexKey == "" {
+		return "unset"
+	}
+	key, err := hex.DecodeString(hexKey)
+	if err != nil {
+		return fmt.Sprintf("invalid(len=%d)", len(hexKey))
+	}
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:])[:8]
+}
+
+// amqpURL builds the broker URL with user and password escaped, so a password
+// containing '/', '@', ':' or '%' still parses back to the same credentials.
+func amqpURL(username, password, host string, port int) string {
+	u := url.URL{
+		Scheme: "amqp",
+		User:   url.UserPassword(username, password),
+		// Trim brackets so an IPv6 host given as "[::1]" isn't bracketed twice.
+		Host: net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port)),
+		Path: "/",
+	}
+	return u.String()
 }

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"strings"
+	"sync"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
@@ -370,6 +371,15 @@ var TenantAccountIDs = func(tenantId string) []string {
 	return ids
 }
 
+// tenantAccountWork counts ForEachTenantAccount passes still running in the background.
+var tenantAccountWork sync.WaitGroup
+
+// WaitForTenantAccountWork blocks until every background ForEachTenantAccount
+// pass has finished. Tests call it before swapping the database or
+// TenantAccountIDs, so a pass one test started cannot run against the next
+// test's fixtures.
+func WaitForTenantAccountWork() { tenantAccountWork.Wait() }
+
 // ForEachTenantAccount calls fn with the accounts in now before returning, and
 // with the tenant's other accounts in the background (listing them is a query,
 // and a tenant can have hundreds). fn gets each group as one batch, so a
@@ -386,7 +396,9 @@ func ForEachTenantAccount(tenantId string, now []string, fn func(accountIds []st
 	if len(first) > 0 {
 		fn(first)
 	}
+	tenantAccountWork.Add(1)
 	go func() {
+		defer tenantAccountWork.Done()
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("org-items: tenant account invalidation panicked", "tenant_id", tenantId, "panic", r, "stack", string(debug.Stack()))

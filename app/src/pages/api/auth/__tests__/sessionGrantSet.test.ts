@@ -55,6 +55,7 @@ const grantSet = {
   permissions: ['scoped:slo:Write'],
   customRolesEnabled: true,
   boundGrants: { 'acct-a': ['slo:Write'] },
+  integrationBoundGrants: { 'pg-1': ['integrations.postgresql:Write'] },
 };
 
 describe('NextAuth session: grant set', () => {
@@ -72,6 +73,8 @@ describe('NextAuth session: grant set', () => {
     expect(session.customRolesEnabled).toBe(true);
     // The per-account half of an account-scoped custom role (hasGrantOnAccount).
     expect(session.boundGrants).toEqual({ 'acct-a': ['slo:Write'] });
+    // The per-entry half of an integration-scoped custom role (hasIntegrationScopedPermission).
+    expect(session.integrationBoundGrants).toEqual({ 'pg-1': ['integrations.postgresql:Write'] });
     expect(session.error).toBeUndefined();
   });
 
@@ -90,6 +93,7 @@ describe('NextAuth session: grant set', () => {
     expect(session.roles).toEqual([]);
     expect(session.permissions).toEqual([]);
     expect(session.boundGrants).toEqual({});
+    expect(session.integrationBoundGrants).toEqual({});
     expect(session.error).toBe('AuthorizationUnavailable');
   });
 });

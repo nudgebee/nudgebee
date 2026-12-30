@@ -27,9 +27,83 @@ import (
 
 const errMsgAgentNotConnected = "agent not connected"
 
+// ErrAgentNotConnected is returned when the relay answers that the account's agent
+// is not connected. Its message stays "agent not connected", since callers also
+// match on the string.
+//
+// It is a different value from account.ErrAgentNotConnected, which the account
+// package returns from its own status lookup before any relay call.
+var ErrAgentNotConnected = errors.New(errMsgAgentNotConnected)
+
 // ErrResponseTooLarge is returned when a relay response exceeds
 // config.RelayMaxResponseBytes. Callers get it instead of the data; it is not retried.
 var ErrResponseTooLarge = errors.New("relay: response too large")
+
+// AgentError is a failure the agent reported in a reply the relay delivered with
+// HTTP 200. The relay passes the agent's envelope through unchanged, so the agent's
+// own status sits in the body: 500 for a handler error, 504 for a task timeout,
+// 413 when the reply was too large to deliver. Execute returns it together with the
+// body, so a caller that reads the agent's failure envelope still can.
+type AgentError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *AgentError) Error() string {
+	return fmt.Sprintf("agent answered %d: %s", e.StatusCode, e.Message)
+}
+
+// TooLarge reports whether the agent's reply was too large to deliver; the caller
+// has to ask for less data.
+func (e *AgentError) TooLarge() bool {
+	return e.StatusCode == http.StatusRequestEntityTooLarge
+}
+
+// agentReplyError returns the agent's failure carried in a 200 reply, or nil. The
+// Go agent puts the message in data.error, the relay's own "too large" reply puts
+// it in data as a string.
+func agentReplyError(reply map[string]any) *AgentError {
+	status, ok := reply["status_code"].(float64)
+	if !ok || status < 400 {
+		return nil
+	}
+	message := agentErrorMessage(reply["data"])
+	// A failure's data can be a whole payload rather than a message; keep logs and
+	// error text readable.
+	if len(message) > maxAgentErrorMessage {
+		message = message[:maxAgentErrorMessage] + "…"
+	}
+	if message == "" {
+		message = "no message"
+	}
+	return &AgentError{StatusCode: int(status), Message: message}
+}
+
+const maxAgentErrorMessage = 1024
+
+// agentErrorMessage finds the message in a failure's data: a plain string (the
+// relay's "too large" reply), a JSON-encoded {"error": ...} string (the proxy
+// agent), or a map with error / msg, possibly one data level down.
+func agentErrorMessage(data any) string {
+	switch d := data.(type) {
+	case string:
+		var decoded map[string]any
+		if json.Unmarshal([]byte(d), &decoded) == nil {
+			if message := agentErrorMessage(decoded); message != "" {
+				return message
+			}
+		}
+		return d
+	case map[string]any:
+		for _, key := range []string{"error", "msg"} {
+			if message, _ := d[key].(string); message != "" {
+				return message
+			}
+		}
+		return agentErrorMessage(d["data"])
+	}
+	return ""
+}
 
 // readRelayBody reads a relay response body up to the configured cap. The body is
 // decoded into generic maps, which costs several times its size in memory: an
@@ -351,8 +425,8 @@ func prometheusActionParams(startTime, endTime time.Time, queriesMap map[string]
 	}
 	params := map[string]any{
 		"duration": map[string]any{
-			"ends_at":   endTime.UTC().Format("2006-01-02 15:04:05 UTC"),
-			"starts_at": startTime.UTC().Format("2006-01-02 15:04:05 UTC"),
+			"ends_at":   endTime.UTC().Format("2006-01-02 15:04:05 UTC"),   // nosemgrep: nb-time-utc-layout -- relay-server parses it (pkg/utils/prometheus_step.go parseTimestamp backendFormat)
+			"starts_at": startTime.UTC().Format("2006-01-02 15:04:05 UTC"), // nosemgrep: nb-time-utc-layout -- relay-server parses it (pkg/utils/prometheus_step.go parseTimestamp backendFormat)
 		},
 		"promql_query":   "",
 		"promql_queries": promsqlQueries,
@@ -506,7 +580,7 @@ func ExecuteContext(ctx context.Context, relayRequest RelayExecuteRequest) (map[
 		if !AgentConnected(accountID) {
 			slog.Debug("relay: skipping request, k8s agent not connected",
 				"account_id", accountID, "action", relayRequest.Body.ActionName)
-			return data, errors.New(errMsgAgentNotConnected)
+			return data, ErrAgentNotConnected
 		}
 	}
 
@@ -607,7 +681,7 @@ func ExecuteContext(ctx context.Context, relayRequest RelayExecuteRequest) (map[
 				for _, e := range errorResponse.Errors {
 					if (e.Code == 400 || e.Code == 503) && e.Message == errMsgAgentNotConnected {
 						slog.Warn("relay: Agent not found/connected", "account_id", accountID)
-						return data, errors.New(errMsgAgentNotConnected)
+						return data, ErrAgentNotConnected
 					} else {
 						slog.Error("relay: Bad Request", "account_id", accountID, "error_code", e.Code, "error_message", e.Message)
 						return data, errors.New("relay: request failed")
@@ -623,6 +697,12 @@ func ExecuteContext(ctx context.Context, relayRequest RelayExecuteRequest) (map[
 			if err != nil {
 				slog.Error("relay: Failed to parse response JSON", "account_id", accountID, "error", err)
 				return data, errors.New("relay: failed to parse response")
+			}
+
+			if agentErr := agentReplyError(responseData); agentErr != nil {
+				slog.Warn("relay: agent answered with an error", "account_id", accountID,
+					"action", relayRequest.Body.ActionName, "agent_status", agentErr.StatusCode, "error", agentErr.Message)
+				return responseData, agentErr
 			}
 
 			if responseDataMap, ok := responseData["data"].(map[string]interface{}); ok {
@@ -665,7 +745,7 @@ func ExecuteRelayProxyApi(accountID string, params map[string]any, apiPath strin
 	if !AgentConnected(accountID) {
 		slog.Debug("relay: skipping proxy api request, k8s agent not connected",
 			"account_id", accountID, "api_path", apiPath)
-		return data, errors.New(errMsgAgentNotConnected)
+		return data, ErrAgentNotConnected
 	}
 
 	maxRetries := 3
@@ -739,7 +819,7 @@ func ExecuteRelayProxyApi(accountID string, params map[string]any, apiPath strin
 				for _, e := range errorResponse.Errors {
 					if (e.Code == 400 || e.Code == 503) && e.Message == errMsgAgentNotConnected {
 						slog.Warn("relay: Agent not found/connected", "account_id", accountID)
-						return data, errors.New(errMsgAgentNotConnected)
+						return data, ErrAgentNotConnected
 					} else {
 						slog.Error("relay: Bad Request", "account_id", accountID, "error_code", e.Code, "error_message", e.Message)
 						return data, errors.New("relay: request failed")
@@ -924,6 +1004,13 @@ type ProxyDatasourceConfig struct {
 	Credentials      map[string]string `json:"credentials,omitempty"`
 	CredentialSource string            `json:"credential_source"`
 	CredentialRef    string            `json:"credential_ref,omitempty"`
+
+	// CredentialsEnc carries credentials sealed to the forager's own key at
+	// save time (the `credentials_enc` config value); EncKeyID names that
+	// key. Set instead of Credentials for integrations whose credentials
+	// must never be readable by the relay or the broker.
+	CredentialsEnc string `json:"credentials_enc,omitempty"`
+	EncKeyID       string `json:"enc_key_id,omitempty"`
 }
 
 // PushProxyConfig sends the full datasource config list for an account to the relay server,
@@ -1001,6 +1088,33 @@ func TestProxyDatasourceConfig(accountID string, datasource ProxyDatasourceConfi
 }
 
 func pushProxyConfigAsync(accountID string, datasources []ProxyDatasourceConfig) {
+	failed, queued, err := pushProxyConfig(accountID, datasources)
+	switch {
+	case err != nil:
+		slog.Error("relay: proxy config push failed", "account_id", accountID, "error", err)
+	case queued:
+		slog.Info("relay: proxy config push queued; the agent is offline and syncs on reconnect", "account_id", accountID)
+	default:
+		for _, f := range failed {
+			slog.Error("relay: forager did not apply a datasource",
+				"account_id", accountID, "datasource_id", f.ID, "error_code", f.ErrorCode, "error", f.Error)
+		}
+		slog.Info("relay: proxy config push successful", "account_id", accountID, "failed_datasources", len(failed))
+	}
+}
+
+// PushProxyConfigSync pushes like PushProxyConfig but waits for the
+// forager's per-datasource ack, so a save can fail when the forager could
+// not apply its datasource. queued means the agent was offline and the
+// config syncs on reconnect (no ack yet).
+func PushProxyConfigSync(accountID string, datasources []ProxyDatasourceConfig) (failed []ProxyDatasourceResult, queued bool, err error) {
+	return pushProxyConfig(accountID, datasources)
+}
+
+// ProxyDatasourceResult is one datasource a forager reported as not applied.
+type ProxyDatasourceResult = configSyncDatasourceResult
+
+func pushProxyConfig(accountID string, datasources []ProxyDatasourceConfig) ([]configSyncDatasourceResult, bool, error) {
 	payload := map[string]any{
 		"account_id":  accountID,
 		"datasources": datasources,
@@ -1018,8 +1132,7 @@ func pushProxyConfigAsync(accountID string, datasources []ProxyDatasourceConfig)
 		common.HttpWithTimeout(30*time.Second),
 	)
 	if err != nil {
-		slog.Error("relay: failed to push proxy config", "account_id", accountID, "error", err)
-		return
+		return nil, false, err
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
@@ -1027,12 +1140,80 @@ func pushProxyConfigAsync(accountID string, datasources []ProxyDatasourceConfig)
 		}
 	}()
 
-	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted {
-		slog.Info("relay: proxy config push successful", "account_id", accountID, "status", resp.StatusCode)
-	} else {
-		body, _ := io.ReadAll(resp.Body)
-		slog.Error("relay: proxy config push failed", "account_id", accountID, "status", resp.StatusCode, "body", string(body))
+	switch resp.StatusCode {
+	case http.StatusOK:
+		// 200 carries the forager's ack; it lists each datasource's outcome
+		// (foragers before per-datasource acks send none).
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		// The relay answers 200 with an error envelope when the agent's session
+		// ended before it acked ("agent connection lost"); that is no ack.
+		if reason, isErr := relayErrorReply(body); isErr {
+			return nil, false, fmt.Errorf("the proxy agent did not confirm the config: %s", reason)
+		}
+		failed, sealRejected := parseConfigSyncAck(body)
+		if sealRejected && OnForagerSealRejected != nil {
+			OnForagerSealRejected(accountID)
+		}
+		return failed, false, nil
+	case http.StatusAccepted:
+		return nil, true, nil
+	default:
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return nil, false, fmt.Errorf("relay returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
+}
+
+// OnForagerSealRejected, when set, is told the account whose forager refused
+// sealed credentials because they were sealed to another key, so they can be
+// sealed again to the key it holds now (see core.RequestForagerReseal).
+var OnForagerSealRejected func(accountID string)
+
+// configSyncDatasourceResult is one datasource's outcome in a forager's
+// config sync ack.
+type configSyncDatasourceResult struct {
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	ErrorCode string `json:"error_code"`
+	Error     string `json:"error"`
+}
+
+// relayErrorReply reports whether a reply is the relay's error envelope
+// ({"action":"error","status_code":502,"data":"…"}) rather than an agent ack.
+func relayErrorReply(body []byte) (string, bool) {
+	var env struct {
+		Action     string `json:"action"`
+		StatusCode int    `json:"status_code"`
+		Data       any    `json:"data"`
+	}
+	if json.Unmarshal(body, &env) != nil {
+		return "", false
+	}
+	if env.Action == "error" || env.StatusCode >= 400 {
+		return fmt.Sprint(env.Data), true
+	}
+	return "", false
+}
+
+// parseConfigSyncAck returns the datasources a forager's ack reports as not
+// applied, and whether any was refused for being sealed to another key.
+func parseConfigSyncAck(body []byte) (failed []configSyncDatasourceResult, sealRejected bool) {
+	var ack struct {
+		Datasources []configSyncDatasourceResult `json:"datasources"`
+	}
+	if json.Unmarshal(body, &ack) != nil {
+		return nil, false
+	}
+	for _, d := range ack.Datasources {
+		if d.Status == "ok" {
+			continue
+		}
+		failed = append(failed, d)
+		switch d.ErrorCode {
+		case "key_mismatch", "sealed_for_other_datasource", "no_encryption_key":
+			sealRejected = true
+		}
+	}
+	return failed, sealRejected
 }
 
 // ExecuteProxy sends a request to the proxy agent (forager) via the relay server.
@@ -1087,6 +1268,11 @@ func executeProxy(ctx context.Context, accountID string, action string, datasour
 
 	response, err := ExecuteContext(ctx, relayRequest)
 	if err != nil {
+		// The proxy agent answered and the action failed on its side.
+		var agentErr *AgentError
+		if errors.As(err, &agentErr) {
+			return nil, fmt.Errorf("%w: %s", ErrProxyAgent, agentErr.Message)
+		}
 		return nil, err
 	}
 

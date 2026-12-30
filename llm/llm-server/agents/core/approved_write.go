@@ -60,9 +60,11 @@ type ApprovedWriteClaim struct {
 // tool's Call). Nil, or a zero claim: the call runs as before, unrecorded.
 var ApprovedWriteRecorder func(ctx *security.RequestContext, w ApprovedWrite) ApprovedWriteClaim
 
-// ApprovalCardQuestion is the approval card's text for a write, or "" for the default text. The
-// Ref of w is empty: nothing is approved yet.
-var ApprovalCardQuestion func(ctx *security.RequestContext, w ApprovedWrite) string
+// ApprovalCardQuestion is the approval card's text for a write, or "" for the default text, and
+// whether the write is an option or step of a remediation plan (whose rollback the plan already
+// holds, checked, so the card gets no review of its own). The Ref of w is empty: nothing is
+// approved yet.
+var ApprovalCardQuestion func(ctx *security.RequestContext, w ApprovedWrite) (question string, fromPlan bool)
 
 // approvalReaskDetail marks a tool response whose call was not run because its approval must be
 // asked for again; doAction then asks.

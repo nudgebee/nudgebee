@@ -6,6 +6,7 @@ import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import PersonOutlineOutlinedIcon from '@mui/icons-material/PersonOutlineOutlined';
 import PropTypes from 'prop-types';
 import { ds } from 'src/utils/colors';
+import { maintenanceNoteFor } from './maintenanceNote';
 
 const ScoreProgress = styled(LinearProgress)(() => ({
   width: ds.space.mul(0, 25),
@@ -83,6 +84,8 @@ const ScoreDisplay = ({ score, priority: _priority, scoreFactors, confidence, ch
 
   const isHuman = factors.scoring_path === 'human_override' || (typeof factors.authority === 'string' && factors.authority.startsWith('human:'));
   const isLLM = !isHuman && factors.scoring_path === 'llm_verdict';
+  // A maintenance-window rule (#44131) paused this alert's notifications; priority is unchanged.
+  const maintenanceNote = maintenanceNoteFor(factors);
   const correctionScope = factors.authority === 'human:class' ? 'this alert class' : 'this alert';
   const actualConfidence =
     factors.verdict_confidence !== undefined ? factors.verdict_confidence : factors.confidence !== undefined ? factors.confidence : confidence;
@@ -180,6 +183,21 @@ const ScoreDisplay = ({ score, priority: _priority, scoreFactors, confidence, ch
               <Typography sx={{ fontSize: ds.text.small, fontWeight: ds.weight.medium, color: ds.blue?.[600] || ds.gray[700] }}>
                 Corrected by a human — overrides the model for {correctionScope}
               </Typography>
+            </Box>
+          ) : null}
+
+          {maintenanceNote ? (
+            <Box
+              data-testid='triage-maintenance-note'
+              sx={{
+                mb: ds.space[2],
+                px: ds.space[2],
+                py: ds.space[1],
+                borderRadius: ds.radius.sm,
+                backgroundColor: ds.blue?.[100] || ds.gray[100],
+              }}
+            >
+              <Typography sx={{ fontSize: ds.text.small, fontWeight: ds.weight.medium, color: ds.gray[700] }}>{maintenanceNote}</Typography>
             </Box>
           ) : null}
 

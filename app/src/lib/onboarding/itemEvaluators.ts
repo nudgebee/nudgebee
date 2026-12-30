@@ -38,6 +38,9 @@ export interface EvaluatorContext {
    * lookup resolves. See `accountRowState`'s own doc comment — unlike
    * `k8sAgentConnected`, this one never reaches `SetupGateContext`'s lock. */
   cloudSyncState: Record<string, 'waiting' | 'done' | 'failed'> | null;
+  /** Why an account is not done yet, by account id — display only, see
+   *  `EvaluateOnboardingInput.accountReasons`. */
+  accountReasons: Record<string, string> | null;
   /** Whether the tenant has at least one knowledge base, tenant-wide. `null`
    * until the lookup resolves — never inferred from AI/LLM being connected,
    * which is a prerequisite panel, not the same fact. */
@@ -94,6 +97,8 @@ export interface ItemAccountRow {
   label: string;
   cloudProvider: string;
   state: OnboardingState;
+  /** Why this account is not done, when known — the text its health page shows (#41126). */
+  reason?: string;
 }
 
 export type ItemEvaluator = (ctx: EvaluatorContext, item: OnboardingItemDef) => ItemVerdict;
@@ -309,12 +314,19 @@ export const accountEvaluator: ItemEvaluator = (ctx) => {
   // One row per real account, not per provider — lets the card name which
   // specific account (of several on the same provider) is still pending,
   // which a single "AWS" provider-label chip can't.
-  const accounts: ItemAccountRow[] = ctx.realAccounts.map((a, i) => ({
-    id: a.id || `${ctx.normalize(a.cloud_provider)}-${i}`,
-    label: a.account_name || 'Untitled',
-    cloudProvider: a.cloud_provider || '',
-    state: rowState(a),
-  }));
+  const accounts: ItemAccountRow[] = ctx.realAccounts.map((a, i) => {
+    const state = rowState(a);
+    // A reason only for a row that isn't done — a stale one from a lookup that
+    // raced the row's recovery must not sit beside a green chip.
+    const reason = state !== 'done' && a.id ? ctx.accountReasons?.[a.id] : undefined;
+    return {
+      id: a.id || `${ctx.normalize(a.cloud_provider)}-${i}`,
+      label: a.account_name || 'Untitled',
+      cloudProvider: a.cloud_provider || '',
+      state,
+      ...(reason ? { reason } : {}),
+    };
+  });
 
   return { state, connectedBy, autoDetected: false, accounts };
 };

@@ -53,3 +53,30 @@ export function investigationWaitingReason(aiData) {
   if (String(aiData?.status || '').toUpperCase() !== 'IN_PROGRESS') return '';
   return WAITING_REASONS[String(aiData?.status_reason || '').trim()] || '';
 }
+
+// Why the alert's automatic investigation ended without running (#37948), from the nb_investigation_skipped label
+// the server sets, as a banner's {title, message}; null when it did not, or once an analysis is completed (which may
+// be a related alert's: analysis is shared per fingerprint).
+const SKIPPED_REASONS = {
+  too_late: {
+    title: 'Too late to investigate automatically',
+    message: 'It waited longer than automatic investigations are allowed to wait, so it was not investigated in time.',
+  },
+  gave_up: {
+    title: 'The automatic investigation stopped',
+    message: 'It failed or was interrupted 5 times in a row.',
+  },
+};
+
+export function automaticInvestigationSkipped(labels, aiData) {
+  if (String(aiData?.status || '').toUpperCase() === 'COMPLETED') return null;
+  let parsed = labels;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return null;
+    }
+  }
+  return SKIPPED_REASONS[parsed?.nb_investigation_skipped] || null;
+}

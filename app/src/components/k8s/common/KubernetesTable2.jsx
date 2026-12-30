@@ -5,6 +5,7 @@ import { Card } from '@ui/Card';
 import KubernetesPodsTable from '@components/k8s/details/KubernetesPods';
 import { useRouter } from 'next/router';
 import LineChart from '@shared/charts/LineCharts';
+import { utilisationEmptyReason } from './utilisationEmptyReason';
 import k8sApi from '@api1/kubernetes';
 import MarkDowns from '@shared/viewers/MarkDowns';
 import KubernetesEventsTable from '@components/events/KubernetesEvents';
@@ -406,12 +407,14 @@ const processChartData = (podGroupings, cpuLimit, memLimit, cpuReq, memReq, diff
 
   podGroupings.forEach((e) => {
     cpuData.data[0].push(e.avg_cpu_used);
-    cpuData.data[1].push(e.avg_cpu_request || cpuReq);
-    cpuData.data[2].push(e.avg_cpu_limit || cpuLimit || 0);
+    // A request or limit nobody reported is a gap (null), not a 0 line: a 0 reads as
+    // "limited to 0" or "nothing requested".
+    cpuData.data[1].push(e.avg_cpu_request || cpuReq || null);
+    cpuData.data[2].push(e.avg_cpu_limit || cpuLimit || null);
 
     memData.data[0].push(e.avg_memory_used / (1024 * 1024 * 1024));
-    memData.data[1].push(e.avg_memory_request ? e.avg_memory_request / (1024 * 1024 * 1024) : memReq || 0);
-    memData.data[2].push(e.avg_memory_limit ? e.avg_memory_limit / (1024 * 1024 * 1024) : memLimit || 0);
+    memData.data[1].push(e.avg_memory_request ? e.avg_memory_request / (1024 * 1024 * 1024) : memReq || null);
+    memData.data[2].push(e.avg_memory_limit ? e.avg_memory_limit / (1024 * 1024 * 1024) : memLimit || null);
     if (e.disk_used && e.disk_total && Number.isFinite(e.disk_used) && Number.isFinite(e.disk_total)) {
       diskData.data[0].push(e.disk_used / (1024 * 1024 * 1024));
       diskData.data[1].push(e.disk_total / (1024 * 1024 * 1024));
@@ -1362,6 +1365,7 @@ export const KubernetesNetwork = ({ accountId, query }) => {
   const [showLoading, setShowLoading] = useState(false);
   const [data, setData] = useState([]);
   const [labels, setLabels] = useState([]);
+  const [emptyReason, setEmptyReason] = useState('');
   const [dateTimeRange, setDateTimeRange] = useState({
     startDate: getSpecificTime(60),
     endDate: new Date().getTime(),
@@ -1370,6 +1374,7 @@ export const KubernetesNetwork = ({ accountId, query }) => {
   const fetchData = async () => {
     setShowLoading(true);
     setData([]);
+    setEmptyReason('');
     setLabels([]);
 
     try {
@@ -1380,6 +1385,8 @@ export const KubernetesNetwork = ({ accountId, query }) => {
         endDate: dateTimeRange.endDate,
         metrics: ['network_receive_packet', 'network_transmit_packets'],
       });
+
+      setEmptyReason(utilisationEmptyReason(response, ['network_receive_packet', 'network_transmit_packets']));
 
       const getSeriesData = (key) => {
         const found = response.find((r) => r.query_key === key);
@@ -1472,6 +1479,7 @@ export const KubernetesNetwork = ({ accountId, query }) => {
             <Grid container sx={chartContainerStyle}>
               <Grid item xs={12}>
                 <LineChart
+                  emptyMessage={emptyReason}
                   chartTitle='Network - Bandwidth (MB)'
                   dataset={data}
                   labels={labels}
@@ -1496,6 +1504,7 @@ export const KubernetesDiskTrend = ({ accountId, query }) => {
   const [showLoading, setShowLoading] = useState(false);
   const [data, setData] = useState([]);
   const [labels, setLabels] = useState([]);
+  const [emptyReason, setEmptyReason] = useState('');
   const [dateTimeRange, setDateTimeRange] = useState({
     startDate: getSpecificTime(60),
     endDate: new Date().getTime(),
@@ -1504,6 +1513,7 @@ export const KubernetesDiskTrend = ({ accountId, query }) => {
   const fetchData = async () => {
     setShowLoading(true);
     setData([]);
+    setEmptyReason('');
     setLabels([]);
 
     try {
@@ -1514,6 +1524,8 @@ export const KubernetesDiskTrend = ({ accountId, query }) => {
         endDate: dateTimeRange.endDate,
         metrics: ['disk_used', 'disk_total'],
       });
+
+      setEmptyReason(utilisationEmptyReason(response, ['disk_used', 'disk_total']));
 
       const getSeriesData = (key) => {
         const found = response.find((r) => r.query_key === key);
@@ -1606,6 +1618,7 @@ export const KubernetesDiskTrend = ({ accountId, query }) => {
             <Grid container sx={chartContainerStyle}>
               <Grid item xs={12}>
                 <LineChart
+                  emptyMessage={emptyReason}
                   chartTitle='Disk Utilization (GB)'
                   dataset={data}
                   labels={labels}
@@ -1630,6 +1643,7 @@ export const KubernetesPVCUtilization = ({ accountId, query, heading }) => {
   const [showLoading, setShowLoading] = useState(false);
   const [data, setData] = useState([]);
   const [labels, setLabels] = useState([]);
+  const [emptyReason, setEmptyReason] = useState('');
   const [dateTimeRange, setDateTimeRange] = useState({
     startDate: getLast30Days().getTime(),
     endDate: new Date().getTime(),
@@ -1640,6 +1654,7 @@ export const KubernetesPVCUtilization = ({ accountId, query, heading }) => {
       try {
         setShowLoading(true);
         setData([]);
+        setEmptyReason('');
 
         const response = await apiKubernetes1.utilisationApi({
           ...query,
@@ -1648,6 +1663,8 @@ export const KubernetesPVCUtilization = ({ accountId, query, heading }) => {
           endDate: dateTimeRange.endDate,
           metrics: ['pvc_usage', 'pvc_requests'],
         });
+
+        setEmptyReason(utilisationEmptyReason(response, ['pvc_usage', 'pvc_requests']));
 
         const getSeriesData = (key) => {
           const found = response.find((r) => r.query_key === key);
@@ -1718,6 +1735,7 @@ export const KubernetesPVCUtilization = ({ accountId, query, heading }) => {
       />
       <ListingLayout.Body>
         <LineChart
+          emptyMessage={emptyReason}
           chartTitle='PVC - Utilization (GB)'
           dataset={data}
           labels={labels}
@@ -1740,6 +1758,7 @@ export const KubernetesNodeStorageUtilization = ({ accountId, query, heading }) 
   const [showLoading, setShowLoading] = useState(false);
   const [data, setData] = useState([]);
   const [labels, setLabels] = useState([]);
+  const [emptyReason, setEmptyReason] = useState('');
   const [dateTimeRange, setDateTimeRange] = useState({
     startDate: getLast30Days().getTime(),
     endDate: new Date().getTime(),
@@ -1756,9 +1775,11 @@ export const KubernetesNodeStorageUtilization = ({ accountId, query, heading }) 
       nodeName: query.nodeName,
     };
     setData([]);
+    setEmptyReason('');
     apiKubernetes1
       .utilisationApi(requestBody)
       .then((response) => {
+        setEmptyReason(utilisationEmptyReason(response, ['pvc_usage']));
         const pvcUsage = response?.find((data) => data.query_key === 'pvc_usage')?.payload || [];
         let data = [];
         if (pvcUsage.length > 0) {
@@ -1801,6 +1822,7 @@ export const KubernetesNodeStorageUtilization = ({ accountId, query, heading }) 
       />
       <ListingLayout.Body>
         <LineChart
+          emptyMessage={emptyReason}
           chartTitle='Node Disk - Utilization (%)'
           dataset={data}
           labels={labels}

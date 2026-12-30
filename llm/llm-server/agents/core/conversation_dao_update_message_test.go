@@ -79,3 +79,17 @@ func TestMessageOrigin(t *testing.T) {
 
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestUpdateConversationMessageQuery(t *testing.T) {
+	dao, mock := setupConversationDAOMock(t)
+	messageID := uuid.New().String()
+	updated := "investigate\n\n## Alert Metric History\n..."
+
+	expectedQuery := `UPDATE llm_conversation_messages SET message = $2, updated_at = now() WHERE id = $1`
+	mock.ExpectExec(regexp.QuoteMeta(expectedQuery)).
+		WithArgs(messageID, updated).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	require.NoError(t, dao.UpdateConversationMessageQuery(messageID, updated))
+	assert.NoError(t, mock.ExpectationsWereMet())
+}

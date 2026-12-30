@@ -73,6 +73,15 @@ import PropTypes from 'prop-types';
 
 const MAX_NODE_LIMIT = 1500;
 
+// kg_get_complete_graph refuses an answer over its server-side node limit with a 400
+// whose body carries code kg_node_limit_exceeded and max_nodes (#44642). The gateway
+// forwards that body as errors[].extensions.upstream.body. Returns the limit, or 0
+// when the response is anything else.
+export const graphNodeLimitRefusal = (res) => {
+  const body = res?.data?.errors?.find((e) => e?.extensions?.upstream?.body?.code === 'kg_node_limit_exceeded')?.extensions?.upstream?.body;
+  return body ? Number(body.max_nodes) || 0 : 0;
+};
+
 // Hoisted constant objects — stable references prevent ReactFlow false-change detection
 const EDGE_STYLE = { stroke: 'var(--ds-gray-400)', strokeWidth: 1.5, cursor: 'pointer' };
 const EDGE_MARKER_END = { type: MarkerType.ArrowClosed, color: 'var(--ds-gray-400)' };
@@ -960,6 +969,9 @@ const ServiceMapContent = ({ cardElevation, height }) => {
   // The last graph request failed — the canvas says so instead of showing an
   // empty result, and Apply stays enabled to retry the same filters (#41498).
   const [graphLoadError, setGraphLoadError] = useState(false);
+  // The server refused the selection as over its node limit: the value is that
+  // limit. Nothing was loaded, so there is nothing to draw or download.
+  const [serverNodeLimit, setServerNodeLimit] = useState(0);
   const [rawData, setRawData] = useState({ nodes: [], edges: [] });
   const [selectedAccountIds, setSelectedAccountIds] = useState([]);
   const [accounts, setAccounts] = useState([]);
@@ -1071,7 +1083,7 @@ const ServiceMapContent = ({ cardElevation, height }) => {
     selectedAccountIds?.length > 0 || selectedNodes?.length > 0 || selectedNodeTypes?.length > 0 || !!labelFilters || !!attributeFilters;
 
   const kgNodeCount = kgFilterOptions?.nodeCount || 0;
-  const isLimitExceeded = hasUserFilters ? (rawData?.nodes?.length || 0) > MAX_NODE_LIMIT : kgNodeCount > MAX_NODE_LIMIT;
+  const isLimitExceeded = serverNodeLimit > 0 || (hasUserFilters ? (rawData?.nodes?.length || 0) > MAX_NODE_LIMIT : kgNodeCount > MAX_NODE_LIMIT);
   // Tenant-level emptiness: filter-options API returned zero nodes AND the user
   // hasn't applied any filters. Indicates KG ingestion hasn't populated yet
   // (vs. "filters returned nothing", which is a different empty state).
@@ -1244,6 +1256,7 @@ const ServiceMapContent = ({ cardElevation, height }) => {
   const fetchFilterOptions = useCallback(() => {
     setIsFilterLoading(true);
     setGraphLoadError(false);
+    setServerNodeLimit(0);
     setIsGraphLoading(true);
     apiKubernetes1
       .knowledgeGraphFilterOptions()
@@ -1414,6 +1427,7 @@ const ServiceMapContent = ({ cardElevation, height }) => {
       }
 
       setGraphLoadError(false);
+      setServerNodeLimit(0);
 
       if (!userFilters && (kgNodeCount || 0) > MAX_NODE_LIMIT) {
         setRawData({ nodes: [], edges: [] });
@@ -1467,6 +1481,15 @@ const ServiceMapContent = ({ cardElevation, height }) => {
           // (#40696). Treat an errors array — or a missing payload with no
           // errors (e.g. a network failure that resolves to a bare XHR) — as a
           // failure, and keep the empty-but-valid graph as a real empty state.
+          // Over the server's node limit is a refusal, not a failure: show the
+          // "too large" state with the limit instead of the error and Retry.
+          const refusedOver = graphNodeLimitRefusal(res);
+          if (refusedOver) {
+            setRawData({ nodes: [], edges: [] });
+            setServerNodeLimit(refusedOver);
+            setIsGraphLoading(false);
+            return;
+          }
           const payload = res?.data?.data?.kg_get_complete_graph?.data;
           const errorMessage = res?.data?.errors?.[0]?.message;
           if (errorMessage || !payload) {
@@ -1733,6 +1756,8 @@ const ServiceMapContent = ({ cardElevation, height }) => {
   let downloadDisabledReason = '';
   if (isGraphLoading) downloadDisabledReason = 'Loading the graph…';
   else if (graphLoadError) downloadDisabledReason = 'The graph failed to load.';
+  else if (serverNodeLimit)
+    downloadDisabledReason = `More than ${serverNodeLimit.toLocaleString()} nodes match, too many to load. Narrow the filters to download.`;
   else if (!hasUserFilters && isLimitExceeded)
     downloadDisabledReason = `The whole graph has ${kgNodeCount.toLocaleString()} nodes, too many to load. Apply a filter to download.`;
   else if (!initialNodes.length) downloadDisabledReason = hasUserFilters ? 'No nodes match your filters.' : 'The knowledge graph is empty.';
@@ -3179,10 +3204,13 @@ const ServiceMapContent = ({ cardElevation, height }) => {
                         component='span'
                         sx={{ fontWeight: 'var(--ds-font-weight-semibold)', color: ds.gray[700], fontSize: 'var(--ds-text-body)' }}
                       >
-                        {(hasUserFilters ? rawData.nodes.length : kgNodeCount).toLocaleString()} nodes
+                        {serverNodeLimit
+                          ? `more than ${serverNodeLimit.toLocaleString()}`
+                          : (hasUserFilters ? rawData.nodes.length : kgNodeCount).toLocaleString()}{' '}
+                        nodes
                       </Typography>
                       , <br />
-                      which exceeds the limit of {MAX_NODE_LIMIT.toLocaleString()}.
+                      {serverNodeLimit ? 'too many to load.' : `which exceeds the limit of ${MAX_NODE_LIMIT.toLocaleString()}.`}
                     </Typography>
                     {/* Hint */}
                     <Typography

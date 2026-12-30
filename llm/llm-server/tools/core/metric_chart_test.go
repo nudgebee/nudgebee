@@ -48,8 +48,9 @@ func TestBuildMetricChart_RanksKeysAndLabels(t *testing.T) {
 
 	require.True(t, ok)
 	assert.Equal(t, "line", chart.Type)
-	assert.Equal(t, "cpu (UTC)", chart.Title)
+	assert.Equal(t, "cpu (UTC)", chart.Title, "the labels are UTC clock times")
 	assert.Equal(t, []string{"10:00", "10:05"}, chart.Labels)
+	assert.Equal(t, int64(t0+300), chart.LatestAt, "the last label's time, in full")
 	require.Len(t, chart.Data, metricChartMaxSeries, "top series only")
 	assert.Equal(t, "n7", chart.Data[0].Key, "largest mean |value| first, keyed by the label that differs")
 	assert.Equal(t, []float64{7, -14}, chart.Data[0].Data, "exact backend values")
@@ -216,10 +217,18 @@ func TestResolveMetricCharts_Overrides(t *testing.T) {
 	assert.Equal(t, "pie", pie["type"])
 	assert.Equal(t, []any{"a", "b"}, pie["labels"])
 	assert.Equal(t, []any{5.0, 3.0}, pie["values"], "each series' latest value")
-	assert.Equal(t, "cpu at 10:05 UTC", pie["title"])
+	assert.Equal(t, "cpu at Oct 17, 2026 10:05:00 UTC", pie["title"], "the latest values' time, in full")
 
 	bar := resolvedSpec(t, resolve("conv-2", block(`,"type":"bar"`)))
 	assert.Equal(t, []any{map[string]any{"key": "latest", "data": []any{5.0, 3.0}}}, bar["series"])
+
+	// A chart saved before it carried its latest time: its labels have no date, so the title names no time.
+	_, chart := savedChart(t, "conv-2")
+	chart.LatestAt = 0
+	old, err := saveChart("conv-2", chart)
+	require.NoError(t, err)
+	stored := resolvedSpec(t, resolve("conv-2", "```nb-chart\n{\"chart_ref\":\""+old+"\",\"type\":\"pie\"}\n```"))
+	assert.Equal(t, "cpu, latest values", stored["title"])
 }
 
 func TestResolveMetricCharts_MissingOrForeign(t *testing.T) {

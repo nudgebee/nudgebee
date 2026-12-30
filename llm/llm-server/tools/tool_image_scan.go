@@ -317,10 +317,12 @@ func queryOpenImageFindings(accountId, workloadName, namespace string) ([]map[st
 		recommendation::jsonb->>'PkgName' AS package_name,
 		recommendation::jsonb->>'InstalledVersion' AS installed_version,
 		recommendation::jsonb->>'FixedVersion' AS fixed_version,
+		recommendation::jsonb->>'Type' AS package_type,
+		NULLIF(array_to_string(ARRAY(SELECT jsonb_array_elements_text(recommendation::jsonb->'Paths')), ', '), '') AS found_in,
 		recommendation::jsonb->>'Title' AS title
-		FROM (` + SecurityView + `
+		FROM (SELECT ` + securityViewProjection + ` FROM (` + SecurityView + `
 		AND cr.cloud_account_id = $1::uuid AND cr.workload_name = $2 AND cr.namespace = $3
-		AND r.status = 'Open' AND r.rule_name = 'image_scan') f
+		AND r.status = 'Open' AND r.rule_name = 'image_scan') raw_view) f
 		ORDER BY CASE severity WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 WHEN 'Low' THEN 3 ELSE 4 END, vulnerability_id
 		LIMIT ` + fmt.Sprint(imageScanFindingsMax)
 	var data []map[string]any

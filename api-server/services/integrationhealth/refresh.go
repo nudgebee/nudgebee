@@ -143,6 +143,10 @@ func refreshAccount(ctx context.Context, db *sqlx.DB, q queued, now time.Time) (
 		agents = append(agents, a)
 	}
 
+	// In id order: the loop below updates these rows inside this transaction, and
+	// another pod may be refreshing another account that shares some of them (the
+	// advisory lock is per account). Taking the row locks in one order everywhere
+	// is what stops the two from deadlocking (#44880).
 	var integrations []integrationRow
 	if err = tx.SelectContext(ctx, &integrations, `
 		SELECT i.id::text AS id, i.type, i.name, i.source::text AS source,
@@ -154,7 +158,8 @@ func refreshAccount(ctx context.Context, db *sqlx.DB, q queued, now time.Time) (
 		FROM integrations i
 		WHERE i.type <> 'mcp' AND i.status = 'enabled'
 		  AND i.id IN (SELECT ica.integration_id FROM integrations_cloud_accounts ica
-		               WHERE ica.cloud_account_id = $1::uuid)`, q.AccountId, q.AccountId); err != nil {
+		               WHERE ica.cloud_account_id = $1::uuid)
+		ORDER BY i.id`, q.AccountId, q.AccountId); err != nil {
 		return fmt.Errorf("read integrations: %w", err)
 	}
 

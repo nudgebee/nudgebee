@@ -57,6 +57,14 @@ func eventOnGrantAccount(_ *testing.T, mock sqlmock.Sqlmock) {
 		AddRow(eventsGrantEventID, nil, miscGrantAccount, "fp-1"))
 }
 
+// tuningSuggestionOnGrantAccount answers the suggestion load with a row of
+// miscGrantAccount; an admitted caller then fails on the unmocked claim, not on access.
+func tuningSuggestionOnGrantAccount(_ *testing.T, mock sqlmock.Sqlmock) {
+	mock.ExpectQuery("FROM alert_tuning_suggestions").WillReturnRows(sqlmock.NewRows(
+		[]string{"id", "tenant_id", "account_id", "kind", "status", "proposal"}).
+		AddRow(eventsGrantRuleID, "tenant-misc", miscGrantAccount, "mute", "suggested", []byte(`{}`)))
+}
+
 // fullEventOnGrantAccount is eventOnGrantAccount with every field UpdateEvent
 // copies into the re-saved row.
 func fullEventOnGrantAccount(_ *testing.T, mock sqlmock.Sqlmock) {
@@ -316,6 +324,14 @@ var eventsBoundGrantCases = []miscGrantCase{
 		handler: triageCase,
 		input:   map[string]any{"cloud_account_id": miscGrantAccount},
 		readers: true,
+	},
+	// Tuning suggestions (#44030): checked against the loaded suggestion's account.
+	{
+		action:  "events_apply_tuning_suggestion",
+		key:     "events:Execute",
+		handler: triageCase,
+		input:   map[string]any{"id": eventsGrantRuleID},
+		setup:   tuningSuggestionOnGrantAccount,
 	},
 	{
 		action:  "event_create_triage_rule",

@@ -87,6 +87,7 @@ func buildRemediationFacts(ctx *security.RequestContext, accountId, eventId stri
 		ownership,
 		config,
 		attemptsSection(ctx, dbms, accountId, eventId, ev.SubjectNS, now),
+		playbookFixesSection(ctx, dbms, accountId, eventId),
 	}
 	return withinBudget(nonEmpty(sections)), ev
 }
@@ -832,9 +833,9 @@ func renderAttempt(a attempt) string {
 	}
 	if isManualAttempt(a.Data) {
 		if change, ok := strings.CutPrefix(a.Ref, operatorChangePrefix); ok {
-			return fmt.Sprintf("- %s on %s: the operator made the change %q outside NudgeBee", at, scope, truncate(change, 200)) + followupNote(a.Data) + firedAfterNote(a)
+			return fmt.Sprintf("- %s on %s: the operator made the change %q outside NudgeBee", at, scope, truncate(change, 200)) + checkNotes(a.Data) + followupNote(a.Data) + firedAfterNote(a)
 		}
-		return fmt.Sprintf("- %s on %s: the operator ran %s outside NudgeBee", at, scope, truncate(a.Ref, 200)) + followupNote(a.Data) + firedAfterNote(a)
+		return fmt.Sprintf("- %s on %s: the operator ran %s outside NudgeBee", at, scope, truncate(a.Ref, 200)) + checkNotes(a.Data) + followupNote(a.Data) + firedAfterNote(a)
 	}
 	if a.Status == events.RunStatusDeclined {
 		return fmt.Sprintf("- %s on %s: a person declined %s", at, scope, truncate(a.Ref, 200)) + declineReasonNote(a.Data) + firedAfterNote(a)
@@ -843,14 +844,13 @@ func renderAttempt(a attempt) string {
 	if a.Reason != "" {
 		line += ", " + a.Reason
 	}
-	if v := verifyOutcome(a.Data); v != "" {
-		line += ", " + v
-	}
-	return line + followupNote(a.Data) + firedAfterNote(a)
+	return line + checkNotes(a.Data) + followupNote(a.Data) + firedAfterNote(a)
 }
 
 // followupNote is what NudgeBee's own follow-up check found after a run (remediation_followup.go): the
-// findings it proposed a new plan with, or its report. Quoted, because the agent wrote it.
+// findings it proposed a new plan with, or its report. The findings are quoted, because the agent wrote
+// them. The code's verdict (remediation_verdict.go) is left out: it is provisional and was wrong on dev
+// while the alert was still settling; firedAfterNote gives the planner the real firings instead.
 func followupNote(data []byte) string {
 	var d struct {
 		Followup *struct {
@@ -965,24 +965,36 @@ func firedAfterNote(a attempt) string {
 	return note
 }
 
-func verifyOutcome(data []byte) string {
-	var parsed struct {
-		Verify *struct {
-			Passed *bool  `json:"passed"`
-			Output string `json:"output"`
-		} `json:"verify"`
+// checkNotes is what the checks after an attempt found: the verify that read back what the command
+// wrote (data.verify), and the outcome check that read the incident's own signal (data.outcome).
+func checkNotes(data []byte) string {
+	type check struct {
+		Passed *bool  `json:"passed"`
+		Output string `json:"output"`
 	}
-	if err := json.Unmarshal(data, &parsed); err != nil || parsed.Verify == nil {
+	var parsed struct {
+		Verify  *check `json:"verify"`
+		Outcome *check `json:"outcome"`
+	}
+	if json.Unmarshal(data, &parsed) != nil {
 		return ""
 	}
-	switch {
-	case parsed.Verify.Passed == nil:
-		return "verification inconclusive"
-	case *parsed.Verify.Passed:
-		return "verification passed"
-	default:
-		return "verification FAILED: " + truncate(strings.TrimSpace(parsed.Verify.Output), 120)
+	note := ""
+	for _, c := range []struct {
+		name  string
+		check *check
+	}{{"verification", parsed.Verify}, {"outcome check", parsed.Outcome}} {
+		switch {
+		case c.check == nil:
+		case c.check.Passed == nil:
+			note += ", " + c.name + " inconclusive"
+		case *c.check.Passed:
+			note += ", " + c.name + " passed"
+		default:
+			note += ", " + c.name + " FAILED: " + truncate(strings.TrimSpace(c.check.Output), 120)
+		}
 	}
+	return note
 }
 
 func firstNonEmpty(values ...string) string {

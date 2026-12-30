@@ -1,10 +1,12 @@
 package observability
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"nudgebee/services/common"
 	"nudgebee/services/integrations"
+	"nudgebee/services/relay"
 	"nudgebee/services/security"
 	"strconv"
 	"strings"
@@ -89,15 +91,21 @@ func logTempoClamp(ctx *security.RequestContext, operation string, reqStart, req
 // HTTP errors, so a non-2xx is turned into an error carrying Tempo's own message, which
 // is plain text and names the actual problem (window too long, bad TraceQL, no org id).
 func tempoGet(cfg integrations.GrafanaTempoConfig, path string, params map[string]string) ([]byte, error) {
-	opts := []common.HttpOption{
+	clientOpts, err := cfg.HTTPOptions()
+	if err != nil {
+		return nil, fmt.Errorf("grafana tempo: %w", err)
+	}
+	opts := append([]common.HttpOption{
 		common.HttpWithHeaders(cfg.Headers()),
 		common.HttpWithQueryParams(params),
 		common.HttpWithTimeout(tempoRequestTimeout),
-	}
-	if cfg.InsecureSkipVerify {
-		opts = append(opts, common.HttpWithInsecureSkipVerify())
-	}
+	}, clientOpts...)
 	resp, err := common.HttpGet(cfg.URL+path, opts...)
+	if errors.Is(err, relay.ErrResponseTooLarge) {
+		// Through the proxy agent the relay caps a reply (about 12 MiB, below
+		// tempoMaxBody), so a trace that opens directly can be refused here.
+		return nil, fmt.Errorf("grafana tempo: %s response too large for the proxy agent — narrow the time range or filters: %w", path, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("grafana tempo: %s request failed: %w", path, err)
 	}

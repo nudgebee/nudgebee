@@ -41,19 +41,22 @@ func init() {
 	if testing.Testing() {
 		return
 	}
-	err := common.MqConsume(
-		config.Config.RabbitMqEventEnrichExchange,
-		config.Config.RabbitMqEventEnrichQueue,
-		config.Config.RabbitMqEventEnrichQueue,
-		config.Config.RabbitMqEventEnrichConcurrency,
-		processEventEnrichment,
+	// Unsharded (MQ_SHARDING unset) this is one consumer on event_enrich, as
+	// before. Sharded, it is one per tenant shard queue as well.
+	common.MqShardStart(common.MqShardSetup{
+		Logical:  config.MqShardingEventEnrich,
+		Exchange: config.Config.RabbitMqEventEnrichExchange,
+		Queue:    config.Config.RabbitMqEventEnrichQueue,
+		Workers:  config.Config.RabbitMqEventEnrichConcurrency,
 		// Unlike every other queue here, losing one of these on a broker restart
 		// would leave the event both unenriched and never post-processed.
-		common.MqConsumeWithDurableQueue(),
-	)
-	if err != nil {
-		slog.Error("event_enrich_queue: failed to start consumer", "error", err)
-	}
+		Durable: true,
+		Processor: func(q common.MqShardQueue) func(context.Context, []byte) error {
+			return func(ctx context.Context, data []byte) error {
+				return processEventEnrichment(common.WithMqShardQueue(ctx, q), data)
+			}
+		},
+	})
 }
 
 // processEventEnrichment runs the playbook for one already-persisted event and
@@ -181,9 +184,15 @@ func processEventEnrichment(msgCtx context.Context, data []byte) error {
 // a worker picked it up. Enrichment duration alone cannot show one tenant's burst
 // delaying another: the delayed alert enriches quickly, it just starts late.
 func recordEnrichQueueWait(ctx context.Context, msg eventtypes.EventEnrichmentMessage, now time.Time) {
-	if wait, ok := enrichQueueWaitSeconds(msg.EnqueuedAtMs, now); ok {
-		common.MetricsEventEnrichQueueWait(ctx, wait, config.Config.RabbitMqEventEnrichQueue, msg.TenantID, msg.AccountID)
+	wait, ok := enrichQueueWaitSeconds(msg.EnqueuedAtMs, now)
+	if !ok {
+		return
 	}
+	queue, kind := config.Config.RabbitMqEventEnrichQueue, string(common.MqShardKindLegacy)
+	if q, ok := common.MqShardQueueFrom(ctx); ok {
+		queue, kind = q.Name, string(q.Kind)
+	}
+	common.MetricsEventEnrichQueueWait(ctx, wait, queue, kind, msg.TenantID, msg.AccountID)
 }
 
 // enrichQueueWaitSeconds turns a publish stamp into a wait. ok is false for an
@@ -238,9 +247,11 @@ func republishEnrichment(msgCtx context.Context, msg eventtypes.EventEnrichmentM
 
 	msg.Attempt++
 	msg.EnqueuedAtMs = time.Now().UnixMilli()
-	err := common.MqPublish(
+	err := common.MqShardPublish(
+		config.MqShardingEventEnrich,
 		config.Config.RabbitMqEventEnrichExchange,
 		config.Config.RabbitMqEventEnrichQueue,
+		msg.TenantID,
 		msg,
 		common.MqPublishWithPersistentDelivery(),
 		common.MqPublishWithBackgroundRetry(),

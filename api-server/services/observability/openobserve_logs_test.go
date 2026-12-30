@@ -770,7 +770,7 @@ func TestFetchOpenObserveStreamFields(t *testing.T) {
 	}))
 	defer server.Close()
 
-	fields, err := fetchOpenObserveStreamFields(server.URL, "test-org", "user", "pass", integrations.OpenObserveDefaultLogStream, "logs")
+	fields, err := fetchOpenObserveStreamFields(integrations.OpenObserveConfig{URL: server.URL, OrgID: "test-org", Username: "user", Password: "pass"}, integrations.OpenObserveDefaultLogStream, "logs")
 	require.NoError(t, err)
 
 	// Types are carried through, not just names — column selection depends on them.
@@ -1043,7 +1043,7 @@ func TestFetchOpenObserveStreamFields_SurfacesHTTPError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := fetchOpenObserveStreamFields(server.URL, "test-org", "user", "pass", integrations.OpenObserveDefaultLogStream, "logs")
+	_, err := fetchOpenObserveStreamFields(integrations.OpenObserveConfig{URL: server.URL, OrgID: "test-org", Username: "user", Password: "pass"}, integrations.OpenObserveDefaultLogStream, "logs")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "404")
 	assert.Contains(t, err.Error(), "stream not found")
@@ -1060,7 +1060,7 @@ func TestFetchOpenObserveStreamFields_StreamNotFoundIsDistinguishable(t *testing
 	}))
 	defer server.Close()
 
-	_, err := fetchOpenObserveStreamFields(server.URL, "test-org", "user", "pass", "no_such_metric", "metrics")
+	_, err := fetchOpenObserveStreamFields(integrations.OpenObserveConfig{URL: server.URL, OrgID: "test-org", Username: "user", Password: "pass"}, "no_such_metric", "metrics")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errOpenObserveStreamNotFound)
 	assert.Contains(t, err.Error(), "no_such_metric")
@@ -1071,7 +1071,7 @@ func TestFetchOpenObserveStreamFields_StreamNotFoundIsDistinguishable(t *testing
 	}))
 	defer bad.Close()
 
-	_, err = fetchOpenObserveStreamFields(bad.URL, "test-org", "user", "pass", "up", "metrics")
+	_, err = fetchOpenObserveStreamFields(integrations.OpenObserveConfig{URL: bad.URL, OrgID: "test-org", Username: "user", Password: "pass"}, "up", "metrics")
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, errOpenObserveStreamNotFound)
 }

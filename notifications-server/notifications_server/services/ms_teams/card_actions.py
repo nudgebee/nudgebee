@@ -53,6 +53,8 @@ FEEDBACK = "feedback"
 FEEDBACK_DATA = "nb_feedback"
 FEEDBACK_ID = "nb_feedback"
 MARK_EXPECTED = "mark_spend_expected"
+# The remediation loop's cards in an alert's thread (ms_teams/remediation_thread.py).
+REMEDIATION = "remediation"
 MARK_EXPECTED_DATA = "nb_expected"
 MARK_EXPECTED_ID = "nb_expected_"
 # The reason input, one per item: inputs share one namespace on a card.
@@ -506,10 +508,10 @@ def store(row: SentNotifications) -> None:
 
 
 def stored_card(tenant_id, channel_id, message_id) -> Optional[dict]:
-    """The stored card a message id names, as {kind, card, account_id}, or None."""
+    """The stored card a message id names, as {kind, card, account_id, fingerprint}, or None."""
     with Session(sync_engine) as session:
         row = (
-            session.query(SentNotifications.account_id, SentNotifications.teams_metadata)
+            session.query(SentNotifications.account_id, SentNotifications.teams_metadata, SentNotifications.fingerprint)
             .filter(SentNotifications.tenant_id == tenant_id, delivery_records.teams_card(channel_id, message_id))
             .order_by(SentNotifications.created_at.desc())
             .first()
@@ -521,6 +523,7 @@ def stored_card(tenant_id, channel_id, message_id) -> Optional[dict]:
         "kind": meta.get("kind"),
         "card": meta.get("card") or {},
         "account_id": str(row.account_id) if row.account_id else None,
+        "fingerprint": row.fingerprint,
     }
 
 
@@ -651,6 +654,11 @@ async def handle(common_service, activity, user_email, aad_tenant_id) -> None:
         await _feedback(common_service, activity, user_email, aad_tenant_id)
     elif action == MARK_EXPECTED:
         await _mark_expected(common_service, activity, user_email, aad_tenant_id)
+    elif action == REMEDIATION:
+        # Imported here: the remediation module builds its cards with this one.
+        from notifications_server.services.ms_teams import remediation_actions
+
+        await remediation_actions.handle(common_service, activity, user_email, aad_tenant_id)
     else:
         LOG.info("Ignoring unknown Teams card action %s", action)
 

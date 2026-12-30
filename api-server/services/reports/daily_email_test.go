@@ -85,7 +85,7 @@ func TestDailyEmailOptionsApply(t *testing.T) {
 
 func TestDailyEmailOutcomeRecord(t *testing.T) {
 	assert.Equal(t, "queued", queuedEmail(ReportDailyHighlights).record())
-	assert.Equal(t, "skipped: no events in the last 24 hours", skippedEmail(ReportDailyEventsSummary, skipNoEvents).record())
+	assert.Equal(t, "skipped: nothing needs attention", skippedEmail(ReportDailyEventsSummary, skipNothingNeedsAttention).record())
 }
 
 func TestNextDailyEmailSend(t *testing.T) {

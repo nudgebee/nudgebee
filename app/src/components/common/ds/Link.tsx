@@ -104,7 +104,10 @@ export function Link({
         ...style,
       }}
     >
-      <span style={maxWidth ? { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } : undefined}>{children}</span>
+      {/* `minWidth: 0` unconditionally: this span is a flex item, so without it a caller that caps
+          the anchor's width through `style` gets no shrinking and the icon below is pushed out.
+          It is a no-op unless the anchor's own width is capped. */}
+      <span style={maxWidth ? { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } : { minWidth: 0 }}>{children}</span>
       {openInNew && (
         <svg
           width='12'

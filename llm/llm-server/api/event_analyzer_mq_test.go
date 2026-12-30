@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/events"
 	"nudgebee/llm/security"
+	"nudgebee/llm/workqueue"
 	"testing"
 	"time"
 
@@ -210,4 +212,54 @@ func TestFinishedAfterRegisterRepliesWhateverRemovalReports(t *testing.T) {
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+}
+
+// With the work queue on (#37948), a message the queue can't route keeps today's
+// inline path, which fails it the same way it always has.
+func TestEnqueueInvestigationFromMqLeavesUnroutableMessagesInline(t *testing.T) {
+	for name, body := range map[string]string{
+		"not json":      `{`,
+		"no event id":   `{"account_id": "a"}`,
+		"no account id": `{"event_id": "e"}`,
+	} {
+		queued, err := enqueueInvestigationFromMq(context.Background(), []byte(body))
+		assert.NoError(t, err, name)
+		assert.False(t, queued, name)
+	}
+}
+
+// A queued investigation that ends without a finished run tells a waiting workflow step
+// FAILED, so it is released, and sends nothing else for it (#39009). Without a token it
+// tells api-server too_late or gave_up, which it drops until it handles them: no
+// investigation.failed workflows start for an alert nobody investigated.
+func TestQueuedInvestigationEndPublishes(t *testing.T) {
+	var got []investigationCompletedEnvelope
+	saved := publishCompletionEnvelope
+	publishCompletionEnvelope = func(_ context.Context, env investigationCompletedEnvelope) error {
+		got = append(got, env)
+		return nil
+	}
+	t.Cleanup(func() { publishCompletionEnvelope = saved })
+
+	withToken := workqueue.Item{RefID: "event-1", AccountID: "acct-1", TenantID: "t1",
+		Request: []byte(`{"account_id":"acct-1","event_id":"event-1","task_token":"tok"}`)}
+	require.NoError(t, expireQueuedInvestigation(context.Background(), withToken, 34*time.Minute))
+	require.Len(t, got, 1)
+	assert.Equal(t, "tok", got[0].TaskToken)
+	assert.Equal(t, "FAILED", got[0].Status)
+	assert.Contains(t, got[0].StatusReason, "waited 34 min")
+
+	got = nil
+	noToken := workqueue.Item{RefID: "event-2", AccountID: "acct-1", TenantID: "t1",
+		Request: []byte(`{"account_id":"acct-1","event_id":"event-2"}`)}
+	require.NoError(t, expireQueuedInvestigation(context.Background(), noToken, 34*time.Minute))
+	require.NoError(t, giveUpQueuedInvestigation(context.Background(), noToken))
+	require.Len(t, got, 2)
+	assert.Equal(t, "", got[0].TaskToken)
+	assert.Equal(t, investigationStatusTooLate, got[0].Status)
+	assert.Equal(t, investigationStatusGaveUp, got[1].Status)
+
+	// A failed publish is returned, so the row is kept and tried again.
+	publishCompletionEnvelope = func(context.Context, investigationCompletedEnvelope) error { return errors.New("broker down") }
+	assert.Error(t, expireQueuedInvestigation(context.Background(), noToken, time.Hour))
 }

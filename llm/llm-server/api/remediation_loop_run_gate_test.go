@@ -29,6 +29,8 @@ func TestLoopRunRefusal(t *testing.T) {
 		{"loop on: run_step", true, RemediationSlotExecute, chatSource, false},
 		{"loop on: run_step undo", true, RemediationSlotRollback, chatSource, false},
 		{"loop on: Slack Decline", true, RemediationSlotDecline, slackSource, false},
+		{"loop on: Microsoft Teams Run", true, RemediationSlotExecute, teamsSource, true},
+		{"loop on: Microsoft Teams Decline", true, RemediationSlotDecline, teamsSource, false},
 		{"loop on: I ran this", true, RemediationSlotManual, "", false},
 		{"loop off: panel Run", false, RemediationSlotExecute, "", false},
 		{"loop off: Slack Run", false, RemediationSlotExecute, slackSource, false},

@@ -1,5 +1,5 @@
 import apiKubernetes from '@api1/kubernetes';
-import apiAskNudgebee, { createConversationFetcher } from '@api1/ask-nudgebee';
+import apiAskNudgebee, { createConversationFetcher, getConversationRunsByToolCalls } from '@api1/ask-nudgebee';
 import MarkDowns from '@shared/viewers/MarkDowns';
 import { Typography, Box, CircularProgress } from '@mui/material';
 import { Link } from '@ui/Link';
@@ -16,10 +16,11 @@ import { describeAnalysisStage } from '@components/k8s/investigate/analysisStage
 import { ds } from 'src/utils/colors';
 import { ANNOTATIONS } from '@lib/annotationKeys';
 import { getAssistantLabel, getNubiIconUrl } from '@hooks/useTenantBranding';
-import { remediationLinkText, splitAtNextSteps } from '@components/k8s/investigate/remediationLink';
+import { remediationLinkText } from '@components/k8s/investigate/remediationLink';
 import { hasFeatureAccess, hasWriteAccess } from '@lib/auth';
 import SimpleDiffViewer from '@shared/viewers/SimpleDiffViewer';
 import EventRaisePrPanel from './EventRaisePrPanel';
+import ReportSections from './ReportSections';
 import { FiArrowRight } from 'react-icons/fi';
 import { useConversationSuggestions } from '@hooks/useConversationSuggestions';
 import { safeJSONParse } from '@utils/common';
@@ -30,7 +31,13 @@ import { formatClockCompact } from '@shared/format/Datetime';
 import { buildDrawerTasks } from '@hooks/useLLMInvestigationControl';
 import EvidenceDrawer from '@components/llm/common/EvidenceDrawer';
 import { useOptionalNubiGlobalChat } from '@context/NubiGlobalChatContext';
-import { alertSessionOf, investigationIsAsking, investigationWaitingReason } from '@components/k8s/investigate/investigationSession';
+import { OPEN_ALERT_PLAYBOOK, useAlertPlaybookSummary } from '@components/k8s/investigate/AlertPlaybookDrawer';
+import {
+  alertSessionOf,
+  automaticInvestigationSkipped,
+  investigationIsAsking,
+  investigationWaitingReason,
+} from '@components/k8s/investigate/investigationSession';
 import { citationChipSx, findCitedTask, findLegacyCitedTask, parseCitationHref } from '@components/llm/utils/citationLinks';
 
 // The analysis message's steps, listed with a note, when no single step can be opened.
@@ -43,6 +50,8 @@ const evidenceList = (steps, analysisMessageId, note) => {
   }
   return { open: true, tasks: analysis?.tasks || [], conversationId: steps.conversationId, note };
 };
+
+const STEP_GONE_NOTE = 'That step is not in this analysis any more, so here are all the steps it took.';
 
 // The URL-hash citations already opened on this page visit (see the hash effect in the card).
 const openedHashCitations = new Set();
@@ -124,6 +133,8 @@ const UNANSWERED_READS_BEFORE_NOTICE = 3;
 // How long a run read as killed is still read, for every tenant: a restart picks a killed run up within minutes, so
 // one still killed after this is taken as ended.
 const KILLED_READ_MAX_MS = 30 * 60 * 1000;
+// What the card says when generateAiRecommendation returns '' (the request got no answer it could read).
+const NO_ANSWER_REASON = 'Could not reach the server. Please try again.';
 
 // How an analysis run started, as recorded by llm-server (events.AnalysisTrigger).
 const ANALYSIS_TRIGGER_LABELS = {
@@ -259,7 +270,7 @@ class AskAiCard {
       const isFailedStatus = this.aiData?.status?.toLowerCase() === 'failed';
       const isMissing = !this.aiData;
       if (!this.aiData?.analysis && !this.aiData?.summary && (isStringError || isFailedStatus || isMissing)) {
-        const detail = isStringError ? this.aiData : this.aiData?.status_reason || 'Unknown error';
+        const detail = isStringError ? this.aiData || NO_ANSWER_REASON : this.aiData?.status_reason || 'Unknown error';
         this.errorMessage = `Failed to generate investigation- ${detail}`;
       }
       if (this.aiData?.status?.toLowerCase() === 'completed') {
@@ -282,7 +293,7 @@ class AskAiCard {
   // so we don't fake an in-progress run that polls the limit forever.
   showInvestigationError = (res) => {
     this.aiData = res;
-    this.errorMessage = res ? `Failed to generate investigation- ${res}` : 'Failed to generate investigation';
+    this.errorMessage = `Failed to generate investigation- ${res || NO_ANSWER_REASON}`;
     this.isRefreshing = false;
     // Match the normal refresh cleanup: an errored run offers no fix to resolve,
     // so drop any resolve affordance a prior completed run left on (gitDiff).
@@ -393,6 +404,7 @@ class AskAiCard {
         return evidenceFetchersRef.current[sessionId];
       }, []);
       const nubiChat = useOptionalNubiGlobalChat();
+      const playbookSummary = useAlertPlaybookSummary(event?.cloud_account_id, event?.id);
       // The Remediation tab's fixes made from this report's next steps (set by the page): {count, preparing, open}.
       const [remediationLink, setRemediationLink] = useState(cardInstance.remediationLink || null);
       // The tenant's remediation loop is on (set by the page with the link).
@@ -829,10 +841,27 @@ class AskAiCard {
                 })),
               };
               evidenceStepsRef.current = { ...evidenceStepsRef.current, [sessionId]: steps };
-              setEvidence(
-                evidenceForCitation(citation, steps, localAiData?.message_id) ||
-                  evidenceList(steps, localAiData?.message_id, 'That step is not in this analysis any more, so here are all the steps it took.')
-              );
+              const found = evidenceForCitation(citation, steps, localAiData?.message_id);
+              if (found || !citation.rowId) {
+                setEvidence(found || evidenceList(steps, localAiData?.message_id, STEP_GONE_NOTE));
+                return;
+              }
+              // The cited step's run is not among the loaded ones: older than what the first load
+              // returns, or in a conversation archived since. Read that run by the cited step's id.
+              return getConversationRunsByToolCalls({ accountId: event.cloud_account_id, toolCallIds: [citation.rowId] }).then((runRes) => {
+                if (!isMountedRef.current) return;
+                const runConversation = runRes?.data?.data?.llm_conversations?.[0];
+                const runSteps = {
+                  conversationId: runConversation?.id,
+                  messages: (runConversation?.llm_conversation_messages || []).map((m) => ({
+                    id: m.id,
+                    tasks: buildDrawerTasks(m.llm_conversation_agents, m),
+                  })),
+                };
+                setEvidence(
+                  evidenceForCitation(citation, runSteps, localAiData?.message_id) || evidenceList(steps, localAiData?.message_id, STEP_GONE_NOTE)
+                );
+              });
             })
             .catch(() => {
               if (isMountedRef.current) setEvidence({ open: true, tasks: [], note: 'The steps could not be loaded. Close this and try again.' });
@@ -941,6 +970,8 @@ class AskAiCard {
       // A re-investigation that waits for the alert's conversation (an approval, an answer, a step running) says why.
       const waitingReason = investigationWaitingReason(selectedAnalysisVersion === 'live' ? localAiData : null);
       const fallbackNote = isShowingFallback ? ' Showing the most recent completed version.' : '';
+      // The alert's automatic investigation never ran (#37948): too late, or it kept failing.
+      const skippedNote = automaticInvestigationSkipped(event?.labels, localAiData);
 
       const fallbackStatus = (taskStatus, content) => {
         const normalizedStatus = taskStatus?.toUpperCase();
@@ -1242,6 +1273,11 @@ class AskAiCard {
             const effectiveActiveSectionId = activeSectionId && sections.some((s) => s.id === activeSectionId) ? activeSectionId : sections[0]?.id;
             return (
               <>
+                {skippedNote && (
+                  <Box data-testid='investigation-skipped-note'>
+                    <Banner tone='info' surface='section' title={skippedNote.title} message={skippedNote.message} />
+                  </Box>
+                )}
                 {liveFailed && (
                   <Banner
                     tone='critical'
@@ -1311,6 +1347,17 @@ class AskAiCard {
                         );
                       })}
                     </Box>
+                    {playbookSummary && (
+                      // The alert's learned playbook, which this investigation was given or will update (#44035).
+                      <DsButton
+                        tone='link'
+                        size='xs'
+                        data-testid='open-alert-playbook-header'
+                        onClick={() => window.dispatchEvent(new CustomEvent(OPEN_ALERT_PLAYBOOK, { detail: { eventId: event?.id } }))}
+                      >
+                        {`Alert playbook · ${playbookSummary.findings} finding${playbookSummary.findings === 1 ? '' : 's'}`}
+                      </DsButton>
+                    )}
                     {/* The alert's chat holds the investigation's steps only with the remediation loop on (set by the page). */}
                     {nubiChat && event?.fingerprint && alertSession && remediationLoopOn ? (
                       <DsButton
@@ -1417,30 +1464,20 @@ class AskAiCard {
                             };
                             const content = cleanContent(activeSection.content);
                             const linkText = activeSection.id === 'summary' ? remediationLinkText(remediationLink, getAssistantLabel()) : '';
-                            if (!linkText) {
-                              return <MarkDowns data={content} sx={markdownSx} onLinkClick={openCitation} />;
-                            }
-                            // The report's next steps, made runnable in the Remediation tab: one line just above its Next
-                            // Steps heading (at the top when the report has none). The report's text is not changed.
-                            const linkLine = (
-                              <Box sx={{ my: 'var(--ds-space-2)' }} data-testid='investigation-remediation-link'>
-                                <DsButton tone='link' size='xs' onClick={() => remediationLink?.open?.()}>
-                                  {linkText}
-                                </DsButton>
-                              </Box>
-                            );
-                            const parts = splitAtNextSteps(content);
-                            return parts ? (
-                              <>
-                                {parts.before.trim() ? <MarkDowns data={parts.before} sx={markdownSx} onLinkClick={openCitation} /> : null}
-                                {linkLine}
-                                <MarkDowns data={parts.after} sx={markdownSx} onLinkClick={openCitation} />
-                              </>
-                            ) : (
-                              <>
-                                {linkLine}
-                                <MarkDowns data={content} sx={markdownSx} onLinkClick={openCitation} />
-                              </>
+                            // The report's next steps, made runnable in the Remediation tab: one line by its Next Steps
+                            // heading (at the top when the report has none). The report's text is not changed.
+                            const remediationButton = linkText ? (
+                              <DsButton tone='link' size='xs' onClick={() => remediationLink?.open?.()}>
+                                {linkText}
+                              </DsButton>
+                            ) : null;
+                            return (
+                              <ReportSections
+                                content={content}
+                                markdownSx={markdownSx}
+                                onLinkClick={openCitation}
+                                remediationButton={remediationButton}
+                              />
                             );
                           })()}
                         </>

@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Observability**: OpenTelemetry instrumentation for tracing and metrics
 - **Resilience**: Auto-reconnect to RabbitMQ with exponential backoff, fallback HTTP routing for disabled agents
 
-**Environment**: Kubernetes (deployed across main/test/prod via Helm), communicates with K8s agents via RabbitMQ. The direct HTTP fallback is off unless `RELAY_AGENT_HTTP_FALLBACK=true`: its URL (`agentUrl`) and switch (`agentWSEnabled`) come from the agent's own telemetry and the relay calls that URL with no address checks, so it is only for self-hosted installs that need it, never SaaS (#43927).
+**Environment**: Kubernetes (deployed across main/test/prod via Helm), communicates with K8s agents via RabbitMQ. The direct HTTP fallback is off unless `RELAY_AGENT_HTTP_FALLBACK=true`: its URL (`agentUrl`) and switch (`agentWSEnabled`) come from the agent's own telemetry, so the fallback client refuses private, loopback, link-local (cloud metadata), CGNAT and other internal addresses at dial time, uses no proxy and follows no redirects; a self-hosted install whose agent is on a private network lists that network in `RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS`. Only for self-hosted installs that need it, never SaaS (#43927).
 
 ## Build and Development Commands
 
@@ -143,6 +143,8 @@ The relay serves direct-mode MCP calls itself, before any agent check, and owns 
 | `/prometheus/api/v1/*` | GET/POST | Bearer + X-Scope-OrgID | HandlePrometheusApis | Legacy Prometheus endpoints (query, query_range, series, labels) |
 | `/api/proxy/*` | Any | Secret-Key | NewAPIProxyHandler | Generic API proxy (uses X-API-Base-URL header) |
 
+**Redirects never reach a caller.** Callers send `X-SECRET-KEY`, and an HTTP client that follows a redirect sends it on to the new host. An agent's 3xx reply is answered with 502 and its `Location` is dropped (`utils.RefuseAgentRedirect`, `utils.CopyAgentHeaders`); use both in any handler that writes an agent's own status or headers. A new client of the relay must also not follow redirects.
+
 ## Configuration
 
 ### Environment Variables
@@ -166,9 +168,11 @@ RABBITMQ_REQUEST_QUEUE=nudgebee_relay_request
 RABBITMQ_MESSAGE_TTL=1m                 # Message TTL in queue
 
 # Security
-RELAY_SERVER_SECRET_KEY=<32-char-string> # Static key for X-SECRET-KEY auth header
+RELAY_SERVER_SECRET_KEY=<32-char-string> # Static key for X-SECRET-KEY auth header; unset or "default" = every client request refused
+RELAY_REQUIRE_CALLER_SCOPE=false         # true: refuse client requests with neither X-TENANT-ID nor X-NB-PLATFORM-CALLER
 NUDGEBEE_ENCRYPTION_KEY=<base64>         # AES key for decrypting agent secrets
 RELAY_AGENT_HTTP_FALLBACK=false          # Self-hosted only: reach agents that report agentWSEnabled=false over HTTP at their agentUrl. Never on for SaaS (#43927)
+RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS= # Comma-separated internal networks (CIDRs or single IPs) the fallback may call (e.g. the agent's pod network); all other internal addresses are refused
 
 # Direct-mode MCP sessions (docs/mcp-sessions.md)
 MCP_SESSION_STORE=redis|memory           # default redis (shared across relay pods; uses REDIS_SERVER_*); memory only without Redis, single pod

@@ -14,14 +14,16 @@ name: Migrations-Validate
 #      apply-time dialect breaks such as an explicit BEGIN/COMMIT in a file
 #      (incompatible with atlas --tx-mode file) — `atlas migrate validate`
 #      and `lint` do NOT catch that class; only a real apply does.
-#   5. Account delete plan — the Go test that checks account deletion's table
+#   5. Non-owner apply — the same from-scratch apply as a role that does not own
+#      the database, so an unguarded owner-only statement fails here.
+#   6. Account delete plan — the Go test that checks account deletion's table
 #      list against the foreign keys of the database built in step 4.
-#   6. Knowledge-base and metastore SQL tool tests — llm-server's knowledge-base
+#   7. Knowledge-base and metastore SQL tool tests — llm-server's knowledge-base
 #      queries, the KB migrations (V1013 / V1014 replayed on the old shape),
 #      rag-server's live-KB gate, and the SQL tools' views run as role
 #      nb_llm_sql_tools, against the database built in step 4. Each test seeds
 #      and removes its own tenant.
-#   7. atlas migrate lint (advisory) — surfaces destructive / data-dependent
+#   8. atlas migrate lint (advisory) — surfaces destructive / data-dependent
 #      changes on new files for reviewer attention. Non-blocking: legitimate
 #      DROP migrations are common here, so lint informs rather than gates.
 
@@ -81,12 +83,19 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
+      # Depth 2: the PR merge commit and its parents, enough for the lint step's
+      # diff against the base branch. The reference branches are only read at
+      # their tips (git ls-tree), so depth 1 is enough for them.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
+          fetch-depth: 2
 
       - name: Fetch reference branches the DBs track
-        run: git fetch --no-tags --quiet origin main test prod || true
+        run: |
+          # One fetch per branch: a missing one (OSS has only main) fails the whole command.
+          for b in main test prod; do
+            git fetch --no-tags --quiet --depth=1 origin "+refs/heads/${b}:refs/remotes/origin/${b}" || true
+          done
 
       - name: Validate migration versions (filename / Vlabel / ordering)
         run: |
@@ -173,6 +182,25 @@ jobs:
           after_oid=$(psql "$APP_DATABASE_URL" -tAq -c "SELECT 'public.llm_gateway_usage'::regclass::oid")
           test "$before_oid" = "$after_oid"
           test "$(psql "$APP_DATABASE_URL" -tAq -c "SELECT count(*) FROM pg_tables WHERE schemaname='nudgebee' AND tablename NOT IN ('atlas_schema_revisions','schema_migrations','migration_gap_backfill')")" = 0
+
+      # Self-hosted installs may connect as a role that does not own the database
+      # (it has CREATE on the database and on schema public). An unguarded
+      # owner-only statement such as ALTER DATABASE stops their upgrade, and the
+      # steps above miss it because they connect as a superuser.
+      - name: Fresh-DB apply as a role that does not own the database
+        env:
+          ADMIN_URL: postgres://nudgebee:postgres@localhost:5432/appdb?sslmode=disable
+          MIGRATE_SKIP_PLAYBOOK: "1"
+          MIGRATE_SKIP_RABBITMQ: "1"
+        run: |
+          psql "$ADMIN_URL" -v ON_ERROR_STOP=1 -q \
+            -c "CREATE ROLE nonowner LOGIN PASSWORD 'postgres'" \
+            -c "CREATE DATABASE nonownerdb" \
+            -c "GRANT CREATE ON DATABASE nonownerdb TO nonowner"
+          psql "${ADMIN_URL/appdb/nonownerdb}" -v ON_ERROR_STOP=1 -q \
+            -c "GRANT ALL ON SCHEMA public TO nonowner"
+          export APP_DATABASE_URL="postgres://nonowner:postgres@localhost:5432/nonownerdb?sslmode=disable"
+          (cd api-server/migrations && bash ./run-migrations.sh)
 
       # Account deletion clears an account's rows from a hand-kept, ordered table
       # list (api-server/services/account). A migration that adds a table with a

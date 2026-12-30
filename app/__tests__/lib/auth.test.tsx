@@ -10,6 +10,7 @@ jest.mock('@shared/Loader', () => () => null);
 
 let mockSession: { data: any; status: string } = { data: {}, status: 'authenticated' };
 jest.mock('next-auth/react', () => ({
+  SessionContext: jest.requireActual('react').createContext(undefined),
   useSession: () => mockSession,
   // withAuth's unauthenticated-recovery path calls this; never reached here
   // because every case below renders with an authenticated session.
@@ -21,6 +22,8 @@ import {
   hasReadAccess,
   hasPermission,
   hasGrantOnAccount,
+  hasIntegrationScopedPermission,
+  canManageIntegration,
   canOnAccount,
   canManage,
   hasAdminSurfaceAccess,
@@ -206,6 +209,65 @@ describe('per-account grants (session.boundGrants)', () => {
     applySession({ roles: ['account_admin'], accountIds: ['acct-b'], customRolesEnabled: true, permissions: [] });
     expect(canOnAccount('slo', 'Write', 'acct-b')).toBe(true);
     expect(canOnAccount('slo', 'Write', 'acct-a')).toBe(false);
+  });
+});
+
+// Entry-scoped integration grants: a role assigned scoped to one specific
+// integration entry (via the Integrations tab in the user/group modal), the
+// per-row counterpart of the per-account grants above.
+describe('per-integration grants (session.integrationBoundGrants)', () => {
+  // datadog, not postgres: Postgres is a USE_ONLY_INTEGRATION_TYPES entry (no
+  // Manage grant exists for it at all — providerGrantModule('postgresql') is
+  // null), so Datadog is the type that actually exercises canManageIntegration.
+  const BOUND = {
+    permissions: ['scoped:integrations.datadog:Write'],
+    integrationBoundGrants: { 'dd-1': ['integrations.datadog:Write'] },
+  };
+
+  it('holds a bound grant on its integration entry only, Write implying Read', () => {
+    applySession({ roles: [], customRolesEnabled: true, ...BOUND });
+    expect(hasIntegrationScopedPermission('integrations.datadog', 'Write', 'dd-1')).toBe(true);
+    expect(hasIntegrationScopedPermission('integrations.datadog', 'Read', 'dd-1')).toBe(true);
+    expect(hasIntegrationScopedPermission('integrations.datadog', 'Write', 'dd-2')).toBe(false);
+    expect(hasIntegrationScopedPermission('integrations.datadog', 'Write')).toBe(false);
+    // The bound key is not a tenant-wide grant.
+    expect(hasPermission('integrations.datadog', 'Write')).toBe(false);
+  });
+
+  it('counts a tenant-wide grant on every entry, and nothing with the feature off', () => {
+    applySession({ roles: [], customRolesEnabled: true, permissions: ['integrations.datadog:Write'] });
+    expect(hasIntegrationScopedPermission('integrations.datadog', 'Write', 'dd-other')).toBe(true);
+    applySession({ roles: [], customRolesEnabled: false, ...BOUND });
+    expect(hasIntegrationScopedPermission('integrations.datadog', 'Write', 'dd-1')).toBe(false);
+  });
+
+  it('shows the Edit/Delete menu (canManageIntegration) on exactly the row an entry-scoped grant covers', () => {
+    applySession({ roles: [], customRolesEnabled: true, ...BOUND });
+    expect(canManageIntegration('datadog', 'dd-1')).toBe(true);
+    expect(canManageIntegration('datadog', 'dd-2')).toBe(false);
+    // No entity to scope to (e.g. the Add-account button) — the entry-scoped
+    // grant alone must not authorize it.
+    expect(canManageIntegration('datadog')).toBe(false);
+  });
+
+  it('canManageIntegration still honours a tenant-wide or type-wide grant with no integration id', () => {
+    applySession({ roles: [], customRolesEnabled: true, permissions: ['integrations:Write'] });
+    expect(canManageIntegration('postgres')).toBe(true);
+    applySession({ roles: [], customRolesEnabled: true, permissions: ['integrations.datadog:Write'] });
+    expect(canManageIntegration('datadog')).toBe(true);
+    expect(canManageIntegration('datadog', 'dd-anything')).toBe(true);
+  });
+
+  it('canManageIntegration stays false for a type with no provider grant module, however it is scoped', () => {
+    // mysql has no observability-provider Manage grant (integrationProviderGrants.ts
+    // USE_ONLY_INTEGRATION_TYPES) — only Read/Execute "use" grants exist for it.
+    applySession({
+      roles: [],
+      customRolesEnabled: true,
+      permissions: ['scoped:integrations.mysql:Write'],
+      integrationBoundGrants: { 'mysql-1': ['integrations.mysql:Write'] },
+    });
+    expect(canManageIntegration('mysql', 'mysql-1')).toBe(false);
   });
 });
 

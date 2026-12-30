@@ -25,6 +25,8 @@ from benchmark_server.models.benchmark_run import (
 )
 from benchmark_server.utils import run_manager
 
+_real_reconcile = run_manager.reconcile_waiting_tests
+
 
 @compiles(JSONB, "sqlite")
 def _jsonb_on_sqlite(type_, compiler, **kw):
@@ -407,6 +409,7 @@ def test_resumed_orchestrator_counts_progress_from_where_it_stopped(monkeypatch)
 
     progress = []
     monkeypatch.setattr(orchestrator, "_load_agent_config", lambda p: {"agent": "x"})
+    monkeypatch.setattr(orchestrator, "is_unattended_run", lambda run_id: False)
     monkeypatch.setattr(
         orchestrator,
         "find_test_cases",
@@ -434,6 +437,7 @@ def test_resume_with_nothing_left_is_not_an_error(monkeypatch):
 
     errors = []
     monkeypatch.setattr(orchestrator, "_load_agent_config", lambda p: {"agent": "x"})
+    monkeypatch.setattr(orchestrator, "is_unattended_run", lambda run_id: False)
     monkeypatch.setattr(orchestrator, "find_test_cases", lambda *a, **kw: [])
     monkeypatch.setattr(orchestrator, "add_error", lambda *a: errors.append(a))
 
@@ -591,3 +595,353 @@ def test_a_racing_duplicate_key_keeps_the_first_run(pg_db):
     assert run_manager.find_run_by_idempotency_key("k", "t") == first
     assert _run(pg_db, second) is None
     assert run_manager.find_run_by_idempotency_key("k", "t2") == other_tenant
+
+
+# --- unattended runs skip the agent's questions ---------------------------
+
+
+def _waiting(cid="conv-1", agent="agent-1"):
+    from benchmark_server.utils.llm_client import LLMResult
+
+    return LLMResult(
+        status="WAITING",
+        data={"data": {"conversation_id": cid}},
+        followups=[{"question": "Which namespace?", "agent_id": agent}],
+    )
+
+
+@pytest.fixture
+def skips(monkeypatch):
+    from benchmark_server import orchestrator
+    from benchmark_server.utils.llm_client import LLMResult
+
+    calls = []
+
+    def fake_skip(cid, agent_id, account_id, tenant_id, user_id):
+        calls.append((cid, agent_id))
+        return LLMResult(status="COMPLETED", data={"data": {"conversation_id": cid}})
+
+    monkeypatch.setattr(orchestrator, "skip_followup", fake_skip)
+    return calls
+
+
+class _Session:
+    account_id, tenant_id, user_id = "a", "t", "u"
+
+
+def test_unattended_run_skips_an_unanswered_question(skips):
+    from benchmark_server import orchestrator
+
+    result = orchestrator._skip_unanswered_questions(
+        _waiting(), {"__id__": "97"}, _Session(), {"unattended": True}
+    )
+
+    assert skips == [("conv-1", "agent-1")]
+    assert result.status == "COMPLETED"
+
+
+def test_dashboard_run_still_waits_for_a_person(skips):
+    from benchmark_server import orchestrator
+
+    waiting = _waiting()
+    result = orchestrator._skip_unanswered_questions(
+        waiting, {"__id__": "97"}, _Session(), {"unattended": False}
+    )
+
+    assert skips == [] and result is waiting
+
+
+def test_a_fixture_can_opt_out_of_skipping(skips):
+    from benchmark_server import orchestrator
+
+    waiting = _waiting()
+    result = orchestrator._skip_unanswered_questions(
+        waiting,
+        {"__id__": "97", "auto_skip_questions": False},
+        _Session(),
+        {"unattended": True},
+    )
+
+    assert skips == [] and result is waiting
+
+
+def test_skipping_stops_after_three_questions(monkeypatch):
+    from benchmark_server import orchestrator
+
+    calls = []
+
+    def keeps_asking(cid, agent_id, *a):
+        calls.append(cid)
+        return _waiting(cid)
+
+    monkeypatch.setattr(orchestrator, "skip_followup", keeps_asking)
+
+    result = orchestrator._skip_unanswered_questions(
+        _waiting(), {"__id__": "97"}, _Session(), {"unattended": True}
+    )
+
+    assert len(calls) == 3 and result.status == "WAITING"
+
+
+def test_skip_followup_sends_a_dismiss_then_polls(monkeypatch):
+    from benchmark_server.utils import llm_client
+
+    sent, polled = [], []
+
+    class _Resp:
+        status_code = 200
+        text = "{}"
+
+    def fake_post(url, headers, data, timeout):
+        import json
+
+        sent.append((url, json.loads(data)))
+        return _Resp()
+
+    monkeypatch.setattr(llm_client.requests, "post", fake_post)
+    monkeypatch.setattr(
+        llm_client,
+        "_poll_for_result",
+        lambda initial, *a: polled.append(initial)
+        or llm_client.LLMResult(status="COMPLETED"),
+    )
+
+    result = llm_client.skip_followup("conv-1", "agent-1", "a", "t", "u")
+
+    url, body = sent[0]
+    assert url.endswith("/v1/completions/chat")
+    assert body["resolution"] == "dismiss"
+    assert (body["conversation_id"], body["agent_id"]) == ("conv-1", "agent-1")
+    assert polled == [{"data": {"conversation_id": "conv-1"}}]
+    assert result.status == "COMPLETED"
+
+
+def test_only_service_key_runs_are_unattended(sqlite_db):
+    workflow = run_manager.create_run("nubi", tenant_id="t", unattended=True)
+    dashboard = run_manager.create_run("nubi", tenant_id="t")
+
+    assert run_manager.is_unattended_run(workflow) is True
+    assert run_manager.is_unattended_run(dashboard) is False
+
+
+def test_service_key_login_marks_the_caller_unattended(monkeypatch):
+    from benchmark_server.middleware import auth
+
+    monkeypatch.setenv("BENCHMARK_SERVICE_KEY", "k")
+    monkeypatch.setenv("BENCHMARK_SERVICE_USER_ID", "svc-user")
+
+    assert auth._extract_user_from_service_key("k").via_service_key is True
+    assert auth.AuthUser(user_id="person").via_service_key is False
+
+
+# --- a test that expects a question scores the question --------------------
+
+
+def test_a_test_expecting_a_question_scores_the_question():
+    from benchmark_server import orchestrator
+
+    assert (
+        orchestrator._question_as_answer(_waiting(), {"expects_question": True})
+        == "Which namespace?"
+    )
+
+
+def test_other_tests_never_treat_a_question_as_the_answer():
+    from benchmark_server import orchestrator
+
+    assert orchestrator._question_as_answer(_waiting(), {}) is None
+
+
+def test_a_finished_answer_is_scored_as_usual():
+    from benchmark_server import orchestrator
+    from benchmark_server.utils.llm_client import LLMResult
+
+    done = LLMResult(status="COMPLETED", data={"data": {}})
+
+    assert orchestrator._question_as_answer(done, {"expects_question": True}) is None
+
+
+def test_the_clarification_test_is_marked_as_expecting_a_question():
+    from pathlib import Path
+
+    from llm.agents.common.fixtures import load_test_case
+
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "llm/agents/nubi/fixtures/97_logs_clarification_needed/test_case.yaml"
+    )
+
+    assert load_test_case(str(fixture))["expects_question"] is True
+
+
+def test_a_failed_skip_comes_back_as_an_error_not_a_crash(monkeypatch):
+    from benchmark_server import orchestrator
+    from benchmark_server.utils.llm_client import ErrorCategory, LLMResult
+
+    monkeypatch.setattr(
+        orchestrator,
+        "skip_followup",
+        lambda *a: LLMResult(
+            error_category=ErrorCategory.NETWORK, error_message="timed out"
+        ),
+    )
+
+    result = orchestrator._skip_unanswered_questions(
+        _waiting(), {"__id__": "97"}, _Session(), {"unattended": True}
+    )
+
+    assert result.error_category == ErrorCategory.NETWORK and result.data is None
+
+
+# --- runs that must finish on their own -------------------------------------
+
+
+class _Resp:
+    status_code = 200
+
+    def __init__(self, body):
+        self._body = body
+
+    def json(self):
+        return self._body
+
+
+def test_a_wait_with_no_pending_question_keeps_polling(monkeypatch):
+    from benchmark_server.utils import llm_client
+
+    question = {"question": "Allow this change?", "agent_id": "a1"}
+    pending = iter([[], [question]])
+    monkeypatch.setattr(llm_client.time, "sleep", lambda s: None)
+    monkeypatch.setattr(llm_client, "_service_token", lambda: "")
+    monkeypatch.setattr(llm_client, "_transform_conversation_response", lambda c: c)
+    monkeypatch.setattr(llm_client, "_extract_followup_data", lambda c: None)
+    monkeypatch.setattr(llm_client, "_extract_all_followups", lambda c: next(pending))
+    monkeypatch.setattr(
+        llm_client.requests,
+        "post",
+        lambda *a, **k: _Resp({"data": {"status": "WAITING"}}),
+    )
+
+    result = llm_client._poll_for_result(
+        {"data": {"conversation_id": "c1"}}, "a", "t", "u", timeout=60, poll_interval=0
+    )
+
+    assert result.status == "WAITING" and result.followups == [question]
+
+
+def _reconcile(monkeypatch, conversation):
+    from benchmark_server.utils import llm_client
+
+    monkeypatch.setattr(llm_client, "fetch_conversation", lambda *a: conversation)
+    monkeypatch.setattr(run_manager, "_stamp_answer_duration", lambda *a: None)
+    return _real_reconcile("run1", nudge_complete=False)
+
+
+def _age_test(Session, seconds):
+    db = Session()
+    db.query(BenchmarkTestResult).filter_by(run_id="run1").update(
+        {"updated_at": datetime.now() - timedelta(seconds=seconds)},
+        synchronize_session=False,
+    )
+    db.commit()
+    db.close()
+
+
+def test_a_wait_with_no_pending_question_is_still_running(sqlite_db, monkeypatch):
+    from benchmark_server.utils.llm_client import LLMResult
+
+    _add_run(sqlite_db)
+    _add_test(sqlite_db, "run1", 0, "waiting", conversation_id="c1")
+
+    _reconcile(monkeypatch, LLMResult(status="WAITING", followups=[]))
+
+    assert _statuses(sqlite_db) == {0: "running"}
+
+
+def test_an_unattended_run_gives_up_on_a_test_stuck_too_long(sqlite_db, monkeypatch):
+    from benchmark_server.utils.llm_client import LLMResult
+
+    monkeypatch.delenv("BENCHMARK_HARD_TIMEOUT_SEC", raising=False)
+    _add_run(sqlite_db, unattended=True)
+    _add_test(sqlite_db, "run1", 0, "running", conversation_id="c1")
+    _age_test(sqlite_db, run_manager.UNATTENDED_HARD_TIMEOUT_SEC + 60)
+
+    _reconcile(monkeypatch, LLMResult(status="IN_PROGRESS"))
+
+    assert _statuses(sqlite_db) == {0: "timeout"}
+
+
+def test_a_dashboard_run_keeps_waiting_for_a_person(sqlite_db, monkeypatch):
+    from benchmark_server.utils.llm_client import LLMResult
+
+    monkeypatch.delenv("BENCHMARK_HARD_TIMEOUT_SEC", raising=False)
+    _add_run(sqlite_db)
+    _add_test(sqlite_db, "run1", 0, "running", conversation_id="c1")
+    _age_test(sqlite_db, run_manager.UNATTENDED_HARD_TIMEOUT_SEC + 60)
+
+    _reconcile(monkeypatch, LLMResult(status="IN_PROGRESS"))
+
+    assert _statuses(sqlite_db) == {0: "running"}
+
+
+class _InlineThread:
+    def __init__(self, target, args=(), daemon=None):
+        self._target, self._args = target, args
+
+    def start(self):
+        self._target(*self._args)
+
+
+def test_finishing_a_run_emails_the_report_once(sqlite_db, monkeypatch):
+    sent = []
+    monkeypatch.setattr(run_manager, "_send_report_email", sent.append)
+    monkeypatch.setattr(run_manager.threading, "Thread", _InlineThread)
+    _add_run(sqlite_db)
+    _add_test(sqlite_db, "run1", 0, "pass")
+
+    assert run_manager.complete_run("run1") is True
+    assert run_manager.complete_run("run1") is True
+
+    assert sent == ["run1"]
+
+
+def test_a_run_with_a_waiting_test_sends_nothing_yet(sqlite_db, monkeypatch):
+    sent = []
+    monkeypatch.setattr(run_manager, "_send_report_email", sent.append)
+    monkeypatch.setattr(run_manager.threading, "Thread", _InlineThread)
+    _add_run(sqlite_db)
+    _add_test(sqlite_db, "run1", 0, "waiting")
+
+    assert run_manager.complete_run("run1") is False
+    assert sent == []
+
+
+def test_the_report_goes_to_the_runs_owner_and_ccs(sqlite_db, monkeypatch):
+    import os as _os
+
+    from benchmark_server.utils import db_utils, email_utils
+
+    _add_run(sqlite_db, cc_emails=["cc@example.com"])
+    report = {
+        "metadata": {"run_name": "Weekly Nubi benchmark", "agent": "nubi"},
+        "summary": {"overall_accuracy": 91.5},
+    }
+    monkeypatch.setattr(run_manager, "get_report", lambda run_id: report)
+    monkeypatch.setattr(db_utils, "get_user_email", lambda uid: f"{uid}@example.com")
+    sent = []
+
+    def _capture(to, subject, body, attachments, cc):
+        sent.append((to, subject, cc, _os.path.exists(attachments[0])))
+
+    monkeypatch.setattr(email_utils, "_send_email_sync", _capture)
+
+    run_manager._send_report_email("run1")
+
+    assert sent == [
+        (
+            "u@example.com",
+            "Weekly Nubi benchmark Benchmark Report - 91.5% Accuracy",
+            ["cc@example.com"],
+            True,
+        )
+    ]

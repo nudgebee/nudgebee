@@ -27,4 +27,8 @@ func TestNewIsolatedTaskContext_CarriesNoWorkflowIdentity(t *testing.T) {
 	// Real identity that the isolated run legitimately carries is preserved.
 	assert.Equal(t, "test-account", taskCtx.GetAccountID())
 	assert.Equal(t, "test-tenant", taskCtx.GetTenantID())
+	// cloud-collector tells a hand-run step from a credential request that
+	// names no run at all (#43751).
+	assert.Equal(t, security.TriggerTaskRunner, taskCtx.GetNewRequestContext().Trigger())
+	assert.Equal(t, security.TriggerTaskRunner, taskCtx.GetNewRequestContextForAccount("other").Trigger())
 }

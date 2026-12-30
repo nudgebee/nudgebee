@@ -221,3 +221,15 @@ func TestSecurityContextWire_ScopedCustomPermissions(t *testing.T) {
 		t.Errorf("round-trip must not widen scope to acct-B")
 	}
 }
+
+// The run and trigger accessors tolerate a nil context, as the other
+// RequestContext accessors here do, rather than panicking at a call site.
+func TestRequestContextRunAccessorsAreNilSafe(t *testing.T) {
+	var rc *RequestContext
+	if rc.WithWorkflowRun("wf", "run") != nil || rc.WithTrigger(TriggerTaskRunner) != nil {
+		t.Fatal("copying a nil context should give nil")
+	}
+	if rc.WorkflowID() != "" || rc.WorkflowRunID() != "" || rc.Trigger() != "" {
+		t.Fatal("a nil context names no run and no trigger")
+	}
+}

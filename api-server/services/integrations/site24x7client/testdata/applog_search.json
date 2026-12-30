@@ -1,0 +1,43 @@
+{
+ "code": 0,
+ "message": "success",
+ "data": {
+  "timezone": "Asia/Kolkata",
+  "numFound": "18",
+  "actualQuery": "logtype=\"nbsyslog\" and message CONTAINS \"NB-E2E\"",
+  "docs": [
+   {
+    "process": "nbcron",
+    "host": "web-portal-01",
+    "message": "NB-E2E gamma ok p.yment run 6",
+    "_zl_timestamp": "1795359460000",
+    "s247agentuid": "1",
+    "_zlf__zl_logtype": "nbsyslog",
+    "datetime": "Nov 22 20:27:40"
+   },
+   {
+    "process": "nbapp",
+    "host": "web-portal-01",
+    "message": "NB-E2E alpha error disk full run 6",
+    "_zl_timestamp": 1795359459000
+   },
+   {
+    "message": "no timestamp row"
+   },
+   {
+    "severity": "Down",
+    "sourcename": "web-portal-01",
+    "ipaddress": "192.0.2.4",
+    "monitorid": "91234000000007007",
+    "message": "Server shutdown has been initiated.",
+    "_zl_timestamp": "1795376185444",
+    "configdata": [
+     {
+      "key": "eventId",
+      "value": "x"
+     }
+    ]
+   }
+  ]
+ }
+}

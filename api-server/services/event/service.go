@@ -2833,8 +2833,11 @@ func truncateStringToMaxBytes(s string, maxBytes int) string {
 // insertConfig holds optional InsertEvent behavior toggles.
 type insertConfig struct {
 	skipWorkflowRefire bool
-	publishCtx         context.Context
-	deferPostProcess   func(eventId string)
+	// keepLastSeen leaves an existing row's last_seen_at alone: the write is not
+	// the source delivering the alert again (see WithoutWorkflowRefire).
+	keepLastSeen     bool
+	publishCtx       context.Context
+	deferPostProcess func(eventId string)
 }
 
 // InsertOption configures InsertEvent.
@@ -2858,8 +2861,14 @@ func WithPublishContext(ctx context.Context) InsertOption {
 // alert's repeat delivery never reaches the re-fire: InvestigateEvent updates
 // an existing row itself (repeatDeliveryUpdateSQL), so this branch serves the
 // scheduled jobs, which pass ScheduledDetection.
+//
+// For the same reason it keeps the row's last_seen_at: the source did not
+// report the alert again, so a date-ranged list must not count it as live.
 func WithoutWorkflowRefire() InsertOption {
-	return func(c *insertConfig) { c.skipWorkflowRefire = true }
+	return func(c *insertConfig) {
+		c.skipWorkflowRefire = true
+		c.keepLastSeen = true
+	}
 }
 
 // ScheduledDetection is for alerts a scheduled job raises itself and stores
@@ -3008,6 +3017,9 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 		return "", fmt.Errorf("event: account_id is not a valid UUID: %s", event.AccountId)
 	}
 
+	// Only the investigation-completed consumer sets this label, never a sender.
+	delete(event.Labels, eventtypes.InvestigationSkippedLabel)
+
 	event.Source = normalizeEventSource(event.Source)
 	event.SubjectType = strings.ToLower(event.SubjectType)
 	event.SubjectName = truncateStringToMaxBytes(event.SubjectName, maxSubjectNameBytes)
@@ -3056,9 +3068,16 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 	// owed. Only a genuine insert gets one: an update has been through the
 	// pipeline already. A deferred (asynchronously enriched) event is not ready
 	// until the enrichment consumer says so.
+	//
+	// last_seen_at is when the source last delivered the alert (#44760): every
+	// write here is one ($22, the write time), except a re-persist that keeps it
+	// ($32, WithoutWorkflowRefire). created_at stays the alert's start, so a
+	// date-ranged list reads last_seen_at to keep showing an alert that started
+	// before the range and is still firing. starts_at is overwritten only when
+	// the caller set it ($33, #44687).
 	query := `WITH ev AS (
-			INSERT INTO events ("id", "finding_id", "title", "description", "source", "aggregation_key", "priority", "subject_type", "subject_name", "subject_namespace", "subject_node", "service_key", "fingerprint", "evidences", "tenant", "cloud_account_id", "status", "finding_type","cluster", "starts_at", "labels", "updated_at", "ends_at", "cloud_resource_id", "category", "created_at", "urgency", "subject_owner", "subject_owner_kind", "nb_status")
-			 VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
+			INSERT INTO events ("id", "finding_id", "title", "description", "source", "aggregation_key", "priority", "subject_type", "subject_name", "subject_namespace", "subject_node", "service_key", "fingerprint", "evidences", "tenant", "cloud_account_id", "status", "finding_type","cluster", "starts_at", "labels", "updated_at", "ends_at", "cloud_resource_id", "category", "created_at", "urgency", "subject_owner", "subject_owner_kind", "nb_status", "last_seen_at")
+			 VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $22)
 			 ON CONFLICT (tenant, cloud_account_id, finding_id)
 			 DO UPDATE SET
 			 	updated_at = EXCLUDED.updated_at
@@ -3068,7 +3087,7 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 				, subject_namespace = EXCLUDED.subject_namespace
 				, subject_name = EXCLUDED.subject_name
 				, status = EXCLUDED.status
-				, starts_at = CASE WHEN $32 THEN EXCLUDED.starts_at ELSE COALESCE(events.starts_at, EXCLUDED.starts_at) END
+				, starts_at = CASE WHEN $33 THEN EXCLUDED.starts_at ELSE COALESCE(events.starts_at, EXCLUDED.starts_at) END
 				, source = EXCLUDED.source
 				, service_key = EXCLUDED.service_key
 				, priority = EXCLUDED.priority
@@ -3085,6 +3104,7 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 				, urgency = EXCLUDED.urgency
 				, subject_owner = EXCLUDED.subject_owner
 				, subject_owner_kind = EXCLUDED.subject_owner_kind
+				, last_seen_at = CASE WHEN $32 THEN events.last_seen_at ELSE EXCLUDED.last_seen_at END
 			 RETURNING id, (xmax = 0) AS is_insert
 		), state AS (
 			INSERT INTO event_post_process_state (event_id, ready_at)
@@ -3141,7 +3161,7 @@ func InsertEvent(event Event, id string, opts ...InsertOption) (string, error) {
 	// otherwise be handed, and publish, an id that names no event (#40181).
 	var storedId string
 	var isInsert bool
-	err = dbms.Db.QueryRow(query, id, event.FindingId, event.Title, event.Description, event.Source, event.AggregationKey, event.Priority, event.SubjectType, event.SubjectName, event.SubjectNamespace, event.SubjectNode, event.ServiceKey, event.Fingerprint, evidences, event.Tenant, event.AccountId, event.Status, event.FindingType, event.Cluster, event.StartsAt, labels, time.Now().UTC(), event.EndsAt, nullableCloudResourceId, event.Category, event.CreatedAt, event.Urgency, event.SubjectOwner, event.SubjectOwnerKind, nbStatus, cfg.deferPostProcess != nil, startsAtGiven).Scan(&storedId, &isInsert)
+	err = dbms.Db.QueryRow(query, id, event.FindingId, event.Title, event.Description, event.Source, event.AggregationKey, event.Priority, event.SubjectType, event.SubjectName, event.SubjectNamespace, event.SubjectNode, event.ServiceKey, event.Fingerprint, evidences, event.Tenant, event.AccountId, event.Status, event.FindingType, event.Cluster, event.StartsAt, labels, time.Now().UTC(), event.EndsAt, nullableCloudResourceId, event.Category, event.CreatedAt, event.Urgency, event.SubjectOwner, event.SubjectOwnerKind, nbStatus, cfg.deferPostProcess != nil, cfg.keepLastSeen, startsAtGiven).Scan(&storedId, &isInsert)
 	if err != nil {
 		slog.Error("event: failed to insert event", "error", err)
 		return id, err
@@ -3295,11 +3315,15 @@ const playbookLeadIn = 10 * time.Minute
 //
 // Priority is always the delivery's: an escalation arrives as a repeat.
 //
+// last_seen_at moves with every repeat: it is what tells a date-ranged list that
+// an alert which started before the range is still firing (#44760).
+//
 // A single statement for the reason enrichmentMergeSQL is one: enrichment writes
 // these columns while repeats arrive, and the comparison with the stored subject
 // has to be made against the row version the update locks.
 const repeatDeliveryUpdateSQL = `UPDATE events
 		    SET updated_at = $1,
+		        last_seen_at = $1,
 		        labels = CASE
 		                WHEN jsonb_typeof(labels) = 'object' THEN labels
 		                ELSE '{}'::jsonb
@@ -3515,6 +3539,9 @@ func InvestigateEvent(sc *security.RequestContext, webhookEvent Event, id string
 			webhookEvent.SubjectName, webhookEvent.SubjectNamespace, webhookEvent.SubjectType = "", "", ""
 			webhookEvent.SubjectOwner, webhookEvent.SubjectOwnerKind, webhookEvent.CloudResourceId = "", "", ""
 		}
+		// A repeat's labels are merged into the row, so strip this one as the
+		// insert does: only the investigation-completed consumer sets it.
+		delete(webhookEvent.Labels, eventtypes.InvestigationSkippedLabel)
 		labels, err1 := common.MarshalJson(webhookEvent.Labels)
 		if err1 != nil {
 			slog.Error("event: failed to marshal labels", "error", err1)
@@ -3650,9 +3677,12 @@ func InvestigateEvent(sc *security.RequestContext, webhookEvent Event, id string
 // same reason there is deliberately no expiration — a backlog longer than an hour
 // must survive rather than silently evaporate, and there is no DLX to catch it.
 func publishEventEnrichment(sc *security.RequestContext, eventId, tenantId, accountId string) {
-	err := common.MqPublish(
+	// The tenant's shard queue when MQ_SHARDING splits event_enrich.
+	err := common.MqShardPublish(
+		config.MqShardingEventEnrich,
 		config.Config.RabbitMqEventEnrichExchange,
 		config.Config.RabbitMqEventEnrichQueue,
+		tenantId,
 		eventtypes.EventEnrichmentMessage{
 			EventID:      eventId,
 			TenantID:     tenantId,
@@ -4158,7 +4188,7 @@ func RefreshInvestigation(sc *security.RequestContext, eventId string) error {
 	if accountId == "" {
 		return errors.New("account ID is not available in the event")
 	}
-	if !sc.GetSecurityContext().HasAccountAccess(accountId, security.SecurityAccessTypeUpdate) {
+	if !sc.GetSecurityContext().CanAccessAccount(accountId, security.SecurityAccessTypeUpdate) {
 		return common.ErrorUnauthorized("access denied for account: " + accountId)
 	}
 
@@ -5707,7 +5737,7 @@ func AddEvidence(ctx *security.RequestContext, eventId string, evidences []any, 
 	if existing.CloudAccountId == nil || *existing.CloudAccountId == "" {
 		return fmt.Errorf("event %s has no account association", eventId)
 	}
-	if !ctx.GetSecurityContext().HasAccountAccess(*existing.CloudAccountId, security.SecurityAccessTypeUpdate) {
+	if !ctx.GetSecurityContext().CanAccessAccount(*existing.CloudAccountId, security.SecurityAccessTypeUpdate) {
 		return common.ErrorUnauthorized("access denied for account: " + *existing.CloudAccountId)
 	}
 

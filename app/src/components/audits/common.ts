@@ -25,6 +25,8 @@ export const EventListing: string[] = [
   'AUTOMATION_VERSION_UPDATE',
   'AUTOMATION_VERSION_STATUS_UPDATE',
   'AUTOMATION_VERSION_DELETE',
+  // An approval step that answered from an account admin's mark instead of asking (#44556).
+  'AUTOMATION_APPROVAL_SKIPPED',
   'AUTORUNBOOK_CREATE',
   'AUTORUNBOOK_UPDATE',
   'AUTORUNBOOK_DELETE',
@@ -110,6 +112,7 @@ export const EventListing: string[] = [
   'TRIAGE_RULE_ENABLE',
   'TRIAGE_RULE_DISABLE',
   'TRIAGE_STATUS_UPDATE',
+  'TRIAGE_TUNING_SUGGESTION',
   'NOTIFICATION_RULE_CREATE',
   'NOTIFICATION_RULE_UPDATE',
   'NOTIFICATION_RULE_DELETE',
@@ -137,6 +140,7 @@ export const EventListing: string[] = [
   'TOOL_APPROVAL_RULE_DELETE',
   'CHAT_CONVERSATION_DELETE',
   'CLI_EXECUTE',
+  'CLI_CREDENTIALS',
   'DIAGNOSTICS_BUNDLE_GENERATE',
 ];
 
@@ -285,4 +289,58 @@ export const parseAuditLogParams = (search: string): AuditLogLinkParams => {
     target: params.get(LINK_PARAM.target) || '',
     ...(hasRange ? { startDate, endDate } : {}),
   };
+};
+
+// ---- Cloud access rows (#43751) ---------------------------------------------
+// cloud-collector records each request for an account's credentials
+// (CLI_CREDENTIALS) and each command run for an automation (CLI_EXECUTE) with
+// who asked, in event_attr: caller (the service), workflow_run_id or trigger,
+// claimed_user_id when the user it named is not a real user id, error_message.
+// All of these are what the caller claimed, not verified identities.
+
+interface CloudAccessAttr {
+  route?: string;
+  caller?: string;
+  workflow_run_id?: string;
+  trigger?: string;
+  claimed_user_id?: string;
+}
+
+const parseCloudAccessAttr = (eventAttr: unknown): CloudAccessAttr => {
+  if (eventAttr && typeof eventAttr === 'object') return eventAttr as CloudAccessAttr;
+  if (typeof eventAttr !== 'string') return {};
+  try {
+    const parsed = JSON.parse(eventAttr);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+/** Whether a row is a cloud access record that names its caller (rows before #43751 do not). */
+export const isCloudAccessRecord = (eventAttr: unknown): boolean => Boolean(parseCloudAccessAttr(eventAttr).route);
+
+/** " by runbook-server for run <id>", " by an unknown caller with no automation run", … */
+export const cloudAccessContext = (eventAttr: unknown): string => {
+  const attr = parseCloudAccessAttr(eventAttr);
+  const by = attr.caller ? ` by ${attr.caller}` : ' by an unknown caller';
+  if (attr.workflow_run_id) return `${by} for run ${attr.workflow_run_id}`;
+  if (attr.trigger === 'task_runner') return `${by} for a task run by hand`;
+  return `${by} with no automation run`;
+};
+
+/** Summary line for a CLI_CREDENTIALS row. */
+export const cloudCredentialsSummary = (eventAttr: unknown, eventStatus: string): string => {
+  const refused = (eventStatus || '').toUpperCase() === 'FAILURE';
+  return `Cloud Credentials ${refused ? 'Refused' : 'Issued'}${cloudAccessContext(eventAttr)}`;
+};
+
+/**
+ * User column for a cloud access row with no user id. The request named no real
+ * user, which is the case its alert looks for, so it must not read as the
+ * collector itself.
+ */
+export const cloudAccessUserLabel = (eventAttr: unknown): string => {
+  const claimed = parseCloudAccessAttr(eventAttr).claimed_user_id;
+  return claimed ? `Unknown Caller (claimed "${claimed}")` : 'Unknown Caller';
 };

@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -13,6 +15,7 @@ import (
 	"nudgebee/relay-server/pkg/utils"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -51,6 +54,53 @@ type ProxyDatasource struct {
 	Credentials      map[string]string `json:"credentials,omitempty"`
 	CredentialSource string            `json:"credential_source"`
 	CredentialRef    string            `json:"credential_ref,omitempty"`
+
+	// CredentialsEnc carries credentials api-server sealed to the forager's
+	// own key at save time (stored as the `credentials_enc` config value);
+	// EncKeyID names that key. The relay copies both through and never has
+	// the plaintext.
+	CredentialsEnc string `json:"credentials_enc,omitempty"`
+	EncKeyID       string `json:"enc_key_id,omitempty"`
+}
+
+// AgentCapabilities is what a forager reports about itself in its greeting
+// and repeats on health ticks. It is kept per agent row — not per
+// (account, type) like connection status — so an account running several
+// foragers keeps one record each. api-server reads it before pushing
+// credentials to an account (connection_status->'capabilities').
+type AgentCapabilities struct {
+	// SigningEnforced is true when the forager rejects unsigned messages.
+	// Nil (a liveness-only write, or a legacy agent) leaves the stored value
+	// untouched; api-server reads a missing value as false.
+	SigningEnforced *bool `json:"signing_enforced,omitempty"`
+	// SecretRefAllowlistSet is true when the forager restricts which
+	// secret-manager refs http-proxy datasources may read; api-server refuses a
+	// new or re-pointed secret_ref while it is false. Nil leaves it untouched.
+	SecretRefAllowlistSet *bool `json:"secret_ref_allowlist_set,omitempty"`
+	// EncPublicKey is the X25519 key credentials must be sealed to; EncKeyID
+	// names it the way a push does.
+	EncPublicKey string `json:"enc_public_key,omitempty"`
+	EncKeyID     string `json:"enc_key_id,omitempty"`
+	// Features is the forager's capability map from the greeting.
+	Features map[string]bool `json:"features,omitempty"`
+	// Connected is true from the agent's greeting until its session ends;
+	// LastSeen (RFC 3339) is the greeting or the latest health tick. Together
+	// they tell api-server which of an account's foragers is connected now —
+	// the per-(account, type) relay status cannot, since every proxy row of an
+	// account flips with any one session.
+	Connected *bool  `json:"connected,omitempty"`
+	LastSeen  string `json:"last_seen,omitempty"`
+	// Sessions maps each live relay session of this agent to its last_seen
+	// (RFC 3339). Replicas of one forager share the agent row, so liveness is
+	// per session: the agent is live while any session ticked recently.
+	// Written only by TouchAgentSession and cleared per session on disconnect.
+	Sessions map[string]string `json:"sessions,omitempty"`
+	// Session identifies the relay session that wrote the record (its start
+	// time, fixed-width so it orders as a string). A write from an older
+	// session than the stored one is ignored, and a disconnect only applies
+	// to the session that is ending — so a half-open old session cannot mark
+	// a reconnected agent disconnected.
+	Session string `json:"session,omitempty"`
 }
 
 // AgentStore defines what handlers need from the DB layer.
@@ -69,6 +119,20 @@ type AgentStore interface {
 	UpdateRelayConnectionStatus(ctx context.Context, accountID, agentType string, relayConnected bool, sessionMark time.Time) (transitioned bool, tenantID string, connectedAt time.Time, err error)
 	TouchRelaySession(ctx context.Context, accountID, agentType string) error
 	UpdateAgentVersion(ctx context.Context, accountID, agentType, version, commit, buildTime, protocolVersion string) error
+	// UpdateAgentCapabilities records what the agent identified by agentID
+	// reported about itself (merged into connection_status.capabilities of
+	// that one row). A no-op when nothing changed.
+	UpdateAgentCapabilities(ctx context.Context, accountID, agentType, agentID string, caps AgentCapabilities) error
+	// TouchAgentSession records that session of agentID is alive now, in the
+	// per-session liveness map, independent of the facts' session ordering.
+	TouchAgentSession(ctx context.Context, accountID, agentType, agentID, session string) error
+	// CountLiveAgentSessions counts the sessions of the account's agents of
+	// agentType whose liveness entry is younger than liveSessionWindow — the
+	// replicas a fanned-out config sync expects an answer from.
+	CountLiveAgentSessions(ctx context.Context, accountID, agentType string) (int, error)
+	// MarkAgentDisconnected sets capabilities.connected=false on agentID's row
+	// only while the stored session is the one that ended.
+	MarkAgentDisconnected(ctx context.Context, accountID, agentType, agentID, session string) error
 	UpdateDatasourceHealth(ctx context.Context, accountID, agentType string, datasources map[string]any) error
 	// UpsertAgentDatasources registers the reporting agent's inventory and
 	// removes integrations that agent (agentID) owned but no longer reports.
@@ -90,11 +154,18 @@ type AgentStore interface {
 
 // pgStore is a PostgreSQL implementation of AgentStore.
 type pgStore struct {
-	db            *sqlx.DB
-	encryptionKey string
+	db                    *sqlx.DB
+	encryptionKey         string
+	encryptionKeyPrevious string
 
 	agentCache sync.Map    // map[accessKey]agentCacheEntry
 	wsCache    cache.Cache // shared cache (Redis or in-memory) for agent connection status
+
+	// agentCacheLen counts agentCache entries. Failures are cached only below
+	// agentCacheMaxEntries, so random access keys cannot grow the map without
+	// bound; agentCacheSweptAt (unix nanos) throttles the expiry sweep.
+	agentCacheLen     atomic.Int64
+	agentCacheSweptAt atomic.Int64
 
 	// ownerCache maps accountID+"\x00"+datasourceKey → ownerCacheEntry, so
 	// routing a proxy request does not cost a DB round-trip per call.
@@ -107,7 +178,10 @@ type pgStore struct {
 }
 
 type agentCacheEntry struct {
-	Valid     bool
+	Valid bool
+	// SecretSum is the SHA-256 of the secret this answer was decided for; the
+	// answer is reused only for that same secret.
+	SecretSum [sha256.Size]byte
 	AccountID string
 	AgentType string
 	AgentID   string
@@ -133,7 +207,13 @@ type wsCacheEntry struct {
 const (
 	// agentCacheTTL is short so a key deleted or rotated in api-server stops
 	// working on every relay pod within a minute (#40807).
-	agentCacheTTL          = 1 * time.Minute
+	agentCacheTTL = 1 * time.Minute
+	// agentCacheMaxEntries caps the login cache. Successes are bounded by the
+	// number of real agents; past the cap, failures are not cached and fall
+	// through to the indexed DB lookup.
+	agentCacheMaxEntries = 10000
+	// agentCacheSweepEvery is the least time between two expiry sweeps.
+	agentCacheSweepEvery   = 10 * time.Second
 	wsCacheTTL             = 30 * time.Minute
 	wsNotConnectedCacheTTL = 2 * time.Minute
 	// ownerCacheTTL bounds how long a datasource → agent routing answer is
@@ -149,7 +229,7 @@ const relayApplicationName = "relay-server"
 
 // NewPostgresStore opens the DB and returns a pgStore.
 func NewPostgresStore(
-	dsn, encryptionKey string,
+	dsn, encryptionKey, encryptionKeyPrevious string,
 	maxOpenConns, maxIdleConns int,
 	connMaxLifetime time.Duration,
 	wsCache cache.Cache,
@@ -165,17 +245,33 @@ func NewPostgresStore(
 	if err := db.Ping(); err != nil {
 		return nil, fmt.Errorf("pinging db: %w", err)
 	}
-	return &pgStore{db: db, encryptionKey: encryptionKey, wsCache: wsCache, agentHTTPFallback: agentHTTPFallback}, nil
+	return &pgStore{db: db, encryptionKey: encryptionKey, encryptionKeyPrevious: encryptionKeyPrevious, wsCache: wsCache, agentHTTPFallback: agentHTTPFallback}, nil
+}
+
+// decrypt opens a stored secret with the primary key, then the previous one.
+func (p *pgStore) decrypt(value string) (string, error) {
+	return utils.Decrypt([]string{p.encryptionKey, p.encryptionKeyPrevious}, value)
 }
 
 func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (bool, string, string, string, error) {
-	// 1) cache hit?
+	// 1) cache hit for this same secret?
+	sum := sha256.Sum256([]byte(secret))
+	keepSuccess := false
 	if v, ok := p.agentCache.Load(accessKey); ok {
 		ace := v.(agentCacheEntry)
-		if time.Now().Before(ace.Expires) {
+		if !time.Now().Before(ace.Expires) {
+			p.deleteAgentCache(accessKey, v)
+		} else if subtle.ConstantTimeCompare(ace.SecretSum[:], sum[:]) == 1 {
 			return ace.Valid, ace.AccountID, ace.AgentType, ace.AgentID, nil
+		} else {
+			keepSuccess = ace.Valid
 		}
-		p.agentCache.Delete(accessKey)
+	}
+	// A failure for another secret must not evict the real agent's success.
+	cacheFailure := func() {
+		if !keepSuccess && p.agentCacheHasRoom() {
+			p.storeAgentCache(accessKey, agentCacheEntry{SecretSum: sum, Expires: time.Now().Add(1 * time.Minute)})
+		}
 	}
 
 	// 2) query DB
@@ -192,8 +288,7 @@ func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (
     `, accessKey)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			// cache failure short‐term
-			p.agentCache.Store(accessKey, agentCacheEntry{Expires: time.Now().Add(1 * time.Minute)})
+			cacheFailure()
 			return false, "", "", "", nil
 		}
 		return false, "", "", "", err
@@ -208,20 +303,53 @@ func (p *pgStore) ValidateAgent(ctx context.Context, accessKey, secret string) (
 		}
 	}
 	if !ok {
-		// cache failure short‐term
-		p.agentCache.Store(accessKey, agentCacheEntry{Expires: time.Now().Add(1 * time.Minute)})
+		cacheFailure()
 		return false, "", "", "", nil
 	}
 
 	// 4) cache success
-	p.agentCache.Store(accessKey, agentCacheEntry{
+	p.storeAgentCache(accessKey, agentCacheEntry{
 		Valid:     true,
+		SecretSum: sum,
 		AccountID: row.AccountID,
 		AgentType: row.AgentType,
 		AgentID:   row.AgentID,
 		Expires:   time.Now().Add(agentCacheTTL),
 	})
 	return true, row.AccountID, row.AgentType, row.AgentID, nil
+}
+
+func (p *pgStore) storeAgentCache(accessKey string, e agentCacheEntry) {
+	if _, loaded := p.agentCache.Swap(accessKey, e); !loaded {
+		p.agentCacheLen.Add(1)
+	}
+}
+
+func (p *pgStore) deleteAgentCache(accessKey string, old any) {
+	if p.agentCache.CompareAndDelete(accessKey, old) {
+		p.agentCacheLen.Add(-1)
+	}
+}
+
+// agentCacheHasRoom reports whether another entry fits under
+// agentCacheMaxEntries. When full, it first drops expired entries, at most once
+// per agentCacheSweepEvery: entries are otherwise removed only when their own
+// key is looked up again, which a key sent once never is.
+func (p *pgStore) agentCacheHasRoom() bool {
+	if p.agentCacheLen.Load() < agentCacheMaxEntries {
+		return true
+	}
+	now := time.Now()
+	last := p.agentCacheSweptAt.Load()
+	if now.Sub(time.Unix(0, last)) >= agentCacheSweepEvery && p.agentCacheSweptAt.CompareAndSwap(last, now.UnixNano()) {
+		p.agentCache.Range(func(k, v any) bool {
+			if !now.Before(v.(agentCacheEntry).Expires) {
+				p.deleteAgentCache(k.(string), v)
+			}
+			return true
+		})
+	}
+	return p.agentCacheLen.Load() < agentCacheMaxEntries
 }
 
 // wsCacheKey builds a composite cache key for account + agent type.
@@ -508,6 +636,131 @@ func (p *pgStore) TouchRelaySession(ctx context.Context, accountID, agentType st
 // - commit/buildTime/protocolVersion nest under connection_status.agentBuild.
 // Empty fields are preserved so partial reports (e.g. health ticks that only carry version+commit)
 // don't clobber values already recorded from the initial greeting.
+// UpdateAgentCapabilities merges caps into connection_status.capabilities of
+// the one agent row agentID names. Keyed by id on purpose: connection status
+// and version are written per (account, type) and so describe whichever
+// agent spoke last, which is exactly what a capability record must not do.
+//
+// Fields caps leaves empty (omitempty) are not touched, so a health tick
+// that repeats only the signing and key facts keeps the feature map from the
+// greeting. The UPDATE short-circuits when the row already contains caps.
+func (p *pgStore) UpdateAgentCapabilities(ctx context.Context, accountID, agentType, agentID string, caps AgentCapabilities) error {
+	if agentID == "" {
+		return nil
+	}
+	capsJSON, err := json.Marshal(caps)
+	if err != nil {
+		return fmt.Errorf("failed to marshal agent capabilities: %w", err)
+	}
+
+	query := `
+		UPDATE agent
+		SET connection_status = COALESCE(connection_status, '{}'::jsonb)
+		                        || jsonb_build_object(
+		                             'capabilities',
+		                             COALESCE(connection_status->'capabilities', '{}'::jsonb) || $2::jsonb
+		                           )
+		WHERE id::text = $1
+		  AND NOT (COALESCE(connection_status->'capabilities', '{}'::jsonb) @> $2::jsonb)
+		  AND ($3 = '' OR COALESCE(connection_status->'capabilities'->>'session', '') <= $3)
+	`
+	res, err := p.db.ExecContext(ctx, query, agentID, string(capsJSON), caps.Session)
+	if err != nil {
+		return fmt.Errorf("failed to update capabilities for agent %s: %w", agentID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	if err := p.wsCache.Delete(ctx, wsCacheKey(accountID, agentType)); err != nil {
+		slog.Warn("failed to invalidate agent status cache after capability update", "account_id", accountID, "agent_type", agentType, "err", err)
+	}
+	return nil
+}
+
+// sessionLivenessTTL bounds how long a session's liveness entry survives
+// without a tick (a relay pod that died without a disconnect); api-server's
+// own live window is shorter.
+const sessionLivenessTTL = "1 hour"
+
+// TouchAgentSession sets capabilities.sessions[session] to now and drops
+// entries older than sessionLivenessTTL. It has no session-ordering guard:
+// every replica's session keeps its own entry fresh.
+func (p *pgStore) TouchAgentSession(ctx context.Context, accountID, agentType, agentID, session string) error {
+	if agentID == "" || session == "" {
+		return nil
+	}
+	_, err := p.db.ExecContext(ctx, `
+		UPDATE agent
+		SET connection_status = jsonb_set(
+		      COALESCE(connection_status, '{}'::jsonb),
+		      '{capabilities}',
+		      COALESCE(connection_status->'capabilities', '{}'::jsonb) || jsonb_build_object('sessions',
+		        COALESCE((
+		          SELECT jsonb_object_agg(e.key, e.value)
+		          FROM jsonb_each(COALESCE(connection_status->'capabilities'->'sessions', '{}'::jsonb)) AS e
+		          WHERE e.key <> $2 AND (e.value #>> '{}')::timestamptz > now() - interval '`+sessionLivenessTTL+`'
+		        ), '{}'::jsonb)
+		        || jsonb_build_object($2::text, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+		      ),
+		      true)
+		WHERE id::text = $1
+	`, agentID, session)
+	if err != nil {
+		return fmt.Errorf("failed to touch session of agent %s: %w", agentID, err)
+	}
+	return nil
+}
+
+// liveSessionWindow is how recent a session's liveness entry must be to count
+// as live: two missed 10-minute heartbeats and some slack, the same window
+// api-server uses (foragerLiveWindow).
+const liveSessionWindow = "25 minutes"
+
+// CountLiveAgentSessions counts the account's live sessions of agentType. See
+// the AgentStore interface.
+func (p *pgStore) CountLiveAgentSessions(ctx context.Context, accountID, agentType string) (int, error) {
+	var n int
+	err := p.db.GetContext(ctx, &n, `
+		SELECT count(*)
+		FROM agent a,
+		     jsonb_each_text(COALESCE(a.connection_status->'capabilities'->'sessions', '{}'::jsonb)) AS e
+		WHERE a.cloud_account_id = $1 AND a."type" = $2
+		  AND e.value::timestamptz > now() - interval '`+liveSessionWindow+`'
+	`, accountID, agentType)
+	if err != nil {
+		return 0, fmt.Errorf("failed to count live sessions of %s agents on account %s: %w", agentType, accountID, err)
+	}
+	return n, nil
+}
+
+// MarkAgentDisconnected records that agentID's session ended: its liveness
+// entry is removed, and the legacy connected flag is cleared only while no
+// newer session has written the record since.
+func (p *pgStore) MarkAgentDisconnected(ctx context.Context, accountID, agentType, agentID, session string) error {
+	if agentID == "" {
+		return nil
+	}
+	res, err := p.db.ExecContext(ctx, `
+		UPDATE agent
+		SET connection_status = CASE
+		      WHEN COALESCE(connection_status->'capabilities'->>'session', '') = $2
+		        THEN jsonb_set(connection_status #- ARRAY['capabilities', 'sessions', $2::text], '{capabilities,connected}', 'false'::jsonb, true)
+		      ELSE connection_status #- ARRAY['capabilities', 'sessions', $2::text]
+		    END
+		WHERE id::text = $1
+		  AND connection_status ? 'capabilities'
+	`, agentID, session)
+	if err != nil {
+		return fmt.Errorf("failed to record disconnect for agent %s: %w", agentID, err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		if err := p.wsCache.Delete(ctx, wsCacheKey(accountID, agentType)); err != nil {
+			slog.Warn("failed to invalidate agent status cache after disconnect", "account_id", accountID, "err", err)
+		}
+	}
+	return nil
+}
+
 func (p *pgStore) UpdateAgentVersion(ctx context.Context, accountID, agentType, version, commit, buildTime, protocolVersion string) error {
 	if version == "" && commit == "" && buildTime == "" && protocolVersion == "" {
 		return nil
@@ -560,6 +813,12 @@ func (p *pgStore) UpdateAgentVersion(ctx context.Context, accountID, agentType, 
 // UpdateDatasourceHealth merges per-datasource health status into the agent's connection_status JSONB.
 // The datasources map is keyed by datasource ID with status objects as values.
 // Example: {"ds-uuid-1": {"type": "postgresql", "status": "healthy", "last_check": "..."}}
+//
+// It must not write last_connected_at. That column identifies the session (see
+// UpdateRelayConnectionStatus): a health report that moved it forward made the
+// session look newer than its own connect stamp, so its disconnect write matched
+// no row and a stopped proxy agent stayed CONNECTED until the api-server cron
+// (#44930). Liveness comes from relayLastSeenAt (TouchRelaySession).
 func (p *pgStore) UpdateDatasourceHealth(ctx context.Context, accountID, agentType string, datasources map[string]any) error {
 	dsJSON, err := json.Marshal(datasources)
 	if err != nil {
@@ -568,8 +827,7 @@ func (p *pgStore) UpdateDatasourceHealth(ctx context.Context, accountID, agentTy
 
 	query := `
 		UPDATE agent
-		SET connection_status = COALESCE(connection_status, '{}'::jsonb) || jsonb_build_object('datasources', $2::jsonb),
-		    last_connected_at = NOW()
+		SET connection_status = COALESCE(connection_status, '{}'::jsonb) || jsonb_build_object('datasources', $2::jsonb)
 		WHERE cloud_account_id = $1 AND "type" = $3
 	`
 
@@ -1077,8 +1335,10 @@ func (p *pgStore) GetDatasourceAgentID(ctx context.Context, accountID, datasourc
 // updateDatasourceLabelsSQL writes an integration's labels only when they
 // differ, and reports both how many rows matched and how many changed: the
 // caller retries on zero matches (the row does not exist yet) and invalidates
-// downstream caches only on a real change. Args: $1 labels JSON, $2 name,
-// $3 tenant.
+// downstream caches only on a real change. Only integrations linked to the
+// reporting agent's account match, so an agent cannot rewrite the labels of
+// another account's integration in the same tenant. Args: $1 labels JSON,
+// $2 name, $3 tenant, $4 datasource key, $5 account.
 const updateDatasourceLabelsSQL = `
 	WITH target AS (
 		SELECT id, labels::jsonb AS old_labels FROM integrations i
@@ -1089,6 +1349,10 @@ const updateDatasourceLabelsSQL = `
 				WHERE v.integration_id = i.id AND v.name = 'datasource_key' AND v.value = $4
 			)
 			OR i.name = $2
+		)
+		AND EXISTS (
+			SELECT 1 FROM integrations_cloud_accounts ica
+			WHERE ica.integration_id = i.id AND ica.cloud_account_id = $5
 		)
 	), upd AS (
 		UPDATE integrations i
@@ -1148,7 +1412,7 @@ func (p *pgStore) UpdateDatasourceMetadata(ctx context.Context, accountID, agent
 		}
 
 		var matched, updated int64
-		if err := p.db.QueryRowxContext(ctx, updateDatasourceLabelsSQL, string(metaJSON), dsName, tenantID, dsID).Scan(&matched, &updated); err != nil {
+		if err := p.db.QueryRowxContext(ctx, updateDatasourceLabelsSQL, string(metaJSON), dsName, tenantID, dsID, accountID).Scan(&matched, &updated); err != nil {
 			return notFound, changed, fmt.Errorf("failed to update metadata for datasource %s: %w", dsName, err)
 		}
 		if matched == 0 {
@@ -1226,7 +1490,7 @@ func (p *pgStore) GetWorkspaceToolConfig(ctx context.Context, accountID, integra
 			return nil, fmt.Errorf("GetWorkspaceToolConfig scan: %w", err)
 		}
 		if isEncrypted && p.encryptionKey != "" {
-			decrypted, derr := utils.Decrypt(p.encryptionKey, value)
+			decrypted, derr := p.decrypt(value)
 			if derr != nil {
 				slog.Error("GetWorkspaceToolConfig: failed to decrypt config value, skipping", "name", name, "err", derr)
 				continue // do not expose encrypted ciphertext as plaintext

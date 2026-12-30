@@ -105,6 +105,40 @@ func stringToTimeHookFunc() mapstructure.DecodeHookFunc {
 	}
 }
 
+// dropDashKeyHookFunc makes the decoder honour json:"-" the way encoding/json
+// does: a field tagged json:"-" is never filled from the input.
+//
+// mapstructure v1.5.0 skips "-" only when it encodes a struct into a map. When it
+// decodes a map into a struct it takes "-" as the field's name and fills the field
+// from a key named "-", so a request body could set fields the server means to set
+// itself. A key "-" is dropped from any map decoded into a struct, at every level;
+// maps decoded into map fields keep it (there it is data). No struct names a field
+// "-" with json:"-,". Same fix as api-server's common.UnmarshalMapToStruct.
+func dropDashKeyHookFunc() mapstructure.DecodeHookFunc {
+	return func(_ reflect.Type, to reflect.Type, data any) (any, error) {
+		if to.Kind() != reflect.Struct {
+			return data, nil
+		}
+		v := reflect.ValueOf(data)
+		if v.Kind() != reflect.Map || v.Type().Key().Kind() != reflect.String {
+			return data, nil
+		}
+		dash := reflect.ValueOf("-").Convert(v.Type().Key())
+		if !v.MapIndex(dash).IsValid() {
+			return data, nil
+		}
+		// A copy: the caller's map is left as it was.
+		out := reflect.MakeMapWithSize(v.Type(), v.Len()-1)
+		iter := v.MapRange()
+		for iter.Next() {
+			if iter.Key().String() != "-" {
+				out.SetMapIndex(iter.Key(), iter.Value())
+			}
+		}
+		return out.Interface(), nil
+	}
+}
+
 func DecodeMapToStruct(m map[string]any, s any) error {
 	// if s is not pointer then throw error
 	if s == nil {
@@ -117,7 +151,7 @@ func DecodeMapToStruct(m map[string]any, s any) error {
 
 	decoderConfig := mapstructure.DecoderConfig{
 		TagName:    "json",
-		DecodeHook: mapstructure.ComposeDecodeHookFunc(stringToTimeHookFunc(), stringToUUIDHookFunc()),
+		DecodeHook: mapstructure.ComposeDecodeHookFunc(dropDashKeyHookFunc(), stringToTimeHookFunc(), stringToUUIDHookFunc()),
 		Result:     s,
 	}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"log/slog"
+	"nudgebee/collector/cloud/audit"
 	"nudgebee/collector/cloud/config"
 	"os"
 	goruntime "runtime"
@@ -179,6 +180,7 @@ func initOtel() (trace.TracerProvider, metric.MeterProvider, error) {
 		return nil, nil, err
 	}
 	otel.SetMeterProvider(mp)
+	audit.ZeroCloudAccessCounters()
 	otel.SetTracerProvider(tp)
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
 

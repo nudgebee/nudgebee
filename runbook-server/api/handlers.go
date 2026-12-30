@@ -766,7 +766,7 @@ func (s *Server) handleWebhookFanOut(c *gin.Context) {
 		return
 	}
 
-	integrationName := c.Param("integrationName")
+	integrationName := strings.TrimPrefix(c.Param("integrationName"), "/")
 	if integrationName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "integration name is required in the path"})
 		return

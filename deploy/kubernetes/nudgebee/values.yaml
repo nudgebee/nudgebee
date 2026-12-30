@@ -19,11 +19,10 @@ global:
   # rather than a repository composed onto global.image.registry: this is a
   # third-party image, so a private-registry install has to mirror it under
   # whatever name that registry uses.
-  testImage: 'ghcr.io/nudgebee/busybox:1.37.0'
-  # Program and flags the test pods run before the URL. Empty means `wget`,
-  # which the busybox image above has. An image without wget (Red Hat's
-  # ubi-minimal) sets e.g. ['curl', '-fsS', '-o', '/dev/null', '--max-time', '30'].
-  testCommand: []
+  testImage: 'registry.access.redhat.com/ubi9/ubi-minimal:9.8-1794186349'
+  # Program and flags the test pods run before the URL. ubi-minimal has curl but
+  # no wget. Empty means `wget`: set it to [] with an image that has only wget (busybox).
+  testCommand: ['curl', '-fsS', '-o', '/dev/null', '--max-time', '30']
   # StorageClass for every PVC the stack creates: postgresql, redis, rabbitmq,
   # clickhouse (bitnami subcharts read this global directly) and qdrant. The
   # bundled nudgebee-agent reads the same global with the same precedence, so
@@ -46,6 +45,14 @@ global:
   # deleting the old PVCs, and letting the StatefulSets recreate them.
   storageClass: ''
   existingNudgebeeSecretName: ''
+  # NUDGEBEE_ENCRYPTION_KEY (and NUDGEBEE_ENCRYPTION_KEY_PREVIOUS) are mounted
+  # only into the services that use them, from this Secret. The chart renders
+  # it from nudgebee_secret. When existingNudgebeeSecretName is set, the key is
+  # read from that Secret instead. To keep the key out of a Secret every pod
+  # loads, put it in a Secret of its own and set existingEncryptionSecretName,
+  # which wins over both.
+  encryptionSecretName: 'nudgebee-encryption'
+  existingEncryptionSecretName: ''
 nudgebee_registry_secret:
   enabled: false
   username: 'nudgebee'
@@ -79,6 +86,12 @@ nudgebee_secret:
   # rows unreadable, so generate once and store securely. Generate with:
   # openssl rand -hex 32
   NUDGEBEE_ENCRYPTION_KEY: '__REPLACE__'
+  # For key rotation: mounted, when set, next to NUDGEBEE_ENCRYPTION_KEY into
+  # the services that hold the key, which then also try it when decrypting.
+  # Leave empty outside a rotation. Must be 64 hex chars when set. With
+  # global.existingEncryptionSecretName or existingNudgebeeSecretName, put it
+  # into that Secret instead.
+  NUDGEBEE_ENCRYPTION_KEY_PREVIOUS: ''
   NUDGEBEE_LICENSE: ''
   RELAY_SERVER_SECRET_KEY: ''
   # Signs llm-server's workspace execution JWTs. Generated on first install and
@@ -187,16 +200,15 @@ postgresql:
   # See docs/security/postgresql-official-image-spec.md.
   image:
     registry: 'ghcr.io/nudgebee'
-    # Patched mirror of the official postgres:16.15-trixie image
-    # (nudgebee-mirrors/postgres-trixie). Debian, not Alpine: existing
-    # databases sort text with glibc's en_US.UTF-8 collation, which musl
-    # does not implement, so Alpine would silently mis-order text indexes.
+    # PostgreSQL on Red Hat UBI 9 (nudgebee-mirrors/postgres-ubi), the same image on
+    # OpenShift. It carries Debian's en_US.UTF-8 rules, so a database from the
+    # 16.15-trixie image it replaces needs no index check or rebuild.
     repository: postgres
-    tag: '16.15-trixie-nb1'
-    # "official" (docker-library postgres, above) or "redhat" (Red Hat's
-    # rhel9/postgresql-16): which image the start-up script is written for.
-    # values-openshift.yaml sets "redhat" together with that image.
-    flavor: official
+    tag: '16.16-ubi9-nb1'
+    # Which image the start-up script is written for: "ubi" (above), "official"
+    # (docker-library postgres) or "redhat" (Red Hat's rhel9/postgresql-16).
+    # Set it together with the image.
+    flavor: ubi
   metrics:
     enabled: true
     # postgres-exporter sidecar: measured 16Mi. Bounded so a scrape storm cannot
@@ -341,10 +353,10 @@ redis:
   # and keeps the same PVC and data. See docs/security/redis-official-image-spec.md.
   image:
     registry: 'ghcr.io/nudgebee'
-    # Mirror of the official redis:7.2.17-alpine image
-    # (nudgebee-mirrors/clone-third-party.sh); 0 Critical/High in Grype.
+    # Red Hat's Redis package on UBI 9, used on every platform (OpenShift included).
+    # Built by nudgebee-mirrors/redis; pulled without credentials.
     repository: redis
-    tag: 7.2.17-alpine
+    tag: 7.2.17-ubi9-nb1
     digest: ''
     pullPolicy: IfNotPresent
     pullSecrets: []
@@ -508,14 +520,15 @@ rabbitmq:
   # one-way upgrade: 3.13 cannot boot on the data afterwards.
   # See docs/security/rabbitmq-official-image-spec.md.
   image:
-    registry: 'ghcr.io/nudgebee'
-    # Mirror of the official rabbitmq:4.2.9-management-alpine image
-    # (nudgebee-mirrors/clone-third-party.sh); 0 Critical/High in Grype.
-    repository: rabbitmq
-    tag: 4.2.9-management-alpine
-    # `redhat` for Red Hat's hi/rabbitmq: it has no wget, so the probes use the
-    # CLI instead of the management API. Everything else is the same.
-    flavor: official
+    # Red Hat's hardened image, used on every platform (OpenShift included). It is
+    # pulled without credentials.
+    registry: 'registry.access.redhat.com'
+    repository: hi/rabbitmq
+    tag: '4.2.9-1794278677'
+    # `redhat` probes the broker with the RabbitMQ CLI, because this image has no
+    # wget; that works on the official image too. `official` probes the management
+    # API with wget, for installs that pin the official Alpine image.
+    flavor: redhat
   extraConfiguration: |-
     consumer_timeout = 3600000
   # Ready = the AMQP listener accepts connections (the check the RabbitMQ
@@ -703,11 +716,24 @@ services-server:
   fullnameOverride: services-server
   # Carries ADMIN_EMAIL and the bundled agent's credential when either is in use.
   extraEnvFromSecret: 'nudgebee-bootstrap'
+  # Pod-log access for the diagnostics bundle. Keep in step with
+  # nudgebee_secret.DIAGNOSTICS_ENABLED: set both to false to drop the Role.
+  diagnostics:
+    rbac:
+      create: true
   env:
-    NOVA_IMAGE: 'ghcr.io/nudgebee/nova:2026-11-18T11-12-50_61d38c02d15ce03f7c09d22891e7fc2193a8b139'
-    TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb2'
-    POPEYE_IMAGE: 'ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.2'
+    NOVA_IMAGE: 'ghcr.io/nudgebee/nova:2026-12-14T05-41-35_ea3dbd7f7dd96d6e583d7d4c755c9f13bdffaedf'
+    TRIVY_IMAGE: 'ghcr.io/nudgebee/trivy:0.76.1-nb3'
+    POPEYE_IMAGE: 'ghcr.io/nudgebee/popeye:v0.11.1-nudgebee.3'
     KUBE_BENCH_IMAGE: 'ghcr.io/nudgebee/kube-bench:v0.16.0-nb2'
+    # Image scans download the Trivy vulnerability DB from here, our copy of
+    # ghcr.io/aquasecurity/trivy-db refreshed every 6 hours, never from Trivy's
+    # public default. The registry overlay moves it with the images. It must be
+    # pullable without credentials. Set the _INSECURE flag when the registry's
+    # certificate is from a private CA: scans run inside the scanned image, which
+    # does not trust it.
+    TRIVY_DB_REPOSITORY: 'ghcr.io/nudgebee/trivy-db:2'
+    # TRIVY_DB_REPOSITORY_INSECURE: 'true'
     LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
 k8s-collector:
   fullnameOverride: k8s-collector
@@ -717,8 +743,10 @@ relay-server:
     RELAY_WORKSPACE_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
     # Set to 'true' only if this cluster's network blocks the agent's websocket.
     # The relay then calls the agent over HTTP at the address the agent reports,
-    # with no address checks, so leave it off otherwise.
+    # so leave it off otherwise. Internal addresses are refused unless their
+    # network is listed in RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS.
     # RELAY_AGENT_HTTP_FALLBACK: 'false'
+    # RELAY_AGENT_HTTP_FALLBACK_ALLOWED_CIDRS: ''
 app:
   fullnameOverride: app
   replicaCount: 1
@@ -890,7 +918,7 @@ temporal:
     # databases (see templates/temporal-schema-wait.yaml). The schema Job is not a
     # hook, so nothing else orders it first. The subchart renders this list as is,
     # so the image is global.initImages.postgres spelled out; keep them in step.
-    # global.initImages.registry does not reach it: private-registry installs override it.
+    # global.initImages.registry does not reach it: scripts/registry_overlay.py does.
     additionalInitContainers:
       - name: wait-for-schema
         image: 'ghcr.io/nudgebee/postgres-client:ubi9-nb1'
@@ -1078,9 +1106,11 @@ workflow-server:
   fullnameOverride: workflow-server
   env:
     LLM_SERVER_TOOL_SHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
-    SCRIPT_EXECUTOR_NODE_IMAGE: 'node:22-alpine'
-    SCRIPT_EXECUTOR_POWERSHELL_IMAGE: 'mcr.microsoft.com/powershell:lts-alpine-3.17'
+    SCRIPT_EXECUTOR_NODE_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
+    SCRIPT_EXECUTOR_POWERSHELL_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
     SCRIPT_EXECUTOR_IMAGE: 'ghcr.io/nudgebee/nudgebee-debug:0.5.2'
+    # Pull secret the script Job uses for SCRIPT_EXECUTOR_IMAGE; empty = none.
+    SCRIPT_EXECUTOR_IMAGE_PULL_SECRET: ''
 cost-server:
   enabled: true
   fullnameOverride: cost-server

@@ -596,7 +596,7 @@ func AddTicketComment(configuration models.TicketConfigurations, ticketId, title
 		return fmt.Errorf("failed to create Jira client: %w", err)
 	}
 
-	commentBody := fmt.Sprintf("Found *%s* again at *%s* \n\n*Description:*\n%s", title, time.Now().Format("02 Jan 2006 15:04:05"), description)
+	commentBody := fmt.Sprintf("Found *%s* again at *%s* \n\n*Description:*\n%s", title, foundAgainAt(time.Now()), description)
 	c := &jira.Comment{
 		Body: commentBody,
 	}

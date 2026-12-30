@@ -18,6 +18,9 @@ func TestSupportsThinkingLevelOption(t *testing.T) {
 		{"gemini-3.1-pro-preview", true},
 		{"gemini-3-flash-preview", true},
 		{"Gemini-3.5-Pro", true},
+		// Gemini 4 documents only thinking_level.
+		{"gemini-4-carbon", true},
+		{"gemini-4-neon", true},
 		// Gemini 2.5 thinking models — use the older ThinkingBudget field;
 		// rejecting ThinkingLevel here is the bug we are guarding against.
 		{"gemini-2.5-flash", false},
@@ -54,6 +57,16 @@ func TestIsThinkingLevelUnsupportedError(t *testing.T) {
 			name: "wrapped through streaming path",
 			err:  errors.New("error in stream mode: Error 400, Message: Thinking level is not supported for this model., Status: INVALID_ARGUMENT, Details: []"),
 			want: true,
+		},
+		{
+			name: "rejected level value (Gemini 4 / 3.1 Pro wording, seen live)",
+			err:  errors.New("Error 400, Message: Thinking level MINIMAL is not supported for this model. Please retry with other thinking level., Status: INVALID_ARGUMENT, Details: []"),
+			want: true,
+		},
+		{
+			name: "unrelated not-supported error",
+			err:  errors.New("Error 400, Message: Explicit caching is not supported for models/gemini-4-carbon., Status: INVALID_ARGUMENT"),
+			want: false,
 		},
 		{
 			name: "case-insensitive match",

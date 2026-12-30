@@ -178,7 +178,7 @@ func TestClaimCaptureDAOAndUsageID(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO llm_conversation_agent_critiques[\s\S]*DO UPDATE SET token_usage_id=EXCLUDED\.token_usage_id`).WithArgs(record.ID, record.TokenUsageID, "", "", "", "", "", "", claimShadowCritiqueType, "refine", "", claimMetadataArgument{status: "ok", completed: true}).WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, dao.SaveClaimCritiqueAudit(context.Background(), record))
 	mock.ExpectExec("INSERT INTO llm_conversation_token_usage").WithArgs(
-		nil, nil, nil, "", nil, nil, "", "", 0, 0, 0, 0, false, nil, 0, nil, nil, nil, "", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, record.TokenUsageID,
+		nil, nil, nil, "", nil, nil, "", "", 0, 0, 0, 0, false, nil, 0, nil, nil, nil, "", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, record.TokenUsageID, nil, nil,
 	).WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, llmruntime.NewUsageStore(dao.dbManager).InsertTokenUsage(&llmruntime.TokenUsageRecord{ID: record.TokenUsageID}))
 	require.NoError(t, mock.ExpectationsWereMet())

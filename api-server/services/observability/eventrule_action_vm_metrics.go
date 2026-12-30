@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"nudgebee/services/common"
 	"nudgebee/services/eventrule/playbooks"
 	"nudgebee/services/internal/database"
 	"nudgebee/services/security"
@@ -361,8 +362,8 @@ func seriesWithData(r QueryResult) *Result {
 func isUsable(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 // vmMetricsInsight is the card's one-line summary of a series: where it started
-// in the window and its peak, e.g. "Memory used: 13.4% at 13:47 UTC, peak 55.2%
-// at 14:45 UTC".
+// in the window and its peak, e.g. "Memory used: 13.4% at Nov 18, 2026 13:47:00 UTC,
+// peak 55.2% at Nov 18, 2026 14:45:00 UTC".
 func vmMetricsInsight(name string, line Result) string {
 	first, peak := -1, -1
 	for i, v := range line.Values {
@@ -379,7 +380,7 @@ func vmMetricsInsight(name string, line Result) string {
 	if first < 0 {
 		return ""
 	}
-	clock := func(i int) string { return time.Unix(line.Timestamps[i], 0).UTC().Format("15:04") }
-	return fmt.Sprintf("%s: %.1f%% at %s UTC, peak %.1f%% at %s UTC",
-		name, line.Values[first], clock(first), line.Values[peak], clock(peak))
+	at := func(i int) string { return common.PresentationTime(time.Unix(line.Timestamps[i], 0)) }
+	return fmt.Sprintf("%s: %.1f%% at %s, peak %.1f%% at %s",
+		name, line.Values[first], at(first), line.Values[peak], at(peak))
 }

@@ -8,6 +8,8 @@ URL rather than reconstructed from the configured host.
 
 from types import SimpleNamespace
 
+import pytest
+
 from rag.core.documents.scraper import (
     build_confluence_client,
     confluence_auth_type,
@@ -104,8 +106,10 @@ def test_fetch_all_spaces_follows_pagination():
     assert calls == [0, 100]
 
 
-def test_fetch_all_spaces_stops_on_error():
+def test_fetch_all_spaces_raises_on_error():
+    # A short space list would let the sync prune every page in the spaces it missed.
     def get_all_spaces(start, limit):
         raise RuntimeError("connection reset")
 
-    assert fetch_all_spaces(SimpleNamespace(get_all_spaces=get_all_spaces)) == []
+    with pytest.raises(RuntimeError, match="offset 0"):
+        fetch_all_spaces(SimpleNamespace(get_all_spaces=get_all_spaces))

@@ -138,6 +138,11 @@ func thinkingCapabilityFor(model string) thinkingCapability {
 		// does think, contradicting the old blanket flash-lite exclusion.
 		return thinkingCapability{Format: thinkingGeminiLevel, Allowed: levelsFull}
 
+	// ---- Gemini 4: every model documents low/medium/high; "minimal" is "Not supported
+	// on Gemini 4 models". neon and hydrogen also accept xhigh, which we never request.
+	case strings.Contains(m, "gemini-4"):
+		return thinkingCapability{Format: thinkingGeminiLevel, Allowed: levelsNoMinimal}
+
 	// ---- Gemini < 3: deliberately uncontrolled ----
 	// 2.5 and earlier are old enough that a second code path is not worth carrying,
 	// and our own live observation (400 "Thinking level is not supported for this

@@ -30,7 +30,7 @@ export const DAY_MS = 86400000;
 export const OVERVIEW_TILES = [
   "Investigations finished",
   "Problems we explained",
-  "Time to explain a problem",
+  "Time to root cause",
   "Engineer time saved",
 ] as const;
 

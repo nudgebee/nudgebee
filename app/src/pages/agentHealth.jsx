@@ -6,6 +6,7 @@ import { ds } from 'src/utils/colors';
 import k8sApi from '@api1/kubernetes';
 import Text from '@shared/format/Text';
 import Datetime from '@shared/format/Datetime';
+import { latestHeartbeat } from '@utils/agentHeartbeat';
 import { useRouter } from 'next/router';
 import { Box, Typography, Stack, IconButton } from '@mui/material';
 import { AgentIconBlue } from '@assets';
@@ -109,6 +110,8 @@ export const buildDisconnectedServices = (connectionStatus, providerStatus) => {
   return disconnected;
 };
 
+export { latestHeartbeat };
+
 /** What each component state reports in the Components table's Status column. */
 const COMPONENT_STATE_LABEL = {
   connected: { text: 'Connected', tone: 'success' },
@@ -160,6 +163,10 @@ export const toScheduledJob = (job) => {
     lastExec,
     execCount: job?.state?.exec_count ?? 0,
     overdue: isJobOverdue(cron, lastExec),
+    // Why a Failed run failed: fixed text the server picks (failure_reason.go), never the
+    // raw scan error. Runs that failed before the server kept reasons have none, and say
+    // so rather than reading as a failure with no cause.
+    failureReason: job?.state?.job_status === 3 ? job?.state?.failure_reason || 'Not recorded' : '',
   };
 };
 
@@ -349,7 +356,7 @@ const AgentHealth = () => {
             setAgentSummary({
               status: acc.status ?? '',
               version: acc.version ?? '',
-              lastConnectedAt: acc.last_connected_at ?? '',
+              lastConnectedAt: latestHeartbeat(acc.last_connected_at, acc.connection_status),
               k8sProvider: acc.k8s_provider ?? '',
               k8sVersion: acc.k8s_version ?? '',
             });
@@ -922,7 +929,16 @@ const AgentHealth = () => {
         {
           component: <Typography sx={{ fontSize: ds.text.body, fontWeight: ds.weight.medium, color: ds.gray[700] }}>{job.name}</Typography>,
         },
-        { component: <Label tone={job.status.tone} dot text={job.status.text} /> },
+        {
+          component: job.failureReason ? (
+            <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: ds.space[1] }}>
+              <Label tone={job.status.tone} dot text={job.status.text} />
+              <Typography sx={{ fontSize: ds.text.small, color: ds.red[500] }}>Reason - {job.failureReason}</Typography>
+            </Box>
+          ) : (
+            <Label tone={job.status.tone} dot text={job.status.text} />
+          ),
+        },
         {
           component: (
             <Box sx={{ display: 'flex', flexDirection: 'column' }}>

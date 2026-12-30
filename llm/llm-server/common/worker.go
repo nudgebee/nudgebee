@@ -5,13 +5,22 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
+// poolTask carries the submit time with the task, so the worker can record queue wait.
+type poolTask struct {
+	fn        func()
+	submitted time.Time
+}
+
 type WorkerPool struct {
-	tasks      chan func()
+	tasks      chan poolTask
 	wg         sync.WaitGroup
 	numWorkers int
 	name       string
+	busy       atomic.Int64
 
 	mu       sync.RWMutex
 	stopped  bool
@@ -24,6 +33,7 @@ type WorkerPoolStats struct {
 	NumWorkers int    `json:"num_workers"`
 	QueueSize  int    `json:"queue_size"`
 	Pending    int    `json:"pending_tasks"`
+	Busy       int    `json:"busy_workers"`
 }
 
 var (
@@ -41,7 +51,7 @@ func NewWorkerPool(name string, numWorkers int, queueSize int) *WorkerPool {
 	}
 
 	pool := &WorkerPool{
-		tasks:      make(chan func(), queueSize),
+		tasks:      make(chan poolTask, queueSize),
 		numWorkers: numWorkers,
 		name:       name,
 		quit:       make(chan struct{}),
@@ -75,6 +85,7 @@ func (p *WorkerPool) GetStats() WorkerPoolStats {
 		NumWorkers: p.numWorkers,
 		QueueSize:  cap(p.tasks),
 		Pending:    len(p.tasks),
+		Busy:       int(p.busy.Load()),
 	}
 }
 
@@ -116,7 +127,9 @@ func (p *WorkerPool) start() {
 	}
 }
 
-func (p *WorkerPool) safeExecute(task func(), workerID int) {
+func (p *WorkerPool) safeExecute(task poolTask, workerID int) {
+	p.busy.Add(1)
+	defer p.busy.Add(-1)
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("worker: task panicked",
@@ -127,7 +140,8 @@ func (p *WorkerPool) safeExecute(task func(), workerID int) {
 			)
 		}
 	}()
-	task()
+	recordWorkerPoolQueueWait(p.name, time.Since(task.submitted).Seconds())
+	task.fn()
 }
 
 func (p *WorkerPool) Submit(ctx context.Context, task func()) error {
@@ -142,11 +156,15 @@ func (p *WorkerPool) Submit(ctx context.Context, task func()) error {
 		return ErrWorkerPoolStopped
 	}
 
+	// Queue wait runs from Submit to the task starting, so it includes any time spent
+	// blocked here waiting for room in a full queue.
+	queued := poolTask{fn: task, submitted: time.Now()}
+
 	// Stamp trace_id/span_id from the submitter's context so these lines
 	// correlate with the request that queued the task.
 	logger := TraceLogger(ctx)
 	select {
-	case p.tasks <- task:
+	case p.tasks <- queued:
 		p.mu.RUnlock()
 		logger.Info("worker: pending task", "task", len(p.tasks), "pool", p.name)
 		return nil

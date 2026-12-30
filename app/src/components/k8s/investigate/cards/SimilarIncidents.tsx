@@ -22,8 +22,10 @@ import {
 export const SIMILAR_POLL_MS = 5000;
 // A run is abandoned after 5 minutes, which ends polling; this stops a poll whose reads keep failing.
 const SIMILAR_MAX_POLLS = 72;
-// What the server writes as the fix of a past incident that recorded none.
+// What the server writes as the fix of a past incident that recorded none, and of an RCA page whose fix could not be
+// quoted from it.
 const FIX_NOT_RECORDED = 'not recorded';
+const FIX_SEE_PAGE = 'see page';
 
 type Note = 'fresh' | 'earlier_cause' | 'expired' | 'refresh_failed';
 type View =
@@ -62,7 +64,7 @@ export function similarMatchCount(view: View): number | null {
 // failed may have kept one judged against an earlier cause), and only matches that recorded a fix.
 export function pastFixesOf(view: View): SimilarIncidentMatch[] {
   if (view.kind !== 'result' || (view.note !== 'fresh' && view.note !== 'expired')) return [];
-  return shownMatches(view).filter((m) => m.fix && m.fix !== FIX_NOT_RECORDED);
+  return shownMatches(view).filter((m) => m.fix && m.fix !== FIX_NOT_RECORDED && m.fix !== FIX_SEE_PAGE);
 }
 
 export function noneMessage(result: SimilarIncidentsResult): string {

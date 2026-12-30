@@ -12,6 +12,47 @@ import (
 	"nudgebee/llm/security/egressfilter"
 )
 
+// Backend-side re-check for #43863: the gateway's custom-grant decision can be
+// up to SESSION_CONTEXT_TTL_SECONDS stale after a role is revoked, so
+// egressfilter_* writes must be re-verified against the fresh per-request
+// security context, not trusted on the gateway's say-so alone.
+func TestEgressFilterActionAllowed(t *testing.T) {
+	tenantAdmin := authzContext(t, `{"TenantId":"t1","UserId":"u1","Roles":["tenant_admin"],"AccountIds":[]}`)
+	readOnlyAdmin := authzContext(t, `{"TenantId":"t1","UserId":"u2","Roles":["tenant_admin_readonly"],"AccountIds":[]}`)
+	grantHolder := authzContext(t, `{"TenantId":"t1","UserId":"u3","Roles":[],"AccountIds":[],"CustomPermissions":{"egressfilter:Write":true}}`)
+	revoked := authzContext(t, `{"TenantId":"t1","UserId":"u4","Roles":[],"AccountIds":[]}`)
+	wrongModule := authzContext(t, `{"TenantId":"t1","UserId":"u5","Roles":[],"AccountIds":[],"CustomPermissions":{"ai_kbs:Write":true}}`)
+
+	for _, action := range []string{
+		"egressfilter_update", "egressfilter_upsert_pattern", "egressfilter_delete_pattern", "egressfilter_clear_override",
+	} {
+		if !egressFilterActionAllowed(action, tenantAdmin) {
+			t.Errorf("%s: tenant_admin must be allowed", action)
+		}
+		if !egressFilterActionAllowed(action, grantHolder) {
+			t.Errorf("%s: an egressfilter:Write grant must be allowed", action)
+		}
+		if egressFilterActionAllowed(action, readOnlyAdmin) {
+			t.Errorf("%s: tenant_admin_readonly must NOT be allowed (actions.yaml restricts writes to tenant_admin)", action)
+		}
+		if egressFilterActionAllowed(action, revoked) {
+			t.Errorf("%s: a caller with no role and no grant must NOT be allowed — this is the #43863 revocation case", action)
+		}
+		if egressFilterActionAllowed(action, nil) {
+			t.Errorf("%s: nil security context must NOT be allowed", action)
+		}
+		if egressFilterActionAllowed(action, wrongModule) {
+			t.Errorf("%s: a grant on a different module must NOT be allowed", action)
+		}
+	}
+
+	// egressfilter_get is a read; it is not in egressFilterWriteActions, so
+	// this re-check never runs for it regardless of roles/grants.
+	if !egressFilterActionAllowed("egressfilter_get", revoked) {
+		t.Error("egressfilter_get must not be gated by this re-check")
+	}
+}
+
 func strp(s string) *string { return &s }
 func boolp(b bool) *bool    { return &b }
 

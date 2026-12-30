@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -11,8 +12,10 @@ import (
 	"nudgebee/runbook/internal/model"
 	"nudgebee/runbook/internal/storage"
 
+	"github.com/nikolalohinski/gonja/v2/exec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 // MockRecommendationStore is a mock implementation of RecommendationStore
@@ -360,4 +363,42 @@ func TestRecommendationPoller_IgnoresWildcardEventRules(t *testing.T) {
 
 	mockRecStore.AssertExpectations(t)
 	mockExecutor.AssertNotCalled(t, "StartTriggeredWorkflow")
+}
+
+// A list value with quotes or backslashes matches only itself once the filter
+// built from it is compiled and evaluated, and no list of values widens it.
+func TestOptimizationFilter_EscapedValuesMatchOnlyThemselves(t *testing.T) {
+	compile := func(values ...string) *exec.Template {
+		t.Helper()
+		params, err := json.Marshal(map[string]any{"categories": values})
+		require.NoError(t, err)
+		tmpl, err := CompileFilter(storage.BuildOptimizationFilter(string(params)))
+		require.NoError(t, err, "values %q", values)
+		return tmpl
+	}
+	matches := func(tmpl *exec.Template, category string) bool {
+		t.Helper()
+		match, err := EvaluateFilter(tmpl, map[string]any{"category": category})
+		require.NoError(t, err)
+		return match
+	}
+
+	for _, value := range []string{"PodRightSizing", `a'b`, `a"b`, `' or true or '`} {
+		tmpl := compile(value)
+		assert.True(t, matches(tmpl, value), "value %q must match itself", value)
+		assert.False(t, matches(tmpl, "other"), "value %q must not match another category", value)
+	}
+
+	// A value with a backslash cannot be written as a gonja literal; it is left
+	// out, and the filter still matches nothing else.
+	for _, value := range []string{`a\`, `a\b`, `a\"b`, `x\' or true or '`} {
+		tmpl := compile(value)
+		assert.False(t, matches(tmpl, value), "value %q", value)
+		assert.False(t, matches(tmpl, "other"), "value %q", value)
+	}
+
+	// Values that would shift quote parity and open a double-quoted string.
+	tmpl := compile(`a\`, ` or true or "`, `"`, "PodRightSizing")
+	assert.True(t, matches(tmpl, "PodRightSizing"))
+	assert.False(t, matches(tmpl, "other"))
 }

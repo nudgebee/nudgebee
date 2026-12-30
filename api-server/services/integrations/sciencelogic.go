@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"nudgebee/services/common"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/integrations/sl1client"
 	"nudgebee/services/security"
@@ -256,7 +257,7 @@ func (m ScienceLogic) ConnectionNotes(_ *security.RequestContext, config []core.
 	if !ok || exp.Sub(now) > sl1KeyExpiryNotice {
 		return nil
 	}
-	when := exp.UTC().Format("2006-01-02 15:04 MST")
+	when := common.PresentationTime(exp)
 	if !now.Before(exp) {
 		return []string{fmt.Sprintf("The SL1 API key expired on %s. Create a new key in SL1 and save it here.", when)}
 	}
@@ -288,7 +289,7 @@ func checkSL1APIKey(key string, now time.Time) error {
 		return fmt.Errorf("%s looks like the key's numeric Key ID; paste the JWT token SL1 showed when the key was created (it starts with eyJ)", SL1APIKeyKey)
 	}
 	if exp, ok := sl1KeyExpiry(key); ok && !now.Before(exp) {
-		return fmt.Errorf("%s expired on %s; SL1 deletes expired keys, so create a new one", SL1APIKeyKey, exp.UTC().Format("2006-01-02 15:04 MST"))
+		return fmt.Errorf("%s expired on %s; SL1 deletes expired keys, so create a new one", SL1APIKeyKey, common.PresentationTime(exp))
 	}
 	return nil
 }

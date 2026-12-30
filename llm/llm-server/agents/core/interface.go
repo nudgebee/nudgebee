@@ -219,6 +219,19 @@ type NBAgentRequest struct {
 	// unknown — resolvePlatform() then falls back to guessing from SessionId's
 	// shape, same as before this field existed.
 	Platform string `json:"platform,omitempty"`
+	// PreRunWorkspaceFiles holds files to persist into the turn's workspace
+	// after WithRunScope is attached.
+	PreRunWorkspaceFiles []PreRunWorkspaceFile `json:"-"`
+}
+
+// PreRunWorkspaceFile is a file persisted into the turn's workspace after
+// WithRunScope is attached, with optional prompt notes appended to
+// request.Query depending on whether the save succeeded.
+type PreRunWorkspaceFile struct {
+	Path     string
+	Content  string
+	OnSaved  string
+	OnFailed string
 }
 
 // DO not use for API calls
@@ -341,7 +354,10 @@ type NBAgentPlannerToolActionStep struct {
 	Action      NBAgentPlannerToolAction `json:"action"`
 	Observation string                   `json:"observation"`
 	Status      ToolStatus               `json:"status"`
-	IsTerminal  bool                     `json:"is_terminal"`
+	// ApprovalDenied marks an explicit user rejection, distinct from other tool failures.
+	// ReAct4 uses it to review the final answer against the approval decision.
+	ApprovalDenied bool `json:"approval_denied,omitempty"`
+	IsTerminal     bool `json:"is_terminal"`
 	// IsDuplicateCacheHit marks a step whose result came from the per-turn tool-call
 	// cache (a repeated call). It is transient (in-memory, live turn only) and drives
 	// a scratchpad-render-time "already executed — don't repeat" notice for the planner

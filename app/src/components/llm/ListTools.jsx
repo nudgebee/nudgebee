@@ -5,6 +5,7 @@ import ListingLayout from '@ui/ListingLayout';
 import SearchInput from '@ui/SearchInput';
 import FilterDropdown from '@ui/FilterDropdown';
 import DownloadButton from '@shared/buttons/DownloadButton';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import { Button } from '@ui/Button';
 import { Banner } from '@ui/Banner';
 import CustomTable from '@shared/tables/CustomTable';
@@ -432,6 +433,7 @@ const ListTools = ({ accountId, stickyTable = false }) => {
           actions={
             <>
               <DownloadButton onClick={() => ({ tableId: 'tools' })} size='sm' />
+              <RefreshButton id='tools-refresh' onRefresh={listTools} loading={loading} />
               <Button
                 tone='secondary'
                 size='sm'

@@ -14,6 +14,7 @@ import (
 	"github.com/maximhq/bifrost/core/schemas"
 
 	"nudgebee/llm-gateway/auth"
+	"nudgebee/llm-gateway/common"
 	"nudgebee/llm-gateway/config"
 	"nudgebee/llm-gateway/edgeerr"
 	"nudgebee/llm-gateway/metering"
@@ -122,8 +123,8 @@ func (s ratelimitStage) Handle(rc *RequestContext) (bool, error) {
 		rc.Gin.Header("Retry-After", strconv.Itoa(secs))
 	}
 	edgeerr.Write(rc.Gin, rc.errorShape(), http.StatusTooManyRequests, "rate_limit_exceeded",
-		fmt.Sprintf("%s limit exceeded for %s (%s window); resets at %s UTC",
-			ex.Metric, ex.Scope, ex.Period, reset.Format("2006-01-02 15:04")))
+		fmt.Sprintf("%s limit exceeded for %s (%s window); resets at %s",
+			ex.Metric, ex.Scope, ex.Period, common.PresentationTime(reset)))
 	return true, nil
 }
 

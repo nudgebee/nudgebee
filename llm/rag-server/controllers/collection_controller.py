@@ -1,14 +1,20 @@
 import json
 import logging
-from typing import Any, Dict, Optional
+import re
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Response
+from pydantic import BaseModel, Field
 
 from rag.core.documents import collection as document_collection
 from rag.core.documents import source_store
 from rag.exceptions import is_not_found_error
 
 router = APIRouter()
+_ACCOUNT_ID = re.compile(r"[A-Za-z0-9-]+")
+_MEMORY_MODULE = re.compile(r"memory_[A-Za-z0-9_-]+")
+# A Qdrant point id: an unsigned integer or a UUID.
+_POINT_ID = re.compile(r"\d+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 logger = logging.getLogger(__name__)
 
 
@@ -73,6 +79,60 @@ def list_collection_documents(
             raise HTTPException(status_code=404, detail=f"Collection '{collection_name}' not found")
         logger.error(f"Error listing documents of collection {collection_name}: {e}")
         raise HTTPException(status_code=500, detail=f"Error listing documents of collection '{collection_name}'")
+
+
+@router.get("/memory/{account_id}/{module}/ids")
+def list_memory_row_ids(
+    account_id: str,
+    module: str,
+    limit: int = Query(500, ge=1, le=1000),
+    offset: Optional[str] = Query(None),
+):
+    """A page of a memory collection's point ids and memory row ids, for cleaning up rows deleted in Postgres."""
+    if not _MEMORY_MODULE.fullmatch(module):
+        raise HTTPException(status_code=400, detail="Only memory modules are listed")
+    if not _ACCOUNT_ID.fullmatch(account_id):
+        raise HTTPException(status_code=400, detail="Invalid account id")
+    if offset and not _POINT_ID.fullmatch(offset):
+        raise HTTPException(status_code=400, detail="Invalid offset")
+    collection_name = f"{account_id}_{module}"
+    try:
+        return {"data": document_collection.list_memory_row_ids(collection_name, limit, offset)}
+    except Exception as e:
+        logger.error(f"Error listing memory ids of collection {collection_name}: {e}")
+        raise HTTPException(status_code=500, detail=f"Error listing memory ids of collection '{collection_name}'")
+
+
+class DocumentLookupRequest(BaseModel):
+    collections: List[str] = Field(default_factory=list, max_length=50)
+    source_ids: List[str] = Field(default_factory=list, max_length=100)
+    urls: List[str] = Field(default_factory=list, max_length=100)
+    titles: List[str] = Field(default_factory=list, max_length=200)
+
+
+@router.post("/collections/documents/lookup")
+def lookup_collection_documents(request: DocumentLookupRequest):
+    """The documents of the given collections that one of the ids, links or titles names.
+
+    ``complete`` is false when a collection had more matching chunks than one lookup reads,
+    so a page that is not in ``items`` may still be held. A collection that does not exist
+    holds nothing, so it is skipped rather than failing the lookup.
+    """
+    found = []
+    complete = True
+    for name in dict.fromkeys(request.collections):
+        try:
+            items, read_all = document_collection.find_collection_documents(
+                name, request.source_ids, request.urls, request.titles
+            )
+            complete = complete and read_all
+        except Exception as e:
+            if is_not_found_error(e):
+                continue
+            logger.error(f"Error looking up documents of collection {name}: {e}")
+            raise HTTPException(status_code=500, detail=f"Error looking up documents of collection '{name}'")
+        found += [{"collection": name, **item} for item in items]
+    return {"data": {"items": found, "complete": complete}}
 
 
 @router.get("/collections/{collection_name}/documents/{document_id}")

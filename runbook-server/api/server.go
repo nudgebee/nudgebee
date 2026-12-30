@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"nudgebee/runbook/common"
 	"nudgebee/runbook/config"
 	"nudgebee/runbook/internal/templatesource"
 	"nudgebee/runbook/internal/workflow"
@@ -33,6 +34,13 @@ type Server struct {
 	logger                 *slog.Logger
 	securityContextBuilder SecurityContextBuilder
 	templateSyncer         *templatesource.Syncer
+	scheduleResealer       *workflow.ScheduleResealer
+}
+
+// SetScheduleResealer wires the tenant-schedule reseal used after an encryption
+// key rotation. Nil when Temporal payload encryption is off.
+func (s *Server) SetScheduleResealer(r *workflow.ScheduleResealer) {
+	s.scheduleResealer = r
 }
 
 // SetTemplateSyncer wires the system-template syncer used by the admin force-sync RPC.
@@ -166,7 +174,8 @@ func (s *Server) setupRoutes() {
 	// Tenant-wide fan-out: dispatches a single webhook payload to every active
 	// workflow whose webhook trigger subscribes to this integration. The path
 	// identifier is the integration name (== trigger.params.integration_name).
-	s.router.POST("/webhook/by-integration/:integrationName", s.handleWebhookFanOut)
+	// Catch-all: Gin routes on the decoded path, so a name with "/" spans segments.
+	s.router.POST("/webhook/by-integration/*integrationName", s.handleWebhookFanOut)
 
 	approvals := s.router.Group("/approvals")
 	{
@@ -178,6 +187,9 @@ func (s *Server) setupRoutes() {
 
 	// Health check endpoint
 	s.router.GET("/health", s.healthCheck)
+
+	// Platform operation, not tenant-scoped: callers hold the service token.
+	s.router.POST("/internal/schedules/reseal", s.resealSchedules)
 
 	tasks := s.router.Group("/tasks")
 	{
@@ -217,6 +229,55 @@ type HealthResponse struct {
 // @Router       /health [get]
 func (s *Server) healthCheck(c *gin.Context) {
 	c.JSON(http.StatusOK, HealthResponse{Status: "ok"})
+}
+
+// resealSchedules re-encrypts every schedule's stored workflow
+// arguments under the current primary Temporal encryption key, and returns
+// the counts. Idempotent: run it after promoting a new primary key, and again
+// until it reports nothing resealed and nothing failed.
+func (s *Server) resealSchedules(c *gin.Context) {
+	if s.scheduleResealer == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Temporal payload encryption is not configured"})
+		return
+	}
+	// A pod that has not restarted onto the new key would reseal schedules
+	// under the old one, so the caller names the sealing key it expects.
+	var body struct {
+		ExpectKeyFp string `json:"expect_key_fp"`
+	}
+	if c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+			return
+		}
+	}
+	fp := common.KeyFingerprint(temporalPrimaryKey())
+	if body.ExpectKeyFp != fp {
+		c.JSON(http.StatusConflict, gin.H{
+			"error":          "expect_key_fp does not match this pod's Temporal sealing key; it may not have restarted onto the new key yet",
+			"sealing_key_fp": fp,
+			"primary_key_id": config.Config.NudgebeeEncryptionPrimaryKeyID,
+		})
+		return
+	}
+	res, err := s.scheduleResealer.Run(c.Request.Context())
+	if err != nil {
+		s.logger.Error("schedule reseal stopped early", "error", err, "resealed", res.Resealed, "failed", res.Failed)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "schedule reseal stopped early; run it again", "result": res})
+		return
+	}
+	s.logger.Info("schedule reseal finished", "scanned", res.Scanned, "resealed", res.Resealed,
+		"unchanged", res.Unchanged, "failed", res.Failed)
+	c.JSON(http.StatusOK, gin.H{"sealing_key_fp": fp, "primary_key_id": config.Config.NudgebeeEncryptionPrimaryKeyID, "result": res})
+}
+
+// temporalPrimaryKey is the hex key the Temporal codec seals with: the named
+// primary when one is configured, otherwise NUDGEBEE_ENCRYPTION_KEY.
+func temporalPrimaryKey() string {
+	if id := config.Config.NudgebeeEncryptionPrimaryKeyID; id != "" {
+		return config.Config.NudgebeeEncryptionKeys[id]
+	}
+	return config.Config.NudgebeeEncryptionKey
 }
 
 func (s *Server) GetRouter() *gin.Engine {

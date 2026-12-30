@@ -6,7 +6,6 @@ import (
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
 	"nudgebee/llm/workspace"
-	"strings"
 )
 
 const ToolExecuteMSSQLQuery = "mssql_query_execute"
@@ -82,37 +81,13 @@ func (m MSSQLExecuteTool) Call(nbRequestContext core.NbToolContext, input core.N
 	if nbRequestContext.ToolConfig.Name == "" {
 		return core.NBToolResponse{}, fmt.Errorf("no tool configs found for - %s, please configure", m.Name())
 	}
-	query := input.Command
-	database := ""
-	if input.Arguments != nil && input.Arguments["database"] != nil {
-		database = input.Arguments["database"].(string)
+	query, database, err := extractSqlCallArgs(input)
+	if err != nil {
+		nbRequestContext.Ctx.GetLogger().Error("mssql: unable to parse mssql query", "error", err.Error(), "query", input.Command)
+		return core.NBToolResponse{}, fmt.Errorf("unable to parse mssql query")
 	}
 
-	//json
-	if strings.HasPrefix(query, "{") {
-		jsonCommand := map[string]any{}
-		err := common.UnmarshalJson([]byte(query), &jsonCommand)
-		if err != nil {
-			nbRequestContext.Ctx.GetLogger().Error("mssql: unable to parse mssql query", "error", err.Error(), "query", query)
-			return core.NBToolResponse{}, fmt.Errorf("unable to parse mssql query")
-		}
-		if command, ok := jsonCommand["command"]; ok {
-			if command1, ok := command.(string); ok {
-				query = command1
-			}
-		} else if command, ok := jsonCommand["query"]; ok {
-			if command1, ok := command.(string); ok {
-				query = command1
-			}
-		}
-		if database1, ok := jsonCommand["database"]; ok {
-			if database1, ok := database1.(string); ok {
-				database = database1
-			}
-		}
-	}
-
-	err := sqlValidateReadOnly(query, "")
+	err = sqlValidateReadOnly(query, "")
 	if err != nil {
 		return core.NBToolResponse{}, err
 	}
@@ -131,7 +106,7 @@ func (m MSSQLExecuteTool) Call(nbRequestContext core.NbToolContext, input core.N
 		}
 		// sqlcmd uses `-?` (single dash + question mark), NOT `--help`.
 		return core.NBToolResponse{
-			Data:   cliRecoveryEnvelope(response, "", "sqlcmd", "sqlcmd -?"),
+			Data:   wrapDbError(response, m.Name()),
 			Status: core.NBToolResponseStatusError,
 		}, err
 	}

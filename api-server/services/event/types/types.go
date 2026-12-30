@@ -36,6 +36,18 @@ const (
 	AnalysisSkippedTooOld  = "too_old"
 )
 
+// InvestigationSkippedLabel on an event says why its automatic investigation
+// ended without running (#37948): InvestigationSkippedTooLate when it waited in
+// llm-server's work queue past its live window, InvestigationSkippedGaveUp when
+// its runs kept failing. Written only by the investigation-completed consumer and
+// stripped from every insert. Separate from AnalysisSkippedLabel, which decides
+// whether the llm step runs at all.
+const (
+	InvestigationSkippedLabel   = "nb_investigation_skipped"
+	InvestigationSkippedTooLate = "too_late"
+	InvestigationSkippedGaveUp  = "gave_up"
+)
+
 // LabelValue reads one label from an event's labels in any of the shapes the
 // post-process map carries them in: a decoded map, a string map, or JSON text.
 func LabelValue(labels any, key string) string {

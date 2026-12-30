@@ -116,13 +116,13 @@ func (s *LogglySource) QueryLogs(ctx *security.RequestContext, fetchLogRequest F
 		"until": time.UnixMilli(fetchLogRequest.EndTime).UTC().Format(time.RFC3339Nano),
 		"size":  strconv.Itoa(fetchLogRequest.Limit),
 	}
-	headers := map[string]string{
-		"Content-Type":  "application/json",
-		"Accept":        "application/json",
-		"Authorization": fmt.Sprintf("Bearer %s", logly_cnfg.ApiToken),
+	clientOpts, err := logly_cnfg.HTTPOptions()
+	if err != nil {
+		return nil, fmt.Errorf("loggly: %w", err)
 	}
 
-	res, err := common.HttpGet(executeQueryURL, common.HttpWithHeaders(headers), common.HttpWithQueryParams(m), common.HttpWithJsonBody(logApiRequest))
+	res, err := common.HttpGet(executeQueryURL, append([]common.HttpOption{common.HttpWithHeaders(logly_cnfg.Headers()),
+		common.HttpWithQueryParams(m), common.HttpWithJsonBody(logApiRequest)}, clientOpts...)...)
 	if err != nil {
 		ctx.GetLogger().Error("loggly: failed to execute loggly log query", "error", err)
 		return nil, fmt.Errorf("failed to execute loggly log query: %w", err)
@@ -169,23 +169,18 @@ func (s *LogglySource) QueryLabels(ctx *security.RequestContext, fetchLogRequest
 	}
 
 	baseURL := fmt.Sprintf("%s/apiv2/fields", logly.BaseURL(logly_cnfg))
-	headers := map[string]string{
-		"Content-Type":  "application/json",
-		"Accept":        "application/json",
-		"Authorization": fmt.Sprintf("Bearer %s", logly_cnfg.ApiToken),
-	}
 
 	// Initial request. /apiv2/fields is asynchronous — the first response typically
 	// returns rsid.status=PENDING with fields=[]. Re-fetch with ?rsid={id} to let the
 	// server-side aggregation deliver populated fields.
-	results, err := s.fetchLogglyFields(ctx, baseURL, headers, map[string]string{"from": "-7d", "until": "now"})
+	results, err := s.fetchLogglyFields(ctx, baseURL, logly_cnfg, map[string]string{"from": "-7d", "until": "now"})
 	if err != nil {
 		return nil, err
 	}
 
 	for attempt := 0; attempt < logglyFieldsPollAttempts && len(results.Fields) == 0 && strings.EqualFold(results.Rsid.Status, "PENDING") && results.Rsid.Id != ""; attempt++ {
 		time.Sleep(logglyFieldsPollDelay)
-		pollResults, err := s.fetchLogglyFields(ctx, baseURL, headers, map[string]string{"rsid": results.Rsid.Id})
+		pollResults, err := s.fetchLogglyFields(ctx, baseURL, logly_cnfg, map[string]string{"rsid": results.Rsid.Id})
 		if err != nil {
 			return nil, err
 		}
@@ -200,8 +195,13 @@ func (s *LogglySource) QueryLabels(ctx *security.RequestContext, fetchLogRequest
 	return outputLog, nil
 }
 
-func (s *LogglySource) fetchLogglyFields(ctx *security.RequestContext, url string, headers, params map[string]string) (LogglyGetLabelResponse, error) {
-	res, err := common.HttpGet(url, common.HttpWithHeaders(headers), common.HttpWithQueryParams(params), common.HttpWithJsonBody(integrations.LogglyLogRequestBody{}))
+func (s *LogglySource) fetchLogglyFields(ctx *security.RequestContext, url string, cfg integrations.LogglyConfig, params map[string]string) (LogglyGetLabelResponse, error) {
+	clientOpts, err := cfg.HTTPOptions()
+	if err != nil {
+		return LogglyGetLabelResponse{}, fmt.Errorf("loggly: %w", err)
+	}
+	res, err := common.HttpGet(url, append([]common.HttpOption{common.HttpWithHeaders(cfg.Headers()), common.HttpWithQueryParams(params),
+		common.HttpWithJsonBody(integrations.LogglyLogRequestBody{})}, clientOpts...)...)
 	if err != nil {
 		ctx.GetLogger().Error("loggly: failed to execute get label api", "error", err)
 		return LogglyGetLabelResponse{}, fmt.Errorf("failed to execute loggly log get label: %w", err)
@@ -282,13 +282,13 @@ func (s *LogglySource) QueryLabelValues(ctx *security.RequestContext, fetchLogRe
 		"from":  "-7d",
 		"until": "now",
 	}
-	headers := map[string]string{
-		"Content-Type":  "application/json",
-		"Accept":        "application/json",
-		"Authorization": fmt.Sprintf("Bearer %s", loggly_cnfg.ApiToken),
+	clientOpts, err := loggly_cnfg.HTTPOptions()
+	if err != nil {
+		return nil, fmt.Errorf("loggly: %w", err)
 	}
 
-	res, err := common.HttpGet(executeQueryURL, common.HttpWithHeaders(headers), common.HttpWithQueryParams(params), common.HttpWithJsonBody(logApiRequest))
+	res, err := common.HttpGet(executeQueryURL, append([]common.HttpOption{common.HttpWithHeaders(loggly_cnfg.Headers()),
+		common.HttpWithQueryParams(params), common.HttpWithJsonBody(logApiRequest)}, clientOpts...)...)
 	if err != nil {
 		ctx.GetLogger().Error("loggly: failed to execute get label value api", "error", err)
 		return nil, fmt.Errorf("failed to execute loggly log get label value: %w", err)

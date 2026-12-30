@@ -1,7 +1,15 @@
 import observability from '@api1/observability';
-import type { Panel } from '@api1/dashboards';
+import type { DashboardVariable, Panel } from '@api1/dashboards';
 import { panelStep } from '../panelBounds';
-import { checkPanel, checkPanels, extractGeneratedDashboard, stashGeneratedDashboard, takeStashedDashboard } from '../generatedDashboard';
+import {
+  checkPanel,
+  checkPanels,
+  extractGeneratedDashboard,
+  stashGeneratedDashboard,
+  panelsToOpen,
+  splitUsedVariables,
+  takeStashedDashboard,
+} from '../generatedDashboard';
 
 jest.mock('@api1/observability', () => ({ __esModule: true, default: { metricsQuery: jest.fn() } }));
 
@@ -220,5 +228,69 @@ describe('handing a Nubi conversation to the Dashboards page', () => {
   it('ignores a stashed value that is not a dashboard', () => {
     sessionStorage.setItem('nubiGeneratedDashboard', JSON.stringify({ accountId: 'acc-1', model: { title: 'x' } }));
     expect(takeStashedDashboard()).toBeNull();
+  });
+});
+
+describe('splitUsedVariables', () => {
+  const usedVariables = (variables: DashboardVariable[], panels: Panel[]) => splitUsedVariables(variables, panels).kept;
+  const panel = (id: number, expr: string): Panel =>
+    ({
+      id,
+      title: `p${id}`,
+      type: 'timeseries',
+      datasource: 'metrics',
+      grid_pos: { x: 0, y: 0, w: 6, h: 8 },
+      targets: [{ ref_id: 'A', expr }],
+    } as Panel);
+  const namespace: DashboardVariable = { name: 'namespace', type: 'query', query: 'kube_pod_info{__CLUSTER__}', label_key: 'namespace' };
+  const pod: DashboardVariable = { name: 'pod', type: 'query', query: 'kube_pod_info{__CLUSTER__ namespace=~"$namespace"}', label_key: 'pod' };
+  const phase: DashboardVariable = { name: 'phase', type: 'custom', values: ['Running', 'Pending'] };
+
+  // The panel that used $phase failed its check and was left out of the draft.
+  it('drops a variable whose only panel was left out', () => {
+    expect(usedVariables([namespace, phase], [panel(1, 'sum(up{namespace=~"$namespace"})')])).toEqual([namespace]);
+  });
+
+  it('keeps a variable that only another kept variable uses', () => {
+    expect(usedVariables([namespace, pod], [panel(1, 'sum(rate(x{pod=~"$pod"}[5m]))')])).toEqual([namespace, pod]);
+  });
+
+  it('counts a use inside a structured query', () => {
+    const entity = { ...panel(1, ''), targets: [{ ref_id: 'A', query: { where: { namespace: '$namespace' } } }] } as Panel;
+    expect(usedVariables([namespace, phase], [entity])).toEqual([namespace]);
+  });
+
+  // Command panels refuse `$`, so a reference there filters nothing (variableUses marks it blocked).
+  it('does not count a reference in a command panel', () => {
+    const command = { ...panel(1, 'GET $namespace'), datasource: 'redis' } as Panel;
+    expect(splitUsedVariables([namespace], [command])).toEqual({ kept: [], removed: [namespace] });
+  });
+
+  it('keeps none when no panel uses one, and names each it removed', () => {
+    expect(splitUsedVariables([namespace, pod, phase], [panel(1, 'sum(up)')])).toEqual({ kept: [], removed: [namespace, pod, phase] });
+  });
+});
+
+describe('panelsToOpen', () => {
+  const panel = (id: number, refIds: string[]): Panel =>
+    ({
+      id,
+      title: `p${id}`,
+      type: 'timeseries',
+      datasource: 'metrics',
+      grid_pos: { x: 0, y: 0, w: 6, h: 8 },
+      targets: refIds.map((ref_id) => ({ ref_id, expr: `q_${ref_id}` })),
+    } as Panel);
+
+  it('leaves out failed panels and the failed queries of the rest', () => {
+    const opened = panelsToOpen([panel(1, ['A', 'B']), panel(2, ['A']), panel(3, ['A'])], {
+      1: { status: 'data', failedRefIds: ['B'] },
+      2: { status: 'error', reason: 'bad' },
+      3: { status: 'empty' },
+    });
+    expect(opened.map((p) => [p.id, (p.targets || []).map((t) => t.ref_id)])).toEqual([
+      [1, ['A']],
+      [3, ['A']],
+    ]);
   });
 });

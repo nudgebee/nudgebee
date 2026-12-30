@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"nudgebee/relay-server/pkg/config"
 	"nudgebee/relay-server/pkg/db"
 	"nudgebee/relay-server/pkg/utils"
 
@@ -92,9 +93,22 @@ func AgentAuthMiddleware(store db.AgentStore) gin.HandlerFunc {
 	}
 }
 
+// refuseAll answers every request with 401: with an unset or public secret
+// key, anyone who can reach the relay could run actions on every connected
+// cluster. Agent endpoints (/register) use agent credentials and keep working.
+func refuseAll(c *gin.Context) {
+	c.AbortWithStatusJSON(http.StatusUnauthorized,
+		utils.BuildError(http.StatusUnauthorized, "relay secret key is not configured"),
+	)
+}
+
 // ClientAuthMiddleware protects client endpoints (e.g. /ws, /request, /grafana)
-// using a static secret key header X-SECRET-KEY.
+// using a static secret key header X-SECRET-KEY. It refuses every request when
+// the key is unset or the public default.
 func ClientAuthMiddleware(secretKey string) gin.HandlerFunc {
+	if config.InsecureSecretKey(secretKey) {
+		return refuseAll
+	}
 	// Hash both sides before constant-time compare — ConstantTimeCompare
 	// itself short-circuits on length mismatch, which would leak the
 	// expected secret's length to a timing attacker.
@@ -113,8 +127,12 @@ func ClientAuthMiddleware(secretKey string) gin.HandlerFunc {
 
 // PrometheusAuthMiddleware protects Prometheus API endpoints.
 // It expects `Authorization: Bearer <secretKey>` and an `X-Scope-OrgID` header.
-// The OrgID is treated as the accountID and set in the context.
+// The OrgID is treated as the accountID and set in the context. It refuses
+// every request when the key is unset or the public default.
 func PrometheusAuthMiddleware(secretKey string) gin.HandlerFunc {
+	if config.InsecureSecretKey(secretKey) {
+		return refuseAll
+	}
 	expectedHash := sha256.Sum256([]byte(secretKey))
 	return func(c *gin.Context) {
 		// Validate Bearer token

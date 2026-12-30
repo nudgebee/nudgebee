@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1040,6 +1041,10 @@ func normaliseGeneratedPanel(p writerPanel, id int, declared map[string]bool) (*
 			notes = append(notes, fmt.Sprintf("dropped a query that does not parse (%s)", err))
 			continue
 		}
+		if groupsKubeStateMetricsByInstance(expr) {
+			notes = append(notes, "dropped a query that groups kube_* series by instance, which is kube-state-metrics itself, not a node (the node comes from kube_pod_info)")
+			continue
+		}
 		// A pie draws one slice per series, so it is capped like a chart. A
 		// histogram is not: it pools every series' samples into one distribution.
 		if panelType == "timeseries" || panelType == "bar" || panelType == "pie" {
@@ -1106,6 +1111,44 @@ func checkGeneratedPromQL(expr string) error {
 	default:
 		return fmt.Errorf("the query returns a %s; a panel needs an instant vector", parsed.Type())
 	}
+}
+
+// groupsKubeStateMetricsByInstance reports whether a query aggregates
+// kube-state-metrics series (kube_*) by `instance` without `node`. On those
+// series `instance` is the kube-state-metrics pod that exported them, not a
+// node, so a "per node" panel comes out as one bar for the whole cluster
+// (#41919). Only an aggregation whose every series is a kube_* metric counts:
+// over node_* or cAdvisor series, `instance` is the node.
+func groupsKubeStateMetricsByInstance(expr string) bool {
+	parsed, err := promQLParser.ParseExpr(promQLAsRun(expr))
+	if err != nil {
+		return false
+	}
+	found := false
+	parser.Inspect(parsed, func(node parser.Node, _ []parser.Node) error {
+		agg, ok := node.(*parser.AggregateExpr)
+		if ok && !agg.Without && slices.Contains(agg.Grouping, "instance") && !slices.Contains(agg.Grouping, "node") && onlyKubeStateMetrics(agg.Expr) {
+			found = true
+		}
+		return nil
+	})
+	return found
+}
+
+// onlyKubeStateMetrics reports whether every series an expression reads is a
+// kube_* metric, and it reads at least one.
+func onlyKubeStateMetrics(expr parser.Expr) bool {
+	selectors, kube := 0, 0
+	parser.Inspect(expr, func(node parser.Node, _ []parser.Node) error {
+		if vs, ok := node.(*parser.VectorSelector); ok {
+			selectors++
+			if strings.HasPrefix(vs.Name, "kube_") {
+				kube++
+			}
+		}
+		return nil
+	})
+	return selectors > 0 && kube == selectors
 }
 
 // capChartSeries wraps a chart query in topk when it can return one series per
@@ -1335,7 +1378,7 @@ func discoveryOutputCap() int {
 func (w *dashboardWriterAgent) GetSystemPrompt(ctx *security.RequestContext, query core.NBAgentRequest) core.NBAgentPrompt {
 	instructions := []string{
 		"**GOAL:** Design one monitoring dashboard for the user's description and return it as a single JSON object. You only write the dashboard; it is not saved or executed here. The user reviews it in the dashboard editor before saving.",
-		"**Plan the panels first:** pick the 4–10 signals that best answer the description. Lead with a row of headline numbers (stat or gauge), then trends over time (timeseries), then breakdowns (bar, pie or table) and distributions (histogram). Add one text panel only if the description asks for notes or context.",
+		"**Plan the panels first:** pick the 4–10 signals that best answer the description. Lead with a row of headline numbers (stat or gauge), then trends over time (timeseries, or bar for counts per interval), then breakdowns as they stand now (table or pie) and distributions (histogram). Add one text panel only if the description asks for notes or context.",
 		"**Ground every query in real metrics:**",
 		"   - For Kubernetes cluster, node, pod and container signals, prefer the ground truth metrics listed in the constraints.",
 		"   - For anything else (redis, kafka, postgres, jvm, nginx, an application's own metrics), call `metrics_list` once per technology keyword and use only metric names it returns.",
@@ -1349,10 +1392,13 @@ func (w *dashboardWriterAgent) GetSystemPrompt(ctx *security.RequestContext, que
 		"   - A counter (`_total`) on a stat or gauge is `increase(...[1h])` (or the window the description names), with the window in the title — \"Restarts (1h)\". Its raw value counts since the process started and only grows, so a limit on it would stay red. This holds when the description says \"total\".",
 		"   - Stat and gauge panels must reduce to a single number (wrap in `sum(...)`, `avg(...)` or `max(...)`); they are evaluated as instant queries.",
 		"   - Timeseries and bar panels should aggregate by a meaningful label (`sum by (namespace) (...)`) and keep to roughly 20 series or fewer — use `topk(10, ...)` for per-pod or per-container breakdowns.",
-		"   - Use 'instance' label for node filtering, not 'node' label.",
+		"   - Per node: node-exporter (`node_*`) and cAdvisor (`container_*`) series name the node in `instance`. kube-state-metrics series (`kube_*`) do not: their `instance` is kube-state-metrics itself, so never group a `kube_*` metric by `instance`. Only `kube_pod_info` and `kube_node_*` carry the node, in `node`. Count pods or containers per node by joining to `kube_pod_info`: running pods `sum by (node) ((kube_pod_status_phase{__CLUSTER__ phase=\"Running\"} == 1) * on (namespace, pod) group_left(node) kube_pod_info{__CLUSTER__})`, running containers `sum by (node) ((kube_pod_container_status_running{__CLUSTER__} == 1) * on (namespace, pod) group_left(node) kube_pod_info{__CLUSTER__})`.",
+		"   - `kube_pod_status_phase` has one series per pod for every phase, 1 for the phase the pod is in and 0 for the rest: count pods in a phase with `sum(...)` or `== 1`, never `count(...)`, which counts every pod. Count running containers with `kube_pod_container_status_running`, never by counting `container_*` series, which include containers that stopped minutes ago.",
 		"   - For latency, use a P99 `histogram_quantile` over `_bucket` series rather than an average.",
 		"**Panel fields:**",
 		"   - `type`: one of timeseries, stat, gauge, bar, pie, histogram, table, text.",
+		"      - `table`: each series' current value as a row, from an instant query — the way to compare nodes, namespaces or pods right now (pods per node, restarts per namespace).",
+		"      - `bar`: stacked bars over time, one bar per time step — counts per interval. It is not a comparison across nodes or namespaces; use `table` or `pie` for that.",
 		"      - `pie`: each series' share of a whole right now — one slice per series from an instant query, positive values only. Group by one label and keep to about 10 slices: `topk(10, sum by (namespace) (...))`.",
 		"      - `histogram`: how values are spread over the time range — every sample of every series is pooled into equal-width buckets. Use a per-pod or per-instance query without topk (CPU per pod, request rate per instance). It is not for `_bucket` series; use a P99 timeseries for latency.",
 		"   - `width`: columns out of 12 — use 3 for stat/gauge tiles, 6 for charts side by side, 12 for a full-width chart or text.",
@@ -1424,15 +1470,16 @@ func (w *dashboardWriterAgent) GetSystemPrompt(ctx *security.RequestContext, que
 func dashboardWriterExamples() []core.NBAgentPromptExample {
 	return []core.NBAgentPromptExample{
 		{
-			Question: "Kubernetes cluster health: CPU, memory, pod restarts and node count",
+			Question: "Kubernetes cluster health: CPU, memory, pod restarts, node count and pods per node",
 			Answer: `{"title": "Cluster health", "description": "CPU, memory, restarts and node readiness across the cluster.", "panels": [` +
 				`{"title": "Ready nodes", "type": "stat", "width": 3, "unit": "nodes", "targets": [{"expr": "sum(kube_node_status_condition{__CLUSTER__ condition=\"Ready\", status=\"true\"})"}]}, ` +
 				`{"title": "Cluster CPU utilisation", "type": "gauge", "width": 3, "unit": "%", "thresholds": [{"value": 80, "color": "amber"}, {"value": 90, "color": "red"}], "targets": [{"expr": "100 * sum(rate(node_cpu_seconds_total{__CLUSTER__ mode!=\"idle\"}[5m])) / sum(machine_cpu_cores{__CLUSTER__})"}]}, ` +
 				`{"title": "Cluster memory utilisation", "type": "gauge", "width": 3, "unit": "%", "thresholds": [{"value": 80, "color": "amber"}, {"value": 90, "color": "red"}], "targets": [{"expr": "100 * (1 - sum(node_memory_MemAvailable_bytes{__CLUSTER__}) / sum(node_memory_MemTotal_bytes{__CLUSTER__}))"}]}, ` +
 				`{"title": "Pod restarts (1h)", "type": "stat", "width": 3, "unit": "restarts", "targets": [{"expr": "sum(increase(kube_pod_container_status_restarts_total{__CLUSTER__}[1h]))"}]}, ` +
 				`{"title": "CPU by namespace", "type": "timeseries", "width": 6, "unit": "cores", "targets": [{"expr": "topk(10, sum by (namespace) (rate(container_cpu_usage_seconds_total{__CLUSTER__ container!=\"\"}[5m])))", "legend_format": "{{namespace}}"}]}, ` +
-				`{"title": "Memory by namespace", "type": "timeseries", "width": 6, "unit": "bytes", "targets": [{"expr": "topk(10, sum by (namespace) (container_memory_working_set_bytes{__CLUSTER__ container!=\"\"}))", "legend_format": "{{namespace}}"}]}]}`,
-			Explanation: "All metrics are ground truth Kubernetes metrics, so no discovery call was needed. Headline tiles first, with conventional utilisation thresholds on the gauges, then per-namespace trends limited with topk.",
+				`{"title": "Memory by namespace", "type": "timeseries", "width": 6, "unit": "bytes", "targets": [{"expr": "topk(10, sum by (namespace) (container_memory_working_set_bytes{__CLUSTER__ container!=\"\"}))", "legend_format": "{{namespace}}"}]}, ` +
+				`{"title": "Running pods per node", "type": "table", "width": 12, "unit": "pods", "targets": [{"expr": "sum by (node) ((kube_pod_status_phase{__CLUSTER__ phase=\"Running\"} == 1) * on (namespace, pod) group_left(node) kube_pod_info{__CLUSTER__})", "legend_format": "{{node}}"}]}]}`,
+			Explanation: "All metrics are ground truth Kubernetes metrics, so no discovery call was needed. Headline tiles first, with conventional utilisation thresholds on the gauges, then per-namespace trends limited with topk, then pods per node as a table, the node taken from kube_pod_info.",
 		},
 		{
 			Question: "Workloads by namespace with a namespace filter: restarts, memory share, how CPU is spread across pods, and deployments missing replicas for 10 minutes, linking to the cluster",

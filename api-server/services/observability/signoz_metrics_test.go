@@ -179,7 +179,7 @@ func TestBuildSignozUtilisationQueries_ClusterAndNode(t *testing.T) {
 		string(KeyCPUReal), string(KeyCPUTotal), string(KeyMemReal), string(KeyMemTotal), string(KeyP90CPU), string(KeyMaxUsageMem), string(KeyP90Mem),
 	})
 	assert.Equal(t, `avg_over_time(sum({"k8s.node.cpu.usage"})[1h:5m])`, q[string(KeyCPUReal)], "the window's average, like a rate over the range")
-	assert.Equal(t, `quantile(0.9, sum by ("k8s.node.name") ({"k8s.node.memory.working_set"}))`, q[string(KeyP90Mem)], "across nodes, as on Prometheus")
+	assert.Equal(t, `quantile_over_time(0.9, sum({"k8s.node.memory.working_set"})[1h:5m])`, q[string(KeyP90Mem)], "the cluster's, as on Prometheus")
 	assert.Equal(t, `sum({"k8s.node.allocatable_cpu"})`, q[string(KeyCPUTotal)])
 	assert.Equal(t, `sum({"k8s.node.memory.working_set"})`, q[string(KeyMemReal)])
 	assert.Equal(t, `sum({"k8s.node.allocatable_memory"})`, q[string(KeyMemTotal)])
@@ -202,8 +202,7 @@ func TestBuildSignozUtilisationQueries_AggregateSkipsSelfWindowedKeys(t *testing
 		[]string{string(KeyCPUReal), string(KeyP90Mem), string(KeyMaxUsageMem)})
 	assert.Equal(t, `avg_over_time(sum({"k8s.node.cpu.usage"})[1h:5m])`, q[string(KeyCPUReal)])
 	assert.Equal(t, `max_over_time(sum({"k8s.node.memory.working_set"})[1h:5m])`, q[string(KeyMaxUsageMem)])
-	assert.Equal(t, `max_over_time((quantile(0.9, sum by ("k8s.node.name") ({"k8s.node.memory.working_set"})))[1h:5m])`, q[string(KeyP90Mem)],
-		"an instantaneous key takes the aggregate, as on Prometheus")
+	assert.Equal(t, `quantile_over_time(0.9, sum({"k8s.node.memory.working_set"})[1h:5m])`, q[string(KeyP90Mem)])
 }
 
 func TestBuildSignozUtilisationQueries_AppliesRequestAggregate(t *testing.T) {

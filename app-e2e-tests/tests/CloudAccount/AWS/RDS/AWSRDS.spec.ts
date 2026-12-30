@@ -21,7 +21,7 @@ const NO_INSTANCES_HINT =
   "The AWS account holds no RDS instances, so there is no row to expand or act on. " +
   "Point AWS_CLUSTER_NAME at an account with at least one database instance to cover this journey.";
 
-test("RDS sanity - open the AWS account, hover the RDS tab, open Summary, verify the instance, alarm and optimization tiles render their counts", { tag: ["@dev", "@sanity", "@functional", "@oss"] }, async ({ page }) => {
+test("RDS sanity - open the AWS account, hover the RDS tab, open Summary, verify the instance, alarm and optimization tiles render their counts", { tag: ["@dev", "@test", "@sanity", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const rds = await openRdsSubTab(page, "summary");
@@ -36,11 +36,9 @@ test("RDS sanity - open the AWS account, hover the RDS tab, open Summary, verify
     // ds/Stat renders a placeholder "-" for a missing or zero count — a normal state for
     // a small dev account. Anchoring on the tile's own label and requiring either a
     // number or that placeholder is what separates "rendered" from "still loading",
-    // which is what this step guards. Unlike EC2, the RDS alarm tile carries no
-    // "last 7 days" qualifier (Summary.tsx:420-425), so it is matched the same way as
-    // the other two rather than on that copy.
+    // which is what this step guards. Like EC2, the alarm tile adds a "last 7 days" qualifier (#43198).
     await expect(rds.statTotalInstances).toHaveText(/^Total Instances\s*(?:[\d,]+|-)$/);
-    await expect(rds.statFiredAlarmCount).toHaveText(/^Fired Alarm Count\s*(?:[\d,]+|-)$/);
+    await expect(rds.statFiredAlarmCount).toHaveText(/^Fired Alarm Count\s*(?:[\d,]+|-)\s*last 7 days$/);
     await expect(rds.statOptimizeCount).toHaveText(/^Optimize Count\s*(?:[\d,]+|-)$/);
   });
 
@@ -50,7 +48,7 @@ test("RDS sanity - open the AWS account, hover the RDS tab, open Summary, verify
   });
 });
 
-test("RDS sanity - open the RDS Instances sub-tab, verify the listing renders its eight named columns and the search, state, region and tag filters", { tag: ["@dev", "@sanity", "@functional", "@oss"] }, async ({ page }) => {
+test("RDS sanity - open the RDS Instances sub-tab, verify the listing renders its eight named columns and the search, state, region and tag filters", { tag: ["@dev", "@test", "@sanity", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const { locators: rds, rowCount } = await openInstances(page);
@@ -79,7 +77,7 @@ test("RDS sanity - open the RDS Instances sub-tab, verify the listing renders it
   });
 });
 
-test("RDS - open Instances, search an instance name that cannot exist, verify the listing empties to the No Data Available panel", { tag: ["@dev", "@regression", "@search", "@negative", "@oss"] }, async ({ page }) => {
+test("RDS - open Instances, search an instance name that cannot exist, verify the listing empties to the No Data Available panel", { tag: ["@dev", "@test", "@regression", "@search", "@negative", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const { locators: rds } = await openInstances(page);
@@ -97,7 +95,7 @@ test("RDS - open Instances, search an instance name that cannot exist, verify th
   await expect(rds.instancesSearch).toHaveValue(NO_MATCH_TERM);
 });
 
-test("RDS - open Instances, search a term that matches nothing, clear the search, verify the original instance count comes back", { tag: ["@dev", "@regression", "@search", "@oss"] }, async ({ page }) => {
+test("RDS - open Instances, search a term that matches nothing, clear the search, verify the original instance count comes back", { tag: ["@dev", "@test", "@regression", "@search", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const { locators: rds, rowCount: baseline } = await openInstances(page);
@@ -122,7 +120,7 @@ test("RDS - open Instances, search a term that matches nothing, clear the search
   });
 });
 
-test("RDS - open Instances, read the first instance's state, filter State by that state, verify every listed instance reports it", { tag: ["@dev", "@regression", "@functional", "@oss"] }, async ({ page }) => {
+test("RDS - open Instances, read the first instance's state, filter State by that state, verify every listed instance reports it", { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const { locators: rds, rowCount } = await openInstances(page);
@@ -171,7 +169,7 @@ test("RDS - open Instances, read the first instance's state, filter State by tha
   });
 });
 
-test("RDS - open Instances, verify the Tag Value filter stays disabled until a Tag Key is chosen", { tag: ["@dev", "@regression", "@validation", "@oss"] }, async ({ page }) => {
+test("RDS - open Instances, verify the Tag Value filter stays disabled until a Tag Key is chosen", { tag: ["@dev", "@test", "@regression", "@validation", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const { locators: rds } = await openInstances(page);
@@ -208,7 +206,7 @@ test("RDS - open Instances, verify the Tag Value filter stays disabled until a T
   });
 });
 
-test("RDS - open Instances, expand the first instance row, verify the drill-down opens on Details and offers the Monitoring, Events, Performance Insights, Logs and Action History tabs", { tag: ["@dev", "@regression", "@functional", "@oss"] }, async ({ page }) => {
+test("RDS - open Instances, expand the first instance row, verify the drill-down opens on Details and offers the Monitoring, Events, Performance Insights, Logs and Action History tabs", { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const { locators: rds, rowCount } = await openInstances(page);
@@ -236,7 +234,7 @@ test("RDS - open Instances, expand the first instance row, verify the drill-down
   });
 });
 
-test("RDS - open Instances, expand a row, switch the drill-down to Performance Insights, collapse the row, verify the drill-down closes", { tag: ["@dev", "@regression", "@functional", "@oss"] }, async ({ page }) => {
+test("RDS - open Instances, expand a row, switch the drill-down to Performance Insights, collapse the row, verify the drill-down closes", { tag: ["@dev", "@test", "@regression", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const { locators: rds, rowCount } = await openInstances(page);
@@ -265,7 +263,7 @@ test("RDS - open Instances, expand a row, switch the drill-down to Performance I
   });
 });
 
-test("RDS - open Instances, open a row's actions menu, start a lifecycle action, cancel the confirmation, verify the dialog closes and the database keeps the state it had", { tag: ["@dev", "@regression", "@negative", "@functional", "@oss"] }, async ({ page }) => {
+test("RDS - open Instances, open a row's actions menu, start a lifecycle action, cancel the confirmation, verify the dialog closes and the database keeps the state it had", { tag: ["@dev", "@test", "@regression", "@negative", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const { locators: rds, rowCount } = await openInstances(page);
@@ -326,7 +324,7 @@ test("RDS - open Instances, open a row's actions menu, start a lifecycle action,
   });
 });
 
-test("RDS - open Summary, click the Total Instances tile, verify the Instances sub-tab opens, reopen Summary from the RDS tab, verify the tiles come back", { tag: ["@dev", "@smoke", "@functional", "@oss"] }, async ({ page }) => {
+test("RDS - open Summary, click the Total Instances tile, verify the Instances sub-tab opens, reopen Summary from the RDS tab, verify the tiles come back", { tag: ["@dev", "@test", "@smoke", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const rds = await openRdsSubTab(page, "summary");
@@ -349,7 +347,7 @@ test("RDS - open Summary, click the Total Instances tile, verify the Instances s
   });
 });
 
-test("RDS - open Summary, click the Optimize Count tile, verify the RDS Optimize sub-tab opens", { tag: ["@dev", "@smoke", "@functional", "@oss"] }, async ({ page }) => {
+test("RDS - open Summary, click the Optimize Count tile, verify the RDS Optimize sub-tab opens", { tag: ["@dev", "@test", "@smoke", "@functional", "@oss"] }, async ({ page }) => {
   test.setTimeout(180000);
 
   const rds = await openRdsSubTab(page, "summary");

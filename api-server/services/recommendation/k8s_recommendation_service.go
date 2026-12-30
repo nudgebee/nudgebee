@@ -160,6 +160,92 @@ func archiveOpenRecommendationsOnDisabledAccounts(ctx context.Context, db *sqlx.
 	return archived, errors.Join(errs...)
 }
 
+// deadAgentAccountDays is how long a Kubernetes account's agent must have been
+// gone before its recommendations are retired. Long enough that an agent upgrade,
+// a cluster maintenance window or a holiday shutdown never trips it.
+const deadAgentAccountDays = 30
+
+// deadAgentArchiveRunLimit caps rows archived per sweep. The first run on a large
+// estate has millions of rows to retire; the retention job deletes Archive rows
+// 30 days after their last update at 100k per run, so a larger pass would hand it
+// a backlog it cannot clear for weeks. Matching its rate keeps it level.
+const deadAgentArchiveRunLimit = 100000
+
+// deadAgentArchiveBatch bounds one UPDATE's row locks and WAL.
+const deadAgentArchiveBatch = 20000
+
+// archiveRecommendationsForDeadAgentAccounts retires Open recommendations on
+// Kubernetes accounts that are still enabled but whose agent has not been alive
+// for deadAgentAccountDays. Producers only run for accounts with a live agent, so
+// such an account's last batch would otherwise stay Open forever; the account is
+// enabled, so archiveRecommendationsForDisabledAccounts skips it, and its frozen
+// inventory stays active, so archiveRecommendationsForInactiveResources does too.
+//
+// A dead agent means the cluster is unobserved, not that its problems are fixed.
+// Archive is still the right state: nothing we can show for it is current, and if
+// the agent comes back the producers' upsert re-opens whatever is still true.
+func archiveRecommendationsForDeadAgentAccounts(ctx *security.RequestContext, dbms *database.DatabaseManager) error {
+	archived, exhausted, err := archiveOpenRecommendationsOnDeadAgentAccounts(ctx.GetContext(), dbms.Db,
+		"recommendation", "cloud_accounts", "agent", deadAgentAccountDays, deadAgentArchiveRunLimit, deadAgentArchiveBatch)
+	if archived > 0 || exhausted {
+		ctx.GetLogger().Info("archived recommendations for accounts with a dead agent",
+			"count", archived, "run_limit_reached", exhausted)
+	}
+	return err
+}
+
+// archiveOpenRecommendationsOnDeadAgentAccounts archives Open rows of dead-agent
+// accounts, one account and one batch at a time, until runLimit rows are archived.
+// It reports whether the limit stopped it, in which case the next run continues:
+// archived rows leave the Open set, so each run starts on what is left.
+//
+// An account with no agent row at all counts once it is older than the window,
+// which also keeps a newly added account safe while its agent is being installed.
+func archiveOpenRecommendationsOnDeadAgentAccounts(ctx context.Context, db *sqlx.DB, recommendationTable, accountTable, agentTable string, days, runLimit, batch int) (int64, bool, error) {
+	var accountIds []string
+	err := db.SelectContext(ctx, &accountIds, fmt.Sprintf(`select ca.id::text
+		from %[2]s ca
+		where ca.status = 'active'
+		  and ca.account_type = 'kubernetes'
+		  and ca.created_at < now() - make_interval(days => $1)
+		  and not exists (select 1 from %[3]s a
+			where a.cloud_account_id = ca.id and %[4]s > now() - make_interval(days => $1))
+		  and exists (select 1 from %[1]s r where r.cloud_account_id = ca.id and r.status = $2)`,
+		recommendationTable, accountTable, agentTable, database.AgentLastAlive), days, models.RecommendationStatusOpen)
+	if err != nil {
+		return 0, false, fmt.Errorf("list dead-agent accounts with open recommendations: %w", err)
+	}
+
+	update := fmt.Sprintf(`update %[1]s set status = $1
+		where id in (select id from %[1]s where cloud_account_id = $2 and status = $3 limit $4)
+		  and status = $3`, recommendationTable)
+	var archived int64
+	var errs []error
+	for _, accountId := range accountIds {
+		for {
+			if archived >= int64(runLimit) {
+				return archived, true, errors.Join(errs...)
+			}
+			res, err := db.ExecContext(ctx, update, models.RecommendationStatusArchive, accountId,
+				models.RecommendationStatusOpen, min(int64(batch), int64(runLimit)-archived))
+			if err != nil {
+				errs = append(errs, fmt.Errorf("archive recommendations for dead-agent account %s: %w", accountId, err))
+				break
+			}
+			count, err := res.RowsAffected()
+			if err != nil {
+				errs = append(errs, fmt.Errorf("archive recommendations for dead-agent account %s: %w", accountId, err))
+				break
+			}
+			archived += count
+			if count < int64(batch) {
+				break
+			}
+		}
+	}
+	return archived, archived >= int64(runLimit), errors.Join(errs...)
+}
+
 // upsertRecommendationData UPSERTs a producer's rows. The status column is
 // guarded by a CASE: a re-scan may move a row between the scanner-owned
 // Open/Archive states, but never out of a user-owned one (Dismissed/snoozed,
@@ -581,26 +667,49 @@ func runImageScannerServerOrchestrated(ctx *security.RequestContext, accountId, 
 				CASE WHEN recommendation->>'scanned_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
 					THEN (recommendation->>'scanned_at')::timestamptz
 				END AS last_scanned,
-				recommendation->>'status' AS last_status
+				recommendation->>'status' AS last_status,
+				recommendation->>'credential_key' AS ckey,
+				recommendation ? 'skipped_by' AS skipped,
+				recommendation->>'pull_failure' AS pull_failure
 			FROM recommendation
 			WHERE cloud_account_id = $1
 				AND tenant_id = $2
 				AND category = 'Security'
 				AND rule_name = 'image_scan_summary'
 				AND status != 'Archive'
+		),
+		key_state AS (
+			-- Per credential key: last successful scan and last real failed pull
+			-- that pauses the key (skipped rows and a missing tag never count).
+			-- Must match loadImageScanKeyHistory. See registryGate.
+			SELECT ckey,
+				max(last_scanned) FILTER (WHERE last_status IN ('clean', 'vulnerable')) AS last_ok,
+				max(last_scanned) FILTER (WHERE last_status = 'unscannable' AND NOT skipped
+				                            AND pull_failure IN ('auth', 'unknown')) AS last_fail
+			FROM scan_state
+			WHERE ckey IS NOT NULL
+			GROUP BY ckey
 		)
-		SELECT ri.image, ri.cloud_account_id, ri.tenant_id, ri.name, ri.namespace, ri.node, ri.kind
+		SELECT ri.image, ri.cloud_account_id, ri.tenant_id, ri.name, ri.namespace, ri.node, ri.kind,
+			coalesce(s.last_status, '') AS last_status
 		FROM running_images ri
 		LEFT JOIN scan_state s ON s.image = ri.image
+		LEFT JOIN key_state k ON k.ckey = s.ckey
 		WHERE s.last_scanned IS NULL
 			OR s.last_scanned < now() - (CASE
 			                                  WHEN s.last_status = 'unscannable' THEN make_interval(days => $3)
 			                                  WHEN s.last_status = 'failed'      THEN make_interval(days => $4)
 			                                  ELSE make_interval(days => $5) END)
+			-- A skipped image (no Job ran) is due again as soon as its key
+			-- scanned successfully since, or its pause has run out, instead of
+			-- waiting out the unscannable window above.
+			OR (s.skipped AND (k.last_ok > s.last_scanned
+			                   OR k.last_fail IS NULL
+			                   OR k.last_fail < now() - make_interval(hours => $8)))
 		ORDER BY (s.last_scanned IS NULL) DESC, s.last_scanned ASC
 		LIMIT $6
 	`, accountId, tenantId, imageScanUnscannableRetryDays, imageScanFailedRetryDays, imageScanFreshDays, imageScanBatchLimit,
-		pq.Array(settings.namespaceExclusions()))
+		pq.Array(settings.namespaceExclusions()), int(imageScanRegistryProbeInterval.Hours()))
 	if err != nil {
 		return fmt.Errorf("image_scanner: query pending images: %w", err)
 	}
@@ -608,7 +717,8 @@ func runImageScannerServerOrchestrated(ctx *security.RequestContext, accountId, 
 
 	// namespace + podName identify a pod running the image: the node to pin to and
 	// the source of the registry pull secret (when the agent's auto-copy is on).
-	type pendingImage struct{ image, node, namespace, podName string }
+	// lastStatus is the image's own last scan outcome ('' when never scanned).
+	type pendingImage struct{ image, node, namespace, podName, lastStatus string }
 	pending := []pendingImage{}
 	for rows.Next() {
 		row := make(map[string]any)
@@ -630,7 +740,8 @@ func runImageScannerServerOrchestrated(ctx *security.RequestContext, accountId, 
 		}
 		namespace, _ := row["namespace"].(string)
 		podName, _ := row["name"].(string)
-		pending = append(pending, pendingImage{image: img, node: node, namespace: namespace, podName: podName})
+		lastStatus, _ := row["last_status"].(string)
+		pending = append(pending, pendingImage{image: img, node: node, namespace: namespace, podName: podName, lastStatus: lastStatus})
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("image_scanner: iterate pending images: %w", err)
@@ -640,6 +751,14 @@ func runImageScannerServerOrchestrated(ctx *security.RequestContext, accountId, 
 	if len(pending) == 0 {
 		return nil
 	}
+
+	// A history read failure must not stop scanning: with no history the gate
+	// pauses nothing, which is how scans ran before it existed.
+	history, err := loadImageScanKeyHistory(dbms, accountId, tenantId)
+	if err != nil {
+		ctx.GetLogger().Warn("image_scanner: credential key history unavailable, scanning without pausing registries", "account_id", accountId, "error", err)
+	}
+	gate := newRegistryGate(history, time.Now())
 
 	sem := make(chan struct{}, imageScanMaxConcurrent)
 	var wg sync.WaitGroup
@@ -667,8 +786,34 @@ func runImageScannerServerOrchestrated(ctx *security.RequestContext, accountId, 
 				TargetNamespace: p.namespace,
 				TargetPodName:   p.podName,
 			}
-			if err := scan_orchestrator.RunOne(ctx, scanAccount, "image_scanner", nil); err != nil && !errors.Is(err, scan_orchestrator.ErrScanInProgress) {
+			// Admission is checked here, after a slot frees up, so a failure from
+			// a scan that just finished already pauses its key for this image.
+			// Only images without a successful scan of their own are held back.
+			// One that scanned before may scan again from the node's copy without
+			// any registry pull, which a paused key says nothing about; it keeps
+			// its normal re-scan window.
+			key := scan_orchestrator.ImageCredentialKey(p.image, p.namespace)
+			scannedBefore := p.lastStatus == "clean" || p.lastStatus == "vulnerable"
+			if !scannedBefore {
+				if ok, blockedBy := gate.admit(key); !ok {
+					if err := scan_orchestrator.RecordSkippedImageScan(ctx, scanAccount, blockedBy); err != nil {
+						ctx.GetLogger().Error("image_scanner: skipped-scan summary persist error", "image", p.image, "error", err)
+					}
+					return
+				}
+			}
+			err := scan_orchestrator.RunOne(ctx, scanAccount, "image_scanner", nil)
+			if err != nil && !errors.Is(err, scan_orchestrator.ErrScanInProgress) {
 				ctx.GetLogger().Error("image_scanner: per-image scan failed", "image", p.image, "node", p.node, "error", err)
+			}
+			// A pull failure pauses the key whichever image hit it. Only a gated
+			// image's outcome releases the key's test: an image that scanned
+			// before may have scanned from the node's copy, which proves
+			// nothing about the registry's credentials.
+			if scan_orchestrator.PullFailureBlocksRegistry(err) {
+				gate.trip(key, p.image)
+			} else if !scannedBefore {
+				gate.release(key, err == nil)
 			}
 		}()
 	}
@@ -1037,6 +1182,9 @@ func GenerateRecommendation(ctx *security.RequestContext, request GenerateRecomm
 		if err := archiveRecommendationsForDisabledAccounts(ctx, dbms); err != nil {
 			ctx.GetLogger().Error("error archiving recommendations for disabled accounts", "error", err)
 		}
+		if err := archiveRecommendationsForDeadAgentAccounts(ctx, dbms); err != nil {
+			ctx.GetLogger().Error("error archiving recommendations for accounts with a dead agent", "error", err)
+		}
 		if err := archiveImageScanFindingsForDepartedImages(ctx, dbms); err != nil {
 			ctx.GetLogger().Error("error archiving image scan findings for departed images", "error", err)
 		}
@@ -1173,7 +1321,7 @@ func GenerateRecommendation(ctx *security.RequestContext, request GenerateRecomm
 		if refuseErr := observability.RightsizingUnsupported(metricsProvider); refuseErr != nil {
 			accountCtx.GetLogger().Info("volume rightsizing skipped", "account_id", accountId, "reason", refuseErr.Error())
 		} else if metricsProvider == "datadog" {
-			if _, _, _, ddErr := integrations.GetDatadogConfigs(accountCtx, accountId); ddErr != nil {
+			if _, ddErr := integrations.GetDatadogConfigs(accountCtx, accountId); ddErr != nil {
 				accountCtx.GetLogger().Error("error getting datadog configs for volume rightsizing", "error", ddErr, "account_id", accountId)
 			} else if _, err := ml.TriggerVolumeRightsizing(accountCtx, request); err != nil {
 				accountCtx.GetLogger().Error("error triggering volume rightsizing", "error", err, "account_id", accountId, "metrics_provider", metricsProvider)

@@ -414,11 +414,11 @@ class VolumeRightsizingService:
     async def _get_pvc_metadata(self, namespace_filter: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
         """Get PVC metadata from Kubernetes API via relay server."""
         try:
-            from server.utils.utils import get_http_session_with_retry
+            from server.utils.utils import get_http_session_with_retry, relay_request_headers
             from opentelemetry import context
             from opentelemetry.propagate import inject
 
-            headers = {"Content-Type": "application/json", "X-SECRET-KEY": MetricsServerConfigs.secret}
+            headers = relay_request_headers(self.tenant_id)
             headers_with_context = headers.copy()
             current_context = context.get_current()
             if current_context:
@@ -469,6 +469,13 @@ class VolumeRightsizingService:
                 raise ValueError(msg)
 
             data = response.json()
+
+            # The relay answers 200 even when the agent failed; the agent's own status is in
+            # the body (500 handler error, 504 timeout, 413 reply too large). Without this the
+            # body has no findings and the scan reports "no claims" instead of a failed listing.
+            agent_status = data.get("status_code") or 200
+            if agent_status >= 400:
+                raise ValueError(f"agent answered {agent_status}: {data.get('data')}")
 
             # Parse relay server response to extract PVC data
             pvc_data = []
@@ -607,9 +614,9 @@ class VolumeRightsizingService:
         defaults, so this swallows errors and returns {}.
         """
         try:
-            from server.utils.utils import get_http_session_with_retry
+            from server.utils.utils import get_http_session_with_retry, relay_request_headers
 
-            headers = {"Content-Type": "application/json", "X-SECRET-KEY": MetricsServerConfigs.secret}
+            headers = relay_request_headers(self.tenant_id)
             payload = json.dumps(
                 {
                     "no_sinks": True,

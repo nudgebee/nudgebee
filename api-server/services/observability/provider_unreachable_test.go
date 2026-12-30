@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nudgebee/services/common"
+	"nudgebee/services/relay"
 )
 
 // closedPortURL returns a URL on localhost where nothing listens, so a GET is refused.
@@ -52,6 +53,7 @@ func TestUnreachableReason(t *testing.T) {
 		{"connection refused", getErr(t, http.DefaultClient, closedPortURL(t)), "the connection was refused", true},
 		{"unknown host", getErr(t, http.DefaultClient, "http://provider.invalid/"), "its host name could not be resolved", true},
 		{"timeout", getErr(t, &slow, "http://"+hang.Addr().String()+"/"), "the request timed out", true},
+		{"agent not connected", getErr(t, agentDownClient(), "http://provider.internal/"), "the agent that connects Nudgebee to it is not connected", true},
 		{"provider answered with an error", errors.New("signoz: 401 unauthorized"), "", false},
 		{"database network error", fmt.Errorf("load integration: %w", &net.OpError{Op: "dial", Err: errors.New("refused")}), "", false},
 		{"postgres error", &pq.Error{Code: "08006"}, "", false},
@@ -86,4 +88,29 @@ func TestUnreachableProviderErrorMessage(t *testing.T) {
 
 	plain := errors.New("signoz: 401 unauthorized")
 	assert.Same(t, plain, unreachableProviderError("metrics", "signoz", plain))
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// agentDownClient is an agent-mode client (the forager transport) whose relay call
+// is refused because the account's agent is not connected.
+func agentDownClient() *http.Client {
+	return &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, relay.ErrAgentNotConnected
+	})}
+}
+
+// With the agent down, the message must send the user to the agent, not to the
+// integration's URL, which is fine.
+func TestUnreachableProviderErrorMessage_AgentNotConnected(t *testing.T) {
+	cause := getErr(t, agentDownClient(), "http://provider.internal/")
+	err := unreachableProviderError("traces", "grafana_tempo", cause)
+
+	var typed common.Error
+	require.True(t, errors.As(err, &typed))
+	assert.Equal(t, 502, typed.Code)
+	assert.Equal(t, "Could not reach the traces provider grafana_tempo: the agent that connects Nudgebee to it is not connected. Check that the agent is running and connected.", typed.Message)
+	assert.ErrorIs(t, err, relay.ErrAgentNotConnected)
 }

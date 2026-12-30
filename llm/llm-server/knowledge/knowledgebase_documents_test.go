@@ -5,15 +5,19 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
+	"nudgebee/llm/tools/core"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -576,8 +580,15 @@ func TestSOPStepBucket_ReadsAndReasoning(t *testing.T) {
 	unquoted.ExcerptFound = false
 	assert.Equal(t, SOPBucketNeedsApproval, sopStepBucket(unquoted), "a step not found in the document is not trusted to run unattended")
 
-	narrowRead := SOPReviewStep{StepType: SOPStepCheck, Capability: "promql_query", Scope: "narrow", Effect: "read", ExcerptFound: true}
+	narrowRead := SOPReviewStep{StepType: SOPStepCheck, Capability: "metrics_list", Scope: "narrow", Effect: "read", ExcerptFound: true}
 	assert.Equal(t, SOPBucketAutomatic, sopStepBucket(narrowRead))
+
+	narrowMislabelled := SOPReviewStep{StepType: SOPStepCommand, Capability: "k8s.workload_restart", Scope: "narrow", Effect: "read", ExcerptFound: true}
+	assert.Equal(t, SOPBucketNeedsApproval, sopStepBucket(narrowMislabelled), "the model's read label never lets a narrow capability that changes things run unattended")
+
+	narrowUnknown := narrowRead
+	narrowUnknown.Capability = "datadog_log_query"
+	assert.Equal(t, SOPBucketNeedsApproval, sopStepBucket(narrowUnknown), "a narrow capability whose effect is unknown needs approval")
 
 	narrowWrite := SOPReviewStep{StepType: SOPStepCommand, Capability: "k8s.workload_restart", Scope: "narrow", Effect: "write", ExcerptFound: true}
 	assert.Equal(t, SOPBucketNeedsApproval, sopStepBucket(narrowWrite), "a narrow capability that writes needs approval")
@@ -609,6 +620,135 @@ func TestSOPReviewCoverage_CountsAgentReasoning(t *testing.T) {
 	})
 	assert.Equal(t, 1, cov.Agent)
 	assert.Equal(t, 66, cov.Automatable, "2 of the 3 steps with something to do")
+}
+
+// stubSOPAccountChecks replaces the account lookups behind a review's labels and
+// integration checks: gaps maps a capability to what it is missing, providers a
+// kind of observability provider to whether the account has one.
+func stubSOPAccountChecks(t *testing.T, summaryErr error, gaps map[string]string, providers map[string]bool, providerErr error) *[]string {
+	t.Helper()
+	oldOperation, oldGap, oldIntegrations, oldProvider := sopCapabilityOperation, sopIntegrationGap, sopAccountIntegrations, sopHasObservabilityProvider
+	t.Cleanup(func() {
+		sopCapabilityOperation, sopIntegrationGap, sopAccountIntegrations, sopHasObservabilityProvider = oldOperation, oldGap, oldIntegrations, oldProvider
+	})
+	sopCapabilityOperation = func(_ *security.RequestContext, _, name, input string) core.ToolRequestType {
+		if strings.Contains(input, "delete") {
+			return core.ToolRequestTypeDelete
+		}
+		return core.ToolRequestTypeRead
+	}
+	sopAccountIntegrations = func(*security.RequestContext, string) (core.AccountConfigSummary, error) {
+		return core.AccountConfigSummary{}, summaryErr
+	}
+	sopIntegrationGap = func(_ *security.RequestContext, _, name string, _ core.AccountConfigSummary) string {
+		return gaps[name]
+	}
+	var asked []string
+	sopHasObservabilityProvider = func(_ *security.RequestContext, _, kind string) (bool, error) {
+		asked = append(asked, kind)
+		return providers[kind], providerErr
+	}
+	return &asked
+}
+
+func sopIntegrationTestReview() *SOPReview {
+	steps := []SOPReviewStep{
+		{Number: 1, StepType: SOPStepCheck, Capability: "datadog_metrics_execute", Scope: "pass_through", Input: "avg:trace.errors{service:checkout}", Bucket: SOPBucketNeedsApproval},
+		{Number: 2, StepType: SOPStepCommand, Capability: "kubectl_execute", Scope: "pass_through", Input: "kubectl delete pod checkout-7d9", Bucket: SOPBucketNeedsApproval},
+		{Number: 3, StepType: SOPStepCheck, Capability: "observability.metrics", Scope: "pass_through", Input: "error rate", Bucket: SOPBucketNeedsApproval},
+		{Number: 4, StepType: SOPStepHumanAction, Capability: "tickets.escalate", Scope: "narrow", Bucket: SOPBucketHuman},
+		{Number: 5, StepType: SOPStepAnalysis, Bucket: SOPBucketAgent},
+	}
+	return &SOPReview{Steps: steps, Coverage: sopReviewCoverage(steps)}
+}
+
+// A step whose capability needs an integration the account has not connected
+// is not counted as automatable, and says what to connect; a step on a
+// connected integration, a person's step and the assistant's own reasoning keep
+// their bucket. A capability that reads whichever metrics provider the account
+// has is flagged only when the account has none.
+func TestMarkSOPIntegrationGaps(t *testing.T) {
+	sc := security.NewRequestContextForSuperAdmin()
+	asked := stubSOPAccountChecks(t, nil, map[string]string{"datadog_metrics_execute": "Datadog", "tickets.escalate": "PagerDuty or Zenduty"}, map[string]bool{"metrics": false}, nil)
+
+	review := sopIntegrationTestReview()
+	labelSOPOperations(sc, "acc", review.Steps)
+	markSOPIntegrationGaps(sc, "acc", review)
+
+	datadog := review.Steps[0]
+	assert.Equal(t, SOPBucketNoIntegration, datadog.Bucket)
+	assert.Equal(t, "Datadog", datadog.MissingIntegration)
+	assert.Equal(t, "read", datadog.Operation)
+	kubectl := review.Steps[1]
+	assert.Equal(t, SOPBucketNeedsApproval, kubectl.Bucket)
+	assert.Empty(t, kubectl.MissingIntegration)
+	assert.Equal(t, "delete", kubectl.Operation)
+	assert.Equal(t, SOPBucketNoIntegration, review.Steps[2].Bucket)
+	assert.Equal(t, "a metrics tool", review.Steps[2].MissingIntegration)
+	assert.Equal(t, SOPBucketHuman, review.Steps[3].Bucket, "a person's step stays a person's")
+	assert.Empty(t, review.Steps[3].MissingIntegration)
+	assert.Empty(t, review.Steps[4].Operation, "a step with no capability has no operation")
+	assert.Equal(t, []string{"metrics"}, *asked)
+
+	assert.Equal(t, SOPReviewCoverage{
+		Total: 5, Agent: 1, NeedsApproval: 1, Human: 1, NoIntegration: 2,
+		Automatable: 40, // 2 of the 5 steps with something to do
+	}, review.Coverage)
+}
+
+// Only a gap known to be there is shown: a failed lookup of the account's
+// integrations, or of its providers, flags nothing.
+func TestMarkSOPIntegrationGaps_FailedLookupsFlagNothing(t *testing.T) {
+	sc := security.NewRequestContextForSuperAdmin()
+	stubSOPAccountChecks(t, errors.New("db down"), map[string]string{"datadog_metrics_execute": "Datadog"}, nil, nil)
+	review := sopIntegrationTestReview()
+	markSOPIntegrationGaps(sc, "acc", review)
+	for _, step := range review.Steps {
+		assert.NotEqual(t, SOPBucketNoIntegration, step.Bucket, "step %d", step.Number)
+	}
+
+	stubSOPAccountChecks(t, nil, nil, nil, errors.New("services-server returned 400"))
+	review = sopIntegrationTestReview()
+	markSOPIntegrationGaps(sc, "acc", review)
+	assert.Equal(t, SOPBucketNeedsApproval, review.Steps[2].Bucket, "a provider lookup that fails is not read as no provider")
+
+	stubSOPAccountChecks(t, nil, nil, map[string]bool{"metrics": true}, nil)
+	review = sopIntegrationTestReview()
+	markSOPIntegrationGaps(sc, "acc", review)
+	assert.Equal(t, SOPBucketNeedsApproval, review.Steps[2].Bucket)
+	assert.Zero(t, review.Coverage.NoIntegration)
+}
+
+// A review counts what this account has, as chat's tool gate does, plus the
+// Kubernetes agent wherever the account is a cluster, its agent online or not.
+// It does so on a copy: the summary chat's tool gate reads from the cache keeps
+// HasAgent false.
+func TestSOPAccountIntegrations_LeavesTheCachedSummaryAlone(t *testing.T) {
+	const accountID = "acct-sop-offline-agent"
+	cached, err := common.MarshalJson(core.AccountConfigSummary{CloudProviders: map[string]bool{"k8s": true}})
+	require.NoError(t, err)
+	require.NoError(t, common.CacheSet(core.CacheNamespaceLlmToolConfig, "account_config_summary:v4:"+accountID, cached,
+		common.CacheSetWithTags(core.ToolConfigAccountTag(accountID))))
+	t.Cleanup(func() { core.InvalidateAccountIntegrationCache(accountID) })
+
+	summary, err := sopAccountIntegrations(security.NewRequestContextForSuperAdmin(), accountID)
+	require.NoError(t, err)
+	assert.True(t, summary.HasAgent, "a cluster counts as an installed agent, online or not")
+	assert.Equal(t, map[string]bool{"k8s": true}, summary.CloudProviders, "only this account's providers")
+
+	fresh, err := core.GetAccountConfigSummary(nil, accountID)
+	require.NoError(t, err)
+	assert.False(t, fresh.HasAgent)
+}
+
+// The integration check sits next to the capability check: a decision a narrow
+// capability gathers input for is flagged too, and a step with no capability
+// stays a capability gap.
+func TestSOPStepBucket_NoIntegration(t *testing.T) {
+	assert.Equal(t, SOPBucketNoIntegration, sopStepBucket(SOPReviewStep{StepType: SOPStepDecision, Capability: "k8s.workload_restart", Scope: "narrow", MissingIntegration: "Kubernetes"}))
+	assert.Equal(t, SOPBucketNoIntegration, sopStepBucket(SOPReviewStep{StepType: SOPStepCheck, Capability: "metrics_list", Scope: "narrow", Effect: "read", ExcerptFound: true, MissingIntegration: "a metrics tool"}))
+	assert.Equal(t, SOPBucketNoCapability, sopStepBucket(SOPReviewStep{StepType: SOPStepCommand, MissingIntegration: "Datadog"}))
+	assert.Equal(t, SOPBucketHuman, sopStepBucket(SOPReviewStep{StepType: SOPStepHumanAction, Capability: "tickets.escalate", MissingIntegration: "PagerDuty or Zenduty"}))
 }
 
 // The model's casing of a step type does not change where the step lands.
@@ -668,6 +808,26 @@ func TestSOPReviewMessages_ShortensCatalogDescriptions(t *testing.T) {
 	assert.Contains(t, system, "- k8s.workload_restart [workflow_task, narrow]: Restart a workload")
 }
 
+// A rule the procedure sets is kept as a constraint, but only on a prose step:
+// a step marked both a constraint and something to run stays something to run,
+// so the flag can never hide an action behind "information only".
+func TestParseSOPReview_Constraints(t *testing.T) {
+	reply := `{"summary": "s", "steps": [
+	 {"title": "Never restart checkout", "step_type": "prose", "excerpt": "Restart the deployment checkout", "constraint": true},
+	 {"title": "Restart checkout", "step_type": "command", "capability": "k8s.workload_restart", "excerpt": "Restart the deployment checkout", "constraint": true},
+	 {"title": "Background", "step_type": "prose", "excerpt": "Restart the deployment checkout"}
+	]}`
+	review, err := parseSOPReview(reply, sopReviewTestDocument, sopReviewTestCatalog)
+	require.NoError(t, err)
+	rule, restart, background := review.Steps[0], review.Steps[1], review.Steps[2]
+
+	assert.True(t, rule.Constraint)
+	assert.Equal(t, SOPBucketInformational, rule.Bucket)
+	assert.False(t, restart.Constraint, "only a prose step can be a constraint")
+	assert.Equal(t, SOPBucketNeedsApproval, restart.Bucket)
+	assert.False(t, background.Constraint)
+}
+
 // Reference material comes back as an empty plan, and a reply that is not JSON
 // is an error rather than an empty plan, since the two mean different things.
 func TestParseSOPReview_EmptyAndUnreadable(t *testing.T) {
@@ -694,18 +854,234 @@ func TestHTMLText_KeepsTheWords(t *testing.T) {
 	assert.Contains(t, htmlText(`<table><tr><td>Restart</td><td>kubectl rollout restart</td></tr></table>`), "Restart | kubectl rollout restart")
 }
 
+// What a check should find is kept only on what reads a system, and it is the
+// SOP's own words only when the document holds them. A vague step carries the
+// review's rewrite. A reference the document never names is dropped, so an
+// invented page is never flagged as missing.
+func TestParseSOPReview_ExpectedResultsAndReferences(t *testing.T) {
+	reply := `{"summary": "s", "steps": [
+	 {"title": "Read the logs", "step_type": "command", "capability": "kubectl_execute", "excerpt": "Check the pod logs", "expected": "Restart the deployment checkout", "expected_quoted": true},
+	 {"title": "Check the logs", "step_type": "check", "excerpt": "Check the pod logs", "expected": "no ERROR lines", "expected_quoted": true, "vague": true, "suggested_rewrite": "Read the last 15 minutes of checkout logs; go on only if there are no ERROR lines."},
+	 {"title": "Call the lead", "step_type": "human_action", "excerpt": "call the on-call lead", "expected": "the lead answers", "vague": true, "suggested_rewrite": "x",
+	  "references": [{"text": "On-Call Lead"}, {"text": "on-call lead"}, {"text": "Escalation policy"}, {"text": " "}]}
+	]}`
+	review, err := parseSOPReview(reply, sopReviewTestDocument, sopReviewTestCatalog)
+	require.NoError(t, err)
+	quoted, vague, person := review.Steps[0], review.Steps[1], review.Steps[2]
+
+	assert.Equal(t, SOPExpectedFromDocument, quoted.ExpectedSource, "a quote the document holds is the SOP's own words")
+	assert.False(t, quoted.Vague)
+
+	assert.Equal(t, "no ERROR lines", vague.Expected)
+	assert.Equal(t, SOPExpectedSuggested, vague.ExpectedSource, "a quote the document does not hold is a suggestion, whatever the model said")
+	assert.True(t, vague.Vague)
+	assert.Contains(t, vague.SuggestedRewrite, "no ERROR lines")
+	assert.Empty(t, vague.References)
+
+	assert.Empty(t, person.Expected, "only a check or command has an expected result")
+	assert.False(t, person.Vague)
+	assert.Empty(t, person.SuggestedRewrite)
+	assert.Equal(t, []SOPReviewReference{{Text: "On-Call Lead"}}, person.References,
+		"a reference is kept once, matched without case; one the document never names is dropped")
+}
+
+// Link targets are read from the stored document, since the review's text has
+// lost them: HTML anchors (relative Confluence links included) and Markdown links.
+func TestSOPDocumentLinks(t *testing.T) {
+	str := func(s string) *string { return &s }
+	page := `<p>For rollback, see the <a href="/wiki/spaces/OPS/pages/123/Deployment+runbook?a=1&amp;b=2" data-linked-resource-id="123"><span>Deployment runbook</span></a>.</p>`
+	assert.Equal(t, []sopDocumentLink{{Text: "Deployment runbook", URL: "/wiki/spaces/OPS/pages/123/Deployment+runbook?a=1&b=2"}},
+		sopDocumentLinks(page, str("text/html")))
+
+	md := "Roll back with the [Deployment runbook](https://wiki.example.com/display/OPS/Deployment+runbook \"title\") or [KB0012](<https://sn.example.com/kb_view.do?sysparm_article=KB0012>)."
+	assert.Equal(t, []sopDocumentLink{
+		{Text: "Deployment runbook", URL: "https://wiki.example.com/display/OPS/Deployment+runbook"},
+		{Text: "KB0012", URL: "https://sn.example.com/kb_view.do?sysparm_article=KB0012"},
+	}, sopDocumentLinks(md, str("text/markdown")))
+}
+
+// A referenced page is found in any knowledge base the account reads: a typed
+// note by its name, a synced page by its id, link or title. The reviewed page
+// never counts, and a page found nowhere is missing.
+func TestResolveSOPReferences(t *testing.T) {
+	oldKBs, oldLookup := sopReferenceKnowledgebases, lookupKBDocuments
+	t.Cleanup(func() { sopReferenceKnowledgebases, lookupKBDocuments = oldKBs, oldLookup })
+	integration := "int-1"
+	kbs := []Knowledgebase{
+		{Id: "kb-wiki", KBType: KBTypeIntegration, IntegrationId: &integration, Status: string(KBStatusActive), Enabled: true},
+		{Id: "kb-note", KBType: KBTypeManual, Name: "Escalation policy", Status: string(KBStatusActive), Enabled: true},
+		{Id: "kb-off", KBType: KBTypeManual, Name: "Old escalation", Status: string(KBStatusActive), Enabled: false},
+	}
+	sopReferenceKnowledgebases = func(*security.RequestContext, string) ([]Knowledgebase, error) { return kbs, nil }
+	title := func(s string) *string { return &s }
+	var sent sopDocumentLookup
+	lookupKBDocuments = func(_ context.Context, l sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+		sent = l
+		return []kbDocumentMatch{
+			{Collection: "int-1_knowledge_base", Id: "self", Title: title("Checkout runbook")},
+			// Another chunk of the reviewed page: it is still the reviewed page.
+			{Collection: "int-1_knowledge_base", Id: "self-chunk-2", Title: title("Checkout runbook v2"), Url: title("https://wiki/checkout/")},
+			{Collection: "int-1_knowledge_base", Id: "p-123", Title: title("Deployment Runbook"), SourceId: title("123")},
+			{Collection: "int-1_knowledge_base", Id: "p-9", Title: title("Redis HA failover runbook")},
+		}, true, nil
+	}
+	steps := []SOPReviewStep{
+		{References: []SOPReviewReference{{Text: "rollback steps"}, {Text: "Escalation policy"}}},
+		{References: []SOPReviewReference{{Text: "Checkout runbook"}, {Text: "Old escalation"}, {Text: "deployment runbook"}, {Text: "Checkout runbook v2"}, {Text: "Redis HA failover runbook"}}},
+	}
+	links := []sopDocumentLink{{Text: "rollback steps", URL: "/wiki/spaces/OPS/pages/123/Deployment+runbook"}}
+	selfURL := "https://wiki/checkout"
+	reviewed := &KBDocument{Id: "self", Url: &selfURL}
+	resolveSOPReferences(security.NewRequestContextForSuperAdmin(), "acc", "kb-wiki", reviewed, steps, links)
+
+	byLink, note := steps[0].References[0], steps[0].References[1]
+	assert.Equal(t, SOPReviewReference{Text: "rollback steps", URL: "/wiki/spaces/OPS/pages/123/Deployment+runbook", Status: SOPReferenceFound,
+		KbId: "kb-wiki", DocumentId: "p-123", DocumentTitle: "Deployment Runbook"}, byLink, "a link is found by the page id it carries, whatever its text")
+	assert.Equal(t, SOPReviewReference{Text: "Escalation policy", Status: SOPReferenceFound, KbId: "kb-note", DocumentId: "kb-note", DocumentTitle: "Escalation policy"}, note)
+	assert.Equal(t, SOPReferenceMissing, steps[1].References[0].Status, "the reviewed page is never the page it points at")
+	assert.Equal(t, SOPReferenceMissing, steps[1].References[1].Status, "a knowledge base switched off does not hold the page")
+	assert.Equal(t, SOPReferenceFound, steps[1].References[2].Status, "a title is matched without case")
+	assert.Equal(t, SOPReferenceMissing, steps[1].References[3].Status, "another chunk of the reviewed page is still the reviewed page")
+	assert.Equal(t, SOPReferenceFound, steps[1].References[4].Status)
+	assert.Equal(t, []string{"int-1_knowledge_base"}, sent.Collections, "only synced knowledge bases are asked")
+	assert.Equal(t, []string{"123"}, sent.SourceIds)
+	assert.Contains(t, sent.Titles, "Deployment Runbook", "titles are sent in the casings pages are titled in")
+	assert.Contains(t, sent.Titles, "Redis HA failover runbook", "a title is sent as the document writes it")
+
+	// When the search fails, a page not found is unchecked, never missing; one
+	// found by name stays found.
+	lookupKBDocuments = func(context.Context, sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+		return nil, false, assert.AnError
+	}
+	steps = []SOPReviewStep{{References: []SOPReviewReference{{Text: "Deployment runbook"}, {Text: "Escalation policy"}}}}
+	resolveSOPReferences(security.NewRequestContextForSuperAdmin(), "acc", "kb-wiki", reviewed, steps, nil)
+	assert.Equal(t, SOPReferenceUnchecked, steps[0].References[0].Status)
+	assert.Equal(t, SOPReferenceFound, steps[0].References[1].Status)
+
+	// A lookup cut short is not a full search either.
+	lookupKBDocuments = func(context.Context, sopDocumentLookup) ([]kbDocumentMatch, bool, error) { return nil, false, nil }
+	steps = []SOPReviewStep{{References: []SOPReviewReference{{Text: "Deployment runbook"}}}}
+	resolveSOPReferences(security.NewRequestContextForSuperAdmin(), "acc", "kb-wiki", reviewed, steps, nil)
+	assert.Equal(t, SOPReferenceUnchecked, steps[0].References[0].Status)
+
+	// A link whose page name decodes to blank is looked up by its link alone, and
+	// a title that reads like a page id is still sent as a title.
+	lookupKBDocuments = func(_ context.Context, l sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+		sent = l
+		return nil, true, nil
+	}
+	steps = []SOPReviewStep{{References: []SOPReviewReference{{Text: "https://wiki/display/OPS/+"}, {Text: "123"}}}}
+	links = []sopDocumentLink{{Text: "123", URL: "https://wiki/spaces/OPS/pages/123/x"}}
+	require.NotPanics(t, func() {
+		resolveSOPReferences(security.NewRequestContextForSuperAdmin(), "acc", "kb-wiki", reviewed, steps, links)
+	})
+	assert.Equal(t, SOPReferenceMissing, steps[0].References[0].Status)
+	assert.Equal(t, []string{"123"}, sent.SourceIds)
+	assert.Contains(t, sent.Titles, "123")
+	assert.NotContains(t, sent.Titles, "")
+}
+
+// The lookup is one authenticated POST to rag-server.
+func TestLookupKBDocuments_PostsToRAGServer(t *testing.T) {
+	var gotPath, gotToken string
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotToken = r.Method+" "+r.URL.Path, r.Header.Get("X-ACTION-TOKEN")
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_, _ = w.Write([]byte(`{"data": {"items": [{"collection": "c", "id": "1", "title": "T", "url": null, "source_id": "9"}], "complete": true}}`))
+	}))
+	t.Cleanup(srv.Close)
+	oldURL, oldToken := config.Config.RAGServerUrl, config.Config.RAGServerToken
+	t.Cleanup(func() { config.Config.RAGServerUrl, config.Config.RAGServerToken = oldURL, oldToken })
+	config.Config.RAGServerUrl, config.Config.RAGServerToken = srv.URL, "rag-token"
+
+	matches, complete, err := lookupKBDocuments(context.Background(), sopDocumentLookup{Collections: []string{"c"}, SourceIds: []string{"9"}})
+	require.NoError(t, err)
+	assert.True(t, complete)
+	assert.Equal(t, "POST /collections/documents/lookup", gotPath)
+	assert.Equal(t, "rag-token", gotToken)
+	assert.Equal(t, []any{"c"}, got["collections"])
+	// A reference known only by its name has no ids or links: those go as empty lists, not null.
+	assert.Equal(t, []any{}, got["urls"])
+	assert.Equal(t, []any{}, got["titles"])
+	require.Len(t, matches, 1)
+	assert.Equal(t, "9", *matches[0].SourceId)
+}
+
+// sopReviewStoreStub stands in for the llm_sop_reviews table: saves are
+// recorded, and a saved review reads back as the document's latest.
+type sopReviewStoreStub struct {
+	mu        sync.Mutex
+	stored    map[string]*KBDocumentReviewState
+	reviewers []string
+	saveErr   error
+	readErr   error
+	// saveCtxErr is the save context's error when the save ran.
+	saveCtxErr error
+}
+
+func stubSOPReviewStore(t *testing.T) *sopReviewStoreStub {
+	t.Helper()
+	stub := &sopReviewStoreStub{stored: map[string]*KBDocumentReviewState{}}
+	prevSave, prevRead := saveSOPReview, storedKBDocumentReview
+	t.Cleanup(func() { saveSOPReview, storedKBDocumentReview = prevSave, prevRead })
+	saveSOPReview = func(ctx context.Context, accountId, kbId, reviewedBy string, review *SOPReview) error {
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		stub.reviewers = append(stub.reviewers, reviewedBy)
+		stub.saveCtxErr = ctx.Err()
+		if stub.saveErr != nil {
+			return stub.saveErr
+		}
+		stub.stored[kbDocumentReviewKey(accountId, kbId, review.DocumentId)] = &KBDocumentReviewState{
+			Status: KBDocumentReviewDone, Plan: review, ReviewedBy: "Stored reviewer",
+			ReviewedAt: "2026-11-19T10:00:00Z", Version: sopReviewVersion(review.ContentHash),
+		}
+		return nil
+	}
+	storedKBDocumentReview = func(_ *security.RequestContext, accountId, kbId, documentId string) (*KBDocumentReviewState, error) {
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		if stub.readErr != nil {
+			return nil, stub.readErr
+		}
+		return stub.stored[kbDocumentReviewKey(accountId, kbId, documentId)], nil
+	}
+	return stub
+}
+
+// clearCachedReview removes a document's review state from the cache.
+func clearCachedReview(t *testing.T, accountId, kbId, documentId string) {
+	t.Helper()
+	t.Cleanup(func() {
+		_ = common.CacheDelete(kbDocumentReviewCacheNS, kbDocumentReviewKey(accountId, kbId, documentId))
+	})
+}
+
+func getReview(t *testing.T, accountId, kbId, documentId string) KBDocumentReviewState {
+	t.Helper()
+	state, err := GetKBDocumentReview(security.NewRequestContextForSuperAdmin(), accountId, kbId, documentId)
+	require.NoError(t, err)
+	return state
+}
+
 // A review runs after the request that started it has ended: the caller's
 // cancellation does not reach it, the tab reads running until it finishes, and
-// then reads the plan (#44600).
+// then reads the plan (#44600). The plan is stored, with who asked for it, so
+// reading it again is not another model call (#44657).
 func TestKBDocumentReview_OutlivesTheRequestAndKeepsThePlan(t *testing.T) {
+	store := stubSOPReviewStore(t)
+	clearCachedReview(t, "account-a", "kb-1", "doc-outlives")
 	release := make(chan struct{})
 	reviewErr := make(chan error, 1)
+	calls := 0
 	prev := reviewKBDocumentFn
 	t.Cleanup(func() { reviewKBDocumentFn = prev })
 	reviewKBDocumentFn = func(sc *security.RequestContext, accountId, kbId, documentId string) (*SOPReview, error) {
+		calls++
 		<-release
 		reviewErr <- sc.GetContext().Err()
-		return &SOPReview{DocumentId: documentId, Title: "Pod OOMKilled"}, nil
+		return &SOPReview{DocumentId: documentId, Title: "Pod OOMKilled", ContentHash: "3f9a1c0d"}, nil
 	}
 	base := security.NewRequestContextForSuperAdmin()
 	reqCtx, cancelRequest := context.WithCancel(base.GetContext())
@@ -715,37 +1091,341 @@ func TestKBDocumentReview_OutlivesTheRequestAndKeepsThePlan(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, KBDocumentReviewRunning, state.Status)
 	cancelRequest()
-	assert.Equal(t, KBDocumentReviewRunning, GetKBDocumentReview("account-a", "kb-1", "doc-outlives").Status)
+	assert.Equal(t, KBDocumentReviewRunning, getReview(t, "account-a", "kb-1", "doc-outlives").Status)
 
 	close(release)
 	assert.NoError(t, <-reviewErr, "the review saw the request's cancellation")
 	require.Eventually(t, func() bool {
-		return GetKBDocumentReview("account-a", "kb-1", "doc-outlives").Status == KBDocumentReviewDone
+		return getReview(t, "account-a", "kb-1", "doc-outlives").Status == KBDocumentReviewDone
 	}, 5*time.Second, 10*time.Millisecond)
-	got := GetKBDocumentReview("account-a", "kb-1", "doc-outlives")
+	got := getReview(t, "account-a", "kb-1", "doc-outlives")
 	require.NotNil(t, got.Plan)
 	assert.Equal(t, "Pod OOMKilled", got.Plan.Title)
+	assert.Equal(t, "Stored reviewer", got.ReviewedBy, "read from the store, not the cache")
+	assert.Equal(t, "3f9a1c", got.Version)
+	_, cached := common.CacheGet(kbDocumentReviewCacheNS, kbDocumentReviewKey("account-a", "kb-1", "doc-outlives"))
+	assert.False(t, cached, "a stored review is not kept in the cache as well")
+	store.mu.Lock()
+	assert.Equal(t, []string{sc.GetSecurityContext().GetUserId()}, store.reviewers)
+	assert.NoError(t, store.saveCtxErr, "the save ran on a cancelled context")
+	store.mu.Unlock()
+	assert.Equal(t, 1, calls, "reading the plan again called the model")
 	// Another account naming the same knowledge base and document reads nothing.
-	assert.Equal(t, KBDocumentReviewNone, GetKBDocumentReview("account-b", "kb-1", "doc-outlives").Status)
+	assert.Equal(t, KBDocumentReviewNone, getReview(t, "account-b", "kb-1", "doc-outlives").Status)
 }
 
 // A failed review is kept with the message the caller chose for the user, and a
 // document never reviewed reads as none.
 func TestKBDocumentReview_FailureKeepsTheUserMessage(t *testing.T) {
+	store := stubSOPReviewStore(t)
+	clearCachedReview(t, "account-a", "kb-1", "doc-fails")
 	prev := reviewKBDocumentFn
 	t.Cleanup(func() { reviewKBDocumentFn = prev })
 	reviewKBDocumentFn = func(*security.RequestContext, string, string, string) (*SOPReview, error) {
 		return nil, ErrSOPReviewModel
 	}
-	assert.Equal(t, KBDocumentReviewNone, GetKBDocumentReview("account-a", "kb-1", "doc-fails").Status)
+	assert.Equal(t, KBDocumentReviewNone, getReview(t, "account-a", "kb-1", "doc-fails").Status)
 
 	_, err := StartKBDocumentReview(security.NewRequestContextForSuperAdmin(), "account-a", "kb-1", "doc-fails",
 		func(err error) string { return "shown: " + err.Error() })
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
-		return GetKBDocumentReview("account-a", "kb-1", "doc-fails").Status == KBDocumentReviewFailed
+		return getReview(t, "account-a", "kb-1", "doc-fails").Status == KBDocumentReviewFailed
 	}, 5*time.Second, 10*time.Millisecond)
-	got := GetKBDocumentReview("account-a", "kb-1", "doc-fails")
+	got := getReview(t, "account-a", "kb-1", "doc-fails")
 	assert.Equal(t, "shown: "+ErrSOPReviewModel.Error(), got.Error)
 	assert.Nil(t, got.Plan)
+	store.mu.Lock()
+	assert.Empty(t, store.reviewers, "a failed review was stored")
+	store.mu.Unlock()
+}
+
+// A finished review that cannot be stored is still the plan the caller paid for:
+// it stays readable from the cache for the hour, with its version, rather than
+// being reported as a failure.
+func TestKBDocumentReview_UnsavedPlanStaysInTheCache(t *testing.T) {
+	store := stubSOPReviewStore(t)
+	store.saveErr = errors.New("database unavailable")
+	clearCachedReview(t, "account-a", "kb-1", "doc-unsaved")
+	prev := reviewKBDocumentFn
+	t.Cleanup(func() { reviewKBDocumentFn = prev })
+	reviewKBDocumentFn = func(_ *security.RequestContext, _, _, documentId string) (*SOPReview, error) {
+		return &SOPReview{DocumentId: documentId, Title: "Disk full", ContentHash: "abcdef0123"}, nil
+	}
+	_, err := StartKBDocumentReview(security.NewRequestContextForSuperAdmin(), "account-a", "kb-1", "doc-unsaved",
+		func(err error) string { return err.Error() })
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		return getReview(t, "account-a", "kb-1", "doc-unsaved").Status == KBDocumentReviewDone
+	}, 5*time.Second, 10*time.Millisecond)
+	got := getReview(t, "account-a", "kb-1", "doc-unsaved")
+	require.NotNil(t, got.Plan)
+	assert.Equal(t, "Disk full", got.Plan.Title)
+	assert.Equal(t, "abcdef", got.Version)
+	assert.NotEmpty(t, got.ReviewedAt)
+}
+
+// What a read returns when the cache and the store both know something: a
+// running review wins, a failed one carries the stored plan, a cached plan (one
+// whose save failed) is newer than the stored one, and a store that cannot be
+// read is an error rather than "none", which would invite a paid re-review.
+func TestKBDocumentReview_ReadOrder(t *testing.T) {
+	store := stubSOPReviewStore(t)
+	stored := &KBDocumentReviewState{Status: KBDocumentReviewDone, Plan: &SOPReview{Title: "Stored"}, ReviewedBy: "Asha", ReviewedAt: "2026-11-18T09:00:00Z", Version: "111111"}
+	store.stored[kbDocumentReviewKey("account-a", "kb-1", "doc-order")] = stored
+	key := kbDocumentReviewKey("account-a", "kb-1", "doc-order")
+	clearCachedReview(t, "account-a", "kb-1", "doc-order")
+
+	assert.Equal(t, *stored, getReview(t, "account-a", "kb-1", "doc-order"), "nothing in flight: the stored plan")
+
+	require.NoError(t, putKBDocumentReview(key, KBDocumentReviewState{Status: KBDocumentReviewRunning}, time.Minute))
+	assert.Equal(t, KBDocumentReviewState{Status: KBDocumentReviewRunning}, getReview(t, "account-a", "kb-1", "doc-order"))
+
+	require.NoError(t, putKBDocumentReview(key, KBDocumentReviewState{Status: KBDocumentReviewFailed, Error: "model down"}, time.Minute))
+	got := getReview(t, "account-a", "kb-1", "doc-order")
+	assert.Equal(t, KBDocumentReviewFailed, got.Status)
+	assert.Equal(t, "model down", got.Error)
+	require.NotNil(t, got.Plan)
+	assert.Equal(t, "Stored", got.Plan.Title)
+	assert.Equal(t, "Asha", got.ReviewedBy)
+	assert.Equal(t, "111111", got.Version)
+
+	unsaved := KBDocumentReviewState{Status: KBDocumentReviewDone, Plan: &SOPReview{Title: "Unsaved"}, Version: "222222"}
+	require.NoError(t, putKBDocumentReview(key, unsaved, time.Minute))
+	assert.Equal(t, unsaved, getReview(t, "account-a", "kb-1", "doc-order"))
+
+	require.NoError(t, common.CacheDelete(kbDocumentReviewCacheNS, key))
+	store.readErr = errors.New("rag-server unavailable")
+	_, err := GetKBDocumentReview(security.NewRequestContextForSuperAdmin(), "account-a", "kb-1", "doc-order")
+	assert.Error(t, err)
+
+	// A failed review is still reported when the older plan cannot be read.
+	require.NoError(t, putKBDocumentReview(key, KBDocumentReviewState{Status: KBDocumentReviewFailed, Error: "model down"}, time.Minute))
+	got = getReview(t, "account-a", "kb-1", "doc-order")
+	assert.Equal(t, KBDocumentReviewFailed, got.Status)
+	assert.Nil(t, got.Plan)
+}
+
+// A document's reviews are kept under an identity that survives a re-sync: the
+// point id changes with the content, the Fact/SOP key does not.
+func TestSOPDocumentRef(t *testing.T) {
+	assert.Equal(t, "coll|page-1", sopDocumentRef("kb-1", &KBDocument{Id: "point-a", DocumentKey: "coll|page-1"}))
+	assert.Equal(t, "kb:kb-1", sopDocumentRef("kb-1", &KBDocument{Id: "kb-1"}), "a knowledge base that is one document")
+	assert.Equal(t, "point-a", sopDocumentRef("kb-1", &KBDocument{Id: "point-a"}), "no key: the point id")
+	assert.Len(t, sopContentHash("text"), 64)
+	assert.Equal(t, "3f9a1c", sopReviewVersion("3f9a1cffff"))
+}
+
+// A document the caller cannot read has no stored review to show: no account
+// named, a knowledge base gone or hidden, or a document no longer held. Anything
+// else (a database or search index failure) is an error, never "none".
+func TestKBDocumentUnreadable(t *testing.T) {
+	for _, err := range []error{ErrKBAccountIDRequired, ErrKBUnauthorized, ErrKBNotFound, ErrKBDocumentNotFound,
+		fmt.Errorf("kb: wrapped: %w", ErrKBNotFound)} {
+		assert.True(t, kbDocumentUnreadable(err), err.Error())
+	}
+	assert.False(t, kbDocumentUnreadable(errors.New(errKBNotFound)), "matched by text, not by the error")
+	assert.False(t, kbDocumentUnreadable(errors.New("kb: failed to reach search index")))
+
+	// With no account the read stops before the database: none, not an error.
+	state, err := storedKBDocumentReview(security.NewRequestContextForSuperAdmin(), "", "kb-1", "doc-1")
+	require.NoError(t, err)
+	assert.Nil(t, state)
+}
+
+// mockSOPList answers ListSOPReviews' two queries: the visible knowledge bases,
+// then the SOPs with their latest reviews.
+func mockSOPList(t *testing.T, kbs, sops *sqlmock.Rows) sqlmock.Sqlmock {
+	t.Helper()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	oldDatabase, oldVisible := knowledgeDatabase, VisibleOrgKnowledgebaseIDs
+	knowledgeDatabase = func(common.DatabaseManagerType) (*common.DatabaseManager, error) {
+		return &common.DatabaseManager{Db: sqlx.NewDb(db, "postgresql")}, nil
+	}
+	VisibleOrgKnowledgebaseIDs = func(context.Context, string) []string { return nil }
+	t.Cleanup(func() { knowledgeDatabase, VisibleOrgKnowledgebaseIDs = oldDatabase, oldVisible })
+	mock.ExpectQuery(`FROM llm_knowledgebases kb`).WithArgs("account-a").WillReturnRows(kbs)
+	mock.ExpectQuery(`WITH marks AS`).WillReturnRows(sops)
+	return mock
+}
+
+var sopListColumns = []string{"ref", "note_category", "review_kb_id", "document_id", "title", "content_hash", "reviewed_by",
+	"reviewed_at", "automatable_percent", "needs_approval", "no_capability", "no_integration"}
+
+func sopListKBRows() *sqlmock.Rows {
+	integration := "int-1"
+	return sqlmock.NewRows([]string{"id", "name", "kb_type", "integration_id", "note_category", "org_kb"}).
+		AddRow("kb-wiki", "Confluence", "integration", integration, "", true).
+		AddRow("kb-note", "Disk runbook", "manual", nil, "sop", false).
+		AddRow("kb-fact", "Glossary", "manual", nil, "fact", false).
+		// The pre-#40605 per-account row of the same integration: same collection, same documents.
+		AddRow("kb-legacy", "Confluence (old)", "integration", integration, "", false)
+}
+
+func TestListSOPReviews_NumbersComeFromPostgresAlone(t *testing.T) {
+	at := func(h int) time.Time { return time.Date(2026, 11, 19, h, 0, 0, 0, time.UTC) }
+	sopRows := func() *sqlmock.Rows {
+		return sqlmock.NewRows(sopListColumns).
+			// Reviewed through the legacy row: still listed under the organisation's row of the collection.
+			AddRow("int-1_knowledge_base|p1", "sop", "kb-legacy", "stale-point", "Restart checkout", strings.Repeat("ab", 32), "Asha", at(10), 60, 1, 2, 0).
+			AddRow("int-1_knowledge_base|p2", "", nil, nil, nil, nil, nil, nil, 0, 0, 0, 0).
+			AddRow("int-1_knowledge_base|https://wiki/p3", "sop", nil, nil, nil, nil, nil, nil, 0, 0, 0, 0).
+			AddRow("kb:kb-note", "", "kb-note", "kb-note", "Disk runbook", strings.Repeat("cd", 32), "Asha", at(12), 80, 0, 1, 0).
+			// No stable key, so reviewed under its point id.
+			AddRow("point-9", "", "kb-wiki", "point-9", "Rotate certs", strings.Repeat("ef", 32), "", at(11), 30, 2, 0, 1)
+	}
+	title := func(s string) *string { return &s }
+
+	t.Run("search index up", func(t *testing.T) {
+		mock := mockSOPList(t, sopListKBRows(), sopRows())
+		oldLookup := lookupKBDocuments
+		t.Cleanup(func() { lookupKBDocuments = oldLookup })
+		var sent []sopDocumentLookup
+		lookupKBDocuments = func(_ context.Context, l sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+			sent = append(sent, l)
+			return []kbDocumentMatch{
+				{Collection: "int-1_knowledge_base", Id: "pt-1", Title: title("Restart checkout v2"), SourceId: title("p1")},
+				{Collection: "int-1_knowledge_base", Id: "pt-2", Title: title("Drain a node"), SourceId: title("p2")},
+				{Collection: "int-1_knowledge_base", Id: "pt-3", Title: title("Fail over Redis"), Url: title("https://wiki/p3")},
+			}, true, nil
+		}
+
+		list, err := ListSOPReviews(security.NewRequestContextForSuperAdmin(), "account-a")
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+		assert.Equal(t, SOPListSummary{SOPs: 5, Reviewed: 3, AverageCoverage: 57, NoCapabilitySteps: 3}, list.Summary)
+		assert.False(t, list.Truncated)
+		require.Len(t, sent, 1, "one collection, one lookup")
+		assert.Equal(t, []string{"int-1_knowledge_base"}, sent[0].Collections)
+		assert.ElementsMatch(t, []string{"p1", "p2"}, sent[0].SourceIds)
+		assert.Equal(t, []string{"https://wiki/p3"}, sent[0].Urls)
+
+		refs := make([]string, len(list.Items))
+		for i, item := range list.Items {
+			refs[i] = item.DocumentRef
+		}
+		assert.Equal(t, []string{"kb:kb-note", "point-9", "int-1_knowledge_base|p1", "int-1_knowledge_base|https://wiki/p3", "int-1_knowledge_base|p2"}, refs,
+			"reviewed first, newest first; then by knowledge base and document")
+
+		note := list.Items[0]
+		assert.Equal(t, SOPListItem{KbId: "kb-note", KbName: "Disk runbook", KbType: "manual", DocumentId: "kb-note", DocumentRef: "kb:kb-note",
+			Title: "Disk runbook", Reviewed: true, Version: "cdcdcd", ReviewedAt: "2026-11-19T12:00:00Z", ReviewedBy: "Asha",
+			AutomatablePercent: 80, NoCapability: 1}, note)
+		p1 := list.Items[2]
+		assert.Equal(t, "kb-wiki", p1.KbId, "a review made through the legacy row shows under the collection's organisation row")
+		assert.True(t, p1.OrgKB)
+		assert.Equal(t, "pt-1", p1.DocumentId, "the page's current id, not the one it was reviewed under")
+		assert.Equal(t, "Restart checkout v2", p1.Title)
+		assert.Equal(t, "int-1_knowledge_base|p1", p1.DocumentKey)
+		assert.Equal(t, "sop", p1.NoteCategory)
+		assert.Equal(t, []int{60, 1, 2, 0}, []int{p1.AutomatablePercent, p1.NeedsApproval, p1.NoCapability, p1.NoIntegration})
+		p2 := list.Items[4]
+		assert.False(t, p2.Reviewed, "an unreviewed SOP says so")
+		assert.Equal(t, "pt-2", p2.DocumentId)
+		assert.Equal(t, "Drain a node", p2.Title)
+		p3 := list.Items[3]
+		assert.Equal(t, "pt-3", p3.DocumentId)
+		require.NotNil(t, p3.Url)
+		assert.Equal(t, "https://wiki/p3", *p3.Url)
+		assert.Equal(t, "point-9", list.Items[1].DocumentId)
+		assert.Equal(t, 1, list.Items[1].NoIntegration)
+	})
+
+	t.Run("search index down", func(t *testing.T) {
+		mock := mockSOPList(t, sopListKBRows(), sopRows())
+		oldLookup := lookupKBDocuments
+		t.Cleanup(func() { lookupKBDocuments = oldLookup })
+		lookupKBDocuments = func(context.Context, sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+			return nil, false, errors.New("rag down")
+		}
+
+		list, err := ListSOPReviews(security.NewRequestContextForSuperAdmin(), "account-a")
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+		assert.Equal(t, SOPListSummary{SOPs: 5, Reviewed: 3, AverageCoverage: 57, NoCapabilitySteps: 3}, list.Summary, "the header does not depend on the index")
+		require.Len(t, list.Items, 5, "no row is dropped")
+		p1 := list.Items[2]
+		assert.Empty(t, p1.DocumentId, "no current id: the row cannot be opened")
+		assert.Equal(t, "Restart checkout", p1.Title, "titled from its stored review")
+		assert.Equal(t, "p2", list.Items[4].Title, "titled from its key")
+		assert.Equal(t, "kb-note", list.Items[0].DocumentId, "a manual knowledge base needs no index to be opened")
+	})
+}
+
+func TestListSOPReviews_RetriesAnIncompleteLookupInSmallerBatches(t *testing.T) {
+	sops := sqlmock.NewRows(sopListColumns)
+	for i := 0; i < 30; i++ {
+		sops.AddRow(fmt.Sprintf("int-1_knowledge_base|p%d", i), "sop", nil, nil, nil, nil, nil, nil, 0, 0, 0, 0)
+	}
+	mock := mockSOPList(t, sopListKBRows(), sops)
+	oldLookup := lookupKBDocuments
+	t.Cleanup(func() { lookupKBDocuments = oldLookup })
+	var sizes []int
+	lookupKBDocuments = func(_ context.Context, l sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+		sizes = append(sizes, len(l.SourceIds))
+		if len(l.SourceIds) > 6 {
+			// Too many chunks matched: rag-server read only part of them, and returned none of these.
+			return nil, false, nil
+		}
+		var found []kbDocumentMatch
+		for _, id := range l.SourceIds {
+			found = append(found, kbDocumentMatch{Collection: "int-1_knowledge_base", Id: "pt-" + id, SourceId: &id})
+		}
+		return found, true, nil
+	}
+
+	list, err := ListSOPReviews(security.NewRequestContextForSuperAdmin(), "account-a")
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	for _, item := range list.Items {
+		assert.Equal(t, "pt-"+strings.TrimPrefix(item.DocumentRef, "int-1_knowledge_base|"), item.DocumentId)
+	}
+	assert.Equal(t, 25, sizes[0], "the first lookup sends 25 ids")
+	for _, n := range sizes {
+		assert.LessOrEqual(t, n, 25)
+	}
+
+	// A lookup that never completes stops at batches of five.
+	sops = sqlmock.NewRows(sopListColumns)
+	for i := 0; i < 30; i++ {
+		sops.AddRow(fmt.Sprintf("int-1_knowledge_base|p%d", i), "sop", nil, nil, nil, nil, nil, nil, 0, 0, 0, 0)
+	}
+	mock = mockSOPList(t, sopListKBRows(), sops)
+	sizes = nil
+	lookupKBDocuments = func(_ context.Context, l sopDocumentLookup) ([]kbDocumentMatch, bool, error) {
+		sizes = append(sizes, len(l.SourceIds))
+		return nil, false, nil
+	}
+	list, err = ListSOPReviews(security.NewRequestContextForSuperAdmin(), "account-a")
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	assert.Len(t, list.Items, 30, "rows stay without an id")
+	assert.Less(t, len(sizes), 40, "the retries end")
+	assert.Equal(t, 5, sizes[len(sizes)-1])
+}
+
+func TestListSOPReviews_CapsTheRowsNotTheSummary(t *testing.T) {
+	sops := sqlmock.NewRows(sopListColumns)
+	for i := 0; i < sopListMaxItems+1; i++ {
+		sops.AddRow(fmt.Sprintf("int-1_knowledge_base|p%d", i), "sop", nil, nil, nil, nil, nil, nil, 0, 0, 0, 0)
+	}
+	mock := mockSOPList(t, sopListKBRows(), sops)
+	oldLookup := lookupKBDocuments
+	t.Cleanup(func() { lookupKBDocuments = oldLookup })
+	lookupKBDocuments = func(context.Context, sopDocumentLookup) ([]kbDocumentMatch, bool, error) { return nil, true, nil }
+
+	list, err := ListSOPReviews(security.NewRequestContextForSuperAdmin(), "account-a")
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	assert.True(t, list.Truncated)
+	assert.Len(t, list.Items, sopListMaxItems)
+	assert.Equal(t, sopListMaxItems+1, list.Summary.SOPs)
+}
+
+func TestListSOPReviews_RefusesAnAccountItCannotRead(t *testing.T) {
+	sc := security.NewRequestContextForTenantAccountAdmin("tenant-1", "user-1", []string{"account-a"})
+	_, err := ListSOPReviews(sc, "account-b")
+	assert.ErrorIs(t, err, ErrKBUnauthorized)
 }

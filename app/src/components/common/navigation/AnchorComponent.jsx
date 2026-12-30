@@ -8,7 +8,6 @@ import PropTypes from 'prop-types';
 import { Chip } from '@ui/Chip';
 import { ds } from '@utils/colors';
 import Tabs, { formatTabCount } from './Tabs';
-import Tooltip from '@ui/Tooltip';
 import Link from 'next/link';
 import ErrorBoundary from '@shared/ErrorBoundary';
 import PendingAgentInstallBanner, { useClaimPendingAgentInstallBanner } from '@components/integrations/PendingAgentInstallBanner';
@@ -215,19 +214,15 @@ const AnchorComponent = ({
       <MenuItem
         id={`dropdown-${item.id}`}
         key={item.id}
-        component={item.disabled ? 'div' : Link}
-        {...(!item.disabled && { href: getTabUrlForDropdown(item, tabValue) })}
-        onClick={(e) => {
-          if (item.disabled) {
-            e.preventDefault();
-            return;
-          }
+        component={Link}
+        href={getTabUrlForDropdown(item, tabValue)}
+        aria-disabled={item.disabled || undefined}
+        onClick={() => {
           setActiveDropdownTab(currentOpt.value);
           setActiveDropdownSubtab(item.value);
           handlePopoverClose();
         }}
         selected={item.value == activeDropdownSubtab && anchorActiveTab}
-        disabled={item.disabled || false}
         sx={{
           padding: 'var(--ds-overlay-item-padding-md)',
           margin: '0 var(--ds-overlay-item-margin-x)',
@@ -249,14 +244,10 @@ const AnchorComponent = ({
             fontWeight: 'var(--ds-font-weight-medium)',
           },
           '&.Mui-selected:hover': { backgroundColor: 'var(--ds-overlay-item-selected-bg)' },
-          ...(item.disabled
-            ? {
-                opacity: 0.5,
-                cursor: 'not-allowed',
-                pointerEvents: 'none',
-                color: 'var(--ds-gray-500)',
-              }
-            : {}),
+          // Permission-gated items stay navigable and read the same as any
+          // other item -- the destination page renders its own 403
+          // (PermissionDeniedContent) for a module the caller actually lacks,
+          // rather than this menu signaling it ahead of the click.
         }}
       >
         <Box component='span' sx={{ display: 'inline-flex', alignItems: 'center', color: 'inherit', flexShrink: 0 }}>
@@ -612,9 +603,13 @@ const AnchorComponent = ({
                             outline: 'none',
                             boxShadow: '0 0 0 3px var(--ds-blue-100)',
                           },
-                          '&.Mui-disabled': { opacity: 0.5, pointerEvents: 'none' },
+                          // Permission-gated tabs stay navigable and read the same
+                          // as any other tab -- the destination page renders its
+                          // own 403 (PermissionDeniedContent) for a module the
+                          // caller actually lacks, rather than this strip
+                          // signaling it ahead of the click.
                         }}
-                        disabled={opt.disabled || false}
+                        aria-disabled={opt.disabled || undefined}
                         aria-owns={anchorEl && !disableHoverSubmenu ? 'mouse-over-popover' : undefined}
                         aria-haspopup={disableHoverSubmenu ? undefined : 'true'}
                         aria-current={selected ? 'page' : undefined}
@@ -660,17 +655,11 @@ const AnchorComponent = ({
                         )}
                       </Button>
                     );
+                    // No tooltip: a permission-gated tab is clickable, and its
+                    // content area renders the permission-denied explanation itself.
                     return (
                       <Box key={opt?.name} display='flex' flexDirection='column' zIndex={1} position='relative'>
-                        {/* A disabled tab needs a <span> wrapper so the Tooltip still
-                          gets hover events (the disabled Button has pointer-events:none). */}
-                        {opt.disabled && opt.disabledTooltip ? (
-                          <Tooltip title={opt.disabledTooltip}>
-                            <span style={{ display: 'inline-flex' }}>{tabButton}</span>
-                          </Tooltip>
-                        ) : (
-                          tabButton
-                        )}
+                        {tabButton}
                       </Box>
                     );
                   })}

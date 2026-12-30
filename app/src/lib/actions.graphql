@@ -456,6 +456,35 @@ type Query {
   ): AIResponse
 }
 
+type Query {
+  ai_list_alert_playbooks(
+    account_id: String!
+  ): AIResponse
+}
+
+type Query {
+  ai_get_alert_playbook(
+    account_id: String!
+    event_id: String
+    key: String
+  ): AIResponse
+}
+
+type Mutation {
+  ai_update_alert_playbook_item(
+    account_id: String!
+    event_id: String
+    key: String
+    part: String
+    item_id: String!
+    op: String!
+    text: String
+    verify: String
+    reason: String
+    version: Int!
+  ): AIResponse
+}
+
 type Mutation {
   ai_generate_remediation_plan(
     account_id: String!
@@ -563,6 +592,12 @@ type Query {
   ai_get_kb_document_plan(
     request: GetKBDocumentRequest!
   ): GetKBDocumentPlanResponse
+}
+
+type Query {
+  ai_list_sop_reviews(
+    request: ListKBRequest!
+  ): ListSOPReviewsResponse
 }
 
 type Mutation {
@@ -1293,6 +1328,7 @@ type Mutation {
     name: String
     description: String
     apply_to_existing: Boolean
+    schedule: jsonb
   ): CreateTriageRuleResponse
 }
 
@@ -1479,8 +1515,13 @@ type Mutation {
 }
 
 type Mutation {
+  events_apply_tuning_suggestion(id: String!, confirmed: Boolean, revert: Boolean): Json
+}
+
+type Mutation {
   incidents_list(
     cloud_account_ids: [String]
+    incident_ids: [String]
     start_time: Float
     end_time: Float
     status: String
@@ -1631,6 +1672,7 @@ type Mutation {
     description: String
     apply_to_existing: Boolean
     enabled: Boolean
+    schedule: jsonb
   ): UpdateTriageRuleResponse
 }
 
@@ -5166,6 +5208,8 @@ input AiGetConversationV3Request {
   conversation_id: uuid
   session_id: String
   since: timestamptz
+  tool_call_ids: [String!]
+  before: timestamptz
 }
 
 input RagDataInput {
@@ -5504,6 +5548,7 @@ input AIGetConversationTimeAggregatesRequest {
   end_date: String!
   sources: [String!]
   event_scoped: Boolean
+  time_zone: String
 }
 
 input TraceServiceMapLabelFilter {
@@ -7488,6 +7533,7 @@ type EventGroupingsRowResponse {
   distinct_aggregation_key: Json
   distinct_subject_name: Json
   distinct_subject_namespace: Json
+  distinct_subject_owner: Json
   count_priority_high: Int
   count_priority_medium: Int
   count_priority_low: Int
@@ -9100,6 +9146,8 @@ type AiGetConversationV3Response {
   agents: [AiConversationAgent!]!
   tool_calls: [AiConversationToolCall!]!
   cursor: timestamptz!
+  older_runs_omitted: Boolean
+  older_runs_before: timestamptz
 }
 
 type AiConversationShell {
@@ -10365,6 +10413,7 @@ type TriageRule {
   apply_to_existing: Boolean
   is_system_rule: Boolean
   is_overridden: Boolean
+  schedule: jsonb
 }
 
 type EventGetDuplicatesOutput {
@@ -10910,6 +10959,11 @@ type GenerateKBDocumentPlanResponse {
 }
 
 type GetKBDocumentPlanResponse {
+  data: jsonb
+  errors: [Error]
+}
+
+type ListSOPReviewsResponse {
   data: jsonb
   errors: [Error]
 }

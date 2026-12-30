@@ -50,14 +50,14 @@ func TestKnowledgeExistingWorkspaceLive(t *testing.T) {
 	for _, doc := range docs {
 		menu := strings.Join(cacheSearchKnowledgeCandidates(ctx, knowledge.RAGSearchResults{doc}), "\n")
 		id := regexp.MustCompile(`knowledge:[a-f0-9]+`).FindString(menu)
-		candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id)
+		candidate, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, id)
 		if !ok || candidate.KBID != "" || candidate.Bytes <= knowledge.KnowledgeExcerptBytes {
 			continue
 		}
 		resp, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": id}})
 		require.NoError(t, err)
 		require.Equal(t, core.NBToolResponseStatusSuccess, resp.Status, fmt.Sprint(resp.Data))
-		saved, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, id)
+		saved, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, id)
 		require.True(t, ok)
 		require.NotEmpty(t, saved.Path)
 		defer func() { require.NoError(t, wm.DeleteFile(ctx.Ctx, ctx.AccountId, ctx.ConversationId, saved.Path)) }()
@@ -112,13 +112,13 @@ func TestKnowledgeLargeExistingWorkspaceLive(t *testing.T) {
 		defer source.Close()
 		config.Config.RAGServerUrl = source.URL + "/"
 		c := knowledge.KnowledgeCandidate{ID: knowledge.NewKnowledgeCandidateID(ctx.AccountId, ctx.ConversationId, ctx.MessageId, digest), Collection: "fixture", DocumentID: "point", Version: digest, Bytes: int64(len(body)), Title: "Large fixture", ReferenceID: "fixture-source"}
-		require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, ctx.MessageId, c))
+		require.NoError(t, knowledge.StoreKnowledgeCandidate(ctx.AccountId, ctx.ConversationId, c))
 		response, err := (LoadSkillsTool{}).Call(ctx, core.NBToolCallRequest{Arguments: map[string]any{"skill_name": c.ID, "keyword": "FINAL-CANARY"}})
 		require.NoError(t, err)
 		require.Equal(t, core.NBToolResponseStatusSuccess, response.Status, fmt.Sprint(response.Data))
 		require.Contains(t, fmt.Sprint(response.Data), "FINAL-CANARY-73629")
 		require.Less(t, len(fmt.Sprint(response.Data)), config.Config.LlmServerKnowledgeReadBytes)
-		cached, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, ctx.MessageId, c.ID)
+		cached, ok := knowledge.LoadKnowledgeCandidate(ctx.Ctx.GetContext(), ctx.AccountId, ctx.ConversationId, c.ID)
 		require.True(t, ok)
 		require.Empty(t, cached.Content)
 		require.Len(t, response.References, 2)

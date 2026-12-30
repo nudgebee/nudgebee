@@ -56,6 +56,7 @@ func TestIsProxyIntegrationType_DualModeAndAlwaysProxy(t *testing.T) {
 		"signoz",
 		"prometheus",
 		"loki",
+		"grafana_tempo",
 	}
 	for _, typ := range singleInstance {
 		t.Run("single_"+typ, func(t *testing.T) {

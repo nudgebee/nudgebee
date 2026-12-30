@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"nudgebee/services/common"
+	"nudgebee/services/integrations"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/security"
 	"strings"
@@ -47,6 +48,12 @@ type PinotConfig struct {
 	ContainerCol  string // log-group grouping column (default: container)
 	AppCol        string // canonical "app" mapping (optional, no default — see SeverityCol)
 	TLSSkipVerify bool   // user-configured opt-in for self-signed certs
+
+	// ViaForager records connection_mode=vm_agent: Pinot is reached through
+	// the account's proxy agent, which applies the credentials. Transport is
+	// that path; without one pinotRequest refuses to connect.
+	ViaForager bool
+	Transport  http.RoundTripper
 }
 
 // GetPinotConfig reads and decrypts the Pinot integration configuration.
@@ -128,9 +135,15 @@ func GetPinotConfig(ctx *security.RequestContext, accountId string) (*PinotConfi
 	if cfg.MessageCol == "" {
 		return nil, fmt.Errorf("pinot integration is missing pinot_message_col")
 	}
-	cfg.Url = strings.TrimRight(cfg.Url, "/")
+	// Trimmed as the proxy agent's datasource base URL is, so the two match.
+	cfg.Url = strings.TrimRight(strings.TrimSpace(cfg.Url), "/")
 	if cfg.AuthType == "" {
 		cfg.AuthType = "none"
+	}
+	if cfg.ViaForager = integrations.IsViaForager(userDtos[0].Configs); cfg.ViaForager {
+		if cfg.Transport, err = integrations.ForagerTransportFor("pinot", userDtos[0].Id, userDtos[0].Configs, accountId, cfg.Url); err != nil {
+			return nil, err
+		}
 	}
 	return cfg, nil
 }
@@ -160,6 +173,14 @@ func pinotRequest(method, rawURL, bodyJSON string, cfg *PinotConfig) (*http.Resp
 	}
 	req.Header.Set("Content-Type", "application/json")
 
+	if cfg.ViaForager {
+		// The proxy agent applies its own credentials.
+		if cfg.Transport == nil {
+			return nil, integrations.ErrForagerTransportMissing
+		}
+		return (&http.Client{Transport: cfg.Transport, Timeout: pinotVerifyClient.Timeout}).Do(req)
+	}
+
 	switch cfg.AuthType {
 	case "basic":
 		req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(cfg.Username+":"+cfg.Password)))
@@ -176,8 +197,17 @@ func pinotRequest(method, rawURL, bodyJSON string, cfg *PinotConfig) (*http.Resp
 
 // fetchPinotSchemaDirect fetches the Pinot table schema via direct HTTP and caches it.
 // Cache key: "user:{url}:{table}"
+// pinotUserCacheKey keys the schema and timestamp-format caches of a
+// user-configured Pinot. It includes the account: in vm_agent mode the URL is
+// resolved inside each customer's network, so two tenants with the
+// Helm-default http://pinot-controller.pinot.svc:9000 and a table called
+// "logs" are two different Pinots behind one URL.
+func pinotUserCacheKey(accountId string, cfg *PinotConfig) string {
+	return "user:" + accountId + ":" + cfg.Url + ":" + cfg.Table
+}
+
 func fetchPinotSchemaDirect(accountId string, cfg *PinotConfig) (*pinotSchemaResponse, error) {
-	cacheKey := "user:" + cfg.Url + ":" + cfg.Table
+	cacheKey := pinotUserCacheKey(accountId, cfg)
 	if cached, ok := getCachedPinotSchema(cacheKey); ok {
 		return cached, nil
 	}
@@ -332,7 +362,7 @@ func (p *PinotSaasSource) QueryLogs(ctx *security.RequestContext, req FetchLogRe
 	p.applyMergedLabelOverrides(ctx, req.AccountId, cfg)
 
 	schema, _ := fetchPinotSchemaDirect(req.AccountId, cfg)
-	cacheKey := "user:" + cfg.Url + ":" + cfg.Table
+	cacheKey := pinotUserCacheKey(req.AccountId, cfg)
 	detectedFmt, _ := getCachedPinotTsFormat(cacheKey, cfg.TimestampCol)
 	tsMode := resolveTsMode(schema, cfg.TimestampCol, detectedFmt)
 
@@ -397,7 +427,7 @@ func (p *PinotSaasSource) QueryLabels(ctx *security.RequestContext, req FetchLog
 		return nil, err
 	}
 	if schema != nil {
-		setPinotSchemaCache("user:"+cfg.Url+":"+cfg.Table, schema)
+		setPinotSchemaCache(pinotUserCacheKey(req.AccountId, cfg), schema)
 	}
 	return labels, nil
 }
@@ -455,7 +485,7 @@ func (p *PinotSaasSource) QueryLogGroup(ctx *security.RequestContext, req FetchL
 	}
 
 	schema, _ := fetchPinotSchemaDirect(req.AccountId, cfg)
-	cacheKey := "user:" + cfg.Url + ":" + cfg.Table
+	cacheKey := pinotUserCacheKey(req.AccountId, cfg)
 	detectedFmt, _ := getCachedPinotTsFormat(cacheKey, cols.TsCol)
 	tsMode := resolveTsMode(schema, cols.TsCol, detectedFmt)
 

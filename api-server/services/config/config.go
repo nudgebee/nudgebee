@@ -1,6 +1,10 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"slices"
@@ -76,7 +80,16 @@ type appConfig struct {
 	ServiceDBQueryCancelOnDisconnect bool   `mapstructure:"app_database_query_cancel_on_disconnect"`
 	ServiceEndpoint                  string `mapstructure:"service_api_server_url"`
 
+	// QueryMaxResponseBytes caps the raw cell bytes one table-query RPC may read
+	// before it is refused (#44642); see MaxResponseBytes in query/page_bounds.go.
+	QueryMaxResponseBytes int `mapstructure:"query_max_response_bytes"`
+
 	NudgebeeEncryptionKey string `mapstructure:"nudgebee_encryption_key"`
+	// NudgebeeEncryptionKeyPrevious is an optional second key, 64 hex chars, used
+	// only to decrypt. It lets a key rotation run without downtime: values written
+	// under either key stay readable while they are re-encrypted under
+	// NudgebeeEncryptionKey. Unset outside a rotation.
+	NudgebeeEncryptionKeyPrevious string `mapstructure:"nudgebee_encryption_key_previous"`
 
 	// Credential the server chart generates for the in-cluster agent it bundles
 	// (agent.enabled). The same key/secret is handed to the agent itself, so
@@ -174,6 +187,14 @@ type appConfig struct {
 
 	RelayServerEndpoint  string `mapstructure:"relay_server_endpoint"`
 	RelayServerSecretKey string `mapstructure:"relay_server_secret_key"`
+	// RelayProxyAllowlistEnforced makes the user-facing cluster proxy
+	// (/v1/relay/request) forward only the action_names the UI sends (#43748).
+	// Off = refusals are logged but forwarded; a kill-switch, not a mode.
+	RelayProxyAllowlistEnforced bool `mapstructure:"relay_proxy_allowlist_enforced"`
+	// ForagerSealCredentials seals a forager-auth integration's credentials to
+	// the account's forager key at save (#44486). Off (v1): they are stored
+	// encrypted at rest like any secret and pushed over TLS, as Prometheus is.
+	ForagerSealCredentials bool `mapstructure:"forager_seal_credentials"`
 	// RelayMaxResponseBytes caps how much of one relay response is read. A response
 	// is decoded into generic maps, which costs several times its size in memory, so
 	// an oversized one is rejected instead of read. 0 or less disables the cap.
@@ -477,6 +498,11 @@ type appConfig struct {
 	// lazily re-minted on serve (the stale verdict keeps serving until replaced; pinned classes are
 	// never re-minted). Default off — enable per-tenant once a mint budget is in place.
 	FeatureLLMTriageRemintEnabled bool `mapstructure:"feature_llm_triage_remint_enabled"`
+	// When true, AI-scored alerts are calibrated against the inflation measured in #44723: global
+	// Service Tier scoring rules don't add on top of the class verdict, and an escalating repeat
+	// is scored as noise once the alert was already chronic before today (+6 at most outside prod).
+	// On by default; set false to restore the previous scoring.
+	FeatureTriageScoringCalibrationEnabled bool `mapstructure:"feature_triage_scoring_calibration_enabled"`
 
 	// When true, the knowledge graph reads cloud topology (ENIs, Route 53 zones and
 	// records, load-balancer target groups, GCP LB components) from the
@@ -542,6 +568,10 @@ type appConfig struct {
 	// oversized tenant fails on its own instead of OOMKilling the pod (#40937).
 	KGBuildMaxNodes int `mapstructure:"kg_build_max_nodes"`
 	KGBuildMaxEdges int `mapstructure:"kg_build_max_edges"`
+	// Most nodes one kg_get_complete_graph answer may hold
+	// (knowledge_graph/core/read_size_limit.go). A larger answer is refused
+	// with 400 (code kg_node_limit_exceeded) instead of being built in memory (#44642).
+	KGReadMaxNodes int `mapstructure:"kg_read_max_nodes"`
 
 	// Event post-process queue configuration
 	RabbitMqEventPostProcessExchange    string `mapstructure:"rabbit_mq_event_post_process_exchange"`
@@ -565,6 +595,12 @@ type appConfig struct {
 	RabbitMqEventEnrichQueue           string `mapstructure:"rabbit_mq_event_enrich_queue"`
 	RabbitMqEventEnrichConcurrency     int    `mapstructure:"rabbit_mq_event_enrich_concurrency"`
 	RabbitMqEventEnrichMaxAttempts     int    `mapstructure:"rabbit_mq_event_enrich_max_attempts"`
+	// MqShardingRaw is MQ_SHARDING: JSON that splits a queue by tenant. Parsed
+	// into MqSharding at startup; an invalid value stops the pod.
+	MqShardingRaw string `mapstructure:"mq_sharding"`
+	// MqSharding is the parsed MqShardingRaw, keyed by logical queue name. Empty
+	// means no queue is sharded.
+	MqSharding map[string]MqShardSpec `mapstructure:"-"`
 	// EventEnrichBudgetSeconds bounds one event's playbook run. It must stay well under the
 	// broker's consumer_timeout (3600s on our installs): a message that outlives that gets
 	// its channel force-closed and is redelivered, which would loop forever.
@@ -667,6 +703,7 @@ func init() {
 	// rabbitmq_channel_messages_unroutable_dropped_total alert. Flip to true
 	// once a consumer exists.
 	viper.SetDefault("audit_publish_enabled", false)
+	viper.SetDefault("relay_proxy_allowlist_enforced", true)
 
 	viper.SetDefault("ml_service_url", "http://localhost:9000")
 
@@ -691,7 +728,10 @@ func init() {
 	viper.SetDefault("app_database_conn_max_lifetime_minutes", "15")
 	viper.SetDefault("app_database_query_timeout_seconds", "120")
 	viper.SetDefault("app_database_query_cancel_on_disconnect", "false")
+	// Keep in step with DefaultMaxResponseBytes in query/page_bounds.go.
+	viper.SetDefault("query_max_response_bytes", 50*1024*1024)
 	viper.SetDefault("nudgebee_encryption_key", "")
+	viper.SetDefault("nudgebee_encryption_key_previous", "")
 
 	viper.SetDefault("rabbit_mq_notifications_queue", "notifications")
 	viper.SetDefault("rabbit_mq_notifications_exchange", "notifications_exchange")
@@ -719,6 +759,7 @@ func init() {
 	viper.SetDefault("auto_pilot_url", "http://auto-pilot-server:9988")
 
 	viper.SetDefault("relay_server_endpoint", "http://localhost:52832")
+	viper.SetDefault("forager_seal_credentials", false)
 	viper.SetDefault("relay_server_secret_key", "")
 	viper.SetDefault("relay_max_response_bytes", 64<<20)
 	viper.SetDefault("observability_provider_max_response_bytes", 64<<20)
@@ -896,6 +937,8 @@ func init() {
 	// Raise either per environment to let a legitimately large tenant through.
 	viper.SetDefault("kg_build_max_nodes", 68000)
 	viper.SetDefault("kg_build_max_edges", 340000)
+	// Keep in step with defaultReadMaxNodes in knowledge_graph/core/read_size_limit.go.
+	viper.SetDefault("kg_read_max_nodes", 10000)
 
 	// Event post-process queue configuration
 	viper.SetDefault("rabbit_mq_event_post_process_exchange", "event_post_process_exchange")
@@ -903,6 +946,9 @@ func init() {
 	viper.SetDefault("rabbit_mq_event_post_process_concurrency", 5)
 
 	// Event enrichment queue configuration
+	// Default on: it only removes measured inflation (#44723). The switch is a kill switch —
+	// FEATURE_TRIAGE_SCORING_CALIBRATION_ENABLED=false restores the previous scoring.
+	viper.SetDefault("feature_triage_scoring_calibration_enabled", true)
 	viper.SetDefault("feature_event_async_enrichment_enabled", true)
 	viper.SetDefault("rabbit_mq_event_enrich_exchange", "event_enrich_exchange")
 	viper.SetDefault("rabbit_mq_event_enrich_queue", "event_enrich")
@@ -913,6 +959,8 @@ func init() {
 	// environment once that service is known to have the headroom.
 	viper.SetDefault("rabbit_mq_event_enrich_concurrency", 2)
 	viper.SetDefault("rabbit_mq_event_enrich_max_attempts", 3)
+	// Bound so AutomaticEnv picks up MQ_SHARDING. Empty = no queue is sharded.
+	viper.SetDefault("mq_sharding", "")
 	viper.SetDefault("event_enrich_budget_seconds", 900)
 
 	// VM discovery/vulnerability scan queue configuration
@@ -1009,6 +1057,27 @@ func init() {
 		}
 	}
 
+	if err := validateEncryptionKeyPrevious(Config.NudgebeeEncryptionKeyPrevious); err != nil {
+		slog.Error("FATAL: invalid NUDGEBEE_ENCRYPTION_KEY_PREVIOUS", "error", err)
+		os.Exit(1)
+	}
+	// Fingerprints, never keys: they let an operator confirm which keys each pod
+	// holds during a rotation.
+	slog.Info("encryption keys loaded",
+		"encryption_key_fp", EncryptionKeyFingerprint(Config.NudgebeeEncryptionKey),
+		"encryption_key_previous_fp", EncryptionKeyFingerprint(Config.NudgebeeEncryptionKeyPrevious))
+
+	mqShardDefaults := map[string]int{MqShardingEventEnrich: Config.RabbitMqEventEnrichConcurrency}
+	mqSharding, err := ParseMqSharding(Config.MqShardingRaw, mqShardDefaults)
+	if err == nil {
+		err = CheckMqShardWorkers(mqSharding, mqShardDefaults, Config.ServiceDBMaxConnection)
+	}
+	if err != nil {
+		slog.Error("FATAL: invalid MQ_SHARDING", "error", err)
+		os.Exit(1)
+	}
+	Config.MqSharding = mqSharding
+
 	for _, fn := range postInitHooks {
 		fn()
 	}
@@ -1035,4 +1104,35 @@ func init() {
 		Config.OtelMetricesExporter = Config.OtelExporter
 	}
 
+}
+
+// validateEncryptionKeyPrevious accepts an unset value or exactly 64 hex chars
+// (a 32-byte AES-256 key). Anything else is refused at startup: a malformed
+// decrypt-only key would otherwise surface as every old row failing to decrypt.
+func validateEncryptionKeyPrevious(v string) error {
+	if v == "" {
+		return nil
+	}
+	if len(v) != 64 {
+		return fmt.Errorf("must be 64 hex characters, got %d", len(v))
+	}
+	if _, err := hex.DecodeString(v); err != nil {
+		return errors.New("must be hex-encoded")
+	}
+	return nil
+}
+
+// EncryptionKeyFingerprint returns the first 8 hex chars of sha256 over the
+// hex-decoded key bytes: the only form in which a key may be logged. It returns
+// "" for an unset key and "invalid" for one that is not hex.
+func EncryptionKeyFingerprint(hexKey string) string {
+	if hexKey == "" {
+		return ""
+	}
+	key, err := hex.DecodeString(hexKey)
+	if err != nil {
+		return "invalid"
+	}
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:])[:8]
 }

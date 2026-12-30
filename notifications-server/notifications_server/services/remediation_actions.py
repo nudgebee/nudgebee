@@ -12,6 +12,7 @@ and the thread is drawn again from the server's state, so a button seen as stale
   synchronously; the thread's cache entry (which routes the approval back) is written only once the pick is taken.
 - I made this change: the execute endpoint's "manual" slot, a record (nothing runs).
 - Other fixes…: a modal with the tab's reasons and a note, then a replan request.
+- Prepare the fix / Prepare new fixes: a plan (no fixes yet) or re-check (out-of-date fixes) request, as the tab's.
 - Approve / Deny: a modal with an optional note, then the conversation's existing follow-up answer with the note.
 - Resolve: api-server's events_apply_remediation_resolve, as the clicker.
 
@@ -65,6 +66,9 @@ PICK_SENT = "Sent to {brand}. It prepares option {option} and asks for approval 
 PR_SENT = "Sent to {brand}. It prepares a pull request for option {option} in this thread."
 MANUAL_DONE = "Recorded: you made the change. {brand} checks whether the alert clears."
 REPLAN_SENT = "Asked {brand} for other fixes. They replace these when they are ready."
+ASK_SENT = "Asked {brand} for fixes. They are posted in this thread when they are ready."
+# Slack button kind -> the plan endpoint's mode.
+ASK_MODES = {"plan": "plan", "recheck": "recheck"}
 RESOLVED = "Resolved. The event is closed in your name."
 ANSWER_GONE = "This approval was already answered or is no longer waiting, so nothing was recorded."
 RETIRED = (
@@ -159,7 +163,9 @@ def handle_block_action(service, data) -> None:
         return _open_replan(service, click)
     if click.kind == "answer":
         return _open_answer(service, click)
-    handler = {"pick": _pick, "pr": _pick, "manual": _manual, "resolve": _resolve}.get(click.kind)
+    handler = {"pick": _pick, "pr": _pick, "manual": _manual, "resolve": _resolve, "plan": _ask, "recheck": _ask}.get(
+        click.kind
+    )
     if handler is None:
         LOG.warning("remediation click with an unknown kind %r", click.kind)
         return _tell(service, click.channel, click.team, click.user, click.thread_ts, CANT_READ)
@@ -516,6 +522,34 @@ def handle_view_submission(service, data) -> None:
     if view.get("callback_id") == CALLBACK_REPLAN:
         return _submit_replan(service, private, user, values.get("reasons") or [], note)
     return _submit_answer(service, private, user, note)
+
+
+def _ask(service, click: Click) -> None:
+    """Prepare the fix (no fixes yet) or Prepare new fixes (out of date): the tab's plan or re-check request."""
+    parsed = parse_plan_token(click.token)
+    if not parsed:
+        return _tell(service, click.channel, click.team, click.user, click.thread_ts, CANT_READ)
+    tenant_id, account_id, event_id, _ = parsed
+    user_id = _linked(service, tenant_id, click.user)
+    if not user_id:
+        return _tell(service, click.channel, click.team, click.user, click.thread_ts, NOT_LINKED.format(brand=_brand()))
+    request = {"account_id": account_id, "event_id": event_id, "mode": ASK_MODES[click.kind]}
+    try:
+        response = requests.post(
+            settings.services.llm_server + PLAN_PATH,
+            headers=_llm_headers(tenant_id, user_id),
+            json={"input": {"request": request}},
+            timeout=HTTP_TIMEOUT,
+        )
+    except requests.RequestException as e:
+        LOG.warning("remediation ask: llm-server unreachable: %s", e)
+        return _tell(
+            service, click.channel, click.team, click.user, click.thread_ts, UNREACHABLE.format(brand=_brand())
+        )
+    if response.status_code >= 300:
+        return _refused(service, click, (tenant_id, account_id, event_id), user_id, response)
+    _tell(service, click.channel, click.team, click.user, click.thread_ts, ASK_SENT.format(brand=_brand()))
+    resync(tenant_id, account_id, event_id, user_id)
 
 
 def _submit_replan(service, private, user, reasons, note) -> None:

@@ -97,6 +97,9 @@ const (
 	EventTypeAutomationVersionUpdate       EventType = "AUTOMATION_VERSION_UPDATE"
 	EventTypeAutomationVersionStatusUpdate EventType = "AUTOMATION_VERSION_STATUS_UPDATE"
 	EventTypeAutomationVersionDelete       EventType = "AUTOMATION_VERSION_DELETE"
+	// EventTypeAutomationApprovalSkipped records an approval step that answered
+	// itself from an account admin's mark instead of asking (#44556).
+	EventTypeAutomationApprovalSkipped EventType = "AUTOMATION_APPROVAL_SKIPPED"
 
 	EventTypeRecommendationJobCreate EventType = "RECOMMENDATION_JOB_CREATE"
 	EventTypeRecommendationApply     EventType = "RECOMMENDATION_APPLY"

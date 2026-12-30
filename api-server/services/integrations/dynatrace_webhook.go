@@ -401,7 +401,8 @@ func (m DynatraceWebhook) ProcessEventWebook(sc *security.RequestContext, settin
 
 	// Step 4: Try to retrieve Dynatrace credentials for API enrichment.
 	// Gracefully degrade when no Dynatrace observability integration is configured.
-	apiToken, baseURL, credErr := GetDynatraceConfigs(sc, accountId)
+	dtCfg, credErr := GetDynatraceConfigs(sc, accountId)
+	baseURL := dtCfg.BaseURL
 	if credErr != nil {
 		sc.GetLogger().Warn("dynatrace_webhook: could not get Dynatrace credentials, skipping API enrichment",
 			"account_id", accountId, "error", credErr)
@@ -411,7 +412,7 @@ func (m DynatraceWebhook) ProcessEventWebook(sc *security.RequestContext, settin
 	var problemDetails *DynatraceProblemDetails
 	if credErr == nil && baseURL != "" {
 		var detailErr error
-		problemDetails, detailErr = getDynatraceProblemDetails(sc, baseURL, apiToken, payload.ProblemID)
+		problemDetails, detailErr = getDynatraceProblemDetails(sc, dtCfg, payload.ProblemID)
 		if detailErr != nil {
 			sc.GetLogger().Warn("dynatrace_webhook: failed to fetch problem details from API, using webhook payload",
 				"problem_id", payload.ProblemID, "error", detailErr)
@@ -517,7 +518,7 @@ func (m DynatraceWebhook) ProcessEventWebook(sc *security.RequestContext, settin
 	if credErr == nil && baseURL != "" && len(entityNames) > 0 {
 		fromTs := createdAt.Add(-2 * time.Hour).UnixMilli()
 		toTs := createdAt.Add(6 * time.Hour).UnixMilli()
-		evidences = append(evidences, fetchDynatraceWebhookEvidences(sc, apiToken, baseURL, entityNames, fromTs, toTs)...)
+		evidences = append(evidences, fetchDynatraceWebhookEvidences(sc, dtCfg, entityNames, fromTs, toTs)...)
 	}
 
 	// Step 14: Fingerprint = ProblemID (globally unique within a Dynatrace environment).
@@ -670,7 +671,8 @@ func (m DynatraceWebhook) processDavisProblemPayload(sc *security.RequestContext
 	status := mapDynatraceOpenPipelineStatus(payload.EventStatus)
 
 	// Try to get Dynatrace credentials for API enrichment.
-	apiToken, baseURL, credErr := GetDynatraceConfigs(sc, accountId)
+	dtCfg, credErr := GetDynatraceConfigs(sc, accountId)
+	baseURL := dtCfg.BaseURL
 	if credErr != nil {
 		sc.GetLogger().Warn("dynatrace_webhook: could not get Dynatrace credentials, skipping API enrichment",
 			"account_id", accountId, "error", credErr)
@@ -680,7 +682,7 @@ func (m DynatraceWebhook) processDavisProblemPayload(sc *security.RequestContext
 	var problemDetails *DynatraceProblemDetails
 	if credErr == nil && baseURL != "" && dynatraceProblemIDPattern.MatchString(problemID) {
 		var detailErr error
-		problemDetails, detailErr = getDynatraceProblemDetails(sc, baseURL, apiToken, problemID)
+		problemDetails, detailErr = getDynatraceProblemDetails(sc, dtCfg, problemID)
 		if detailErr != nil {
 			sc.GetLogger().Warn("dynatrace_webhook: failed to fetch problem details from API, using webhook payload",
 				"problem_id", problemID, "error", detailErr)
@@ -916,7 +918,7 @@ func (m DynatraceWebhook) processDavisProblemPayload(sc *security.RequestContext
 	if credErr == nil && baseURL != "" && len(entityNames) > 0 {
 		fromTs := createdAt.Add(-2 * time.Hour).UnixMilli()
 		toTs := createdAt.Add(6 * time.Hour).UnixMilli()
-		evidences = append(evidences, fetchDynatraceWebhookEvidences(sc, apiToken, baseURL, entityNames, fromTs, toTs)...)
+		evidences = append(evidences, fetchDynatraceWebhookEvidences(sc, dtCfg, entityNames, fromTs, toTs)...)
 	}
 
 	// Build description from event.description (markdown) or synthesize one.
@@ -1021,15 +1023,21 @@ func (m DynatraceWebhook) processDavisProblemPayload(sc *security.RequestContext
 // classic API path.
 // Returns (nil, nil) when the token lacks required scope (HTTP 401/403/404)
 // so callers can gracefully degrade.
-func getDynatraceProblemDetails(sc *security.RequestContext, baseURL, apiToken, problemId string) (*DynatraceProblemDetails, error) {
-	apiURL := buildDynatraceAPIURL(baseURL, problemId)
+func getDynatraceProblemDetails(sc *security.RequestContext, cfg DynatraceConfig, problemId string) (*DynatraceProblemDetails, error) {
+	// Through the proxy agent the base is the Grail platform host, so the
+	// platform path of the problems API is used.
+	apiURL := buildDynatraceAPIURL(cfg.PlatformBaseURL(), problemId)
 
-	headers := map[string]string{
-		"Authorization": dtBearerPrefix + apiToken,
-		"Accept":        dtContentTypeJSON + "; charset=utf-8",
+	clientOpts, err := cfg.HTTPOptions()
+	if err != nil {
+		return nil, fmt.Errorf("dynatrace problems API request failed: %w", err)
+	}
+	headers := map[string]string{"Accept": dtContentTypeJSON + "; charset=utf-8"}
+	if !cfg.ViaForager {
+		headers["Authorization"] = dtBearerPrefix + cfg.APIToken
 	}
 
-	resp, err := common.HttpGet(apiURL, common.HttpWithHeaders(headers))
+	resp, err := common.HttpGet(apiURL, append([]common.HttpOption{common.HttpWithHeaders(headers)}, clientOpts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("dynatrace problems API request failed: %w", err)
 	}
@@ -1047,7 +1055,7 @@ func getDynatraceProblemDetails(sc *security.RequestContext, baseURL, apiToken, 
 		// Fall back to Grail DQL which uses the same token with storage scopes.
 		sc.GetLogger().Info("dynatrace_webhook: problems REST API returned auth error, trying DQL fallback",
 			"status", resp.StatusCode, "problem_id", problemId)
-		return getDynatraceProblemDetailsDQL(baseURL, apiToken, problemId)
+		return getDynatraceProblemDetailsDQL(cfg, problemId)
 	case http.StatusNotFound:
 		sc.GetLogger().Warn("dynatrace_webhook: problem not found in API",
 			"problem_id", problemId)
@@ -1080,9 +1088,9 @@ type DynatraceDavisEventDetails struct {
 
 // getDynatraceDavisEventDetails fetches DAVIS_EVENT details from Grail DQL using event.id.
 // Returns (nil, nil) when no matching record is found.
-func getDynatraceDavisEventDetails(baseURL, apiToken, eventID string) (*DynatraceDavisEventDetails, error) {
+func getDynatraceDavisEventDetails(cfg DynatraceConfig, eventID string) (*DynatraceDavisEventDetails, error) {
 	query := fmt.Sprintf(`fetch dt.davis.events | filter event.id == "%s" | limit 1`, escapeDQLString(eventID))
-	records, err := runDynatraceDQL(baseURL, apiToken, query)
+	records, err := runDynatraceDQL(cfg, query)
 	if err != nil {
 		return nil, fmt.Errorf("dynatrace DQL davis event fetch failed: %w", err)
 	}
@@ -1124,9 +1132,9 @@ func getDynatraceDavisEventDetails(baseURL, apiToken, eventID string) (*Dynatrac
 // getDynatraceProblemDetailsDQL fetches problem details via Grail DQL.
 // Used as a fallback when the REST problems API returns 403 — common for Platform
 // tokens that have storage/DQL scopes but not environment-api:problems:read.
-func getDynatraceProblemDetailsDQL(baseURL, apiToken, problemId string) (*DynatraceProblemDetails, error) {
+func getDynatraceProblemDetailsDQL(cfg DynatraceConfig, problemId string) (*DynatraceProblemDetails, error) {
 	query := fmt.Sprintf(`fetch dt.davis.problems | filter display_id == "%s" | limit 1`, escapeDQLString(problemId))
-	records, err := runDynatraceDQL(baseURL, apiToken, query)
+	records, err := runDynatraceDQL(cfg, query)
 	if err != nil {
 		return nil, fmt.Errorf("dynatrace DQL problem fallback failed: %w", err)
 	}
@@ -1244,8 +1252,8 @@ func buildDynatraceAPIURL(baseURL, problemId string) string {
 
 // runDynatraceDQL executes a Dynatrace Grail DQL query and returns the records.
 // Delegates to ExecuteDQLQuery (canonical implementation in dynatrace_grail.go).
-func runDynatraceDQL(baseURL, bearerToken, query string) ([]map[string]any, error) {
-	result, err := ExecuteDQLQuery(baseURL, bearerToken, query)
+func runDynatraceDQL(cfg DynatraceConfig, query string) ([]map[string]any, error) {
+	result, err := ExecuteDQLQuery(cfg, query)
 	if err != nil {
 		return nil, err
 	}
@@ -1259,7 +1267,7 @@ func runDynatraceDQL(baseURL, bearerToken, query string) ([]map[string]any, erro
 // fetchDynatraceWebhookEvidences fetches logs and traces from Dynatrace Grail
 // for the given entity names within the specified time window.
 // Errors are logged as warnings and do not stop processing.
-func fetchDynatraceWebhookEvidences(sc *security.RequestContext, apiToken, baseURL string, entityNames []string, fromTs, toTs int64) []event.EventEvidence {
+func fetchDynatraceWebhookEvidences(sc *security.RequestContext, cfg DynatraceConfig, entityNames []string, fromTs, toTs int64) []event.EventEvidence {
 	var evidences []event.EventEvidence
 	if len(entityNames) == 0 {
 		return evidences
@@ -1277,7 +1285,7 @@ func fetchDynatraceWebhookEvidences(sc *security.RequestContext, apiToken, baseU
 		`fetch logs, from: "%s", to: "%s" | filter k8s.workload.name == "%s" or service.name == "%s" or k8s.pod.name == "%s" or k8s.node.name == "%s" or host.name == "%s" | sort timestamp desc | limit 100`,
 		from, to, escapedName, escapedName, escapedName, escapedName, escapedName,
 	)
-	logRecords, logErr := runDynatraceDQL(baseURL, apiToken, logDQL)
+	logRecords, logErr := runDynatraceDQL(cfg, logDQL)
 	if logErr != nil {
 		sc.GetLogger().Warn("dynatrace_webhook: failed to fetch logs", "error", logErr, "entity", entityName)
 	} else if len(logRecords) > 0 {
@@ -1311,7 +1319,7 @@ func fetchDynatraceWebhookEvidences(sc *security.RequestContext, apiToken, baseU
 		`fetch spans, from: "%s", to: "%s" | filter k8s.workload.name == "%s" or service.name == "%s" or k8s.node.name == "%s" or host.name == "%s" | sort start_time desc | limit 100`,
 		from, to, escapedName, escapedName, escapedName, escapedName,
 	)
-	traceRecords, traceErr := runDynatraceDQL(baseURL, apiToken, traceDQL)
+	traceRecords, traceErr := runDynatraceDQL(cfg, traceDQL)
 	if traceErr != nil {
 		sc.GetLogger().Warn("dynatrace_webhook: failed to fetch traces", "error", traceErr, "entity", entityName)
 	} else if len(traceRecords) > 0 {
@@ -1638,7 +1646,8 @@ func (m DynatraceWebhook) processDavisEventPayload(sc *security.RequestContext, 
 	}
 
 	// Try to get Dynatrace credentials for DQL enrichment.
-	apiToken, baseURL, credErr := GetDynatraceConfigs(sc, accountId)
+	dtCfg, credErr := GetDynatraceConfigs(sc, accountId)
+	baseURL := dtCfg.BaseURL
 	if credErr != nil {
 		sc.GetLogger().Warn("dynatrace_webhook: could not get Dynatrace credentials, skipping DQL enrichment",
 			"account_id", accountId, "error", credErr)
@@ -1648,7 +1657,7 @@ func (m DynatraceWebhook) processDavisEventPayload(sc *security.RequestContext, 
 	var details *DynatraceDavisEventDetails
 	if credErr == nil && baseURL != "" {
 		var detailErr error
-		details, detailErr = getDynatraceDavisEventDetails(baseURL, apiToken, eventID)
+		details, detailErr = getDynatraceDavisEventDetails(dtCfg, eventID)
 		if detailErr != nil {
 			sc.GetLogger().Warn("dynatrace_webhook: failed to fetch DAVIS_EVENT details via DQL, using webhook payload",
 				"event_id", eventID, "error", detailErr)

@@ -192,9 +192,44 @@ func planAfterInvestigation(ctx *security.RequestContext, accountId, eventId str
 		return
 	}
 	planEvent := firstNonEmpty(primaryEventId(ctx, accountId, eventId), eventId)
-	if _, refusal, err := requestPlanAfterInvestigation(ctx, accountId, planEvent, planRequestInput{Kind: planTurnAuto}); err != nil || refusal != "" {
-		ctx.GetLogger().Info("remediation_planning: no plan after the investigation", "account_id", accountId, "event_id", planEvent, "investigated_event_id", eventId, "reason", refusal, "error", err)
+	_, refusal, err := requestPlanAfterInvestigation(ctx, accountId, planEvent, planRequestInput{Kind: planTurnAuto})
+	switch {
+	case err != nil:
+		// Nothing is asked and no button is posted: a failing gate must not stop automatic plans quietly.
+		ctx.GetLogger().Warn("remediation_planning: plan after the investigation not asked", "account_id", accountId, "event_id", planEvent, "investigated_event_id", eventId, "error", err)
+	case refusal != "":
+		ctx.GetLogger().Info("remediation_planning: no plan after the investigation", "account_id", accountId, "event_id", planEvent, "investigated_event_id", eventId, "reason", refusal)
 	}
+	// Not planned automatically (#44696): the alert's chat thread offers Prepare the fix instead. Only for an alert
+	// already posted to a chat: a send for an alert with no thread waits for one, and most of these never get one.
+	if refusal == autoPlanLowReason || refusal == autoPlanUnusedReason {
+		if posted, err := alertPostedToChat(requestGoContext(ctx), accountId, planEvent); err != nil {
+			ctx.GetLogger().Warn("remediation_planning: whether the alert was posted to a chat not read", "event_id", planEvent, "error", err)
+		} else if posted {
+			syncAlertThread(ctx, accountId, planEvent)
+		}
+	}
+}
+
+// alertPostedToChat reports whether any firing of eventId's alert was posted to Slack or Microsoft Teams (the chats
+// with an alert thread). A var so tests can stub it.
+var alertPostedToChat = func(ctx context.Context, accountId, eventId string) (bool, error) {
+	dbManager, err := common.GetDatabaseManager(common.Metastore)
+	if err != nil {
+		return false, err
+	}
+	readCtx, cancel := context.WithTimeout(ctx, decisionDBTimeout)
+	defer cancel()
+	var posted bool
+	// A finding's notification row carries the alert's fingerprint (sent_notifications_tenant_fingerprint_idx).
+	// Matched by fingerprint (sent_notifications_tenant_fingerprint_idx); by event id only for an alert with no
+	// fingerprint, since sent_notifications has no index on event_id.
+	err = dbManager.Db.GetContext(readCtx, &posted, `WITH p AS (SELECT id, tenant, fingerprint FROM events WHERE id = $1::uuid AND cloud_account_id = $2::uuid)
+		SELECT EXISTS (SELECT 1 FROM p JOIN sent_notifications s ON s.tenant_id = p.tenant AND s.event_id = p.id
+		         WHERE COALESCE(p.fingerprint, '') = '' AND s.platform IN ('slack', 'ms_teams') AND s.kind = 'finding' AND s.status = 'sent')
+		    OR EXISTS (SELECT 1 FROM p JOIN sent_notifications s ON s.tenant_id = p.tenant AND s.fingerprint = p.fingerprint
+		         WHERE p.fingerprint <> '' AND s.platform IN ('slack', 'ms_teams') AND s.kind = 'finding' AND s.status = 'sent')`, eventId, accountId)
+	return posted, err
 }
 
 // requestPlanAfterInvestigation is requestBackgroundPlan; a var so tests can capture it.
@@ -241,8 +276,11 @@ func (g *planBuildGuard) release(eventId string) {
 	}
 }
 
-// slackSource is the decision source a Slack click names.
-const slackSource = "slack"
+// slackSource and teamsSource are the decision sources a Slack and a Microsoft Teams click name.
+const (
+	slackSource = "slack"
+	teamsSource = "ms_teams"
+)
 
 // linkAfterSteps sets each step's AfterStep from its After (an action's name).
 func linkAfterSteps(plan RemediationPlan, steps []slackCardStep) {
@@ -449,7 +487,7 @@ func followupPostText(run followupRun, end map[string]any, recheckAt string) str
 		body = "**Status:** the check finished without a report."
 	}
 	if at, err := time.Parse(time.RFC3339Nano, recheckAt); err == nil {
-		body += fmt.Sprintf("\n**Re-check:** NudgeBee looks again at %s UTC.", at.UTC().Format("15:04"))
+		body += fmt.Sprintf("\n**Re-check:** NudgeBee looks again at %s.", common.PresentationTime(at))
 	}
 	var data struct {
 		Step string `json:"step"`
@@ -463,7 +501,7 @@ func followupPostText(run followupRun, end map[string]any, recheckAt string) str
 			after = fmt.Sprintf("after undoing step %d", index+1)
 		}
 	}
-	return "### Follow-up check, " + after + " · " + followupNow().UTC().Format("15:04") + " UTC\n" + body
+	return "### Follow-up check, " + after + " · " + common.PresentationTime(followupNow()) + "\n" + body
 }
 
 // followupNow is when a check's report is written; a var so tests can fix it.

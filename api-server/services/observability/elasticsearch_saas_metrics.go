@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"nudgebee/services/common"
 	"nudgebee/services/config"
 	"nudgebee/services/query"
 	"nudgebee/services/security"
@@ -2599,13 +2600,11 @@ func esDocCapNote(stats esParseStats, body map[string]any, startMs, endMs int64)
 	} else if !reflect.DeepEqual(sortSpec, esNewestFirstSort()) {
 		which = "the first (in the query's sort order)"
 	}
-	const layout = "2006-01-02 15:04 UTC"
 	note := fmt.Sprintf("The query matched %s documents but only %s %d were read", matched, which, stats.HitsReturned)
 	if stats.FirstTs > 0 && stats.LastTs > 0 {
-		note += fmt.Sprintf(span,
-			time.Unix(stats.FirstTs, 0).UTC().Format(layout), time.Unix(stats.LastTs, 0).UTC().Format(layout))
+		note += fmt.Sprintf(span, common.PresentationTime(time.Unix(stats.FirstTs, 0)), common.PresentationTime(time.Unix(stats.LastTs, 0)))
 		if startMs > 0 && endMs > 0 {
-			note += fmt.Sprintf(" of the requested %s to %s", time.UnixMilli(startMs).UTC().Format(layout), time.UnixMilli(endMs).UTC().Format(layout))
+			note += fmt.Sprintf(" of the requested %s to %s", common.PresentationTime(time.UnixMilli(startMs)), common.PresentationTime(time.UnixMilli(endMs)))
 		}
 	}
 	return note + ". Values outside that span were not read: narrow the filters (one entity, fewer fields) or shorten the window before reporting peaks, averages or trends for the whole window."

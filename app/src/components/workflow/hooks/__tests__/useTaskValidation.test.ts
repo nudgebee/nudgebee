@@ -36,3 +36,37 @@ describe('validateTaskData — network.tcp port', () => {
     expect(validateTaskData('other.task', { port: '443x' }, other).isValid).toBe(true);
   });
 });
+
+// Mirrors the notifications.email input schema served by runbook-server (email.go).
+const emailDefinitions = [
+  {
+    name: 'notifications.email',
+    input_schema: {
+      recipients: { type: 'array', required: true },
+      cc: { type: 'array', required: false },
+      subject: { type: 'string', required: true },
+      body: { type: 'string', required: true },
+      reply_to: { type: 'string', required: false },
+    },
+  },
+];
+
+const validateEmail = (fields: Record<string, any>) =>
+  validateTaskData('notifications.email', { subject: 's', body: 'b', ...fields }, emailDefinitions);
+
+describe('validateTaskData — email addresses', () => {
+  it.each([[['{{ Inputs.email_recipients }}']], [['{{ LoopItem.message.email }}', 'ops@example.com']], ['{{ Inputs.email_recipients }}']])(
+    'accepts template expressions in recipients: %p',
+    (recipients) => {
+      const result = validateEmail({ recipients });
+      expect(result.isValid).toBe(true);
+      expect(result.errors.recipients).toBeUndefined();
+    }
+  );
+
+  it('still rejects a typed address that is not an email', () => {
+    const result = validateEmail({ recipients: ['{{ Inputs.email_recipients }}', 'not-an-email'] });
+    expect(result.isValid).toBe(false);
+    expect(result.errors.recipients).toBe('"not-an-email" is not a valid email address');
+  });
+});

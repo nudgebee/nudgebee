@@ -29,7 +29,7 @@ const USER_ACCESS_PATH = '/user-management#ai-tools/gateway/access';
 
 // Same paths as the Connect page's "Your endpoints" list (gateway-usage/views/ConnectView.tsx).
 // Interpolated placeholder keeps secret scanners from flagging the example header.
-const TOKEN_PLACEHOLDER = 'YOUR_API_TOKEN';
+const TOKEN_PLACEHOLDER = '<YOUR_NB_API_TOKEN>';
 
 const GATEWAY_ENDPOINTS = [
   { label: 'Anthropic', path: '/anthropic' },

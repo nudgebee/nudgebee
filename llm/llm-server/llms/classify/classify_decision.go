@@ -63,6 +63,8 @@ const (
 var decisionModes = map[string]string{
 	"workflow_turn_intent": decisionModeOn,
 	"tool_request_type":    decisionModeOn,
+	// chat_turn_type is only asked in the background next to the keyword rules; its answer is logged, never used (#44078).
+	"chat_turn_type": decisionModeOff,
 }
 
 // decisionModeFor returns task's mode: the server setting if valid, else the default.

@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"nudgebee/llm/common"
 )
 
 // Metric charts (#40909). A metrics tool builds the finished nb-chart spec from the
@@ -57,6 +59,9 @@ type MetricChart struct {
 	SeriesTotal int `json:"series_total,omitempty"`
 	// Reference names the series that are constant lines (thresholds).
 	Reference []string `json:"reference,omitempty"`
+	// LatestAt is the last label's time, unix seconds: the labels are clock times without a date, and a chart of
+	// latest values names that time in full. Renderers ignore it.
+	LatestAt int64 `json:"latest_at,omitempty"`
 }
 
 const metricChartSource = "metrics"
@@ -115,8 +120,9 @@ func BuildMetricChart(title string, series []MetricChartSeries) (MetricChart, bo
 	shared = thin(shared, metricChartMaxPoints)
 
 	keys := seriesKeys(usable)
-	chart := MetricChart{Type: "line", Title: strings.TrimSpace(title + " (UTC)"), Format: "number", Source: metricChartSource, RestLatest: rest, SeriesTotal: total}
+	chart := MetricChart{Type: "line", Title: strings.TrimSpace(title + " (UTC)"), Format: "number", Source: metricChartSource, RestLatest: rest, SeriesTotal: total} // nosemgrep: nb-time-utc-suffix -- names the axis's zone: its labels are UTC clock times (timeLabels), not an instant
 	chart.Labels = timeLabels(shared)
+	chart.LatestAt = toUnixSeconds(shared[len(shared)-1])
 	for i, s := range usable {
 		byTs := make(map[int64]float64, len(s.Timestamps))
 		for k, ts := range s.Timestamps {
@@ -267,7 +273,10 @@ func latestValueChart(c MetricChart, typ string) map[string]any {
 		keys[i] = s.Key
 		latest[i] = s.Data[len(s.Data)-1]
 	}
-	title := strings.TrimSuffix(c.Title, " (UTC)") + " at " + c.Labels[len(c.Labels)-1] + " UTC"
+	title := strings.TrimSuffix(c.Title, " (UTC)") + ", latest values"
+	if c.LatestAt != 0 {
+		title = strings.TrimSuffix(c.Title, " (UTC)") + " at " + common.PresentationTime(time.Unix(c.LatestAt, 0))
+	}
 	spec := map[string]any{"type": typ, "title": title, "labels": keys, "format": c.Format, "source": c.Source}
 	if typ == "bar" {
 		spec["series"] = []metricChartData{{Key: "latest", Data: latest}}

@@ -81,3 +81,57 @@ def test_the_stored_form_never_reaches_the_caller(fetch):
     config = fetch([row("llm_provider_api_key", stored, is_encrypted=True)])
 
     assert stored not in config.values()
+
+
+# Golden vectors shared by every NUDGEBEE_ENCRYPTION_KEY helper's tests.
+KEY_A = "11" * 32
+KEY_B = "22" * 32
+CT_A = "a1a1a1a1a1a1a1a1a1a1a1a16fa5f4e19c470579a69deba0456236d652def77a138a07a7984c87f615231ed0c7554f"
+CT_B = "b2b2b2b2b2b2b2b2b2b2b2b2da4708344b05defb161487a18eb4015de6db6fc25f5092f6268385f283c0c8e665fcdd"
+
+
+@pytest.fixture
+def rotation_keys(monkeypatch):
+    def set_keys(key, previous):
+        monkeypatch.setattr(db_query.Config, "nudgebee_encryption_key", key)
+        monkeypatch.setattr(db_query.Config, "nudgebee_encryption_key_previous", previous)
+
+    return set_keys
+
+
+def test_decrypt_tries_previous_key(rotation_keys):
+    rotation_keys(KEY_B, KEY_A)
+    assert db_query.decrypt_value(CT_A) == "rotation-vector-old"
+    assert db_query.decrypt_value(CT_B) == "rotation-vector-new"
+
+
+def test_decrypt_without_previous_fails_visibly(rotation_keys, caplog):
+    rotation_keys(KEY_B, "")
+    # Unchanged contract: an undecryptable value comes back as-is, but now with a signal.
+    assert db_query.decrypt_value(CT_A) == CT_A
+    assert "event=decrypt_failed service=rag-server store=integration_config_values" in caplog.text
+
+
+def test_primary_key_ciphertext_round_trips(rotation_keys):
+    nonce = b"\x02" * 12
+    stored = (nonce + AESGCM(bytes.fromhex(KEY_B)).encrypt(nonce, b"rotated", None)).hex()
+    rotation_keys(KEY_B, KEY_A)
+    assert db_query.decrypt_value(stored) == "rotated"
+    rotation_keys(KEY_A, "")
+    assert db_query.decrypt_value(stored) == stored
+
+
+@pytest.mark.parametrize("bad", ["zz", KEY_A[:62], KEY_A + "11", "g" + KEY_A[1:]])
+def test_invalid_previous_key_fails_startup(rotation_keys, bad):
+    rotation_keys(KEY_B, bad)
+    with pytest.raises(ValueError):
+        db_query.check_encryption_keys()
+
+
+def test_startup_logs_fingerprints_not_keys(rotation_keys, caplog):
+    rotation_keys(KEY_B, KEY_A)
+    with caplog.at_level("INFO", logger=db_query.logger.name):
+        db_query.check_encryption_keys()
+    assert "encryption_key_fp=9f72ea0c" in caplog.text
+    assert "encryption_key_previous_fp=02d449a3" in caplog.text
+    assert KEY_A not in caplog.text and KEY_B not in caplog.text

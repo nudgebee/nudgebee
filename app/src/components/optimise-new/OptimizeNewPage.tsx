@@ -128,7 +128,10 @@ const SAFETY_ORDER = ['safe', 'review', 'risky', 'unknown'] as const;
 // are intentionally omitted rather than shipped non-functional.
 type OptimizeSortValue = 'severe' | 'savings' | 'recent';
 const SORT_PRESETS: Record<OptimizeSortValue, { field: SortField; direction: SortDirection; label: string }> = {
-  severe: { field: 'severity', direction: 'asc', label: 'Most severe' },
+  // severity_weight, not severity: the latter is a varchar, so Postgres orders it
+  // alphabetically (Critical, High, Info, Low, Medium) and buries Medium under Low.
+  // severity_weight is the ranked integer the query engine derives from it.
+  severe: { field: 'severity_weight', direction: 'desc', label: 'Most severe' },
   savings: { field: 'estimated_savings', direction: 'desc', label: 'Highest savings' },
   recent: { field: 'updated_at', direction: 'desc', label: 'Last seen' },
 };
@@ -137,7 +140,7 @@ const SORT_ORDER: OptimizeSortValue[] = ['severe', 'savings', 'recent'];
 // header that isn't one of the presets above (Category).
 const SORT_FIELD_LABEL: Partial<Record<SortField, string>> = {
   estimated_savings: 'Highest savings',
-  severity: 'Most severe',
+  severity_weight: 'Most severe',
   updated_at: 'Last seen',
   category: 'Category',
 };
@@ -183,7 +186,7 @@ const WIDGET_CATEGORY_TOOLTIPS: Record<string, string> = {
 
 // Map between CustomTable header labels and backend sort fields.
 const HEADER_TO_SORT_FIELD: Record<string, SortField> = {
-  Severity: 'severity',
+  Severity: 'severity_weight',
   Category: 'category',
   Savings: 'estimated_savings',
   'Last Seen': 'updated_at',
@@ -192,7 +195,7 @@ const HEADER_TO_SORT_FIELD: Record<string, SortField> = {
 // SortField type allows fields with no matching column; those leave no column
 // highlighted, while the sortable columns still show their idle icon.
 const SORT_FIELD_TO_HEADER: Partial<Record<SortField, string>> = {
-  severity: 'Severity',
+  severity_weight: 'Severity',
   category: 'Category',
   estimated_savings: 'Savings',
   updated_at: 'Last Seen',
@@ -371,10 +374,10 @@ const OptimizeNewPage = ({ lockedCategory }: OptimizeNewPageProps = {}) => {
   const [resolutionMap, setResolutionMap] = useState<Map<string, any>>(new Map());
 
   // Sort state — single source of truth shared by the "Sort by" dropdown and the
-  // column-header sort. Defaults to "Most severe" (severity asc), matching the
-  // default dropdown selection.
-  const [sortField, setSortField] = useState<SortField>('severity');
-  const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
+  // column-header sort. Defaults to "Most severe" (severity_weight desc), matching
+  // the default dropdown selection.
+  const [sortField, setSortField] = useState<SortField>('severity_weight');
+  const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
 
   // Filters state — initialised from URL query params
   const [filters, setFilters] = useState<FilterState>(() => {

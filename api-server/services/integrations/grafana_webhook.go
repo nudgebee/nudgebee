@@ -95,6 +95,27 @@ func (m GrafanaWebhook) ConfigSchema() core.IntegrationSchema {
 				IsEncrypted: true,
 				Priority:    58,
 			},
+			WebhookConfigSigningSecret: {
+				Type: core.ToolSchemaTypeString,
+				Description: "Optional. The HMAC signature secret set on the Grafana webhook contact point. " +
+					"Once saved, deliveries without a matching signature are rejected.",
+				Default:     "",
+				IsEncrypted: true,
+				Priority:    56,
+			},
+			GrafanaWebhookConfigSignatureHeader: {
+				Type:        core.ToolSchemaTypeString,
+				Description: "Optional. The signature header set in Grafana, if it was changed from X-Grafana-Alerting-Signature.",
+				Default:     "",
+				Priority:    55,
+			},
+			GrafanaWebhookConfigTimestampHeader: {
+				Type: core.ToolSchemaTypeString,
+				Description: "Optional. The timestamp header set in Grafana, if any. " +
+					"Deliveries are then also rejected when their timestamp is more than 5 minutes old.",
+				Default:  "",
+				Priority: 54,
+			},
 		},
 	}
 }

@@ -23,14 +23,14 @@ import { useConversationSuggestions } from '@hooks/useConversationSuggestions';
 import { useLLMInvestigationControl } from '@hooks/useLLMInvestigationControl';
 import { useTokenUsage } from '@hooks/useTokenUsage';
 import { useFollowLatest } from '@hooks/useFollowLatest';
-import { getUserSession, hasReadAccess, hasPermission, hasFeatureAccess } from '@lib/auth';
+import { getUserSession, hasReadAccess, hasPermission, hasGrantOnAccount, canRunAI, hasFeatureAccess } from '@lib/auth';
 import { applyFiltersOnRouter } from '@lib/router';
 import { Avatar, Box, CircularProgress, Typography } from '@mui/material';
 import { Divider } from '@ui/Divider';
 import { Card } from '@ui/Card';
 import { useRouter } from 'next/router';
 import PropTypes from 'prop-types';
-import { useEffect, useRef, useReducer, useMemo, useCallback, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useReducer, useMemo, useCallback, useState } from 'react';
 import { ds } from '@utils/colors';
 import AutoSuggestTextarea from '@components/k8s/common/TextAreaV2';
 import { SummaryBlock } from '@components/k8s/KubernetesClusterSummary';
@@ -314,6 +314,9 @@ const KubernetesLLMResponseGenerator = ({
     setCurrentlyProcessingQuestion,
     resetInvestigationState,
     fetchConversation,
+    hasEarlierRuns,
+    isLoadingEarlierRuns,
+    loadEarlierRuns,
     isLoading: isConversationLoading,
     messages,
     setMessages,
@@ -610,8 +613,11 @@ const KubernetesLLMResponseGenerator = ({
         return false;
       }
 
-      // Verify user has access to the account before starting investigation
-      if (accountId && !hasReadAccess(accountId)) {
+      // Verify user has access to the account before starting investigation.
+      // canRunAI also accepts an ai_misc:Execute custom grant (bare or bound to
+      // this account) — hasReadAccess alone only sees built-in roles, which
+      // left every pure custom-role holder unable to send a single message.
+      if (accountId && !canRunAI(accountId)) {
         snackbar.error('You do not have permission to perform this action');
         return false;
       }
@@ -861,7 +867,7 @@ const KubernetesLLMResponseGenerator = ({
       // outstanding. Keep the submitted draft in the pending list, not the composer.
       // A new conversation still needs its server identity before it can queue.
       if (canQueueMessages) {
-        if (accountId && !hasReadAccess(accountId)) {
+        if (accountId && !canRunAI(accountId)) {
           snackbar.error('You do not have permission to perform this action');
           return false;
         }
@@ -930,10 +936,17 @@ const KubernetesLLMResponseGenerator = ({
         if (!currentlyProcessingQuestion) {
           // Verify user has access to the account before loading conversation.
           // Mirror the backend gate for ai_get_conversation_v3 (CanReadAccountData
-          // → HasAccountAccess OR an ai_conversations Read/Write custom grant):
-          // hasReadAccess only sees built-in-role account lists, so without this a
-          // pure custom-role holder is falsely blocked here before the fetch runs.
-          if (accountId && !hasReadAccess(accountId) && !hasPermission('ai_conversations', 'Read') && !hasPermission('ai_conversations', 'Write')) {
+          // → HasAccountAccess OR an ai_conversations Read/Write custom grant, bare
+          // or bound to this account): hasReadAccess only sees built-in-role
+          // account lists, so without this a pure custom-role holder is falsely
+          // blocked here before the fetch runs.
+          if (
+            accountId &&
+            !hasReadAccess(accountId) &&
+            !hasPermission('ai_conversations', 'Read') &&
+            !hasPermission('ai_conversations', 'Write') &&
+            !hasGrantOnAccount('ai_conversations', 'Read', accountId)
+          ) {
             snackbar.error('You do not have permission to access this conversation');
             uiDispatch({ type: 'CLEAR_CONVERSATION' });
             if (!popup) {
@@ -1078,6 +1091,32 @@ const KubernetesLLMResponseGenerator = ({
   useEffect(() => {
     if (draft) setGenerateQuestionText(draft);
   }, [draft, sessionId, setGenerateQuestionText]);
+
+  // Older runs go in above what the reader is looking at, so keep their place by the distance
+  // from the bottom (Safari has no scroll anchoring). Full-page chat scrolls the window, a
+  // popup scrolls the container — the same split as the jump to the latest message below.
+  const earlierRunsScrollRef = useRef(null);
+  const handleLoadEarlierRuns = useCallback(() => {
+    const el = scrollContainerRef.current;
+    const inContainer = Boolean(el && el.scrollHeight > el.clientHeight + 4);
+    const height = inContainer ? el.scrollHeight : document.documentElement.scrollHeight;
+    const top = inContainer ? el.scrollTop : window.scrollY;
+    earlierRunsScrollRef.current = { inContainer, fromBottom: height - top };
+    loadEarlierRuns();
+  }, [loadEarlierRuns]);
+  useLayoutEffect(() => {
+    const saved = earlierRunsScrollRef.current;
+    if (!saved || isLoadingEarlierRuns) {
+      return;
+    }
+    earlierRunsScrollRef.current = null;
+    const el = scrollContainerRef.current;
+    if (saved.inContainer && el) {
+      el.scrollTop = el.scrollHeight - saved.fromBottom;
+    } else {
+      window.scrollTo({ top: document.documentElement.scrollHeight - saved.fromBottom, behavior: 'auto' });
+    }
+  }, [messages, isLoadingEarlierRuns]);
 
   // Open an existing conversation already at the bottom: when its history finishes loading,
   // jump to the latest message instantly (behavior: 'auto'), once per session — so there's no
@@ -2350,6 +2389,21 @@ const KubernetesLLMResponseGenerator = ({
                 </Typography>
                 <Button tone='primary' size='md' sx={{ mt: ds.space[2] }} onClick={handleNewChat}>
                   Start New Conversation
+                </Button>
+              </Box>
+            )}
+
+            {/* Full-page chat: clear the fixed header (same height); the first question below keeps its own top margin. */}
+            {hasEarlierRuns && messages.length > 0 && (
+              <Box sx={{ display: 'flex', justifyContent: 'center', pt: isChatScreen && !popup ? ds.space.mul(0, 26) : 0 }}>
+                <Button
+                  tone='secondary'
+                  size='sm'
+                  loading={isLoadingEarlierRuns}
+                  onClick={handleLoadEarlierRuns}
+                  data-testid='conversation-load-earlier-runs'
+                >
+                  Load earlier runs
                 </Button>
               </Box>
             )}

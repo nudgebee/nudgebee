@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"log/slog"
 	"nudgebee/services/common"
+	"nudgebee/services/config"
 	"nudgebee/services/integrations/core"
+	"nudgebee/services/internal/database"
+	"nudgebee/services/secretrotation"
 	"nudgebee/services/security"
 
 	"github.com/gin-gonic/gin"
@@ -88,6 +91,45 @@ func handleIntegrationApis(r *gin.Engine, tracer *trace.Tracer, meter *metric.Me
 		if err != nil {
 			logger.Error("integration: confluence token backfill failed", "error", err)
 			c.JSON(500, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(200, result)
+	})
+
+	// Internal: operator-triggered re-encryption of every stored secret under the
+	// current NUDGEBEE_ENCRYPTION_KEY, for a key rotation (see package
+	// secretrotation). Body {"census_only": true} counts and writes nothing.
+	// Idempotent and resumable: rerun until previous_only is zero. Cross-tenant;
+	// X-ACTION-TOKEN is enforced by the global middleware.
+	groupV2.POST("/encryption/reencrypt", func(c *gin.Context) {
+		// The global token check passes every request when the token is unset;
+		// a cross-tenant bulk write must not run on such an install.
+		if config.Config.ServiceApiServerToken == "" {
+			c.JSON(403, gin.H{"error": "ACTION_API_SERVER_TOKEN is not set; refusing to run"})
+			return
+		}
+		var body struct {
+			CensusOnly  bool   `json:"census_only"`
+			ExpectKeyFp string `json:"expect_key_fp"`
+		}
+		if c.Request.ContentLength != 0 {
+			if err := c.ShouldBindJSON(&body); err != nil {
+				c.JSON(400, common.ErrorActionBadRequest("invalid body: "+err.Error()))
+				return
+			}
+		}
+		dbms, err := database.GetDatabaseManager(database.Metastore)
+		if err != nil {
+			c.JSON(500, gin.H{"error": err.Error()})
+			return
+		}
+		opts := secretrotation.DefaultOptions()
+		opts.CensusOnly = body.CensusOnly
+		opts.ExpectKeyFp = body.ExpectKeyFp
+		result, err := secretrotation.Run(c.Request.Context(), dbms.Db, logger, opts)
+		if err != nil {
+			logger.Error("integration: secret re-encryption failed", "error", err)
+			c.JSON(500, gin.H{"error": err.Error(), "partial": result})
 			return
 		}
 		c.JSON(200, result)

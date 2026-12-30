@@ -120,3 +120,23 @@ func TestGoogleAIGatewayCacheRoundTrip(t *testing.T) {
 	}
 	t.Logf("gateway round-trip cache HIT: %d cached tokens", cachedTokens)
 }
+
+func TestGeminiClientConfigPinsV1beta(t *testing.T) {
+	for _, baseURL := range []string{"", "http://ai-gateway.nudgebee.svc.cluster.local:8080/genai"} {
+		cfg := geminiClientConfig(Options{APIKey: "k", BaseURL: baseURL})
+		if cfg.HTTPOptions.APIVersion != "v1beta" {
+			t.Fatalf("baseURL=%q: APIVersion = %q, want v1beta", baseURL, cfg.HTTPOptions.APIVersion)
+		}
+		if cfg.HTTPOptions.BaseURL != baseURL {
+			t.Fatalf("BaseURL = %q, want %q", cfg.HTTPOptions.BaseURL, baseURL)
+		}
+	}
+
+	gai, err := New(context.Background(), WithAPIKey("k"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if got := gai.client.ClientConfig().HTTPOptions.APIVersion; got != "v1beta" {
+		t.Fatalf("built client APIVersion = %q, want v1beta", got)
+	}
+}

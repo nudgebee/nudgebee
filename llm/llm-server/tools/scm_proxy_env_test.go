@@ -1,16 +1,34 @@
 package tools
 
 import (
+	"encoding/json"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 	"nudgebee/llm/tools/core"
 	"nudgebee/llm/workspace"
 )
+
+// TestMain turns the SCM proxy off for this package's tests: with it on (the
+// default), every shell and remediation call looks up the account's
+// GitHub/GitLab integrations in the database, which unit tests do not have.
+// The SCM proxy tests turn it on themselves.
+// TestMain runs the package with SCM workspace off and with cross-account access
+// on, as a tenant with no flag row has it; tests of the turned-off path stub it
+// themselves.
+func TestMain(m *testing.M) {
+	config.Config.LlmServerWorkspaceScmEnabled = false
+	restore := common.StubCrossAccountReader(func(string) (bool, error) { return true, nil })
+	code := m.Run()
+	restore()
+	os.Exit(code)
+}
 
 func TestScmProxyEnvGrantsWritesOnlyToApprovedWrites(t *testing.T) {
 	gh := &core.ToolConfig{Name: "acme-github"}
@@ -99,4 +117,50 @@ func TestScmProxiedOnlyForGithubComAndGitlabCom(t *testing.T) {
 
 	config.Config.LlmServerWorkspaceScmEnabled = false
 	assert.False(t, scmProxied(cfg(""), ToolExecuteGithubCliCommand), "flag off: nothing goes through the proxy")
+
+	config.Config.LlmServerWorkspaceScmEnabled = true
+	prevRuntime := config.Config.LlmServerWorkspaceRuntime
+	t.Cleanup(func() { config.Config.LlmServerWorkspaceRuntime = prevRuntime })
+	config.Config.LlmServerWorkspaceRuntime = "docker"
+	assert.False(t, scmProxied(cfg(""), ToolExecuteGithubCliCommand), "Docker workspaces have no proxy CA: the token is passed as before")
+	assert.False(t, scmProxied(cfg(""), ToolExecuteGitlabCliCommand), "Docker workspaces have no proxy CA: the token is passed as before")
+}
+
+// beeContext is a bee's run in tenant t on account with the given
+// SecurityContext wire fields.
+func beeContext(t *testing.T, account string, fields map[string]any) *security.RequestContext {
+	t.Helper()
+	fields["TenantId"], fields["UserId"], fields["AccountIds"] = "t", "bee", []string{account}
+	raw, err := json.Marshal(fields)
+	require.NoError(t, err)
+	var sc security.SecurityContext
+	require.NoError(t, json.Unmarshal(raw, &sc))
+	return security.WithGrantScopedRun(security.NewRequestContext(t.Context(), &sc, nil, nil, nil))
+}
+
+// A bee's command is bound to the GitHub entry it holds a grant for, never to
+// one it may not use; a person with two entries and no pick gets none, as before.
+func TestBeeCommandIsBoundOnlyToAGitHubEntryItMayUse(t *testing.T) {
+	const account = "scm-bee-entries"
+	schema := GithubCliTool{}.ConfigSchema(nil)
+	cacheShellTargets(t, account, ToolExecuteGithubCliCommand, []core.ToolConfig{
+		{Id: "entry-g1", Name: "gh-one", Schema: schema},
+		{Id: "entry-g2", Name: "gh-two", Schema: schema},
+	})
+	entryOnG2 := map[string]any{"ScopedIntegrationPermissions": map[string]any{"entry-g2": map[string]bool{"integrations.github:Read": true}}}
+
+	bee := beeContext(t, account, entryOnG2)
+	got, err := resolveScmToolConfig(core.NbToolContext{Ctx: bee, AccountId: account}, account, ToolExecuteGithubCliCommand)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "entry-g2", got.Id)
+
+	got, err = resolveScmToolConfig(core.NbToolContext{Ctx: beeContext(t, account, map[string]any{})}, account, ToolExecuteGithubCliCommand)
+	require.NoError(t, err)
+	assert.Nil(t, got, "a bee without a github grant is bound to nothing")
+
+	person := security.NewRequestContext(t.Context(), bee.GetSecurityContext(), nil, nil, nil)
+	got, err = resolveScmToolConfig(core.NbToolContext{Ctx: person}, account, ToolExecuteGithubCliCommand)
+	require.NoError(t, err)
+	assert.Nil(t, got, "two entries and no pick stay ambiguous for a person")
 }

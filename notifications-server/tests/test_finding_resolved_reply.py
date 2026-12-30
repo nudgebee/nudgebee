@@ -65,6 +65,12 @@ class _Result:
 
 
 class _Session:
+    new = dirty = deleted = ()
+    info = {}
+
+    def in_transaction(self):
+        return False
+
     def __init__(self, rows, commits):
         self._rows = rows
         self._commits = commits

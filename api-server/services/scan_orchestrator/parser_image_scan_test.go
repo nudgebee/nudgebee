@@ -69,10 +69,11 @@ func TestParseImageScan_ProducesRowPerVulnerability(t *testing.T) {
 		fixedVersion     string
 		installedVersion string
 		pkgID            string
+		class, typ       string
 	}{
-		"registry.dev.example.com/foo:v1-openssl@3.1.4-r0-CVE-2024-9999":      {sev: "High", fixedVersion: "3.1.4-r1", installedVersion: "3.1.4-r0", pkgID: "openssl@3.1.4-r0"},
-		"registry.dev.example.com/foo:v1-musl@1.2.4-r2-CVE-2024-7777":         {sev: "Medium", pkgID: "musl@1.2.4-r2"},
-		"registry.dev.example.com/foo:v1-log4j-core-2.17.0.jar-CVE-2024-0001": {sev: "Critical", pkgID: "log4j-core-2.17.0.jar"},
+		"registry.dev.example.com/foo:v1-openssl@3.1.4-r0-CVE-2024-9999":      {sev: "High", fixedVersion: "3.1.4-r1", installedVersion: "3.1.4-r0", pkgID: "openssl@3.1.4-r0", class: "os-pkgs", typ: "alpine"},
+		"registry.dev.example.com/foo:v1-musl@1.2.4-r2-CVE-2024-7777":         {sev: "Medium", pkgID: "musl@1.2.4-r2", class: "os-pkgs", typ: "alpine"},
+		"registry.dev.example.com/foo:v1-log4j-core-2.17.0.jar-CVE-2024-0001": {sev: "Critical", pkgID: "log4j-core-2.17.0.jar", class: "lang-pkgs", typ: "jar"},
 	}
 
 	for _, r := range recs {
@@ -105,6 +106,8 @@ func TestParseImageScan_ProducesRowPerVulnerability(t *testing.T) {
 			"FixedVersion":     want.fixedVersion,
 			"InstalledVersion": want.installedVersion,
 			"PkgID":            want.pkgID,
+			"Class":            want.class,
+			"Type":             want.typ,
 		}
 		if !reflect.DeepEqual(wantBody, body) {
 			t.Errorf("[%s] body = %v; want %v", r.AccountObjectID, body, wantBody)
@@ -257,5 +260,96 @@ func TestParseImageScan_StripsPreamble(t *testing.T) {
 	}
 	if len(recs) != 3 {
 		t.Errorf("expected 3, got %d", len(recs))
+	}
+}
+
+// Trivy `rootfs` output for Java archives (trimmed from a real scan): no PkgID
+// (absent, or an empty string),
+// the same CVE in two different libraries, and the same library at two paths.
+const imageScanJarFixture = `{
+  "ArtifactName": "/",
+  "Results": [
+    {"Target": "Java", "Class": "lang-pkgs", "Type": "jar", "Vulnerabilities": [
+      {"VulnerabilityID": "CVE-2021-44228", "PkgName": "org.apache.logging.log4j:log4j-core", "PkgPath": "opt/app/log4j-core-2.14.1.jar", "InstalledVersion": "2.14.1", "FixedVersion": "2.15.0", "Severity": "CRITICAL"},
+      {"VulnerabilityID": "CVE-2021-44228", "PkgName": "org.apache.logging.log4j:log4j-core", "PkgPath": "opt/other/log4j-core-2.14.1.jar", "InstalledVersion": "2.14.1", "FixedVersion": "2.15.0", "Severity": "CRITICAL"},
+      {"VulnerabilityID": "CVE-2024-0002", "PkgName": "io.netty:netty-codec", "PkgPath": "opt/app/netty-codec-4.1.0.jar", "InstalledVersion": "4.1.0", "FixedVersion": "4.1.1", "Severity": "HIGH"},
+      {"VulnerabilityID": "CVE-2024-0002", "PkgID": "", "PkgName": "io.netty:netty-handler", "PkgPath": "opt/app/netty-handler-4.1.0.jar", "InstalledVersion": "4.1.0", "FixedVersion": "4.1.1", "Severity": "HIGH"}
+    ]}
+  ]
+}`
+
+// JAR findings carry no PkgID, so they are keyed by name@version: two libraries
+// with the same CVE stay two rows, and the same library at two paths is one.
+func TestParseImageScan_JarFindingsKeyedByNameAndVersion(t *testing.T) {
+	recs, err := ParseImageScan(imageScanJarFixture, ScanAccount{AccountID: "acc-1", TenantID: "tenant-1", TargetImage: "example.com/app:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range recs {
+		var body map[string]any
+		if err := json.Unmarshal([]byte(r.Recommendation), &body); err != nil {
+			t.Fatal(err)
+		}
+		got[r.AccountObjectID], _ = body["PkgID"].(string)
+	}
+	want := map[string]string{
+		"example.com/app:1-org.apache.logging.log4j:log4j-core@2.14.1-CVE-2021-44228": "org.apache.logging.log4j:log4j-core@2.14.1",
+		"example.com/app:1-io.netty:netty-codec@4.1.0-CVE-2024-0002":                  "io.netty:netty-codec@4.1.0",
+		"example.com/app:1-io.netty:netty-handler@4.1.0-CVE-2024-0002":                "io.netty:netty-handler@4.1.0",
+	}
+	for id, pkg := range want {
+		if got[id] != pkg {
+			t.Errorf("row %s: PkgID = %q; want %q (rows: %v)", id, got[id], pkg, got)
+		}
+	}
+	if len(dedupeByConflictKey(recs)) != len(want) {
+		t.Errorf("distinct rows = %d; want %d (rows: %v)", len(dedupeByConflictKey(recs)), len(want), got)
+	}
+}
+
+// Trivy `rootfs /` output trimmed from the llm-server image: the same Go module
+// and CVE in the service binary and in the bundled gh CLI, a Python package
+// found by its site-packages entry, and an OS package.
+const imageScanPathsFixture = `{
+  "ArtifactName": "/",
+  "Results": [
+    {"Target": "/ (debian 12.5)", "Class": "os-pkgs", "Type": "debian", "Vulnerabilities": [
+      {"VulnerabilityID": "CVE-2024-0100", "PkgID": "openssl@3.0.11-1", "PkgName": "openssl", "Severity": "HIGH"}
+    ]},
+    {"Target": "app/server", "Class": "lang-pkgs", "Type": "gobinary", "Vulnerabilities": [
+      {"VulnerabilityID": "CVE-2025-0200", "PkgID": "golang.org/x/net@v0.60.0", "PkgName": "golang.org/x/net", "Severity": "HIGH"}
+    ]},
+    {"Target": "usr/bin/gh", "Class": "lang-pkgs", "Type": "gobinary", "Vulnerabilities": [
+      {"VulnerabilityID": "CVE-2025-0200", "PkgID": "golang.org/x/net@v0.60.0", "PkgName": "golang.org/x/net", "Severity": "HIGH"}
+    ]},
+    {"Target": "Python", "Class": "lang-pkgs", "Type": "python-pkg", "Vulnerabilities": [
+      {"VulnerabilityID": "CVE-2025-0300", "PkgID": "requests@2.31.0", "PkgName": "requests", "PkgPath": "app/.venv/lib/python3.12/site-packages/requests-2.31.0.dist-info/METADATA", "Severity": "MEDIUM"}
+    ]}
+  ]
+}`
+
+// Every language-package finding says which file it came from, and the same
+// package and CVE in two binaries stays one row that lists both.
+func TestParseImageScan_RecordsWherePackageWasFound(t *testing.T) {
+	recs, err := ParseImageScan(imageScanPathsFixture, ScanAccount{AccountID: "acc-1", TenantID: "tenant-1", TargetImage: "example.com/llm:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]any{}
+	for _, r := range recs {
+		var body map[string]any
+		if err := json.Unmarshal([]byte(r.Recommendation), &body); err != nil {
+			t.Fatal(err)
+		}
+		got[r.AccountObjectID] = body["Paths"]
+	}
+	want := map[string]any{
+		"example.com/llm:1-openssl@3.0.11-1-CVE-2024-0100":         nil,
+		"example.com/llm:1-golang.org/x/net@v0.60.0-CVE-2025-0200": []any{"/app/server", "/usr/bin/gh"},
+		"example.com/llm:1-requests@2.31.0-CVE-2025-0300":          []any{"/app/.venv/lib/python3.12/site-packages/requests-2.31.0.dist-info/METADATA"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Paths by row = %v; want %v", got, want)
 	}
 }

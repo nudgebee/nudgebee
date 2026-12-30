@@ -42,6 +42,10 @@ const (
 	// RuleTypePriorityPin is an ABSOLUTE human correction: it pins computed_priority for matched
 	// events, overriding the LLM verdict and suppressing additive scoring rules. Authoritative.
 	RuleTypePriorityPin = "priority_pin"
+	// RuleTypeMaintenanceWindow sets an alert that matches and fires inside one of
+	// the rule's weekly windows to P3 ("expected"); the rule carries a schedule
+	// (#44131). Ranks above the KB policy, below a per-event human correction.
+	RuleTypeMaintenanceWindow = "maintenance_window"
 )
 
 // Rule action constants
@@ -52,6 +56,10 @@ const (
 	ActionAutoClassifyDuplicate = "auto_classify_duplicate"
 	ActionAutoClassifyFP        = "auto_classify_fp"
 	ActionPinPriority           = "pin_priority"
+	// ActionPauseNotifications is the only action of a maintenance_window rule: a
+	// matching alert that fires inside the window sends no notifications. The
+	// server sets it; whatever a client sends is ignored.
+	ActionPauseNotifications = "pause_notifications"
 )
 
 // Priority direction constants
@@ -147,6 +155,9 @@ type TriageRule struct {
 	MatchCount                 int        `json:"match_count" db:"match_count"`
 	LastMatchedAt              *time.Time `json:"last_matched_at,omitempty" db:"last_matched_at"`
 	ApplyToExisting            bool       `json:"apply_to_existing" db:"apply_to_existing"`
+	// Schedule is a maintenance_window rule's weekly schedule (MaintenanceSchedule);
+	// NULL on every other type (DB CHECK).
+	Schedule *RawJSON `json:"schedule,omitempty" db:"schedule"`
 	// Computed fields (not stored in DB, calculated at query time)
 	IsSystemRule bool `json:"is_system_rule" db:"-"`
 	IsOverridden bool `json:"is_overridden" db:"-"`
@@ -318,6 +329,9 @@ type TriageRuleResult struct {
 	Suppression        *SuppressionResult  `json:"suppression,omitempty"`
 	ScoreAdjustment    *ScoreAdjustment    `json:"score_adjustment,omitempty"`
 	AutoClassification *AutoClassification `json:"auto_classification,omitempty"`
+	// Maintenance is the first maintenance_window rule (by priority) whose
+	// criteria and schedule cover the alert, evaluated on the consumer path only.
+	Maintenance *MaintenanceMatch `json:"maintenance,omitempty"`
 }
 
 // SuppressionResult holds suppression rule result
@@ -333,6 +347,11 @@ type SuppressionResult struct {
 type ScoreAdjustment struct {
 	Adjustment int    `json:"adjustment"`
 	Reason     string `json:"reason"`
+	// SystemAdjustment is the part of Adjustment that came from global system rules (the
+	// seeded Service Tier rules). AI-scored alerts skip it when calibration is on (#44723).
+	SystemAdjustment int `json:"system_adjustment,omitempty"`
+	// RuleIDs are all matched scoring rules, in evaluation order.
+	RuleIDs []string `json:"rule_ids,omitempty"`
 }
 
 // AutoClassification holds auto-classification rule result
@@ -391,6 +410,8 @@ type CreateTriageRuleRequest struct {
 	Name             *string `json:"name,omitempty"`
 	Description      *string `json:"description,omitempty"`
 	ApplyToExisting  bool    `json:"apply_to_existing"`
+	// Schedule (JSON text) is required for, and only allowed on, maintenance_window rules.
+	Schedule *string `json:"schedule,omitempty"`
 }
 
 // CreateTriageRuleResponse is the response after creating a rule
@@ -413,6 +434,9 @@ type RulePreviewRequest struct {
 	MatchPriority    *string `json:"match_priority,omitempty"`
 	MatchFindingType *string `json:"match_finding_type,omitempty"`
 	Action           string  `json:"action"`
+	// Schedule (JSON text) filters a maintenance_window preview to the events that
+	// fired inside a window.
+	Schedule *string `json:"schedule,omitempty"`
 }
 
 // RulePreviewResponse shows how many existing events would be affected by the rule
@@ -476,6 +500,9 @@ type UpdateTriageRuleRequest struct {
 	// hard_delete=false) disabled. Nil leaves the current enabled state untouched,
 	// so the rule-edit form can keep omitting it (#40111).
 	Enabled *bool `json:"enabled,omitempty"`
+	// Schedule (JSON text) replaces a maintenance_window rule's schedule. Nil keeps
+	// the stored one, so the Enable action, which resends the rule, keeps it.
+	Schedule *string `json:"schedule,omitempty"`
 }
 
 // UpdateTriageRuleResponse is the response after updating a rule

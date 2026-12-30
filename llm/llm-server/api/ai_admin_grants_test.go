@@ -144,6 +144,11 @@ func runGrantActionCases(t *testing.T, r *gin.Engine, path, action string, reque
 // ai_budget:Write. Account-scoped grants and other modules' grants do not reach
 // the tenant-level screens.
 func TestBudgetGrants(t *testing.T) {
+	// Every caller is on the budget editor list, so only the grants decide.
+	prevList, prevLookup := config.Config.BudgetEditors, budgetUserEmail
+	t.Cleanup(func() { config.Config.BudgetEditors, budgetUserEmail = prevList, prevLookup })
+	config.Config.BudgetEditors = "ops@nudgebee.com"
+	budgetUserEmail = func(string) (string, error) { return "ops@nudgebee.com", nil }
 	r := grantsServer(t, func(r *gin.Engine) {
 		handleBudgetStatusApi(r, tracenoop.NewTracerProvider().Tracer("test"), metricnoop.NewMeterProvider().Meter("test"))
 	})

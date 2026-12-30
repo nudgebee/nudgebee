@@ -13,9 +13,28 @@ import (
 
 func init() {
 	core.RegisterIntegration(Chronosphere{})
+	// The base URL is the tenant root, scheme://host: metrics are under
+	// /data/metrics on it and traces under /api/v1/data/traces.
+	core.RegisterForagerAuthType(IntegrationChronosphere, core.ForagerAuthEntry{
+		BaseURL:     chronosphereForagerBaseURL,
+		BaseURLKeys: []string{"chronosphere_url"},
+		AuthTypes:   map[string]core.ForagerAuth{"": {Type: "bearer", TokenKey: "chronosphere_token"}},
+		// What the direct-mode validation checks, so the same token passes.
+		Probe: &core.ForagerProbe{Path: "/data/metrics/api/v1/label/__name__/values"},
+	})
 }
 
 const IntegrationChronosphere = "chronosphere"
+
+// chronosphereForagerBaseURL is the proxy agent's datasource base URL: the
+// tenant root the metric and trace requests are built under.
+func chronosphereForagerBaseURL(values map[string]string) (string, error) {
+	base := NormalizeChronosphereURL(values["chronosphere_url"])
+	if base == "" {
+		return "", fmt.Errorf("chronosphere_url is required")
+	}
+	return base, nil
+}
 
 type Chronosphere struct {
 }
@@ -75,6 +94,7 @@ func (m Chronosphere) ConfigSchema() core.IntegrationSchema {
 				AutoGenerateFunc: "",
 				Priority:         14,
 			},
+			ConnectionModeKey: connectionModeProperty("Chronosphere"),
 		},
 	}
 }
@@ -90,7 +110,7 @@ func (m Chronosphere) ValidateConfig(sc *security.SecurityContext, config []core
 		}
 	}
 
-	chronosphereURL = normalizeChronosphereURL(chronosphereURL)
+	chronosphereURL = NormalizeChronosphereURL(chronosphereURL)
 	chronosphereToken = strings.TrimSpace(chronosphereToken)
 
 	var errs []error
@@ -104,6 +124,11 @@ func (m Chronosphere) ValidateConfig(sc *security.SecurityContext, config []core
 	}
 	if len(errs) > 0 {
 		return errs
+	}
+	if IsViaForager(config) {
+		// Through the proxy agent the save path's agent-side test probes
+		// Chronosphere; this process must not dial it.
+		return nil
 	}
 
 	resp, err := common.HttpGet(
@@ -134,10 +159,10 @@ func (m Chronosphere) ValidateConfig(sc *security.SecurityContext, config []core
 	}
 }
 
-// normalizeChronosphereURL trims whitespace and strips any path/query/fragment
+// NormalizeChronosphereURL trims whitespace and strips any path/query/fragment
 // so users can paste the URL they have open in the browser (e.g.
 // https://<tenant>.chronosphere.io/explorer/...).
-func normalizeChronosphereURL(raw string) string {
+func NormalizeChronosphereURL(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""

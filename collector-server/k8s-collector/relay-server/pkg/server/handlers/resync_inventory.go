@@ -47,7 +47,7 @@ func NewResyncInventoryHandler(
 
 		// These routes take the account from the body. Anything that reaches them
 		// with a user's tenant attached must own that account (#43931).
-		if !requireTenantOwnsAccount(c, store, logger, req.AccountID, db.AgentTypeProxy) {
+		if !requireCallerScope(c, store, logger, cfg, req.AccountID, db.AgentTypeProxy) {
 			return
 		}
 

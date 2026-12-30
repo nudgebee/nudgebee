@@ -3,8 +3,10 @@ package triage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -134,6 +136,13 @@ func titleCaseSource(s string) string {
 
 // CheckTriageRules evaluates all matching rules for an event and returns the result
 func CheckTriageRules(ctx context.Context, db *sqlx.DB, event *models.Event, occurrenceNumber int) (*TriageRuleResult, error) {
+	return checkTriageRules(ctx, db, event, occurrenceNumber, true)
+}
+
+// checkTriageRules is CheckTriageRules. decideMaintenance evaluates
+// maintenance_window rules, which only the consumer path does: a re-score reads
+// the stored decision instead, and must not record a match it did not apply.
+func checkTriageRules(ctx context.Context, db *sqlx.DB, event *models.Event, occurrenceNumber int, decideMaintenance bool) (*TriageRuleResult, error) {
 	if event.CloudAccountId == nil || event.Tenant == nil {
 		return nil, nil
 	}
@@ -158,8 +167,10 @@ func CheckTriageRules(ctx context.Context, db *sqlx.DB, event *models.Event, occ
 	var suppressionResult *SuppressionResult
 	var scoreAdjustment *ScoreAdjustment
 	var autoClassification *AutoClassification
+	var maintenance *MaintenanceMatch
 	var suppressionRuleID, scoringRuleID, classificationRuleID string
 	var matches []pendingMatch
+	fireTime := maintenanceFireTime(event, time.Now())
 
 	for _, rule := range rules {
 		if !MatchesRuleWithOccurrence(event, &rule, occurrenceNumber) {
@@ -193,6 +204,10 @@ func CheckTriageRules(ctx context.Context, db *sqlx.DB, event *models.Event, occ
 			} else {
 				scoreAdjustment.Adjustment += adj.Adjustment
 			}
+			scoreAdjustment.RuleIDs = append(scoreAdjustment.RuleIDs, rule.ID)
+			if rule.IsSystemRule {
+				scoreAdjustment.SystemAdjustment += adj.Adjustment
+			}
 			// Send rule ID to batch channel
 			select {
 			case matchCountChan <- rule.ID:
@@ -223,6 +238,28 @@ func CheckTriageRules(ctx context.Context, db *sqlx.DB, event *models.Event, occ
 					"classification", autoClassification.Classification,
 				)
 			}
+		case RuleTypeMaintenanceWindow:
+			// The schedule is checked here, for this type only, so the generic matcher
+			// and its other callers (resolvePriorityPin, mutes) are untouched.
+			if maintenance != nil || !decideMaintenance {
+				continue
+			}
+			m := matchMaintenanceRule(&rule, fireTime)
+			if m == nil {
+				continue
+			}
+			maintenance = m
+			select {
+			case matchCountChan <- rule.ID:
+			default:
+				slog.WarnContext(ctx, "matchCountChan is full, dropping match count update", "rule_id", rule.ID)
+			}
+			matches = append(matches, pendingMatch{rule.ID, rule.RuleType, rule.Action})
+			slog.InfoContext(ctx, "Maintenance window rule matched",
+				"event_id", event.Id,
+				"rule_id", rule.ID,
+				"window", m.Window,
+			)
 		}
 	}
 
@@ -235,7 +272,7 @@ func CheckTriageRules(ctx context.Context, db *sqlx.DB, event *models.Event, occ
 	}
 
 	// Return nil if no rules matched
-	if suppressionResult == nil && scoreAdjustment == nil && autoClassification == nil {
+	if suppressionResult == nil && scoreAdjustment == nil && autoClassification == nil && maintenance == nil {
 		return nil, nil
 	}
 
@@ -244,6 +281,7 @@ func CheckTriageRules(ctx context.Context, db *sqlx.DB, event *models.Event, occ
 		Suppression:        suppressionResult,
 		ScoreAdjustment:    scoreAdjustment,
 		AutoClassification: autoClassification,
+		Maintenance:        maintenance,
 	}
 
 	// Set the primary action and rule ID based on priority
@@ -263,6 +301,11 @@ func CheckTriageRules(ctx context.Context, db *sqlx.DB, event *models.Event, occ
 		result.Action = ActionAdjustScore
 		result.RuleType = RuleTypeScoring
 		result.RuleID = scoringRuleID
+	} else if maintenance != nil {
+		// No action of its own in ApplyTriageRuleActions; the score applies it.
+		result.Action = ActionPauseNotifications
+		result.RuleType = RuleTypeMaintenanceWindow
+		result.RuleID = maintenance.RuleID
 	}
 
 	return result, nil
@@ -356,7 +399,7 @@ func LoadMatchingRules(ctx context.Context, db *sqlx.DB, tenantID, accountID str
 			name, description, reason,
 			created_by, updated_by, created_at, updated_at,
 			match_count, last_matched_at,
-			apply_to_existing
+			apply_to_existing, schedule
 		FROM event_triage_rules
 		WHERE enabled = TRUE
 		  AND (tenant_id IS NULL OR tenant_id = $1)
@@ -1140,6 +1183,74 @@ func validateNameField(value *string) error {
 	return nil
 }
 
+// validateRuleSchedule checks a rule's schedule against its type (AC7) and returns
+// the schedule to store. A maintenance_window rule needs a valid schedule (when
+// required; an update may omit it to keep the stored one) and cannot be applied
+// to existing events; any other type cannot carry one.
+func validateRuleSchedule(ruleType string, schedule *string, applyToExisting, required bool) (*RawJSON, error) {
+	given := schedule != nil && strings.TrimSpace(*schedule) != "" && strings.TrimSpace(*schedule) != "null"
+	if ruleType != RuleTypeMaintenanceWindow {
+		if given {
+			return nil, &ValidationError{Message: "schedule is only allowed on maintenance window rules"}
+		}
+		return nil, nil
+	}
+	if applyToExisting {
+		return nil, &ValidationError{Message: errMaintenanceApplyToExisting.Error()}
+	}
+	if !given {
+		if required {
+			return nil, &ValidationError{Message: "a maintenance window rule needs a schedule"}
+		}
+		return nil, nil
+	}
+	normalized, err := normalizeMaintenanceSchedule(*schedule)
+	if err != nil {
+		return nil, err
+	}
+	return &normalized, nil
+}
+
+// checkOneTimeWindowNotOver refuses a one-time window that has already ended: it
+// would never match, so the person saving it should see why. Only a schedule
+// being created or changed is checked; resending a stored, expired one (the
+// rules list does on Enable) is allowed.
+func checkOneTimeWindowNotOver(schedule *RawJSON) error {
+	if schedule == nil {
+		return nil
+	}
+	if cs, err := parseMaintenanceSchedule(*schedule); err == nil && cs.once && !cs.onceEnd.After(maintenanceNow()) {
+		return &ValidationError{Message: "one-time window: the end is already in the past"}
+	}
+	return nil
+}
+
+// maintenanceNow is time.Now, replaceable in tests.
+var maintenanceNow = time.Now
+
+// errMaintenanceApplyToExisting: a maintenance window is judged at an alert's
+// fire time, on the consumer path; it is never applied to alerts already triaged.
+var errMaintenanceApplyToExisting = errors.New("maintenance window rules apply to new alerts only; apply to existing events is not supported")
+
+// errMaintenanceNeedsCriteria: a maintenance window with no match criteria would
+// set every alert of the account to P3 during the window.
+var errMaintenanceNeedsCriteria = &ValidationError{Message: "a maintenance window rule needs at least one match criterion"}
+
+// hasMatchCriterion reports whether any match field is set. A labels value of
+// "{}" matches everything, so it does not count.
+func hasMatchCriterion(fields ...*string) bool {
+	for _, f := range fields {
+		if f == nil {
+			continue
+		}
+		v := strings.TrimSpace(*f)
+		if v != "" && v != "{}" && v != "null" {
+			return true
+		}
+	}
+	return false
+}
+
 // CreateTriageRule creates a new triage rule
 func CreateTriageRule(ctx context.Context, db *sqlx.DB, req CreateTriageRuleRequest, cloudAccountID, tenantID, userID string) (*TriageRule, error) {
 	if err := validateNameField(req.Name); err != nil {
@@ -1160,6 +1271,20 @@ func CreateTriageRule(ctx context.Context, db *sqlx.DB, req CreateTriageRuleRequ
 	}
 	if err := validateMatchPriority(req.MatchPriority); err != nil {
 		return nil, err
+	}
+	schedule, err := validateRuleSchedule(req.RuleType, req.Schedule, req.ApplyToExisting, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkOneTimeWindowNotOver(schedule); err != nil {
+		return nil, err
+	}
+	if req.RuleType == RuleTypeMaintenanceWindow {
+		if !hasMatchCriterion(req.MatchSource, req.MatchAlertname, req.MatchNamespace, req.MatchService,
+			req.MatchFingerprint, req.MatchLabels, req.MatchPriority, req.MatchFindingType) {
+			return nil, errMaintenanceNeedsCriteria
+		}
+		req.Action = ActionPauseNotifications
 	}
 
 	// A priority_pin rule is meaningless without a valid pinned priority — reject early rather
@@ -1200,6 +1325,7 @@ func CreateTriageRule(ctx context.Context, db *sqlx.DB, req CreateTriageRuleRequ
 		Name:             req.Name,
 		Description:      req.Description,
 		ApplyToExisting:  req.ApplyToExisting,
+		Schedule:         schedule,
 		CreatedBy:        &userID,
 		CreatedAt:        time.Now().UTC(),
 		UpdatedAt:        time.Now().UTC(),
@@ -1261,7 +1387,7 @@ func GetTriageRules(ctx context.Context, db *sqlx.DB, req GetTriageRulesRequest,
 				name, description, reason,
 				created_by, updated_by, created_at, updated_at,
 				match_count, last_matched_at,
-				apply_to_existing
+				apply_to_existing, schedule
 			FROM event_triage_rules
 			WHERE (tenant_id IS NULL OR tenant_id = $1)`
 
@@ -1424,6 +1550,12 @@ func PreviewTriageRule(ctx context.Context, db *sqlx.DB, req RulePreviewRequest,
 		args = append(args, *req.MatchLabels)
 	}
 
+	// A maintenance window's schedule cannot be expressed in SQL here: read the
+	// candidates and keep those that fired inside a window. It changes no status.
+	if req.RuleType == RuleTypeMaintenanceWindow {
+		return previewMaintenanceRule(ctx, db, req, sampleQuery+conditions, args)
+	}
+
 	// Count matching events
 	var count int
 	err := db.GetContext(ctx, &count, query+conditions, args...)
@@ -1448,8 +1580,11 @@ func PreviewTriageRule(ctx context.Context, db *sqlx.DB, req RulePreviewRequest,
 		newStatus = NBStatusDropped
 	} else if req.RuleType == RuleTypeClassification {
 		newStatus = NBStatusResolved
-	} else {
+	} else if req.RuleType == RuleTypeSuppression {
 		newStatus = NBStatusSuppressed
+	} else {
+		// An unknown type changes nothing; it must never read as a suppression.
+		newStatus = NBStatusNoChange
 	}
 
 	return &RulePreviewResponse{
@@ -1459,8 +1594,43 @@ func PreviewTriageRule(ctx context.Context, db *sqlx.DB, req RulePreviewRequest,
 	}, nil
 }
 
+// previewMaintenanceRule counts the candidate events (query: the preview's sample
+// query with its match conditions) whose starts_at is inside the schedule.
+func previewMaintenanceRule(ctx context.Context, db *sqlx.DB, req RulePreviewRequest, query string, args []interface{}) (*RulePreviewResponse, error) {
+	raw := ""
+	if req.Schedule != nil {
+		raw = *req.Schedule
+	}
+	cs, err := parseMaintenanceSchedule([]byte(raw))
+	if err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		RulePreviewSampleEvent
+		StartsAt *time.Time `db:"starts_at"`
+	}
+	query = strings.Replace(query, "COALESCE(subject_owner, '') as service", "COALESCE(subject_owner, '') as service, starts_at", 1)
+	if err := db.SelectContext(ctx, &rows, query+fmt.Sprintf(" ORDER BY starts_at DESC LIMIT %d", maintenancePreviewCandidateLimit), args...); err != nil {
+		return nil, fmt.Errorf("failed to read matching events: %w", err)
+	}
+	resp := &RulePreviewResponse{SampleEvents: []RulePreviewSampleEvent{}, NewStatus: NBStatusNoChange}
+	for _, r := range rows {
+		if r.StartsAt == nil || !cs.inWindow(*r.StartsAt) {
+			continue
+		}
+		resp.MatchingEventsCount++
+		if len(resp.SampleEvents) < 5 {
+			resp.SampleEvents = append(resp.SampleEvents, r.RulePreviewSampleEvent)
+		}
+	}
+	return resp, nil
+}
+
 // ApplyRuleToExistingEvents applies a rule to existing matching events directly
 func ApplyRuleToExistingEvents(ctx context.Context, db *sqlx.DB, rule *TriageRule, cloudAccountID, userID string) (int, error) {
+	if rule.RuleType == RuleTypeMaintenanceWindow {
+		return 0, errMaintenanceApplyToExisting
+	}
 	// For scoring rules, adjust scores instead of changing status
 	if rule.RuleType == RuleTypeScoring {
 		return applyScoreAdjustmentToExistingEvents(ctx, db, rule, cloudAccountID)
@@ -1469,6 +1639,12 @@ func ApplyRuleToExistingEvents(ctx context.Context, db *sqlx.DB, rule *TriageRul
 	// For priority_pin rules, set computed_priority/score absolutely (not nb_status).
 	if rule.RuleType == RuleTypePriorityPin {
 		return applyPriorityPinToExistingEvents(ctx, db, rule, cloudAccountID)
+	}
+
+	// Only suppression and classification change nb_status; any other type must
+	// never fall through to SUPPRESSED.
+	if rule.RuleType != RuleTypeSuppression && rule.RuleType != RuleTypeClassification {
+		return 0, fmt.Errorf("apply to existing events is not supported for rule type %q", rule.RuleType)
 	}
 
 	// Determine target status
@@ -1646,7 +1822,8 @@ func applyScoreAdjustmentToExistingEvents(ctx context.Context, db *sqlx.DB, rule
 				  AND ec.classified_by <> $%d
 			)`, argIndex)
 	args = append(args, systemUserID)
-	// An additive rule must not move an event whose level the KB policy set (#44040).
+	// An additive rule must not move an event whose level the KB policy set (#44040),
+	// nor one a maintenance window set to P3 (#44131).
 	conditions += policyDecidedExclusion
 
 	query := fmt.Sprintf(`
@@ -1666,6 +1843,11 @@ func applyScoreAdjustmentToExistingEvents(ctx context.Context, db *sqlx.DB, rule
 		        WHEN ns.new_score >= 40 THEN 'P2'
 		        ELSE 'P3'
 		    END,
+		    -- Keep the breakdown adding up to the stored score (#44723).
+		    score_factors = COALESCE(e.score_factors, '{}'::jsonb) || jsonb_build_object(
+		        'final_score', ns.new_score,
+		        'rule_adjustment', COALESCE((e.score_factors->>'rule_adjustment')::int, 0) + (ns.new_score - COALESCE(e.computed_score, 50))
+		    ),
 		    updated_at = NOW()
 		FROM new_scores ns
 		WHERE e.id = ns.id
@@ -1760,7 +1942,8 @@ func applyPriorityPinToExistingEvents(ctx context.Context, db *sqlx.DB, rule *Tr
 	args = append(args, systemUserID)
 	// Nor an event the customer's KB policy decided (#44040): the policy names the
 	// device, the pin only the alert class, and precedence is
-	// event correction > KB policy > class pin.
+	// event correction > KB policy > class pin. Nor one a maintenance window set to
+	// P3 (#44131): maintenance ranks above the KB policy.
 	conditions += policyDecidedExclusion
 
 	// Tag score_factors on every pinned event (merge, not clobber) so the whole class shows the
@@ -1826,21 +2009,44 @@ func UpdateTriageRule(ctx context.Context, db *sqlx.DB, req UpdateTriageRuleRequ
 	if err := validateMatchPriority(req.MatchPriority); err != nil {
 		return nil, err
 	}
+	schedule, err := validateRuleSchedule(req.RuleType, req.Schedule, req.ApplyToExisting, false)
+	if err != nil {
+		return nil, err
+	}
+	if req.RuleType == RuleTypeMaintenanceWindow {
+		if !hasMatchCriterion(req.MatchSource, req.MatchAlertname, req.MatchNamespace, req.MatchService,
+			req.MatchFingerprint, req.MatchLabels, req.MatchPriority, req.MatchFindingType) {
+			return nil, errMaintenanceNeedsCriteria
+		}
+		req.Action = ActionPauseNotifications
+	}
 
 	// First verify the rule exists and is editable
 	var existingRule TriageRule
 	checkQuery := `
-		SELECT id, is_editable, account_id
+		SELECT id, is_editable, account_id, rule_type, schedule
 		FROM event_triage_rules
 		WHERE id = $1 AND account_id = $2
 	`
-	err := db.GetContext(ctx, &existingRule, checkQuery, req.RuleID, cloudAccountID)
+	err = db.GetContext(ctx, &existingRule, checkQuery, req.RuleID, cloudAccountID)
 	if err != nil {
 		return nil, fmt.Errorf("rule not found or access denied")
 	}
 
 	if !existingRule.IsEditable {
 		return nil, fmt.Errorf("rule is not editable")
+	}
+	// The schedule lives only on maintenance_window rules (DB CHECK); turning a
+	// rule into or out of one would need a schedule added or dropped in the same
+	// edit. Create a new rule instead.
+	if existingRule.RuleType != req.RuleType &&
+		(existingRule.RuleType == RuleTypeMaintenanceWindow || req.RuleType == RuleTypeMaintenanceWindow) {
+		return nil, &ValidationError{Message: "a rule cannot be changed to or from a maintenance window rule; create a new rule instead"}
+	}
+	if schedule != nil && (existingRule.Schedule == nil || !sameJSON(*schedule, *existingRule.Schedule)) {
+		if err := checkOneTimeWindowNotOver(schedule); err != nil {
+			return nil, err
+		}
 	}
 
 	priority := 200 // Default for account rules
@@ -1869,6 +2075,7 @@ func UpdateTriageRule(ctx context.Context, db *sqlx.DB, req UpdateTriageRuleRequ
 		    updated_by = $16,
 		    apply_to_existing = $17,
 		    enabled = COALESCE($18, enabled),
+		    schedule = COALESCE($21::jsonb, schedule),
 		    updated_at = NOW()
 		WHERE id = $19 AND account_id = $20 AND is_editable = TRUE
 		RETURNING id, tenant_id, account_id, rule_type,
@@ -1879,7 +2086,7 @@ func UpdateTriageRule(ctx context.Context, db *sqlx.DB, req UpdateTriageRuleRequ
 			name, description, reason,
 			created_by, updated_by, created_at, updated_at,
 			match_count, last_matched_at,
-			apply_to_existing
+			apply_to_existing, schedule
 	`
 
 	// Parse effective_until if provided
@@ -1913,6 +2120,7 @@ func UpdateTriageRule(ctx context.Context, db *sqlx.DB, req UpdateTriageRuleRequ
 		req.Enabled,
 		req.RuleID,
 		cloudAccountID,
+		schedule,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update rule: %w", err)
@@ -2061,4 +2269,14 @@ func validateMatchPriority(p *string) error {
 		return nil
 	}
 	return fmt.Errorf("match_priority must be one of HIGH, MEDIUM, LOW, INFO or DEBUG, got %q", *p)
+}
+
+// sameJSON reports whether two JSON documents are equal ignoring key order and
+// whitespace (jsonb reorders keys on the way back).
+func sameJSON(a, b []byte) bool {
+	var x, y interface{}
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
 }

@@ -1952,7 +1952,6 @@ func init() {
 		&sqlDatabaseService{},
 		&sqlManagedInstanceService{},
 		&diskService{},
-		&blobStorageService{},
 		&virtualMachineScaleSetService{},
 		&appAgentsService{},
 		&mlWorkspacesService{},

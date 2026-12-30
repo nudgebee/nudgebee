@@ -125,12 +125,12 @@ describe('the breakdown on a stat or gauge card', () => {
     mount('stat', 8);
     const stat = screen.getByTestId('panel-stat-p1');
     expect(within(stat).getByText('100')).toBeInTheDocument();
-    expect(accountsIn(within(stat).getByTestId('panel-breakdown-p1'))).toEqual(['prod-eu90.00', 'prod-us0.00', 'dev10.00']);
+    expect(accountsIn(within(stat).getByTestId('panel-breakdown-p1'))).toEqual(['prod-eu90', 'prod-us0', 'dev10']);
   });
 
   it('lists every account the panel asked — including the ones with no data, or no answer', () => {
     mount('stat', 8, { ...sampleData, series: sampleData.series.slice(0, 1), emptyAccounts: ['prod-us'], failedAccounts: ['dev'] });
-    expect(accountsIn(screen.getByTestId('panel-breakdown-p1'))).toEqual(['prod-eu90.00', 'prod-usno data', 'devno answer']);
+    expect(accountsIn(screen.getByTestId('panel-breakdown-p1'))).toEqual(['prod-eu90', 'prod-usno data', 'devno answer']);
     // The list says how many there are and which reported, so no count line repeats it.
     expect(screen.queryByText(/reporting|accounts$/)).not.toBeInTheDocument();
   });
@@ -143,7 +143,7 @@ describe('the breakdown on a stat or gauge card', () => {
 
   it('keeps a panel that got one answer from several accounts a breakdown, not a single-account card', () => {
     mount('stat', 8, { ...sampleData, series: sampleData.series.slice(0, 1), emptyAccounts: ['prod-us', 'dev'] });
-    expect(accountsIn(screen.getByTestId('panel-breakdown-p1'))).toEqual(['prod-eu90.00', 'prod-usno data', 'devno data']);
+    expect(accountsIn(screen.getByTestId('panel-breakdown-p1'))).toEqual(['prod-eu90', 'prod-usno data', 'devno data']);
   });
 
   it('lists them under a gauge dial too', () => {
@@ -199,7 +199,7 @@ describe('the breakdown on a stat or gauge card', () => {
     mount('stat', 5);
     const list = within(screen.getByTestId('panel-stat-p1')).getByTestId('panel-breakdown-p1');
     expect(list).toHaveAttribute('data-placement', 'beside');
-    expect(accountsIn(list)).toEqual(['prod-eu90.00', 'prod-us0.00', 'dev10.00']);
+    expect(accountsIn(list)).toEqual(['prod-eu90', 'prod-us0', 'dev10']);
   });
 
   it('leaves a panel too short for a row exactly as it was — the list is on hover', () => {

@@ -42,6 +42,7 @@ func (j Jaeger) ConfigSchema() core.IntegrationSchema {
 				IsEncrypted: true,
 				IsTestable:  true,
 			},
+			ConnectionModeKey: connectionModeProperty("Jaeger"),
 			core.AccountId: {
 				Type:             core.ToolSchemaTypeArray,
 				Description:      "List of available accounts that can be linked with Jaeger integration",
@@ -76,6 +77,14 @@ func (j Jaeger) ValidateConfig(sc *security.SecurityContext, config []core.Integ
 	}
 
 	jaegerURL = strings.TrimRight(jaegerURL, "/")
+	if IsViaForager(config) {
+		// Through the proxy agent the save path's agent-side test probes
+		// Jaeger; this process must not dial it.
+		if !strings.HasPrefix(jaegerURL, "http://") && !strings.HasPrefix(jaegerURL, "https://") {
+			return []error{fmt.Errorf("jaeger_query_url must start with http:// or https://")}
+		}
+		return nil
+	}
 	headers := map[string]string{
 		"Accept": "application/json",
 	}
@@ -109,6 +118,27 @@ func (j Jaeger) ValidateConfig(sc *security.SecurityContext, config []core.Integ
 type JaegerConfig struct {
 	URL   string
 	Token string
+
+	// ViaForager records connection_mode=vm_agent: Jaeger is reached through
+	// the account's proxy agent, which applies the token. Transport is that
+	// path; without one the config refuses to connect.
+	ViaForager bool
+	Transport  http.RoundTripper
+}
+
+// HTTPOptions are the client options every Jaeger request uses.
+func (c JaegerConfig) HTTPOptions() ([]common.HttpOption, error) {
+	return foragerHTTPOptions(c.ViaForager, c.Transport, false)
+}
+
+// Headers are the headers every Jaeger request sends. Through the proxy agent
+// no token is added: the agent applies its own.
+func (c JaegerConfig) Headers() map[string]string {
+	h := map[string]string{"Accept": "application/json"}
+	if c.Token != "" && !c.ViaForager {
+		h["Authorization"] = "Bearer " + c.Token
+	}
+	return h
 }
 
 // GetJaegerConfig reads the Jaeger integration linked to an account. An empty
@@ -127,15 +157,21 @@ func GetJaegerConfig(sc *security.RequestContext, accountId string) (JaegerConfi
 		if err != nil {
 			return JaegerConfig{}, err
 		}
-		if cfg.URL != "" {
-			return cfg, nil
+		if cfg.URL == "" {
+			continue
 		}
+		if cfg.ViaForager {
+			if cfg.Transport, err = ForagerTransportFor(IntegrationJaeger, c.Id, c.Configs, accountId, cfg.URL); err != nil {
+				return JaegerConfig{}, err
+			}
+		}
+		return cfg, nil
 	}
 	return JaegerConfig{}, fmt.Errorf("jaeger integration not found for account: %s", accountId)
 }
 
 func jaegerConfigFromValues(values []core.IntegrationConfigValue) (JaegerConfig, error) {
-	var cfg JaegerConfig
+	cfg := JaegerConfig{ViaForager: IsViaForager(values)}
 	for _, v := range values {
 		switch v.Name {
 		case "jaeger_query_url":

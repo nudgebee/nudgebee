@@ -86,3 +86,69 @@ func TestDecryptTooShort(t *testing.T) {
 		t.Error("expected error for too-short ciphertext, got nil")
 	}
 }
+
+// Golden vectors shared by every NUDGEBEE_ENCRYPTION_KEY helper's tests.
+const (
+	rotationKeyA = "1111111111111111111111111111111111111111111111111111111111111111"
+	rotationKeyB = "2222222222222222222222222222222222222222222222222222222222222222"
+	rotationCTA  = "a1a1a1a1a1a1a1a1a1a1a1a16fa5f4e19c470579a69deba0456236d652def77a138a07a7984c87f615231ed0c7554f"
+	rotationCTB  = "b2b2b2b2b2b2b2b2b2b2b2b2da4708344b05defb161487a18eb4015de6db6fc25f5092f6268385f283c0c8e665fcdd"
+)
+
+func withRotationKeys(t *testing.T, key, previous string) {
+	t.Helper()
+	withEncryptionKey(t, key)
+	original := Config.NudgebeeEncryptionKeyPrevious
+	Config.NudgebeeEncryptionKeyPrevious = previous
+	t.Cleanup(func() { Config.NudgebeeEncryptionKeyPrevious = original })
+}
+
+func TestDecryptTriesPreviousKey(t *testing.T) {
+	withRotationKeys(t, rotationKeyB, rotationKeyA)
+	for ct, want := range map[string]string{
+		rotationCTA: "rotation-vector-old", rotationCTB: "rotation-vector-new", "enc:" + rotationCTA: "rotation-vector-old",
+	} {
+		got, err := Decrypt(ct)
+		if err != nil || got != want {
+			t.Fatalf("Decrypt(%s…) = %q, %v; want %q", ct[:8], got, err, want)
+		}
+	}
+}
+
+func TestDecryptWithoutPreviousRejectsOldCiphertext(t *testing.T) {
+	withRotationKeys(t, rotationKeyB, "")
+	if got, err := Decrypt(rotationCTA); err == nil {
+		t.Fatalf("Decrypt(CT_A) under KEY_B alone = %q, want an error", got)
+	}
+}
+
+func TestEncryptUsesOnlyPrimaryKey(t *testing.T) {
+	withRotationKeys(t, rotationKeyB, rotationKeyA)
+	enc, err := Encrypt("rotated")
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	if got, err := Decrypt(enc); err != nil || got != "rotated" {
+		t.Fatalf("round trip = %q, %v", got, err)
+	}
+	withRotationKeys(t, rotationKeyA, "")
+	if got, err := Decrypt(enc); err == nil {
+		t.Fatalf("ciphertext decrypted under KEY_A alone (%q); Encrypt must use only the primary key", got)
+	}
+}
+
+func TestCheckEncryptionKeys(t *testing.T) {
+	withRotationKeys(t, rotationKeyB, rotationKeyA)
+	if err := CheckEncryptionKeys(); err != nil {
+		t.Fatalf("valid keys: %v", err)
+	}
+	for _, bad := range []string{"zz", rotationKeyA[:62], rotationKeyA + "11", "g" + rotationKeyA[1:]} {
+		withRotationKeys(t, rotationKeyB, bad)
+		if err := CheckEncryptionKeys(); err == nil {
+			t.Fatalf("PREVIOUS=%q accepted, want an error", bad)
+		}
+	}
+	if got := keyFingerprint(rotationKeyA); got != "02d449a3" {
+		t.Fatalf("keyFingerprint(KEY_A) = %q", got)
+	}
+}

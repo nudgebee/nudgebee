@@ -248,3 +248,34 @@ func TestQueryLogs_RefusedCountKeepsItsSuggestion(t *testing.T) {
 	assert.Equal(t, core.LogResultModeCount, resp.Mode)
 	assert.Equal(t, `unknown label "team"`, resp.Suggestion)
 }
+
+// services-server's empty-result fields reach the tool as structured data, and an older
+// server that sends neither leaves them unset.
+func TestQueryLogs_EmptyResultFields(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		body          map[string]any
+		reason        string
+		authoritative bool
+	}{
+		{"set by the source", map[string]any{"logs": []any{}, "empty_reason": "no_match", "empty_is_authoritative": true}, core.LogEmptyNoMatch, true},
+		{"an older server", map[string]any{"logs": []any{}}, "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(tt.body)
+			}))
+			t.Cleanup(server.Close)
+			origEndpoint := config.Config.ServiceEndpoint
+			t.Cleanup(func() { config.Config.ServiceEndpoint = origEndpoint })
+			config.Config.ServiceEndpoint = server.URL
+
+			ctx := security.NewRequestContextForTenantAccountAdmin("test-tenant", "test-user", []string{"test-account"})
+			resp, err := QueryLogs(*ctx, LogQueryRequest{AccountId: "test-account", Limit: 100})
+			require.NoError(t, err)
+			assert.Equal(t, tt.reason, resp.EmptyReason)
+			assert.Equal(t, tt.authoritative, resp.EmptyIsAuthoritative)
+		})
+	}
+}

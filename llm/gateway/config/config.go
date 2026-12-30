@@ -5,7 +5,11 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -70,6 +74,8 @@ type Configuration struct {
 
 	// Shared NB key (hex). Same key/scheme as llm-server (NUDGEBEE_ENCRYPTION_KEY).
 	NudgebeeEncryptionKey string `mapstructure:"nudgebee_encryption_key"`
+	// Optional second key decrypt tries during key rotation (NUDGEBEE_ENCRYPTION_KEY_PREVIOUS).
+	NudgebeeEncryptionKeyPrevious string `mapstructure:"nudgebee_encryption_key_previous"`
 
 	// Service token for the read-only usage query plane (POST /rpc/usage/*), sent by
 	// the app's RPC gateway as X-ACTION-TOKEN. Separate from the NB-PAT passthrough auth.
@@ -220,6 +226,7 @@ var keyDefaults = map[string]any{
 	"gateway_db_idle_minutes":               5,
 	"gateway_metering_sink":                 SinkPostgres,
 	"nudgebee_encryption_key":               "",
+	"nudgebee_encryption_key_previous":      "",
 	"gateway_action_token":                  "",
 	"service_api_server_url":                "",
 	"action_api_server_token":               "",
@@ -321,4 +328,35 @@ func applyOtelFallback(c *Configuration, exporter, endpoint string) {
 	if c.OtelExporterOtlpMetricsEndpoint == "" {
 		c.OtelExporterOtlpMetricsEndpoint = endpoint
 	}
+}
+
+// CheckEncryptionKeys fails when NUDGEBEE_ENCRYPTION_KEY_PREVIOUS is set but is
+// not 64 hex chars, and logs the fingerprints of the configured keys (never the
+// keys). Call it once at startup.
+func CheckEncryptionKeys() error {
+	previous := Config.NudgebeeEncryptionKeyPrevious
+	if previous != "" {
+		if b, err := hex.DecodeString(previous); err != nil || len(b) != 32 {
+			return errors.New("NUDGEBEE_ENCRYPTION_KEY_PREVIOUS must be 64 hex chars (32 bytes)")
+		}
+	}
+	attrs := []any{"encryption_key_fp", keyFingerprint(Config.NudgebeeEncryptionKey)}
+	if previous != "" {
+		attrs = append(attrs, "encryption_key_previous_fp", keyFingerprint(previous))
+	}
+	slog.Info("encryption keys loaded", attrs...)
+	return nil
+}
+
+// keyFingerprint is the first 8 hex chars of sha256 over the decoded key bytes.
+func keyFingerprint(hexKey string) string {
+	if hexKey == "" {
+		return "unset"
+	}
+	key, err := hex.DecodeString(hexKey)
+	if err != nil {
+		return fmt.Sprintf("invalid(len=%d)", len(hexKey))
+	}
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:])[:8]
 }

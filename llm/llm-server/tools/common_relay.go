@@ -41,6 +41,7 @@ func sshShellQuote(s string) string {
 // have unit tests that vet the same metacharacter set.
 var sshHostRe = regexp.MustCompile(`^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
 var sshUserRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,31}$`)
+var oracleServiceNameRe = regexp.MustCompile(`[^a-zA-Z0-9._\-$]`)
 
 type RelayJob string
 
@@ -176,11 +177,11 @@ func buildArgoCDFlags(configValues []core.ToolConfigValue) string {
 		}
 	}
 
-	// Add server flag
-	flags = append(flags, "--server $ARGOCD_SERVER")
-
-	// Add authentication token (ArgoCD CLI only supports token auth via flags)
-	flags = append(flags, "--auth-token $ARGOCD_AUTH_TOKEN")
+	// Password auth logs in first (argoCDLogin); the session it saves names
+	// the server and holds the token.
+	if !argoCDKeys(configValues).passwordAuth {
+		flags = append(flags, "--server $ARGOCD_SERVER", "--auth-token $ARGOCD_AUTH_TOKEN")
+	}
 
 	// Certificates are not verified yet: servers with self-signed certificates
 	// would fail, and the integration has no way to supply their CA.
@@ -198,10 +199,58 @@ func buildArgoCDFlags(configValues []core.ToolConfigValue) string {
 	return strings.Join(flags, " ")
 }
 
+// argoCDSecretKeys names the secret keys holding the ArgoCD server and
+// credentials, and says which credentials the integration uses.
+type argoCDSecretKeys struct {
+	server, authToken, username, password string
+	passwordAuth                          bool
+}
+
+func argoCDKeys(configValues []core.ToolConfigValue) argoCDSecretKeys {
+	keys := argoCDSecretKeys{server: "ARGOCD_SERVER", authToken: "ARGOCD_AUTH_TOKEN", username: "ARGOCD_USERNAME", password: "ARGOCD_PASSWORD"}
+	for _, cfg := range configValues {
+		if cfg.Value == "" {
+			continue
+		}
+		switch cfg.Name {
+		case "server_key_in_secret":
+			keys.server = cfg.Value
+		case "auth_token_key_in_secret":
+			keys.authToken = cfg.Value
+		case "username_key_in_secret":
+			keys.username = cfg.Value
+		case "password_key_in_secret":
+			keys.password = cfg.Value
+		case "auth_method":
+			keys.passwordAuth = cfg.Value == "password"
+		}
+	}
+	return keys
+}
+
+var argoCDEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// argoCDLogin returns the `argocd login ... &&` a password-auth integration's
+// command runs first, against the configured server; "" for token auth.
+func argoCDLogin(configValues []core.ToolConfigValue) (string, error) {
+	keys := argoCDKeys(configValues)
+	if !keys.passwordAuth {
+		return "", nil
+	}
+	for _, k := range []string{keys.server, keys.username, keys.password} {
+		if !argoCDEnvName.MatchString(k) {
+			return "", fmt.Errorf("relay: argocd secret key %q is not a valid environment variable name", k)
+		}
+	}
+	return fmt.Sprintf(`argocd login "$%s" --username "$%s" --password "$%s" %s > /dev/null && `,
+		keys.server, keys.username, keys.password, buildArgoCDFlags(configValues)), nil
+}
+
 // isVMAgentMode checks if the integration config has connection_mode=vm_agent
 func isVMAgentMode(values []core.ToolConfigValue) bool {
 	for _, v := range values {
-		if v.Name == "connection_mode" && v.Value == "vm_agent" {
+		// Trimmed as api-server reads it, so both agree on the mode.
+		if v.Name == "connection_mode" && strings.TrimSpace(v.Value) == "vm_agent" {
 			return true
 		}
 	}
@@ -455,7 +504,7 @@ func executeViaProxyAgent(toolContext core.NbToolContext, module RelayJob, query
 		Timeout:      time.Second * time.Duration(config.Config.LlmServerRelayPodExecutionTimeoutSeconds),
 	}
 
-	response, err := relay.Execute(toolContext.GoContext(), actionParam)
+	response, err := relay.Execute(toolContext.GoContext(), relay.FromRequestContext(toolContext.Ctx), actionParam)
 	if err != nil {
 		return nil, fmt.Errorf("proxy agent db_query failed: %w", err)
 	}
@@ -594,7 +643,7 @@ func executeSSHViaProxyAgent(toolContext core.NbToolContext, command string, acc
 		Timeout:      time.Second * time.Duration(config.Config.LlmServerRelayPodExecutionTimeoutSeconds),
 	}
 
-	response, err := relay.Execute(toolContext.GoContext(), actionParam)
+	response, err := relay.Execute(toolContext.GoContext(), relay.FromRequestContext(toolContext.Ctx), actionParam)
 	if err != nil {
 		return nil, fmt.Errorf("proxy agent ssh_command failed: %w", err)
 	}
@@ -700,6 +749,12 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 		}
 	}
 
+	if database, ok := configs["database"].(string); ok && module == RelayJobPostgres {
+		if err := dsCheckPsqlConninfo(database); err != nil {
+			return nil, datastoreRefused(toolContext, module, err)
+		}
+	}
+
 	// Route DB queries to proxy agent for vm_agent integrations
 	if isDBProxyModule(module) && isVMAgentMode(toolContext.ToolConfig.Values) {
 		// When called from the workspace shim (raw=true) the query is already
@@ -782,16 +837,23 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 			}
 		}
 
+		query = strings.TrimSpace(query)
 		if !strings.HasPrefix(query, "psql") {
+			if err := checkEmbeddedSQL("psql-copy", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
+			}
 			if (strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "explain ")) || (strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "explain analyze")) {
-				query = fmt.Sprintf(`psql %s -c "%s"`, pgFlags, query)
+				query = fmt.Sprintf(`psql %s -c %s`, pgFlags, common.ShellEscape(query))
 				explainQuery = true
 			} else {
 				query = strings.TrimSpace(query)
 				query = strings.TrimSuffix(query, ";")
-				query = fmt.Sprintf(`psql %s -c "\copy (%s) TO stdout WITH CSV HEADER"`, pgFlags, query)
+				query = fmt.Sprintf(`psql %s -c %s`, pgFlags, common.ShellEscape(`\copy (`+query+`) TO stdout WITH CSV HEADER`))
 			}
 		} else {
+			if err := checkDatastoreCommand("postgres", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
+			}
 			query = strings.Replace(query, "psql", "psql "+pgFlags, 1)
 		}
 	case RelayJobMysql:
@@ -802,21 +864,31 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 			}
 		}
 
+		query = strings.TrimSpace(query)
 		if !raw {
+			if err := checkEmbeddedSQL("mysql", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
+			}
 			if (strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "explain ")) || (strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "explain analyze")) {
-				query = fmt.Sprintf(`mariadb %s -e "%s"`, mysqlFlags, query)
+				query = fmt.Sprintf(`mariadb %s -e %s`, mysqlFlags, common.ShellEscape(query))
 				explainQuery = true
 			} else {
 				query = strings.TrimSpace(query)
 				query = strings.TrimSuffix(query, ";")
-				query = fmt.Sprintf(`mariadb %s -e "%s"`, mysqlFlags, query)
+				query = fmt.Sprintf(`mariadb %s -e %s`, mysqlFlags, common.ShellEscape(query))
 			}
 		} else {
-			if strings.Contains(query, "mysql") {
-				query = strings.Replace(query, "mysql", "mysql "+mysqlFlags, 1)
-			} else if strings.Contains(query, "mariadb") {
-				query = strings.Replace(query, "mariadb", "mariadb "+mysqlFlags, 1)
+			// The guard pins the first word to mysql or mariadb, so the
+			// flags go right after it rather than after the first
+			// "mysql" substring anywhere in the command.
+			if err := checkDatastoreCommand("mysql", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
 			}
+			bin, rest := query, ""
+			if i := strings.IndexAny(query, " \t"); i >= 0 {
+				bin, rest = query[:i], query[i:]
+			}
+			query = bin + " " + mysqlFlags + rest
 		}
 
 	case RelayJobMssql:
@@ -827,11 +899,17 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 			}
 		}
 
+		query = strings.TrimSpace(query)
 		if !raw {
-			query = strings.TrimSpace(query)
+			if err := checkEmbeddedSQL("sqlcmd", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
+			}
 			query = strings.TrimSuffix(query, ";")
-			query = fmt.Sprintf(`sqlcmd %s -Q "%s" -s "	" -W`, mssqlFlags, query)
+			query = fmt.Sprintf(`sqlcmd %s -Q %s -s "	" -W`, mssqlFlags, common.ShellEscape(query))
 		} else {
+			if err := checkDatastoreCommand("mssql", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
+			}
 			query = strings.Replace(query, "sqlcmd", "sqlcmd "+mssqlFlags, 1)
 		}
 
@@ -840,7 +918,7 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 		if dbName, ok := configs["database"]; ok {
 			if dbNameStr, ok := dbName.(string); ok && dbNameStr != "" {
 				// Sanitize service name: only allow alphanumeric, dot, underscore, hyphen, dollar
-				oracleService = regexp.MustCompile(`[^a-zA-Z0-9._\-$]`).ReplaceAllString(dbNameStr, "")
+				oracleService = common.ShellEscape(oracleServiceNameRe.ReplaceAllString(dbNameStr, ""))
 			}
 		}
 
@@ -850,12 +928,15 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 			parsed := extractOracleWorkspaceCommand(query)
 			query = parsed.SQL
 			if parsed.Database != "" && oracleService == "$ORACLE_SERVICE" {
-				oracleService = regexp.MustCompile(`[^a-zA-Z0-9._\-$]`).ReplaceAllString(parsed.Database, "")
+				oracleService = common.ShellEscape(oracleServiceNameRe.ReplaceAllString(parsed.Database, ""))
 			}
 		}
 
 		query = strings.TrimSpace(query)
 		query = strings.TrimSuffix(query, ";")
+		if err := checkEmbeddedSQL("sqlplus", query); err != nil {
+			return nil, datastoreRefused(toolContext, module, err)
+		}
 
 		// Prevent heredoc breakout: remove any line that is exactly "EOF"
 		lines := strings.Split(query, "\n")
@@ -867,8 +948,9 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 		}
 		query = strings.Join(safeLines, "\n")
 
+		// -R 3: restricted mode, so the SQL cannot run HOST, EDIT, @ or SPOOL.
 		query = fmt.Sprintf(
-			`sqlplus -S $ORACLE_USER/$ORACLE_PASSWORD@//$ORACLE_HOST:${ORACLE_PORT:-1521}/%s <<'EOF'`+"\n"+
+			`sqlplus -S -R 3 $ORACLE_USER/$ORACLE_PASSWORD@//$ORACLE_HOST:${ORACLE_PORT:-1521}/%s <<'EOF'`+"\n"+
 				`SET MARKUP CSV ON`+"\n"+
 				`SET FEEDBACK OFF`+"\n"+
 				`SET HEADING ON`+"\n"+
@@ -897,7 +979,7 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 				}
 			case "database":
 				if cfg.Value != "" {
-					chDatabase = cfg.Value
+					chDatabase = common.ShellEscape(cfg.Value)
 				}
 			case "secret_user_key":
 				if cfg.Value != "" {
@@ -919,7 +1001,7 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 
 		if dbName, ok := configs["database"]; ok {
 			if dbNameStr, ok := dbName.(string); ok && dbNameStr != "" {
-				chDatabase = dbName.(string)
+				chDatabase = common.ShellEscape(dbNameStr)
 			}
 		}
 
@@ -938,17 +1020,26 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 		chFlags := fmt.Sprintf(`--host %s --port %s --user $%s --password $%s --database %s %s`,
 			hostExpr, chPort, chUserKeyInSecret, chPasswordKeyInSecret, chDatabase, secureFlag)
 
+		query = strings.TrimSpace(query)
 		if !raw {
-			query = strings.TrimSpace(query)
+			if err := checkEmbeddedSQL("clickhouse", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
+			}
 			query = strings.TrimSuffix(query, ";")
-			query = fmt.Sprintf(`clickhouse client %s --query "%s" --format CSVWithNames --send_logs_level=none --progress=0`,
-				chFlags, query)
+			query = fmt.Sprintf(`clickhouse client %s --query %s --format CSVWithNames --send_logs_level=none --progress=0`,
+				chFlags, common.ShellEscape(query))
 		} else {
-			// For raw mode, inject flags and normalise the binary name. The relay
-			// image ships the `clickhouse` multi-call binary, not its legacy symlink.
-			if strings.Contains(query, "clickhouse client") {
+			if err := checkDatastoreCommand("clickhouse", query); err != nil {
+				return nil, datastoreRefused(toolContext, module, err)
+			}
+			// For raw mode, inject flags and normalise the binary name.
+			// The relay shell image ships only the `clickhouse` multi-call binary
+			// (no `clickhouse-client` symlink), so rewrite the hyphenated form to
+			// the `clickhouse client` subcommand — matching buildWorkspaceAction
+			// in the relay-server.
+			if strings.HasPrefix(query, "clickhouse client") {
 				query = strings.Replace(query, "clickhouse client", "clickhouse client "+chFlags, 1)
-			} else if strings.Contains(query, "clickhouse-client") {
+			} else if strings.HasPrefix(query, "clickhouse-client") {
 				query = strings.Replace(query, "clickhouse-client", "clickhouse client "+chFlags, 1)
 			}
 		}
@@ -961,16 +1052,24 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 		// below would double-add -u and mangle the command. Kept in sync with
 		// collector-server/.../workspace.go's rabbitmq case; the two rewrites
 		// must accept the same inputs and produce equivalent curl strings.
+		// checkDatastoreCommand pins the first word to rabbitmqadmin,
+		// rabbitmq-api or curl, refuses options that pick another host or
+		// credentials, and allows curl only against the broker's
+		// management URL.
+		query = strings.TrimSpace(query)
+		if err := checkDatastoreCommand("rabbitmq", query); err != nil {
+			return nil, datastoreRefused(toolContext, module, err)
+		}
 		switch {
-		case strings.HasPrefix(strings.TrimSpace(query), "rabbitmq-api"):
+		case strings.HasPrefix(query, "rabbitmq-api"):
 			rewritten, err := rewriteRabbitmqAPICommand(query)
 			if err != nil {
 				return nil, err
 			}
 			query = rewritten
-		case strings.Contains(query, "rabbitmqadmin"):
+		case strings.HasPrefix(query, "rabbitmqadmin"):
 			query = strings.Replace(query, "rabbitmqadmin", "rabbitmqadmin --host $RABBITMQ_HOST --port $RABBITMQ_PORT --username $RABBITMQ_USER --password $RABBITMQ_PASSWORD ", 1)
-		case strings.Contains(query, "curl"):
+		case strings.HasPrefix(query, "curl"):
 			// Inject basic-auth credentials for RabbitMQ HTTP Management API calls.
 			// The URL targets $RABBITMQ_HOST:$RABBITMQ_PORT — the same host/port the
 			// working rabbitmqadmin path uses. Do NOT rewrite the port: the mgmt API
@@ -987,21 +1086,31 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 			`${KAFKA_SASL_MECHANISM:+ -X sasl.mechanism="$KAFKA_SASL_MECHANISM"}` +
 			`${KAFKA_SASL_USERNAME:+ -X sasl.username="$KAFKA_SASL_USERNAME"}` +
 			`${KAFKA_SASL_PASSWORD:+ -X sasl.password="$KAFKA_SASL_PASSWORD"}`
-		if strings.Contains(query, "kcat") {
-			query = strings.Replace(query, "kcat", "kcat "+kafkaFlags, 1)
-		} else {
-			query = "kcat " + kafkaFlags + " " + query
+		query = strings.TrimSpace(query)
+		if !strings.HasPrefix(query, "kcat") {
+			query = "kcat " + query
 		}
+		if err := checkDatastoreCommand("kafka", query); err != nil {
+			return nil, datastoreRefused(toolContext, module, err)
+		}
+		query = strings.Replace(query, "kcat", "kcat "+kafkaFlags, 1)
 	case RelayJobRedis:
-		if strings.Contains(query, "redis-cli") {
-			query = strings.Replace(query, "redis-cli", "redis-cli -h $REDIS_HOST --user $REDIS_USER --pass $REDIS_PASSWORD --no-auth-warning ", 1)
-		} else {
-			query = "redis-cli -h $REDIS_HOST --user $REDIS_USER --pass $REDIS_PASSWORD --no-auth-warning " + query
+		query = strings.TrimSpace(query)
+		if !strings.HasPrefix(query, "redis-cli") {
+			query = "redis-cli " + query
 		}
+		if err := checkDatastoreCommand("redis", query); err != nil {
+			return nil, datastoreRefused(toolContext, module, err)
+		}
+		query = strings.Replace(query, "redis-cli", "redis-cli -h $REDIS_HOST --user $REDIS_USER --pass $REDIS_PASSWORD --no-auth-warning ", 1)
 	case RelayJobArgoCD:
 		// ArgoCD commands need server URL and authentication
+		query = strings.TrimSpace(query)
 		if !strings.HasPrefix(query, "argocd") {
 			query = "argocd " + query
+		}
+		if err := checkDatastoreCommand("argocd", query); err != nil {
+			return nil, datastoreRefused(toolContext, module, err)
 		}
 
 		// Build ArgoCD command with configuration options
@@ -1011,6 +1120,11 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 		if strings.Contains(query, "argocd app") || strings.Contains(query, "argocd proj") || strings.Contains(query, "argocd cluster") || strings.Contains(query, "argocd repo") {
 			query = strings.Replace(query, "argocd ", "argocd "+argoCDFlags+" ", 1)
 		}
+		login, err := argoCDLogin(toolContext.ToolConfig.Values)
+		if err != nil {
+			return nil, err
+		}
+		query = login + query
 	}
 	actionName := "pod_script_run_enricher"
 	actionParams := map[string]any{
@@ -1074,47 +1188,14 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 	}
 
 	if module == RelayJobArgoCD {
-		envFromSecret := make(map[string]string)
-		serverKey := "ARGOCD_SERVER"
-		authTokenKey := "ARGOCD_AUTH_TOKEN"
-		usernameKey := "ARGOCD_USERNAME"
-		passwordKey := "ARGOCD_PASSWORD"
-		authMethod := "token"
-
-		for _, cfg := range toolContext.ToolConfig.Values {
-			switch cfg.Name {
-			case "server_key_in_secret":
-				if cfg.Value != "" {
-					serverKey = cfg.Value
-				}
-			case "auth_token_key_in_secret":
-				if cfg.Value != "" {
-					authTokenKey = cfg.Value
-				}
-			case "username_key_in_secret":
-				if cfg.Value != "" {
-					usernameKey = cfg.Value
-				}
-			case "password_key_in_secret":
-				if cfg.Value != "" {
-					passwordKey = cfg.Value
-				}
-			case "auth_method":
-				if cfg.Value != "" {
-					authMethod = cfg.Value
-				}
-			}
-		}
-
-		envFromSecret[serverKey] = serverKey
-
-		if authMethod == "password" {
-			envFromSecret[usernameKey] = usernameKey
-			envFromSecret[passwordKey] = passwordKey
+		keys := argoCDKeys(toolContext.ToolConfig.Values)
+		envFromSecret := map[string]string{keys.server: keys.server}
+		if keys.passwordAuth {
+			envFromSecret[keys.username] = keys.username
+			envFromSecret[keys.password] = keys.password
 		} else {
-			envFromSecret[authTokenKey] = authTokenKey
+			envFromSecret[keys.authToken] = keys.authToken
 		}
-
 		actionParams["env_from_secret_keys"] = envFromSecret
 	}
 
@@ -1144,7 +1225,7 @@ func ExecuteContainerJob(toolContext core.NbToolContext, module RelayJob, query 
 		}
 	}
 	actionParam.Timeout = time.Second * time.Duration(config.Config.LlmServerRelayPodExecutionTimeoutSeconds)
-	response, err := relay.Execute(toolContext.GoContext(), actionParam)
+	response, err := relay.Execute(toolContext.GoContext(), relay.FromRequestContext(toolContext.Ctx), actionParam)
 	limit := config.Config.LlmServerRelayMaxOutputBytes
 	if errors.Is(err, relay.ErrResponseTooLarge) {
 		return nil, &RelayOutputTooLargeError{Limit: limit}
@@ -1237,6 +1318,16 @@ type RelayCommandRefusedError struct {
 
 func (e *RelayCommandRefusedError) Error() string {
 	return fmt.Sprintf("cluster agent returned status %d: %s", e.StatusCode, e.Message)
+}
+
+// datastoreRefused logs a datastore command guard refusal and returns it as a
+// blocked command, so the workspace proxy replies with the reason as the
+// command's failure rather than as a server error.
+func datastoreRefused(toolContext core.NbToolContext, module RelayJob, err error) error {
+	if toolContext.Ctx != nil {
+		toolContext.Ctx.GetLogger().Warn("relay: datastore command refused", "module", module, "reason", err.Error())
+	}
+	return &CommandBlockedError{Message: err.Error()}
 }
 
 // CommandBlockedError reports a command llm-server's own policy refused before

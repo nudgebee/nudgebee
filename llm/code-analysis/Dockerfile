@@ -3,7 +3,7 @@
 # which has no package manager (the pattern Keycloak's container image uses). The image
 # runs as a random non-root UID with group 0, as OpenShift assigns.
 
-FROM ghcr.io/nudgebee/golang:1.26.10 AS builder
+FROM ghcr.io/nudgebee/golang:1.26.12 AS builder
 
 WORKDIR /app
 
@@ -46,8 +46,6 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # logs query -o json as one object ({logs, series, truncated, partial, total})
 # and --match on list-label-values; llm-server's nbctl shell hint describes
 # both, so bump the two together.
-# Built through a throwaway module, not `go install`, which would keep the release's own
-# golang.org/x versions and the CVEs fixed since.
 ARG NBCTL_VERSION=v0.0.5
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
@@ -68,17 +66,21 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # static CGO-free binaries, so building them on a newer toolchain than the shipped
 # /usr/local/go is safe, unlike golangci-lint, which must match the toolchain it
 # analyses with.
-FROM ghcr.io/nudgebee/golang:1.27.3 AS scm-cli-builder
+FROM ghcr.io/nudgebee/golang:1.27.5 AS scm-cli-builder
 ENV GOTOOLCHAIN=local
+# Built through a throwaway module, not `go install`, which would keep the release's own
+# golang.org/x versions and the CVEs fixed since. Same for nbctl above.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux GOBIN=/usr/local/bin \
-    go install gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0
+    mkdir /tmp/glab && cd /tmp/glab && go mod init glab-build \
+    && go get gitlab.com/gitlab-org/cli/cmd/glab@v1.126.0 golang.org/x/net@v0.64.0 golang.org/x/crypto@v0.60.0 \
+    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=v1.126.0" -o /usr/local/bin/glab gitlab.com/gitlab-org/cli/cmd/glab \
+    && rm -rf /tmp/glab
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     git clone --depth 1 --branch v2.103.3 https://github.com/cli/cli.git /tmp/gh-src \
     && cd /tmp/gh-src \
-    && go get golang.org/x/net@v0.62.0 \
+    && go get golang.org/x/net@v0.64.0 golang.org/x/crypto@v0.60.0 go.opentelemetry.io/otel@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 \
     && mkdir -p /out/gh \
     && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X github.com/cli/cli/v2/internal/build.Version=v2.103.3" -o /out/gh/gh ./cmd/gh \
     && rm -rf /tmp/gh-src
@@ -137,13 +139,17 @@ RUN test -x /rootfs/usr/bin/pip3.12 \
 # Python tools are installed in a venv to avoid polluting system site-packages
 # (yamllint, pyflakes and requests are not in the UBI repos either). The venv is built at
 # its final path so the script shebangs resolve, then copied into the rootfs.
+# The system python3 gets the reviewed packages skill scripts import (#42414): exact
+# versions with hashes, prebuilt wheels only, so nothing compiles or runs a setup hook.
+COPY ubi/python-requirements.txt /tmp/python-requirements.txt
 RUN dnf install -y python3.12 python3.12-pip nodejs npm \
  && python3.12 -m venv /opt/python-tools \
  && /opt/python-tools/bin/pip install --no-cache-dir --upgrade pip \
  && /opt/python-tools/bin/pip install --no-cache-dir poetry black flake8 mypy yamllint pyflakes requests \
  && mkdir -p /rootfs/opt && cp -a /opt/python-tools /rootfs/opt/python-tools \
  && ln -s python3.12 /rootfs/usr/bin/python3 \
- && python3.12 -m pip install --no-cache-dir --root /rootfs --prefix /usr requests \
+ && python3.12 -m pip install --no-cache-dir --root /rootfs --prefix /usr \
+      --ignore-installed --require-hashes --only-binary :all: -r /tmp/python-requirements.txt \
  && npm install -g --prefix /rootfs/usr/local yarn pnpm
 
 # Some Python packages (filelock, platformdirs) ship a CycloneDX SBOM that lists no
@@ -328,6 +334,16 @@ COPY ubi/required-commands.txt /tmp/required-commands.txt
 RUN missing=""; for c in $(grep -v '^#' /tmp/required-commands.txt); do command -v "$c" >/dev/null 2>&1 || missing="$missing $c"; done; \
     rm -f /tmp/required-commands.txt; \
     if [ -n "$missing" ]; then echo "MISSING COMMANDS:$missing"; exit 1; fi
+
+# Python gate: every package pinned in python-requirements.txt must be installed for the
+# system python3 at its pinned version, and its top-level modules must import. The
+# second command loads the compiled parts (lxml, pillow, pyyaml's C loader), which a
+# top-level import does not. llm-server's knownPythonPackages is checked against the
+# same file by TestKnownPythonPackagesMatchImage.
+COPY ubi/python-requirements.txt ubi/check-python-packages.py /tmp/
+RUN python3 -I -B /tmp/check-python-packages.py /tmp/python-requirements.txt \
+ && python3 -I -B -c 'import lxml.etree, PIL.Image, yaml; PIL.Image.new("RGB", (1, 1)); yaml.CSafeLoader' \
+ && rm -f /tmp/python-requirements.txt /tmp/check-python-packages.py
 
 WORKDIR /app
 USER 1001

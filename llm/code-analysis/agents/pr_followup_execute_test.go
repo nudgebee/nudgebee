@@ -125,7 +125,7 @@ func TestExecutePlannerWorksOnThePRHeadNotTheBaseMerge(t *testing.T) {
 	prHead := headOf(t, clone)
 
 	var sawHead, sawStatus string
-	planner := &fakePlanner{status: "completed", submit: map[string]any{"execution_status": "success", "execution_summary": "Reworded the line."}}
+	planner := &fakePlanner{status: "completed", submit: map[string]any{"execution_status": "success", "execution_summary": "Reworded the line.", "files_modified": []string{"feature.txt"}}}
 	planner.run = func() {
 		sawHead = headOf(t, clone)
 		sawStatus = strings.TrimSpace(baseSyncGit(t, clone, "status", "--porcelain"))
@@ -279,7 +279,7 @@ func TestExecutePausesOnceThePushBudgetIsSpent(t *testing.T) {
 	}
 	gh.set(t, "issue_comments", "["+strings.Join(comments, ",")+"]")
 
-	planner := &fakePlanner{status: "completed", submit: map[string]any{"execution_status": "success", "execution_summary": "Set the value."}}
+	planner := &fakePlanner{status: "completed", submit: map[string]any{"execution_status": "success", "execution_summary": "Set the value.", "files_modified": []string{"feature.txt"}}}
 	a, calls := executeAgent(clone, planner)
 
 	result, err := a.Execute(context.Background(), executeRequest)

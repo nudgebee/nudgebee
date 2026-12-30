@@ -134,6 +134,7 @@ def _process_pdf_with_sliding_window(file_path: str, embeddings):
 
     documents_ids = []
     collection_name = None
+    incomplete = False
 
     batch_size = 5
     overlap = 1
@@ -149,8 +150,12 @@ def _process_pdf_with_sliding_window(file_path: str, embeddings):
         all_texts = [doc.page_content for doc in documents]
         semantic_chunked_docs = _create_semantic_chunks_with_retry(splitter, all_texts)
         chunked_docs = [doc for doc in semantic_chunked_docs if doc.page_content.strip()]
+        if any(text.strip() for text in all_texts) and not chunked_docs:
+            incomplete = True
         collection_name, batch_doc_ids = process_documents(chunked_docs, embeddings, account_id=None, module="docs")
-        documents_ids.extend(batch_doc_ids)
+        if chunked_docs and not batch_doc_ids:
+            incomplete = True
+        documents_ids.extend(batch_doc_ids or [])
 
         start_idx = end_idx - overlap
         if end_idx >= total_pages:
@@ -159,7 +164,9 @@ def _process_pdf_with_sliding_window(file_path: str, embeddings):
         del documents, chunked_docs
         gc.collect()
 
-    if documents_ids and collection_name:
+    if incomplete:
+        logger.error(f"PDF {file_path} was only partly embedded; previously indexed documents were kept")
+    elif documents_ids and collection_name:
         handle_updated_documents(collection_name, documents_ids)
 
     reader.close()

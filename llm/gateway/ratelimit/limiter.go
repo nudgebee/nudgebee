@@ -156,12 +156,23 @@ func (l *Limiter) Check(ctx context.Context, s Scope) *Exceeded {
 	return ex
 }
 
+// CheckModel is Check over only the limits naming s's served model, for a failover target:
+// tenant/user/key-wide limits were already counted for the primary (#43913).
+func (l *Limiter) CheckModel(ctx context.Context, s Scope) *Exceeded {
+	_, ex := l.reserve(ctx, s, nil, true)
+	return ex
+}
+
 // Reserve evaluates all applicable limits before the provider call. For requests it
 // atomically counts one. For tokens/cost it refuses only at cap, otherwise holds
 // min(estimate, what's left), so a burst stops once holds fill the cap. est is called
 // at most once, only when a tokens/cost limit applies; nil holds nothing. On refusal
 // any holds already taken are refunded. Returns the first tripped limit, or nil.
 func (l *Limiter) Reserve(ctx context.Context, s Scope, est func() Estimate) (*Hold, *Exceeded) {
+	return l.reserve(ctx, s, est, false)
+}
+
+func (l *Limiter) reserve(ctx context.Context, s Scope, est func() Estimate, modelOnly bool) (*Hold, *Exceeded) {
 	if !l.Enabled() {
 		return nil, nil
 	}
@@ -172,6 +183,9 @@ func (l *Limiter) Reserve(ctx context.Context, s Scope, est func() Estimate) (*H
 		// A model-scoped row only applies to that model. Guarding here (not only in the
 		// store) keeps the rule in one place and testable without the EE index.
 		if !lim.Enabled || !lim.appliesTo(s) {
+			continue
+		}
+		if modelOnly && (lim.Model == "" || !modelMatches(lim.Model, s.Provider, s.Model)) {
 			continue
 		}
 		k := key(lim.TenantID, lim.UserID, lim.APIKeyID, lim.Model, lim.Metric, lim.Period, now)

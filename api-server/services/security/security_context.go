@@ -86,6 +86,17 @@ type SecurityContext struct {
 	// Additive; never widens data scope (the built-in HasAccountAccess still gates
 	// which accounts exist).
 	scopedCustomPermissions map[string]map[string]bool
+	// scopedIntegrationPermissions holds custom-role grants scoped to a specific
+	// integration entry, keyed integrations.id -> ("<module>:<class>" -> true).
+	// Populated from custom_role_assignments rows whose entity_type='integration'
+	// (RBAC_ENTITY_TYPE_INTEGRATION). A permission for integration entry E is
+	// granted iff it is in customPermissions (tenant-global) OR in
+	// scopedIntegrationPermissions[E]. See HasIntegrationScopedPermission. A
+	// separate map from scopedCustomPermissions on purpose — an account id and an
+	// integration id are different entities that happen to share the uuid type,
+	// and conflating them in one id-keyed map would be a silent cross-entity bug.
+	// Additive; never widens data scope.
+	scopedIntegrationPermissions map[string]map[string]bool
 	// isServerInternal marks contexts constructed by NewSecurityContextForSuperAdmin
 	// for synthetic server-side calls (e.g. NextAuth callbacks). It can only be
 	// set inside this package — never derived from a user's role string — so a
@@ -94,34 +105,36 @@ type SecurityContext struct {
 }
 
 type scPub struct {
-	TenantId                string
-	AccountIds              []string
-	UserId                  string
-	DisplayName             string
-	Roles                   []string
-	ScopedEntityIds         map[string][]string
-	K8sUser                 map[string]string
-	K8sGroup                map[string][]string
-	K8sNamespaces           map[string][]string
-	CustomPermissions       map[string]bool
-	ScopedCustomPermissions map[string]map[string]bool
-	IsServerInternal        bool
+	TenantId                     string
+	AccountIds                   []string
+	UserId                       string
+	DisplayName                  string
+	Roles                        []string
+	ScopedEntityIds              map[string][]string
+	K8sUser                      map[string]string
+	K8sGroup                     map[string][]string
+	K8sNamespaces                map[string][]string
+	CustomPermissions            map[string]bool
+	ScopedCustomPermissions      map[string]map[string]bool
+	ScopedIntegrationPermissions map[string]map[string]bool
+	IsServerInternal             bool
 }
 
 func (sc *SecurityContext) MarshalJSON() ([]byte, error) {
 	data := scPub{
-		TenantId:                sc.tenantId,
-		AccountIds:              sc.accountIds,
-		UserId:                  sc.userId,
-		DisplayName:             sc.displayName,
-		Roles:                   sc.roles,
-		ScopedEntityIds:         sc.scopedEntityIds,
-		K8sUser:                 sc.k8sUser,
-		K8sGroup:                sc.k8sGroup,
-		K8sNamespaces:           sc.k8sNamespaces,
-		CustomPermissions:       sc.customPermissions,
-		ScopedCustomPermissions: sc.scopedCustomPermissions,
-		IsServerInternal:        sc.isServerInternal,
+		TenantId:                     sc.tenantId,
+		AccountIds:                   sc.accountIds,
+		UserId:                       sc.userId,
+		DisplayName:                  sc.displayName,
+		Roles:                        sc.roles,
+		ScopedEntityIds:              sc.scopedEntityIds,
+		K8sUser:                      sc.k8sUser,
+		K8sGroup:                     sc.k8sGroup,
+		K8sNamespaces:                sc.k8sNamespaces,
+		CustomPermissions:            sc.customPermissions,
+		ScopedCustomPermissions:      sc.scopedCustomPermissions,
+		ScopedIntegrationPermissions: sc.scopedIntegrationPermissions,
+		IsServerInternal:             sc.isServerInternal,
 	}
 
 	j, err := common.MarshalJson(data)
@@ -148,6 +161,7 @@ func (sc *SecurityContext) UnmarshalJSON(data []byte) error {
 	sc.k8sNamespaces = scPub1.K8sNamespaces
 	sc.customPermissions = scPub1.CustomPermissions
 	sc.scopedCustomPermissions = scPub1.ScopedCustomPermissions
+	sc.scopedIntegrationPermissions = scPub1.ScopedIntegrationPermissions
 	sc.isServerInternal = scPub1.IsServerInternal
 	return nil
 }
@@ -257,6 +271,86 @@ func (sc *SecurityContext) HasScopedPermission(accountId string, module string, 
 	return perAccount[module+":"+class]
 }
 
+// HasIntegrationScopedPermission answers "does the holder have a custom-role
+// grant for (module, class) that applies to this integration entry" — true if
+// a tenant-global grant (HasPermission) exists OR an integration-scoped grant
+// for integrationId exists. Mirrors HasScopedPermission's account-scoped
+// check, but keyed by integrations.id rather than account id: unlike accounts,
+// the context carries no "every integration in the tenant" list, so (unlike
+// the tenant-global branch of HasScopedPermission) this does not re-check
+// tenant membership — callers must resolve integrationId through a
+// tenant-scoped lookup first (as every integration lookup in this codebase
+// already is), so a cross-tenant id simply isn't found upstream.
+func (sc *SecurityContext) HasIntegrationScopedPermission(integrationId string, module string, class string) bool {
+	if sc.HasPermission(module, class) {
+		return true
+	}
+	if sc.scopedIntegrationPermissions == nil {
+		return false
+	}
+	perIntegration, ok := sc.scopedIntegrationPermissions[integrationId]
+	if !ok {
+		return false
+	}
+	return perIntegration[module+":"+class]
+}
+
+// HasAnyIntegrationScopedPermission reports whether the holder has an
+// integration-scoped grant for (module, class) on ANY entry, without naming
+// one. Lets a caller that doesn't yet know which entry a request targets skip
+// resolving that entry's id (typically a DB lookup) when the holder has no
+// such grant at all — the common case for a request a tenant-wide grant
+// doesn't already cover. Ignores tenant-global grants: callers check
+// HasPermission for those separately, before paying for any id resolution.
+func (sc *SecurityContext) HasAnyIntegrationScopedPermission(module string, class string) bool {
+	key := module + ":" + class
+	for _, perms := range sc.scopedIntegrationPermissions {
+		if perms[key] {
+			return true
+		}
+	}
+	return false
+}
+
+// GrantedIntegrationTypes returns the integration types (stored integrations.
+// type, lower-cased) the holder has ANY tenant-wide grant for — a
+// "integrations.<type>:<any class>" key in customPermissions. Used to let the
+// integration list query show every entry of a type the holder manages or
+// uses tenant-wide, for a caller with no tenant-wide or account-scoped grant
+// on the bare "integrations" module (see query.integrationScopeRowFilter).
+func (sc *SecurityContext) GrantedIntegrationTypes() []string {
+	seen := map[string]bool{}
+	var types []string
+	for key := range sc.customPermissions {
+		module, _, ok := strings.Cut(key, ":")
+		if !ok {
+			continue
+		}
+		t, ok := strings.CutPrefix(module, integrationModulePrefix)
+		if !ok || seen[t] {
+			continue
+		}
+		seen[t] = true
+		types = append(types, t)
+	}
+	return types
+}
+
+// ScopedIntegrationIds returns the integrations.id values the holder has ANY
+// integration-scoped grant for, regardless of which module/class. Used
+// alongside GrantedIntegrationTypes so the integration list query can also
+// show the specific entries a narrower, entry-level grant names — even one of
+// a type the holder has no type-wide grant for.
+func (sc *SecurityContext) ScopedIntegrationIds() []string {
+	ids := make([]string, 0, len(sc.scopedIntegrationPermissions))
+	for id, perms := range sc.scopedIntegrationPermissions {
+		if len(perms) > 0 {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 // GetCustomPermissions returns the holder's TENANT-GLOBAL custom-role grant keys
 // ("<module>:<class>"). Used to bake the set into the session at login so the
 // gateway gate can check it without a per-request DB hit.
@@ -295,16 +389,43 @@ func (sc *SecurityContext) GetScopedPermissionKeys() []string {
 	return keys
 }
 
+// GetScopedIntegrationPermissionKeys returns the DEDUPED union of
+// integration-scoped custom grant keys ("<module>:<class>") the holder
+// carries across every integration entry. Baked into the session (prefixed
+// with ScopedPermissionPrefix, same as GetScopedPermissionKeys) purely so the
+// gateway's coarse per-provider admit check (app/src/lib/
+// integrationProviderGrants.ts) doesn't reject a holder of an
+// integration-scoped-only grant before the request reaches
+// canManageIntegrationProvider, which is the actual, precise decision —
+// the gateway cannot know which entry a request names, so it only needs to
+// know the holder has SOME grant for the module worth letting through.
+func (sc *SecurityContext) GetScopedIntegrationPermissionKeys() []string {
+	seen := map[string]bool{}
+	keys := []string{}
+	for _, perms := range sc.scopedIntegrationPermissions {
+		for k := range perms {
+			if !seen[k] {
+				seen[k] = true
+				keys = append(keys, k)
+			}
+		}
+	}
+	return keys
+}
+
 // SessionPermissionKeys returns the grant-key set a session carries: the
-// tenant-global keys plus every account-scoped key prefixed with
-// ScopedPermissionPrefix. This is the exact shape the gateway gate and the UI
-// consume, so both the customroles_list_user_permissions action and the session
-// projection on GetSecurityContext derive it here rather than each assembling
-// their own — two spellings of this set is precisely how gateway/UI authz skew
-// gets introduced.
+// tenant-global keys plus every account-scoped and integration-scoped key
+// prefixed with ScopedPermissionPrefix. This is the exact shape the gateway
+// gate and the UI consume, so both the customroles_list_user_permissions
+// action and the session projection on GetSecurityContext derive it here
+// rather than each assembling their own — two spellings of this set is
+// precisely how gateway/UI authz skew gets introduced.
 func (sc *SecurityContext) SessionPermissionKeys() []string {
 	keys := sc.GetCustomPermissions()
 	for _, k := range sc.GetScopedPermissionKeys() {
+		keys = append(keys, ScopedPermissionPrefix+k)
+	}
+	for _, k := range sc.GetScopedIntegrationPermissionKeys() {
 		keys = append(keys, ScopedPermissionPrefix+k)
 	}
 	return keys
@@ -334,17 +455,15 @@ func (sc *SecurityContext) GetK8sNamespaces() map[string][]string {
 	return sc.k8sNamespaces
 }
 
-// GetScopedPermissionsByAccount returns the holder's account-scoped grant keys
-// per account ("<account id>" -> sorted "<module>:<class>" keys). Served to the
-// browser in the session JSON, never baked into the token, so the UI can enable a
-// surface on the accounts a bound grant covers and only on those. Advisory: the
-// gateway and the handlers still decide.
-func (sc *SecurityContext) GetScopedPermissionsByAccount() map[string][]string {
+// scopedPermissionsByEntity flattens an entity-keyed scoped-grant map
+// (accountId/integrationId -> ("<module>:<class>" -> true)) into entity ->
+// sorted "<module>:<class>" keys, dropping entries with no granted key.
+// Shared by GetScopedPermissionsByAccount and GetScopedPermissionsByIntegration
+// so the two entity dimensions (account, integration) project into the session
+// the same way without duplicating the flatten/sort logic.
+func scopedPermissionsByEntity(scoped map[string]map[string]bool) map[string][]string {
 	out := map[string][]string{}
-	if sc == nil {
-		return out
-	}
-	for accountId, perms := range sc.scopedCustomPermissions {
+	for entityId, perms := range scoped {
 		keys := []string{}
 		for k, ok := range perms {
 			if ok {
@@ -353,10 +472,37 @@ func (sc *SecurityContext) GetScopedPermissionsByAccount() map[string][]string {
 		}
 		if len(keys) > 0 {
 			slices.Sort(keys)
-			out[accountId] = keys
+			out[entityId] = keys
 		}
 	}
 	return out
+}
+
+// GetScopedPermissionsByAccount returns the holder's account-scoped grant keys
+// per account ("<account id>" -> sorted "<module>:<class>" keys). Served to the
+// browser in the session JSON, never baked into the token, so the UI can enable a
+// surface on the accounts a bound grant covers and only on those. Advisory: the
+// gateway and the handlers still decide.
+func (sc *SecurityContext) GetScopedPermissionsByAccount() map[string][]string {
+	if sc == nil {
+		return map[string][]string{}
+	}
+	return scopedPermissionsByEntity(sc.scopedCustomPermissions)
+}
+
+// GetScopedPermissionsByIntegration returns the holder's integration-scoped
+// grant keys per integration entry ("<integrations.id>" -> sorted
+// "<module>:<class>" keys). Served to the browser in the session JSON, same as
+// GetScopedPermissionsByAccount, so the UI can show a per-row affordance (e.g.
+// the Edit/Delete menu in ListIntegrations.jsx) only on the entries a bound
+// grant actually covers — session.permissions alone only says the holder has
+// SOME integration-scoped grant for the type, not which entry. Advisory: the
+// gateway and canManageIntegrationProvider still decide.
+func (sc *SecurityContext) GetScopedPermissionsByIntegration() map[string][]string {
+	if sc == nil {
+		return map[string][]string{}
+	}
+	return scopedPermissionsByEntity(sc.scopedIntegrationPermissions)
 }
 
 // CanManage gates a non-privilege tenant-config operation: a full tenant admin,
@@ -786,10 +932,18 @@ func NewSecurityContextForTenantAdminWithUserId(tenant string, userId string) *S
 const (
 	RBAC_ENTITY_TYPE_TENANT        = "tenant"
 	RBAC_ENTITY_TYPE_ACCOUNT       = "account"
+	RBAC_ENTITY_TYPE_INTEGRATION   = "integration"
 	RBAC_ENTITY_TYPE_K8S_NAMESPACE = "k8s_namespace"
 	RBAC_ENTITY_TYPE_K8S_USER      = "k8s_user"
 	RBAC_ENTITY_TYPE_K8S_GROUP     = "k8s_group"
 )
+
+// integrationModulePrefix is the custom-role module prefix for a per-type
+// integration grant ("integrations.<type>", lower-cased stored type). Mirrors
+// providerGrantModulePrefix in api-server/services/api/actions_integration_authz.go
+// and PROVIDER_GRANT_MODULE_PREFIX in app/src/lib/integrationProviderGrants.ts
+// — kept as one literal here since security can't import the api package.
+const integrationModulePrefix = "integrations."
 
 func NewSecurityContext(tenantId string, userId string) (*SecurityContext, error) {
 	t0 := time.Now()
@@ -919,8 +1073,9 @@ func NewSecurityContext(tenantId string, userId string) (*SecurityContext, error
 	// the custom-role migrations still builds a context. See CustomRolesEnabled.
 	customPermissions := map[string]bool{}
 	scopedCustomPermissions := map[string]map[string]bool{}
+	scopedIntegrationPermissions := map[string]map[string]bool{}
 	if CustomRolesEnabled(tenantId) {
-		customPermissions, scopedCustomPermissions, err = resolveCustomGrants(dbms, tenantId, userId)
+		customPermissions, scopedCustomPermissions, scopedIntegrationPermissions, err = resolveCustomGrants(dbms, tenantId, userId)
 		if err != nil {
 			return nil, err
 		}
@@ -999,7 +1154,7 @@ func NewSecurityContext(tenantId string, userId string) (*SecurityContext, error
 		slog.Debug("NewSecurityContext: no display_name for user", "user_id", userId, "error", derr)
 	}
 
-	sc := SecurityContext{tenantId: tenantId, userId: userId, displayName: displayName, roles: roles, accountIds: accountIds, scopedEntityIds: scopedEntityIds, k8sUser: k8sUsers, k8sGroup: k8sGroups, k8sNamespaces: k8sNamespaces, customPermissions: customPermissions, scopedCustomPermissions: scopedCustomPermissions}
+	sc := SecurityContext{tenantId: tenantId, userId: userId, displayName: displayName, roles: roles, accountIds: accountIds, scopedEntityIds: scopedEntityIds, k8sUser: k8sUsers, k8sGroup: k8sGroups, k8sNamespaces: k8sNamespaces, customPermissions: customPermissions, scopedCustomPermissions: scopedCustomPermissions, scopedIntegrationPermissions: scopedIntegrationPermissions}
 	scdata, err := common.MarshalJson(&sc)
 	if err != nil {
 		slog.Error("Failed to marshal security context", "error", err)

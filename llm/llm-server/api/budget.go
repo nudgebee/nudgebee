@@ -1,6 +1,8 @@
 package api
 
 import (
+	"database/sql"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"nudgebee/llm/audit"
 	"nudgebee/llm/budget"
 	"nudgebee/llm/common"
+	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 
 	"github.com/gin-gonic/gin"
@@ -90,6 +93,46 @@ func actionError(c *gin.Context, code int, msg string) {
 	c.JSON(code, gin.H{"message": msg})
 }
 
+// budgetUserEmail is a variable so tests need no metastore.
+var budgetUserEmail = func(userId string) (string, error) {
+	id, err := uuid.Parse(strings.TrimSpace(userId))
+	if err != nil || id == uuid.Nil {
+		return "", nil
+	}
+	dbms, err := common.GetDatabaseManager(common.Metastore)
+	if err != nil {
+		return "", err
+	}
+	var email string
+	err = dbms.Db.QueryRow(`SELECT username FROM users WHERE id = $1`, id).Scan(&email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return email, err
+}
+
+// onBudgetEditorList: only a user whose DB email is listed passes; no list set -> nobody does.
+func onBudgetEditorList(sc *security.SecurityContext) bool {
+	if sc == nil || strings.TrimSpace(config.Config.BudgetEditors) == "" {
+		return false
+	}
+	editors := map[string]bool{}
+	for _, e := range strings.Split(config.Config.BudgetEditors, ",") {
+		if e = strings.ToLower(strings.TrimSpace(e)); e != "" {
+			editors[e] = true
+		}
+	}
+	if len(editors) == 0 {
+		return false
+	}
+	email, err := budgetUserEmail(sc.GetUserId())
+	if err != nil {
+		slog.Error("api: budget editor lookup failed", "error", err)
+		return false
+	}
+	return editors[strings.ToLower(strings.TrimSpace(email))]
+}
+
 // requireBudgetAdminTenant gates the budget-config writes (upsert, delete) and
 // returns the tenant they must operate inside, or "" after writing the error
 // response. Allowed: a tenant admin or super admin, or a tenant-wide
@@ -104,6 +147,10 @@ func actionError(c *gin.Context, code int, msg string) {
 // the usage panel never reads — the config showed the new value while the
 // usage section kept the old one (#37020).
 func requireBudgetAdminTenant(c *gin.Context, sc *security.SecurityContext) string {
+	if !onBudgetEditorList(sc) {
+		actionError(c, 403, "api: only this install's budget editors can change budgets; contact your administrator")
+		return ""
+	}
 	if !sc.IsSuperAdmin() && !sc.IsTenantAdmin() && !sc.HasTenantWideGrant(moduleAiBudget, "Write") {
 		actionError(c, 403, "api: admin access required")
 		return ""
@@ -591,7 +638,7 @@ func repliesPastCountLimit(accountId, sessionId, agentId, callerUserId string, e
 // admitted. The conversation lookup runs only after the strict check has failed.
 func checkChatBudgetAndRespond(c *gin.Context, tenantId, accountId, sessionId, agentId, callerUserId string, existing *core.Conversation, module string, logger *slog.Logger) bool {
 	exceeded, message := budget.CheckBudgetLimits(tenantId, accountId, module, logger)
-	if exceeded && repliesPastCountLimit(accountId, sessionId, agentId, callerUserId, existing) {
+	if exceeded && (budget.CostOnlySession(sessionId) || repliesPastCountLimit(accountId, sessionId, agentId, callerUserId, existing)) {
 		exceeded, message = budget.CheckBudgetLimitsForReply(tenantId, accountId, module, logger)
 	}
 	if !exceeded {

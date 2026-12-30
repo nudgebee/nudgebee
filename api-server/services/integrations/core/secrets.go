@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"nudgebee/services/common"
@@ -131,7 +132,8 @@ func isLLMOverrideKeyForDelete(name string) bool {
 // Returns the original slice unchanged when tenantId or integrationId is
 // empty, or on any DB error — validation falls through with the un-augmented
 // payload, which is the pre-fix behavior. A noisy DB-down here shouldn't
-// block legitimate edits.
+// block legitimate edits. A stored secret that no configured key decrypts is
+// passed on as stored (see withStoredSecrets).
 //
 // Tenant scoping: the SELECT joins the integrations table with a tenant_id
 // filter so a caller can't smuggle in an integrationId from a different
@@ -203,9 +205,18 @@ func withStoredSecrets(incoming []IntegrationConfigValue, incomingNames map[stri
 		if row.Value == "" {
 			continue
 		}
+		plaintext, err := storedValuePlaintext(row.Value, row.IsEncrypted)
+		if err != nil {
+			// This path only feeds validation, which checks the field is set;
+			// nothing here is saved. An unreadable row keeps its stored value, as
+			// before, so it doesn't block edits to other fields.
+			// storedValuePlaintext counted it.
+			slog.Warn("integrations: stored secret can't be decrypted; validating with it as stored", "field", row.Name, "error", err)
+			plaintext = row.Value
+		}
 		augmented = append(augmented, IntegrationConfigValue{
 			Name:        row.Name,
-			Value:       storedValuePlaintext(row.Value),
+			Value:       plaintext,
 			IsEncrypted: false,
 		})
 	}
@@ -263,11 +274,23 @@ func loadStoredConfigValues(ctx context.Context, tenantId, integrationId string)
 // carry ciphertext under is_encrypted=false. common.Decrypt is hex-decode +
 // AES-GCM, so a plaintext credential (e.g. "AIza…", "sk-…") errors out cleanly
 // rather than producing garbage — making this safe to attempt unconditionally.
-func storedValuePlaintext(value string) string {
-	if dec, err := common.Decrypt(value); err == nil {
-		return dec
+//
+// When decryption fails, the flag decides:
+//   - isEncrypted=false: the value is plaintext and passes through, even when it
+//     happens to look like hex. A hex test would break such secrets.
+//   - isEncrypted=true: the value is ciphertext under a key this pod does not
+//     hold. It is an error. Passing it on as plaintext would let the save path
+//     encrypt it a second time and store the double-wrapped value for good.
+func storedValuePlaintext(value string, isEncrypted bool) (string, error) {
+	dec, err := common.Decrypt(value)
+	if err == nil {
+		return dec, nil
 	}
-	return value
+	if !isEncrypted {
+		return value, nil
+	}
+	common.MetricsDecryptFailed(context.Background(), "integration_config_values")
+	return "", fmt.Errorf("no configured encryption key decrypts the stored value: %w", err)
 }
 
 // ResolveKeptSecrets replaces each value the caller flagged is_encrypted with the
@@ -328,9 +351,9 @@ func ResolveKeptSecrets(ctx *security.RequestContext, integrationId string, valu
 		}
 	}
 
-	storedByName := make(map[string]string, len(stored))
+	storedByName := make(map[string]IntegrationConfigValue, len(stored))
 	for _, row := range stored {
-		storedByName[row.Name] = row.Value
+		storedByName[row.Name] = row
 	}
 
 	resolved := make([]IntegrationConfigValue, len(values))
@@ -339,11 +362,15 @@ func ResolveKeptSecrets(ctx *security.RequestContext, integrationId string, valu
 			resolved[i] = v
 			continue
 		}
-		storedValue := storedByName[v.Name]
-		if storedValue == "" {
+		storedRow := storedByName[v.Name]
+		if storedRow.Value == "" {
 			return nil, fmt.Errorf("integrations: field %s has no saved value to keep; enter it again", v.Name)
 		}
-		resolved[i] = IntegrationConfigValue{Name: v.Name, Value: storedValuePlaintext(storedValue)}
+		plaintext, err := storedValuePlaintext(storedRow.Value, storedRow.IsEncrypted)
+		if err != nil {
+			return nil, fmt.Errorf("integrations: saved value for field %s can't be read; enter it again: %w", v.Name, err)
+		}
+		resolved[i] = IntegrationConfigValue{Name: v.Name, Value: plaintext}
 	}
 	return resolved, nil
 }
@@ -379,7 +406,15 @@ func connectionFieldChanged(schema IntegrationSchema, sent, stored []Integration
 		if anyTestable && !prop.IsTestable {
 			continue
 		}
-		if strings.TrimSpace(v.Value) != saved[name] {
+		want, ok := saved[name]
+		if !ok && prop.Default != nil {
+			// A field added to the schema after this row was saved has no
+			// stored value, and the edit form fills in its default. That is
+			// the row's behaviour all along (connection_mode=direct on a row
+			// saved before the field existed), not a change of connection.
+			want = strings.TrimSpace(fmt.Sprint(prop.Default))
+		}
+		if strings.TrimSpace(v.Value) != want {
 			return true
 		}
 	}

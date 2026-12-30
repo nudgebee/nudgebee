@@ -88,3 +88,43 @@ func TestSearchKeepsEveryHitWhenExclusionsCannotBeRead(t *testing.T) {
 
 	require.Len(t, got, 1)
 }
+
+func TestListMemoryIndexPointsPagesThroughRagServer(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.RequestURI())
+		if r.URL.Query().Get("offset") == "" {
+			_, _ = w.Write([]byte(`{"data":{"items":[{"point_id":"p1","id":"r1"},{"point_id":"x9","id":"r1"}],"next_offset":"p2"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"items":[{"point_id":"p2","id":"r2"}],"next_offset":null}}`))
+	}))
+	defer server.Close()
+	previousURL := config.Config.RAGServerUrl
+	config.Config.RAGServerUrl = server.URL
+	t.Cleanup(func() { config.Config.RAGServerUrl = previousURL })
+
+	items, next, err := ListMemoryIndexPoints(context.Background(), "t1", "memory_patterns", "", 500)
+	require.NoError(t, err)
+	assert.Equal(t, []MemoryIndexPoint{{PointID: "p1", ID: "r1"}, {PointID: "x9", ID: "r1"}}, items)
+	assert.Equal(t, "p2", next)
+
+	items, next, err = ListMemoryIndexPoints(context.Background(), "t1", "memory_patterns", next, 500)
+	require.NoError(t, err)
+	assert.Equal(t, []MemoryIndexPoint{{PointID: "p2", ID: "r2"}}, items)
+	assert.Empty(t, next, "null next_offset ends the walk")
+	assert.Equal(t, []string{"/memory/t1/memory_patterns/ids?limit=500", "/memory/t1/memory_patterns/ids?limit=500&offset=p2"}, paths)
+}
+
+func TestListMemoryIndexPointsReportsRagServerErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	previousURL := config.Config.RAGServerUrl
+	config.Config.RAGServerUrl = server.URL
+	t.Cleanup(func() { config.Config.RAGServerUrl = previousURL })
+
+	_, _, err := ListMemoryIndexPoints(context.Background(), "t1", "memory_patterns", "", 500)
+	require.Error(t, err)
+}

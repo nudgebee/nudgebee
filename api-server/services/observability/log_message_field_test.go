@@ -46,6 +46,7 @@ var messageFieldCases = []struct {
 	// Correctly unmapped — the backend's own column is `message`.
 	{"solarwinds", "user", "", "SolarWinds' schema is id/time/message/hostname/severity/program"},
 	{"observe", "user", "", "Observe's own column is `message`; ToOpal renders it verbatim"},
+	{"site24x7", "user", "", "AppLogs rows carry `message`; the source resolves canonical names per log type"},
 
 	// Correctly unmapped — these never resolve a where clause for log text at all.
 	{"ES", "agent", "", "resolved through esCanonicalK8sFields, not GetLabelMapping"},

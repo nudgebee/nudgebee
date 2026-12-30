@@ -1,5 +1,5 @@
 import type { Panel, PanelTarget } from '@api1/dashboards';
-import { panelQueryWindow, refreshedRange } from '../dashboardRange';
+import { panelQueryWindow, refreshedRange, savedRangeMs } from '../dashboardRange';
 import { buildEntityQuery, defaultDraft } from '../entityQuery';
 
 /*
@@ -92,5 +92,35 @@ describe('panelQueryWindow', () => {
 
   it('leaves every other datasource alone', () => {
     expect(panelQueryWindow(panel({ expr: 'up' }, 'metrics'), NOW - HOUR, NOW)).toEqual({ startTime: NOW - HOUR, endTime: NOW });
+  });
+});
+
+describe('savedRangeMs', () => {
+  it('reads the relative range a dashboard saves', () => {
+    expect(savedRangeMs('now-30d')).toBe(30 * DAY);
+    expect(savedRangeMs('now-6h')).toBe(6 * HOUR);
+    expect(savedRangeMs('now-15m')).toBe(15 * 60 * 1000);
+    expect(savedRangeMs('now-2w')).toBe(14 * DAY);
+  });
+
+  it('is undefined for nothing saved or a form it does not read, so the dashboard opens on its default', () => {
+    expect(savedRangeMs(undefined)).toBeUndefined();
+    expect(savedRangeMs('')).toBeUndefined();
+    expect(savedRangeMs('now-0h')).toBeUndefined();
+    expect(savedRangeMs('now-1y')).toBeUndefined();
+    expect(savedRangeMs('2026-11-01')).toBeUndefined();
+  });
+});
+
+describe('a saved range on Refresh', () => {
+  it('rolls with the clock, like a "Last N" shortcut, so a 30-day window stays 30 days', () => {
+    const picked = NOW - 2 * HOUR;
+    const range = { startDate: picked - 30 * DAY, endDate: picked, shortcutClickTime: 30 * DAY, saved: true };
+    expect(refreshedRange(range, NOW)).toEqual({ ...range, startDate: NOW - 30 * DAY, endDate: NOW });
+  });
+
+  it('opens on at most 60 days, the range picker’s earliest date', () => {
+    expect(savedRangeMs('now-90d')).toBe(60 * DAY);
+    expect(savedRangeMs('now-99999d')).toBe(60 * DAY);
   });
 });

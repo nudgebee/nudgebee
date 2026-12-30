@@ -10,6 +10,7 @@ import apiIntegrations from '@api1/integrations';
 import apiUser from '@api1/user';
 import { formatCount } from '@utils/common';
 import { ds } from '@utils/colors';
+import { parseDateValue } from '@shared/format/Datetime';
 
 const HEADERS = ['Title', 'Type', 'Status', 'Priority', 'Created At'];
 
@@ -179,7 +180,7 @@ const WebhookActivityLogModal = ({ open, onClose, integration }) => {
         // Raw payload + processing_status ride on the last cell so the expanded
         // row (WebhookEventExpandedRow) can read them off row[row.length - 1].
         {
-          text: e.event_created_at ? dayjs(e.event_created_at).format('DD MMM YYYY, HH:mm') : '-',
+          text: e.event_created_at ? dayjs(parseDateValue(e.event_created_at)).format('DD MMM YYYY, HH:mm') : '-',
           _raw: e.raw,
           _status: e.processing_status,
         },

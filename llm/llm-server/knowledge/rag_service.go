@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -288,6 +291,25 @@ func QueryRAGRerankedFilteredContext(ctx context.Context, userId, accountId, que
 	return response
 }
 
+// QueryRAGDocumentsContext searches with a metadata filter and no reranking, and always asks for document handles
+// (knowledge_excerpt_bytes), whatever the knowledge-workspace setting, so each hit can be opened whole with
+// OpenKnowledgeDocument. Unlike QueryRAG it returns the error, so a caller can tell "nothing found" from "search
+// failed". Used by the similar-incidents search over incident RCA pages (#42424).
+func QueryRAGDocumentsContext(ctx context.Context, userId, accountId, query, module string, numberOfResults int, metadataFilter map[string]any) (RAGSearchResults, error) {
+	no := false
+	return executeRAGCall(ctx, ragQueryRequest{
+		KnowledgeExcerptBytes: KnowledgeExcerptBytes,
+		AccountID:             accountId,
+		Query:                 query,
+		Module:                module,
+		NumberOfResults:       numberOfResults,
+		UserID:                userId,
+		TrackTokenUsage:       &no,
+		UseReranking:          &no,
+		MetadataFilter:        metadataFilter,
+	})
+}
+
 // QueryRAGCollectionReranked is QueryRAGReranked narrowed to ONE collection.
 // Used by the knowledge-base retrieval probe when the operator scopes a test to
 // a single KB: same reranking as the account-wide search, so the scores shown
@@ -297,7 +319,17 @@ func QueryRAGRerankedFilteredContext(ctx context.Context, userId, accountId, que
 // set this account/tenant could already search — naming a collection outside
 // that set returns nothing rather than reading it.
 func QueryRAGCollectionReranked(ctx context.Context, userId, accountId, query, module, collectionName string, numberOfResults int, conversationID string, messageId string, agentId string, trackTokenUsage bool) RAGSearchResults {
-	yes := true
+	return queryRAGOneCollection(ctx, userId, accountId, query, module, collectionName, numberOfResults, conversationID, messageId, agentId, trackTokenUsage, true)
+}
+
+// QueryRAGCollectionUnranked is QueryRAGCollectionReranked without the
+// reranker, whose relevance cutoff can drop every hit. It suits a caller that
+// already named the document and needs any of its chunks as a handle.
+func QueryRAGCollectionUnranked(ctx context.Context, userId, accountId, query, module, collectionName string, numberOfResults int, conversationID string, messageId string, agentId string, trackTokenUsage bool) RAGSearchResults {
+	return queryRAGOneCollection(ctx, userId, accountId, query, module, collectionName, numberOfResults, conversationID, messageId, agentId, trackTokenUsage, false)
+}
+
+func queryRAGOneCollection(ctx context.Context, userId, accountId, query, module, collectionName string, numberOfResults int, conversationID string, messageId string, agentId string, trackTokenUsage, rerank bool) RAGSearchResults {
 	payload := ragQueryRequest{
 		AccountID:            accountId,
 		Query:                query,
@@ -310,7 +342,7 @@ func QueryRAGCollectionReranked(ctx context.Context, userId, accountId, query, m
 		AgentID:              agentId,
 		TrackTokenUsage:      &trackTokenUsage,
 		UserID:               userId,
-		UseReranking:         &yes,
+		UseReranking:         &rerank,
 	}
 	response, err := executeRAGCall(ctx, payload)
 	if err != nil {
@@ -804,6 +836,58 @@ func DeleteDocumentFromRAG(ctx context.Context, accountID, module, id string) er
 			fmt.Errorf(ragUnexpectedResponseStatus+" body=%s", resp.StatusCode, string(body)))
 	}
 	return nil
+}
+
+// MemoryIndexPoint is one point of a memory collection and the memory row it copies.
+type MemoryIndexPoint struct {
+	PointID string `json:"point_id"`
+	ID      string `json:"id"`
+}
+
+// ListMemoryIndexPoints returns one page of a memory collection's points and
+// the offset of the next page, "" when there is none.
+func ListMemoryIndexPoints(ctx context.Context, accountID, module, offset string, limit int) ([]MemoryIndexPoint, string, error) {
+	if accountID == "" || module == "" {
+		return nil, "", errors.New("rag: accountID and module are required")
+	}
+	q := url.Values{}
+	q.Set("limit", strconv.Itoa(limit))
+	if offset != "" {
+		q.Set("offset", offset)
+	}
+	endpoint := getRAGServerURL() + "memory/" + url.PathEscape(accountID) + "/" + url.PathEscape(module) + "/ids?" + q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("rag: ListMemoryIndexPoints: build request: %w", err)
+	}
+	addRAGAuth(req)
+	resp, err := ragClient.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("rag: ListMemoryIndexPoints: send request: %w", err)
+	}
+	defer func() {
+		if cerr := resp.Body.Close(); cerr != nil {
+			slog.Warn("rag: ListMemoryIndexPoints: close body", "error", cerr.Error())
+		}
+	}()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, ragErrorBodyMaxBytes))
+		return nil, "", fmt.Errorf("rag: ListMemoryIndexPoints: "+ragUnexpectedResponseStatus+" body=%s", resp.StatusCode, string(body))
+	}
+	var out struct {
+		Data struct {
+			Items      []MemoryIndexPoint `json:"items"`
+			NextOffset *string            `json:"next_offset"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, "", fmt.Errorf("rag: ListMemoryIndexPoints: decode: %w", err)
+	}
+	next := ""
+	if out.Data.NextOffset != nil {
+		next = *out.Data.NextOffset
+	}
+	return out.Data.Items, next, nil
 }
 
 func DeleteMemoryFromRAG(accountId, id string) error {

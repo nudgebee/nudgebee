@@ -90,9 +90,10 @@ func TestApplicationGroupScope_IdsAreQuoted(t *testing.T) {
 	assert.Contains(t, predicate, "IN ('a'' OR ''1''=''1')")
 }
 
-// The production decoder fills a field tagged json:"-" from a request key named
-// "-", so the scope must never be reachable through the request. Mirrors the same
-// injection guard notification_rule_scope_test.go asserts for notification rules.
+// The scope must never be reachable through the request. The decoder used to fill
+// a field tagged json:"-" from a request key named "-" (common.UnmarshalMapToStruct
+// now drops that key); this stays as a guard. Mirrors the same injection guard
+// notification_rule_scope_test.go asserts for notification rules.
 func TestApplicationGroupScope_RequestCannotInjectSQL(t *testing.T) {
 	raw := map[string]any{
 		"table":   "applications_list_groups",

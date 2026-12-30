@@ -2684,14 +2684,17 @@ func TestFollowupRecheckUntilCondition(t *testing.T) {
 // The turn is told until when a cleared alert must hold only when this look saw it clear (#42461): a hold from an
 // earlier clear, after the alert fired again, is not repeated to it.
 func TestFollowupQueryHoldNote(t *testing.T) {
-	run := followupRun{EventId: "ev", Command: "kubectl rollout restart deploy/api -n shop", Status: "Success", CreatedAt: time.Now()}
+	ran := time.Date(2026, 10, 22, 11, 0, 0, 0, time.UTC)
+	run := followupRun{EventId: "ev", Command: "kubectl rollout restart deploy/api -n shop", Status: "Success", CreatedAt: ran}
 	for _, tc := range []struct {
 		holdNow bool
 		want    bool
 	}{{true, true}, {false, false}} {
 		run.Data = []byte(fmt.Sprintf(`{"followup":{"hold_from":"2026-10-22T11:06:00Z","hold_until":"2026-10-22T11:21:00Z","hold_now":%v}}`, tc.holdNow))
 		q := followupQuery(run)
-		assert.Equal(t, tc.want, strings.Contains(q, "counts as fixed if it is still clear at 11:21 UTC"), "hold_now=%v: %s", tc.holdNow, q)
+		// The query is the model's: its own line keeps the layout it had; the hold note comes from the thread's clock.
+		assert.Contains(t, q, "NudgeBee ran, at 2026-10-22 11:00 UTC: kubectl rollout restart deploy/api -n shop\n")
+		assert.Equal(t, tc.want, strings.Contains(q, "The alert was clear at Oct 22, 2026 11:06:00 UTC. It counts as fixed if it is still clear at Oct 22, 2026 11:21:00 UTC"), "hold_now=%v: %s", tc.holdNow, q)
 	}
 }
 
@@ -2910,9 +2913,9 @@ func TestFollowupPostText(t *testing.T) {
 	swap(t, &followupNow, func() time.Time { return time.Date(2026, 10, 25, 16, 4, 0, 0, time.UTC) })
 	run := followupRun{Data: []byte(`{"step":"1:apply"}`)}
 	report := "**Status:** fixed.\n**Next:** nothing to run."
-	assert.Equal(t, "### Follow-up check, after step 2 · 16:04 UTC\n"+report, followupPostText(run, map[string]any{"outcome": followupReported, "summary": report}, ""))
+	assert.Equal(t, "### Follow-up check, after step 2 · Oct 25, 2026 16:04:00 UTC\n"+report, followupPostText(run, map[string]any{"outcome": followupReported, "summary": report}, ""))
 	assert.Contains(t, followupPostText(run, map[string]any{"outcome": followupReported, "summary": report}, "2026-10-21T10:16:22.5+00:00"),
-		"**Re-check:** NudgeBee looks again at 10:16 UTC.")
+		"**Re-check:** NudgeBee looks again at Oct 21, 2026 10:16:22 UTC.")
 	assert.Contains(t, followupPostText(followupRun{Data: []byte(`{"step":"0:rollback"}`)}, map[string]any{"outcome": followupReported, "summary": report}, ""),
 		"after undoing step 1")
 	capped := followupPostText(run, map[string]any{"outcome": followupNeedsHuman, "reason": "attempt_limit"}, "")
@@ -2962,6 +2965,28 @@ func TestPlanAfterInvestigationOfDuplicateAsksForMainEvent(t *testing.T) {
 	planAfterInvestigation(security.NewRequestContextForSuperAdmin(), "acct", "dup")
 	planAfterInvestigation(security.NewRequestContextForSuperAdmin(), "acct", "own")
 	assert.Equal(t, []string{"main", "own"}, asked)
+}
+
+// #44696: an investigation whose automatic plan is gated draws the Slack thread's Prepare the fix, only for an alert
+// already posted to Slack; any other refusal, or an alert never posted, draws nothing.
+func TestPlanAfterInvestigationGatedOffersTheAsk(t *testing.T) {
+	refusal, posted := autoPlanLowReason, true
+	var synced []string
+	swap(t, &primaryEventId, func(*security.RequestContext, string, string) string { return "" })
+	swap(t, &requestPlanAfterInvestigation, func(_ *security.RequestContext, _, eventId string, _ planRequestInput) (events.PlanningRequest, string, error) {
+		return events.PlanningRequest{}, refusal, nil
+	})
+	swap(t, &alertPostedToChat, func(_ context.Context, _, _ string) (bool, error) { return posted, nil })
+	swap(t, &syncAlertThread, func(_ *security.RequestContext, _, eventId string) { synced = append(synced, eventId) })
+	ctx := security.NewRequestContextForSuperAdmin()
+	planAfterInvestigation(ctx, "acct", "low")
+	refusal = autoPlanUnusedReason
+	planAfterInvestigation(ctx, "acct", "unused")
+	refusal = "the alert already has fixes prepared from this investigation"
+	planAfterInvestigation(ctx, "acct", "has-plan")
+	refusal, posted = autoPlanLowReason, false
+	planAfterInvestigation(ctx, "acct", "not-posted")
+	assert.Equal(t, []string{"low", "unused"}, synced)
 }
 
 // One plan build per alert at a time: a second caller waits and is told it waited; a caller that gives up is told so.
@@ -3061,7 +3086,8 @@ func TestRunStepConfirmsEachStep(t *testing.T) {
 func TestAlertToolsClassifyThemselves(t *testing.T) {
 	ctx := security.NewRequestContextForSuperAdmin()
 	for name, want := range map[string]toolcore.ToolRequestType{toolcore.ToolGetRemediationPlan: toolcore.ToolRequestTypeRead,
-		toolcore.ToolProposeFix: toolcore.ToolRequestTypeRead, toolcore.ToolScheduleRecheck: toolcore.ToolRequestTypeRead, toolcore.ToolRunStep: toolcore.ToolRequestTypeCreate} {
+		toolcore.ToolProposeFix: toolcore.ToolRequestTypeRead, toolcore.ToolScheduleRecheck: toolcore.ToolRequestTypeRead, toolcore.ToolRecordVerdict: toolcore.ToolRequestTypeRead,
+		toolcore.ToolRunStep: toolcore.ToolRequestTypeCreate} {
 		tool, ok := toolcore.GetNBTool("account-1", name)
 		require.True(t, ok, name)
 		inference, ok := tool.(toolcore.ToolRequestInference)
@@ -3423,4 +3449,19 @@ func TestRemediationReadOnlyRejection(t *testing.T) {
 	for _, slot := range []string{RemediationSlotManual, RemediationSlotDecline, RemediationSlotVerify} {
 		assert.Empty(t, remediationReadOnlyRejection(ctx, slot, "acc-read-only"), slot)
 	}
+}
+
+// A plan step (Run from the panel, a Slack card or the alert's chat run_step, or an undo) holds to the
+// account's replica limit like a chat write: a scale past it is refused before it is sent.
+func TestCommandRunRejectionHoldsTheReplicaLimit(t *testing.T) {
+	limits := map[string]int64{"limited": 10}
+	swap(t, &core.AccountReplicaLimit, func(_ *security.RequestContext, account string) (int64, error) { return limits[account], nil })
+	ctx := security.NewRequestContextForSuperAdmin()
+
+	reason := commandRunRejection(ctx, "limited", "kubectl scale deploy/checkout --replicas=50 -n shop")
+	assert.True(t, strings.HasPrefix(reason, "remediation: Refused: scaling to 50 replicas"), reason)
+	assert.Contains(t, reason, "replica limit of 10")
+	assert.Empty(t, commandRunRejection(ctx, "limited", "kubectl scale deploy/checkout --replicas=8 -n shop"))
+	assert.Empty(t, commandRunRejection(ctx, "unlimited", "kubectl scale deploy/checkout --replicas=50 -n shop"))
+	assert.Empty(t, commandRunRejection(ctx, "limited", runCommand), "a step that sets no replica count is not checked")
 }

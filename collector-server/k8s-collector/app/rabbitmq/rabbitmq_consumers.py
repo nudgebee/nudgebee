@@ -8,7 +8,7 @@ import logging
 from typing import Any
 
 from config import Configs
-from handlers.account_status import is_account_disabled
+from handlers.account_status import drop_if_disabled
 from handlers.discovery_handler import DISCOVERY_TYPES, run_async_discovery_handler
 from handlers.event_handler import REPORT_HANDLERS, run_event_handler_async
 from handlers import failed_agent_events
@@ -40,18 +40,7 @@ def _is_from_disabled_account(data: Any, queue_name: str) -> bool:
     if not isinstance(data, dict):
         return False
 
-    cloud_account_id = data.get("cloud_account_id")
-    if not cloud_account_id or not is_account_disabled(cloud_account_id):
-        return False
-
-    logger.info(
-        "Dropping message from %s: cloud account %s (tenant %s) is disabled",
-        queue_name,
-        cloud_account_id,
-        data.get("tenant"),
-    )
-    otel_metrics.record_message_dropped_disabled(queue_name, cloud_account_id)
-    return True
+    return drop_if_disabled(queue_name, data.get("cloud_account_id"), data.get("tenant"), "consumer")
 
 
 def _payload_fields(data: Any) -> dict:

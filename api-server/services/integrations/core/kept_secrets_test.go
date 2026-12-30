@@ -379,3 +379,112 @@ func TestRedactSecretConfigValues(t *testing.T) {
 		}, got)
 	})
 }
+
+// Key-rotation golden vectors (see common/secrets_test.go).
+const (
+	rotationKeyA = "1111111111111111111111111111111111111111111111111111111111111111"
+	rotationKeyB = "2222222222222222222222222222222222222222222222222222222222222222"
+	rotationCTA  = "a1a1a1a1a1a1a1a1a1a1a1a16fa5f4e19c470579a69deba0456236d652def77a138a07a7984c87f615231ed0c7554f"
+	rotationCTB  = "b2b2b2b2b2b2b2b2b2b2b2b2da4708344b05defb161487a18eb4015de6db6fc25f5092f6268385f283c0c8e665fcdd"
+)
+
+func withRotationKeys(t *testing.T, key, previous string) {
+	t.Helper()
+	origKey, origPrev := config.Config.NudgebeeEncryptionKey, config.Config.NudgebeeEncryptionKeyPrevious
+	config.Config.NudgebeeEncryptionKey, config.Config.NudgebeeEncryptionKeyPrevious = key, previous
+	t.Cleanup(func() {
+		config.Config.NudgebeeEncryptionKey, config.Config.NudgebeeEncryptionKeyPrevious = origKey, origPrev
+	})
+}
+
+// storedValuePlaintext used to hand back any value it could not decrypt as
+// plaintext. After a key change that meant old ciphertext was treated as the
+// secret, and the save path encrypted it a second time.
+func TestStoredValuePlaintext(t *testing.T) {
+	// A plaintext secret that happens to be long hex, e.g. a hex API token.
+	hexPlaintext := "9b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c"
+
+	cases := []struct {
+		name, key, previous, value string
+		isEncrypted                bool
+		want                       string
+		wantErr                    bool
+	}{
+		{"flagged, opens with the primary key", rotationKeyB, rotationKeyA, rotationCTB, true, "rotation-vector-new", false},
+		{"flagged, opens only with the previous key", rotationKeyB, rotationKeyA, rotationCTA, true, "rotation-vector-old", false},
+		{"flagged, opens with neither key", rotationKeyB, "", rotationCTA, true, "", true},
+		{"not flagged but ciphertext (stale flag)", rotationKeyB, rotationKeyA, rotationCTA, false, "rotation-vector-old", false},
+		{"not flagged, hex-looking plaintext passes through", rotationKeyB, rotationKeyA, hexPlaintext, false, hexPlaintext, false},
+		{"not flagged, plain secret passes through", rotationKeyB, "", "sk-plain-api-key", false, "sk-plain-api-key", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withRotationKeys(t, tc.key, tc.previous)
+
+			got, err := storedValuePlaintext(tc.value, tc.isEncrypted)
+
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Empty(t, got, "an unreadable value must never come back as plaintext")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestStoredSecretUnderUnknownKeyIsRefused(t *testing.T) {
+	withRotationKeys(t, rotationKeyB, "")
+
+	t.Run("ResolveKeptSecrets", func(t *testing.T) {
+		ctx := ctxForTenant(t, testTenant)
+		pkgMock.ExpectQuery(matchStoredConfigValues.String()).
+			WithArgs("int-rotated", testTenant).
+			WillReturnRows(storedRows([3]any{"password", rotationCTA, true}))
+
+		_, err := ResolveKeptSecrets(ctx, "int-rotated", []IntegrationConfigValue{{Name: "password", Value: "x", IsEncrypted: true}})
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "password can't be read")
+		assert.NoError(t, pkgMock.ExpectationsWereMet())
+	})
+
+	t.Run("withStoredSecrets keeps it as stored", func(t *testing.T) {
+		// Validation-only path: validation checks the key is set, so an
+		// unreadable stored key must still count, or editing the model name
+		// would demand the key again. Nothing on this path is saved.
+		stored := []IntegrationConfigValue{
+			{Name: "llm_provider_api_key", Value: rotationCTA, IsEncrypted: true},
+			{Name: "llm_provider_access_key", Value: "plain", IsEncrypted: false},
+		}
+
+		out := withStoredSecrets(nil, map[string]struct{}{}, stored)
+
+		assert.ElementsMatch(t, []IntegrationConfigValue{
+			{Name: "llm_provider_api_key", Value: rotationCTA},
+			{Name: "llm_provider_access_key", Value: "plain"},
+		}, out)
+	})
+}
+
+// A row saved before a testable field joined the schema has no value for it,
+// and the edit form sends the field's default. Keeping the masked secret on
+// such an edit is not a connection change; choosing another value still is.
+func TestConnectionFieldChanged_NewFieldAtItsDefault(t *testing.T) {
+	schema := IntegrationSchema{Properties: map[string]IntegrationSchemaProperty{
+		"url":             {Type: ToolSchemaTypeString, IsTestable: true},
+		"token":           {Type: ToolSchemaTypeString, IsEncrypted: true, IsTestable: true},
+		"connection_mode": {Type: ToolSchemaTypeString, IsTestable: true, Default: "direct"},
+	}}
+	stored := []IntegrationConfigValue{{Name: "url", Value: "https://h"}, {Name: "token", Value: "enc"}}
+
+	sent := []IntegrationConfigValue{{Name: "url", Value: "https://h"}, {Name: "connection_mode", Value: "direct"}}
+	assert.False(t, connectionFieldChanged(schema, sent, stored), "the default is what the row always did")
+
+	sent[1].Value = "vm_agent"
+	assert.True(t, connectionFieldChanged(schema, sent, stored), "switching to the proxy agent is a change")
+
+	sent = []IntegrationConfigValue{{Name: "url", Value: "https://other"}, {Name: "connection_mode", Value: "direct"}}
+	assert.True(t, connectionFieldChanged(schema, sent, stored), "a new URL is still a change")
+}

@@ -128,7 +128,7 @@ var (
 			       COALESCE(meta->>'private_ip', meta->>'PrivateIpAddress', '') AS ip
 			FROM cloud_resourses
 			WHERE account = $1::uuid AND COALESCE(is_active, true)
-			  AND type IN ('VM', 'compute-instance')
+			  AND type IN ('VM', 'compute-instance', 'Microsoft.Compute/virtualMachines', 'compute.googleapis.com/Instance')
 			ORDER BY name, resourse_id`, accountId)
 		return rows, err
 	}
@@ -271,6 +271,11 @@ func CheckVMMetricsStatus(ctx *security.RequestContext, accountId string) (VMMet
 	// sl1{…} selectors): its VMs are matched to SL1 devices instead.
 	if provider == "sciencelogic" {
 		return sl1VMStatus(ctx, accountId, status), nil
+	}
+	// Site24x7 matches VMs to server monitors and reads their last polls; it never
+	// gets the node-agent PromQL below.
+	if provider == "site24x7" {
+		return s247VMStatus(ctx, accountId, status), nil
 	}
 
 	agents, queryErr := fetchVMAgents(ctx, accountId, provider, source)

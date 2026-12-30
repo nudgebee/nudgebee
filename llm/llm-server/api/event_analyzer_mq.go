@@ -12,6 +12,7 @@ import (
 	"nudgebee/llm/events"
 	"nudgebee/llm/security"
 	"nudgebee/llm/security/egressfilter"
+	"nudgebee/llm/workqueue"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -149,6 +150,13 @@ func finishedAfterRegister(ctx *security.RequestContext, request EventAnalysisRe
 }
 
 func processTroubleshootingEventFromMq(msgCtx context.Context, data []byte) error {
+	// With the work queue on for investigations (#37948), the consumer only hands the
+	// message to the queue and acks; a slot runs the handler below later.
+	if workqueue.Enabled(workqueue.SourceInvestigation) {
+		if queued, err := enqueueInvestigationFromMq(msgCtx, data); queued || err != nil {
+			return err
+		}
+	}
 	return processTroubleshootingEventFromMqWithRegister(msgCtx, data, events.RegisterPendingToken)
 }
 

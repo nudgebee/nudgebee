@@ -229,6 +229,11 @@ type Dashboard struct {
 	// UpdatedByName is the display name of UpdatedBy, so the editor can say who
 	// saved over a stale copy. Populated on Get only, like Version.
 	UpdatedByName string `json:"updated_by_name,omitempty"`
+	// RestrictedAccounts is non-empty (just the first offending account, not
+	// every one) when this dashboard has a panel account the caller cannot
+	// read, so the listing and the dashboard view can flag it without hiding it
+	// outright. Populated on List and Get.
+	RestrictedAccounts []string `json:"restricted_accounts,omitempty"`
 }
 
 type Binding struct {

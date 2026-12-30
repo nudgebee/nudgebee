@@ -5,9 +5,12 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 )
 
@@ -38,6 +41,10 @@ func Encrypt(message string) (string, error) {
 	return s, err
 }
 
+// Decrypt opens a hex(nonce‖ct‖tag) value (an "enc:" prefix is stripped) with
+// NUDGEBEE_ENCRYPTION_KEY, then with NUDGEBEE_ENCRYPTION_KEY_PREVIOUS when that
+// is set, so stored values stay readable while the key is rotated. The format
+// carries no key id; GCM authenticates, so trying each key is safe.
 func Decrypt(encrypted string) (string, error) {
 	raw := strings.TrimPrefix(encrypted, "enc:")
 
@@ -53,10 +60,20 @@ func Decrypt(encrypted string) (string, error) {
 	}
 
 	iv := data[:12]
-	ciphertext := data[12 : len(data)-16]
-	authTag := data[len(data)-16:]
+	ciphertext := data[12:]
 
-	key, err := hex.DecodeString(Config.NudgebeeEncryptionKey)
+	plaintext, err := openWithKey(Config.NudgebeeEncryptionKey, iv, ciphertext)
+	if err == nil || Config.NudgebeeEncryptionKeyPrevious == "" {
+		return plaintext, err
+	}
+	if plaintext, prevErr := openWithKey(Config.NudgebeeEncryptionKeyPrevious, iv, ciphertext); prevErr == nil {
+		return plaintext, nil
+	}
+	return "", err
+}
+
+func openWithKey(hexKey string, iv, ciphertext []byte) (string, error) {
+	key, err := hex.DecodeString(hexKey)
 	if err != nil {
 		return "", err
 	}
@@ -71,12 +88,43 @@ func Decrypt(encrypted string) (string, error) {
 		return "", err
 	}
 
-	plaintext, err := aesgcm.Open(nil, iv, append(ciphertext, authTag...), nil)
+	plaintext, err := aesgcm.Open(nil, iv, ciphertext, nil)
 	if err != nil {
 		return "", err
 	}
 
 	return string(plaintext), nil
+}
+
+// CheckEncryptionKeys fails when NUDGEBEE_ENCRYPTION_KEY_PREVIOUS is set but is
+// not 64 hex chars, and logs the fingerprints of the configured keys (never the
+// keys). Call it once at startup.
+func CheckEncryptionKeys() error {
+	previous := Config.NudgebeeEncryptionKeyPrevious
+	if previous != "" {
+		if b, err := hex.DecodeString(previous); err != nil || len(b) != 32 {
+			return errors.New("NUDGEBEE_ENCRYPTION_KEY_PREVIOUS must be 64 hex chars (32 bytes)")
+		}
+	}
+	attrs := []any{"encryption_key_fp", keyFingerprint(Config.NudgebeeEncryptionKey)}
+	if previous != "" {
+		attrs = append(attrs, "encryption_key_previous_fp", keyFingerprint(previous))
+	}
+	slog.Info("encryption keys loaded", attrs...)
+	return nil
+}
+
+// keyFingerprint is the first 8 hex chars of sha256 over the decoded key bytes.
+func keyFingerprint(hexKey string) string {
+	if hexKey == "" {
+		return "unset"
+	}
+	key, err := hex.DecodeString(hexKey)
+	if err != nil {
+		return fmt.Sprintf("invalid(len=%d)", len(hexKey))
+	}
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:])[:8]
 }
 
 func Encode(message string) string {

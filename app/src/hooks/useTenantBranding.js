@@ -109,6 +109,10 @@ const BRANDING_DEFAULTS = {
   relayUrl: DEFAULT_RELAY_URL,
   k8sCollectorUrl: DEFAULT_K8S_COLLECTOR_URL,
   signingPublicKey: DEFAULT_SIGNING_PUBLIC_KEY,
+  foragerDownloadUrl: '',
+  foragerImage: '',
+  foragerChart: '',
+  agentChart: '',
 };
 
 // The value branding resolves to BEFORE /api/public/app_config answers.
@@ -142,6 +146,10 @@ const BRANDING_UNRESOLVED = {
   relayUrl: DEFAULT_RELAY_URL,
   k8sCollectorUrl: DEFAULT_K8S_COLLECTOR_URL,
   signingPublicKey: DEFAULT_SIGNING_PUBLIC_KEY,
+  foragerDownloadUrl: '',
+  foragerImage: '',
+  foragerChart: '',
+  agentChart: '',
 };
 
 /**

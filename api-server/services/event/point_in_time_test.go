@@ -81,10 +81,11 @@ func TestIsPointInTime(t *testing.T) {
 }
 
 // Positions of status and nb_status in InsertEvent's VALUES list ($1-based).
-// Argument 31 says whether the post-process state row starts deferred; 32 says
-// whether the caller set starts_at (an update without one keeps the stored value).
+// Argument 31 says whether the post-process state row starts deferred, 32
+// whether an update keeps the stored last_seen_at, and the last (33) whether
+// the caller set starts_at (an update without one keeps the stored value).
 const (
-	insertEventArgCount    = 32
+	insertEventArgCount    = 33
 	insertEventArgStatus   = 17
 	insertEventArgNbStatus = 30
 )

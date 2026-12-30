@@ -134,7 +134,7 @@ func (e *ConfigurationExporter) FetchData(
 	// Match list_k8recommendation's order_by exactly: estimated_savings DESC NULLS LAST
 	query += " ORDER BY r.estimated_savings DESC NULLS LAST"
 
-	rows, err := dbms.Db.Queryx(query, args...)
+	rows, err := queryExportRows(dbms, query, args...)
 	if err != nil {
 		ctx.GetLogger().Error("Failed to query configuration recommendations", "error", err)
 		return nil, "", err

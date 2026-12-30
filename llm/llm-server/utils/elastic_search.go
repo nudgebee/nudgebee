@@ -80,7 +80,7 @@ func GetLabelsList(index string, accountId string) (map[string]map[string]string
 	}
 	// GetLabelsList is currently orphaned (no in-repo callers); it has no
 	// request-scoped context to thread, so it starts a fresh trace.
-	response, err := relay.Execute(context.Background(), actionParam)
+	response, err := relay.Execute(context.Background(), relay.Platform("llm-server/elastic-labels"), actionParam)
 	if err != nil {
 		return nil, err
 	}

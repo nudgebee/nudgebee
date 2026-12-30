@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -131,7 +132,7 @@ func TestAutoCommitOrDiscard_SmallDiffCommitsAndPushes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	committed, head := a.autoCommitOrDiscard(preHead, "main", "fixed the thing", "PR", "36518")
+	committed, head, _ := a.autoCommitOrDiscard(context.Background(), preHead, "main", "fixed the thing", "PR", "36518", buildAllowlist(clone, []string{"f.txt"}))
 	if !committed {
 		t.Fatal("expected a small, legitimate diff to be committed and pushed")
 	}
@@ -156,14 +157,17 @@ func TestAutoCommitOrDiscard_SmallDiffCommitsAndPushes(t *testing.T) {
 func TestAutoCommitOrDiscard_OversizedDiffIsDiscarded(t *testing.T) {
 	a, clone, preHead := newAutoCommitFixture(t)
 
+	var names []string
 	for i := range autoCommitMaxFiles + 5 {
-		path := filepath.Join(clone, fmt.Sprintf("unexpected_%d.txt", i))
+		name := fmt.Sprintf("unexpected_%d.txt", i)
+		names = append(names, name)
+		path := filepath.Join(clone, name)
 		if err := os.WriteFile(path, []byte("unrelated\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	committed, head := a.autoCommitOrDiscard(preHead, "main", "", "PR", "36518")
+	committed, head, _ := a.autoCommitOrDiscard(context.Background(), preHead, "main", "", "PR", "36518", buildAllowlist(clone, names))
 	if committed {
 		t.Fatal("expected an oversized diff to be refused, not committed")
 	}

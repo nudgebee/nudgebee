@@ -183,7 +183,7 @@ func startSessionWith(t *testing.T, proxy *brokerProxy, handle func(ch *amqp.Cha
 	done := make(chan error, 1)
 	go func() {
 		done <- consumeSessionQueue(ctx, connMgr, topo, health.NewTracker(connMgr), topo.EnsureQueue,
-			s.queue, "test-"+s.queue, 10, slog.New(slog.NewTextHandler(io.Discard, nil)),
+			s.queue, "test-"+s.queue, 10, slog.New(slog.NewTextHandler(io.Discard, nil)), nil,
 			func(ch *amqp.Channel, d amqp.Delivery) {
 				if handle != nil {
 					handle(ch, d)

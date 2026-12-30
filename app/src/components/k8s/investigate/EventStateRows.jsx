@@ -11,7 +11,7 @@ import { Link } from '@ui/Link';
 import { ds } from '@utils/colors';
 import { infoIcon } from '@assets';
 import AlertStatusBadge from '@shared/widgets/AlertStatusBadge';
-import { describeEventState, describeOccurrence } from './eventState';
+import { EVENT_STATE_INFO, describeEventState, describeOccurrence } from './eventState';
 
 // Same grid as the sidebar's other rows, so the key lines up with its value.
 // minmax(0, 1fr): a plain 1fr track grows to its content and pushed the whole
@@ -66,14 +66,22 @@ const StateLine = ({
       <Label tone={state.tone} text={state.label} margin='0' />
     )}
     {state.detail && <Text value={state.detail} secondaryText sx={detailSx} />}
-    {state.hint && (
-      <Tooltip title={state.hint} arrow placement='bottom'>
-        {/* SafeIcon can't hold a ref, and without one the tooltip never opens. */}
-        <Box component='span' sx={{ display: 'inline-flex' }} data-testid='event-lifecycle-state-hint'>
-          <SafeIcon src={infoIcon} alt='info' style={{ width: '13px', height: '13px', cursor: 'pointer', filter: 'opacity(0.5)' }} />
+    {/* Always shown: what the row means comes first, then the specifics for this state. */}
+    <Tooltip
+      title={
+        <Box>
+          <Box>{EVENT_STATE_INFO}</Box>
+          {state.hint && <Box sx={{ mt: ds.space[1] }}>{state.hint}</Box>}
         </Box>
-      </Tooltip>
-    )}
+      }
+      arrow
+      placement='bottom'
+    >
+      {/* SafeIcon can't hold a ref, and without one the tooltip never opens. */}
+      <Box component='span' sx={{ display: 'inline-flex' }} data-testid='event-lifecycle-state-hint'>
+        <SafeIcon src={infoIcon} alt='info' style={{ width: '13px', height: '13px', cursor: 'pointer', filter: 'opacity(0.5)' }} />
+      </Box>
+    </Tooltip>
   </Box>
 );
 

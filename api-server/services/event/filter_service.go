@@ -285,17 +285,29 @@ const (
 		LIMIT $5
 	`
 
+	// queryLabelKeysFilter lists label keys with how many events carry each,
+	// most common first, so the limit drops rare keys rather than whatever sorts
+	// last: alphabetically, every "tag.*" resource tag sorted after the alert
+	// labels and a 30-day window lost all of them (#44457). It scans the same
+	// rows the old DISTINCT did. The keys are expanded in the inner select list,
+	// after WHERE has excluded non-object labels, which jsonb_object_keys rejects.
+	// nb_* labels are internal (see resource_tags.go) and never offered.
 	queryLabelKeysFilter = `
-		SELECT DISTINCT jsonb_object_keys(labels) as value
-		FROM events
-		WHERE tenant = $1
-		  AND cloud_account_id = ANY($2)
-		  AND labels IS NOT NULL
-		  AND labels != '{}'::jsonb
-		  AND jsonb_typeof(labels) = 'object'
-		  AND ($3::timestamp IS NULL OR created_at >= $3)
-		  AND ($4::timestamp IS NULL OR created_at <= $4)
-		ORDER BY value ASC
+		SELECT k as value, COUNT(*) as count
+		FROM (
+			SELECT jsonb_object_keys(labels) as k
+			FROM events
+			WHERE tenant = $1
+			  AND cloud_account_id = ANY($2)
+			  AND labels IS NOT NULL
+			  AND labels != '{}'::jsonb
+			  AND jsonb_typeof(labels) = 'object'
+			  AND ($3::timestamp IS NULL OR created_at >= $3)
+			  AND ($4::timestamp IS NULL OR created_at <= $4)
+		) keys
+		WHERE k NOT LIKE 'nb\_%'
+		GROUP BY k
+		ORDER BY count DESC, value ASC
 		LIMIT $5
 	`
 
@@ -575,7 +587,7 @@ func executeFilterQuery(
 		}
 		args = baseArgs
 	case EventFilterTypeLabelKey:
-		// Label keys never have count (uses jsonb_object_keys)
+		// Always counted: the count is what orders the keys.
 		query = queryLabelKeysFilter
 		args = baseArgs
 	case EventFilterTypeLabelValue:
@@ -601,13 +613,13 @@ func executeFilterQuery(
 	values := make([]FilterValueItem, 0)
 	for rows.Next() {
 		var item FilterValueItem
-		if includeCount && filterType != EventFilterTypeLabelKey {
+		if includeCount || filterType == EventFilterTypeLabelKey {
 			// Query returns value and count
 			if err := rows.Scan(&item.Value, &item.Count); err != nil {
 				return nil, fmt.Errorf("failed to scan row: %w", err)
 			}
 		} else {
-			// Query returns only value (DISTINCT queries or label_key)
+			// Query returns only value (DISTINCT queries)
 			var value string
 			if err := rows.Scan(&value); err != nil {
 				return nil, fmt.Errorf("failed to scan row: %w", err)

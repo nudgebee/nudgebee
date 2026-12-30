@@ -5,7 +5,6 @@ import { Box, Grid, Typography } from '@mui/material';
 import { ListingLayout } from '@ui/ListingLayout';
 import { Banner } from '@ui/Banner';
 import { Label } from '@ui/Label';
-import DownloadButton from '@shared/buttons/DownloadButton';
 import Text from '@shared/format/Text';
 import Datetime from '@shared/format/Datetime';
 import KubernetesTable from '@components/k8s/common/KubernetesTable';
@@ -109,13 +108,26 @@ export const readErrorText = (what, group, error) => {
 
 const ReadError = ({ what, group, error }) => {
   const { title, message } = readErrorText(what, group, error);
-  return <Banner tone='warning' surface='section' data-testid='crds-error' title={title} message={message} />;
+  // Both the listing body and the drilldown panel pad horizontally only, so the
+  // banner has to carry its own vertical gap or it sits flush against an edge.
+  return (
+    <Box sx={{ margin: 'var(--ds-space-3) 0' }}>
+      <Banner tone='warning' surface='section' data-testid='crds-error' title={title} message={message} />
+    </Box>
+  );
 };
 
 ReadError.propTypes = {
   what: PropTypes.string.isRequired,
   group: PropTypes.string.isRequired,
   error: PropTypes.string.isRequired,
+};
+
+/** Each drilldown tab draws its own white surface over the expanded row's grey panel. */
+const panelSurfaceSx = {
+  backgroundColor: ds.background[100],
+  borderRadius: 'var(--ds-radius-lg)',
+  border: `1px solid ${ds.blue[300]}`,
 };
 
 const CRDResources = ({ accountId, crd }) => {
@@ -144,14 +156,16 @@ const CRDResources = ({ accountId, crd }) => {
   ]);
 
   return (
-    <KubernetesTable
-      id={`${TABLE_ID}-${crd.plural}`}
-      headers={headers}
-      data={rows}
-      rowsPerPage={rows.length}
-      totalRows={rows.length}
-      loading={!result}
-    />
+    <Box data-testid='crd-resources' sx={{ ...panelSurfaceSx, padding: '0 var(--ds-space-4) var(--ds-space-4)' }}>
+      <KubernetesTable
+        id={`${TABLE_ID}-${crd.plural}`}
+        headers={headers}
+        data={rows}
+        rowsPerPage={rows.length}
+        totalRows={rows.length}
+        loading={!result}
+      />
+    </Box>
   );
 };
 
@@ -188,15 +202,7 @@ const detailLabelSx = {
 };
 
 const CRDDetails = ({ crd }) => (
-  <Box
-    data-testid='crd-details'
-    sx={{
-      backgroundColor: ds.background[100],
-      padding: 'var(--ds-space-4)',
-      borderRadius: 'var(--ds-radius-lg)',
-      border: `1px solid ${ds.blue[300]}`,
-    }}
-  >
+  <Box data-testid='crd-details' sx={{ ...panelSurfaceSx, padding: 'var(--ds-space-4)' }}>
     {toCrdDetails(crd).map(({ name, value, labels }) => (
       <Grid container key={name} sx={{ marginBottom: 'var(--ds-space-2)' }}>
         <Grid item md={3}>
@@ -245,7 +251,6 @@ const KubernetesCRDs = ({ accountId }) => {
 
   return (
     <ListingLayout id='crds'>
-      <ListingLayout.Toolbar actions={<DownloadButton onClick={() => ({ tableId: TABLE_ID })} />} />
       <ListingLayout.Body>
         {result?.error ? (
           <ReadError what='CRDs' group='apiextensions.k8s.io' error={result.error} />

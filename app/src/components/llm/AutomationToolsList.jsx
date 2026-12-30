@@ -11,6 +11,7 @@ import Tooltip from '@ui/Tooltip';
 import Text from '@shared/format/Text';
 import SearchInput from '@ui/SearchInput';
 import FilterDropdown from '@ui/FilterDropdown';
+import RefreshButton from '@shared/buttons/RefreshButton';
 import CustomTable from '@shared/tables/CustomTable';
 import { toast as snackbar } from '@ui/Toast';
 import { queryGraphQL } from '@lib/HttpService';
@@ -207,7 +208,7 @@ const AutomationToolsList = ({ stickyTable = false }) => {
   return (
     <>
       <ListingLayout id='automation-tools-list'>
-        <ListingLayout.Toolbar>
+        <ListingLayout.Toolbar actions={<RefreshButton id='automation-tools-refresh' onRefresh={load} loading={loading} />}>
           <Stack direction='row' alignItems='center' spacing={1}>
             <FilterDropdown
               id='automation-tools-offered-filter'

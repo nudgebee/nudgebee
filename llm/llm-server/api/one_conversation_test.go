@@ -174,7 +174,7 @@ func TestRegenerate_KeepsTheAlertConversationWithTheLoopOn(t *testing.T) {
 	conv, err := core.GetConversationDao().GetConversationBySession(f.account, "event-fp-1")
 	require.NoError(t, err)
 
-	resetInvestigationConversation(f.ctx(), EventAnalysisRequest{AccountId: f.account, EventId: f.event, UserId: "user-1", Regenerate: true}, "event-fp-1", conv)
+	resetInvestigationConversation(f.ctx(), &EventAnalysisRequest{AccountId: f.account, EventId: f.event, UserId: "user-1", Regenerate: true}, "event-fp-1", conv)
 	var title string
 	require.NoError(t, f.db.Get(&title, `SELECT title FROM llm_conversations WHERE id = $1`, chat))
 	assert.Equal(t, "Event details - "+f.event, title, "titled with the event investigated now")
@@ -183,7 +183,7 @@ func TestRegenerate_KeepsTheAlertConversationWithTheLoopOn(t *testing.T) {
 	assert.Equal(t, 1, n, "the denial is still in the conversation")
 
 	stubLoopOn(t, false)
-	resetInvestigationConversation(f.ctx(), EventAnalysisRequest{AccountId: f.account, EventId: f.event, UserId: "user-1", Regenerate: true}, "event-fp-1", conv)
+	resetInvestigationConversation(f.ctx(), &EventAnalysisRequest{AccountId: f.account, EventId: f.event, UserId: "user-1", Regenerate: true}, "event-fp-1", conv)
 	require.NoError(t, f.db.Get(&n, `SELECT count(*) FROM llm_conversations`))
 	assert.Zero(t, n, "loop off: the conversation is deleted on regenerate, as before")
 }
@@ -198,13 +198,13 @@ func TestRegenerate_FlagUnreadNeverDeletes(t *testing.T) {
 	stubLoopOn(t, false)
 	events.RemediationLoopRead = func(string) (bool, error) { return false, errors.New("tenant not found") }
 
-	start := resetInvestigationConversation(f.ctx(), EventAnalysisRequest{AccountId: f.account, EventId: f.event, UserId: "user-1", Regenerate: true}, "event-fp-1", conv)
+	start := resetInvestigationConversation(f.ctx(), &EventAnalysisRequest{AccountId: f.account, EventId: f.event, UserId: "user-1", Regenerate: true}, "event-fp-1", conv)
 	assert.False(t, start, "the run waits for the flag")
 	var n int
 	require.NoError(t, f.db.Get(&n, `SELECT count(*) FROM llm_conversations WHERE id = $1`, chat))
 	assert.Equal(t, 1, n, "the conversation is kept")
 
-	assert.True(t, resetInvestigationConversation(f.ctx(), EventAnalysisRequest{AccountId: f.account, EventId: f.event, UserId: "user-1"}, "event-fp-1", conv),
+	assert.True(t, resetInvestigationConversation(f.ctx(), &EventAnalysisRequest{AccountId: f.account, EventId: f.event, UserId: "user-1"}, "event-fp-1", conv),
 		"nothing to delete: the run goes ahead")
 	require.NoError(t, f.db.Get(&n, `SELECT count(*) FROM llm_conversations WHERE id = $1`, chat))
 	assert.Equal(t, 1, n)
@@ -250,8 +250,11 @@ func TestRotateAlertConversation_ArchivesPastTheThreshold(t *testing.T) {
 		}
 		mock.ExpectExec(rotateSQL).WithArgs(conv.ID.String(), archivedSession{}, "event-fp-1", alertConversationRotateAfter, "e-2").
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		assert.True(t, resetInvestigationConversation(security.NewRequestContextForSuperAdmin(), EventAnalysisRequest{AccountId: "acc-1", EventId: "e-2"}, "event-fp-1", conv))
+		request := EventAnalysisRequest{AccountId: "acc-1", EventId: "e-2"}
+		assert.True(t, resetInvestigationConversation(security.NewRequestContextForSuperAdmin(), &request, "event-fp-1", conv))
 		assert.NoError(t, mock.ExpectationsWereMet(), "loop on: %v", loopOn)
+		// The run's stage turns name the archived conversation, so the app links the earlier investigations.
+		assert.Equal(t, conv.ID.String(), request.stageConfig(toolcore.NBQueryConfig{}, "Nubi investigated the alert").PreviousConversationId)
 	}
 }
 
@@ -321,7 +324,7 @@ func TestRotateAlertConversation_FlagUnreadIsANoOp(t *testing.T) {
 	rotationDB(t)
 	stubLoopOn(t, true)
 	events.RemediationLoopRead = func(string) (bool, error) { return false, errors.New("tenant not found") }
-	assert.True(t, resetInvestigationConversation(security.NewRequestContextForSuperAdmin(), EventAnalysisRequest{AccountId: "acc-1", EventId: "e-2"},
+	assert.True(t, resetInvestigationConversation(security.NewRequestContextForSuperAdmin(), &EventAnalysisRequest{AccountId: "acc-1", EventId: "e-2"},
 		"event-fp-1", rotationConversation(core.ConversationStatusCompleted)))
 }
 

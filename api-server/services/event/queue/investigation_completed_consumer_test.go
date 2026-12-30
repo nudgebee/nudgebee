@@ -30,10 +30,16 @@ func withStubbedSeams(t *testing.T, loadErr error) *[]emittedCall {
 	t.Helper()
 	origLoad := loadEventMapFn
 	origEmit := emitLifecycleFn
+	origMark := markInvestigationSkippedFn
 	t.Cleanup(func() {
 		loadEventMapFn = origLoad
 		emitLifecycleFn = origEmit
+		markInvestigationSkippedFn = origMark
 	})
+	markInvestigationSkippedFn = func(context.Context, string, string, string) error {
+		t.Fatal("a skipped investigation must stub markInvestigationSkippedFn")
+		return nil
+	}
 
 	calls := &[]emittedCall{}
 	loadEventMapFn = func(_ context.Context, eventID string, logger *slog.Logger) (*security.RequestContext, map[string]any, error) {
@@ -199,4 +205,91 @@ func TestProcessInvestigationCompleted_DatabaseErrorRequeues(t *testing.T) {
 	assert.ErrorIs(t, err, dbErr, "a database error must requeue (return an error)")
 	assert.Empty(t, *calls)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+type skipMark struct{ accountID, eventID, reason string }
+
+// stubSkipMarks records markInvestigationSkippedFn calls, failing with err.
+func stubSkipMarks(t *testing.T, err error) *[]skipMark {
+	t.Helper()
+	marks := &[]skipMark{}
+	markInvestigationSkippedFn = func(_ context.Context, accountID, eventID, reason string) error {
+		*marks = append(*marks, skipMark{accountID, eventID, reason})
+		return err
+	}
+	return marks
+}
+
+func TestProcessInvestigationCompleted_SkippedLabelsAndEmitsFailedPhase(t *testing.T) {
+	for i, status := range []string{"too_late", "gave_up"} {
+		t.Run(status, func(t *testing.T) {
+			calls := withStubbedSeams(t, nil)
+			marks := stubSkipMarks(t, nil)
+			id := []string{"7d3f1c52-0a6b-4a1e-9c57-1f6f0f3b2b01", "7d3f1c52-0a6b-4a1e-9c57-1f6f0f3b2b02"}[i]
+			err := processInvestigationCompleted(context.Background(), []byte(`{"event_id":"`+id+`","account_id":"a1","status":"`+status+`","status_reason":"why"}`))
+			require.NoError(t, err)
+			require.Equal(t, []skipMark{{"a1", id, status}}, *marks)
+			require.Len(t, *calls, 1)
+			c := (*calls)[0]
+			assert.Equal(t, lifecycle.PhaseInvestigationFailed, c.phase)
+			assert.Equal(t, status, c.extra["analysis_status"])
+			assert.Equal(t, "why", c.extra["analysis_status_reason"])
+		})
+	}
+}
+
+func TestProcessInvestigationCompleted_SkippedTwiceFiresOnce(t *testing.T) {
+	// One event can have two queued rows (a workflow's message and the automatic
+	// one) that both end too late.
+	calls := withStubbedSeams(t, nil)
+	marks := stubSkipMarks(t, nil)
+	payload := []byte(`{"event_id":"7d3f1c52-0a6b-4a1e-9c57-1f6f0f3b2b03","account_id":"a1","status":"too_late"}`)
+	require.NoError(t, processInvestigationCompleted(context.Background(), payload))
+	require.NoError(t, processInvestigationCompleted(context.Background(), payload))
+	assert.Len(t, *calls, 1)
+	assert.Len(t, *marks, 1)
+}
+
+func TestProcessInvestigationCompleted_SkipAfterFinishedRunDropped(t *testing.T) {
+	calls := withStubbedSeams(t, nil)
+	marks := stubSkipMarks(t, nil)
+	id := "7d3f1c52-0a6b-4a1e-9c57-1f6f0f3b2b04"
+	require.NoError(t, processInvestigationCompleted(context.Background(), []byte(`{"event_id":"`+id+`","account_id":"a1","status":"FAILED"}`)))
+	require.NoError(t, processInvestigationCompleted(context.Background(), []byte(`{"event_id":"`+id+`","account_id":"a1","status":"gave_up"}`)))
+	assert.Len(t, *calls, 1, "a give-up after a failed run must not fire investigation.failed again")
+	assert.Empty(t, *marks, "the event was investigated, so it is not labelled skipped")
+}
+
+func TestProcessInvestigationCompleted_CompletionAfterSkipStillFires(t *testing.T) {
+	calls := withStubbedSeams(t, nil)
+	stubSkipMarks(t, nil)
+	id := "7d3f1c52-0a6b-4a1e-9c57-1f6f0f3b2b05"
+	require.NoError(t, processInvestigationCompleted(context.Background(), []byte(`{"event_id":"`+id+`","account_id":"a1","status":"too_late"}`)))
+	require.NoError(t, processInvestigationCompleted(context.Background(), []byte(`{"event_id":"`+id+`","account_id":"a1","status":"COMPLETED","summary":"s"}`)))
+	require.Len(t, *calls, 2)
+	assert.Equal(t, lifecycle.PhaseInvestigationCompleted, (*calls)[1].phase)
+}
+
+func TestProcessInvestigationCompleted_SkipLabelErrorRequeues(t *testing.T) {
+	calls := withStubbedSeams(t, nil)
+	stubSkipMarks(t, assert.AnError)
+	payload := []byte(`{"event_id":"7d3f1c52-0a6b-4a1e-9c57-1f6f0f3b2b06","account_id":"a1","status":"too_late"}`)
+	assert.Error(t, processInvestigationCompleted(context.Background(), payload))
+	assert.Empty(t, *calls, "no phase before the label is written")
+	// The retry runs: no marker was set.
+	stubSkipMarks(t, nil)
+	require.NoError(t, processInvestigationCompleted(context.Background(), payload))
+	assert.Len(t, *calls, 1)
+}
+
+func TestProcessInvestigationCompleted_SkippedEventWithoutLabelsGetsTheLabel(t *testing.T) {
+	calls := withStubbedSeams(t, nil)
+	stubSkipMarks(t, nil)
+	loadEventMapFn = func(_ context.Context, eventID string, _ *slog.Logger) (*security.RequestContext, map[string]any, error) {
+		return nil, map[string]any{"id": eventID, "labels": nil}, nil
+	}
+	payload := []byte(`{"event_id":"7d3f1c52-0a6b-4a1e-9c57-1f6f0f3b2b07","account_id":"a1","status":"too_late"}`)
+	require.NoError(t, processInvestigationCompleted(context.Background(), payload))
+	require.Len(t, *calls, 1)
+	assert.Equal(t, map[string]any{"nb_investigation_skipped": "too_late"}, (*calls)[0].event["labels"])
 }

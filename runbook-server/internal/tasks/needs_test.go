@@ -66,6 +66,17 @@ func stubIntegrationTypes(t *testing.T) {
 	orig := integrationTypes
 	t.Cleanup(func() { integrationTypes = orig })
 	integrationTypes = fakeTenant(t)
+
+	// integrationIdForNamedType hits the metastore directly; every test fixture
+	// above is synthetic, so without a stub it would need a real DB connection.
+	// Defaulting to "no narrowing" (same as before this function existed)
+	// keeps every existing name-ref test's behavior unchanged; tests that care
+	// about the narrowing itself install their own stub after calling this one.
+	origById := integrationIdForNamedType
+	t.Cleanup(func() { integrationIdForNamedType = origById })
+	integrationIdForNamedType = func(context.Context, string, string, string) (string, error) {
+		return "", nil
+	}
 }
 
 // grantsOn is a custom-role principal (person or bee: they answer the same)
@@ -242,6 +253,41 @@ func TestIntegrationResolution(t *testing.T) {
 	var appErr *temporal.ApplicationError
 	assert.False(t, errors.As(err, &appErr), "an outage must stay retryable")
 	assert.Contains(t, err.Error(), "authorization unavailable")
+}
+
+// A name-based ref can narrow to the one entry an integration-scoped-only
+// grant names (no tenant- or account-wide integrations.ssh grant at all), not
+// just an id-based ref — the gap a review on #43707 flagged: MayUseIntegration
+// only consults an integration-scoped grant when it is handed a real id, and
+// before integrationIdForNamedType existed a name-based ref never resolved to
+// one. When narrowing can't resolve a single row, this must fall back to the
+// type-level-only check exactly as it did before narrowing existed.
+func TestIntegrationResolution_NamedRefNarrowsToScopedGrant(t *testing.T) {
+	stubIntegrationTypes(t)
+	raw, err := json.Marshal(map[string]any{
+		"TenantId":                     "t",
+		"AccountIds":                   []string{"acct-a", "acct-b"},
+		"ScopedCustomPermissions":      map[string]map[string]bool{"acct-a": {"workflows:Execute": true}},
+		"ScopedIntegrationPermissions": map[string]map[string]bool{sshID: {"integrations.ssh:Execute": true}},
+	})
+	require.NoError(t, err)
+	var sc security.SecurityContext
+	require.NoError(t, json.Unmarshal(raw, &sc))
+	authz := stubAuthorizer(&sc, true)
+	in := step("integrations.ssh", id("id-ssh"))
+
+	integrationIdForNamedType = func(_ context.Context, tenantID, ref, typ string) (string, error) {
+		require.Equal(t, "t", tenantID)
+		require.Equal(t, "id-ssh", ref)
+		require.Equal(t, "ssh", typ)
+		return sshID, nil
+	}
+	ok(t, authz, in)
+
+	integrationIdForNamedType = func(context.Context, string, string, string) (string, error) {
+		return "", nil
+	}
+	refused(t, authz, in, "needs integrations.ssh:Execute")
 }
 
 // A built-in account role needs no lookup: it allows any integration, as it

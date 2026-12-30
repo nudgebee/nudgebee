@@ -22,6 +22,8 @@ from notifications_server.utils.datetime_utils import utc_now
 
 TENANT = "aaaaaaaa-1111-4111-8111-111111111111"
 ACCOUNT = "cccccccc-3333-4333-8333-333333333333"
+# Another account of the same workspace that reports the same alert (same fingerprint).
+OTHER_ACCOUNT = "dddddddd-4444-4444-8444-444444444444"
 EVENT = "eeeeeeee-5555-4555-8555-555555555555"
 USER = "ffffffff-6666-4666-8666-666666666666"
 RUN = "bbbbbbbb-2222-4222-8222-222222222222"
@@ -29,6 +31,20 @@ TEAM, CHANNEL, THREAD, FP, DUP_FP = "T1", "C1", "1700000000.000100", "fp-main", 
 DUP_THREAD = "1700000000.000900"
 PLAN_TOKEN = f"remediation-plan:{TENANT}:{ACCOUNT}:{EVENT}:pv-2"
 RUN_TOKEN = f"remediation-run:{TENANT}:{ACCOUNT}:{EVENT}:{RUN}"
+
+
+class InlineSends:
+    """rt.TEAMS_SENDS, run in the caller's thread."""
+
+    def submit(self, fn, *args):
+        from concurrent.futures import Future
+
+        future = Future()
+        try:
+            future.set_result(fn(*args))
+        except Exception as e:
+            future.set_exception(e)
+        return future
 
 
 # --- fixtures ---------------------------------------------------------------------------------------------------
@@ -45,6 +61,7 @@ def db(monkeypatch):
                 " is_active boolean, mapped_user_id text, updated_at text)"
             )
         )
+        c.execute(text("CREATE TABLE users (id text, status text)"))
         # The production index (V1068), so a second marker of one message is refused as there.
         c.execute(
             text(
@@ -64,6 +81,8 @@ def db(monkeypatch):
         )
         s.commit()
     monkeypatch.setattr(rt, "sync_engine", engine)
+    # The Teams thread is drawn beside Slack's; one in-memory connection can't serve both threads at once.
+    monkeypatch.setattr(rt, "TEAMS_SENDS", InlineSends())
     return engine
 
 
@@ -146,12 +165,13 @@ def thread(engine, fingerprint=FP, ts=THREAD):
         s.commit()
 
 
-def link(engine, slack_user="U1"):
+def link(engine, slack_user="U1", status="active"):
     with engine.begin() as c:
         c.execute(
             text("INSERT INTO integration_user_accounts VALUES (:t, 'slack', :u, true, :m, '2026-10-19')"),
             {"t": TENANT, "u": slack_user, "m": USER},
         )
+        c.execute(text("INSERT INTO users VALUES (:m, :s)"), {"m": USER, "s": status})
 
 
 def options(status="Pick a fix", buttons=None, text_="### Fix options\n**Option 1 · Roll back**"):
@@ -283,7 +303,7 @@ def test_an_older_state_is_refused(db, slack):
 
 def test_a_busy_thread_is_answered_busy_not_delivered(db, slack, cache):
     thread(db)
-    cache.claims.add(rt.thread_claim(TENANT, FP))
+    cache.claims.add(rt.thread_claim(TENANT, FP, ACCOUNT))
     assert rt.deliver(state(1)) == "busy"
     assert slack.calls == [] and marker(db) is None
     cache.claims.clear()
@@ -390,8 +410,9 @@ def test_the_same_state_goes_into_every_thread_of_the_episode(db, slack):
     ), "a click there acts in the main conversation"
     assert marker(db) is not None and marker(db, fingerprint=DUP_FP) is not None, "keyed per thread"
     with Session(db) as s:
-        assert rt.episode_main(s, TENANT, DUP_FP) == FP
-        assert rt.episode_main(s, TENANT, FP) is None
+        assert rt.episode_main(s, TENANT, DUP_FP, ACCOUNT) == FP
+        assert rt.episode_main(s, TENANT, FP, ACCOUNT) is None
+        assert rt.episode_main(s, TENANT, DUP_FP, OTHER_ACCOUNT) is None, "another account's thread is not a duplicate"
 
 
 def test_a_message_in_a_duplicates_thread_points_to_the_main_thread(db, slack):
@@ -533,6 +554,25 @@ def test_an_unlinked_clicker_is_told_to_link_and_nothing_is_sent(db, slack, http
     assert len(told) == 3 and all("Link your Slack account" in t for t in told)
 
 
+@pytest.mark.parametrize(
+    "value,token",
+    [
+        ({"k": "pick", "o": 1}, PLAN_TOKEN),
+        ({"k": "pr", "o": 1}, PLAN_TOKEN),
+        ({"k": "manual", "o": 3}, PLAN_TOKEN),
+        ({"k": "plan"}, PLAN_TOKEN),
+        ({"k": "recheck"}, PLAN_TOKEN),
+        ({"k": "resolve", "r": RUN}, RUN_TOKEN),
+    ],
+)
+def test_a_suspended_users_button_sends_nothing(db, slack, http, value, token):
+    link(db, status="suspended")
+    service, told, _, _ = click_service(db, slack)
+    ra.handle_block_action(service, block_action(value, token=token))
+    assert http.calls == []
+    assert len(told) == 1 and "Link your Slack account" in told[0]
+
+
 def test_i_made_this_change_is_the_manual_record(db, slack, http):
     link(db)
     service, told, _, _ = click_service(db, slack)
@@ -640,6 +680,29 @@ def test_the_replan_modal_asks_for_other_fixes_with_the_reasons_and_note(db, sla
         "note": "needs a change window",
     }
     assert told == [ra.REPLAN_SENT.format(brand=ra._brand())]
+
+
+def test_a_suspended_users_replan_sends_nothing(db, slack, http):
+    link(db, status="suspended")
+    service, told, _, _ = click_service(db, slack)
+    private = {"c": CHANNEL, "t": THREAD, "m": "9.1", "team": TEAM, "token": PLAN_TOKEN}
+    values = {"note": {"note": {"type": "plain_text_input", "value": "another way"}}}
+    ra.handle_view_submission(service, view_submission(ra.CALLBACK_REPLAN, private, values))
+    assert http.calls == []
+    assert len(told) == 1 and "Link your Slack account" in told[0]
+
+
+def test_a_suspended_user_cant_answer_an_approval(db):
+    link(db, status="suspended")
+    replies = []
+    events = SimpleNamespace(
+        session=SimpleNamespace(get_bind=lambda: db), reply=lambda channel, team, ts, text_: replies.append(text_)
+    )
+    events._alert_thread_replier = Events._alert_thread_replier.__get__(events)
+    entry = {"alert_thread": True, "tenant_id": TENANT, "user_id": "the-asker"}
+    # Past the refusal it would build and send the answer, which this stand-in can't do.
+    Events._submit_followup(events, entry, CHANNEL, TEAM, THREAD, "U1", "yes")
+    assert len(replies) == 1 and "isn't linked to a user here" in replies[0]
 
 
 @pytest.mark.parametrize("answer,sent", [("yes", "yes"), ("no", "no"), ("norecheck", "no")])
@@ -965,3 +1028,103 @@ def test_an_answer_in_an_alert_thread_keeps_its_reply_ref(monkeypatch):
     }
     Events._submit_followup(fake, entry, CHANNEL, TEAM, THREAD, "U1", "no", reason="later")
     assert sent[0]["reply_ref"] == f"{CHANNEL}-{THREAD}" and sent[0]["session_id"] == "event-" + FP
+
+
+# --- two accounts reporting the same alert ---------------------------------------------------------------------
+
+
+def send_of(account, seq):
+    return rt.Posts(
+        tenant_id=TENANT, account_id=account, event_id=EVENT, fingerprint=FP, posts=[options()], state_seq=seq
+    )
+
+
+def waiting_rows(engine):
+    with Session(engine) as s:
+        return sorted(
+            (r.fingerprint, json.loads(r.slack_metadata)["account_id"], json.loads(r.slack_metadata)["state_seq"])
+            for r in s.query(SentNotifications).filter(SentNotifications.fingerprint.like(rt.PENDING_PREFIX + "%"))
+        )
+
+
+def test_each_account_keeps_its_own_waiting_state_and_claim(db):
+    with Session(db) as s:
+        rt._store_pending(s, send_of(ACCOUNT, 5))
+        rt._store_pending(s, send_of(OTHER_ACCOUNT, 3))
+    assert [(a, seq) for _, a, seq in waiting_rows(db)] == [
+        (ACCOUNT, 5),
+        (OTHER_ACCOUNT, 3),
+    ], "neither replaces the other"
+    assert rt.thread_claim(TENANT, FP, ACCOUNT) != rt.thread_claim(TENANT, FP, OTHER_ACCOUNT)
+
+
+def test_drawing_one_accounts_thread_never_takes_the_others_waiting_state(db):
+    with Session(db) as s:
+        rt._store_pending(s, send_of(OTHER_ACCOUNT, 9))
+    assert rt._take_newer_state(TENANT, FP, ACCOUNT, 1) is None
+    assert [(a, seq) for _, a, seq in waiting_rows(db)] == [(OTHER_ACCOUNT, 9)], "the other account's state still waits"
+    assert rt._take_newer_state(TENANT, FP, OTHER_ACCOUNT, 1).state_seq == 9
+
+
+def test_a_waiting_state_written_before_the_account_was_in_its_key_is_still_drawn_for_its_own_account(db):
+    legacy = f"{rt.PENDING_PREFIX}{FP}:{rt.STATE_PENDING}"
+    with Session(db) as s:
+        s.add(
+            SentNotifications(
+                id=uuid.uuid4(),
+                created_at=utc_now(),
+                tenant_id=uuid.UUID(TENANT),
+                account_id=uuid.UUID(OTHER_ACCOUNT),
+                fingerprint=legacy,
+                kind="remediation_pending",
+                status="pending",
+                slack_metadata=send_of(OTHER_ACCOUNT, 7).model_dump_json(),
+            )
+        )
+        s.commit()
+    assert rt._take_newer_state(TENANT, FP, ACCOUNT, 1) is None, "not this account's"
+    assert waiting_rows(db) == [(legacy, OTHER_ACCOUNT, 7)]
+    assert rt._take_newer_state(TENANT, FP, OTHER_ACCOUNT, 1).state_seq == 7
+    assert waiting_rows(db) == []
+
+
+def test_drawing_one_accounts_slack_thread_keeps_the_other_accounts_waiting_update(db, slack):
+    thread(db)  # only ACCOUNT's alert is in Slack
+    assert rt.deliver(send_of(OTHER_ACCOUNT, 3)) == "pending", "no thread for that account yet: its update waits"
+    assert rt.deliver(send_of(ACCOUNT, 5)) == "posted"
+    assert [(a, seq) for _, a, seq in waiting_rows(db)] == [(OTHER_ACCOUNT, 3)], "still waiting for its own thread"
+    assert len(slack.of("post")) == 1
+
+
+# #44696: Prepare the fix (no fixes yet) and Prepare new fixes (out of date) ask the plan endpoint as the clicker.
+@pytest.mark.parametrize("kind,mode", [("plan", "plan"), ("recheck", "recheck")])
+def test_prepare_the_fix_asks_for_a_plan_as_the_linked_user(db, slack, http, kind, mode):
+    link(db)
+    service, told, _, _ = click_service(db, slack)
+    token = f"remediation-plan:{TENANT}:{ACCOUNT}:{EVENT}:none" if kind == "plan" else PLAN_TOKEN
+    ra.handle_block_action(service, block_action({"k": kind}, token=token, action_id=f"remediation_{kind}_0"))
+    ask, sync = http.calls
+    assert ask["url"].endswith(ra.PLAN_PATH) and ask["headers"]["x-user-id"] == USER
+    assert ask["json"]["input"]["request"] == {"account_id": ACCOUNT, "event_id": EVENT, "mode": mode}
+    assert sync["url"].endswith(ra.SYNC_PATH)
+    assert "Asked" in told[-1] and "posted in this thread" in told[-1]
+
+
+def test_a_refused_prepare_the_fix_is_told_to_the_clicker(db, slack, http):
+    link(db)
+    service, told, _, _ = click_service(db, slack)
+    http.answers.append(
+        FakeResponse(409, {"errors": [{"message": "remediation: Nubi is already writing this alert's plan."}]})
+    )
+    token = f"remediation-plan:{TENANT}:{ACCOUNT}:{EVENT}:none"
+    ra.handle_block_action(service, block_action({"k": "plan"}, token=token, action_id="remediation_plan_0"))
+    assert told == ["Not done: Nubi is already writing this alert's plan."]
+    assert http.calls[1]["url"].endswith(ra.SYNC_PATH), "the thread is drawn again"
+
+
+def test_prepare_the_fix_by_an_unlinked_clicker_sends_nothing(db, slack, http):
+    service, told, _, _ = click_service(db, slack)
+    token = f"remediation-plan:{TENANT}:{ACCOUNT}:{EVENT}:none"
+    ra.handle_block_action(service, block_action({"k": "plan"}, token=token, action_id="remediation_plan_0"))
+    assert http.calls == []
+    assert "Link your Slack account" in told[-1]
