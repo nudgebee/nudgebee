@@ -15,7 +15,7 @@ import (
 // handleCapabilityCatalogApi returns the platform capability catalog for a
 // real account. rag-server calls this to validate classifier-suggested
 // capability tags. Requires account_id: workflow-server's task list needs a
-// real, accessible account — the tenant-less startup sync always 401s there.
+// real, accessible account.
 func handleCapabilityCatalogApi(r *gin.Engine, tracer trace.Tracer, meter metric.Meter) {
 	group := r.Group("/v1/capabilities")
 

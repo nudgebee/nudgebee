@@ -1,54 +1,16 @@
 package core
 
 import (
-	"database/sql/driver"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
-	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"nudgebee/llm/common"
 	"nudgebee/llm/config"
 	"nudgebee/llm/security"
 )
-
-// unorderedNameSet is a sqlmock.Argument matcher for a pq.Array(names)
-// parameter, ignoring element order — nbSystemTools is a Go map, so the
-// knownNames slice SyncCapabilityCatalog builds from it has no stable order
-// across runs.
-type unorderedNameSet []string
-
-func (want unorderedNameSet) Match(v driver.Value) bool {
-	s, ok := v.(string)
-	if !ok {
-		return false
-	}
-	s = strings.TrimSuffix(strings.TrimPrefix(s, "{"), "}")
-	var got []string
-	if s != "" {
-		for _, elem := range strings.Split(s, ",") {
-			got = append(got, strings.Trim(elem, `"`))
-		}
-	}
-	if len(got) != len(want) {
-		return false
-	}
-	remaining := map[string]int{}
-	for _, n := range want {
-		remaining[n]++
-	}
-	for _, n := range got {
-		if remaining[n] == 0 {
-			return false
-		}
-		remaining[n]--
-	}
-	return true
-}
 
 // TestClassifyCapability_UnknownIsUnclassifiedNotNarrow is the regression
 // guard for the exact defect two adversarial design reviews were run
@@ -133,9 +95,8 @@ func TestListWorkflowTaskCapabilities_ParsesAndClassifiesFromLiveResponse(t *tes
 }
 
 // TestListWorkflowTaskCapabilities_NilSecurityContextDoesNotPanic guards the
-// nil-dereference a Gemini Code Assist review found: SyncCapabilityCatalog
-// is only ever called with a real security context today, but a nil one
-// must degrade to an empty tenant/user rather than panicking at startup.
+// nil-dereference a Gemini Code Assist review found: a nil security context
+// must degrade to an empty tenant/user rather than panicking.
 func TestListWorkflowTaskCapabilities_NilSecurityContextDoesNotPanic(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"tasks": [{"name": "k8s.workload_restart", "description": "Rolling restart"}]}`))
@@ -152,17 +113,10 @@ func TestListWorkflowTaskCapabilities_NilSecurityContextDoesNotPanic(t *testing.
 	assert.Len(t, entries, 1)
 }
 
-// TestListWorkflowTaskCapabilities_ReturnsErrorWhenNoTasks guards the bug a
-// human review found on top of the earlier clock-skew/transient-construction-
-// failure fixes: a runbook-server response of `{"tasks": []}` is a 200, not
-// an error, so it used to return (nil, nil) — success, zero entries. Once
-// SyncCapabilityCatalog started deleting by knownNames membership, that
-// "success" silently wiped every workflow_task row, because the agent-tool
-// half alone keeps len(catalog) > 0 and nothing in the empty task list
-// contributes a name to knownNames. Failing here instead — before
-// SyncCapabilityCatalog ever runs its DELETE — is what
-// TestSyncCapabilityCatalog_EmptyTaskListDoesNotDeleteWorkflowTaskRows below
-// confirms end to end.
+// TestListWorkflowTaskCapabilities_ReturnsErrorWhenNoTasks guards against a
+// 200 `{"tasks": []}` reading as success: the catalog's consumer deletes
+// every platform_capability row it is not handed, so an empty task list
+// would wipe every workflow_task row.
 func TestListWorkflowTaskCapabilities_ReturnsErrorWhenNoTasks(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"tasks": []}`))
@@ -237,138 +191,6 @@ func TestGetCapabilityCatalog_IncludesRegisteredAgentTools(t *testing.T) {
 		}
 	}
 	assert.True(t, found, "expected the fake tool to be present in the merged catalog")
-}
-
-func TestUpsertCapabilityEntry_WritesExpectedUpsert(t *testing.T) {
-	mock := registerMockMetastore(t)
-	// GetDatabaseManager caches by name on first call; without resetting, a
-	// manager cached by an earlier test would silently win over this mock.
-	common.ResetDatabaseManager(common.Metastore)
-	t.Cleanup(func() { common.ResetDatabaseManager(common.Metastore) })
-
-	dbms, err := common.GetDatabaseManager(common.Metastore)
-	require.NoError(t, err)
-
-	mock.ExpectExec(`INSERT INTO llm_kb_capability_entries`).
-		WithArgs("kubectl_execute", CapabilitySurfaceAgentTool, CapabilityScopePassThrough, "runs kubectl commands").
-		WillReturnResult(sqlmock.NewResult(0, 1))
-
-	err = upsertCapabilityEntry(security.NewRequestContextForSuperAdmin(), dbms, CapabilityEntry{
-		Name:        "kubectl_execute",
-		Surface:     CapabilitySurfaceAgentTool,
-		Scope:       CapabilityScopePassThrough,
-		Description: "runs kubectl commands",
-	})
-	require.NoError(t, err)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-// TestDeleteObsoleteCapabilityEntries_RemovesRowsNotInKnownNames pins the
-// mechanism a tool/task must lose its grounding eligibility through once
-// removed from the live registries: a row whose name isn't in knownNames is
-// deleted, closing the gap a Gemini Code Assist review found where a removed
-// capability's row would otherwise linger and keep validating against a
-// name that no longer exists.
-func TestDeleteObsoleteCapabilityEntries_RemovesRowsNotInKnownNames(t *testing.T) {
-	mock := registerMockMetastore(t)
-	common.ResetDatabaseManager(common.Metastore)
-	t.Cleanup(func() { common.ResetDatabaseManager(common.Metastore) })
-
-	dbms, err := common.GetDatabaseManager(common.Metastore)
-	require.NoError(t, err)
-
-	knownNames := []string{"kubectl_execute", "aws_execute"}
-	mock.ExpectExec(`DELETE FROM llm_kb_capability_entries WHERE entry_type = 'platform_capability' AND NOT \(name = ANY\(\$1\)\)`).
-		WithArgs(unorderedNameSet(knownNames)).
-		WillReturnResult(sqlmock.NewResult(0, 2))
-
-	err = deleteObsoleteCapabilityEntries(security.NewRequestContextForSuperAdmin(), dbms, knownNames)
-	require.NoError(t, err)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-// TestSyncCapabilityCatalog_ToolConstructionFailureDoesNotDeleteItsRow is
-// the regression guard for the second bug a Gemini Code Assist review found
-// in the original updated_at < syncStarted deletion (on top of the clock-
-// skew bug that approach also had): a tool still registered in
-// nbSystemTools but that fails to construct this run (network hiccup,
-// transient dependency error — see listAgentToolCapabilities' recover for
-// the panic case) never reaches the upsert loop, so its updated_at is never
-// refreshed. Deleting-by-"not touched this sync" would then delete that
-// tool's still-valid row over a transient failure, not a real removal.
-// Deleting-by-known-name-set fixes this: every nbSystemTools key counts as
-// known regardless of whether it constructed successfully this run.
-func TestSyncCapabilityCatalog_ToolConstructionFailureDoesNotDeleteItsRow(t *testing.T) {
-	const goodName = "fake_good_sync_test_tool"
-	const brokenName = "fake_broken_sync_test_tool"
-	RegisterNBToolFactory(goodName, func(accountId string) (NBTool, error) {
-		return fakeNBTool{name: goodName, description: "a fake tool for this test"}, nil
-	})
-	RegisterNBToolFactory(brokenName, func(accountId string) (NBTool, error) {
-		return nil, assert.AnError
-	})
-	t.Cleanup(func() {
-		delete(nbSystemTools, goodName)
-		delete(nbSystemTools, brokenName)
-	})
-
-	const taskName = "k8s.workload_restart"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"tasks": [{"name": "` + taskName + `", "description": "Rolling restart"}]}`))
-	}))
-	defer server.Close()
-	old := config.Config.WorkflowServerEndpoint
-	config.Config.WorkflowServerEndpoint = server.URL
-	t.Cleanup(func() { config.Config.WorkflowServerEndpoint = old })
-
-	mock := registerMockMetastore(t)
-	common.ResetDatabaseManager(common.Metastore)
-	t.Cleanup(func() { common.ResetDatabaseManager(common.Metastore) })
-
-	// Only the good tool + the fetched task reach the upsert loop — the
-	// broken tool errors out of listAgentToolCapabilities' factory call and
-	// is skipped there. This test binary never imports package `tools` (see
-	// fakeNBTool's doc comment above), so nbSystemTools holds exactly these
-	// two fakes — the known-name set the delete call receives must be
-	// exactly {goodName, brokenName, taskName}, proving the broken tool's
-	// name survives despite never reaching the upsert loop.
-	mock.ExpectExec(`INSERT INTO llm_kb_capability_entries`).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`INSERT INTO llm_kb_capability_entries`).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`DELETE FROM llm_kb_capability_entries WHERE entry_type = 'platform_capability' AND NOT \(name = ANY\(\$1\)\)`).
-		WithArgs(unorderedNameSet{goodName, brokenName, taskName}).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-
-	err := SyncCapabilityCatalog(security.NewRequestContextForSuperAdmin())
-	require.NoError(t, err)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-// TestSyncCapabilityCatalog_EmptyTaskListDoesNotDeleteWorkflowTaskRows is the
-// end-to-end regression guard for the bug TestListWorkflowTaskCapabilities_
-// ReturnsErrorWhenNoTasks fixes at the source: before that fix, a 200
-// response of `{"tasks": []}` let SyncCapabilityCatalog reach its DELETE with
-// zero workflow-task names in knownNames, wiping every workflow_task row.
-// registerMockMetastore's default (unset) expectations mean any unexpected
-// Exec call fails the test, so this also proves no upsert/delete runs at all
-// once the catalog fetch fails.
-func TestSyncCapabilityCatalog_EmptyTaskListDoesNotDeleteWorkflowTaskRows(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"tasks": []}`))
-	}))
-	defer server.Close()
-	old := config.Config.WorkflowServerEndpoint
-	config.Config.WorkflowServerEndpoint = server.URL
-	t.Cleanup(func() { config.Config.WorkflowServerEndpoint = old })
-
-	mock := registerMockMetastore(t)
-	common.ResetDatabaseManager(common.Metastore)
-	t.Cleanup(func() { common.ResetDatabaseManager(common.Metastore) })
-
-	err := SyncCapabilityCatalog(security.NewRequestContextForSuperAdmin())
-	require.Error(t, err)
-	require.NoError(t, mock.ExpectationsWereMet()) // no Exec expected or allowed
 }
 
 func TestListAgentToolCapabilities_OnePanickingFactoryDoesNotDropOthers(t *testing.T) {
