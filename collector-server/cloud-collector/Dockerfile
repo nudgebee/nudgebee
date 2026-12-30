@@ -66,7 +66,8 @@ USER 0
 RUN echo "os-pkg-epoch: ${OS_PKG_EPOCH}" \
     && microdnf -y upgrade --refresh \
     && microdnf clean all && rm -rf /var/cache/yum /var/cache/dnf \
-    && /opt/azure-cli-venv/bin/python -m pip install --no-cache-dir "semver>=3.1.3,<4" \
+    && /opt/azure-cli-venv/bin/python -m pip install --no-cache-dir "semver>=3.1.3,<4" "setuptools>=78.1.1" \
+    && /opt/aws-cli/lib/aws-cli/bin/python -m pip install --no-cache-dir "setuptools>=78.1.1" "docutils>=0.23.1" \
     && mkdir /tmp/az-build && export HOME=/tmp/az-build TMPDIR=/tmp/az-build \
     && /opt/azure-cli-venv/bin/az extension add --upgrade --name costmanagement \
     && /opt/azure-cli-venv/bin/az extension add --upgrade --name log-analytics --allow-preview true \
