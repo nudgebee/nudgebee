@@ -42,7 +42,9 @@ class QdrantToQdrantMigration:
         logger.info(f"Connected to embedded Qdrant at: {self.source_path}")
 
         # Target: Standalone Qdrant with extended timeout for large upserts
-        self.target_client = QdrantClient(url=self.target_url, timeout=300)
+        self.target_client = QdrantClient(
+            url=self.target_url, api_key=os.getenv("QDRANT_API_KEY", "").strip() or None, timeout=300
+        )
         logger.info(f"Connected to standalone Qdrant at: {self.target_url}")
 
     def get_source_stats(self) -> Dict[str, Any]:

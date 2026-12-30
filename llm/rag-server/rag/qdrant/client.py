@@ -288,7 +288,9 @@ def get_qdrant_client() -> QdrantClient:
                     # Server mode - connect to external Qdrant server
                     logger.info(f"Using Qdrant server mode: {qdrant_url}")
                     try:
-                        _qdrant_client = QdrantClient(url=qdrant_url)
+                        _qdrant_client = QdrantClient(
+                            url=qdrant_url, api_key=os.getenv("QDRANT_API_KEY", "").strip() or None
+                        )
                         logger.info(f"Connected to Qdrant server at: {qdrant_url}")
                     except (
                         ResponseHandlingException,
