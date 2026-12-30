@@ -18,17 +18,27 @@ type DatabaseManager struct {
 }
 
 var (
-	dbManager *DatabaseManager
-	once      sync.Once
-	initErr   error
+	dbManager   *DatabaseManager
+	dbManagerMu sync.Mutex
+	// connect is a variable so tests need no database.
+	connect = newDatabaseManager
 )
 
-// GetDatabaseManager returns a singleton database manager instance
+// GetDatabaseManager returns a singleton database manager instance. A failed
+// connection is not kept, so the next call tries again: Postgres can be down
+// for a moment, for example while an upgrade restarts it.
 func GetDatabaseManager() (*DatabaseManager, error) {
-	once.Do(func() {
-		dbManager, initErr = newDatabaseManager()
-	})
-	return dbManager, initErr
+	dbManagerMu.Lock()
+	defer dbManagerMu.Unlock()
+	if dbManager != nil {
+		return dbManager, nil
+	}
+	m, err := connect()
+	if err != nil {
+		return nil, err
+	}
+	dbManager = m
+	return dbManager, nil
 }
 
 func newDatabaseManager() (*DatabaseManager, error) {
