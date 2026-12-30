@@ -18,17 +18,34 @@ type DatabaseManager struct {
 }
 
 var (
-	dbManager *DatabaseManager
-	once      sync.Once
-	initErr   error
+	dbManager   *DatabaseManager
+	dbManagerMu sync.RWMutex
+	// connect is a variable so tests need no database.
+	connect = newDatabaseManager
 )
 
-// GetDatabaseManager returns a singleton database manager instance
+// GetDatabaseManager returns a singleton database manager instance. A failed
+// connection is not kept, so the next call tries again: Postgres can be down
+// for a moment, for example while an upgrade restarts it.
 func GetDatabaseManager() (*DatabaseManager, error) {
-	once.Do(func() {
-		dbManager, initErr = newDatabaseManager()
-	})
-	return dbManager, initErr
+	dbManagerMu.RLock()
+	m := dbManager
+	dbManagerMu.RUnlock()
+	if m != nil {
+		return m, nil
+	}
+
+	dbManagerMu.Lock()
+	defer dbManagerMu.Unlock()
+	if dbManager != nil {
+		return dbManager, nil
+	}
+	m, err := connect()
+	if err != nil {
+		return nil, err
+	}
+	dbManager = m
+	return dbManager, nil
 }
 
 func newDatabaseManager() (*DatabaseManager, error) {
@@ -37,17 +54,13 @@ func newDatabaseManager() (*DatabaseManager, error) {
 		return nil, fmt.Errorf("ServiceDBUrl is not configured")
 	}
 
-	db, err := sqlx.Connect("postgres", withFallbackAppName(dbUrl, common.SERVICE_NAME))
+	// Connect pings, and closes the pool if the ping fails.
+	db, err := sqlx.Connect("postgres", withConnectTimeout(withFallbackAppName(dbUrl, common.SERVICE_NAME)))
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
 	db.SetMaxOpenConns(common.Config.ServiceDBMaxConnection)
 	db.SetMaxIdleConns(common.Config.ServiceDBMinConnection)
-
-	// Test the connection
-	if err := db.Ping(); err != nil {
-		return nil, fmt.Errorf("failed to ping database: %w", err)
-	}
 
 	slog.Info("Database connection established successfully")
 
@@ -84,6 +97,16 @@ func (d *DatabaseManager) Close() error {
 	return d.Db.Close()
 }
 
+// withConnectTimeout gives up on an unresponsive Postgres after 10 seconds,
+// unless the DSN sets its own limit. Callers wait in GetDatabaseManager while one
+// connects, so an unlimited attempt would pile up requests.
+func withConnectTimeout(dsn string) string {
+	if strings.Contains(dsn, "connect_timeout=") {
+		return dsn
+	}
+	return withParam(dsn, "connect_timeout", "10")
+}
+
 // withFallbackAppName names this pool's connections in pg_stat_activity
 // (application_name) so connection use can be attributed per service. It is
 // only a fallback: an application_name in the DSN, or PGAPPNAME, wins. It is
@@ -93,12 +116,17 @@ func withFallbackAppName(dsn, name string) string {
 	if dsn == "" || strings.Contains(dsn, "fallback_application_name=") {
 		return dsn
 	}
+	return withParam(dsn, "fallback_application_name", name)
+}
+
+// withParam adds a parameter to a DSN in either URL or key=value form.
+func withParam(dsn, key, value string) string {
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 		sep := "?"
 		if strings.Contains(dsn, "?") {
 			sep = "&"
 		}
-		return dsn + sep + "fallback_application_name=" + url.QueryEscape(name)
+		return dsn + sep + key + "=" + url.QueryEscape(value)
 	}
-	return dsn + " fallback_application_name=" + name
+	return dsn + " " + key + "=" + value
 }

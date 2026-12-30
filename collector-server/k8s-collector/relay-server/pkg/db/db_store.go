@@ -242,7 +242,8 @@ func NewPostgresStore(
 	db.SetMaxOpenConns(maxOpenConns)
 	db.SetMaxIdleConns(maxIdleConns)
 	db.SetConnMaxLifetime(connMaxLifetime)
-	if err := db.Ping(); err != nil {
+	if err := waitForDB(db.PingContext, dbStartupWait, dbStartupRetryEvery); err != nil {
+		_ = db.Close()
 		return nil, fmt.Errorf("pinging db: %w", err)
 	}
 	return &pgStore{db: db, encryptionKey: encryptionKey, encryptionKeyPrevious: encryptionKeyPrevious, wsCache: wsCache, agentHTTPFallback: agentHTTPFallback}, nil
