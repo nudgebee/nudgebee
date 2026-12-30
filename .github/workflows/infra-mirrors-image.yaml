@@ -123,6 +123,10 @@ jobs:
           # Same upstream versions, with the Go binaries rebuilt from source.
           - { image: trivy,             context: deploy/kubernetes/nudgebee-mirrors/trivy,             tag: 0.76.1-nb3 }
           - { image: kube-bench,        context: deploy/kubernetes/nudgebee-mirrors/kube-bench,        tag: v0.16.0-nb2 }
+          # The App Security Scan task agent's scanner and crawler, built from their release
+          # tags; nuclei carries a pinned nuclei-templates release, so a scan needs no internet.
+          - { image: nuclei,            context: deploy/kubernetes/nudgebee-mirrors/nuclei,            tag: v3.11.1-templates-10.5.5-nb1 }
+          - { image: katana,            context: deploy/kubernetes/nudgebee-mirrors/katana,            tag: v1.9.0-nb1 }
           # kubectl + /bin/sh only, for the rag-server migration hook. Replaces the
           # alpine/k8s toolbox clone; same kubectl source tag, rebuilt on a patched Go.
           - { image: kubectl,           context: deploy/kubernetes/nudgebee-mirrors/kubectl,           tag: 1.32.13-nb2 }
@@ -206,6 +210,8 @@ jobs:
           - { image: nginx,             tag: stable-alpine3.24-slim-nb1 }
           - { image: trivy,             tag: 0.76.1-nb3 }
           - { image: kube-bench,        tag: v0.16.0-nb2 }
+          - { image: nuclei,            tag: v3.11.1-templates-10.5.5-nb1 }
+          - { image: katana,            tag: v1.9.0-nb1 }
           - { image: kubectl,           tag: 1.32.13-nb2 }
           - { image: temporal-server,      tag: 1.31.4-nb3, immutable: true }
           - { image: temporal-admin-tools, tag: 1.31.4-nb2, immutable: true }
