@@ -152,8 +152,3 @@ workspaceNetworkPolicy:
   # NetworkPolicyEgressRule entries) — useful for allowing in-cluster services
   # like rag-server, api-server, or custom MCP sidecars.
   extraEgress: []
-
-# -- Secret holding the default LLM_SERVER_BUDGET_EDITORS: comma-separated emails
-# of the only people who can change AI budgets. A value in the shared Secret or
-# in `env` replaces it. With no value anywhere, nobody can change budgets.
-budgetEditorsSecret: ''

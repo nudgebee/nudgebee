@@ -49,12 +49,6 @@ spec:
           image: {{ include "imageName" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           envFrom:
-            {{- with .Values.budgetEditorsSecret }}
-            # First, so the same key in the Secret below or in env wins.
-            - secretRef:
-                name: {{ . | quote }}
-                optional: true
-            {{- end }}
             - secretRef:
                 name: {{ include "nudgebee.secretName" . | quote }}
           env:
