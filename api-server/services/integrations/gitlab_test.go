@@ -1,11 +1,15 @@
 package integrations
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/security"
 	"os"
-	"strings"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -141,53 +145,52 @@ func TestGitlab_ValidateConfig_EmptyPassword(t *testing.T) {
 	assert.Contains(t, errors[0].Error(), "gitlab personal access token is required")
 }
 
-func TestGitlab_ValidateConfig_InvalidToken(t *testing.T) {
-	integration := Gitlab{}
-	securityContext := &security.SecurityContext{}
-
-	configValues := []core.IntegrationConfigValue{
-		{
-			Name:  GitlabConfigUsername,
-			Value: "testuser",
-		},
-		{
-			Name:  GitlabConfigPassword,
-			Value: "invalid-token",
-		},
-	}
-
-	errors := integration.ValidateConfig(securityContext, configValues, "")
-	assert.Len(t, errors, 1)
-	assert.Contains(t, errors[0].Error(), "gitlab authentication failed")
+// validateGitlabAgainst runs ValidateConfig for "testuser" against a fake GitLab.
+func validateGitlabAgainst(t *testing.T, handler http.HandlerFunc) []error {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return Gitlab{}.ValidateConfig(&security.SecurityContext{}, []core.IntegrationConfigValue{
+		{Name: GitlabConfigUrl, Value: server.URL},
+		{Name: GitlabConfigUsername, Value: "testuser"},
+		{Name: GitlabConfigPassword, Value: "test-token"},
+	}, "")
 }
 
-func TestGitlab_ValidateConfig_CustomUrl(t *testing.T) {
-	integration := Gitlab{}
-	securityContext := &security.SecurityContext{}
-
-	configValues := []core.IntegrationConfigValue{
-		{
-			Name:  GitlabConfigUrl,
-			Value: "https://gitlab.example.com",
-		},
-		{
-			Name:  GitlabConfigUsername,
-			Value: "testuser",
-		},
-		{
-			Name:  GitlabConfigPassword,
-			Value: "invalid-token",
-		},
-	}
-
-	// Should fail with auth error (not URL error), confirming custom URL is used
-	errors := integration.ValidateConfig(securityContext, configValues, "")
+func TestGitlab_ValidateConfig_InvalidToken(t *testing.T) {
+	var path, token string
+	errors := validateGitlabAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+		path, token = r.URL.Path, r.Header.Get("Private-Token")
+		w.WriteHeader(http.StatusUnauthorized)
+	})
 	assert.Len(t, errors, 1)
-	// The error should be about authentication or connection, not about missing fields
-	assert.True(t,
-		strings.Contains(errors[0].Error(), "authentication failed") ||
-			strings.Contains(errors[0].Error(), "failed to create"),
-		"Expected authentication or client creation error, got: %s", errors[0].Error())
+	assert.Contains(t, errors[0].Error(), "gitlab authentication failed")
+	// The configured URL and token are the ones used.
+	assert.Equal(t, "/api/v4/user", path)
+	assert.Equal(t, "test-token", token)
+}
+
+func TestGitlab_ValidateConfig_ValidToken(t *testing.T) {
+	errors := validateGitlabAgainst(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id":1,"username":"testuser"}`))
+	})
+	assert.Empty(t, errors)
+}
+
+// A rate-limited GitLab must not hold the check until its reset time.
+func TestGitlab_ValidateConfig_StopsWhenRateLimited(t *testing.T) {
+	previous := gitlabValidateTimeout
+	gitlabValidateTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { gitlabValidateTimeout = previous })
+
+	start := time.Now()
+	errors := validateGitlabAgainst(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Ratelimit-Reset", strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10))
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	assert.Len(t, errors, 1)
+	assert.ErrorIs(t, errors[0], context.DeadlineExceeded)
+	assert.Less(t, time.Since(start), 10*time.Second)
 }
 
 func TestGitlab_Integration_Registration(t *testing.T) {

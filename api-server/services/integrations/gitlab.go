@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/security"
@@ -96,7 +97,9 @@ func (g Gitlab) ValidateConfig(ctx *security.SecurityContext, values []core.Inte
 		return []error{err}
 	}
 
-	user, _, err := client.Users.CurrentUser()
+	callCtx, cancel := context.WithTimeout(context.Background(), gitlabValidateTimeout)
+	defer cancel()
+	user, _, err := client.Users.CurrentUser(gitlab.WithContext(callCtx))
 	if err != nil {
 		return []error{fmt.Errorf("gitlab authentication failed: %w", err)}
 	}
@@ -107,6 +110,11 @@ func (g Gitlab) ValidateConfig(ctx *security.SecurityContext, values []core.Inte
 
 	return nil
 }
+
+// gitlabValidateTimeout covers the whole token check, retries included: when rate
+// limited, the client otherwise sleeps until the reset time GitLab sends. A
+// variable so tests can shorten it.
+var gitlabValidateTimeout = 30 * time.Second
 
 const (
 	gitlabDefaultURL   = "https://gitlab.com"
