@@ -34,7 +34,7 @@ LOCAL_CHART = REPO_ROOT / "deploy/kubernetes/nudgebee"
 CHECK_REGISTRY = "registry.example.com/mirror"
 CHECK_PULL_SECRET = "mirror-pull"
 PROFILER_VARIANTS = ("bpf", "jvm", "perf", "python", "ruby")
-MOVER_IMAGE = "ubuntu"
+MOVER_IMAGE = f"{REDHAT}/ubi9/ubi-minimal:9.8-1794186349"
 # forager is installed from the UI, not by this chart, so its version is the
 # latest forager release rather than anything the chart pins.
 FORAGER_IMAGE = f"{GHCR}/forager"

@@ -8,11 +8,6 @@
 #   helm install nudgebee ./nudgebee \
 #     -f nudgebee/values.yaml -f nudgebee/values-openshift.yaml ...
 #
-# Pulling from registry.redhat.io needs credentials. An OpenShift cluster has
-# them in its global pull secret, so nothing to add there. On any other cluster
-# create a pull secret from a Red Hat registry service account and list it in
-# global.imagePullSecrets.
-#
 # Fixed uids are dropped from the PostgreSQL, Redis, RabbitMQ and Temporal pods and the
 # agent forwarder (runAsUser,
 # runAsGroup, fsGroup), so OpenShift's default restricted-v2 policy can assign
@@ -23,8 +18,7 @@
 # volume group-writable, so on a cluster whose default policy does not assign the
 # uid range and the volume group (plain Kubernetes, most others) the data
 # directory can be unwritable and PostgreSQL's initdb fails. Those clusters
-# should keep the fixed uids: set global.fixedUserIds to true. The pull-secret note
-# above is only about registry access, not a statement that the overlay works elsewhere.
+# should keep the fixed uids: set global.fixedUserIds to true.
 #
 # Fresh install: use this file as it is.
 #
@@ -97,14 +91,6 @@ global:
   initImages:
     # Waits for Postgres with pg_isready; the same image as the database.
     postgres: 'ghcr.io/nudgebee/postgres:16.16-ubi9-nb1'
-
-# rag-server's one-time StatefulSet-to-Deployment migration hooks (pre/post-upgrade
-# Jobs, never run on a fresh install) need a shell and kubectl. Red Hat's ose-cli
-# has both; hi/kubectl has no /bin/sh. registry.redhat.io needs the cluster's
-# global pull secret (or global.imagePullSecrets elsewhere). ose-cli is kubectl 1.35:
-# the hooks only use get/delete/rollout status on core/apps objects.
-rag-server:
-  migrationHookImage: 'registry.redhat.io/openshift4/ose-cli-rhel9:v4.22.0-202611031655.p2.ga726d94.assembly.stream.el9'
 
 postgresql:
   # The postgres-exporter sidecar has no Red Hat catalog image, and the chart
