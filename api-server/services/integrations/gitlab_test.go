@@ -178,18 +178,18 @@ func TestGitlab_ValidateConfig_ValidToken(t *testing.T) {
 }
 
 // A rate-limited GitLab must not hold the check until its reset time.
-func TestGitlab_ValidateConfig_StopsWhenRateLimited(t *testing.T) {
-	previous := gitlabValidateTimeout
-	gitlabValidateTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { gitlabValidateTimeout = previous })
-
-	start := time.Now()
-	errors := validateGitlabAgainst(t, func(w http.ResponseWriter, _ *http.Request) {
+func TestCheckGitlabToken_StopsWhenRateLimited(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Ratelimit-Reset", strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10))
 		w.WriteHeader(http.StatusTooManyRequests)
-	})
-	assert.Len(t, errors, 1)
-	assert.ErrorIs(t, errors[0], context.DeadlineExceeded)
+	}))
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := checkGitlabToken(ctx, server.URL, "testuser", "test-token")
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Less(t, time.Since(start), 10*time.Second)
 }
 

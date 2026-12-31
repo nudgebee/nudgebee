@@ -92,31 +92,36 @@ func (g Gitlab) ValidateConfig(ctx *security.SecurityContext, values []core.Inte
 		return []error{fmt.Errorf("gitlab personal access token is required")}
 	}
 
-	client, err := newGitlabClient(url, password)
-	if err != nil {
-		return []error{err}
-	}
-
 	callCtx, cancel := context.WithTimeout(context.Background(), gitlabValidateTimeout)
 	defer cancel()
-	user, _, err := client.Users.CurrentUser(gitlab.WithContext(callCtx))
-	if err != nil {
-		return []error{fmt.Errorf("gitlab authentication failed: %w", err)}
+	if err := checkGitlabToken(callCtx, url, username, password); err != nil {
+		return []error{err}
 	}
-
-	if user.Username != username {
-		return []error{fmt.Errorf("gitlab username mismatch: expected %s, got %s", username, user.Username)}
-	}
-
 	return nil
 }
 
-// gitlabValidateTimeout covers the whole token check, retries included: when rate
-// limited, the client otherwise sleeps until the reset time GitLab sends. A
-// variable so tests can shorten it.
-var gitlabValidateTimeout = 30 * time.Second
+// checkGitlabToken checks that the token works and belongs to username. Give ctx
+// a deadline: when rate limited, the client otherwise sleeps until the reset time
+// GitLab sends.
+func checkGitlabToken(ctx context.Context, url, username, token string) error {
+	client, err := newGitlabClient(url, token)
+	if err != nil {
+		return err
+	}
+	user, _, err := client.Users.CurrentUser(gitlab.WithContext(ctx))
+	if err != nil {
+		return fmt.Errorf("gitlab authentication failed: %w", err)
+	}
+	if user.Username != username {
+		return fmt.Errorf("gitlab username mismatch: expected %s, got %s", username, user.Username)
+	}
+	return nil
+}
 
 const (
+	// gitlabValidateTimeout covers the whole token check, retries included.
+	gitlabValidateTimeout = 30 * time.Second
+
 	gitlabDefaultURL   = "https://gitlab.com"
 	gitlabUserPageSize = 100
 	gitlabMaxPages     = 200 // safety cap → up to 20k users
