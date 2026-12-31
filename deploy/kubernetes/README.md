@@ -412,6 +412,14 @@ The bundled RabbitMQ moves from `ghcr.io/nudgebee/rabbitmq` to `registry.access.
 
 If your cluster can't reach `registry.access.redhat.com`, copy the image to your registry before upgrading, or the RabbitMQ pod won't start: regenerate the overlay as in [Use your own registry](#use-your-own-registry). With `global.imageRegistry` set, the image is read from `<your registry>/hi/rabbitmq`.
 
+### Upgrading to the release that needs only our registries
+
+RabbitMQ, the UI's nginx and the `helm test` pods now use our copies of Red Hat's images, so an install no longer pulls them from `registry.access.redhat.com`. The images and their tags are the same as Red Hat's; only the address changes. RabbitMQ and the UI pods restart once. OpenShift installs that use `values-openshift.yaml` stay on Red Hat's originals.
+
+- **You use the registry overlay:** regenerate it as for any upgrade, and copy the images it lists. In your registry, nginx is now named `nginx` instead of `nginx-126`; the other names don't change.
+- **You set `global.imageRegistry`:** RabbitMQ is now read from `<your registry>/nudgebee/rabbitmq`, not `<your registry>/hi/rabbitmq`. Copy it there first, or set `rabbitmq.image.repository` to `hi/rabbitmq`.
+- **You set only `app.nginx.image.registry`:** the image is now read from `<your registry>/nudgebee/nginx`. Copy it there first, or set `app.nginx.image.repository` to `ubi9/nginx-126`.
+
 ### Upgrading to the release with the UBI Redis image
 
 The bundled Redis moves from `ghcr.io/nudgebee/redis:7.2.17-alpine` to `ghcr.io/nudgebee/redis:7.2.17-ubi9-nb1`, the same Redis version. On OpenShift it replaces `registry.redhat.io/rhel9/redis-7`. It needs no pull credentials, and the data is kept. Redis restarts once.

@@ -97,6 +97,7 @@ global:
   initImages:
     # Waits for Postgres with pg_isready; the same image as the database.
     postgres: 'ghcr.io/nudgebee/postgres:16.16-ubi9-nb1'
+  testImage: 'registry.access.redhat.com/ubi9/ubi-minimal:9.8-1794186349'
 
 # rag-server's one-time StatefulSet-to-Deployment migration hooks (pre/post-upgrade
 # Jobs, never run on a fresh install) need a shell and kubectl. Red Hat's ose-cli
@@ -116,7 +117,20 @@ postgresql:
 
 # Redis needs no entry: values.yaml already uses a UBI 9 image everywhere.
 
-# RabbitMQ needs no entry: values.yaml already uses Red Hat's image everywhere.
+# RabbitMQ and the UI's nginx: Red Hat's originals, because the chart check needs every
+# image to be in Red Hat's catalog. values.yaml uses our copies of them under the same
+# tags, so the tag is set there only. global.testImage above is the same case, with its
+# tag repeated because it is one string: bump both together.
+rabbitmq:
+  image:
+    registry: 'registry.access.redhat.com'
+    repository: hi/rabbitmq
+
+app:
+  nginx:
+    image:
+      registry: 'registry.access.redhat.com'
+      repository: ubi9/nginx-126
 
 # Qdrant: the default values.yaml sets fsGroup 1001 so volumes left root-owned
 # by the old Debian image stay writable. restricted-v2 only admits an fsGroup
@@ -174,3 +188,6 @@ nudgebee-agent:
     # creates a SecurityContextConstraints that lets the agent's accounts run privileged
     # containers with access to the node's files and processes.
     # createPrivilegedScc: true
+  # Red Hat's original, like global.testImage above.
+  tests:
+    image: 'registry.access.redhat.com/ubi9/ubi-minimal:9.8-1794186349'
