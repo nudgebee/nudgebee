@@ -1,15 +1,12 @@
 package integrations
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/security"
 	"os"
-	"strconv"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -175,22 +172,6 @@ func TestGitlab_ValidateConfig_ValidToken(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":1,"username":"testuser"}`))
 	})
 	assert.Empty(t, errors)
-}
-
-// A rate-limited GitLab must not hold the check until its reset time.
-func TestCheckGitlabToken_StopsWhenRateLimited(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Ratelimit-Reset", strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10))
-		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	t.Cleanup(server.Close)
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-
-	start := time.Now()
-	err := checkGitlabToken(ctx, server.URL, "testuser", "test-token")
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.Less(t, time.Since(start), 10*time.Second)
 }
 
 func TestGitlab_Integration_Registration(t *testing.T) {

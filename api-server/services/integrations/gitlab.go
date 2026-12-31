@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"nudgebee/services/integrations/core"
 	"nudgebee/services/security"
@@ -92,36 +91,24 @@ func (g Gitlab) ValidateConfig(ctx *security.SecurityContext, values []core.Inte
 		return []error{fmt.Errorf("gitlab personal access token is required")}
 	}
 
-	callCtx, cancel := context.WithTimeout(context.Background(), gitlabValidateTimeout)
-	defer cancel()
-	if err := checkGitlabToken(callCtx, url, username, password); err != nil {
+	client, err := newGitlabClient(url, password)
+	if err != nil {
 		return []error{err}
 	}
-	return nil
-}
 
-// checkGitlabToken checks that the token works and belongs to username. Give ctx
-// a deadline: when rate limited, the client otherwise sleeps until the reset time
-// GitLab sends.
-func checkGitlabToken(ctx context.Context, url, username, token string) error {
-	client, err := newGitlabClient(url, token)
+	user, _, err := client.Users.CurrentUser()
 	if err != nil {
-		return err
+		return []error{fmt.Errorf("gitlab authentication failed: %w", err)}
 	}
-	user, _, err := client.Users.CurrentUser(gitlab.WithContext(ctx))
-	if err != nil {
-		return fmt.Errorf("gitlab authentication failed: %w", err)
-	}
+
 	if user.Username != username {
-		return fmt.Errorf("gitlab username mismatch: expected %s, got %s", username, user.Username)
+		return []error{fmt.Errorf("gitlab username mismatch: expected %s, got %s", username, user.Username)}
 	}
+
 	return nil
 }
 
 const (
-	// gitlabValidateTimeout covers the whole token check, retries included.
-	gitlabValidateTimeout = 30 * time.Second
-
 	gitlabDefaultURL   = "https://gitlab.com"
 	gitlabUserPageSize = 100
 	gitlabMaxPages     = 200 // safety cap → up to 20k users
