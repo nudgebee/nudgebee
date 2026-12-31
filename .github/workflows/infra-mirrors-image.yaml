@@ -113,6 +113,11 @@ jobs:
           # PostgreSQL's own packages on UBI 9 with Debian's locale rules,
           # one image for plain Kubernetes and OpenShift.
           - { image: postgres,          context: deploy/kubernetes/nudgebee-mirrors/postgres-ubi,      tag: 16.16-ubi9-nb1 }
+          # Red Hat's nginx and RabbitMQ images with our labels and license, so Red Hat can
+          # certify them: one image each for plain Kubernetes and OpenShift. The nginx
+          # -ubi9-nb1 tag is taken by an earlier build.
+          - { image: nginx,             context: deploy/kubernetes/nudgebee-mirrors/nginx,             tag: 1.26-ubi9-nb2 }
+          - { image: rabbitmq,          context: deploy/kubernetes/nudgebee-mirrors/rabbitmq,          tag: 4.2.9-nb1 }
           # Same upstream versions on Red Hat UBI 9, with the Go binaries rebuilt from source.
           - { image: trivy,             context: deploy/kubernetes/nudgebee-mirrors/trivy,             tag: 0.76.1-ubi9-nb1 }
           - { image: kube-bench,        context: deploy/kubernetes/nudgebee-mirrors/kube-bench,        tag: v0.16.0-ubi9-nb1 }
@@ -198,6 +203,8 @@ jobs:
           - { image: clickhouse,        tag: 26.10.4-nb-1 }
           - { image: postgres-exporter, tag: v0.20.1-nb4 }
           - { image: postgres,          tag: 16.16-ubi9-nb1, immutable: true }
+          - { image: nginx,             tag: 1.26-ubi9-nb2, immutable: true }
+          - { image: rabbitmq,          tag: 4.2.9-nb1, immutable: true }
           - { image: trivy,             tag: 0.76.1-ubi9-nb1, immutable: true }
           - { image: kube-bench,        tag: v0.16.0-ubi9-nb1, immutable: true }
           - { image: nuclei,            tag: v3.11.1-templates-10.5.5-nb1 }
