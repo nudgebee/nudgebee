@@ -620,7 +620,7 @@ jobs:
 
             ## Verify signatures
 
-            Every chart tarball attached to this release is signed with keyless [cosign](https://github.com/sigstore/cosign) by this repository's release workflow. Download a `.tgz` together with its `.sigstore.json` bundle, then:
+            Every chart tarball attached to this release is signed with keyless [cosign](https://github.com/sigstore/cosign) by this repository's release workflow. Verifying needs cosign v2.4.2 or later (`cosign version`). Download a `.tgz` together with its `.sigstore.json` bundle, then:
 
             ```
             cosign verify-blob \
@@ -629,3 +629,5 @@ jobs:
               --certificate-oidc-issuer https://token.actions.githubusercontent.com \
               nudgebee-${{ env.VERSION }}.tgz
             ```
+
+            It prints `Verified OK`. A changed file fails with `invalid signature`. An older cosign fails with `bundle does not contain cert for verification` on every file, changed or not: upgrade cosign and run it again.
