@@ -1075,7 +1075,7 @@ func (chat *Store) GetConversationTimeAggregates(filter ConversationTimeAggregat
 				JOIN event_analysis_mapping mi ON mi.event_id = ce.event_id AND mi.analysis_type = 'investigation'
 				JOIN event_log_analysis i ON i.id = mi.analysis_id
 				JOIN events e ON e.id = ce.event_id
-				WHERE a.trigger = 'automatic' AND a.started_at IS NOT NULL AND i.status = 'COMPLETED'
+				WHERE a.trigger = 'automatic' AND i.status = 'COMPLETED'
 				GROUP BY ce.event_id
 			) rc
 			WHERE seconds >= 0
@@ -1142,15 +1142,16 @@ func (chat *Store) GetConversationTimeAggregates(filter ConversationTimeAggregat
 		-- current analysis a person started (on view, re-run, runbook) are left out: that wait is the
 		-- person's. A run that predates the event was reused from an earlier firing and is not this
 		-- alert's wait.
+		-- recorded_at is the run's start: every new run claims a new row (events.RunOfEvent reads it the same way).
 		pickup AS (
 			SELECT COUNT(*) AS measured, percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds) AS median_seconds
 			FROM (
-				SELECT DISTINCT ce.event_id, EXTRACT(EPOCH FROM (a.started_at - e.created_at)) AS seconds
+				SELECT DISTINCT ce.event_id, EXTRACT(EPOCH FROM (a.recorded_at - e.created_at)) AS seconds
 				FROM conversation_event ce
 				JOIN event_analysis_mapping mp ON mp.event_id = ce.event_id AND mp.analysis_type = 'log_analysis'
 				JOIN event_log_analysis a ON a.id = mp.analysis_id
 				JOIN events e ON e.id = ce.event_id
-				WHERE a.trigger = 'automatic' AND a.started_at IS NOT NULL
+				WHERE a.trigger = 'automatic'
 			) p
 			WHERE seconds >= 0
 		),
@@ -1195,8 +1196,8 @@ func (chat *Store) GetConversationTimeAggregates(filter ConversationTimeAggregat
 			WHERE a.cloud_account_id = ANY($1::uuid[])
 				AND a.analysis_type = 'log_analysis'
 				AND a.trigger IS NOT NULL
-				AND a.started_at >= $2
-				AND a.started_at <= $3
+				AND a.recorded_at >= $2
+				AND a.recorded_at <= $3
 		),
 		-- Fixes recorded on these accounts' alerts in the window (event_resolution, the Remediation tab's record):
 		-- steps of a fix plan a person ran (declined ones were not run), the verdict the tab shows for each, and the
