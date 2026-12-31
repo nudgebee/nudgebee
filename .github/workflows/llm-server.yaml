@@ -26,6 +26,29 @@ jobs:
     outputs:
       image_tag: ${{ steps.set-tag.outputs.IMAGE_TAG }}
 
+    services:
+      rabbitmq:
+        image: ghcr.io/nudgebee/rabbitmq:3-management  # official image, RabbitMQ 3.13.7
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 20
+      postgres:
+        image: ghcr.io/nudgebee/postgres:16.10-alpine-nb2
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: workqueue_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -64,17 +87,17 @@ jobs:
       - name: Install C toolchain (for -race)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc libc6-dev
 
-      # Unit suite. Tests that need a live Postgres metastore / Clickhouse
-      # warehouse / external credentials skip themselves cleanly via the
-      # internal/testenv helpers (testenv.RequireMetastore / RequireWarehouse /
-      # RequireEnv), so this runs hermetically on a bare runner. Making those
-      # skips real test coverage (throwaway containers) is tracked in #31114.
+      # Tests that need a live LLM provider, Kubernetes or a migrated database skip
+      # themselves here; the PostgreSQL and RabbitMQ ones use the services above.
       - name: Run unit tests
-        working-directory: ./api-server/services
+        working-directory: ./llm/llm-server
         # setup-go leaves CGO_ENABLED unset; -race requires cgo, so enable it.
         env:
           CGO_ENABLED: "1"
-        run: go test -race ./...
+          NB_REQUIRE_RABBITMQ: "1"
+          WORK_QUEUE_TEST_DB_URL: postgres://postgres:postgres@localhost:55432/workqueue_test?sslmode=disable
+        # -count=1: some tests read files outside this module, which Go's test cache misses.
+        run: go test -race -count=1 ./...
 
       # Compile the tagged end-to-end tests without running them; they require
       # live provider credentials and services unavailable in CI.
@@ -82,18 +105,6 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: ./llm/llm-server
         run: go vet -tags e2e ./...
-
-      # Compile-only gate for the integration-tagged tests
-      # (//go:build relay_integration | recommendation_integration). They need
-      # live infra CI does not have, so we do NOT run them -- but `go vet`
-      # type-checks every file, including the tagged ones, without executing any
-      # binary, so build breakage in them still surfaces on the PR.
-      - name: Build integration-tagged tests (compile-only)
-        # Run even if the unit-test step failed, so compile breakage is always
-        # reported instead of being masked by an unrelated test failure.
-        if: ${{ !cancelled() }}
-        working-directory: ./api-server/services
-        run: go vet -tags "relay_integration recommendation_integration" ./...
 
   # The PR-lifecycle sweeps are plain SQL against recommendation_resolution /
   # event_resolution, and their tests are written against throwaway tables. They
