@@ -454,6 +454,7 @@ func fetchAllocation(ctx *security.RequestContext, client *http.Client, accountI
 	// Central OpenCost (CLOUD_COST_PROVIDER=nudgebee) is multi-tenant: the cluster
 	// is selected by X-Scope-OrgID = cloud account id.
 	req.Header.Set("X-Scope-OrgID", accountId)
+	req.Header.Set(config.Config.ServiceApiServerTokenHeader, config.Config.ServiceApiServerToken)
 
 	resp, err := client.Do(req)
 	if err != nil {

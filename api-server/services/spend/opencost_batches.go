@@ -40,6 +40,7 @@ func streamAllocation(ctx *security.RequestContext, client *http.Client, account
 		return 0, err
 	}
 	req.Header.Set("X-Scope-OrgID", accountId)
+	req.Header.Set(config.Config.ServiceApiServerTokenHeader, config.Config.ServiceApiServerToken)
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, common.PeerTransportError(ctx.GetContext(), "cloud collector", err)
