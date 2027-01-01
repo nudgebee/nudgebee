@@ -1,3 +1,4 @@
+// Not for OSS
 import { test, expect } from "@playwright/test";
 import { AssignmentLocators } from "./rolesLocators";
 import { registerWelcomeTourAutoDismiss } from "../../utils/helpers";
@@ -56,7 +57,7 @@ test.describe("Admin → Roles: assignment", () => {
     await page.close();
   });
 
-  test("Roles - assign a role to a user then clear the list, verify the tenant-global assignment round-trips", { tag: ["@dev", "@test", "@regression", "@rbac", "@oss"] }, async ({ page }) => {
+  test("Roles - assign a role to a user then clear the list, verify the tenant-global assignment round-trips", { tag: ["@dev", "@test", "@regression", "@rbac"] }, async ({ page }) => {
     const users = await listUsers(page);
     expect(users.length, "tenant must have at least one user").toBeGreaterThan(0);
     const user = users[0];
@@ -76,7 +77,7 @@ test.describe("Admin → Roles: assignment", () => {
     await deleteRole(page, id);
   });
 
-  test("Roles - assign a role to a group then clear the list, verify the tenant-global group assignment round-trips", { tag: ["@dev", "@test", "@regression", "@rbac", "@oss"] }, async ({ page }) => {
+  test("Roles - assign a role to a group then clear the list, verify the tenant-global group assignment round-trips", { tag: ["@dev", "@test", "@regression", "@rbac"] }, async ({ page }) => {
     const groups = await listGroups(page);
     test.skip(groups.length === 0, "tenant has no user groups — run CreateGroups.spec.ts first");
     const group = groups[0];
@@ -93,7 +94,7 @@ test.describe("Admin → Roles: assignment", () => {
     await deleteRole(page, id);
   });
 
-  test("Roles - bind a role to a group on one account then clear it, verify the account-scoped assignment round-trips", { tag: ["@dev", "@test", "@regression", "@rbac", "@oss"] }, async ({ page }) => {
+  test("Roles - bind a role to a group on one account then clear it, verify the account-scoped assignment round-trips", { tag: ["@dev", "@test", "@regression", "@rbac"] }, async ({ page }) => {
     const groups = await listGroups(page);
     const accounts = await listAccounts(page);
     test.skip(groups.length === 0 || accounts.length === 0, "needs at least one group and one active account");
@@ -118,7 +119,7 @@ test.describe("Admin → Roles: assignment", () => {
     await deleteRole(page, id);
   });
 
-  test("Roles - save tenant and account bindings for the same group, re-save and clear the tenant tab, verify the account rows survive", { tag: ["@dev", "@test", "@regression", "@rbac", "@oss"] }, async ({ page }) => {
+  test("Roles - save tenant and account bindings for the same group, re-save and clear the tenant tab, verify the account rows survive", { tag: ["@dev", "@test", "@regression", "@rbac"] }, async ({ page }) => {
     const groups = await listGroups(page);
     const accounts = await listAccounts(page);
     test.skip(groups.length === 0 || accounts.length === 0, "needs at least one group and one active account");
@@ -148,7 +149,7 @@ test.describe("Admin → Roles: assignment", () => {
     await deleteRole(page, id);
   });
 
-  test("Roles - bind a role to a group on an account outside the tenant, verify the API refuses it as not in this tenant", { tag: ["@dev", "@test", "@regression", "@rbac", "@oss", "@negative"] }, async ({ page }) => {
+  test("Roles - bind a role to a group on an account outside the tenant, verify the API refuses it as not in this tenant", { tag: ["@dev", "@test", "@regression", "@rbac", "@negative"] }, async ({ page }) => {
     const groups = await listGroups(page);
     test.skip(groups.length === 0, "needs at least one group");
     const id = await createRole(page, roleName("foreign-account"), [{ module: "k8s", class: "Read" }]);
@@ -159,7 +160,7 @@ test.describe("Admin → Roles: assignment", () => {
     await deleteRole(page, id);
   });
 
-  test("Roles - create a role, open the Edit User modal, open the Role picker, verify the new role is offered", { tag: ["@dev", "@test", "@regression", "@rbac", "@oss"] }, async ({ page }) => {
+  test("Roles - create a role, open the Edit User modal, open the Role picker, verify the new role is offered", { tag: ["@dev", "@test", "@regression", "@rbac"] }, async ({ page }) => {
     const assign = new AssignmentLocators(page);
     const name = roleName("picker-user");
     const id = await createRole(page, name, [{ module: "audits", class: "Read" }]);
@@ -191,7 +192,7 @@ test.describe("Admin → Roles: assignment", () => {
     await deleteRole(page, id);
   });
 
-  test("Roles - create a role, open the Edit Group modal, open the Tenant and Account pickers, verify the new role is offered in both", { tag: ["@dev", "@test", "@regression", "@rbac", "@oss"] }, async ({ page }) => {
+  test("Roles - create a role, open the Edit Group modal, open the Tenant and Account pickers, verify the new role is offered in both", { tag: ["@dev", "@test", "@regression", "@rbac"] }, async ({ page }) => {
     const assign = new AssignmentLocators(page);
     const name = roleName("picker-group");
     const id = await createRole(page, name, [{ module: "k8s", class: "Read" }]);
