@@ -1,6 +1,16 @@
 import { Page, Locator, expect } from "@playwright/test";
 import { CommonLocators } from "../../GlobalLocators";
 
+// #43867 renamed the built-in roles in the UI; the env and specs keep the legacy name, so each maps to both labels (regex source).
+const ROLE_LABELS: Record<string, string[]> = {
+  Admin: ["Admin", "Tenant Admin"],
+  "ReadOnly Admin": ["ReadOnly Admin", "Tenant Admin \\(Read-only\\)"],
+};
+
+export function roleLabelAlternation(role: string): string {
+  return (ROLE_LABELS[role] ?? [role]).join("|");
+}
+
 export class UserLocators extends CommonLocators {
   readonly addNewUserBtn: Locator;
   readonly firstNameInput: Locator;
@@ -64,7 +74,8 @@ export class UserLocators extends CommonLocators {
   }
 
   getRoleOption(role: string): Locator {
-    return this.page.locator('[role="option"]').filter({ hasText: new RegExp(`^${role}$`) });
+    // Role options carry no testid or id, so match the exact label inside the open listbox.
+    return this.page.locator('[role="option"]').filter({ hasText: new RegExp(`^(${roleLabelAlternation(role)})$`) });
   }
 
   getEditBtnForUser(email: string): Locator {

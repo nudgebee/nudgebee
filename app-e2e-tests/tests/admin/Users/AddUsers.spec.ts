@@ -1,7 +1,11 @@
 import { test, expect } from "@playwright/test";
 import { users } from "./usersConstants";
 import { setup, ensureUserInactive } from "./usersHelper";
+import { roleLabelAlternation } from "./usersLocators";
 import { waitForGraphQLAndValidate } from "../../utils/GraphQLNetworkWatcher";
+
+// Watch the save mutation by name: auto-capture also catches the custom-roles refetch, which 502s on OSS.
+const UPDATE_USER_OP = "UpdateUser";
 
 test.describe.configure({ mode: "default", timeout: 180000 });
 
@@ -66,7 +70,7 @@ test("Activate, edit role, verify, then reset an inactive user", { tag: ["@dev",
       // window — the toast is transient and gone by the time the watcher returns.
       await expect(locators.successUpdateMsg).toBeVisible({ timeout: 8000 });
     },
-    { testName: testInfo.title, operationNames: [] }
+    { testName: testInfo.title, operationNames: UPDATE_USER_OP }
   );
   await locators.editUserModal.waitFor({ state: "hidden", timeout: 10000 });
 
@@ -89,11 +93,11 @@ test("Activate, edit role, verify, then reset an inactive user", { tag: ["@dev",
       // window — the toast is transient and gone by the time the watcher returns.
       await expect(locators.successUpdateMsg).toBeVisible({ timeout: 8000 });
     },
-    { testName: testInfo.title, operationNames: [] }
+    { testName: testInfo.title, operationNames: UPDATE_USER_OP }
   );
   await locators.editUserModal.waitFor({ state: "hidden", timeout: 10000 });
   await locators.searchByName(`${user.first} ${user.last}`);
-  await expect(locators.getUserRow(user.email)).toContainText(editedRole);
+  await expect(locators.getUserRow(user.email)).toContainText(new RegExp(roleLabelAlternation(editedRole)));
 
   // 5. Reset: restore original role and flip back to Inactive (validate API).
   await locators.getEditBtnForUser(user.email).click();
@@ -108,7 +112,7 @@ test("Activate, edit role, verify, then reset an inactive user", { tag: ["@dev",
       // window — the toast is transient and gone by the time the watcher returns.
       await expect(locators.successUpdateMsg).toBeVisible({ timeout: 8000 });
     },
-    { testName: testInfo.title, operationNames: [] }
+    { testName: testInfo.title, operationNames: UPDATE_USER_OP }
   );
   await locators.editUserModal.waitFor({ state: "hidden", timeout: 10000 });
 });
@@ -137,7 +141,7 @@ test("Suspend an inactive user and verify it appears in Suspended list", { tag: 
       // window — the toast is transient and gone by the time the watcher returns.
       await expect(locators.successUpdateMsg).toBeVisible({ timeout: 8000 });
     },
-    { testName: testInfo.title, operationNames: [] }
+    { testName: testInfo.title, operationNames: UPDATE_USER_OP }
   );
   await locators.editUserModal.waitFor({ state: "hidden", timeout: 10000 });
 
@@ -158,7 +162,7 @@ test("Suspend an inactive user and verify it appears in Suspended list", { tag: 
       // window — the toast is transient and gone by the time the watcher returns.
       await expect(locators.successUpdateMsg).toBeVisible({ timeout: 8000 });
     },
-    { testName: testInfo.title, operationNames: [] }
+    { testName: testInfo.title, operationNames: UPDATE_USER_OP }
   );
   await locators.editUserModal.waitFor({ state: "hidden", timeout: 10000 });
 });
@@ -193,7 +197,7 @@ test("Edit user first and last name persists", { tag: ["@dev", "@test", "@oss", 
       // window — the toast is transient and gone by the time the watcher returns.
       await expect(locators.successUpdateMsg).toBeVisible({ timeout: 8000 });
     },
-      { testName: testInfo.title, operationNames: [] }
+      { testName: testInfo.title, operationNames: UPDATE_USER_OP }
     );
     await locators.editUserModal.waitFor({ state: "hidden", timeout: 10000 });
 

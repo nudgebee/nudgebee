@@ -9,7 +9,12 @@ export async function setup(page: Page): Promise<UserLocators> {
   await new LoginPage(page).doFullLogin();
   await clickSidenavRail(locators.homeBtn);
   await clickSidenavRail(locators.adminBtn);
-  await page.waitForURL("**/user-management**", { timeout: 15000 });
+  // A rail click can open the hover flyout without navigating, so no navigation is an expected outcome.
+  const navigated = await page.waitForURL("**/user-management**", { timeout: 8000 }).then(() => true).catch(() => false);
+  if (!navigated) {
+    await page.goto("/user-management", { waitUntil: "domcontentloaded" });
+    await page.waitForURL("**/user-management**", { timeout: 15000 });
+  }
   // Admin defaults to Overview; the Access & Users tab opens on its default Users sub-tab.
   await locators.accessUsersTab.click();
   // Not landing is the expected trigger for the URL fallback below.
