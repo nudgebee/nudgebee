@@ -5,7 +5,7 @@ import { roleLabelAlternation } from "./usersLocators";
 import { waitForGraphQLAndValidate } from "../../utils/GraphQLNetworkWatcher";
 
 // Watch the save mutation by name: auto-capture also catches the custom-roles refetch, which 502s on OSS.
-const UPDATE_USER_OP = "UpdateUser";
+const UPDATE_USER_OP = ["UpdateUser"];
 
 test.describe.configure({ mode: "default", timeout: 180000 });
 
