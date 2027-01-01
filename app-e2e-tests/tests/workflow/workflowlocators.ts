@@ -129,7 +129,8 @@ export class WorkflowLocators extends CommonLocators {
     this.dialog = page.locator("div.MuiDialog-container");
     this.dialogContent = page.locator("div.MuiDialog-container .MuiDialogContent-root");
     this.integrationIdDropdown = page.locator("div.MuiDialog-container #auto-complete-integration-id");
-    this.projectKeyDropdown = page.locator("div.MuiDialog-container #auto-complete-project-key");
+    // The design-system select renders button#project_key; the older combobox keeps #auto-complete-project-key.
+    this.projectKeyDropdown = page.locator("div.MuiDialog-container #project_key, div.MuiDialog-container #auto-complete-project-key").first();
     this.assigneeDropdown = page
       .locator('div.MuiDialog-container [data-testid="options-source-assignee"]')
       .getByRole("button")

@@ -390,6 +390,11 @@ export async function selectProjectKey(
   }
 
   await locators.projectKeyDropdown.waitFor({ state: "visible", timeout: 15000 });
+  // The select is prefilled when the pasted workflow JSON already carries the project key.
+  if ((await locators.projectKeyDropdown.innerText()).trim() === projectKey) {
+    console.log(`Project Key already selected: ${maskProjectKeyOwner(projectKey)}`);
+    return;
+  }
   await locators.projectKeyDropdown.click();
   await page.waitForTimeout(700);
   await page.keyboard.type(projectKey);
