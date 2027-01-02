@@ -41,6 +41,18 @@ describe('AutoPilotApprovalsListing', () => {
     api.getAutoOptimizeNames.mockResolvedValue({ data: [{ id: 'automation', name: 'demo rightsizing' }] });
   });
 
+  it('waits for an account before requesting auto optimize names', async () => {
+    api.getAutoPilotApprovals.mockResolvedValue({ data: { auto_pilot_approvals: [] } });
+    api.getApprovalTaskOutcomes.mockResolvedValue([]);
+    const { rerender } = render(<AutoPilotApprovalsListing accountId='' type='auto_optimize' />);
+    expect(api.getAutoOptimizeNames).not.toHaveBeenCalled();
+
+    rerender(<AutoPilotApprovalsListing accountId='account' type='auto_optimize' />);
+    await waitFor(() => expect(api.getAutoPilotApprovals).toHaveBeenCalled());
+    expect(api.getAutoOptimizeNames).toHaveBeenCalledTimes(1);
+    expect(api.getAutoOptimizeNames).toHaveBeenCalledWith({ accountId: 'account' });
+  });
+
   it('shows what an approved run did, and the plan for rows that ran nothing', async () => {
     api.getAutoPilotApprovals.mockResolvedValue({
       data: {

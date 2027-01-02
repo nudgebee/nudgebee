@@ -62,7 +62,7 @@ const AutoPilotApprovalsListing: React.FC<AutoPilotApprovalsListingProps> = ({
   const canDecide = hasWriteAccess(accountId);
 
   const getAutoPilotNames = () => {
-    if (type == 'auto_optimize') {
+    if (accountId && type === 'auto_optimize') {
       apiAutoPilot.getAutoOptimizeNames({ accountId }).then((res: any) => {
         setAllAutoPilotNames(res?.data ?? []);
       });
@@ -71,7 +71,7 @@ const AutoPilotApprovalsListing: React.FC<AutoPilotApprovalsListingProps> = ({
 
   useEffect(() => {
     getAutoPilotNames();
-  }, [accountId]);
+  }, [accountId, type]);
 
   const getAutoPilotNameById = (id: string) => {
     const item: any = allAutoPilotNames.find((i: any) => i.id == id);
